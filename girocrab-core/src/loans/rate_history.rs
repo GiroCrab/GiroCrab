@@ -116,6 +116,8 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
     if !has_table(conn, "other", "loan_extra_repayments")? {
         return Ok(());
     }
+    // the own table may not exist yet: an unqualified name would then write into `other`
+    conn.execute_batch(SCHEMA)?;
     let rows: Vec<(i64, String, i64)> = conn
         .prepare("SELECT account_id, entries, updated_ms FROM other.loan_extra_repayments")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -124,7 +126,7 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
         if let Some(&mapped) = acc_map.get(&oid) {
             let id = crate::sync_merge::twins::folded_into(conn, mapped)?.unwrap_or(mapped);
             conn.execute(
-                "INSERT INTO loan_extra_repayments(account_id, entries, updated_ms) VALUES (?1, ?2, ?3)
+                "INSERT INTO main.loan_extra_repayments(account_id, entries, updated_ms) VALUES (?1, ?2, ?3)
                  ON CONFLICT(account_id) DO UPDATE SET entries = excluded.entries, updated_ms = excluded.updated_ms
                   WHERE excluded.updated_ms > loan_extra_repayments.updated_ms",
                 params![id, entries, stamp],
@@ -236,7 +238,15 @@ pub(super) struct HistoryInput {
     pub rate_ppm: Option<i64>,
     /// Entered extra repayments (date, cents), any order.
     pub extras: Vec<LoanExtraPayment>,
+    /// Date of `remaining` (`YYYY-MM-DD`); extras after it are not in that balance. Empty: all are.
+    pub balance_date: String,
+    /// Earliest own booking of the loan account (`YYYY-MM-DD`), empty if unknown. Rates that
+    /// start more than [`START_SLACK_MONTHS`] later miss the debt repaid before them: no split.
+    pub start_date: String,
 }
+
+/// Months a first linked rate may follow the loan account's first own booking.
+const START_SLACK_MONTHS: i32 = 2;
 
 /// Rates per due month, the months without one and the split into interest and principal
 /// (pure, for the tests).
@@ -247,6 +257,8 @@ pub(super) fn history_from(input: HistoryInput) -> LoanPaymentHistory {
         remaining,
         rate_ppm,
         extras,
+        balance_date,
+        start_date,
     } = input;
     let mut extra_by_month: BTreeMap<(i32, u32), i64> = BTreeMap::new();
     for e in &extras {
@@ -257,18 +269,30 @@ pub(super) fn history_from(input: HistoryInput) -> LoanPaymentHistory {
         }
     }
     let extras_cents: i64 = extras.iter().map(|e| e.amount_cents).sum();
+    // only the extras on or before the balance date are in the bank's balance
+    let extras_in_balance: i64 = extras
+        .iter()
+        .filter(|e| balance_date.is_empty() || e.date <= balance_date)
+        .map(|e| e.amount_cents)
+        .sum();
     // per due month: the last rate (newest first: the first seen), the sum, the principal read
     // from the texts (None as soon as one rate of the month has none)
     let mut last: BTreeMap<(i32, u32), i64> = BTreeMap::new();
     let mut sum: BTreeMap<(i32, u32), i64> = BTreeMap::new();
     let mut read: BTreeMap<(i32, u32), Option<i64>> = BTreeMap::new();
-    for p in payments.iter().filter(|p| p.amount_cents > 0) {
-        if let Some(m) = due_month(&p.booking_date) {
+    for p in &payments {
+        let Some(m) = due_month(&p.booking_date) else {
+            continue;
+        };
+        // a refund lowers its month's sum; that month's principal is then computed
+        *sum.entry(m).or_default() += p.amount_cents;
+        if p.amount_cents > 0 {
             last.entry(m).or_insert(p.amount_cents);
-            *sum.entry(m).or_default() += p.amount_cents;
             let t = principal_in_text(&p.text).filter(|t| *t <= p.amount_cents);
             let e = read.entry(m).or_insert(Some(0));
             *e = e.zip(t).map(|(a, b)| a + b);
+        } else {
+            read.insert(m, None);
         }
     }
     let paid_cents = payments.iter().map(|p| p.amount_cents).sum();
@@ -294,8 +318,8 @@ pub(super) fn history_from(input: HistoryInput) -> LoanPaymentHistory {
     loop {
         let pay = match sum.get(&m) {
             Some(s) => {
-                rate = last[&m];
-                *s
+                rate = last.get(&m).copied().unwrap_or(rate);
+                (*s).max(0)
             }
             None => {
                 h.assumed_months.push(month_str(m));
@@ -319,11 +343,15 @@ pub(super) fn history_from(input: HistoryInput) -> LoanPaymentHistory {
         }
         m = next_month(m);
     }
-    if let (Some(o), Some(i)) = (original, interest) {
+    let index = |(y, m): (i32, u32)| y * 12 + m as i32;
+    let late_start = parse_iso(&start_date).is_some_and(|d| {
+        index(first) > index((i32::from(d.year()), d.month() as u32)) + START_SLACK_MONTHS
+    });
+    if let (Some(o), Some(i), false) = (original, interest, late_start) {
         let principal = h.paid_cents + h.assumed_cents - i;
         h.interest_cents = Some(i);
         h.principal_cents = Some(principal);
-        let extra = o - remaining.max(0) - principal - extras_cents;
+        let extra = o - remaining.max(0) - principal - extras_in_balance;
         h.extra_principal_cents = Some(extra).filter(|e| *e * 100 >= o);
     }
     h.payments = payments;
@@ -338,6 +366,8 @@ pub(super) fn last_rate(conn: &Connection, loan_id: i64) -> CoreResult<Option<i6
         remaining: 0,
         rate_ppm: None,
         extras: Vec::new(),
+        balance_date: String::new(),
+        start_date: String::new(),
     });
     Ok(h.payments
         .iter()
@@ -355,9 +385,15 @@ pub(super) fn rate_in_text(text: &str) -> Option<i64> {
         let mut from = 0;
         while let Some(i) = low[from..].find(key) {
             let rest = &low[from + i + key.len()..];
-            let start = rest
-                .find(|c: char| c.is_ascii_digit())
-                .filter(|s| *s <= 12)?;
+            from += i + key.len();
+            // a whole label: "Sollzins." yes, "Sollzinsen" (an amount) or "Sollzinsbindung" no
+            if rest.chars().next().is_some_and(char::is_alphabetic) {
+                continue;
+            }
+            // a label without a number close behind: look at the next one
+            let Some(start) = rest.find(|c: char| c.is_ascii_digit()).filter(|s| *s <= 12) else {
+                continue;
+            };
             let num: String = rest[start..]
                 .chars()
                 .take_while(|c| c.is_ascii_digit() || *c == ',' || *c == '.')
@@ -373,7 +409,6 @@ pub(super) fn rate_in_text(text: &str) -> Option<i64> {
                     return Some(ppm);
                 }
             }
-            from += i + key.len();
         }
     }
     None
@@ -406,15 +441,29 @@ impl Vault {
         require_loan(&db, account_id)?;
         // a manual loan stores its anchor balance as opening balance when no loan amount was
         // entered (stamp 0): no loan amount then
-        let (balance, initial): (i64, Option<i64>) = db.query_row(
-            "SELECT balance_cents,
+        let (balance, initial, balance_date, manual): (i64, Option<i64>, String, bool) = db
+            .query_row(
+                "SELECT balance_cents,
                     CASE WHEN initial_balance_ms = 0
                           AND EXISTS (SELECT 1 FROM loan_terms l WHERE l.account_id = accounts.id)
-                         THEN NULL ELSE initial_balance_cents END
+                         THEN NULL ELSE initial_balance_cents END,
+                    balance_date,
+                    EXISTS (SELECT 1 FROM loan_terms l WHERE l.account_id = accounts.id)
                FROM accounts WHERE id = ?1",
-            [account_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+                [account_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+        // a bank loan's own bookings come from the bank; a manual loan's may be mirrored rates
+        let start_date: String = if manual {
+            String::new()
+        } else {
+            db.query_row(
+                "SELECT COALESCE(MIN(booking_date), '') FROM transactions
+                  WHERE account_id = ?1 AND deleted_ms IS NULL",
+                [account_id],
+                |r| r.get(0),
+            )?
+        };
         let stored_rate = match super::load_setup(&db, account_id)? {
             Some(setup) => setup.interest_rate_ppm,
             None => super::conditions::stored(&db, account_id)?.and_then(|c| c.0.interest_rate_ppm),
@@ -431,6 +480,8 @@ impl Vault {
             extras: extras_stored(&db, account_id)?
                 .map(|e| e.0)
                 .unwrap_or_default(),
+            balance_date,
+            start_date,
         }))
     }
 

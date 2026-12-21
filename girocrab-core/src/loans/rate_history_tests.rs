@@ -92,6 +92,8 @@ fn hist(
         remaining,
         rate_ppm: rate,
         extras: Vec::new(),
+        balance_date: String::new(),
+        start_date: String::new(),
     })
 }
 
@@ -290,6 +292,8 @@ fn entered_extra_repayments_lower_the_debt_from_their_month() {
         remaining: 10_000_00,
         rate_ppm: Some(60_000),
         extras,
+        balance_date: String::new(),
+        start_date: String::new(),
     };
     let without = history_from(input(vec![]));
     let with = history_from(input(vec![LoanExtraPayment {
@@ -336,4 +340,135 @@ fn extra_repayments_are_stored_checked_and_cleared() {
     );
     v.set_loan_extra_payments(loan, vec![]).unwrap();
     assert!(v.loan_extra_payments(loan).unwrap().is_empty());
+}
+
+#[test]
+fn an_interest_amount_or_a_label_without_number_is_no_rate() {
+    assert_eq!(rate_in_text("Sollzinsen 12,34 EUR"), None);
+    assert_eq!(rate_in_text("Ende der Sollzinsbindung 2031"), None);
+    assert_eq!(
+        rate_in_text("Zinssatz siehe Vertrag vom Mai; Sollzinssatz 2,15%"),
+        Some(21_500)
+    );
+    assert_eq!(
+        rate_in_text("Sollzinsen 12,34 EUR Sollzins. 2,1500"),
+        Some(21_500)
+    );
+}
+
+#[test]
+fn a_refund_lowers_its_month_and_keeps_the_rate() {
+    // 12 000,00 at 6 %: January paid, refunded and paid again, February paid
+    let plain = hist(
+        vec![pay("2026-02-27", 300_00), pay("2026-01-30", 300_00)],
+        Some(12_000_00),
+        11_400_00,
+        Some(60_000),
+    );
+    let refunded = hist(
+        vec![
+            pay("2026-02-27", 300_00),
+            pay("2026-01-30", 300_00),
+            pay("2026-01-29", -300_00),
+            pay("2026-01-28", 300_00),
+        ],
+        Some(12_000_00),
+        11_400_00,
+        Some(60_000),
+    );
+    assert_eq!(refunded.paid_cents, 600_00);
+    assert_eq!(refunded.interest_cents, plain.interest_cents);
+    assert_eq!(refunded.principal_cents, plain.principal_cents);
+}
+
+#[test]
+fn an_extra_after_the_balance_date_is_not_in_the_bank_balance() {
+    let p = vec![pay("2026-02-27", 300_00), pay("2026-01-30", 300_00)];
+    let input = |balance_date: &str| HistoryInput {
+        payments: p.clone(),
+        original: Some(12_000_00),
+        remaining: 9_000_00,
+        rate_ppm: Some(60_000),
+        extras: vec![LoanExtraPayment {
+            date: "2026-03-15".into(),
+            amount_cents: 1_000_00,
+        }],
+        balance_date: balance_date.into(),
+        start_date: String::new(),
+    };
+    let before = history_from(input("2026-02-28"));
+    let after = history_from(input("2026-03-31"));
+    assert_eq!(before.extras_cents, 1_000_00);
+    assert_eq!(
+        before.extra_principal_cents.unwrap() - after.extra_principal_cents.unwrap(),
+        1_000_00
+    );
+}
+
+#[test]
+fn rates_that_start_long_after_the_loan_give_no_split() {
+    let p = vec![pay("2026-06-30", 300_00), pay("2026-05-29", 300_00)];
+    let input = |start: &str| HistoryInput {
+        payments: p.clone(),
+        original: Some(12_000_00),
+        remaining: 10_000_00,
+        rate_ppm: Some(60_000),
+        extras: Vec::new(),
+        balance_date: String::new(),
+        start_date: start.into(),
+    };
+    // the account's first booking in March: rates from May are in time
+    assert!(history_from(input("2026-03-02")).interest_cents.is_some());
+    // first booking in January: the debt repaid before May is unknown
+    let late = history_from(input("2026-01-05"));
+    assert_eq!(late.interest_cents, None);
+    assert_eq!(late.principal_cents, None);
+    assert_eq!(late.paid_cents, 600_00);
+}
+
+#[test]
+fn extra_repayments_merge_into_a_vault_that_has_none() {
+    let (v, _dir) = temp_vault();
+    seed(&v);
+    let loan = bank_loan(&v);
+    let other_dir = crate::test_support::TempDir::new("girocrab-extras");
+    let other = other_dir.join("other.db");
+    {
+        let o = rusqlite::Connection::open(&other).unwrap();
+        o.execute_batch(
+            "CREATE TABLE loan_extra_repayments (account_id INTEGER PRIMARY KEY, entries TEXT NOT NULL DEFAULT '', updated_ms INTEGER NOT NULL DEFAULT 0);",
+        )
+        .unwrap();
+        o.execute(
+            "INSERT INTO loan_extra_repayments(account_id, entries, updated_ms) VALUES (7, '2026-01-31=100000', 5)",
+            [],
+        )
+        .unwrap();
+    }
+    let db = v.db().unwrap();
+    assert!(!crate::schema::has_table(&db, "main", "loan_extra_repayments").unwrap());
+    db.execute(
+        "ATTACH DATABASE ?1 AS other KEY ''",
+        [other.to_str().unwrap()],
+    )
+    .unwrap();
+    let map: std::collections::HashMap<i64, i64> = [(7, loan)].into();
+    super::merge_attached(&db, &map).unwrap();
+    let theirs: i64 = db
+        .query_row(
+            "SELECT count(*) FROM other.loan_extra_repayments WHERE account_id = ?1",
+            [loan],
+            |r| r.get(0),
+        )
+        .unwrap();
+    db.execute("DETACH DATABASE other", []).unwrap();
+    drop(db);
+    assert_eq!(theirs, 0);
+    assert_eq!(
+        v.loan_extra_payments(loan).unwrap(),
+        vec![LoanExtraPayment {
+            date: "2026-01-31".into(),
+            amount_cents: 1_000_00
+        }]
+    );
 }
