@@ -25761,17 +25761,6 @@
         }
       }
     },
-    "Klassifizierung bearbeiten" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Edit classification"
-          }
-        }
-      }
-    },
     "Klassifizierung konnte nicht geladen werden" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -37155,6 +37144,17 @@
         }
       }
     },
+    "Stammdaten bearbeiten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit master data"
+          }
+        }
+      }
+    },
     "Stand" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39170,6 +39170,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Theatre"
+          }
+        }
+      }
+    },
+    "Tickersymbol" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ticker symbol"
+          }
+        }
+      }
+    },
+    "Tickersymbol kopieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy ticker symbol"
           }
         }
       }
@@ -45721,6 +45743,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "e.g. 4.99"
+          }
+        }
+      }
+    },
+    "z. B. 4I1.DE, leer = keins" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "e.g. 4I1.DE, empty = none"
           }
         }
       }

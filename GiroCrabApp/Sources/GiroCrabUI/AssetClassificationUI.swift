@@ -193,6 +193,18 @@ struct ClassificationEditRequest: Identifiable {
         self.entries = entries.filter { $0.classification.securityKey.map { seen.insert($0).inserted } ?? false }
     }
 }
+/// The ticker field of the sheet. It remembers what it was filled with: only the user's own edit
+/// is written back, never a value an iCloud merge has replaced meanwhile. The core validates.
+struct TickerDraft {
+    var text: String
+    private let loaded: String
+    init(_ stored: String = "") { text = stored; loaded = stored }
+    var change: String? {
+        let typed = text.trimmingCharacters(in: .whitespaces)
+        return typed == loaded ? nil : typed
+    }
+}
+
 struct AssetClassificationSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -200,6 +212,7 @@ struct AssetClassificationSheet: View {
     @State private var index = 0
     @State private var asset = ""
     @State private var instrument = ""
+    @State private var ticker = TickerDraft()
     @State private var busy = false
     @State private var saved = false
     @State private var error: String?
@@ -209,6 +222,13 @@ struct AssetClassificationSheet: View {
     private var hasNext: Bool { index + 1 < request.entries.count }
     // an explicit "unclassified" from an older state reads as automatic: both mean "not assigned"
     private var initialAsset: String { current.assetClassSource == .user && current.assetClass != .unclassified ? current.assetClass.key : "" }
+    /// The ISIN a ticker symbol can be kept for: a security (key `isin:…`), not a Sachwert or a
+    /// directly held coin.
+    static func tickerIsin(_ c: AssetClassification) -> String? {
+        guard let key = c.securityKey, key.hasPrefix("isin:") else { return nil }
+        return String(key.dropFirst(5))
+    }
+    private var tickerIsin: String? { Self.tickerIsin(current) }
     private var initialInstrument: String { current.instrumentSource == .user && current.instrument != .unclassified ? current.instrument.key : "" }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -230,6 +250,11 @@ struct AssetClassificationSheet: View {
                 Picker("Instrument", selection: $instrument) {
                     Text("Automatisch").tag("")
                     ForEach(InstrumentKind.assignable, id: \.key) { Text($0.title).tag($0.key) }
+                }
+                if tickerIsin != nil {
+                    TextField("Tickersymbol", text: $ticker.text, prompt: Text("z. B. 4I1.DE, leer = keins"))
+                        .autocorrectionDisabled()
+                        .sensitive()
                 }
                 LabeledContent("Aktuelle Anlageklasse", value: Self.state(current.assetClass.title, current.assetClassSource))
                 LabeledContent("Aktuelles Instrument", value: Self.state(current.instrument.title, current.instrumentSource))
@@ -263,23 +288,28 @@ struct AssetClassificationSheet: View {
     private static func state(_ value: String, _ source: ClassificationSource) -> String {
         source == .unknown ? value : value + " · " + source.title
     }
-    private func load() { asset = initialAsset; instrument = initialInstrument; error = nil }
+    private func load() { asset = initialAsset; instrument = initialInstrument; ticker = TickerDraft(tickerIsin.flatMap { model.ticker(for: $0) } ?? ""); error = nil }
     private func save(advance: Bool) {
         guard let pin, let key = current.securityKey else { return }
         let assetChanged = asset != initialAsset, instrumentChanged = instrument != initialInstrument
+        let newTicker = ticker.change
+        let changedTicker = newTicker == nil ? nil : tickerIsin
         let chosenAsset = AssetClass.assignable.first { $0.key == asset }
         let chosenInstrument = InstrumentKind.assignable.first { $0.key == instrument }
         busy = true
         Task {
             do {
                 try await pin.run { vault in
+                    // first: a rejected symbol saves nothing
+                    if let changedTicker, let newTicker { try vault.setSecuritySymbol(isin: changedTicker, symbol: newTicker) }
                     if assetChanged { try vault.setAssetClassOverride(securityKey: key, value: chosenAsset) }
                     if instrumentChanged { try vault.setInstrumentOverride(securityKey: key, value: chosenInstrument) }
                 }
                 await pin.checkpoint()
+                if model.isCurrent(pin), changedTicker != nil { model.reloadSecuritySymbols() }
                 // only the classification changed: the views that show it reload on this counter
                 if model.isCurrent(pin), assetChanged || instrumentChanged { model.assetClassificationVersion += 1 }
-                saved = saved || assetChanged || instrumentChanged
+                saved = saved || assetChanged || instrumentChanged || changedTicker != nil
                 if advance && hasNext { index += 1; load() } else { dismiss() }
             } catch { self.error = describe(error) }
             busy = false

@@ -20,6 +20,7 @@ extension AppModel {
         let all = Perf.signposter.beginInterval("reloadAll")
         defer { Perf.signposter.endInterval("reloadAll", all) }
         reloadAccounts()
+        reloadSecuritySymbols()
         refreshSidebarCounts()
         refreshSalaryCycle()
         refreshRecurring()
@@ -46,6 +47,7 @@ extension AppModel {
         assetClassificationVersion += 1
         merchantSettingsRevision += 1
         reloadAccounts()
+        reloadSecuritySymbols()
         refreshSidebarCounts()
         mirrorDocumentsIfEnabled()
         reloadRules()
