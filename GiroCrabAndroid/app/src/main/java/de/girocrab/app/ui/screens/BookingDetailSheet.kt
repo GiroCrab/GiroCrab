@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -129,6 +130,7 @@ fun BookingDetailSheet(
     state: AppUiState,
     vm: AppViewModel,
     onDismiss: () -> Unit,
+    onEditManualBooking: ((Booking) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val ctx = LocalContext.current
@@ -137,6 +139,13 @@ fun BookingDetailSheet(
     val sepa = remember(booking.purpose) { parseSepaFields(booking.purpose) }
     // #3148: eine Kategorie auf einer Splitbuchung entfernt die Teile. Erst nachfragen.
     var pendingSplitCategory by remember(booking.id) { mutableStateOf<PendingSplitCategory?>(null) }
+    // 4.5a: Gegenpartei/Verwendungszweck korrigieren (iOS `TextEditButton`).
+    var textEditing by remember(booking.id) { mutableStateOf(false) }
+    var draftCounterparty by remember(booking.id) { mutableStateOf(booking.counterparty) }
+    var draftPurpose by remember(booking.id) { mutableStateOf(booking.purpose) }
+    // 4.5b: Bearbeiten/Löschen nur für Offline-Konten, nicht archiviert (iOS `isManuallyEditable`).
+    var confirmDelete by remember(booking.id) { mutableStateOf(false) }
+    val manuallyEditable = vm.isManuallyEditable(booking)
     val chooseCategory: (String?) -> Unit = { id ->
         // Die Sheet-Buchung ist der Ursprungsstand; nach dem Speichern einer Aufteilung steht
         // der aktuelle Stand im ViewModel (#3471 review).
@@ -192,14 +201,14 @@ fun BookingDetailSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        if (masked) "•" else booking.counterparty.trim().take(1).uppercase().ifBlank { "?" },
+                        if (masked) "•" else bookingInitial(booking),
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
             Column {
                 Text(
-                    if (masked) "••••••" else booking.counterparty.ifBlank { "Unbekannt" },
+                    if (masked) "••••••" else bookingDetailTitle(booking),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -226,6 +235,40 @@ fun BookingDetailSheet(
                     label = { Text(if (booking.checked) "Geprüft" else "Als geprüft markieren") },
                     leadingIcon = { Icon(Icons.Filled.Check, null, Modifier.size(16.dp)) },
                 )
+            }
+            if (manuallyEditable) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onEditManualBooking?.invoke(booking) },
+                        enabled = onEditManualBooking != null,
+                    ) {
+                        Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Buchung bearbeiten")
+                    }
+                    OutlinedButton(onClick = { confirmDelete = true }) {
+                        Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Löschen")
+                    }
+                }
+                if (confirmDelete) {
+                    AlertDialog(
+                        onDismissRequest = { confirmDelete = false },
+                        title = { Text("Buchung löschen?") },
+                        text = { Text("Die Buchung wird gelöscht; der Kontosaldo wird neu berechnet.") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                confirmDelete = false
+                                vm.deleteManualBooking(booking.id)
+                                onDismiss()
+                            }) { Text("Löschen") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmDelete = false }) { Text("Abbrechen") }
+                        },
+                    )
+                }
             }
             transferCause?.let { cause ->
                 TransferBanner(
@@ -267,6 +310,9 @@ fun BookingDetailSheet(
                     DetailRow("Buchungsdatum", booking.bookingDate.format(LongDate))
                     DetailRow("Valuta", booking.valueDate.format(LongDate))
                     DetailRow("Buchungsart", if (booking.amountCents >= 0) "Gutschrift" else "Lastschrift / Zahlung")
+                    if (booking.counterparty.isNotBlank() && booking.counterparty != bookingDetailTitle(booking)) {
+                        DetailRow("Gegenpartei", booking.counterparty, masked)
+                    }
                     (sepa.endToEnd ?: booking.reference)?.let { DetailRow("End-to-End-Referenz", it, masked) }
                     sepa.mandate?.let { DetailRow("Mandatsreferenz", it, masked) }
                     sepa.creditorId?.let { DetailRow("Gläubiger-ID", it, masked) }
@@ -274,11 +320,41 @@ fun BookingDetailSheet(
             }
 
             Column {
-                Text("Verwendungszweck", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Verwendungszweck",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    IconButton(onClick = {
+                        draftCounterparty = booking.counterparty
+                        draftPurpose = booking.purpose
+                        textEditing = true
+                    }) {
+                        Icon(Icons.Filled.Edit, contentDescription = "Text bearbeiten")
+                    }
+                }
                 Text(
                     if (masked) "••••••••••••" else sepa.purpose.ifBlank { "–" },
                     style = MaterialTheme.typography.bodyMedium,
                 )
+            }
+
+            // iOS `RawDataCard` (BookingDetailView.swift): der Buchungstext ist eine zusätzliche
+            // lesende Zeile, nie ein eigenes Eingabefeld — korrigiert werden Gegenpartei und Zweck.
+            if (booking.bookingText.isNotBlank()) {
+                Column {
+                    Text(
+                        "Buchungstext",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        if (masked) "••••••••••••" else booking.bookingText,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
             }
 
             HorizontalDivider()
@@ -317,6 +393,48 @@ fun BookingDetailSheet(
                     },
                     dismissButton = {
                         TextButton(onClick = { pendingSplitCategory = null }) { Text("Abbrechen") }
+                    },
+                )
+            }
+
+            if (textEditing) {
+                AlertDialog(
+                    onDismissRequest = { textEditing = false },
+                    title = { Text("Text bearbeiten") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Gegenpartei",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = if (masked) "••••••" else draftCounterparty,
+                                onValueChange = { if (!masked) draftCounterparty = it },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                "Verwendungszweck",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = if (masked) "••••••" else draftPurpose,
+                                onValueChange = { if (!masked) draftPurpose = it },
+                                minLines = 3,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            vm.updateTransactionText(booking.id, draftCounterparty, draftPurpose)
+                            textEditing = false
+                        }) { Text("Speichern") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { textEditing = false }) { Text("Abbrechen") }
                     },
                 )
             }

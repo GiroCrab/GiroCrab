@@ -10,6 +10,7 @@ import android.os.Looper
 import de.girocrab.app.MainActivity
 import de.girocrab.app.security.CoreRecurringSeries
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.CoreTagTotal
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
 import java.io.File
@@ -36,6 +37,7 @@ import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.TransactionSplit as CoreSplit
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
+import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -131,6 +133,49 @@ class AppViewModelWriteTest {
             restorePassword = password
         }
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long) = 0L
+        override fun renameAccount(accountId: Long, name: String) = write("renameAccount($accountId, $name)")
+        override fun setAccountOwner(accountId: Long, owner: String) = write("setAccountOwner($accountId, $owner)")
+        override fun setAccountIban(accountId: Long, iban: String) = write("setAccountIban($accountId, $iban)")
+        override fun setAccountIncludeInTotal(accountId: Long, include: Boolean) =
+            write("setAccountIncludeInTotal($accountId, $include)")
+        override fun setAccountNote(accountId: Long, note: String) = write("setAccountNote($accountId, $note)")
+        override fun setAccountColor(accountId: Long, colorHex: String?) = write("setAccountColor($accountId, $colorHex)")
+        override fun setAccountArchived(accountId: Long, archived: Boolean) = write("setAccountArchived($accountId, $archived)")
+        override fun setAccountKind(accountId: Long, kind: uniffi.girocrab_core.AccountKind) =
+            write("setAccountKind($accountId, $kind)")
+        override fun setAccountOpeningBalance(accountId: Long, cents: Long?, date: String) =
+            write("setAccountOpeningBalance($accountId, $cents, $date)")
+        override fun correctOfflineBalance(accountId: Long, targetCents: Long): Long? {
+            write("correctOfflineBalance($accountId, $targetCents)")
+            return 7L
+        }
+
+        // 4.5b: manuelle Buchungen. Die Argumente landen vollständig im Aufrufprotokoll.
+        var offlineIds: List<Long> = emptyList()
+
+        override fun listOfflineAccountIds(): List<Long> = offlineIds
+
+        override fun saveManualBooking(
+            accountId: Long,
+            bookingId: Long?,
+            setup: CoreManualBookingSetup,
+        ): Long {
+            val args = listOf(
+                accountId.toString(),
+                bookingId?.toString() ?: "null",
+                setup.bookingDate,
+                setup.amountCents.toString(),
+                setup.counterparty,
+                setup.purpose,
+                setup.categoryId?.toString() ?: "null",
+                setup.note,
+            )
+            write("saveManualBooking(" + args.joinToString(", ") + ")")
+            return 99L
+        }
+
+        override fun deleteManualBooking(bookingId: Long) =
+            write("deleteManualBooking($bookingId)")
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun =
             throw UnsupportedOperationException("Überweisungen laufen hier nicht über den Kern")
 
@@ -153,10 +198,20 @@ class AppViewModelWriteTest {
             write("setTransactionCategory($bookingId, ${categoryId ?: "null"})")
         override fun replaceSplitWithCategory(bookingId: Long, categoryId: Long?) =
             write("replaceSplitWithCategory($bookingId, ${categoryId ?: "null"})")
-        override fun updateTransactionNote(bookingId: Long, note: String) =
-            write("updateTransactionNote($bookingId, $note)")
+        override fun updateTransactionNote(bookingId: Long, note: String) = write("updateTransactionNote($bookingId, $note)")
         override fun setTransactionChecked(bookingId: Long, checked: Boolean) =
             write("setTransactionChecked($bookingId, $checked)")
+        override fun updateTransactionText(bookingId: Long, counterparty: String, purpose: String) =
+            write("updateTransactionText($bookingId, $counterparty, $purpose)")
+        override fun setCheckedForIds(ids: List<Long>, checked: Boolean) =
+            write("setCheckedForIds(${ids.joinToString()}, $checked)")
+        override fun setCheckedForFilter(
+            filter: uniffi.girocrab_core.BookingFilter,
+            checked: Boolean,
+        ): List<Long> {
+            write("setCheckedForFilter($checked)")
+            return emptyList()
+        }
         override fun setBookingTags(bookingId: Long, tagIds: List<Long>) =
             write("setBookingTags($bookingId, ${tagIds.joinToString()})")
 
@@ -169,6 +224,11 @@ class AppViewModelWriteTest {
 
         var splitRows: List<CoreSplit> = emptyList()
         override fun listTransactionSplits(bookingId: Long): List<CoreSplit> = splitRows
+
+        // Der Analyse-Ladepfad fragt auch Tag-Summen ab (#3148); der Fake liefert bewusst keine,
+        // damit die Cashflow-/Kategorie-Assertions unabhängig davon bleiben.
+        override fun tagTotals(from: String?, to: String?, accountIds: List<Long>): List<CoreTagTotal> =
+            emptyList()
         override fun createTag(name: String, colorHex: String) = write("createTag($name, $colorHex)")
         override fun deleteTag(tagId: Long) = write("deleteTag($tagId)")
 
@@ -177,6 +237,11 @@ class AppViewModelWriteTest {
         override fun mergeTagInto(sourceId: Long, targetId: Long) = write("mergeTagInto($sourceId, $targetId)")
 
         override fun setTagColor(tagId: Long, colorHex: String) = write("setTagColor($tagId, $colorHex)")
+
+        override fun reorderTags(ids: List<Long>) = write("reorderTags(${ids.joinToString()})")
+
+        override fun reorderCategories(parentId: Long?, ids: List<Long>) =
+            write("reorderCategories(${parentId ?: "null"}, ${ids.joinToString()})")
 
         override fun ignoreRecurring(seriesKey: String) = write("ignoreRecurring($seriesKey)")
 
@@ -473,6 +538,18 @@ class AppViewModelWriteTest {
             return flowResult
         }
 
+        /** Kategorie-/tag-gefilterte Kernabfrage für die Teilbetragsanzeige der Splitbuchung (#3148); Lesepfad, eigene Liste. */
+        val shownQueries = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var shownResult: Map<Long, Long> = emptyMap()
+        override fun splitShownCents(
+            accountIds: List<Long>,
+            categoryId: Long?,
+            tagId: Long?,
+        ): Map<Long, Long> {
+            shownQueries += "splitShownCents($accountIds, $categoryId, $tagId)"
+            return shownResult
+        }
+
         override fun cashflowByPeriod(
             granularity: CorePeriodGranularity,
             count: Int,
@@ -702,6 +779,64 @@ class AppViewModelWriteTest {
         assertTrue("the core's reason is part of the message: $error", error.contains("Schreibfehler im Test"))
         assertEquals("no reload after a failed write", 0, vault.reloads)
         assertFalse(vm.state.value.saving)
+    }
+
+    /** 4.5a, iOS `updateText`: Gegenpartei und Verwendungszweck gehen an den Kern, nicht in den Snapshot. */
+    @Test
+    fun theTextCorrectionReachesTheCoreAndTheScreenShowsTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault(
+            answer = {
+                VaultSnapshot(
+                    bookings = listOf(booking().copy(counterparty = "Kern", purpose = "Kern-Zweck")),
+                )
+            },
+        )
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.updateTransactionText("7", "Korrektur", "Neuer Zweck")
+        await(vm)
+
+        assertEquals(listOf("updateTransactionText(7, Korrektur, Neuer Zweck)"), vault.calls)
+        assertEquals("one reload after the write", 1, vault.reloads)
+        val stored = vm.state.value.data.bookings.single()
+        assertEquals("the core's answer, not the local edit", "Kern", stored.counterparty)
+        assertEquals("Kern-Zweck", stored.purpose)
+        assertNull(vm.state.value.error)
+        assertFalse(vm.state.value.saving)
+    }
+
+    /** 4.5a: „Alle als gelesen“ schreibt genau die sichtbaren Ids; die Rücknahme dieselben wieder auf ungeprüft. */
+    @Test
+    fun markAllCheckedWritesTheVisibleIdsAndUndoRestoresThem() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(
+            VaultSnapshot(
+                bookings = listOf(
+                    booking(id = "7", checked = false),
+                    booking(id = "9", checked = false),
+                ),
+            ),
+            vault,
+        )
+
+        vm.markAllChecked(listOf("7", "9"))
+        await(vm)
+
+        assertEquals(listOf("setCheckedForIds(7, 9, true)"), vault.calls)
+        assertEquals("die Snackbar merkt sich die geänderten Ids", listOf("7", "9"), vm.state.value.undoCheckedIds)
+        assertEquals("one reload after the write", 1, vault.reloads)
+
+        vm.undoMarkAllChecked()
+        await(vm)
+
+        assertEquals(
+            listOf("setCheckedForIds(7, 9, true)", "setCheckedForIds(7, 9, false)"),
+            vault.calls,
+        )
+        assertTrue("nach der Rücknahme nichts mehr zurückzunehmen", vm.state.value.undoCheckedIds.isEmpty())
+        assertEquals("auch die Rücknahme liest den Kern neu", 2, vault.reloads)
     }
 
     /**
@@ -1502,14 +1637,214 @@ class AppViewModelWriteTest {
         assertEquals(FlowTotals(incomeCents = 250_00, expenseCents = 40_00), vm.state.value.flowTotals)
     }
 
+    /** #3148: eine Kategorieabfrage an den Kern liefert den `shown_cents`-Betrag des Splitteils. */
+    @Test
+    fun aCategoryFilteredCoreQuerySuppliesTheShownCentsOfTheMatchingPart() {
+        val vm = AppViewModel()
+        val account = Account(
+            id = "1", groupId = "g", bankName = "Bank", name = "Giro", iban = null,
+            kind = AccountKind.Giro, balanceCents = 10_000,
+        )
+        val split = Booking(
+            id = "7", accountId = "1", bookingDate = LocalDate.parse("2026-11-02"),
+            amountCents = -15_000, counterparty = "Markt", purpose = "Einkauf",
+            splits = listOf(
+                SplitPart(categoryId = "5", amountCents = -5_000),
+                SplitPart(categoryId = "6", amountCents = -10_000),
+            ),
+        )
+        val snapshot = VaultSnapshot(accounts = listOf(account), bookings = listOf(split))
+        val vault = RecordingVault().apply { shownResult = mapOf(7L to -5_000L) }
+        vm.adoptOwnVault(snapshot, vault)
+
+        vm.setFilter(BookingFilter(categoryId = "5"))
+        runBlocking { vm.splitShownLoad?.join() }
+
+        assertEquals(
+            "the core saw the scoped account and the category",
+            listOf("splitShownCents([1], 5, null)"),
+            vault.shownQueries.toList(),
+        )
+        assertEquals(mapOf("7" to -5_000L), vm.state.value.splitShownCents)
+        assertEquals(-5_000L, AppViewModel.filterBookings(vm.state.value).single().shownCents)
+    }
+
+    /** #3148: auch ein Tag-Filter grenzt die Teile im Kern ein und trägt dessen `shown_cents`. */
+    @Test
+    fun aTagFilteredCoreQuerySuppliesTheShownCentsOfTheMatchingPart() {
+        val vm = AppViewModel()
+        val account = Account(
+            id = "1", groupId = "g", bankName = "Bank", name = "Giro", iban = null,
+            kind = AccountKind.Giro, balanceCents = 10_000,
+        )
+        val split = Booking(
+            id = "7", accountId = "1", bookingDate = LocalDate.parse("2026-11-02"),
+            amountCents = -15_000, counterparty = "Markt", purpose = "Einkauf",
+            tagIds = setOf("9"),
+            splits = listOf(
+                SplitPart(categoryId = "5", amountCents = -5_000),
+                SplitPart(categoryId = "6", amountCents = -10_000),
+            ),
+        )
+        val snapshot = VaultSnapshot(accounts = listOf(account), bookings = listOf(split))
+        val vault = RecordingVault().apply { shownResult = mapOf(7L to -10_000L) }
+        vm.adoptOwnVault(snapshot, vault)
+
+        vm.setFilter(BookingFilter(tagId = "9"))
+        runBlocking { vm.splitShownLoad?.join() }
+
+        assertEquals(
+            "the core saw the scoped account and the tag",
+            listOf("splitShownCents([1], null, 9)"),
+            vault.shownQueries.toList(),
+        )
+        assertEquals(-10_000L, AppViewModel.filterBookings(vm.state.value).single().shownCents)
+    }
+
+    /** #3148: ohne Kategorie/Tag fragt die App nicht, und ein Reset leert den Kernwert wieder. */
+    @Test
+    fun withoutCategoryOrTagFilterNoSplitBadgeQueryRuns() {
+        val vm = AppViewModel()
+        val account = Account(
+            id = "1", groupId = "g", bankName = "Bank", name = "Giro", iban = null,
+            kind = AccountKind.Giro, balanceCents = 10_000,
+        )
+        val split = Booking(
+            id = "7", accountId = "1", bookingDate = LocalDate.parse("2026-11-02"),
+            amountCents = -15_000, counterparty = "Markt", purpose = "Einkauf",
+            splits = listOf(
+                SplitPart(categoryId = "5", amountCents = -5_000),
+                SplitPart(categoryId = "6", amountCents = -10_000),
+            ),
+        )
+        val snapshot = VaultSnapshot(accounts = listOf(account), bookings = listOf(split))
+        val vault = RecordingVault().apply { shownResult = mapOf(7L to -5_000L) }
+        vm.adoptOwnVault(snapshot, vault)
+
+        vm.setFilter(BookingFilter(from = LocalDate.parse("2026-11-01")))
+        runBlocking { vm.splitShownLoad?.join() }
+        assertTrue("a date filter alone leaves the split parts untouched", vault.shownQueries.isEmpty())
+        assertNull(vm.state.value.splitShownCents)
+
+        vm.setFilter(BookingFilter(categoryId = "5"))
+        runBlocking { vm.splitShownLoad?.join() }
+        assertEquals(mapOf("7" to -5_000L), vm.state.value.splitShownCents)
+
+        vm.resetFilter()
+        runBlocking { vm.splitShownLoad?.join() }
+        assertEquals(1, vault.shownQueries.size)
+        assertNull(vm.state.value.splitShownCents)
+        assertNull(AppViewModel.filterBookings(vm.state.value).single().shownCents)
+    }
+
+    // ---- 4.5b: manuelle Buchungen auf Offline-Konten -------------------------------------------
+
+    private fun offlineAccount(id: String = "7", name: String = "Kasse", archived: Boolean = false) =
+        Account(
+            id = id, groupId = "g", bankName = "", name = name, iban = null,
+            kind = AccountKind.Cash, balanceCents = 10_000, archived = archived,
+        )
+
+    /** Eine neue Buchung geht mit `booking_id = None`, Datum und vorzeichenbehaftetem Cent-Betrag an den Kern. */
+    @Test
+    fun manualBookingIsCreatedThroughTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply { offlineIds = listOf(7) }
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(offlineAccount())), vault)
+        runBlocking { vm.offlineAccountsLoad?.join() }
+
+        vm.saveManualBooking("7", null, "2026-12-01", -12_50, "Bäcker", "Brötchen", "5", "Notiz")
+        await(vm)
+
+        assertEquals(
+            listOf("saveManualBooking(7, null, 2026-12-01, -1250, Bäcker, Brötchen, 5, Notiz)"),
+            vault.calls,
+        )
+    }
+
+    /** Bearbeiten schickt die Buchungs-Id als `Some(id)` und einen positiven Betrag unverändert durch. */
+    @Test
+    fun manualBookingEditSendsTheBookingId() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply { offlineIds = listOf(7) }
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(offlineAccount())), vault)
+        runBlocking { vm.offlineAccountsLoad?.join() }
+
+        vm.saveManualBooking("7", "42", "2026-12-02", 50_00, "Arbeitgeber", "Lohn", null, "Danke")
+        await(vm)
+
+        assertEquals(
+            listOf("saveManualBooking(7, 42, 2026-12-02, 5000, Arbeitgeber, Lohn, null, Danke)"),
+            vault.calls,
+        )
+    }
+
+    /** Löschen geht an `delete_manual_booking`; der Kern rechnet den Saldo danach selbst neu. */
+    @Test
+    fun manualBookingDeleteGoesThroughTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply { offlineIds = listOf(7) }
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(offlineAccount())), vault)
+        runBlocking { vm.offlineAccountsLoad?.join() }
+
+        vm.deleteManualBooking("42")
+        await(vm)
+
+        assertEquals(listOf("deleteManualBooking(42)"), vault.calls)
+    }
+
+    /** Ohne optimistischen Wert: scheitert der Kern, bleibt die Buchungsliste leer und der Fehler steht da. */
+    @Test
+    fun aFailedManualBookingShowsNoOptimisticEntry() {
+        val vm = AppViewModel()
+        val vault = RecordingVault(failOn = "saveManualBooking").apply { offlineIds = listOf(7) }
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(offlineAccount())), vault)
+        runBlocking { vm.offlineAccountsLoad?.join() }
+
+        vm.saveManualBooking("7", null, "2026-12-01", -12_50, "Bäcker", "Brötchen", null, "")
+        await(vm)
+
+        assertTrue("kein optimistischer Eintrag", vm.state.value.data.bookings.isEmpty())
+        assertNotNull("der Fehler des Kerns ist sichtbar", vm.state.value.error)
+    }
+
+    /** 4.5b: Nur nicht archivierte Offline-Konten bieten den Editor; Bankkonten und Archiv nicht. */
+    @Test
+    fun manualBookingEditorIsOfferedOnlyForLiveOfflineAccounts() {
+        val online = Account(
+            id = "42", groupId = "g", bankName = "Bank", name = "Giro", iban = "DE00",
+            kind = AccountKind.Giro, balanceCents = 0, connectionId = 5,
+        )
+        val archived = offlineAccount(id = "7", archived = true)
+        val live = offlineAccount(id = "8", name = "Bargeld")
+        val snapshot = VaultSnapshot(accounts = listOf(online, archived, live))
+        val ids = setOf(7L, 8L)
+
+        assertEquals(
+            listOf("8"),
+            manualBookingAccounts(snapshot, ids).map { it.id },
+        )
+        assertFalse(canEditManualBooking(booking(id = "1", accountId = "42"), snapshot, ids))
+        assertFalse(canEditManualBooking(booking(id = "2", accountId = "7"), snapshot, ids))
+        assertTrue(canEditManualBooking(booking(id = "3", accountId = "8"), snapshot, ids))
+
+        // Auch das ViewModel blendet den Einstieg ohne Offline-Konten aus.
+        val vm = AppViewModel()
+        vm.adoptOwnVault(snapshot, RecordingVault())
+        runBlocking { vm.offlineAccountsLoad?.join() }
+        assertFalse("ohne gelesene Offline-Ids kein Einstieg", vm.canAddManualBooking())
+        assertFalse(vm.isManuallyEditable(booking(id = "3", accountId = "8")))
+    }
+
     private fun booking(
         id: String = "7",
+        accountId: String = "1",
         categoryId: String? = null,
         checked: Boolean = true,
         splits: List<SplitPart> = emptyList(),
     ) = Booking(
         id = id,
-        accountId = "1",
+        accountId = accountId,
         bookingDate = LocalDate.parse("2026-11-02"),
         amountCents = -12_34,
         counterparty = "Kiosk",
@@ -2337,6 +2672,128 @@ class AppViewModelWriteTest {
             vault.calls.filter { it.startsWith("setCategoryBudget") },
         )
     }
+    /** 4.2: nur geänderte Kontostammdaten gehen zum Kern, getrimmt wie in iOS. */
+    @Test
+    fun accountDetailsWriteOnlyChangedFieldsToTheCore() {
+        val account = Account(
+            id = "42", groupId = "1", bankName = "Bank", name = "Giro",
+            iban = "DE00", kind = AccountKind.Giro, balanceCents = 0,
+            holder = "Hans", includeInTotal = true,
+        )
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = { VaultSnapshot(accounts = listOf(account)) })
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account)), vault)
+
+        vm.saveAccountDetails(account, "  Giro neu  ", " Hans ", "DE00", false)
+        await(vm)
+
+        assertEquals(
+            listOf("renameAccount(42, Giro neu)", "setAccountIncludeInTotal(42, false)"),
+            vault.calls.filter {
+                it.startsWith("renameAccount") || it.startsWith("setAccountOwner") ||
+                    it.startsWith("setAccountIban") || it.startsWith("setAccountIncludeInTotal")
+            },
+        )
+    }
+
+    /** 4.2: die Demo schreibt nicht in den Kern, sondern ändert nur ihren Snapshot. */
+    @Test
+    fun accountDetailsInDemoStayLocal() {
+        val vm = AppViewModel()
+        // Der Konstruktor startet schon den Demo-Load; ein zweites showDemo() wuerde ihn ersetzen.
+        runBlocking { vm.demoLoad?.join() }
+        val account = vm.state.value.data.accounts.first()
+        val id = account.id
+
+        vm.saveAccountDetails(account, " neu ", account.holder, account.iban ?: "", !account.includeInTotal)
+
+        assertEquals("neu", vm.state.value.data.accounts.first { it.id == id }.name)
+    }
+
+    /** 4.2 Rest: Notiz/Farbe/Art/Archiv gehen in einem Write, Archiv zuletzt. */
+    @Test
+    fun accountMoreDetailsWriteChangedFieldsInOneWrite() {
+        val account = Account(
+            id = "42", groupId = "1", bankName = "Bank", name = "Giro",
+            iban = "DE00", kind = AccountKind.Giro, balanceCents = 0,
+            holder = "Hans", includeInTotal = true, note = "alt",
+        )
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = { VaultSnapshot(accounts = listOf(account)) })
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account)), vault)
+
+        vm.saveAccountAll(
+            account,
+            AccountEditDraft(
+                name = "Giro", owner = "Hans", iban = "DE00", includeInTotal = true,
+                note = "  Notiz  ", colorHex = 0xFF2563EB, archived = true,
+                kind = AccountKind.Savings,
+            ),
+        )
+        await(vm)
+
+        assertEquals(
+            listOf(
+                "setAccountNote(42, Notiz)",
+                "setAccountColor(42, #2563EB)",
+                "setAccountKind(42, SAVINGS)",
+                "setAccountArchived(42, true)",
+            ),
+            vault.calls.filter {
+                it.startsWith("setAccountNote") || it.startsWith("setAccountColor") ||
+                    it.startsWith("setAccountKind") || it.startsWith("setAccountArchived")
+            },
+        )
+    }
+
+    /** 4.2 Salden: das Startsaldo behält sein Datum und wird nur bei Änderung geschrieben. */
+    @Test
+    fun openingBalanceKeepsItsDateAndIsWrittenOnlyWhenChanged() {
+        val account = Account(
+            id = "42", groupId = "1", bankName = "Bank", name = "Giro",
+            iban = "DE00", kind = AccountKind.Cash, balanceCents = 42_00,
+            holder = "", includeInTotal = true, note = "",
+            connectionId = null, balanceDerived = true,
+            openingBalanceCents = 10_00, openingBalanceDate = "2026-01-01",
+        )
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = { VaultSnapshot(accounts = listOf(account)) })
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account)), vault)
+
+        vm.saveAccountAll(
+            account,
+            AccountEditDraft(
+                name = "Giro", owner = "", iban = "DE00", includeInTotal = true,
+                note = "", colorHex = account.colorHex, archived = false,
+                kind = AccountKind.Cash, openingCents = 25_00,
+            ),
+        )
+        await(vm)
+
+        assertEquals(
+            listOf("setAccountOpeningBalance(42, 2500, 2026-01-01)"),
+            vault.calls.filter { it.startsWith("setAccountOpeningBalance") },
+        )
+    }
+
+    /** 4.2 Salden: die Korrektur erzeugt eine Buchung und meldet das sichtbar. */
+    @Test
+    fun offlineCorrectionReportsTheCoreResult() {
+        val account = Account(
+            id = "42", groupId = "1", bankName = "Bank", name = "Bargeld",
+            kind = AccountKind.Cash, balanceCents = 42_00, connectionId = null, iban = null,
+        )
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = { VaultSnapshot(accounts = listOf(account)) })
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account)), vault)
+
+        vm.correctOfflineBalance(account, 50_00)
+        await(vm)
+
+        assertTrue("Korrektur ging zum Kern", "correctOfflineBalance(42, 5000)" in vault.calls)
+        assertEquals("Korrekturbuchung angelegt.", vm.state.value.notice)
+    }
+
     /** #3148: eine Kategorie auf einer Splitbuchung geht über den Kern-Stummel, nicht über den einfachen Pfad. */
     @Test
     fun theCategoryOnASplitBookingReplacesTheSplitInTheCore() {
@@ -2548,6 +3005,74 @@ class AppViewModelWriteTest {
         vault.kpiGate!!.countDown()
         runBlocking { vm.selectionKpiLoad?.join() }
         assertNull("die späte Antwort darf nicht wieder auftauchen", vm.state.value.selectionKpi)
+    }
+
+    /** 4.6a: die Tag-Reihenfolge geht vollständig in einem Kernaufruf; unverändert schreibt nichts. */
+    @Test
+    fun tagOrderIsWrittenAsOneCompleteList() {
+        val tags = listOf(Tag("1", "A"), Tag("2", "B"), Tag("3", "C"))
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = { VaultSnapshot(tags = tags) })
+        vm.adoptOwnVault(VaultSnapshot(tags = tags), vault)
+
+        vm.reorderTags(listOf("1", "3", "2"))
+        await(vm)
+        assertEquals(listOf("reorderTags(1, 3, 2)"), vault.calls)
+
+        // Die unveränderte Reihenfolge schreibt nichts (iOS: ids != tags.map(\.id)).
+        vm.reorderTags(listOf("1", "2", "3"))
+        await(vm)
+        assertEquals(listOf("reorderTags(1, 3, 2)"), vault.calls)
+    }
+
+    /** 4.6a: Geschwister tauschen in einem Kernaufruf; der Parent wird mitgeschickt, nie geändert. */
+    @Test
+    fun categoryOrderSwapsSiblingsAndKeepsTheirParent() {
+        val categories = listOf(
+            Category(id = "1", name = "Essen", parentId = null),
+            Category(id = "10", name = "Mittag", parentId = "1"),
+            Category(id = "11", name = "Abend", parentId = "1"),
+            Category(id = "2", name = "Reisen", parentId = null),
+        )
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = { VaultSnapshot(categories = categories) })
+        vm.adoptOwnVault(VaultSnapshot(categories = categories), vault)
+
+        vm.reorderCategories("1", listOf("11", "10"))
+        await(vm)
+        assertEquals(listOf("reorderCategories(1, 11, 10)"), vault.calls)
+
+        vm.reorderCategories(null, listOf("2", "1"))
+        await(vm)
+        assertEquals(
+            listOf("reorderCategories(1, 11, 10)", "reorderCategories(null, 2, 1)"),
+            vault.calls,
+        )
+    }
+
+    /** 4.6a: eine Liste mit fremden Geschwistern oder unveränderter Reihenfolge geht nicht zum Kern. */
+    @Test
+    fun categoryOrderRejectsForeignSiblingsAndUnchangedOrder() {
+        val categories = listOf(
+            Category(id = "1", name = "Essen", parentId = null),
+            Category(id = "10", name = "Mittag", parentId = "1"),
+            Category(id = "11", name = "Abend", parentId = "1"),
+            Category(id = "2", name = "Reisen", parentId = null),
+        )
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = { VaultSnapshot(categories = categories) })
+        vm.adoptOwnVault(VaultSnapshot(categories = categories), vault)
+
+        // Kategorie 2 ist keine Schwester von 1: würde sie der Kern aufnehmen, wechselte ihr Parent.
+        vm.reorderCategories("1", listOf("10", "2"))
+        await(vm)
+        // Auch unter der obersten Ebene sind 1/2 die Geschwister, 10 gehört nicht dazu.
+        vm.reorderCategories(null, listOf("1", "10"))
+        await(vm)
+        // Unverändert schreibt nichts.
+        vm.reorderCategories("1", listOf("10", "11"))
+        await(vm)
+        assertTrue("kein Kernaufruf: ${vault.calls}", vault.calls.isEmpty())
     }
 
     /** Auswahl per Long-Press/Toggle: hinzufügen und entfernen fragen den Kern neu. */

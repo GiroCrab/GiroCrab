@@ -899,29 +899,7 @@ fn render_booking_rows(win: &MainWindow) {
         (days, insp, idx)
     });
     win.set_days(ModelRc::new(VecModel::from(days)));
-    // Marks only ever cover bookings in the visible list: an account, filter or search change
-    // drops the rest, so the count, the sums and the batch actions use the same selection.
-    win.set_marked_count(with_state(|st| {
-        let visible: std::collections::HashSet<i64> = st
-            .shown
-            .iter()
-            .filter_map(|&i| st.rows.get(i))
-            .map(|r| r.id)
-            .collect();
-        prune_marked(&mut st.marked, &visible);
-        st.marked.len()
-    }) as i32);
-    // Sums of the ticked bookings from the cached rows (#878): no new `list_transactions`.
-    let summary = with_state(|st| {
-        daily::selection_summary(st.rows.iter().filter(|r| st.marked.contains(&r.id)))
-    });
-    let texts = daily::selection_texts(&summary, privacy, money);
-    win.set_selection_summary_visible(summary.count >= 2);
-    win.set_selection_count_text(texts.count.into());
-    win.set_selection_income(texts.income.into());
-    win.set_selection_expense(texts.expense.into());
-    win.set_selection_balance(texts.balance.into());
-    win.set_selection_extra(texts.extra.into());
+    render_selection_summary(win, privacy);
     match inspector {
         Some((i, row, logo, recurring, parts)) => {
             // The note box keeps unsaved typing while the same booking stays selected.
@@ -963,6 +941,32 @@ fn render_booking_rows(win: &MainWindow) {
         }
         None => clear_inspector(win),
     }
+}
+
+fn render_selection_summary(win: &MainWindow, privacy: bool) {
+    // Marks only ever cover bookings in the visible list: an account, filter or search change
+    // drops the rest, so the count, the sums and the batch actions use the same selection.
+    win.set_marked_count(with_state(|st| {
+        let visible: std::collections::HashSet<i64> = st
+            .shown
+            .iter()
+            .filter_map(|&i| st.rows.get(i))
+            .map(|r| r.id)
+            .collect();
+        prune_marked(&mut st.marked, &visible);
+        st.marked.len()
+    }) as i32);
+    // Sums of the ticked bookings from the cached rows (#878): no new `list_transactions`.
+    let summary = with_state(|st| {
+        daily::selection_summary(st.rows.iter().filter(|r| st.marked.contains(&r.id)))
+    });
+    let texts = daily::selection_texts(&summary, privacy, money);
+    win.set_selection_summary_visible(summary.count >= 2);
+    win.set_selection_count_text(texts.count.into());
+    win.set_selection_income(texts.income.into());
+    win.set_selection_expense(texts.expense.into());
+    win.set_selection_balance(texts.balance.into());
+    win.set_selection_extra(texts.extra.into());
 }
 
 /// Hiding the inspector alone keeps the last booking's amounts and part notes in Slint.
@@ -3608,7 +3612,8 @@ fn wire_batch_actions(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>>) {
                     st.marked.insert(id as i64);
                 }
             });
-            render_booking_rows(&win);
+            // Slint updates the row in place. Replacing the list would drop keyboard focus.
+            render_selection_summary(&win, privacy_on(&win));
         });
     }
     {

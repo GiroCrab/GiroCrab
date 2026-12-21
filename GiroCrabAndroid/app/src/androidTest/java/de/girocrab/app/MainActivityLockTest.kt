@@ -262,6 +262,13 @@ private class LockVault(
     }
     override fun updateTransactionNote(bookingId: Long, note: String) = unused("updateTransactionNote")
     override fun setTransactionChecked(bookingId: Long, checked: Boolean) = unused("setTransactionChecked")
+    override fun updateTransactionText(bookingId: Long, counterparty: String, purpose: String) =
+        unused("updateTransactionText")
+    override fun setCheckedForIds(ids: List<Long>, checked: Boolean) = unused("setCheckedForIds")
+    override fun setCheckedForFilter(
+        filter: uniffi.girocrab_core.BookingFilter,
+        checked: Boolean,
+    ): List<Long> = unused("setCheckedForFilter")
     override fun setBookingTags(bookingId: Long, tagIds: List<Long>) = unused("setBookingTags")
     override fun createTag(name: String, colorHex: String) = unused("createTag")
     override fun deleteTag(tagId: Long) = unused("deleteTag")
