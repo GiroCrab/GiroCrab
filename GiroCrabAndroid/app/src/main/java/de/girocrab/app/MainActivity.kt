@@ -37,6 +37,7 @@ import de.girocrab.app.ui.screens.AddBankDialog
 import de.girocrab.app.ui.screens.connector
 import de.girocrab.app.ui.screens.AnalyticsScreen
 import de.girocrab.app.ui.screens.BookingDetailSheet
+import de.girocrab.app.ui.screens.FileImportSheet
 import de.girocrab.app.ui.screens.ManualBookingRequest
 import de.girocrab.app.ui.screens.ManualBookingSheet
 import de.girocrab.app.ui.screens.ImportPasswordDialog
@@ -155,6 +156,19 @@ class MainActivity : FragmentActivity() {
                             launchBackupPicker { restoreLauncher.launch(arrayOf("*/*")) }
                         }
                     },
+                    onImportFile = {
+                        launchFileImportPicker {
+                            fileImportLauncher.launch(
+                                arrayOf(
+                                    "text/*",
+                                    "application/xml",
+                                    "text/csv",
+                                    "text/comma-separated-values",
+                                    "*/*",
+                                ),
+                            )
+                        }
+                    },
                     backupBusy = backup.busy,
                 )
                 GiroCrabIntro(skip = intent?.getBooleanExtra("skip_intro", false) == true)
@@ -188,11 +202,23 @@ class MainActivity : FragmentActivity() {
         vm.stageBackupRestore(uri, applicationContext)
     }
 
+    private val fileImportLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        vm.stageFileImport(uri, applicationContext)
+    }
+
     private fun launchBackupPicker(launch: () -> Unit) {
         try {
             launch()
         } catch (_: ActivityNotFoundException) {
             vm.backupPickerUnavailable()
+        }
+    }
+
+    private fun launchFileImportPicker(launch: () -> Unit) {
+        try {
+            launch()
+        } catch (_: ActivityNotFoundException) {
+            vm.fileImportPickerUnavailable()
         }
     }
 
@@ -231,10 +257,12 @@ fun GiroCrabRoot(
     onLanguage: (String) -> Unit = {},
     onExportBackup: (String) -> Unit = {},
     onRestoreBackup: () -> Unit = {},
+    onImportFile: () -> Unit = {},
     backupBusy: Boolean = false,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val visible by vm.visibleBookings.collectAsStateWithLifecycle()
+    val fileImport by vm.fileImport.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<Booking?>(null) }
     var showSyncLog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
@@ -520,6 +548,7 @@ fun GiroCrabRoot(
                                 navigateTo(MainTab.Portfolio)
                             },
                             onOpenGroups = { showGroups = true },
+                            onImportFile = onImportFile,
                           )
                         }
                         MainTab.Analytics -> AnalyticsScreen(state, vm, onShowBookings = { navigateTo(MainTab.Bookings) })
@@ -566,6 +595,7 @@ fun GiroCrabRoot(
                             onCommitFintsProductId = vm::commitFintsProductId,
                             onExportBackup = onExportBackup,
                             onRestoreBackup = onRestoreBackup,
+                            onImportFile = onImportFile,
                             onStartQuietSync = vm::startQuietSyncAll,
                             onOpenSyncLog = { showSyncLog = true },
                             onSaveSetting = vm::setVaultSetting,
@@ -661,6 +691,18 @@ fun GiroCrabRoot(
             }
         }
         if (showSyncLog) SyncLogSheet(state = state, vm = vm, onDismiss = { showSyncLog = false })
+        if (fileImport.open) {
+            FileImportSheet(
+                importState = fileImport,
+                accounts = state.data.accounts,
+                privacyMode = state.privacyMode,
+                onSelectTarget = vm::selectFileImportTarget,
+                onConfirmImport = { preserveCategories, preserveNotes ->
+                    vm.runFileImport(preserveCategories, preserveNotes)
+                },
+                onDismiss = vm::dismissFileImport,
+            )
+        }
         if (showGroups) {
             AccountGroupsSheet(
                 state = state,
