@@ -8,6 +8,21 @@ import SwiftUI
 
 /// Anpassbare rechte Seitenleiste (#448): order, hiding and the stored form of `InspectorLayout`.
 final class InspectorLayoutTests: XCTestCase {
+    func testDocumentPreviewDoesNotSelectTheFirstAttachment() {
+        var selection = InspectorDocumentSelection()
+        XCTAssertNil(selection.previewID(first: nil))
+        XCTAssertEqual(selection.previewID(first: 7), 7)
+        XCTAssertNil(selection.selectedID)
+        selection.toggle(7)
+        XCTAssertEqual(selection.selectedID, 7)
+        selection.toggle(9)
+        XCTAssertEqual(selection.selectedID, 9)
+        XCTAssertEqual(selection.previewID(first: 7), 9)
+        selection.toggle(9)
+        XCTAssertNil(selection.selectedID)
+        XCTAssertEqual(selection.previewID(first: 7), 7)
+    }
+
     func testStandardShowsEverySectionInDefaultOrder() {
         let layout = InspectorLayout(storageValue: "")
         XCTAssertEqual(layout, .standard)
