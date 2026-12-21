@@ -44,7 +44,49 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import de.girocrab.app.model.Booking
 import de.girocrab.app.model.Category
+
+/** Resolution of active quick-picker target IDs against the current booking snapshot. */
+internal sealed interface CategoryPickerResolution {
+    /** Snapshot is transiently empty (e.g. during reload); keep the sheet state intact. */
+    data object Loading : CategoryPickerResolution
+
+    /** No eligible targets remain and no single newly-split target needs detail confirmation. */
+    data object Empty : CategoryPickerResolution
+
+    /** The sole target became split while the picker was open; route to detail confirmation. */
+    data class RedirectToSplitDetail(val booking: Booking) : CategoryPickerResolution
+
+    /** One or more non-split bookings are eligible for quick categorization. */
+    data class Ready(val targets: List<Booking>) : CategoryPickerResolution
+}
+
+/**
+ * Re-resolves picker targets against the current snapshot so bookings that became split while the
+ * sheet was open are excluded, a single newly split target routes to detail confirmation, and a
+ * transient empty booking list during reload does not close an open sheet.
+ */
+internal fun resolveCategoryPickerTargets(
+    pickerBookingIds: List<String>,
+    bookings: List<Booking>,
+): CategoryPickerResolution {
+    if (pickerBookingIds.isEmpty()) return CategoryPickerResolution.Empty
+    if (bookings.isEmpty()) return CategoryPickerResolution.Loading
+    val idSet = pickerBookingIds.toSet()
+    val matched = bookings.filter { it.id in idSet }
+    val eligible = matched.filter { it.splits.isEmpty() }
+    if (eligible.isNotEmpty()) return CategoryPickerResolution.Ready(eligible)
+    if (pickerBookingIds.size == 1) {
+        val splitTarget = matched.singleOrNull { it.splits.isNotEmpty() }
+        if (splitTarget != null) return CategoryPickerResolution.RedirectToSplitDetail(splitTarget)
+    }
+    return CategoryPickerResolution.Empty
+}
+
+/** Button label in `SelectionSummaryBar` that surfaces excluded split bookings in mixed selections. */
+internal fun selectionCategorizeButtonLabel(eligibleCount: Int, totalSelected: Int): String =
+    if (eligibleCount < totalSelected) "Kategorie ($eligibleCount/$totalSelected)" else "Kategorie"
 
 /** Row in [QuickCategoryPickerSheet], indented by tree depth like iOS `BookingCategoryPicker`. */
 data class CategoryPickerRow(
@@ -163,10 +205,14 @@ fun QuickCategoryPickerSheet(
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clickable { onPick(suggestedCategory.id) },
                 ) {
                     Row(
-                        Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -181,7 +227,7 @@ fun QuickCategoryPickerSheet(
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -206,6 +252,7 @@ fun QuickCategoryPickerSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clickable { onPick(cat.id) }
                                 .padding(
                                     start = (row.depth * 16).dp,
@@ -222,7 +269,7 @@ fun QuickCategoryPickerSheet(
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )

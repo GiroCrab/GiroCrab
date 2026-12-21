@@ -53,6 +53,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -315,9 +316,7 @@ fun BookingStreamScreen(
     }
     if (selectionActive) {
         val eligibleForCategory = data.bookings.filter { it.id in selectedIds && it.splits.isEmpty() }.map { it.id }
-        val categorizeLabel = if (eligibleForCategory.size < selectedIds.size) {
-            "Kategorie (${eligibleForCategory.size}/${selectedIds.size})"
-        } else "Kategorie"
+        val categorizeLabel = selectionCategorizeButtonLabel(eligibleForCategory.size, selectedIds.size)
         SelectionSummaryBar(
             state = state,
             selectedIds = selectedIds,
@@ -330,32 +329,47 @@ fun BookingStreamScreen(
             modifier = Modifier,
         )
     }
-    if (categoryPickerBookingIds.isNotEmpty()) {
-        val targets = data.bookings.filter { it.id in categoryPickerBookingIds }
-        if (targets.isEmpty()) {
-            categoryPickerBookingIds = emptyList()
-        } else {
-            val distinctAssigned = targets.map { it.categoryId }.toSet()
-            val single = targets.singleOrNull()
-            val suggested = if (single != null && single.categoryId == null) {
-                state.categorySuggestions[single.id]?.let { s ->
-                    data.categories.firstOrNull { it.id == s.categoryId }
-                }
-            } else null
-            QuickCategoryPickerSheet(
-                categories = data.categories,
-                currentCategoryId = if (distinctAssigned.size == 1) distinctAssigned.first() else null,
-                suggestedCategory = suggested,
-                targetCount = targets.size,
-                canRemove = targets.any { it.categoryId != null },
-                onPick = { picked ->
-                    val toWrite = targets.filter { it.categoryId != picked }.map { it.id }
-                    if (toWrite.isNotEmpty()) onSetCategory(toWrite, picked)
-                    categoryPickerBookingIds = emptyList()
-                },
-                onDismiss = { categoryPickerBookingIds = emptyList() },
-            )
+    val pickerResolution = if (categoryPickerBookingIds.isNotEmpty()) {
+        resolveCategoryPickerTargets(categoryPickerBookingIds, data.bookings)
+    } else null
+
+    LaunchedEffect(pickerResolution) {
+        when (pickerResolution) {
+            is CategoryPickerResolution.RedirectToSplitDetail -> {
+                categoryPickerBookingIds = emptyList()
+                onOpenBooking(pickerResolution.booking)
+            }
+            CategoryPickerResolution.Empty -> {
+                categoryPickerBookingIds = emptyList()
+            }
+            CategoryPickerResolution.Loading,
+            is CategoryPickerResolution.Ready,
+            null,
+            -> Unit
         }
+    }
+
+    if (pickerResolution is CategoryPickerResolution.Ready) {
+        val targets = pickerResolution.targets
+        val distinctAssigned = targets.map { it.categoryId }.toSet()
+        val single = targets.singleOrNull()
+        val suggested = if (single != null && single.categoryId == null) {
+            state.categorySuggestions[single.id]?.let { s ->
+                data.categories.firstOrNull { it.id == s.categoryId }
+            }
+        } else null
+        QuickCategoryPickerSheet(
+            categories = data.categories,
+            currentCategoryId = if (distinctAssigned.size == 1) distinctAssigned.first() else null,
+            suggestedCategory = suggested,
+            targetCount = targets.size,
+            canRemove = targets.any { it.categoryId != null },
+            onPick = { picked ->
+                onSetCategory(targets.map { it.id }, picked)
+                categoryPickerBookingIds = emptyList()
+            },
+            onDismiss = { categoryPickerBookingIds = emptyList() },
+        )
     }
     }
 }
@@ -741,7 +755,6 @@ private fun BookingRow(
                         color = color(category.colorHex),
                         modifier = Modifier.clip(RoundedCornerShape(50))
                             .background(color(category.colorHex).copy(alpha = 0.15f))
-                            .clickable { if (selectionActive) onClick() else onPickCategory() }
                             .padding(vertical = 1.dp, horizontal = 6.dp),
                     )
                 } else {
@@ -750,9 +763,6 @@ private fun BookingRow(
                         fontSize = MaterialTheme.typography.labelSmall.fontSize,
                         maxLines = 1,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.clip(RoundedCornerShape(50))
-                            .clickable { if (selectionActive) onClick() else onPickCategory() }
-                            .padding(vertical = 1.dp, horizontal = 4.dp),
                     )
                     if (suggestedCategory != null) {
                         Text(
@@ -813,7 +823,10 @@ private fun BookingRow(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    TextButton(onClick = onOpen) { Text("Details öffnen") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = onPickCategory) { Text("Kategorie") }
+                        TextButton(onClick = onOpen) { Text("Details öffnen") }
+                    }
                 }
                 if (tags.isNotEmpty()) Row(
                     Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState()),
