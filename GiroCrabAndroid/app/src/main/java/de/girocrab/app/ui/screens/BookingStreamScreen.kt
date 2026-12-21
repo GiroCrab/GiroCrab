@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -27,8 +28,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Insights
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Sync
@@ -47,11 +51,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -149,6 +157,7 @@ fun BookingStreamScreen(
     onNewTransfer: () -> Unit = {},
     onOpenBooking: (Booking) -> Unit = {},
     onToggleChecked: (String) -> Unit = {},
+    onMarkAllChecked: (List<String>) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val masked = state.privacyMode
@@ -171,6 +180,7 @@ fun BookingStreamScreen(
         .filter { !docsOnly || it.documentCount > 0 }
     val groups = remember(shown) { groupByMonth(shown) }
     val data = state.data
+    val uncheckedVisible = shown.filter { !it.checked }
 
     LazyColumn(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         item {
@@ -179,6 +189,9 @@ fun BookingStreamScreen(
                 masked = masked,
                 onFetch = onFetch,
                 onNewTransfer = onNewTransfer,
+                onMarkAllChecked = if (uncheckedVisible.isEmpty()) null else {
+                    { onMarkAllChecked(uncheckedVisible.map { it.id }) }
+                },
             )
         }
         // Every page is read at unlock (#1429, 3.3). What is left is the page cap of
@@ -258,7 +271,7 @@ fun BookingStreamScreen(
         groups.forEach { g ->
             item(key = "h_${g.month}") { MonthHeader(g, masked) }
             items(g.items, key = { it.id }) { b ->
-                BookingRow(
+                SwipeableBookingRow(
                     booking = b,
                     category = data.categories.firstOrNull { it.id == b.categoryId },
                     tags = data.tags.filter { it.id in b.tagIds },
@@ -283,6 +296,7 @@ fun BalanceHeaderCard(
     masked: Boolean,
     onFetch: () -> Unit,
     onNewTransfer: () -> Unit,
+    onMarkAllChecked: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val data = state.data
@@ -350,6 +364,10 @@ fun BalanceHeaderCard(
             )
             if (canFetch) {
                 HeaderPill("Abrufen", Icons.Filled.Sync, filled = true, onClick = onFetch)
+                Spacer(Modifier.width(6.dp))
+            }
+            if (onMarkAllChecked != null) {
+                HeaderPill("Alle als gelesen", Icons.Filled.DoneAll, filled = false, onClick = onMarkAllChecked)
                 Spacer(Modifier.width(6.dp))
             }
             HeaderPill("Überweisen", Icons.AutoMirrored.Filled.Send, filled = false, onClick = onNewTransfer)
@@ -581,6 +599,90 @@ private fun MonthHeader(g: MonthGroup, masked: Boolean) {
     }
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun SwipeableBookingRow(
+    booking: Booking,
+    category: Category?,
+    tags: List<Tag>,
+    unchecked: Boolean,
+    hasDocument: Boolean,
+    masked: Boolean,
+    compact: Boolean,
+    expanded: Boolean,
+    onToggleChecked: () -> Unit,
+    onClick: () -> Unit,
+    onOpen: () -> Unit,
+) {
+    val latestToggle by rememberUpdatedState(onToggleChecked)
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.StartToEnd || value == SwipeToDismissBoxValue.EndToStart) {
+                latestToggle()
+            }
+            // Snap back instead of dismissing the row; under FlowFilter.Unchecked the row leaves
+            // naturally once `checked` flips.
+            false
+        },
+    )
+    SwipeToDismissBox(
+        state = dismissState,
+        backgroundContent = {
+            val dir = dismissState.dismissDirection
+            val isStart = dir == SwipeToDismissBoxValue.StartToEnd
+            val bg = if (unchecked) {
+                LocalGiroColors.current.positive.copy(alpha = 0.16f)
+            } else {
+                MaterialTheme.colorScheme.secondaryContainer
+            }
+            val fg = if (unchecked) {
+                LocalGiroColors.current.positive
+            } else {
+                MaterialTheme.colorScheme.onSecondaryContainer
+            }
+            val icon = if (unchecked) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked
+            val label = if (unchecked) "Geprüft" else "Ungeprüft"
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(bg)
+                    .padding(horizontal = 16.dp),
+                contentAlignment = if (isStart) Alignment.CenterStart else Alignment.CenterEnd,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (isStart) {
+                        Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(18.dp))
+                        Text(label, color = fg, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Text(label, color = fg, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        },
+        content = {
+            Surface(color = MaterialTheme.colorScheme.surface) {
+                BookingRow(
+                    booking = booking,
+                    category = category,
+                    tags = tags,
+                    unchecked = unchecked,
+                    hasDocument = hasDocument,
+                    masked = masked,
+                    compact = compact,
+                    expanded = expanded,
+                    onToggleChecked = onToggleChecked,
+                    onClick = onClick,
+                    onOpen = onOpen,
+                )
+            }
+        },
+    )
+}
+
 @Composable
 private fun BookingRow(
     booking: Booking,
@@ -595,6 +697,9 @@ private fun BookingRow(
     onClick: () -> Unit,
     onOpen: () -> Unit,
 ) {
+    // iOS: merchant name, else booking text; the purpose line is the cleaned text.
+    val titleLine = bookingListTitle(booking)
+    val purposeLine = bookingPurposeLine(booking)
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick)
             .padding(start = 10.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
@@ -608,7 +713,7 @@ private fun BookingRow(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
-                        if (masked) "••" else merchantInitials(booking.counterparty),
+                        if (masked) "••" else if (titleLine.isEmpty()) "?" else merchantInitials(titleLine),
                         style = MaterialTheme.typography.labelLarge,
                         fontSize = MaterialTheme.typography.bodySmall.fontSize,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -619,7 +724,7 @@ private fun BookingRow(
         }
         Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                if (masked) "••••••" else booking.counterparty.ifBlank { "—" },
+                if (masked) "••••••" else titleLine,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -665,9 +770,9 @@ private fun BookingRow(
                     )
                 }
                 if (hasDocument) Icon(Icons.Filled.AttachFile, "Dokument", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (booking.purpose.isNotBlank() && !expanded) {
+                if (purposeLine.isNotBlank() && !expanded) {
                     Text(
-                        if (masked) "••••••••••" else booking.purpose,
+                        if (masked) "••••••••••" else purposeLine,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -677,9 +782,9 @@ private fun BookingRow(
                 }
             }
             if (expanded) {
-                if (booking.purpose.isNotBlank()) {
+                if (purposeLine.isNotBlank()) {
                     Text(
-                        if (masked) "••••••••••" else booking.purpose,
+                        if (masked) "••••••••••" else purposeLine,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

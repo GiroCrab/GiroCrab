@@ -428,6 +428,33 @@ fn of_accounts(ids: &[i64]) -> BookingFilter {
     }
 }
 
+#[test]
+fn a_statement_can_omit_period_balances_independently_of_daily_balances() {
+    let f = fixture();
+    for ids in [vec![f.salary], vec![f.salary, f.groceries, f.cash]] {
+        for grouped in [false, true] {
+            let mut req = request(BookingFilter::default(), Some(ids.clone()));
+            req.options.statement_style = true;
+            req.options.group_by_account = grouped;
+            let shown = f.vault.print_booking_report(req.clone()).unwrap();
+            assert!(!period_balances(&shown.html).is_empty());
+
+            req.options.hide_period_balances = true;
+            let hidden = f.vault.print_booking_report(req.clone()).unwrap();
+            assert_eq!(hidden.booking_count, shown.booking_count);
+            assert!(!hidden.html.contains("class=\"period-balances\""));
+            assert!(period_balances(&hidden.html).is_empty());
+            assert!(daily_column(&hidden.html).is_empty());
+            assert!(hidden.html.contains("Arbeitgeber"));
+
+            req.options.show_daily_balance = true;
+            let daily = f.vault.print_booking_report(req).unwrap();
+            assert!(period_balances(&daily.html).is_empty());
+            assert!(!daily_column(&daily.html).is_empty());
+        }
+    }
+}
+
 /// #3098: the opening balance is the end of the day before, whatever the direction filter
 /// leaves out of the first day.
 #[test]

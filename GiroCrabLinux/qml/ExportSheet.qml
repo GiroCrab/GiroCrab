@@ -519,7 +519,6 @@ Sheet {
                 // MARK: detailsSection – DisclosureGroup „Optionen“
                 GroupedSection {
                     visible: sheet.options.format === "pdf" || sheet.options.format === "csv"
-                    footer: sheet.options.format === "pdf" ? qsTr("Anfangssaldo und Endsaldo stehen immer im Kopf.") : ""
                     Item {
                         Layout.fillWidth: true
                         implicitHeight: 24
@@ -549,6 +548,8 @@ Sheet {
                     // the balance after each booking, CSV only (#577)
                     ToggleRow { visible: sheet.showDetails && sheet.options.format === "csv"; label: qsTr("Saldo-Spalte (nach jeder Buchung)")
                                 checked: sheet.options.showRunningBalance; onToggled: on => sheet.setOption("showRunningBalance", on) }
+                    ToggleRow { visible: sheet.showDetails && sheet.options.format === "pdf"; label: qsTr("Anfangs- und Endsaldo")
+                                checked: sheet.options.showPeriodBalances; onToggled: on => sheet.setOption("showPeriodBalances", on) }
                     ToggleRow { visible: sheet.showDetails && sheet.options.format === "pdf"; label: qsTr("Nach Konto gruppieren")
                                 checked: sheet.options.groupByAccount; onToggled: on => sheet.setOption("groupByAccount", on) }
                     ToggleRow { visible: sheet.showDetails; label: qsTr("Nur erste Zeile Verwendungszweck")

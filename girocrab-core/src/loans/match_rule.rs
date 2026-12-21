@@ -1,8 +1,8 @@
 //! Search expression of a bank or offline loan account (#3376), in the rule syntax of a manual
 //! loan's. A manual loan keeps its own in `loan_terms`; a row there makes an account a manual
-//! loan, so the others get this table. Stored and synced only: linking bookings by it is a later
-//! step. When vaults are merged, the row with the newer `updated_ms` wins; a cleared expression
-//! travels too.
+//! loan, so the others get this table. Bookings it matches are linked like a manual loan's
+//! (`link_by_rules`); the bank's balance stays. When vaults are merged, the row with the newer
+//! `updated_ms` wins; a cleared expression travels too.
 
 use std::collections::HashMap;
 
@@ -109,6 +109,12 @@ impl Vault {
              ON CONFLICT(account_id) DO UPDATE SET match_expr = ?2, updated_ms = ?3",
             params![account_id, expr, stamp],
         )?;
+        // the expression changed: re-derive this loan's rule links
+        tx.execute(
+            "DELETE FROM loan_links WHERE loan_account_id = ?1 AND part_uuid = '' AND source = 'rule'",
+            [account_id],
+        )?;
+        super::apply_loan_rules(&tx)?;
         tx.commit()?;
         Ok(())
     }
