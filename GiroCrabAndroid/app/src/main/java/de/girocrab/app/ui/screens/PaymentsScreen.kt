@@ -867,10 +867,18 @@ private fun PlannedTab(state: AppUiState, today: LocalDate, masked: Boolean) {
         item {
             val out = planned.filter { it.amountCents < 0 }.sumOf { it.amountCents }
             val inc = planned.filter { it.amountCents > 0 }.sumOf { it.amountCents }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TotalCell("Ausgehend", out, masked, Modifier.weight(1f))
-                TotalCell("Eingehend", inc, masked, Modifier.weight(1f))
-                TotalCell("Saldo", out + inc, masked, Modifier.weight(1f))
+            if (LocalDensity.current.fontScale >= 1.3f) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TotalCell("Ausgehend", out, masked, Modifier.fillMaxWidth())
+                    TotalCell("Eingehend", inc, masked, Modifier.fillMaxWidth())
+                    TotalCell("Saldo", out + inc, masked, Modifier.fillMaxWidth())
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TotalCell("Ausgehend", out, masked, Modifier.weight(1f))
+                    TotalCell("Eingehend", inc, masked, Modifier.weight(1f))
+                    TotalCell("Saldo", out + inc, masked, Modifier.weight(1f))
+                }
             }
         }
         if (planned.isEmpty()) {
