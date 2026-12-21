@@ -921,6 +921,25 @@ pub struct RemoteStandingOrder {
     pub can_delete: bool,
 }
 
+/// A scheduled transfer (Terminüberweisung) held by the bank, read with HKCSB.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemoteScheduledTransfer {
+    pub account_ref: String,
+    /// The bank's order id; may be empty (then the content identifies it).
+    pub order_id: String,
+    /// The EndToEndId of the order's pain.001; empty when the bank sends none (or `NOTPROVIDED`).
+    pub end_to_end_id: String,
+    pub recipient_name: String,
+    pub recipient_iban: String,
+    /// Positive = outgoing amount.
+    pub amount_cents: i64,
+    pub purpose: String,
+    /// `YYYY-MM-DD`.
+    pub execution_date: String,
+    pub can_change: bool,
+    pub can_delete: bool,
+}
+
 /// A standing order to create, change or delete at the bank (#496). The data
 /// is what goes into the order: new values for `Create`/`Change`, the stored
 /// ones for `Delete`.

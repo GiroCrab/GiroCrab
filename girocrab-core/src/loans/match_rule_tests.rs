@@ -1,5 +1,5 @@
 use super::*;
-use crate::loans::tests::{setup, temp_vault};
+use crate::loans::tests::{balance, seed, setup, temp_vault};
 use crate::models::AccountKind;
 
 fn offline(v: &Vault) -> i64 {
@@ -101,4 +101,57 @@ fn the_newer_expression_wins_a_merge_and_clearing_travels() {
     set_stamp(&a, ida, 200);
     merge(&b, &pa);
     assert_eq!(row(&b, idb), Some((String::new(), 200)));
+}
+
+fn links(v: &Vault) -> Vec<(i64, i64, bool)> {
+    let mut l: Vec<_> = v
+        .list_loan_links()
+        .unwrap()
+        .into_iter()
+        .map(|l| (l.transaction_id, l.loan_account_id, l.by_rule))
+        .collect();
+    l.sort();
+    l
+}
+
+#[test]
+fn the_expression_links_payments_and_leaves_the_balance() {
+    let (v, _d) = temp_vault();
+    let (_, rates, _) = seed(&v);
+    let id = offline(&v);
+    let before = balance(&v, id);
+    v.set_loan_match_expr(id, "Kreditvertrag".into()).unwrap();
+    let want: Vec<_> = rates.iter().map(|r| (*r, id, true)).collect();
+    assert_eq!(links(&v), want);
+    assert_eq!(balance(&v, id), before);
+
+    // unlinked by hand, a payment stays out
+    v.set_booking_loan(rates[0], None).unwrap();
+    v.set_loan_match_expr(id, "Autobank".into()).unwrap();
+    assert_eq!(links(&v), want[1..]);
+    // a cleared expression takes its links away
+    v.set_loan_match_expr(id, String::new()).unwrap();
+    assert!(links(&v).is_empty());
+}
+
+#[test]
+fn a_payment_several_loans_match_stays_open() {
+    let (v, _d) = temp_vault();
+    let (_, rates, _) = seed(&v);
+    let manual = v
+        .create_manual_loan(setup("2026-07-01", 8_400_00, None, "Kreditvertrag"))
+        .unwrap();
+    let id = offline(&v);
+    // the manual loan took them first: a new expression leaves its links
+    v.set_loan_match_expr(id, "Autobank".into()).unwrap();
+    assert!(links(&v).iter().all(|l| l.1 == manual));
+
+    // re-derived, they match both and stay open, also for the manual loan
+    v.update_manual_loan(manual, setup("2026-07-01", 8_400_00, None, "Kreditvertrag"))
+        .unwrap();
+    assert!(links(&v).is_empty());
+    assert_eq!(balance(&v, manual).0, -8_400_00);
+    // the user decides by hand
+    v.set_booking_loan(rates[0], Some(id)).unwrap();
+    assert_eq!(links(&v), vec![(rates[0], id, false)]);
 }

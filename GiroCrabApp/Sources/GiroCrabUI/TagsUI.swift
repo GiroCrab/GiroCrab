@@ -452,7 +452,7 @@ struct TagOverflowBadge: View {
     #endif
 
     var body: some View {
-        let badge = Text("+\(tags.count - 2)").appFont(.caption2).foregroundStyle(Theme.secondary)
+        let badge = Text("+\(tags.count - 2)").appFont(.caption2).foregroundStyle(RowText.symbol)
         #if os(macOS)
         badge
             .padding(.horizontal, 2)
