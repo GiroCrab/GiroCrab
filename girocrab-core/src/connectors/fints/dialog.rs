@@ -77,6 +77,7 @@ fn order_name(seg_id: &str) -> &'static str {
         "HKKKU" | "DKKKU" => tr("Kartenumsätze"),
         "HKWPD" => tr("Depotbestand"),
         "HKCDB" => tr("Daueraufträge"),
+        "HKCSB" => tr("Terminüberweisungen"),
         "HKEKA" | "HKEKP" => tr("Kontoauszüge"),
         _ => tr("diesen Auftrag"),
     }

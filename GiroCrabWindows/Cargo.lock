@@ -2065,6 +2065,7 @@ dependencies = [
  "regex",
  "reqwest",
  "ripemd",
+ "roxmltree",
  "rsa",
  "rusqlite",
  "rust_decimal",
