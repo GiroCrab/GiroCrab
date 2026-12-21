@@ -652,14 +652,15 @@ struct ConnectionEditSheet: View {
                                 // a changed account selection first, as for the normal fetch
                                 let id = connection.id
                                 let draft = selection
+                                // the sheet stays open until it is saved: a failed save keeps the edits
                                 Task { @MainActor in
                                     if await draft.saveIfChanged(model: model, connectionId: id) {
+                                        dismiss()
                                         model.fetchComdirectPostbox(model.connections.first { $0.id == id } ?? connection)
                                     } else if let message = draft.error {
                                         model.showError(String(localized: "Kontenauswahl nicht gespeichert"), message)
                                     }
                                 }
-                                dismiss()
                             } label: { Label("Post-Box jetzt abrufen", systemImage: "tray.and.arrow.down") }
                                 .disabled(model.syncingConnectionID != nil || documentsBlocked)
                         }

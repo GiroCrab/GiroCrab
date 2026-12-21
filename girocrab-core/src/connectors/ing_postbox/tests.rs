@@ -192,7 +192,9 @@ fn range_covers_the_window() {
     );
     assert_eq!(range_for("", today, &all).as_deref(), Some("MONATE120"));
     let short = vec!["MONATE3".to_string(), "MONATE12".to_string()];
-    assert_eq!(range_for("", today, &short).as_deref(), Some("MONATE12"));
+    // a first fetch needs everything: a shorter period would be an incomplete listing
+    assert_eq!(range_for("", today, &short), None);
+    assert_eq!(range_for("2020-01-01", today, &short), None);
 }
 
 #[test]
@@ -389,4 +391,29 @@ fn downloads_stop_once_the_sync_is_cancelled() {
         .build()
         .unwrap();
     assert!(rt.block_on(source.download(&e)).is_none());
+}
+
+#[test]
+fn a_settlement_naming_two_depots_gets_no_account() {
+    let giro = account(
+        AccountKind::Checking,
+        "1234567890",
+        "DE00500105171234567890",
+    );
+    let depot = account(AccountKind::Brokerage, "9876543210", "");
+    let depot2 = account(AccountKind::Brokerage, "9876543211", "");
+    let accounts = [&giro, &depot, &depot2];
+    let html = r#"<tr class="ibbr-table-row"><td>Abrechnung</td><td>Wertpapierabrechnung Depot 9876543210 Depot 9876543211 Verrechnungskonto 1234567890</td><td>03.12.2026</td><td><a href="./postbox?x=dl">Download</a></td></tr>"#;
+    let row = &parse_rows(html)[0];
+    let mut source = IngPostbox::new(HashSet::new());
+    let e = entry(row, 0);
+    let d = stub(&e).unwrap();
+    source.listed.insert(d.source_url.clone(), e);
+    assert_eq!(
+        source
+            .assign(&d, &accounts)
+            .map(|a| a.external_ref.as_str()),
+        None,
+        "not the clearing account"
+    );
 }

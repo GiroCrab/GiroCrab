@@ -457,6 +457,8 @@ pub(crate) fn assign_account<'a>(
             .collect();
         match (depots.as_slice(), all_depots.as_slice()) {
             ([depot], _) | ([], [depot]) => return Some(depot),
+            // several depots named: a securities document is none of the cash accounts'
+            ([_, _, ..], _) => return None,
             _ => {}
         }
     }

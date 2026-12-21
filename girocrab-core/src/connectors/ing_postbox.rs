@@ -266,7 +266,8 @@ fn range_for(since: &str, today: jiff::civil::Date, options: &[String]) -> Optio
         Some(d) if d <= 90 => &["MONATE3", "MONATE6", "MONATE12", "MONATE120"],
         Some(d) if d <= 180 => &["MONATE6", "MONATE12", "MONATE120"],
         Some(d) if d <= 365 => &["MONATE12", "MONATE120"],
-        _ => &["MONATE120", "MONATE12"],
+        // everything (first fetch) or more than a year: only the longest period covers it
+        _ => &["MONATE120"],
     };
     wanted
         .iter()
@@ -799,7 +800,11 @@ impl IngPostbox {
             ));
             rows = updated;
         } else {
-            Self::log("no period select: the page's rows are the listing");
+            // the page's default period may be shorter than the one asked for
+            Self::log("range not set (no period select)");
+            return Err(CoreError::Protocol {
+                message: "ing postbox: period not set".into(),
+            });
         }
         self.current_box = Some(boxno);
         self.links.clear();
