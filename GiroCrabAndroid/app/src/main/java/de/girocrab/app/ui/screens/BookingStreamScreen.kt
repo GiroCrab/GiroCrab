@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -149,6 +150,7 @@ fun BookingStreamScreen(
     onNewTransfer: () -> Unit = {},
     onOpenBooking: (Booking) -> Unit = {},
     onToggleChecked: (String) -> Unit = {},
+    onMarkAllChecked: (List<String>) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val masked = state.privacyMode
@@ -171,6 +173,7 @@ fun BookingStreamScreen(
         .filter { !docsOnly || it.documentCount > 0 }
     val groups = remember(shown) { groupByMonth(shown) }
     val data = state.data
+    val uncheckedVisible = shown.filter { !it.checked }
 
     LazyColumn(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         item {
@@ -179,6 +182,9 @@ fun BookingStreamScreen(
                 masked = masked,
                 onFetch = onFetch,
                 onNewTransfer = onNewTransfer,
+                onMarkAllChecked = if (uncheckedVisible.isEmpty()) null else {
+                    { onMarkAllChecked(uncheckedVisible.map { it.id }) }
+                },
             )
         }
         // Every page is read at unlock (#1429, 3.3). What is left is the page cap of
@@ -283,6 +289,7 @@ fun BalanceHeaderCard(
     masked: Boolean,
     onFetch: () -> Unit,
     onNewTransfer: () -> Unit,
+    onMarkAllChecked: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val data = state.data
@@ -350,6 +357,10 @@ fun BalanceHeaderCard(
             )
             if (canFetch) {
                 HeaderPill("Abrufen", Icons.Filled.Sync, filled = true, onClick = onFetch)
+                Spacer(Modifier.width(6.dp))
+            }
+            if (onMarkAllChecked != null) {
+                HeaderPill("Alle als gelesen", Icons.Filled.DoneAll, filled = false, onClick = onMarkAllChecked)
                 Spacer(Modifier.width(6.dp))
             }
             HeaderPill("Überweisen", Icons.AutoMirrored.Filled.Send, filled = false, onClick = onNewTransfer)

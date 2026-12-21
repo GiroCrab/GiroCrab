@@ -151,10 +151,20 @@ class AppViewModelWriteTest {
             write("setTransactionCategory($bookingId, ${categoryId ?: "null"})")
         override fun replaceSplitWithCategory(bookingId: Long, categoryId: Long?) =
             write("replaceSplitWithCategory($bookingId, ${categoryId ?: "null"})")
-        override fun updateTransactionNote(bookingId: Long, note: String) =
-            write("updateTransactionNote($bookingId, $note)")
+        override fun updateTransactionNote(bookingId: Long, note: String) = write("updateTransactionNote($bookingId, $note)")
         override fun setTransactionChecked(bookingId: Long, checked: Boolean) =
             write("setTransactionChecked($bookingId, $checked)")
+        override fun updateTransactionText(bookingId: Long, counterparty: String, purpose: String) =
+            write("updateTransactionText($bookingId, $counterparty, $purpose)")
+        override fun setCheckedForIds(ids: List<Long>, checked: Boolean) =
+            write("setCheckedForIds(${ids.joinToString()}, $checked)")
+        override fun setCheckedForFilter(
+            filter: uniffi.girocrab_core.BookingFilter,
+            checked: Boolean,
+        ): List<Long> {
+            write("setCheckedForFilter($checked)")
+            return emptyList()
+        }
         override fun setBookingTags(bookingId: Long, tagIds: List<Long>) =
             write("setBookingTags($bookingId, ${tagIds.joinToString()})")
 
@@ -700,6 +710,64 @@ class AppViewModelWriteTest {
         assertTrue("the core's reason is part of the message: $error", error.contains("Schreibfehler im Test"))
         assertEquals("no reload after a failed write", 0, vault.reloads)
         assertFalse(vm.state.value.saving)
+    }
+
+    /** 4.5a, iOS `updateText`: Gegenpartei und Verwendungszweck gehen an den Kern, nicht in den Snapshot. */
+    @Test
+    fun theTextCorrectionReachesTheCoreAndTheScreenShowsTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault(
+            answer = {
+                VaultSnapshot(
+                    bookings = listOf(booking().copy(counterparty = "Kern", purpose = "Kern-Zweck")),
+                )
+            },
+        )
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+
+        vm.updateTransactionText("7", "Korrektur", "Neuer Zweck")
+        await(vm)
+
+        assertEquals(listOf("updateTransactionText(7, Korrektur, Neuer Zweck)"), vault.calls)
+        assertEquals("one reload after the write", 1, vault.reloads)
+        val stored = vm.state.value.data.bookings.single()
+        assertEquals("the core's answer, not the local edit", "Kern", stored.counterparty)
+        assertEquals("Kern-Zweck", stored.purpose)
+        assertNull(vm.state.value.error)
+        assertFalse(vm.state.value.saving)
+    }
+
+    /** 4.5a: „Alle als gelesen“ schreibt genau die sichtbaren Ids; die Rücknahme dieselben wieder auf ungeprüft. */
+    @Test
+    fun markAllCheckedWritesTheVisibleIdsAndUndoRestoresThem() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(
+            VaultSnapshot(
+                bookings = listOf(
+                    booking(id = "7", checked = false),
+                    booking(id = "9", checked = false),
+                ),
+            ),
+            vault,
+        )
+
+        vm.markAllChecked(listOf("7", "9"))
+        await(vm)
+
+        assertEquals(listOf("setCheckedForIds(7, 9, true)"), vault.calls)
+        assertEquals("die Snackbar merkt sich die geänderten Ids", listOf("7", "9"), vm.state.value.undoCheckedIds)
+        assertEquals("one reload after the write", 1, vault.reloads)
+
+        vm.undoMarkAllChecked()
+        await(vm)
+
+        assertEquals(
+            listOf("setCheckedForIds(7, 9, true)", "setCheckedForIds(7, 9, false)"),
+            vault.calls,
+        )
+        assertTrue("nach der Rücknahme nichts mehr zurückzunehmen", vm.state.value.undoCheckedIds.isEmpty())
+        assertEquals("auch die Rücknahme liest den Kern neu", 2, vault.reloads)
     }
 
     /**

@@ -5,6 +5,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.security.SecureRandom
 import org.junit.After
+import de.girocrab.app.model.VaultSnapshotMapper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -225,6 +226,59 @@ class NativeVaultWriteTest {
             assertTrue(
                 "eine unbekannte Id liefert keine Zeile statt eines Fehlers",
                 vault.bookingKpiShares(listOf(999_999_999L)).isEmpty(),
+            )
+        }
+    }
+
+    /** 4.5a: Gegenpartei und Verwendungszweck korrigiert der Kern; der Buchungstext bleibt unberührt. */
+    @Test
+    fun correctedTextSurvivesClosingAndReopening() {
+        val target = open { vault ->
+            vault.seedDemoData()
+            val booking = vault.snapshot().bookings.first()
+            vault.updateTransactionText(booking.id.toLong(), "Korrigierte Gegenpartei", "Korrigierter Zweck")
+            booking.id.toLong() to booking.bookingText
+        }
+
+        open { vault ->
+            val booking = vault.snapshot().bookings.single { it.id == target.first.toString() }
+            assertEquals("Korrigierte Gegenpartei", booking.counterparty)
+            assertEquals("Korrigierter Zweck", booking.purpose)
+            assertEquals("der Buchungstext bleibt unberührt", target.second, booking.bookingText)
+        }
+    }
+
+    /**
+     * 4.5a: `set_checked_for_filter` über die Reflection-Brücke liefert die geänderten Ids, und
+     * `set_checked_for_ids` nimmt genau diese Markierung zurück (Rücknahme von „Alle als gelesen“).
+     */
+    @Test
+    fun markedCheckedForFilterCanBeUndoneForTheSameIds() {
+        val marked = open { vault ->
+            vault.seedDemoData()
+            val ids = vault.snapshot().bookings.take(2).map { it.id.toLong() }
+            ids.forEach { vault.setTransactionChecked(it, false) }
+            val before = vault.snapshot().bookings
+            assertTrue(
+                "vorher ungeprüft",
+                ids.all { id -> !before.single { it.id == id.toString() }.checked },
+            )
+            val changed = vault.setCheckedForFilter(VaultSnapshotMapper.firstPageFilter(0, 0u), true)
+            assertTrue("die beiden Ids wurden geändert: $changed", changed.containsAll(ids))
+            changed
+        }
+
+        open { vault ->
+            val after = vault.snapshot().bookings
+            assertTrue(
+                "nach dem Markieren geprüft",
+                marked.all { id -> after.single { it.id == id.toString() }.checked },
+            )
+            vault.setCheckedForIds(marked, false)
+            val restored = vault.snapshot().bookings
+            assertTrue(
+                "die Rücknahme setzt genau diese Ids zurück",
+                marked.all { id -> !restored.single { it.id == id.toString() }.checked },
             )
         }
     }

@@ -81,6 +81,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -363,6 +364,19 @@ fun GiroCrabRoot(
         snackbarHostState.showSnackbar(message, withDismissAction = true)
         vm.clearNotice()
     }
+    // 4.5a: „Alle als gelesen“ ist über denselben Snackbar-Host zurücknehmbar wie Fehler und
+    // Meldungen — kein zweiter Host in der Buchungsliste, der über dem Sperrbildschirm liegt.
+    LaunchedEffect(state.undoCheckedIds, locked) {
+        if (locked) return@LaunchedEffect
+        val ids = state.undoCheckedIds
+        if (ids.isEmpty()) return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = "${ids.size} Umsätze als gelesen markiert",
+            actionLabel = "Rückgängig",
+            withDismissAction = true,
+        )
+        if (result == SnackbarResult.ActionPerformed) vm.undoMarkAllChecked() else vm.clearUndoChecked()
+    }
 
     // While locked the lock overlay must not end up below a window-based dialog: the whole
     // scaffold leaves the composition and the saved state restores it on unlock.
@@ -426,6 +440,7 @@ fun GiroCrabRoot(
                             onNewTransfer = { tab = MainTab.Payments },
                             onOpenBooking = { detail = it },
                             onToggleChecked = vm::toggleBookingChecked,
+                            onMarkAllChecked = vm::markAllChecked,
                         )
                         MainTab.Accounts -> Column(Modifier.fillMaxSize()) {
                           // Das Abruf-Ergebnis steht als eigene, benannte Karte oben — nicht

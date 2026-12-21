@@ -89,6 +89,11 @@ data class AppUiState(
     val error: String? = null,
     /** Erfolgsmeldung (z. B. Korrekturbuchung), die nicht als Fehler gerendert wird. */
     val notice: String? = null,
+    /**
+     * 4.5a: Ids, die „Alle als gelesen“ im Kern markiert hat — die Snackbar der Buchungsliste
+     * bietet damit `set_checked_for_ids(ids, false)` als Rücknahme an.
+     */
+    val undoCheckedIds: List<String> = emptyList(),
     val language: String = "de",
     /** #789: false = GiroCrab's built-in FinTS registration (no product ID asked). */
     val useOwnFintsId: Boolean = false,
@@ -1598,6 +1603,56 @@ class AppViewModel(
         _state.value.data.bookings.firstOrNull { it.id == id }?.checked ?: true
 
     /**
+     * 4.5a, iOS `markAllChecked` (AppModel+Editing.swift): markiert die sichtbaren ungeprüften
+     * Buchungen als gelesen. Der Kern schreibt genau die übergebenen Ids (`set_checked_for_ids`) und
+     * liest danach den Snapshot neu — kein optimistischer Wert. Die Rücknahme merkt sich dieselben
+     * Ids in [AppUiState.undoCheckedIds].
+     */
+    fun markAllChecked(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            // Demo: kein Kern-Handle, derselbe lokale Fallback wie bei [writeThrough].
+            editData { d ->
+                d.copy(bookings = d.bookings.map { if (it.id in ids) it.copy(checked = true) else it })
+            }
+            _state.update { it.copy(undoCheckedIds = ids) }
+            return
+        }
+        val coreIds = ids.mapNotNull { it.toLongOrNull() }
+        if (coreIds.isEmpty()) return
+        queueWriteWithAfter(
+            "Alle als gelesen",
+            write = { v -> v.setCheckedForIds(coreIds, true) },
+            after = { _state.update { it.copy(undoCheckedIds = ids) } },
+        )
+    }
+
+    /** 4.5a, Rücknahme von [markAllChecked]: genau die damals geänderten Ids wieder ungeprüft. */
+    fun undoMarkAllChecked() {
+        val ids = _state.value.undoCheckedIds
+        if (ids.isEmpty()) return
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            editData { d ->
+                d.copy(bookings = d.bookings.map { if (it.id in ids) it.copy(checked = false) else it })
+            }
+            _state.update { it.copy(undoCheckedIds = emptyList()) }
+            return
+        }
+        val coreIds = ids.mapNotNull { it.toLongOrNull() }
+        if (coreIds.isEmpty()) return
+        queueWriteWithAfter(
+            "Alle als gelesen zurücknehmen",
+            write = { v -> v.setCheckedForIds(coreIds, false) },
+            after = { _state.update { it.copy(undoCheckedIds = emptyList()) } },
+        )
+    }
+
+    /** Die Undo-Snackbar wurde weggewischt oder ersetzt — nichts mehr zurückzunehmen. */
+    fun clearUndoChecked() = _state.update { it.copy(undoCheckedIds = emptyList()) }
+
+    /**
      * Books a SEPA transfer as an outgoing booking and reduces the account balance (Demo/Own).
      *
      * Demo and Own have no bank to answer, so the app names the cause itself: a recipient IBAN that
@@ -1931,6 +1986,22 @@ class AppViewModel(
         "Notiz speichern",
         local = { d -> d.copy(bookings = d.bookings.map { if (it.id == bookingId) it.copy(note = note) else it }) },
     ) { v -> v.updateTransactionNote(coreId(bookingId), note) }
+
+    /**
+     * 4.5a, iOS `updateText` (AppModel+Editing.swift): Gegenpartei und Verwendungszweck gehen an
+     * den Kern (`update_transaction_text`). Der Buchungstext ist nicht editierbar — er bleibt nur
+     * als zusätzliche lesende Zeile stehen. Kein optimistischer Wert: der Reload zeigt den Kern.
+     */
+    fun updateTransactionText(bookingId: String, counterparty: String, purpose: String) = writeThrough(
+        "Buchungstext speichern",
+        local = { d ->
+            d.copy(
+                bookings = d.bookings.map {
+                    if (it.id == bookingId) it.copy(counterparty = counterparty, purpose = purpose) else it
+                },
+            )
+        },
+    ) { v -> v.updateTransactionText(coreId(bookingId), counterparty, purpose) }
 
     /**
      * Die Teile einer Buchung gehen an den Kern (`set_transaction_splits`, #1430), nicht mehr nur in

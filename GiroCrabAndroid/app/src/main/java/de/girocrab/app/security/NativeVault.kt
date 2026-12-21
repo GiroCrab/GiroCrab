@@ -24,6 +24,7 @@ import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
 import uniffi.girocrab_core.BankConnection as CoreBankConnection
 import uniffi.girocrab_core.ConnectionStatus as CoreConnectionStatus
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.BookingFilter as CoreFilter
 import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
 import uniffi.girocrab_core.ConnectorKind as CoreConnector
 import uniffi.girocrab_core.FinTsTanFunction as CoreTanFunction
@@ -334,6 +335,28 @@ interface OwnVault : AutoCloseable {
 
     /** Geprüft-Häkchen einer Buchung (`Vault::set_transaction_checked`). */
     fun setTransactionChecked(bookingId: Long, checked: Boolean)
+
+    /**
+     * Korrigiert Gegenpartei und Verwendungszweck einer Buchung (`Vault::update_transaction_text`);
+     * der Kern trimmt beide Texte. Nur diese beiden Felder — der Buchungstext bleibt unberührt.
+     */
+    fun updateTransactionText(bookingId: Long, counterparty: String, purpose: String): Unit =
+        throw UnsupportedOperationException("updateTransactionText läuft hier nicht über den Kern")
+
+    /**
+     * Setzt das Geprüft-Häkchen für genau diese Buchungen (`Vault::set_checked_for_ids`) — die
+     * Rücknahme von „Alle als gelesen“.
+     */
+    fun setCheckedForIds(ids: List<Long>, checked: Boolean): Unit =
+        throw UnsupportedOperationException("setCheckedForIds läuft hier nicht über den Kern")
+
+    /**
+     * Setzt das Häkchen für alle Buchungen eines Kernfilters (`Vault::set_checked_for_filter`) und
+     * liefert die tatsächlich geänderten Ids. Die App verdrahtet ihn noch nicht mit ihrem lokalen
+     * Filter (4.5a); gebunden und getestet ist er allein über diese Brücke.
+     */
+    fun setCheckedForFilter(filter: CoreFilter, checked: Boolean): List<Long> =
+        throw UnsupportedOperationException("setCheckedForFilter läuft hier nicht über den Kern")
 
     /** Ersetzt die Tags einer Buchung vollständig (`Vault::set_booking_tags`). */
     fun setBookingTags(bookingId: Long, tagIds: List<Long>)
@@ -834,6 +857,19 @@ class NativeVaultOpener {
         override fun setTransactionChecked(bookingId: Long, checked: Boolean) {
             callWith("setTransactionChecked", bookingId, checked)
         }
+
+        override fun updateTransactionText(bookingId: Long, counterparty: String, purpose: String) {
+            callWith("updateTransactionText", bookingId, counterparty, purpose)
+        }
+
+        override fun setCheckedForIds(ids: List<Long>, checked: Boolean) {
+            callWith("setCheckedForIds", ids, checked)
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        override fun setCheckedForFilter(filter: CoreFilter, checked: Boolean): List<Long> =
+            callWith("setCheckedForFilter", filter, checked) as? List<Long>
+                ?: throw IllegalStateException("setCheckedForFilter did not return a list")
 
         override fun setBookingTags(bookingId: Long, tagIds: List<Long>) {
             callWith("setBookingTags", bookingId, tagIds)
