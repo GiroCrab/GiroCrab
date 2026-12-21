@@ -293,6 +293,11 @@ class AppViewModel(
     private val core: CoreBridge = DefaultCoreBridge(),
     /** Wo Tresorarbeit läuft (nativ, nicht auf dem Main-Thread). Tests geben hier einen eigenen Thread. */
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /**
+     * True when the device already has a local vault (or wrapped device key). In that case cold
+     * launch starts on the biometric lock screen instead of loading the demo app.
+     */
+    private val hasLocalVault: Boolean = false,
 ) : ViewModel() {
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -410,11 +415,19 @@ class AppViewModel(
     // ---- Vault lifecycle ----
 
     fun bootstrap() {
+        if (hasLocalVault) {
+            _state.update {
+                it.copy(
+                    vaultState = VaultState.Locked,
+                    vaultMayHoldRealData = true,
+                    loading = false,
+                )
+            }
+            return
+        }
         demoLoad = viewModelScope.launch {
             _state.update { it.copy(loading = true) }
-            // No vault is opened here anymore: the own vault needs the device key, and that only
-            // comes back from the biometric gate (#1428, 2.2/2.4). Until then the app starts in
-            // demo mode, which is exactly what it did while `openOwnVault()` returned null.
+            // No local vault yet: start in demo mode until the user creates or imports a vault.
             loadDemo(onlyWhileNoRealData = true)
         }
     }
