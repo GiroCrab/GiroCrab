@@ -3539,7 +3539,8 @@ pub(crate) fn adopt_deleted_scalable(
         || !(external_ref.starts_with("sc:cash:")
             || external_ref.starts_with("sc:depot:")
             || external_ref.starts_with("sc:overnight:")
-            || external_ref.starts_with("sc:fixedterm:"))
+            || external_ref.starts_with("sc:fixedterm:")
+            || external_ref.starts_with("sc:wealth:"))
     {
         return Ok(None);
     }

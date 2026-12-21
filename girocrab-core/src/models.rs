@@ -31,7 +31,7 @@ pub enum ConnectorKind {
     /// The bank lives in the connection's connector key
     /// `enablebanking:<country>:<ASPSP name>`.
     EnableBanking,
-    /// Scalable Capital Broker / Overnight / Fixed-Term via the GraphQL API
+    /// Scalable Capital Broker / Overnight / Fixed-Term / Wealth via the GraphQL API
     /// of the official CLI (OAuth device flow, DPoP-bound tokens).
     ScalableCapital,
     /// Amazon customer account (order history) via embedded web login

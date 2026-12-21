@@ -1,8 +1,8 @@
 //! Scalable Capital – the GraphQL API behind the official open-source CLI
 //! (<https://github.com/ScalableCapital/scalable-cli>). Read-only.
 //!
-//! Some GraphQL query texts below come from that project (Apache-2.0, v1.3.0) and are
-//! adapted here; see THIRD_PARTY_NOTICES.md.
+//! Some GraphQL query texts below come from that project (Apache-2.0, v1.3.0; Wealth:
+//! v1.4.0) and are adapted here; see THIRD_PARTY_NOTICES.md.
 //!
 //!  1. POST {issuer}/oauth/device/code  (DPoP)           -> user_code + URL
 //!     the user signs in in the browser; we poll
@@ -10,7 +10,7 @@
 //!  3. optional 2FA-on-login (approve in the Scalable app) via GraphQL
 //!  4. GraphQL: ResolveBrokerIds, BrokerOverview, BrokerLimits, BrokerHoldings,
 //!     BrokerTransactions, DiscoverOvernightAccounts, OvernightSummary,
-//!     OvernightTransactions, ListFixedTermAccounts
+//!     OvernightTransactions, ListFixedTermAccounts, WealthPortfolios, WealthOverview
 //!
 //! Sessions last at most 7 days (24 h idle); afterwards the browser login is
 //! requested again. The refresh token and the DPoP key live in the connector
@@ -1597,6 +1597,32 @@ fn retry_holdings_without_day_change(e: &CoreError) -> bool {
     }
 }
 
+/// A Wealth portfolio as a depot; the API reports its value, but no positions or bookings.
+/// `None` without a valuation, so a stored balance stays.
+fn map_wealth(id: &str, portfolio: &Value, overview: &Value) -> Option<RemoteAccount> {
+    let valuation = &overview["portfolioOverview"]["realTimeValuation"]["valuation"];
+    let balance = json_number_to_cents_rounded(valuation).ok()?;
+    let mut name = str_of(&portfolio["personalizations"]["name"]);
+    if name.is_empty() {
+        name = str_of(&portfolio["portfolioSummary"]["name"]);
+    }
+    Some(RemoteAccount {
+        external_ref: format!("sc:wealth:{id}"),
+        name: if name.is_empty() {
+            "Wealth".into()
+        } else {
+            name
+        },
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::Brokerage,
+        balance_cents: balance,
+        balance_date: super::today(),
+    })
+}
+
 // ------------------------------------------------------------------ GraphQL documents
 
 const Q_RESOLVE_IDS: &str =
@@ -1701,6 +1727,17 @@ const Q_FIXED_TERM: &str = r#"query ListFixedTermAccounts($accountId: ID!) {
     endDate { time }
     personalizations { name }
   } } }"#;
+
+const Q_WEALTH_PORTFOLIOS: &str = r#"query WealthPortfolios($accountId: ID!) {
+  account(id: $accountId) { wealthPortfolios {
+    id configuration
+    personalizations { name }
+    portfolioSummary { name cancelled invested }
+  } } }"#;
+
+const Q_WEALTH_OVERVIEW: &str = r#"query WealthOverview($portfolioId: ID!) {
+  portfolioOverview(id: $portfolioId) { realTimeValuation { valuation } }
+}"#;
 
 const Q_2FA_STATE: &str = r#"query Is2faOnLoginEnabled($input: Is2faOnLoginEnabledInput!) { is2faOnLoginEnabled(input: $input) { enabled hasApprovedSession } }"#;
 const M_2FA_START: &str = r#"mutation Start2faOnLogin($input: Start2faOnLoginInput!) { start2faOnLogin(input: $input) { mfaSessionId } }"#;
@@ -2681,6 +2718,49 @@ impl ScalableConnector {
         }
         Ok(())
     }
+
+    async fn fetch_wealth(&mut self, account_id: &str, out: &mut FetchResult) -> CoreResult<()> {
+        let v = self
+            .graphql(
+                "WealthPortfolios",
+                Q_WEALTH_PORTFOLIOS,
+                json!({"accountId": account_id}),
+            )
+            .await?;
+        let portfolios = v["account"]["wealthPortfolios"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        log(&format!("wealth: {} portfolio(s)", portfolios.len()));
+        for portfolio in portfolios {
+            let id = str_of(&portfolio["id"]);
+            // like the CLI: no junior or joint portfolios
+            if id.is_empty() || portfolio["configuration"] != "SINGLE" {
+                continue;
+            }
+            let summary = &portfolio["portfolioSummary"];
+            if summary["cancelled"] == true && summary["invested"] == false {
+                log("wealth: skipping a closed portfolio");
+                continue;
+            }
+            let overview = match self
+                .graphql(
+                    "WealthOverview",
+                    Q_WEALTH_OVERVIEW,
+                    json!({"portfolioId": id}),
+                )
+                .await
+            {
+                Ok(o) => o,
+                Err(e) => {
+                    log(&format!("WealthOverview failed: {e}"));
+                    continue;
+                }
+            };
+            out.accounts.extend(map_wealth(&id, &portfolio, &overview));
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -2766,13 +2846,16 @@ impl BankConnector for ScalableConnector {
             "first_sync={first_sync} full_fetch={}",
             ctx.full_fetch
         ));
-        // Tagesgeld und Festgeld vor den Broker-Detail-Pässen abrufen, damit ein
+        // Tagesgeld, Festgeld und Wealth vor den Broker-Detail-Pässen abrufen, damit ein
         // 429-Ratenlimit bei transactionDetails sie nicht still mitreißt.
         if let Err(e) = self.fetch_overnight(since, &account_id, &mut out).await {
             log(&format!("overnight fetch failed: {e}"));
         }
         if let Err(e) = self.fetch_fixed_term(&account_id, &mut out).await {
             log(&format!("fixed-term fetch failed: {e}"));
+        }
+        if let Err(e) = self.fetch_wealth(&account_id, &mut out).await {
+            log(&format!("wealth fetch failed: {e}"));
         }
         // Erst Basisdaten aller Broker-Portfolios abrufen; Detail-Anreicherung folgt
         // in einem separaten Pass, damit ein 429 bei transactionDetails kein späteres
@@ -3070,6 +3153,31 @@ mod tests {
         assert_eq!(h[0].current_price_cents, 125_46);
         assert_eq!(h[0].purchase_price_cents, 98_12);
         assert_eq!(h[0].value_cents, 412_39);
+    }
+
+    #[test]
+    fn maps_wealth_portfolios_as_depots() {
+        let portfolio = |own: &str, strategy: &str| json!({"personalizations": {"name": own}, "portfolioSummary": {"name": strategy}});
+        let overview =
+            |v: Value| json!({"portfolioOverview": {"realTimeValuation": {"valuation": v}}});
+        let a = map_wealth(
+            "w1",
+            &portfolio("Mein Ziel", "Strategie"),
+            &overview(json!("1234.565")),
+        )
+        .unwrap();
+        assert_eq!(a.external_ref, "sc:wealth:w1");
+        assert_eq!(a.name, "Mein Ziel");
+        assert_eq!(a.kind, AccountKind::Brokerage);
+        assert_eq!(a.balance_cents, 1234_57);
+        // strategy name, then a generic one; a reported 0 counts
+        let zero = overview(json!(0));
+        let b = map_wealth("w2", &portfolio("", "Strategie"), &zero).unwrap();
+        assert_eq!((b.name.as_str(), b.balance_cents), ("Strategie", 0));
+        assert_eq!(map_wealth("w3", &json!({}), &zero).unwrap().name, "Wealth");
+        // no valuation: the stored balance stays
+        let none = json!({"portfolioOverview": {"realTimeValuation": null}});
+        assert!(map_wealth("w1", &portfolio("", "Strategie"), &none).is_none());
     }
 
     #[test]

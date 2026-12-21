@@ -10148,6 +10148,7 @@ fn adopt_account_replaces_deleted_scalable_duplicates() {
         (AccountKind::Brokerage, "sc:depot:portfolio"),
         (AccountKind::Savings, "sc:overnight:account"),
         (AccountKind::Savings, "sc:fixedterm:account"),
+        (AccountKind::Brokerage, "sc:wealth:portfolio"),
     ] {
         let v = vault();
         let login = v
@@ -10198,6 +10199,7 @@ fn adopt_account_first_fetch_all_scalable_kinds() {
         (AccountKind::Brokerage, "sc:depot:portfolio"),
         (AccountKind::Savings, "sc:overnight:account"),
         (AccountKind::Savings, "sc:fixedterm:account"),
+        (AccountKind::Brokerage, "sc:wealth:portfolio"),
     ] {
         let v = vault();
         let login = v
@@ -10243,6 +10245,7 @@ fn adopt_account_unlinked_scalable_kinds() {
         (AccountKind::Brokerage, "sc:depot:portfolio"),
         (AccountKind::Savings, "sc:overnight:account"),
         (AccountKind::Savings, "sc:fixedterm:account"),
+        (AccountKind::Brokerage, "sc:wealth:portfolio"),
     ] {
         let v = vault();
         let login = v
