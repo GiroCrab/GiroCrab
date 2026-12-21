@@ -474,6 +474,8 @@ fun GiroCrabRoot(
                             onToggleSelection = vm::toggleBookingSelection,
                             onClearSelection = vm::clearSelection,
                             onApplySuggestion = vm::setCategory,
+                            onClearScope = vm::selectAll,
+                            onBackToAccounts = { navigateTo(MainTab.Accounts) },
                         )
                         MainTab.Accounts -> Column(Modifier.fillMaxSize()) {
                           // Das Abruf-Ergebnis steht als eigene, benannte Karte oben — nicht

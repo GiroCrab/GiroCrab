@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Insights
@@ -159,6 +160,8 @@ fun BookingStreamScreen(
     onToggleSelection: (String) -> Unit = {},
     onClearSelection: () -> Unit = {},
     onApplySuggestion: (bookingId: String, categoryId: String) -> Unit = { _, _ -> },
+    onClearScope: () -> Unit = {},
+    onBackToAccounts: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val masked = state.privacyMode
@@ -198,6 +201,8 @@ fun BookingStreamScreen(
                 onMarkAllChecked = if (uncheckedVisible.isEmpty()) null else {
                     { onMarkAllChecked(uncheckedVisible.map { it.id }) }
                 },
+                onClearScope = onClearScope,
+                onBackToAccounts = onBackToAccounts,
             )
         }
         // Every page is read at unlock (#1429, 3.3). What is left is the page cap of
@@ -327,6 +332,8 @@ fun BalanceHeaderCard(
     onFetch: () -> Unit,
     onNewTransfer: () -> Unit,
     onMarkAllChecked: (() -> Unit)? = null,
+    onClearScope: () -> Unit = {},
+    onBackToAccounts: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val data = state.data
@@ -359,11 +366,24 @@ fun BalanceHeaderCard(
     } else state.totalBalanceCents
     Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (state.scope != Scope.All && onBackToAccounts != null) {
+                IconButton(
+                    onClick = onBackToAccounts,
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Zurück zu Konten",
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+            }
             Text(
                 "$title · $subtitle",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (state.scope == Scope.All) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -380,6 +400,32 @@ fun BalanceHeaderCard(
                         Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                         style = MaterialTheme.typography.labelMedium,
                     )
+                }
+            } else {
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    onClick = onClearScope,
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = GiroColors.SelectionAlpha),
+                    contentColor = MaterialTheme.colorScheme.primary,
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            "Alle Konten",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "Kontofilter aufheben",
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
             }
         }
