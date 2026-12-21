@@ -283,19 +283,44 @@ pub(super) fn history_from(input: HistoryInput) -> LoanPaymentHistory {
         .filter(|e| balance_date.is_empty() || e.date <= balance_date)
         .map(|e| e.amount_cents)
         .sum();
-    // per due month: the last rate (newest first: the first seen), the sum, the principal read
-    // from the texts (None as soon as one rate of the month has none)
+    // A linked payment that is an entered extra repayment (same amount, at most LATE_DAYS
+    // apart) is that extra, not a rate: counted once, as the extra.
+    let mut as_extra: Vec<bool> = vec![false; payments.len()];
+    for e in &extras {
+        let Some(ed) = parse_iso(&e.date) else {
+            continue;
+        };
+        let hit = payments.iter().enumerate().position(|(i, p)| {
+            !as_extra[i]
+                && p.amount_cents == e.amount_cents
+                && parse_iso(&p.booking_date)
+                    .and_then(|pd| pd.since(ed).ok())
+                    .is_some_and(|span| span.get_days().abs() <= LATE_DAYS as i32)
+        });
+        if let Some(i) = hit {
+            as_extra[i] = true;
+        }
+    }
+    let matched_extras: i64 = payments
+        .iter()
+        .zip(&as_extra)
+        .filter(|(_, x)| **x)
+        .map(|(p, _)| p.amount_cents)
+        .sum();
+    // per due month: the rates paid in it (the positive payments summed: two part payments make
+    // the month's rate), the sum with refunds, the principal read from the texts (None as soon as
+    // one rate of the month has none)
     let mut last: BTreeMap<(i32, u32), i64> = BTreeMap::new();
     let mut sum: BTreeMap<(i32, u32), i64> = BTreeMap::new();
     let mut read: BTreeMap<(i32, u32), Option<i64>> = BTreeMap::new();
-    for p in &payments {
+    for (p, _) in payments.iter().zip(&as_extra).filter(|(_, x)| !**x) {
         let Some(m) = due_month(&p.booking_date) else {
             continue;
         };
         // a refund lowers its month's sum; that month's principal is then computed
         *sum.entry(m).or_default() += p.amount_cents;
         if p.amount_cents > 0 {
-            last.entry(m).or_insert(p.amount_cents);
+            *last.entry(m).or_default() += p.amount_cents;
             let t = principal_in_text(&p.text).filter(|t| *t <= p.amount_cents);
             let e = read.entry(m).or_insert(Some(0));
             *e = e.zip(t).map(|(a, b)| a + b);
@@ -309,25 +334,43 @@ pub(super) fn history_from(input: HistoryInput) -> LoanPaymentHistory {
         extras_cents,
         ..Default::default()
     };
-    let (Some((&first, _)), Some((&end, _))) = (last.first_key_value(), last.last_key_value())
+    // the loop runs to the last month with any payment: a later refund raises the debt again
+    let (Some((&first, _)), Some((&end, _))) = (last.first_key_value(), sum.last_key_value())
     else {
         h.payments = payments;
         return h;
     };
+    let end = end.max(first);
     h.first_month = month_str(first);
-    h.last_month = month_str(end);
+    // the last month with a rate; a refund after it does not move it
+    h.last_month = last
+        .last_key_value()
+        .map(|(m, _)| month_str(*m))
+        .unwrap_or_default();
     let original = original.filter(|o| *o > 0);
     // extra repayments before the first rate lower the debt from the start
     let mut balance =
         original.unwrap_or(0) - extra_by_month.range(..first).map(|(_, c)| c).sum::<i64>();
     let mut interest = Some(0i64);
-    let mut rate = last[&first];
+    // the rate a month without payment is assumed at: the last month's net payment (two part
+    // payments are one rate, a refunded and repaid one counts once)
+    let mut rate = sum
+        .get(&first)
+        .copied()
+        .filter(|s| *s > 0)
+        .unwrap_or(last[&first]);
+    // principal repaid up to the balance date, for the comparison with the bank's balance
+    let bal_month = parse_iso(&balance_date).map(|d| (i32::from(d.year()), d.month() as u32));
+    let mut principal_to_balance = 0i64;
     let mut m = first;
     loop {
         let pay = match sum.get(&m) {
             Some(s) => {
-                rate = last.get(&m).copied().unwrap_or(rate);
-                (*s).max(0)
+                if *s > 0 {
+                    rate = *s;
+                }
+                // a refund may leave the month below zero: the debt rises by it
+                *s
             }
             None => {
                 h.assumed_months.push(month_str(m));
@@ -341,11 +384,15 @@ pub(super) fn history_from(input: HistoryInput) -> LoanPaymentHistory {
                 h.computed_months += 1;
                 rate_ppm
                     .map(|r| ((balance as i128 * r as i128 + 6_000_000) / 12_000_000) as i64)
-                    .map(|i| i.clamp(0, pay))
+                    .map(|i| i.clamp(0, pay.max(0)))
             }
         };
         interest = interest.zip(month_interest).map(|(a, b)| a + b);
-        balance -= pay - month_interest.unwrap_or(0) + extra_by_month.get(&m).copied().unwrap_or(0);
+        let month_principal = pay - month_interest.unwrap_or(0);
+        if bal_month.is_none_or(|b| m <= b) {
+            principal_to_balance += month_principal;
+        }
+        balance -= month_principal + extra_by_month.get(&m).copied().unwrap_or(0);
         if m >= end {
             break;
         }
@@ -356,10 +403,10 @@ pub(super) fn history_from(input: HistoryInput) -> LoanPaymentHistory {
         index(first) > index((i32::from(d.year()), d.month() as u32)) + START_SLACK_MONTHS
     });
     if let (Some(o), Some(i), false) = (original, interest, late_start) {
-        let principal = h.paid_cents + h.assumed_cents - i;
+        let principal = h.paid_cents + h.assumed_cents - i - matched_extras;
         h.interest_cents = Some(i);
         h.principal_cents = Some(principal);
-        let extra = o - remaining.max(0) - principal - extras_in_balance;
+        let extra = o - remaining.max(0) - principal_to_balance - extras_in_balance;
         h.extra_principal_cents = Some(extra).filter(|e| *e * 100 >= o);
     }
     h.payments = payments;
@@ -377,13 +424,16 @@ pub(super) fn last_rate(conn: &Connection, loan_id: i64) -> CoreResult<Option<i6
         balance_date: String::new(),
         start_date: String::new(),
     });
-    Ok(h.payments
+    // that month's payments net: two part payments make one rate, a refund takes one back
+    let month: i64 = h
+        .payments
         .iter()
-        .filter(|p| p.amount_cents > 0)
-        .find(|p| {
+        .filter(|p| {
             due_month(&p.booking_date).map(month_str).as_deref() == Some(h.last_month.as_str())
         })
-        .map(|p| p.amount_cents))
+        .map(|p| p.amount_cents)
+        .sum();
+    Ok(Some(month).filter(|m| *m > 0))
 }
 
 /// A nominal rate in a booking text ("Sollzinssatz 1,1500%", "ZINSSATZ 2,15"), in millionths.

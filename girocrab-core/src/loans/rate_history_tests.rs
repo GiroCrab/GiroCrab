@@ -496,3 +496,88 @@ fn a_repayment_percentage_or_an_extra_repayment_is_no_principal() {
     assert_eq!(principal_in_text("Tilgung 1234,567"), None);
     assert_eq!(principal_in_text("Tilgung 100000000000000000,00"), None);
 }
+
+// Codex review 21.12.2026
+
+#[test]
+fn two_part_payments_are_one_rate_for_a_missing_month() {
+    let h = hist(
+        vec![
+            pay("2026-03-20", 150_00),
+            pay("2026-03-10", 150_00),
+            pay("2026-01-20", 150_00),
+            pay("2026-01-10", 150_00),
+        ],
+        Some(12_000_00),
+        11_100_00,
+        Some(60_000),
+    );
+    assert_eq!(h.assumed_months, vec!["2026-02".to_string()]);
+    assert_eq!(h.assumed_cents, 300_00);
+}
+
+#[test]
+fn a_refund_in_the_next_month_raises_the_debt_again() {
+    // 12 000,00 at 6 %: January's rate is refunded in February, March is paid
+    let h = hist(
+        vec![
+            pay("2026-03-30", 300_00),
+            pay("2026-02-10", -300_00),
+            pay("2026-01-30", 300_00),
+        ],
+        Some(12_000_00),
+        12_000_00,
+        Some(60_000),
+    );
+    assert_eq!(h.paid_cents, 300_00);
+    // January 60,00 interest; the refund in February raises the debt to 12 060,00; March
+    // 60,30 interest on it
+    assert_eq!(h.interest_cents, Some(60_00 + 60_30));
+    assert_eq!(h.principal_cents, Some(300_00 - 120_30));
+}
+
+#[test]
+fn a_linked_payment_that_is_an_entered_extra_counts_once() {
+    let extra = LoanExtraPayment {
+        date: "2026-01-30".into(),
+        amount_cents: 5_000_00,
+    };
+    let h = history_from(HistoryInput {
+        payments: vec![
+            pay("2026-02-27", 300_00),
+            pay("2026-01-30", 5_000_00),
+            pay("2026-01-29", 300_00),
+        ],
+        original: Some(12_000_00),
+        remaining: 6_493_80,
+        rate_ppm: Some(60_000),
+        extras: vec![extra],
+        balance_date: "2026-02-28".into(),
+        start_date: String::new(),
+    });
+    // the rates stay 300,00, February is no assumed 5 000,00
+    assert!(h.assumed_months.is_empty());
+    assert_eq!(h.interest_cents, Some(60_00 + 33_80));
+    assert_eq!(h.principal_cents, Some(600_00 - 93_80));
+    assert_eq!(h.extra_principal_cents, None);
+}
+
+#[test]
+fn principal_after_the_balance_date_is_not_compared_with_it() {
+    // 10 000,00, balance 9 000,00 on 31 January; rates with "Tilgung 250,00" in January and
+    // February: the 750,00 repaid besides by 31 January are an unknown extra
+    let rate = |d: &str| LoanPayment {
+        text: "Tilgung 250,00".into(),
+        ..pay(d, 300_00)
+    };
+    let h = history_from(HistoryInput {
+        payments: vec![rate("2026-02-27"), rate("2026-01-30")],
+        original: Some(10_000_00),
+        remaining: 9_000_00,
+        rate_ppm: None,
+        extras: Vec::new(),
+        balance_date: "2026-01-31".into(),
+        start_date: String::new(),
+    });
+    assert_eq!(h.extra_principal_cents, Some(750_00));
+}
