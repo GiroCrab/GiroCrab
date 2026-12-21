@@ -567,7 +567,7 @@ Adding a bank usually takes under 100 lines – start from
 ### 🔗 Working with other apps
 
 - **Drag bookings into other apps (macOS):** One or more bookings can be dragged from the list into other programs; they carry all of the booking's details as JSON, together with the receipts attached to it (format: [docs/booking-drag.md](docs/booking-drag.md)). The receipt manager [Receipts Space](https://receipts-app.com/) turns them into entries, with the receipt or as a placeholder that only lacks it.
-- **Read-only local interface (macOS):** Selected accounts, bookings, categories and totals for programs on the same Mac, off by default and only with an access key, also for AI assistants via MCP ([docs/local-api.md](docs/local-api.md)).
+- **Local interface (macOS, Linux, Windows):** In Settings → Analysis, choose which accounts and transaction fields to share with local programs and MCP clients. Access is off by default and requires an access key. Changes require separate permission ([guide in German](docs/local-api.md)).
 - **Paying invoices:** ZUGFeRD / Factur-X, GiroCode / EPC QR and PDF text from the clipboard pre-fill the transfer.
 
 ### Download (macOS)

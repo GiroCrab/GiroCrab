@@ -42,6 +42,19 @@ verliert der Schlüssel für alle Clients seine Gültigkeit. Beim erneuten Einsc
 und Schreibrechte neu freigeben und einen neuen Schlüssel erzeugen. Der Privatmodus blendet die
 Freigaben nur aus.
 
+### Linux
+
+Aktivieren Sie den Zugriff unter **Einstellungen › Analyse**, wählen Sie Konten und Felder und
+erzeugen Sie einen Zugangsschlüssel. Übernehmen Sie den Eintrag unter **Für KI-Assistenten**,
+sofern vorhanden. Fehlt der Adapter, bauen Sie ihn im Quellverzeichnis mit
+`cargo build --release --locked -p girocrab-mcp` und tragen Sie den absoluten Pfad zu
+`target/release/girocrab-mcp` im Client ein.
+
+Unter Linux hat der Adapter keinen Standardpfad für den Socket. Geben Sie den unter **Socket**
+angezeigten absoluten Pfad über `GIROCRAB_API_SOCKET` oder `--socket` an. Er liegt unter
+`$XDG_RUNTIME_DIR/girocrab/girocrab.sock`, bei Flatpak unter
+`$XDG_RUNTIME_DIR/app/de.girocrab.GiroCrab/local-api/girocrab.sock`.
+
 ### macOS
 
 Einstellungen › Analyse:
@@ -226,14 +239,19 @@ kopiert ihn auf Knopfdruck (mit Schlüssel wird die Zwischenablage nach 60 Sekun
 „Verbindung testen“ startet das Hilfsprogramm so, wie es der Client tut, und meldet, ob Socket und
 Schlüssel passen. In Entwickler-Builds: `cargo build --release -p girocrab-mcp` (→ `target/release/`).
 
-Eintrag in der Konfiguration des MCP-Clients (Form je nach Client):
+Beispiel für **Linux** (Form je nach Client). Ersetzen Sie beide Pfade und den Schlüssel.
+Auf dem Mac genügt beim Standard-Socket der Schlüssel in `env`. Unter [Windows](#windows)
+verwenden Sie den kopierten Eintrag ohne Socket.
 
 ```json
 {
   "mcpServers": {
     "girocrab": {
       "command": "/Pfad/zu/girocrab-mcp",
-      "env": { "GIROCRAB_API_TOKEN": "gcapi_…" }
+      "env": {
+        "GIROCRAB_API_SOCKET": "/run/user/1000/girocrab/girocrab.sock",
+        "GIROCRAB_API_TOKEN": "gcapi_…"
+      }
     }
   }
 }
