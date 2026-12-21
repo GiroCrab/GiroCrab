@@ -10,6 +10,7 @@ import android.os.Looper
 import de.girocrab.app.MainActivity
 import de.girocrab.app.security.CoreRecurringSeries
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.CoreTagTotal
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
 import java.io.File
@@ -24,10 +25,12 @@ import de.girocrab.app.security.SyncSummary
 import java.time.LocalDate
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
 import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
@@ -76,6 +79,22 @@ private fun syncChallenge(kind: ChallengeKind, pollSeconds: Int = 1) = SyncChall
     expiresInSeconds = 300,
     pollIntervalSeconds = pollSeconds,
 )
+
+/** Test-Dispatcher: Aufgaben bleiben liegen, bis der Test sie in gewählter Reihenfolge fährt. */
+private class ManualDispatcher : CoroutineDispatcher() {
+    private val queue = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        queue.add(block)
+    }
+
+    /** Nimmt alle wartenden Aufgaben heraus — der Aufrufer bestimmt ihre Ausführungsreihenfolge. */
+    fun takeAll(): List<Runnable> {
+        val result = mutableListOf<Runnable>()
+        while (true) result += queue.poll() ?: break
+        return result
+    }
+}
 
 @RunWith(AndroidJUnit4::class)
 class AppViewModelWriteTest {
@@ -205,6 +224,11 @@ class AppViewModelWriteTest {
 
         var splitRows: List<CoreSplit> = emptyList()
         override fun listTransactionSplits(bookingId: Long): List<CoreSplit> = splitRows
+
+        // Der Analyse-Ladepfad fragt auch Tag-Summen ab (#3148); der Fake liefert bewusst keine,
+        // damit die Cashflow-/Kategorie-Assertions unabhängig davon bleiben.
+        override fun tagTotals(from: String?, to: String?, accountIds: List<Long>): List<CoreTagTotal> =
+            emptyList()
         override fun createTag(name: String, colorHex: String) = write("createTag($name, $colorHex)")
         override fun deleteTag(tagId: Long) = write("deleteTag($tagId)")
 
@@ -512,6 +536,18 @@ class AppViewModelWriteTest {
         ): FlowTotals? {
             flowCalls += "selectionFlow($accountIds, $dateFrom, $dateTo)"
             return flowResult
+        }
+
+        /** Kategorie-/tag-gefilterte Kernabfrage für die Teilbetragsanzeige der Splitbuchung (#3148); Lesepfad, eigene Liste. */
+        val shownQueries = java.util.Collections.synchronizedList(mutableListOf<String>())
+        var shownResult: Map<Long, Long> = emptyMap()
+        override fun splitShownCents(
+            accountIds: List<Long>,
+            categoryId: Long?,
+            tagId: Long?,
+        ): Map<Long, Long> {
+            shownQueries += "splitShownCents($accountIds, $categoryId, $tagId)"
+            return shownResult
         }
 
         override fun cashflowByPeriod(
@@ -1599,6 +1635,106 @@ class AppViewModelWriteTest {
             Thread.sleep(10)
         }
         assertEquals(FlowTotals(incomeCents = 250_00, expenseCents = 40_00), vm.state.value.flowTotals)
+    }
+
+    /** #3148: eine Kategorieabfrage an den Kern liefert den `shown_cents`-Betrag des Splitteils. */
+    @Test
+    fun aCategoryFilteredCoreQuerySuppliesTheShownCentsOfTheMatchingPart() {
+        val vm = AppViewModel()
+        val account = Account(
+            id = "1", groupId = "g", bankName = "Bank", name = "Giro", iban = null,
+            kind = AccountKind.Giro, balanceCents = 10_000,
+        )
+        val split = Booking(
+            id = "7", accountId = "1", bookingDate = LocalDate.parse("2026-11-02"),
+            amountCents = -15_000, counterparty = "Markt", purpose = "Einkauf",
+            splits = listOf(
+                SplitPart(categoryId = "5", amountCents = -5_000),
+                SplitPart(categoryId = "6", amountCents = -10_000),
+            ),
+        )
+        val snapshot = VaultSnapshot(accounts = listOf(account), bookings = listOf(split))
+        val vault = RecordingVault().apply { shownResult = mapOf(7L to -5_000L) }
+        vm.adoptOwnVault(snapshot, vault)
+
+        vm.setFilter(BookingFilter(categoryId = "5"))
+        runBlocking { vm.splitShownLoad?.join() }
+
+        assertEquals(
+            "the core saw the scoped account and the category",
+            listOf("splitShownCents([1], 5, null)"),
+            vault.shownQueries.toList(),
+        )
+        assertEquals(mapOf("7" to -5_000L), vm.state.value.splitShownCents)
+        assertEquals(-5_000L, AppViewModel.filterBookings(vm.state.value).single().shownCents)
+    }
+
+    /** #3148: auch ein Tag-Filter grenzt die Teile im Kern ein und trägt dessen `shown_cents`. */
+    @Test
+    fun aTagFilteredCoreQuerySuppliesTheShownCentsOfTheMatchingPart() {
+        val vm = AppViewModel()
+        val account = Account(
+            id = "1", groupId = "g", bankName = "Bank", name = "Giro", iban = null,
+            kind = AccountKind.Giro, balanceCents = 10_000,
+        )
+        val split = Booking(
+            id = "7", accountId = "1", bookingDate = LocalDate.parse("2026-11-02"),
+            amountCents = -15_000, counterparty = "Markt", purpose = "Einkauf",
+            tagIds = setOf("9"),
+            splits = listOf(
+                SplitPart(categoryId = "5", amountCents = -5_000),
+                SplitPart(categoryId = "6", amountCents = -10_000),
+            ),
+        )
+        val snapshot = VaultSnapshot(accounts = listOf(account), bookings = listOf(split))
+        val vault = RecordingVault().apply { shownResult = mapOf(7L to -10_000L) }
+        vm.adoptOwnVault(snapshot, vault)
+
+        vm.setFilter(BookingFilter(tagId = "9"))
+        runBlocking { vm.splitShownLoad?.join() }
+
+        assertEquals(
+            "the core saw the scoped account and the tag",
+            listOf("splitShownCents([1], null, 9)"),
+            vault.shownQueries.toList(),
+        )
+        assertEquals(-10_000L, AppViewModel.filterBookings(vm.state.value).single().shownCents)
+    }
+
+    /** #3148: ohne Kategorie/Tag fragt die App nicht, und ein Reset leert den Kernwert wieder. */
+    @Test
+    fun withoutCategoryOrTagFilterNoSplitBadgeQueryRuns() {
+        val vm = AppViewModel()
+        val account = Account(
+            id = "1", groupId = "g", bankName = "Bank", name = "Giro", iban = null,
+            kind = AccountKind.Giro, balanceCents = 10_000,
+        )
+        val split = Booking(
+            id = "7", accountId = "1", bookingDate = LocalDate.parse("2026-11-02"),
+            amountCents = -15_000, counterparty = "Markt", purpose = "Einkauf",
+            splits = listOf(
+                SplitPart(categoryId = "5", amountCents = -5_000),
+                SplitPart(categoryId = "6", amountCents = -10_000),
+            ),
+        )
+        val snapshot = VaultSnapshot(accounts = listOf(account), bookings = listOf(split))
+        val vault = RecordingVault().apply { shownResult = mapOf(7L to -5_000L) }
+        vm.adoptOwnVault(snapshot, vault)
+
+        vm.setFilter(BookingFilter(from = LocalDate.parse("2026-11-01")))
+        runBlocking { vm.splitShownLoad?.join() }
+        assertTrue("a date filter alone leaves the split parts untouched", vault.shownQueries.isEmpty())
+        assertNull(vm.state.value.splitShownCents)
+
+        vm.setFilter(BookingFilter(categoryId = "5"))
+        runBlocking { vm.splitShownLoad?.join() }
+        assertEquals(mapOf("7" to -5_000L), vm.state.value.splitShownCents)
+
+        vm.resetFilter()
+        runBlocking { vm.splitShownLoad?.join() }
+        assertEquals(1, vault.shownQueries.size)
+        assertNull(vm.state.value.splitShownCents)
+        assertNull(AppViewModel.filterBookings(vm.state.value).single().shownCents)
     }
 
     // ---- 4.5b: manuelle Buchungen auf Offline-Konten -------------------------------------------
@@ -2800,6 +2936,75 @@ class AppViewModelWriteTest {
             "das alte Ergebnis darf nach dem Sperren nicht ankommen",
             vm.state.value.analyticsBudgetProgress.isEmpty(),
         )
+    }
+
+    /**
+     * Zwei schnelle Analytics-Aufrufe beanspruchen Generation, Scope und Konto-Ids in
+     * Aufrufreihenfolge — auch wenn die IO-Arbeit des zweiten vor der des ersten läuft. Sonst
+     * könnte der ältere Aufruf zuletzt gewinnen und dazu noch mit dem neuen Konto-Scope schreiben.
+     */
+    @Test
+    fun theNewerAnalyticsRequestWinsEvenWhenItsIoRunsLast() {
+        val dispatcher = ManualDispatcher()
+        val vm = AppViewModel(ioDispatcher = dispatcher)
+        val vault = RecordingVault()
+        val accounts = listOf(
+            Account(id = "1", groupId = "g", bankName = "Bank", name = "Giro", iban = null, kind = AccountKind.Giro, balanceCents = 0),
+            Account(id = "2", groupId = "g", bankName = "Bank", name = "Spar", iban = null, kind = AccountKind.Giro, balanceCents = 0),
+        )
+        vm.adoptOwnVault(VaultSnapshot(accounts = accounts), vault)
+        dispatcher.takeAll().forEach { it.run() }
+
+        vm.selectAccount("1")
+        dispatcher.takeAll().forEach { it.run() }
+
+        vm.reloadAnalytics(6)
+        vm.selectAccount("2")
+        vm.reloadAnalytics(3)
+        val pending = dispatcher.takeAll()
+        assertEquals("Analytics(6), Flow-Auswahl(2), Analytics(3)", 3, pending.size)
+        pending.asReversed().forEach { it.run() }
+
+        assertEquals(
+            "der zuletzt gestartete Aufruf bestimmt Monate und Zustand",
+            3,
+            vm.state.value.analyticsMonths,
+        )
+        assertTrue(
+            "die alte Abfrage behält die Konto-Ids ihres Aufrufs",
+            vault.calls.any { it == "cashflowByPeriod(MONTH, 6, [1], false)" },
+        )
+        assertTrue(
+            "die neue Abfrage nutzt den neuen Konto-Scope",
+            vault.calls.any { it == "cashflowByPeriod(MONTH, 3, [2], false)" },
+        )
+    }
+
+    /**
+     * Ein später KPI-Ruf aus dem alten Own-Zustand darf nach Demo → eigener Tresor nicht wieder
+     * auftauchen, auch wenn derselbe Handle erneut adoptiert wird.
+     */
+    @Test
+    fun theLateKpiResultDoesNotReappearAfterDemoAndOwn() {
+        val vm = AppViewModel(core = DemoCore(VaultSnapshot()))
+        val vault = RecordingVault().apply {
+            kpiShares = listOf(CoreKpiShare(7L, "EUR", incomeCents = 1_000L, expenseCents = 0L))
+            kpiGate = CountDownLatch(1)
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        vm.loadSelectionKpi(listOf(7L))
+        assertTrue("die KPI-Abfrage läuft", vault.kpiEntered.await(5, TimeUnit.SECONDS))
+
+        vm.showDemo()
+        runBlocking { vm.demoLoad?.join() }
+        assertEquals(VaultState.Demo, vm.state.value.vaultState)
+        vm.showOwnVault()
+        assertEquals(VaultState.Own, vm.state.value.vaultState)
+        assertNull("der Moduswechsel leert die Auswahl", vm.state.value.selectionKpi)
+
+        vault.kpiGate!!.countDown()
+        runBlocking { vm.selectionKpiLoad?.join() }
+        assertNull("die späte Antwort darf nicht wieder auftauchen", vm.state.value.selectionKpi)
     }
 
     /** 4.6a: die Tag-Reihenfolge geht vollständig in einem Kernaufruf; unverändert schreibt nichts. */
