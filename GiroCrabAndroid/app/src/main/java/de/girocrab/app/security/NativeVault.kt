@@ -104,6 +104,12 @@ interface OwnVault : AutoCloseable {
     /** Writes a password-protected copy of this vault — the same format the desktop uses. */
     fun writeBackup(destPath: String, password: String)
 
+    /**
+     * Legt den deutschen Starter-Kategoriebaum samt Starter-Regeln an (`seed_starter_categories`).
+     * No-Op, sobald Kategorien existieren oder je existiert haben.
+     */
+    fun seedStarterCategories(): Int = 0
+
     /** Persists an app setting inside the vault (e.g. `fints.product_id`). */
     fun setSetting(key: String, value: String)
 
@@ -570,6 +576,9 @@ class NativeVaultOpener {
         override fun writeBackup(destPath: String, password: String) {
             callWith("writeBackup", destPath, password)
         }
+
+        override fun seedStarterCategories(): Int =
+            count(callNoArgs("seedStarterCategories"), "seedStarterCategories")
 
         override fun restoreBackup(backupPath: String, password: String) {
             callWith("restoreBackup", backupPath, password)
