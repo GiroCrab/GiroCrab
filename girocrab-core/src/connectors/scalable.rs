@@ -1598,16 +1598,21 @@ fn retry_holdings_without_day_change(e: &CoreError) -> bool {
 }
 
 /// A Wealth portfolio as a depot; the API reports its value, but no positions or bookings.
-/// `None` without a valuation, so a stored balance stays.
-fn map_wealth(id: &str, portfolio: &Value, overview: &Value) -> Option<RemoteAccount> {
+/// Without a valuation it is still listed: the stored balance stays, and another depot is not
+/// taken for the only one when an imported account is adopted.
+pub(crate) fn push_wealth(out: &mut FetchResult, id: &str, portfolio: &Value, overview: &Value) {
     let valuation = &overview["portfolioOverview"]["realTimeValuation"]["valuation"];
-    let balance = json_number_to_cents_rounded(valuation).ok()?;
+    let balance = json_number_to_cents_rounded(valuation).ok();
+    let external_ref = format!("sc:wealth:{id}");
+    if balance.is_none() {
+        out.balances_unknown.push(external_ref.clone());
+    }
     let mut name = str_of(&portfolio["personalizations"]["name"]);
     if name.is_empty() {
         name = str_of(&portfolio["portfolioSummary"]["name"]);
     }
-    Some(RemoteAccount {
-        external_ref: format!("sc:wealth:{id}"),
+    out.accounts.push(RemoteAccount {
+        external_ref,
         name: if name.is_empty() {
             "Wealth".into()
         } else {
@@ -1618,9 +1623,9 @@ fn map_wealth(id: &str, portfolio: &Value, overview: &Value) -> Option<RemoteAcc
         account_number: String::new(),
         currency: "EUR".into(),
         kind: AccountKind::Brokerage,
-        balance_cents: balance,
+        balance_cents: balance.unwrap_or(0),
         balance_date: super::today(),
-    })
+    });
 }
 
 // ------------------------------------------------------------------ GraphQL documents
@@ -2754,10 +2759,10 @@ impl ScalableConnector {
                 Ok(o) => o,
                 Err(e) => {
                     log(&format!("WealthOverview failed: {e}"));
-                    continue;
+                    Value::Null
                 }
             };
-            out.accounts.extend(map_wealth(&id, &portfolio, &overview));
+            push_wealth(out, &id, &portfolio, &overview);
         }
         Ok(())
     }
@@ -3160,24 +3165,43 @@ mod tests {
         let portfolio = |own: &str, strategy: &str| json!({"personalizations": {"name": own}, "portfolioSummary": {"name": strategy}});
         let overview =
             |v: Value| json!({"portfolioOverview": {"realTimeValuation": {"valuation": v}}});
-        let a = map_wealth(
-            "w1",
-            &portfolio("Mein Ziel", "Strategie"),
-            &overview(json!("1234.565")),
-        )
-        .unwrap();
-        assert_eq!(a.external_ref, "sc:wealth:w1");
-        assert_eq!(a.name, "Mein Ziel");
-        assert_eq!(a.kind, AccountKind::Brokerage);
-        assert_eq!(a.balance_cents, 1234_57);
-        // strategy name, then a generic one; a reported 0 counts
-        let zero = overview(json!(0));
-        let b = map_wealth("w2", &portfolio("", "Strategie"), &zero).unwrap();
-        assert_eq!((b.name.as_str(), b.balance_cents), ("Strategie", 0));
-        assert_eq!(map_wealth("w3", &json!({}), &zero).unwrap().name, "Wealth");
-        // no valuation: the stored balance stays
-        let none = json!({"portfolioOverview": {"realTimeValuation": null}});
-        assert!(map_wealth("w1", &portfolio("", "Strategie"), &none).is_none());
+        let mut out = FetchResult::default();
+        for (id, portfolio, overview) in [
+            (
+                "w1",
+                portfolio("Mein Ziel", "Strategie"),
+                overview(json!("1234.565")),
+            ),
+            // strategy name, then a generic one; a reported 0 counts
+            ("w2", portfolio("", "Strategie"), overview(json!(0))),
+            ("w3", json!({}), overview(json!(5))),
+            // no valuation, failed query: listed, the stored balance stays
+            ("w4", portfolio("", "Leer"), overview(Value::Null)),
+            ("w5", portfolio("", "Fehler"), Value::Null),
+        ] {
+            push_wealth(&mut out, id, &portfolio, &overview);
+        }
+        assert!(
+            out.accounts
+                .iter()
+                .all(|a| a.kind == AccountKind::Brokerage)
+        );
+        let got: Vec<_> = out
+            .accounts
+            .iter()
+            .map(|a| (a.external_ref.as_str(), a.name.as_str(), a.balance_cents))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("sc:wealth:w1", "Mein Ziel", 1234_57),
+                ("sc:wealth:w2", "Strategie", 0),
+                ("sc:wealth:w3", "Wealth", 5_00),
+                ("sc:wealth:w4", "Leer", 0),
+                ("sc:wealth:w5", "Fehler", 0),
+            ]
+        );
+        assert_eq!(out.balances_unknown, ["sc:wealth:w4", "sc:wealth:w5"]);
     }
 
     #[test]

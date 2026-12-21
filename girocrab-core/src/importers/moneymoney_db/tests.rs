@@ -10333,6 +10333,63 @@ fn adopt_account_rejects_ambiguous_unlinked_scalable_accounts() {
     );
 }
 
+/// Two Wealth portfolios, one without a readable value: the other one must not take over
+/// the only imported depot, neither on the first fetch nor for a deleted duplicate.
+#[test]
+fn unreadable_scalable_wealth_keeps_the_import_ambiguous() {
+    use crate::connectors::scalable::push_wealth;
+    use serde_json::{Value, json};
+    for deleted_duplicate in [false, true] {
+        let v = vault();
+        let login = v
+            .add_bank_connection(
+                ConnectorKind::ScalableCapital,
+                String::new(),
+                "user@example.org".into(),
+            )
+            .unwrap();
+        let original = {
+            let db = v.db().unwrap();
+            let gid = Vault::ensure_group(&db, "Depots", "banknote", 1).unwrap();
+            db.execute(
+                "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, balance_cents)
+                 VALUES (?1, ?2, 'moneymoney-db:original', 'Original', 'EUR', 'brokerage', 4200)",
+                params![login, gid],
+            )
+            .unwrap();
+            let original = db.last_insert_rowid();
+            if deleted_duplicate {
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, deleted_ms)
+                     VALUES (?1, ?2, 'sc:wealth:w1', 'Duplicate', 'EUR', 'brokerage', 1000)",
+                    params![login, gid],
+                )
+                .unwrap();
+            }
+            original
+        };
+        let mut fetch = crate::connectors::FetchResult::default();
+        let value = json!({"portfolioOverview": {"realTimeValuation": {"valuation": "100.00"}}});
+        push_wealth(&mut fetch, "w1", &json!({}), &value);
+        push_wealth(&mut fetch, "w2", &json!({}), &Value::Null);
+        crate::connectors::store_fetch(&v, ConnectorKind::ScalableCapital, login, fetch).unwrap();
+        let kept: (String, i64) = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT external_ref, balance_cents FROM accounts WHERE id = ?1",
+                [original],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            kept,
+            ("moneymoney-db:original".to_string(), 4200),
+            "deleted duplicate: {deleted_duplicate}"
+        );
+    }
+}
+
 /// The German easybank cards (bank code of the former issuer, listed as BAWAG)
 /// go to the easybank login, not to the Austrian BAWAG at Enable Banking (#2256).
 #[test]

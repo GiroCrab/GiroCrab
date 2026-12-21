@@ -446,7 +446,8 @@ Decisions that differ from the original plan:
   accounts only in `PENDING` / `ACTIVE` / `CANCELLATION_REQUESTED`.
 - **Wealth portfolios** (#3397) bring only their value as the balance; the API has no
   positions or bookings for them. Only `configuration` `SINGLE`, as in the CLI;
-  cancelled ones with nothing invested are skipped.
+  cancelled ones with nothing invested are skipped. One without a readable value is still
+  listed (`balances_unknown`), so its stored balance stays.
 - **Debug log**: every step logs to the depot debug log with the prefix `scalable:`;
   tokens and codes are never logged.
 
