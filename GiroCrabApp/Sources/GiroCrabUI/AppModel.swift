@@ -2427,6 +2427,10 @@ public final class AppModel {
 
     /// Cancels every task, drops the vault and clears what it loaded (shared by `lock()` and the app reset).
     func releaseVaultState() {
+        #if os(macOS)
+        // Before the main view and its toolbar go away (see `ToolbarSearch.endEditing`).
+        ToolbarSearch.endEditing()
+        #endif
         newCategoryRequest = nil
         splitCategoryRequest = nil
         scheduledBankSyncPaused = false
