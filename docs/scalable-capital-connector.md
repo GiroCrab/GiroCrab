@@ -21,7 +21,7 @@ layer. Nothing has been verified against the live Scalable backend yet.
 | 0 | Feasibility study (this document) | ✅ done 2026-11-11 |
 | 1 | DPoP signing + device-code login against the real endpoints | ✅ verified live 2026-11-11 |
 | 2 | Session persistence, refresh, 2FA-on-login | ✅ login + 2FA verified live; refresh/7-day re-login not yet observed |
-| 3 | Account discovery (broker portfolio, Overnight, Fixed-Term) | ✅ verified live (1 portfolio, 1 Overnight, 0 Fixed-Term) |
+| 3 | Account discovery (broker portfolio, Overnight, Fixed-Term, Wealth) | ✅ verified live (1 portfolio, 1 Overnight, 0 Fixed-Term; Wealth 2026-12-21) |
 | 4 | Transaction fetch + mapping, de-duplication | ✅ verified live 2026-11-11 (full history, signs, transfers, holdings) |
 | 5 | Wiring: `ConnectorKind`, descriptor, Swift UI, demo data | ✅ done 2026-11-11 (demo seed left unchanged, see below) |
 | 6 | Tests, README/CONTRIBUTING update, release notes | ✅ unit tests green; README/CONTRIBUTING list Scalable Capital as supported (2026-11-11); release notes with the next release |
@@ -37,7 +37,7 @@ connector in `girocrab-core`, talking **only** to Scalable's own endpoints, read
 In scope:
 
 - Device-code OAuth login with DPoP-bound tokens, as the official CLI does it.
-- Accounts: broker portfolio(s) as `AccountKind::Brokerage`, Overnight savings as
+- Accounts: broker and Wealth portfolio(s) as `AccountKind::Brokerage`, Overnight savings as
   `AccountKind::Savings`, Fixed-Term accounts as `AccountKind::Savings`.
 - Transactions: broker cash + security transactions, Overnight cash transactions.
 - Balances: portfolio valuation, cash balance, Overnight total, Fixed-Term deposit.
@@ -446,8 +446,10 @@ Decisions that differ from the original plan:
   accounts only in `PENDING` / `ACTIVE` / `CANCELLATION_REQUESTED`.
 - **Wealth portfolios** (#3397) bring only their value as the balance; the API has no
   positions or bookings for them. Only `configuration` `SINGLE`, as in the CLI;
-  cancelled ones with nothing invested are skipped. One without a readable value is still
-  listed (`balances_unknown`), so its stored balance stays. A failed query adds a sync warning.
+  cancelled ones with nothing invested are fetched only while stored, so they drop to 0.
+  One without a readable value is still listed (`balances_unknown`): a stored balance stays, a
+  new account starts at 0. A failed query adds a sync warning. Wealth never takes over an
+  imported account: nothing identifies which depot the import is.
 - **Debug log**: every step logs to the depot debug log with the prefix `scalable:`;
   tokens and codes are never logged.
 

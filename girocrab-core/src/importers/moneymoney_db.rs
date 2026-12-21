@@ -3199,7 +3199,11 @@ pub(crate) fn adopt_account_checked(
         .optional()?;
     let id: Option<i64> = if switched.is_some() {
         switched
-    } else if scalable && iban.is_empty() && fetched_cards.len() != 1 {
+    } else if scalable
+        && iban.is_empty()
+        // Wealth: the import may as well be the broker depot or a portfolio that is not fetched
+        && (fetched_cards.len() != 1 || external_ref.starts_with("sc:wealth:"))
+    {
         *ambiguous = true;
         return Ok(None);
     } else if iban.is_empty() {
@@ -3539,8 +3543,7 @@ pub(crate) fn adopt_deleted_scalable(
         || !(external_ref.starts_with("sc:cash:")
             || external_ref.starts_with("sc:depot:")
             || external_ref.starts_with("sc:overnight:")
-            || external_ref.starts_with("sc:fixedterm:")
-            || external_ref.starts_with("sc:wealth:"))
+            || external_ref.starts_with("sc:fixedterm:"))
     {
         return Ok(None);
     }

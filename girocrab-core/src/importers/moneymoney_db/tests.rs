@@ -10148,7 +10148,6 @@ fn adopt_account_replaces_deleted_scalable_duplicates() {
         (AccountKind::Brokerage, "sc:depot:portfolio"),
         (AccountKind::Savings, "sc:overnight:account"),
         (AccountKind::Savings, "sc:fixedterm:account"),
-        (AccountKind::Brokerage, "sc:wealth:portfolio"),
     ] {
         let v = vault();
         let login = v
@@ -10199,7 +10198,6 @@ fn adopt_account_first_fetch_all_scalable_kinds() {
         (AccountKind::Brokerage, "sc:depot:portfolio"),
         (AccountKind::Savings, "sc:overnight:account"),
         (AccountKind::Savings, "sc:fixedterm:account"),
-        (AccountKind::Brokerage, "sc:wealth:portfolio"),
     ] {
         let v = vault();
         let login = v
@@ -10245,7 +10243,6 @@ fn adopt_account_unlinked_scalable_kinds() {
         (AccountKind::Brokerage, "sc:depot:portfolio"),
         (AccountKind::Savings, "sc:overnight:account"),
         (AccountKind::Savings, "sc:fixedterm:account"),
-        (AccountKind::Brokerage, "sc:wealth:portfolio"),
     ] {
         let v = vault();
         let login = v
@@ -10333,13 +10330,13 @@ fn adopt_account_rejects_ambiguous_unlinked_scalable_accounts() {
     );
 }
 
-/// Two Wealth portfolios, one without a readable value: the other one must not take over
-/// the only imported depot, neither on the first fetch nor for a deleted duplicate.
+/// Nothing shows which depot an import is: a Wealth portfolio never takes it over, neither
+/// on the first fetch nor for a deleted duplicate, also as the only one fetched.
 #[test]
-fn unreadable_scalable_wealth_keeps_the_import_ambiguous() {
+fn scalable_wealth_never_takes_over_an_import() {
     use crate::connectors::scalable::push_wealth;
     use serde_json::{Value, json};
-    for deleted_duplicate in [false, true] {
+    for (deleted_duplicate, portfolios) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
         let v = vault();
         let login = v
             .add_bank_connection(
@@ -10371,7 +10368,9 @@ fn unreadable_scalable_wealth_keeps_the_import_ambiguous() {
         let mut fetch = crate::connectors::FetchResult::default();
         let value = json!({"portfolioOverview": {"realTimeValuation": {"valuation": "100.00"}}});
         push_wealth(&mut fetch, "w1", &json!({}), &value);
-        push_wealth(&mut fetch, "w2", &json!({}), &Value::Null);
+        if portfolios == 2 {
+            push_wealth(&mut fetch, "w2", &json!({}), &Value::Null);
+        }
         crate::connectors::store_fetch(&v, ConnectorKind::ScalableCapital, login, fetch).unwrap();
         let kept: (String, i64) = v
             .db()
@@ -10385,7 +10384,7 @@ fn unreadable_scalable_wealth_keeps_the_import_ambiguous() {
         assert_eq!(
             kept,
             ("moneymoney-db:original".to_string(), 4200),
-            "deleted duplicate: {deleted_duplicate}"
+            "deleted duplicate: {deleted_duplicate}, portfolios: {portfolios}"
         );
     }
 }

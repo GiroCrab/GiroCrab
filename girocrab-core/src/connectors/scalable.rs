@@ -1597,6 +1597,14 @@ fn retry_holdings_without_day_change(e: &CoreError) -> bool {
     }
 }
 
+/// Whether a Wealth portfolio is fetched: like the CLI no junior or joint ones, and a closed one
+/// only while it is `stored`, so its last value does not stay in the totals.
+fn wants_wealth(portfolio: &Value, stored: bool) -> bool {
+    let summary = &portfolio["portfolioSummary"];
+    let closed = summary["cancelled"] == true && summary["invested"] == false;
+    portfolio["configuration"] == "SINGLE" && (stored || !closed)
+}
+
 /// A Wealth portfolio as a depot; the API reports its value, but no positions or bookings.
 /// Without a valuation it is still listed: the stored balance stays, and another depot is not
 /// taken for the only one when an imported account is adopted.
@@ -1607,6 +1615,10 @@ pub(crate) fn push_wealth(out: &mut FetchResult, id: &str, portfolio: &Value, ov
     match balance {
         Some(_) => out.balances_reported.push(external_ref.clone()),
         None => out.balances_unknown.push(external_ref.clone()),
+    }
+    // worth 0 means nothing is held: the empty inventory confirms the 0 for the value history
+    if balance == Some(0) {
+        out.holdings_fetched.push(external_ref.clone());
     }
     let mut name = str_of(&portfolio["personalizations"]["name"]);
     if name.is_empty() {
@@ -2725,7 +2737,12 @@ impl ScalableConnector {
         Ok(())
     }
 
-    async fn fetch_wealth(&mut self, account_id: &str, out: &mut FetchResult) -> CoreResult<()> {
+    async fn fetch_wealth(
+        &mut self,
+        ctx: &ConnectContext,
+        account_id: &str,
+        out: &mut FetchResult,
+    ) -> CoreResult<()> {
         let v = self
             .graphql(
                 "WealthPortfolios",
@@ -2740,14 +2757,17 @@ impl ScalableConnector {
         log(&format!("wealth: {} portfolio(s)", portfolios.len()));
         let mut result = Ok(());
         for portfolio in portfolios {
-            let id = str_of(&portfolio["id"]);
-            // like the CLI: no junior or joint portfolios
-            if id.is_empty() || portfolio["configuration"] != "SINGLE" {
-                continue;
+            if ctx.cancelled.is_set() {
+                log("fetch cancelled before Wealth portfolio");
+                break;
             }
-            let summary = &portfolio["portfolioSummary"];
-            if summary["cancelled"] == true && summary["invested"] == false {
-                log("wealth: skipping a closed portfolio");
+            let id = str_of(&portfolio["id"]);
+            // every active stored account has an entry there
+            let stored = ctx
+                .since_by_account
+                .contains_key(&format!("sc:wealth:{id}"));
+            if id.is_empty() || !wants_wealth(&portfolio, stored) {
+                log("wealth: skipping a portfolio");
                 continue;
             }
             let overview = match self
@@ -2862,7 +2882,7 @@ impl BankConnector for ScalableConnector {
         if let Err(e) = self.fetch_fixed_term(&account_id, &mut out).await {
             log(&format!("fixed-term fetch failed: {e}"));
         }
-        if let Err(e) = self.fetch_wealth(&account_id, &mut out).await {
+        if let Err(e) = self.fetch_wealth(ctx, &account_id, &mut out).await {
             log(&format!("wealth fetch failed: {e}"));
             out.warnings.push(
                 tr("Scalable Capital: Wealth konnte nicht vollständig abgerufen werden – der bisherige Stand bleibt erhalten.")
@@ -3188,11 +3208,6 @@ mod tests {
         ] {
             push_wealth(&mut out, id, &portfolio, &overview);
         }
-        assert!(
-            out.accounts
-                .iter()
-                .all(|a| a.kind == AccountKind::Brokerage)
-        );
         let got: Vec<_> = out
             .accounts
             .iter()
@@ -3213,6 +3228,58 @@ mod tests {
             ["sc:wealth:w1", "sc:wealth:w2", "sc:wealth:w3"]
         );
         assert_eq!(out.balances_unknown, ["sc:wealth:w4", "sc:wealth:w5"]);
+        assert_eq!(out.holdings_fetched, ["sc:wealth:w2"]);
+    }
+
+    #[test]
+    fn wealth_value_survives_a_failed_query_and_drops_to_a_reported_zero() {
+        let dir = crate::test_support::TempDir::new("scalable-wealth");
+        let path = dir.join("v.db").to_string_lossy().to_string();
+        let v = crate::vault::Vault::open(path, vec![3u8; 32]).unwrap();
+        let kind = crate::models::ConnectorKind::ScalableCapital;
+        let login = v
+            .add_bank_connection(kind, String::new(), "user@example.org".into())
+            .unwrap();
+        let day = |ago| crate::dates::iso(crate::dates::today() - crate::dates::days(ago));
+        // (days ago, reported value, stored balance)
+        for (ago, value, expected) in [
+            (2, json!("100.00"), 100_00),
+            (1, Value::Null, 100_00),
+            (0, json!(0), 0),
+        ] {
+            let mut fetch = FetchResult::default();
+            let overview =
+                json!({"portfolioOverview": {"realTimeValuation": {"valuation": value}}});
+            push_wealth(&mut fetch, "w1", &json!({}), &overview);
+            fetch.accounts[0].balance_date = day(ago);
+            super::super::store_fetch(&v, kind, login, fetch).unwrap();
+            let accounts = v.list_accounts().unwrap();
+            let account = accounts.iter().find(|a| a.name == "Wealth").unwrap();
+            assert_eq!(account.kind, AccountKind::Brokerage);
+            assert_eq!(account.balance_cents, expected, "{ago} days ago");
+            let history = v.depot_value_history(vec![account.id], 3).unwrap();
+            assert_eq!(history.last().unwrap().value_cents, expected);
+        }
+    }
+
+    #[test]
+    fn closed_wealth_portfolios_are_fetched_only_while_stored() {
+        let portfolio = |configuration: &str, cancelled: bool, invested: bool| json!({"configuration": configuration, "portfolioSummary": {"cancelled": cancelled, "invested": invested}});
+        // (portfolio, fetched when new, fetched when stored)
+        for (p, new, stored) in [
+            (portfolio("SINGLE", false, true), true, true),
+            // not funded yet; cancelled, but still invested
+            (portfolio("SINGLE", false, false), true, true),
+            (portfolio("SINGLE", true, true), true, true),
+            (portfolio("SINGLE", true, false), false, true),
+            (portfolio("JOINT", false, true), false, false),
+        ] {
+            assert_eq!(
+                (wants_wealth(&p, false), wants_wealth(&p, true)),
+                (new, stored),
+                "{p}"
+            );
+        }
     }
 
     #[test]
