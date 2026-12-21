@@ -256,6 +256,7 @@ fun AccountsAndWealthScreen(
     onSync: (Account) -> Unit = {},
     onEditAccount: (Account) -> Unit = {},
     onNewManualBooking: (String?) -> Unit = {},
+    onNewOfflineAccount: () -> Unit = {},
     onOpenWealth: () -> Unit = {},
     onOpenGroups: () -> Unit = {},
     onImportFile: () -> Unit = {},
@@ -340,6 +341,27 @@ fun AccountsAndWealthScreen(
         }
 
         item { SectionTitle("Konten") }
+        item {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onNewOfflineAccount)
+                    .padding(horizontal = 4.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.size(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Neues Offline-Konto", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        "Bargeld oder Konto ohne Bankzugang anlegen",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         // 4.5b: Ohne Offline-Konten gibt es keinen Einstieg — kein Dialog, der am Kern scheitert.
         if (offlineAccounts.isNotEmpty()) {
             item {
