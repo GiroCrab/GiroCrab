@@ -41,6 +41,7 @@ extension AppModel {
     func deleteBookings(_ ids: [Booking.ID]) async {
         guard !ids.isEmpty else { return }
         let neighbour = selectionAfterDeleting(ids)
+        let (selected, shown) = (selectedBookingID, shownSelection)
         let deleted: UInt32
         do {
             guard let n = try await vaultOffMain({ try $0.deleteBookings(bookingIds: ids) }) else { return }
@@ -50,7 +51,8 @@ extension AppModel {
             return
         }
         selectedBookingIDs.subtract(ids)
-        if let neighbour { selectedBookingID = neighbour }
+        // a click or view switch while the core deleted wins over the neighbour
+        if let neighbour, selectedBookingID == selected, shownSelection == shown { selectedBookingID = neighbour }
         offlineStore.noteChange()
         toast = deleted == 1
             ? String(localized: "Buchung gelöscht")

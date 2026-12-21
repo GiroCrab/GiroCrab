@@ -46,6 +46,17 @@ final class BookingDeletionTests: XCTestCase {
         XCTAssertEqual(model.selectedBookingIDs, [list[5].id])
     }
 
+    func testASelectionMadeWhileTheCoreDeletesIsKept() async throws {
+        let list = model.visibleBookings
+        model.selectedBookingID = list[3].id
+        let deletion = Task { await model.deleteBookings([list[3].id]) }
+        await Task.yield()
+        model.selectedBookingID = list[1].id
+        await deletion.value
+        XCTAssertFalse(model.bookings.contains { $0.id == list[3].id })
+        XCTAssertEqual(model.selectedBookingID, list[1].id)
+    }
+
     func testDeletingTheLastBookingSelectsTheOneAbove() throws {
         let list = model.visibleBookings
         model.selectedBookingID = list[list.count - 1].id
