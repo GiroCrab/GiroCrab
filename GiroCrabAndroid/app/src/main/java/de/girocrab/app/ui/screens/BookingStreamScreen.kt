@@ -159,7 +159,7 @@ fun BookingStreamScreen(
     onToggleSelection: (String) -> Unit = {},
     onClearSelection: () -> Unit = {},
     onApplySuggestion: (bookingId: String, categoryId: String) -> Unit = { _, _ -> },
-    onSetCategory: (bookingId: String, categoryId: String?) -> Unit = { _, _ -> },
+    onSetCategory: (bookingIds: List<String>, categoryId: String?) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val masked = state.privacyMode
@@ -315,11 +315,15 @@ fun BookingStreamScreen(
     }
     if (selectionActive) {
         val eligibleForCategory = data.bookings.filter { it.id in selectedIds && it.splits.isEmpty() }.map { it.id }
+        val categorizeLabel = if (eligibleForCategory.size < selectedIds.size) {
+            "Kategorie (${eligibleForCategory.size}/${selectedIds.size})"
+        } else "Kategorie"
         SelectionSummaryBar(
             state = state,
             selectedIds = selectedIds,
             masked = masked,
             onClearSelection = onClearSelection,
+            categorizeLabel = categorizeLabel,
             onCategorizeSelection = if (eligibleForCategory.isNotEmpty()) {
                 { categoryPickerBookingIds = eligibleForCategory }
             } else null,
@@ -345,11 +349,9 @@ fun BookingStreamScreen(
                 targetCount = targets.size,
                 canRemove = targets.any { it.categoryId != null },
                 onPick = { picked ->
-                    targets.forEach { t ->
-                        if (t.categoryId != picked) onSetCategory(t.id, picked)
-                    }
+                    val toWrite = targets.filter { it.categoryId != picked }.map { it.id }
+                    if (toWrite.isNotEmpty()) onSetCategory(toWrite, picked)
                     categoryPickerBookingIds = emptyList()
-                    if (selectionActive) onClearSelection()
                 },
                 onDismiss = { categoryPickerBookingIds = emptyList() },
             )
@@ -838,6 +840,7 @@ private fun SelectionSummaryBar(
     selectedIds: Set<String>,
     masked: Boolean,
     onClearSelection: () -> Unit,
+    categorizeLabel: String = "Kategorie",
     onCategorizeSelection: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -862,7 +865,7 @@ private fun SelectionSummaryBar(
                     modifier = Modifier.weight(1f),
                 )
                 if (onCategorizeSelection != null) {
-                    TextButton(onClick = onCategorizeSelection) { Text("Kategorie") }
+                    TextButton(onClick = onCategorizeSelection) { Text(categorizeLabel) }
                 }
                 TextButton(onClick = onClearSelection) { Text("Fertig") }
             }
