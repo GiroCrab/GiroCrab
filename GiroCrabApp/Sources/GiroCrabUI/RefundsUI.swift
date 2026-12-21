@@ -205,7 +205,7 @@ struct RefundLinkMarker: View {
                     }
                 }
             }
-            .foregroundStyle(RowText.secondary)
+            .foregroundStyle(RowText.symbol)
             .help("Mit einer Erstattung verknüpft")
         }
     }
