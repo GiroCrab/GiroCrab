@@ -62,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -692,10 +693,18 @@ private fun PlannedTab(state: AppUiState, today: LocalDate, masked: Boolean) {
         item {
             val out = planned.filter { it.amountCents < 0 }.sumOf { it.amountCents }
             val inc = planned.filter { it.amountCents > 0 }.sumOf { it.amountCents }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TotalCell("Ausgehend", out, masked, Modifier.weight(1f))
-                TotalCell("Eingehend", inc, masked, Modifier.weight(1f))
-                TotalCell("Saldo", out + inc, masked, Modifier.weight(1f))
+            if (LocalDensity.current.fontScale >= 1.3f) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TotalCell("Ausgehend", out, masked, Modifier.fillMaxWidth())
+                    TotalCell("Eingehend", inc, masked, Modifier.fillMaxWidth())
+                    TotalCell("Saldo", out + inc, masked, Modifier.fillMaxWidth())
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TotalCell("Ausgehend", out, masked, Modifier.weight(1f))
+                    TotalCell("Eingehend", inc, masked, Modifier.weight(1f))
+                    TotalCell("Saldo", out + inc, masked, Modifier.weight(1f))
+                }
             }
         }
         if (planned.isEmpty()) {
@@ -708,17 +717,31 @@ private fun PlannedTab(state: AppUiState, today: LocalDate, masked: Boolean) {
         }
         byMonth.forEach { (month, list) ->
             item(key = "h-$month") {
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(
-                        month.format(DateTimeFormatter.ofPattern("LLLL yyyy", Locale.GERMANY)),
-                        style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        formatMoney(list.sumOf { it.amountCents }, masked = masked),
-                        style = amountTextStyle(MaterialTheme.typography.labelLarge),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                val monthLabel = month.format(DateTimeFormatter.ofPattern("LLLL yyyy", Locale.GERMANY))
+                val monthSum = formatMoney(list.sumOf { it.amountCents }, masked = masked)
+                if (LocalDensity.current.fontScale >= 1.3f) {
+                    Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(monthLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(monthSum, style = amountTextStyle(MaterialTheme.typography.labelLarge))
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            monthLabel,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            monthSum,
+                            style = amountTextStyle(MaterialTheme.typography.labelLarge),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
             items(list, key = { it.id }) { p ->
