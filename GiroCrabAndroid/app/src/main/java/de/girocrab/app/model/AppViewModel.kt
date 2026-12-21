@@ -4304,6 +4304,49 @@ class AppViewModel(
         }
     }
 
+    /**
+     * Batch-Kategorisierung in einem `writeLock`-Durchlauf und genau einem Reload (wie iOS
+     * `AppModel+Editing.swift`). Splitbuchungen werden dabei nie still überschrieben; bereits
+     * geschriebene IDs bleiben bei Teilfehler über `reloadOnFailedWrite = true` sichtbar.
+     */
+    fun setCategoryForBookings(bookingIds: List<String>, categoryId: String?) {
+        val uniqueIds = bookingIds.distinct()
+        if (uniqueIds.isEmpty()) return
+        val idSet = uniqueIds.toSet()
+        writeThrough(
+            "Kategorie speichern",
+            local = { d ->
+                d.copy(
+                    bookings = d.bookings.map {
+                        if (it.id in idSet && it.splits.isEmpty()) {
+                            it.copy(categoryId = categoryId, categoryByRule = false)
+                        } else it
+                    },
+                )
+            },
+            reloadOnFailedWrite = true,
+        ) { v ->
+            val coreCategoryId = categoryId?.let(::coreId)
+            for (id in uniqueIds) {
+                val cid = coreId(id)
+                if (v.listTransactionSplits(cid).isEmpty()) {
+                    v.setTransactionCategory(cid, coreCategoryId)
+                }
+            }
+        }
+        _state.update { s ->
+            val remainingSelected = s.selectedBookingIds - idSet
+            val updatedSuggestions = if (categoryId != null) s.categorySuggestions - idSet else s.categorySuggestions
+            s.copy(
+                selectedBookingIds = remainingSelected,
+                categorySuggestions = updatedSuggestions,
+            )
+        }
+        if (categoryId == null && _state.value.vaultState == VaultState.Demo) {
+            reloadCategorySuggestions()
+        }
+    }
+
     fun setCategoryBudget(categoryId: String, budgetCents: Long?) {
         writeThrough(
             "Monatsbudget speichern",

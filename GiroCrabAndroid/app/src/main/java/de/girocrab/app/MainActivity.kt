@@ -823,7 +823,7 @@ fun GiroCrabRoot(
                             onToggleSelection = vm::toggleBookingSelection,
                             onClearSelection = vm::clearSelection,
                             onApplySuggestion = vm::setCategory,
-                            onSetCategory = vm::setCategory,
+                            onSetCategory = vm::setCategoryForBookings,
                             onClearScope = vm::selectAll,
                             onBackToAccounts = {
                                 var hist = tabHistory
