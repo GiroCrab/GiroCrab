@@ -34,11 +34,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.AccountKind
-import kotlin.math.roundToLong
+import java.math.BigDecimal
+import java.math.RoundingMode
 
 /**
- * Offline account kinds accepted by `NativeVault.createOfflineAccount` (mirrors iOS
- * `OfflineAccountsUI.swift`).
+ * Offline account kinds accepted by `Vault::create_offline_account` (mirrors iOS
+ * `OfflineAccountsUI.swift`; `Brokerage` and `Loan` are rejected by `offline.rs` and use
+ * separate creation paths).
  */
 enum class OfflineAccountKindOption(
     val coreKind: String,
@@ -50,15 +52,13 @@ enum class OfflineAccountKindOption(
     Savings("SAVINGS", AccountKind.Savings, "Sparkonto"),
     CreditCard("CREDIT_CARD", AccountKind.CreditCard, "Kreditkarte"),
     Wallet("PAYMENT_SERVICE", AccountKind.Wallet, "Wallet / Zahlungsdienst"),
-    Depot("BROKERAGE", AccountKind.Depot, "Depot"),
-    Loan("LOAN", AccountKind.Loan, "Kredit"),
 }
 
 private val OfflineCurrencies = listOf("EUR", "CHF", "USD", "GBP")
 
 /**
- * Parses a signed Euro/currency amount into cents (`""` → `0L`, `"-12,50"` → `-1250L`,
- * `"1.234,56"` → `123456L`). Returns `null` on invalid input.
+ * Parses a signed Euro/currency amount into exact cents using [BigDecimal] (`""` → `0L`,
+ * `"-12,50"` → `-1250L`, `"1.234,56"` → `123456L`). Returns `null` on invalid input or overflow.
  */
 fun parseSignedAmountCents(raw: String): Long? {
     val trimmed = raw.trim().replace(" ", "").replace("€", "")
@@ -68,9 +68,12 @@ fun parseSignedAmountCents(raw: String): Long? {
         ',' in trimmed -> trimmed.replace(',', '.')
         else -> trimmed
     }
-    val value = normalized.toDoubleOrNull() ?: return null
-    if (!value.isFinite()) return null
-    return (value * 100.0).roundToLong()
+    return runCatching {
+        BigDecimal(normalized)
+            .movePointRight(2)
+            .setScale(0, RoundingMode.HALF_UP)
+            .longValueExact()
+    }.getOrNull()
 }
 
 /**

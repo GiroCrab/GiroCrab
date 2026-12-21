@@ -259,25 +259,28 @@ fun AccountsAndWealthScreen(
         }
 
         item { SectionTitle("Konten") }
-        item {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onNewOfflineAccount)
-                    .padding(horizontal = 4.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.size(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Neues Offline-Konto", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
-                    Text(
-                        "Bargeld oder Konto ohne Bankzugang anlegen",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+        // Wie iOS `OfflineAccountsUI.swift`: Offline-Konten gehören in den eigenen Tresor.
+        if (state.vaultState == de.girocrab.app.model.VaultState.Own) {
+            item {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onNewOfflineAccount)
+                        .padding(horizontal = 4.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.size(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Neues Offline-Konto", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Bargeld oder Konto ohne Bankzugang anlegen",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         // 4.5b: Ohne Offline-Konten gibt es keinen Einstieg — kein Dialog, der am Kern scheitert.

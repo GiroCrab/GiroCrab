@@ -14,11 +14,13 @@ class OfflineAccountSheetTest {
         assertEquals(-5000L, parseSignedAmountCents("-50,00"))
         assertEquals(123456L, parseSignedAmountCents("1.234,56 €"))
         assertEquals(-99L, parseSignedAmountCents("-0.99"))
+        assertEquals(9999999999999999L, parseSignedAmountCents("99999999999999.99"))
     }
 
     @Test
-    fun rejectsNonNumericAmounts() {
+    fun rejectsNonNumericAndOverflowAmounts() {
         assertNull(parseSignedAmountCents("abc"))
         assertNull(parseSignedAmountCents("12,34,56"))
+        assertNull(parseSignedAmountCents("100000000000000000000"))
     }
 }

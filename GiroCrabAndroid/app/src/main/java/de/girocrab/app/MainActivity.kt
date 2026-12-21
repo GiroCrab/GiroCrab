@@ -251,6 +251,7 @@ fun GiroCrabRoot(
     val scaffoldStateHolder = rememberSaveableStateHolder()
     val accountEditStateHolder = rememberSaveableStateHolder()
     val manualBookingStateHolder = rememberSaveableStateHolder()
+    val offlineAccountStateHolder = rememberSaveableStateHolder()
     var tab by rememberSaveable { mutableStateOf(MainTab.Bookings) }
     var tabHistory by rememberSaveable(
         stateSaver = listSaver(
@@ -664,15 +665,17 @@ fun GiroCrabRoot(
             }
         }
         if (showNewOfflineAccount) {
-            OfflineAccountSheet(
-                masked = state.privacyMode,
-                saving = state.saving,
-                onCreate = { name, kind, currency, openingCents, note ->
-                    vm.createOfflineAccount(name, kind.coreKind, kind.appKind, currency, openingCents, note)
-                    showNewOfflineAccount = false
-                },
-                onDismiss = { showNewOfflineAccount = false },
-            )
+            offlineAccountStateHolder.SaveableStateProvider("offline-account") {
+                OfflineAccountSheet(
+                    masked = state.privacyMode,
+                    saving = state.saving,
+                    onCreate = { name, kind, currency, openingCents, note ->
+                        vm.createOfflineAccount(name, kind.coreKind, currency, openingCents, note)
+                        showNewOfflineAccount = false
+                    },
+                    onDismiss = { showNewOfflineAccount = false },
+                )
+            }
         }
         if (showSyncLog) SyncLogSheet(state = state, vm = vm, onDismiss = { showSyncLog = false })
         if (showGroups) {

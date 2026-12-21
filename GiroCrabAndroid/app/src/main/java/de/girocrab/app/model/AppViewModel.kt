@@ -1883,65 +1883,35 @@ class AppViewModel(
     }
 
     /**
-     * Legt ein neues Offline-Konto an (`create_offline_account`, optional `set_account_note`;
-     * gespiegelt an iOS `OfflineAccountsUI.swift`). Im Demo-Modus wird ein lokales Konto samt
-     * Offline-Konto-Id im Snapshot angelegt, damit auch manuelle Buchungen sofort testbar sind.
+     * Legt ein neues Offline-Konto im eigenen Tresor an (`create_offline_account`, optional
+     * `set_account_note`; gespiegelt an iOS `OfflineAccountsUI.swift`: nur im eigenen Tresor,
+     * nicht in der Demo).
      */
     fun createOfflineAccount(
         name: String,
         coreKind: String,
-        appKind: AccountKind,
         currency: String,
         openingCents: Long,
         note: String = "",
     ) {
+        if (_state.value.vaultState != VaultState.Own) return
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return
         val cleanCurrency = currency.trim().uppercase().ifEmpty { "EUR" }
         val cleanNote = note.trim()
-        if (_state.value.vaultState != VaultState.Own) {
-            val nextId = ((_state.value.data.accounts.mapNotNull { it.id.toLongOrNull() }.maxOrNull() ?: 100L) + 1L)
-            val idStr = nextId.toString()
-            val groupId = _state.value.data.groups.firstOrNull { it.connector == ConnectorKind.Manual }?.id
-                ?: _state.value.data.groups.firstOrNull()?.id
-                ?: "manual"
-            val newAcc = Account(
-                id = idStr,
-                groupId = groupId,
-                name = cleanName,
-                bankName = "Offline",
-                iban = null,
-                kind = appKind,
-                balanceCents = openingCents,
-                currency = cleanCurrency,
-                connector = ConnectorKind.Manual,
-                note = cleanNote,
-            )
-            _state.update { s ->
-                val groups = if (s.data.groups.any { it.id == groupId }) s.data.groups else {
-                    s.data.groups + AccountGroup(id = groupId, name = "Offline-Konten", connector = ConnectorKind.Manual)
-                }
-                s.copy(
-                    data = s.data.copy(
-                        groups = groups,
-                        accounts = s.data.accounts + newAcc,
-                    ),
-                    offlineAccountIds = s.offlineAccountIds + nextId,
-                    notice = "Offline-Konto „$cleanName“ angelegt",
-                )
-            }
-            return
-        }
         writeThrough(
             "Offline-Konto anlegen",
             local = { it },
             reloadOnFailedWrite = true,
         ) { v ->
             val id = v.createOfflineAccount(cleanName, coreKind, cleanCurrency, openingCents)
-            if (cleanNote.isNotEmpty()) {
-                v.setAccountNote(id, cleanNote)
+            try {
+                if (cleanNote.isNotEmpty()) {
+                    v.setAccountNote(id, cleanNote)
+                }
+            } finally {
+                reloadOfflineAccountIds(v)
             }
-            reloadOfflineAccountIds(v)
         }
     }
 
