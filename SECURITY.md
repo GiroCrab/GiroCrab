@@ -26,7 +26,7 @@ werden, steht im [Verification Plan](docs/verification-plan.md), der Vorschlag f
 | Geheimnisse im Speicher | Der Rust-Kern hält Schlüssel und Geheimnisse an den vorgesehenen Stellen in `Zeroizing`-Containern, die beim Freigeben überschrieben werden. Für Zeichenketten der Oberflächen und der WebViews gilt das nicht. |
 | Netzwerk | Verbindungen zu Banken nutzen **TLS mit Zertifikatsprüfung**, ohne Option zum Abschalten. Ausnahme: ein eigener Bitcoin-Core-Knoten, per `http` nur auf dem eigenen Rechner. Weiterleitungen siehe „Netzwerk“. |
 | Oberfläche | `.sensitive()` verdeckt Personenbezogenes, Beträge und Bezeichnungen (Datenschutzmodus, Fehlerbericht-Screenshots). Texte für öffentliche Fehlerberichte laufen durch `sanitize_report_text`. |
-| Lokale Schnittstelle | Nur macOS, standardmäßig aus, nur lesend. Siehe „Lokale Schnittstelle“. |
+| Lokale Schnittstelle | macOS, Linux und Windows. Standardmäßig aus, Änderungen nur nach gesonderter Freigabe. Siehe „Lokale Schnittstelle“. |
 | Updates | macOS-Direktdownload: signierter Feed, signiertes Disk-Image und Developer-ID-Prüfung, siehe [`docs/auto-updates.md`](docs/auto-updates.md) und [`docs/release-integrity.md`](docs/release-integrity.md). Windows: nur ein Hinweis, der Download öffnet sich im Browser und ist nicht signiert ([`docs/windows.md`](docs/windows.md)). |
 
 ### Schlüssel
@@ -98,10 +98,15 @@ Rust-Kern und unterliegt nicht dessen Lints.
 
 ### Lokale Schnittstelle
 
-[`docs/local-api.md`](docs/local-api.md): Unix-Socket ohne Netzwerkport (Ordner `0700`, Socket `0600`, andere Benutzer werden
-abgewiesen), nur bei entsperrtem Tresor. Vom Zugangsschlüssel wird nur der Hash gespeichert. Konten und Felder werden
-einzeln freigegeben; IBANs und Notizen sind standardmäßig aus. Ein Programm mit Zugriff (z. B. ein KI-Assistent) kann
-die freigegebenen Daten an Dritte weitergeben.
+Die [lokale Schnittstelle](docs/local-api.md) öffnet keinen Netzwerkport. macOS und Linux verwenden
+einen Unix-Socket (Ordner `0700`, Socket `0600`). Unter Windows beschränkt die Zugriffssteuerung der
+Named Pipe den Zugriff auf das eigene Benutzerkonto. Der Adapter prüft vor dem Senden des Schlüssels
+die Benutzer-SID des Servers.
+
+Der eigene Tresor muss entsperrt sein. GiroCrab speichert nur den Hash des Zugangsschlüssels.
+Die kopierte MCP-Konfiguration enthält den neuen Schlüssel im Klartext. Konten und Felder werden
+einzeln freigegeben. IBANs und Notizen sind standardmäßig aus. Ein Programm mit Zugriff (z. B. ein
+KI-Assistent) kann die freigegebenen Daten an Dritte weitergeben.
 
 ### Was das Gerät verlässt
 

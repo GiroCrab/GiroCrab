@@ -2,13 +2,47 @@
 
 Für Entwicklung, Bündelung und lokale Tests siehe [local-api-entwicklung.md](local-api-entwicklung.md).
 
-GiroCrab kann ausgewählte Konten, Buchungen, Kategorien und Summen für Programme auf demselben Mac
+GiroCrab kann ausgewählte Konten, Buchungen, Kategorien und Summen für Programme auf demselben Rechner
 lesbar machen, etwa für eigene Auswertungen oder einen KI-Assistenten. Die Schnittstelle ist
-standardmäßig aus und lesend: keine Zahlungen, keine Zugangsdaten. Ändern lassen sich nur Kategorien
-und Tags von Buchungen, und anlegen lassen sich nur Regeln für geteilte Konten, beides nur, wenn es
-eigens erlaubt ist (siehe „Änderungen“).
+standardmäßig aus und nach dem Einschalten zunächst nur lesend. Zahlungen und der Abruf von
+Bankzugangsdaten sind ausgeschlossen. Für geteilte Konten können Sie Änderungen an Kategorien und
+Tags, Änderungen an Aufteilungen und das Anlegen von Regeln getrennt erlauben (siehe „Änderungen“).
+
+Programme wie KI-Assistenten können geteilte Daten an einen Cloud-Dienst übertragen. Teilen Sie nur,
+was dort verarbeitet werden darf.
 
 ## Einschalten
+
+### Windows
+
+Starten Sie GiroCrab und den MCP-Client unter demselben Windows-Benutzerkonto. Der Client startet
+`girocrab-mcp.exe` selbst. [Installer und portable ZIP](windows.md#installation) liefern das Programm
+im selben Ordner wie `girocrab.exe` mit.
+
+1. Öffnen Sie im eigenen, entsperrten Tresor **Import, Export & Einstellungen › Analyse** und aktivieren
+   Sie **Lokalen Zugriff für externe Programme erlauben**.
+2. Wählen Sie unter **Konten** und **Zusätzliche Felder** aus, was der Client abrufen darf.
+   Datum, Beträge und Salden gehören zu jedem freigegebenen Konto. Prüfen Sie die vorausgewählten
+   Felder für Empfänger, Auftraggeber, Verwendungszweck und Buchungstext. Kategorien und Tag-Namen sind
+   auch ohne freigegebenes Konto sichtbar. Für eine reine Auswertung lassen Sie alle Schalter unter
+   **Änderungen für freigegebene Konten erlauben** aus.
+3. Wählen Sie **Schlüssel erzeugen**, dann **MCP-Konfiguration kopieren**. Fügen Sie den Eintrag im
+   MCP-Client ein. Er enthält den absoluten Programmpfad und den Schlüssel im Klartext als
+   `GIROCRAB_API_TOKEN`. Halten Sie die Konfiguration geheim. GiroCrab versucht, die Kopie nach
+   60 Sekunden aus der Zwischenablage zu löschen.
+4. **Verbindung testen** prüft die lokale Schnittstelle und den neuen Schlüssel. Testen Sie auch
+   die Einrichtung im Client mit `get_info` und `list_accounts`.
+
+GiroCrab speichert nur den Hash des Schlüssels. Nach Verlassen des Reiters prüft die App nur noch
+die Erreichbarkeit. Wenn Sie die Konfiguration erneut kopieren, ersetzen Sie den Platzhalter
+`gcapi_…` durch Ihren Schlüssel.
+
+Sobald Sie **Widerrufen** oder **Schlüssel ersetzen** bestätigen oder den Zugriff ausschalten,
+verliert der Schlüssel für alle Clients seine Gültigkeit. Beim erneuten Einschalten müssen Sie Konten
+und Schreibrechte neu freigeben und einen neuen Schlüssel erzeugen. Der Privatmodus blendet die
+Freigaben nur aus.
+
+### macOS
 
 Einstellungen › Analyse:
 
@@ -24,29 +58,30 @@ Einstellungen › Analyse:
 5. „Zugangsschlüssel erzeugen“ und den Schlüssel im Programm eintragen. Er wird nur einmal angezeigt;
    gespeichert wird nur sein Hash. „Zugriff widerrufen“, ein neuer Schlüssel oder das Ausschalten des Zugriffs sperren den alten sofort; zum erneuten Einschalten braucht es einen neuen Schlüssel.
 
-Programme wie KI-Assistenten können geteilte Daten an einen Cloud-Dienst übertragen. Teilen Sie nur,
-was dort verarbeitet werden darf.
-
 ## Wann der Zugriff besteht
 
 Nur solange GiroCrab läuft, der eigene Tresor entsperrt ist und angezeigt wird (nie mit den
 Demo-Daten, nicht solange noch der Sperrbildschirm zu sehen ist), die Schnittstelle eingeschaltet ist und
-ein Zugangsschlüssel existiert. Nur auf dem Mac. Beim Sperren, beim
-Wechsel zur Demo und beim Beenden wird der Socket geschlossen und seine Datei entfernt (bleibt sie nach
+ein Zugangsschlüssel existiert. Beim Sperren, beim Wechsel zur Demo und beim Beenden schließt GiroCrab
+die Schnittstelle. Auf dem Mac wird die Socket-Datei entfernt (bleibt sie nach
 einem Absturz liegen, erkennt der nächste Start sie über `girocrab.sock.lock` als verwaist und ersetzt sie).
 
 ## Verbindung
 
-- Unix-Domain-Socket, kein Netzwerkport:
+- **Windows:** lokale Named Pipe `\\.\pipe\girocrab-<SID>` ohne Netzwerkport. Nur das eigene
+  Windows-Konto erhält Zugriff. Vor dem Senden des Schlüssels prüft der Adapter, ob der Server
+  unter demselben Konto läuft. Auch andere Programme dieses Kontos können diese Prüfung bestehen.
+- **macOS:** Unix-Domain-Socket, kein Netzwerkport:
   `~/Library/Application Support/GiroCrab/local-api/girocrab.sock`
   (Ordner `0700`, Socket `0600`; Verbindungen anderer Benutzer werden sofort geschlossen).
-- Eine JSON-Anfrage pro Zeile, eine JSON-Antwort pro Zeile; mehrere Anfragen pro Verbindung. Eine
-  letzte Anfrage ohne Zeilenende wird noch beantwortet, bevor die Verbindung endet.
+- Eine JSON-Anfrage pro Zeile, eine JSON-Antwort pro Zeile. Mehrere Anfragen pro Verbindung sind
+  möglich. Am Unix-Socket wird auch eine letzte Anfrage ohne Zeilenende beantwortet.
 - Höchstens 4 Verbindungen, 64 KiB pro Anfrage; eine Anfrage muss innerhalb von 10 Sekunden vollständig
   ankommen, Verbindungen ohne Anfrage enden nach einer Minute.
 - Anfragen werden nacheinander beantwortet; die nächste beginnt erst nach einer Pause so lang wie die
   vorige (höchstens 0,25 s): Die App bleibt bedienbar, auch wenn ein Programm ständig abfragt.
-- `girocrab.sock.lock` neben dem Socket legt fest, welche GiroCrab-Instanz ihn bereitstellt.
+- Pro Windows-Konto kann nur eine GiroCrab-Instanz die Pipe bereitstellen. Auf dem Mac legt
+  `girocrab.sock.lock` neben dem Socket fest, welche Instanz ihn bereitstellt.
 
 ```
 → {"v":1,"token":"gcapi_…","method":"transactions","params":{"date_from":"2026-01-01","limit":50}}
@@ -112,7 +147,7 @@ Betrag.
 Nur mit dem jeweiligen Schalter unter „Änderungen“, sonst antworten `set_category` und `set_tags` (Schalter „Kategorien und Tags ändern erlauben“) bzw. `set_splits` (Schalter „Aufteilungen ändern erlauben“) mit `read_only`. Alle wirken nur auf Buchungen geteilter Konten; unbekannte, gelöschte oder
 nicht geteilte Buchungen melden bei `set_category`/`set_tags` `not_found` und bei `set_splits`
 `not_shared`. Alle Änderungen einer Anfrage laufen in einer Transaktion und gehen wie Änderungen in der
-App per iCloud an die anderen Geräte.
+App bei aktiviertem iCloud-Abgleich an die anderen Geräte.
 
 - `set_category`: Eine so gesetzte Kategorie gilt als vom Nutzer gesetzt (`manual`), Regeln ändern sie
   nicht mehr (nur „Speichern & anwenden › Alle Buchungen“ einer Regel kann sie ersetzen). Das gilt auch,
@@ -178,9 +213,13 @@ nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `coun
 
 Für KI-Assistenten und andere MCP-Clients gibt es einen kleinen Adapter, den der Client selbst startet
 und über stdio anspricht (JSON-RPC 2.0, eine Nachricht pro Zeile). Er leitet jeden Tool-Aufruf als
-Anfrage an den Socket weiter; den Tresor öffnet er nie und er hängt nicht vom Core ab.
+Anfrage an die lokale Schnittstelle weiter. Er öffnet den Tresor nie und hängt nicht vom Core ab.
 
-Der Adapter liegt der App bei: `GiroCrab.app/Contents/Helpers/girocrab-mcp` (signiert und notarisiert
+Unter [Windows](#windows) verwendet der Adapter die feste Pipe und ausschließlich
+`GIROCRAB_API_TOKEN`. Entfernen Sie `--socket`, `GIROCRAB_API_SOCKET` und `--token-file` aus
+übernommenen Konfigurationen. Mit diesen Optionen startet der Adapter unter Windows nicht.
+
+Auf dem Mac liegt der Adapter der App bei: `GiroCrab.app/Contents/Helpers/girocrab-mcp` (signiert und notarisiert
 mit der App). Einstellungen › Analyse › „Für KI-Assistenten“ zeigt den fertigen Eintrag für die
 MCP-Konfiguration mit diesem Pfad, direkt nach dem Erzeugen eines Schlüssels auch mit dem Schlüssel, und
 kopiert ihn auf Knopfdruck (mit Schlüssel wird die Zwischenablage nach 60 Sekunden geleert).
@@ -204,8 +243,8 @@ Verbindung von der Kommandozeile prüfen: `girocrab-mcp --check` (mit `--json` a
 `problem` und `message`; Exit-Codes und Namen nennt `girocrab-mcp --help`).
 
 Den Schlüssel nie als Argument übergeben (die Befehlszeile ist für andere Programme sichtbar):
-`GIROCRAB_API_TOKEN` im Client-Eintrag oder `--token-file <Datei>` (Datei nur für Sie lesbar). Der
-Socket-Pfad lässt sich mit `--socket` oder `GIROCRAB_API_SOCKET` ändern.
+`GIROCRAB_API_TOKEN` im Client-Eintrag verwenden. Nur unter Unix sind auch `--token-file <Datei>`
+(Datei nur für Sie lesbar) sowie `--socket` oder `GIROCRAB_API_SOCKET` für den Socket-Pfad möglich.
 
 | Tool | Methode | Hinweis |
 |---|---|---|
