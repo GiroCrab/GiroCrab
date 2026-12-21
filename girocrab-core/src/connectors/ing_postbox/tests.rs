@@ -407,7 +407,7 @@ fn a_settlement_naming_two_depots_gets_no_account() {
     let row = &parse_rows(html)[0];
     let mut source = IngPostbox::new(HashSet::new());
     let e = entry(row, 0);
-    let d = stub(&e).unwrap();
+    let mut d = stub(&e).unwrap();
     source.listed.insert(d.source_url.clone(), e);
     assert_eq!(
         source
@@ -415,5 +415,18 @@ fn a_settlement_naming_two_depots_gets_no_account() {
             .map(|a| a.external_ref.as_str()),
         None,
         "not the clearing account"
+    );
+    // a readable PDF that names only the clearing account changes nothing
+    d.bytes = crate::documents::simple_pdf(&["Verrechnungskonto 1234567890".to_string()]);
+    assert!(
+        crate::documents::extract_pdf_text(&d.bytes).contains("1234567890"),
+        "the PDF text is readable"
+    );
+    assert_eq!(
+        source
+            .assign(&d, &accounts)
+            .map(|a| a.external_ref.as_str()),
+        None,
+        "the ambiguous row is not overruled by the PDF"
     );
 }

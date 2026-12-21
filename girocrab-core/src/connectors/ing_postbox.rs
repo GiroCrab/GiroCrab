@@ -42,7 +42,7 @@ use reqwest::{Method, Url};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::comdirect_postbox::{PostboxSource, assign_account};
+use super::comdirect_postbox::{PostboxSource, assign_account, named_accounts};
 use super::html::{INPUT, LINK, attr, attrs, text};
 use super::{
     BROWSER_UA, Challenge, ChallengeKind, ChallengeResponse, ConnectContext, MAX_DOC_BYTES, Phase,
@@ -1187,6 +1187,17 @@ impl PostboxSource for IngPostbox {
         } else {
             doc.title.clone()
         };
+        // a row naming several depots is ambiguous: neither the PDF text nor the
+        // only-depot rule may then pick an account (least of all the clearing account)
+        if securities
+            && named_accounts(row, accounts)
+                .iter()
+                .filter(|(a, _)| a.kind == AccountKind::Brokerage)
+                .count()
+                > 1
+        {
+            return None;
+        }
         assign_account(&title, row, accounts)
             .or_else(|| {
                 let pdf = crate::documents::extract_pdf_text(&doc.bytes);

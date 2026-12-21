@@ -415,34 +415,8 @@ pub(crate) fn assign_account<'a>(
     text: &str,
     accounts: &[&'a RemoteAccount],
 ) -> Option<&'a RemoteAccount> {
-    let compact: String = text
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect::<String>()
-        .to_uppercase();
-    let numbers: Vec<&str> = text
-        .split(|c: char| !c.is_ascii_digit())
-        .map(|n| n.trim_start_matches('0'))
-        .filter(|n| !n.is_empty())
-        .collect();
-    let by_iban = |a: &RemoteAccount| {
-        let iban: String = a.iban.chars().filter(|c| !c.is_whitespace()).collect();
-        iban.len() >= 15 && compact.contains(&iban.to_uppercase())
-    };
-    let by_number = |a: &RemoteAccount| {
-        let digits: String = a
-            .account_number
-            .chars()
-            .filter(char::is_ascii_digit)
-            .collect();
-        let digits = digits.trim_start_matches('0');
-        digits.len() >= 6 && numbers.contains(&digits)
-    };
-    let hits: Vec<&'a RemoteAccount> = accounts
-        .iter()
-        .copied()
-        .filter(|a| by_iban(a) || by_number(a))
-        .collect();
+    let named = named_accounts(text, accounts);
+    let hits: Vec<&'a RemoteAccount> = named.iter().map(|(a, _)| *a).collect();
     let lower = title.to_lowercase();
     if SECURITIES_WORDS.iter().any(|w| lower.contains(w)) {
         let depots: Vec<&'a RemoteAccount> = hits
@@ -466,12 +440,57 @@ pub(crate) fn assign_account<'a>(
         .into_iter()
         .filter(|a| a.kind != AccountKind::Brokerage)
         .collect();
-    let iban_hits: Vec<_> = others.iter().filter(|a| by_iban(a)).collect();
+    let iban_hits: Vec<_> = others
+        .iter()
+        .filter(|a| {
+            named
+                .iter()
+                .any(|(n, by_iban)| *by_iban && std::ptr::eq(*n, **a))
+        })
+        .collect();
     match (iban_hits.as_slice(), others.as_slice()) {
         ([one], _) => Some(one),
         (_, [one]) => Some(one),
         _ => None,
     }
+}
+
+/// The accounts `text` names by IBAN or account number; `true` = named by IBAN.
+pub(crate) fn named_accounts<'a>(
+    text: &str,
+    accounts: &[&'a RemoteAccount],
+) -> Vec<(&'a RemoteAccount, bool)> {
+    let compact: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_uppercase();
+    let numbers: Vec<&str> = text
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|n| n.trim_start_matches('0'))
+        .filter(|n| !n.is_empty())
+        .collect();
+    let by_iban = |a: &RemoteAccount| {
+        let iban: String = a.iban.chars().filter(|c| !c.is_whitespace()).collect();
+        iban.len() >= 15 && compact.contains(&iban.to_uppercase())
+    };
+    let by_number = |a: &RemoteAccount| {
+        let digits: String = a
+            .account_number
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect();
+        let digits = digits.trim_start_matches('0');
+        digits.len() >= 6 && numbers.contains(&digits)
+    };
+    accounts
+        .iter()
+        .copied()
+        .filter_map(|a| {
+            let iban = by_iban(a);
+            (iban || by_number(a)).then_some((a, iban))
+        })
+        .collect()
 }
 
 #[cfg(test)]
