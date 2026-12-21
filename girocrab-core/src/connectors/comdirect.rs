@@ -222,7 +222,8 @@ impl ComdirectConnector {
         .ok()?;
         let mut entries = listed.items;
         entries.retain(|d| {
-            let date = postbox_date(d);
+            // the window is about delivery: a report delivered in it counts, whatever its date
+            let date = delivery_date(d);
             d["mimeType"].as_str().unwrap_or("application/pdf") == "application/pdf"
                 && !d["advertisement"].as_bool().unwrap_or(false)
                 && (date.is_empty() || date.as_str() >= since)
@@ -294,9 +295,14 @@ pub(crate) fn postbox_stub(d: &Value) -> Option<crate::documents::RemoteDocument
 /// ("Finanzreport Nr. 11 per 01.12.2026"), else the day comdirect delivered it (`dateCreation`),
 /// which for a Finanzreport is days later and may fall into the next month or year.
 fn postbox_date(d: &Value) -> String {
-    if let Some(date) = d["name"].as_str().and_then(date_named_in_title) {
-        return date;
-    }
+    d["name"]
+        .as_str()
+        .and_then(date_named_in_title)
+        .unwrap_or_else(|| delivery_date(d))
+}
+
+/// The day comdirect delivered a PostBox entry (`YYYY-MM-DD`), empty if unknown.
+fn delivery_date(d: &Value) -> String {
     d["dateCreation"]
         .as_str()
         .unwrap_or("")
@@ -310,7 +316,20 @@ fn date_named_in_title(title: &str) -> Option<String> {
     let mut from = 0;
     while let Some(i) = title[from..].find("per ") {
         let rest = &title[from + i + 4..];
+        from += i + 4;
+        // "per" as a word of its own ("Super 01.01.2020" names no date)
+        if title[..from - 4]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric)
+        {
+            continue;
+        }
         let candidate: String = rest.chars().take(10).collect();
+        // no further digit after the year ("01.12.20260")
+        if rest.chars().nth(10).is_some_and(|c| c.is_ascii_digit()) {
+            continue;
+        }
         let parts: Vec<&str> = candidate.split('.').collect();
         if let [d, m, y] = parts.as_slice()
             && d.len() == 2
@@ -325,7 +344,6 @@ fn date_named_in_title(title: &str) -> Option<String> {
                 return Some(iso);
             }
         }
-        from += i + 4;
     }
     None
 }
@@ -1482,6 +1500,30 @@ mod tests {
                 .unwrap()
                 .date,
             "2026-12-07"
+        );
+        assert_eq!(
+            crate::connectors::comdirect::postbox_stub(&entry("Super 01.01.2020"))
+                .unwrap()
+                .date,
+            "2026-12-07"
+        );
+        assert_eq!(
+            crate::connectors::comdirect::postbox_stub(&entry("Ausweis Super 01.01.2020"))
+                .unwrap()
+                .date,
+            "2026-12-07"
+        );
+        assert_eq!(
+            crate::connectors::comdirect::postbox_stub(&entry("Abrechnung per 01.12.20260"))
+                .unwrap()
+                .date,
+            "2026-12-07"
+        );
+        assert_eq!(
+            crate::connectors::comdirect::postbox_stub(&entry("Abrechnung (per 30.11.2026)"))
+                .unwrap()
+                .date,
+            "2026-11-30"
         );
         assert_eq!(
             crate::connectors::comdirect::postbox_stub(&entry("Kapital per Ende"))
