@@ -23,13 +23,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -258,7 +259,10 @@ fun AddBankDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp),
+        modifier = Modifier
+            .padding(horizontal = 16.dp, vertical = 24.dp)
+            .widthIn(max = 560.dp)
+            .fillMaxWidth(),
         title = { Text("Bank hinzufügen") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -490,7 +494,10 @@ fun RuleEditorDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp),
+        modifier = Modifier
+            .padding(horizontal = 16.dp, vertical = 24.dp)
+            .widthIn(max = 560.dp)
+            .fillMaxWidth(),
         title = { Text(if (initial == null) "Neue Regel" else "Regel bearbeiten") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -647,7 +654,10 @@ fun TagManagerDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp),
+        modifier = Modifier
+            .padding(horizontal = 16.dp, vertical = 24.dp)
+            .widthIn(max = 560.dp)
+            .fillMaxWidth(),
         title = { Text("Tags verwalten") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -720,15 +730,15 @@ fun TagManagerDialog(
                             ) {
                                 TextButton(
                                     onClick = { renameFor = t.id; renameText = t.name },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp),
                                 ) { Text("Umbenennen") }
                                 TextButton(
                                     onClick = { colorFor = t.id },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp),
                                 ) { Text("Farbe") }
                                 TextButton(
                                     onClick = { mergeFrom = if (mergeFrom == t.id) null else t.id },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp),
                                 ) { Text(if (mergeFrom == t.id) "Abbrechen" else "Verschmelzen") }
                             }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -818,7 +828,10 @@ fun CategoryManagerDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp),
+        modifier = Modifier
+            .padding(horizontal = 16.dp, vertical = 24.dp)
+            .widthIn(max = 560.dp)
+            .fillMaxWidth(),
         title = { Text("Kategorien verwalten") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -896,7 +909,7 @@ fun CategoryManagerDialog(
                             if (state.vaultState == VaultState.Own) {
                                 TextButton(
                                     onClick = { roleFor = c },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp),
                                 ) { Text("Rolle") }
                             }
                             IconButton(
