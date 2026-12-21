@@ -461,6 +461,63 @@ data class SelectionKpi(
 )
 
 /**
+ * Summe einer gewählten Buchungsauswahl je Währung. [amountCents] ist die Summe der
+ * Buchungsbeträge (`amountCents`, wie iOS); [incomeCents]/[expenseCents] stammen aus
+ * `booking_kpi_shares` und bleiben `null`, solange die Auswertung unvollständig ist oder
+ * ein Share fehlt/zu einer anderen Währung gehört — nie als 0 ausgeben.
+ */
+data class SelectionTotal(
+    val currency: String,
+    val amountCents: Long,
+    val incomeCents: Long?,
+    val expenseCents: Long?,
+)
+
+private fun normalizedCurrency(currency: String): String =
+    if (currency.isBlank()) "EUR" else currency.trim().uppercase()
+
+/**
+ * Reine Summenhilfe für die Auswahlleiste: Währungen bleiben getrennt und werden nie
+ * addiert; bei `complete == false`, fehlendem oder währungsfremdem Share bleiben
+ * Einnahmen/Ausgaben `null`.
+ */
+fun selectionTotals(
+    bookings: List<Booking>,
+    kpi: SelectionKpi?,
+    complete: Boolean,
+): List<SelectionTotal> {
+    if (bookings.isEmpty()) return emptyList()
+    return bookings
+        .groupBy { normalizedCurrency(it.currency) }
+        .toSortedMap()
+        .map { (currency, rows) ->
+            val amount = rows.sumOf { it.amountCents }
+            var income: Long? = null
+            var expense: Long? = null
+            if (kpi != null && complete) {
+                var allMatches = true
+                var sumIncome = 0L
+                var sumExpense = 0L
+                for (b in rows) {
+                    val id = b.id.toLongOrNull()
+                    val share = id?.let { kpi.shares[it] }
+                    if (share == null || normalizedCurrency(share.currency) != currency) {
+                        allMatches = false
+                        break
+                    }
+                    sumIncome += share.incomeCents
+                    sumExpense += share.expenseCents
+                }
+                if (allMatches) {
+                    income = sumIncome
+                    expense = sumExpense
+                }
+            }
+            SelectionTotal(currency, amount, income, expense)
+        }
+}
+
+/**
  * Die finanzielle Rolle einer Kategorie (ADR 0003, #931) — dieselben sechs Rollen wie im Kern
  * (`CategoryRole` in `models.rs`). Sie entscheidet, wie die Buchungen der Kategorie in
  * Auswertungen zählen; die Beschriftungen liefert der Kern, damit alle Oberflächen dieselben zeigen.

@@ -88,6 +88,8 @@ data class AppUiState(
     val scope: Scope = Scope.All,
     val search: String = "",
     val filter: BookingFilter = BookingFilter(),
+    /** Ausdrücklich gewählte Buchungs-Ids der Mehrfachauswahl (Long-Press in der Liste). */
+    val selectedBookingIds: Set<String> = emptySet(),
     val error: String? = null,
     /** Erfolgsmeldung (z. B. Korrekturbuchung), die nicht als Fehler gerendert wird. */
     val notice: String? = null,
@@ -258,6 +260,11 @@ data class AppUiState(
 ) {
     val demoActive get() = vaultState == VaultState.Demo
     val isUnlocked get() = vaultState != VaultState.Locked
+
+    /** Wahr, sobald mindestens eine Buchung ausgewählt ist. */
+    val selectionActive get() = selectedBookingIds.isNotEmpty()
+    /** Wie iOS `AppModel+Selection.isMultiSelection`: erst ab zwei ausgewählten Buchungen. */
+    val isMultiSelection get() = selectedBookingIds.size > 1
 
     val selectedAccountId get() = (scope as? Scope.OneAccount)?.accountId
 
@@ -447,6 +454,7 @@ class AppViewModel(
                 it.copy(
                     vaultState = VaultState.Own, vaultMayHoldRealData = true, loading = false,
                     data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", error = null,
+                    selectedBookingIds = emptySet(),
                     backgroundLocked = locked || it.backgroundLocked,
                     bankConnections = if (sameHandle) it.bankConnections else emptyList(),
                     offlineAccountIds = if (sameHandle) it.offlineAccountIds else emptySet(),
@@ -806,6 +814,7 @@ class AppViewModel(
                     flowTotals = null, flowTotalsLoading = false,
                     splitShownCents = null,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
+                    selectedBookingIds = emptySet(),
                 )
             }
         }
@@ -898,7 +907,7 @@ class AppViewModel(
             ++selectionKpiGen
             // Die Build-Eigenschaft hängt nicht am Tresor: gesperrt bleibt der Status, sonst
             // zeigen Einstellungen und Bank-Dialog nach dem Sperren eine falsche Warnung.
-            _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData, fintsBuiltinAvailable = it.fintsBuiltinAvailable) }
+            _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData, fintsBuiltinAvailable = it.fintsBuiltinAvailable, selectedBookingIds = emptySet()) }
         }
     }
 
@@ -1140,38 +1149,97 @@ class AppViewModel(
     // ---- Selection / search / filters ----
 
     fun togglePrivacy() = _state.update { it.copy(privacyMode = !it.privacyMode) }
-    fun setSearch(text: String) = _state.update { it.copy(search = text) }
+
+    fun setSearch(text: String) {
+        _state.update { it.copy(search = text, selectedBookingIds = emptySet()) }
+        refreshSelectionKpi()
+    }
+
     fun setRecoveryKey(key: String?) = _state.update { it.copy(recoveryKey = key) }
 
     /** Wie iOS: selection_flow hängt an Konten und Zeitraum, nicht an der lokalen Suche. */
     fun setFilter(filter: BookingFilter) {
-        _state.update { it.copy(filter = filter) }
+        _state.update { it.copy(filter = filter, selectedBookingIds = emptySet()) }
+        refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
     }
 
     fun resetFilter() {
-        _state.update { it.copy(filter = BookingFilter(), search = "") }
+        _state.update { it.copy(filter = BookingFilter(), search = "", selectedBookingIds = emptySet()) }
+        refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
     }
 
     fun selectAll() {
-        _state.update { it.copy(scope = Scope.All) }
+        _state.update { it.copy(scope = Scope.All, selectedBookingIds = emptySet()) }
+        refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
     }
 
     fun selectGroup(groupId: String) {
-        _state.update { it.copy(scope = Scope.Group(groupId)) }
+        _state.update { it.copy(scope = Scope.Group(groupId), selectedBookingIds = emptySet()) }
+        refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
     }
 
     fun selectAccount(accountId: String) {
-        _state.update { it.copy(scope = Scope.OneAccount(accountId)) }
+        _state.update { it.copy(scope = Scope.OneAccount(accountId), selectedBookingIds = emptySet()) }
+        refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
+    }
+
+    /** Long-Press/erkannter Tap: die Buchung kommt zur Auswahl hinzu oder fällt heraus. */
+    fun toggleBookingSelection(id: String) {
+        _state.update { s ->
+            val next = if (id in s.selectedBookingIds) s.selectedBookingIds - id else s.selectedBookingIds + id
+            s.copy(selectedBookingIds = next)
+        }
+        refreshSelectionKpi()
+    }
+
+    /** Auswahl auf genau diese Buchung setzen (iOS `selectBooking`). */
+    fun selectBooking(id: String) {
+        _state.update { it.copy(selectedBookingIds = setOf(id)) }
+        refreshSelectionKpi()
+    }
+
+    fun clearSelection() {
+        _state.update { it.copy(selectedBookingIds = emptySet()) }
+        refreshSelectionKpi()
+    }
+
+    /**
+     * Fragt die KPI-Anteile genau für die aktuelle Auswahl an: nur numerische Kern-Ids im
+     * eigenen Tresor, sortiert und dedupliziert; in Demo/Lock oder bei einer Nicht-Kern-Id
+     * wird der Kern nicht gefragt und der Zustand geleert.
+     */
+    private fun refreshSelectionKpi() {
+        val s = _state.value
+        val wanted = s.selectedBookingIds
+        val numeric = wanted.map { it.toLongOrNull() }
+        val ids = if (s.vaultState == VaultState.Own && wanted.isNotEmpty() && numeric.all { it != null }) {
+            numeric.filterNotNull().toSortedSet().toList()
+        } else {
+            emptyList()
+        }
+        loadSelectionKpi(ids)
+    }
+
+    /** Verschwundene Buchungen fallen aus Auswahl und KPI-Shares; nach Reloads/Edits. */
+    private fun pruneSelection() {
+        val s = _state.value
+        if (s.selectedBookingIds.isEmpty()) return
+        val alive = s.data.bookings.mapTo(HashSet()) { it.id }
+        val kept = s.selectedBookingIds.filterTo(LinkedHashSet()) { it in alive }
+        if (kept != s.selectedBookingIds) {
+            _state.update { it.copy(selectedBookingIds = kept) }
+        }
+        refreshSelectionKpi()
     }
 
     /**
@@ -1273,7 +1341,7 @@ class AppViewModel(
      * KPI-Anteile einer ausdrücklich genannten Buchungsauswahl über den Kern (`booking_kpi_shares`),
      * getrennt je Währung und nach Kategorierolle klassifiziert. Eine leere Auswahl leerte den
      * Zustand, ohne den Kern zu fragen; eine späte Antwort wird verworfen, wenn Tresor, Modus oder
-     * Generation gewechselt haben. Kein Screen ruft das heute auf — die Auswahl-UI folgt separat.
+     * Generation gewechselt haben. Die Kontextwechsel leeren die Auswahl und rufen das neu auf.
      */
     fun loadSelectionKpi(ids: List<Long>) {
         val vault = ownVault
@@ -1302,7 +1370,10 @@ class AppViewModel(
                 }
                 outcome.fold(
                     onSuccess = { rows ->
-                        val shares = rows.associateBy { it.bookingId }
+                        // Der Kern liefert nur die angefragten Ids; eine zu weite Antwort
+                        // (alte shares nach dem Prunen) darf keine gelöschte Auswahl wieder
+                        // in die Summenleiste bringen.
+                        val shares = rows.filter { it.bookingId in wanted }.associateBy { it.bookingId }
                         _state.update {
                             it.copy(
                                 selectionKpi = SelectionKpi(
@@ -1330,6 +1401,7 @@ class AppViewModel(
             if (s.vaultState == VaultState.Own) ownSnapshot = next
             s.copy(data = next)
         }
+        pruneSelection()
     }
 
     private fun editBooking(id: String, f: (Booking) -> Booking) =
@@ -1424,6 +1496,7 @@ class AppViewModel(
                         // The demo may have replaced the screen while the write ran (`showDemo`):
                         // own data must not land under the demo banner.
                         _state.update { if (it.vaultState == VaultState.Own) it.copy(data = snapshot) else it }
+                        pruneSelection()
                         // Die Auswertung liest aus dem Kern (3.4): nach einem Write ist sie alt und
                         // muss neu geladen werden (# CodeRabbit #3189 review).
                         if (_state.value.analyticsCashflow.isNotEmpty() && _state.value.vaultState == VaultState.Own) {
@@ -3196,6 +3269,7 @@ class AppViewModel(
                             it
                         }
                     }
+                    pruneSelection()
                     reloadFlowTotals()
                     reloadSplitShownCents()
                     WriteOutcome.Written
