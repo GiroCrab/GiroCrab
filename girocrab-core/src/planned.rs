@@ -209,8 +209,6 @@ impl Vault {
 /// Anything unmatched is inserted. A row the bank numbered earlier but does not list any more
 /// was deleted or executed: it is marked settled (like a booked one, so a vault merge cannot
 /// bring it back). Rows without a bank order id are never removed here; the booking match does that.
-// used by the HKCSB fetch (next PR); tests cover it until then
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn reconcile_scheduled(
     conn: &Connection,
     account_id: i64,
