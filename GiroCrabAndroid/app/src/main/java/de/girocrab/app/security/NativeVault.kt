@@ -8,6 +8,7 @@ import de.girocrab.app.model.ConnectionStatus
 import de.girocrab.app.model.CoreCategoryBudgetProgress
 import de.girocrab.app.model.CoreKpiShare
 import de.girocrab.app.model.TanMethod
+import de.girocrab.app.model.UserGroup
 import de.girocrab.app.model.VaultSnapshot
 import de.girocrab.app.model.VaultSnapshotMapper
 import java.io.File
@@ -46,6 +47,7 @@ import uniffi.girocrab_core.SyncLogFilter as CoreSyncLogFilter
 import uniffi.girocrab_core.SyncLogOutcome as CoreSyncLogOutcome
 import uniffi.girocrab_core.SyncLogSource as CoreSyncLogSource
 import uniffi.girocrab_core.Tag as CoreTag
+import uniffi.girocrab_core.UserGroup as CoreUserGroup
 import uniffi.girocrab_core.TransactionSplit as CoreSplit
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import uniffi.girocrab_core.CancelOutcome as CoreCancelOutcome
@@ -311,6 +313,43 @@ interface OwnVault : AutoCloseable {
      * selbst. Die App rechnet die Liste nicht nach (#2401).
      */
     fun knownRecipients(): List<CoreKnownRecipient>
+
+    // ---- Nutzergruppen (Block 4.3) ----
+    //
+    // Lesen ist harmlos: ein Fake ohne Gruppen liefert eine leere Liste. Schreiben läuft nur im
+    // echten Tresor; ein Stillfall dort ist ein Fehler (`UnsupportedOperationException`), kein
+    // stiller No-op.
+
+    /** Nutzergruppen des Tresors (`list_user_groups`), flach als Baum mit „Ohne Gruppe“ am Ende. */
+    fun listUserGroups(): List<UserGroup> = emptyList()
+
+    /** Legt eine Gruppe in [parentUuid] an (`create_user_group_in`) und liefert ihre uuid. */
+    fun createUserGroupIn(name: String, sfSymbol: String, parentUuid: String?): String =
+        throw UnsupportedOperationException("createUserGroupIn läuft hier nicht über den Kern")
+
+    fun updateUserGroup(uuid: String, name: String, sfSymbol: String, includeInTotal: Boolean): Unit =
+        throw UnsupportedOperationException("updateUserGroup läuft hier nicht über den Kern")
+
+    fun setUserGroupParent(uuid: String, parentUuid: String?): Unit =
+        throw UnsupportedOperationException("setUserGroupParent läuft hier nicht über den Kern")
+
+    fun deleteUserGroup(uuid: String): Unit =
+        throw UnsupportedOperationException("deleteUserGroup läuft hier nicht über den Kern")
+
+    fun mergeUserGroups(fromUuid: String, intoUuid: String): Unit =
+        throw UnsupportedOperationException("mergeUserGroups läuft hier nicht über den Kern")
+
+    fun moveAccountToGroup(accountId: Long, groupUuid: String?, index: Int? = null): Unit =
+        throw UnsupportedOperationException("moveAccountToGroup läuft hier nicht über den Kern")
+
+    fun setUserGroupColor(uuid: String, colorHex: String?): Unit =
+        throw UnsupportedOperationException("setUserGroupColor läuft hier nicht über den Kern")
+
+    fun reorderUserGroups(uuids: List<String>): Unit =
+        throw UnsupportedOperationException("reorderUserGroups läuft hier nicht über den Kern")
+
+    fun reorderAccountsInGroup(groupUuid: String?, accountIds: List<Long>): Unit =
+        throw UnsupportedOperationException("reorderAccountsInGroup läuft hier nicht über den Kern")
 
     // ---- Schreibzugriffe (#1430) ----
     //
@@ -773,6 +812,9 @@ class NativeVaultOpener {
             // Manual loans: an account plus a Stand and the core's own status; no argument needed.
             val loans = callNoArgs("listManualLoans") as? List<CoreManualLoan>
                 ?: throw IllegalStateException("listManualLoans did not return a list")
+            // Nutzergruppen: der Kern liefert den flachen Baum samt „Ohne Gruppe“.
+            val userGroups = callNoArgs("listUserGroups") as? List<CoreUserGroup>
+                ?: throw IllegalStateException("listUserGroups did not return a list")
             return VaultSnapshotMapper.map(
                 groups = groups,
                 accounts = accounts,
@@ -787,6 +829,7 @@ class NativeVaultOpener {
                 standingOrders = standingOrders,
                 planned = planned,
                 loans = loans,
+                userGroups = userGroups,
             )
         }
 
@@ -838,6 +881,50 @@ class NativeVaultOpener {
             // leerer Filter: das Formular sucht selbst in der Liste, damit es nur einmal fragt
             callWith("listKnownRecipients", "") as? List<CoreKnownRecipient>
                 ?: throw IllegalStateException("listKnownRecipients did not return a list")
+
+        @Suppress("UNCHECKED_CAST")
+        override fun listUserGroups(): List<UserGroup> =
+            (callNoArgs("listUserGroups") as? List<CoreUserGroup>
+                ?: throw IllegalStateException("listUserGroups did not return a list"))
+                .map(VaultSnapshotMapper::userGroup)
+
+        override fun createUserGroupIn(name: String, sfSymbol: String, parentUuid: String?): String =
+            callWith("createUserGroupIn", name, sfSymbol, parentUuid) as? String
+                ?: throw IllegalStateException("createUserGroupIn did not return a uuid")
+
+        override fun updateUserGroup(uuid: String, name: String, sfSymbol: String, includeInTotal: Boolean) {
+            callWith("updateUserGroup", uuid, name, sfSymbol, includeInTotal)
+        }
+
+        override fun setUserGroupParent(uuid: String, parentUuid: String?) {
+            callWith("setUserGroupParent", uuid, parentUuid)
+        }
+
+        override fun deleteUserGroup(uuid: String) {
+            callWith("deleteUserGroup", uuid)
+        }
+
+        override fun mergeUserGroups(fromUuid: String, intoUuid: String) {
+            callWith("mergeUserGroups", fromUuid, intoUuid)
+        }
+
+        override fun moveAccountToGroup(accountId: Long, groupUuid: String?, index: Int?) {
+            // `Option<u32>` ist auf der JVM ein nullable `UInt` (boxed); `null` bleibt `null`.
+            val position: Any? = index?.let { it.toUInt() }
+            callWith("moveAccountToGroup", accountId, groupUuid, position)
+        }
+
+        override fun setUserGroupColor(uuid: String, colorHex: String?) {
+            callWith("setUserGroupColor", uuid, colorHex)
+        }
+
+        override fun reorderUserGroups(uuids: List<String>) {
+            callWith("reorderUserGroups", uuids)
+        }
+
+        override fun reorderAccountsInGroup(groupUuid: String?, accountIds: List<Long>) {
+            callWith("reorderAccountsInGroup", groupUuid, accountIds)
+        }
 
         /**
          * The core returns `u32`; on the JVM that is a mangled method with a plain `int` return, so

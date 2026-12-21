@@ -31,6 +31,7 @@ import uniffi.girocrab_core.StandingOrderInfo as CoreStandingOrder
 import uniffi.girocrab_core.SyncLogEntry as CoreSyncLogEntry
 import uniffi.girocrab_core.Tag as CoreTag
 import uniffi.girocrab_core.TransferReason as CoreTransferReason
+import uniffi.girocrab_core.UserGroup as CoreUserGroup
 
 /**
  * Translates the core's own types into the app's [VaultSnapshot] (#1429, 3.1).
@@ -89,6 +90,7 @@ object VaultSnapshotMapper {
         holdingsByAccount: Map<Long, List<CoreHolding>>,
         assets: List<CoreAssetItem>,
         loans: List<CoreManualLoan> = emptyList(),
+        userGroups: List<CoreUserGroup> = emptyList(),
     ): VaultSnapshot = map(
         groups = groups,
         accounts = accounts,
@@ -100,6 +102,7 @@ object VaultSnapshotMapper {
         holdingsByAccount = holdingsByAccount,
         assets = assets,
         loans = loans,
+        userGroups = userGroups,
     )
 
     fun map(
@@ -116,6 +119,7 @@ object VaultSnapshotMapper {
         standingOrders: List<CoreStandingOrder> = emptyList(),
         planned: List<CorePlannedPayment> = emptyList(),
         loans: List<CoreManualLoan> = emptyList(),
+        userGroups: List<CoreUserGroup> = emptyList(),
     ): VaultSnapshot {
         // Holdings come back in the currency of their account; that is the label for their prices.
         val quoteCurrencies = accounts.associate { it.id to it.currency.ifBlank { "EUR" } }
@@ -128,6 +132,7 @@ object VaultSnapshotMapper {
         }.sortedBy { it.date }
         return VaultSnapshot(
             groups = groups.map { group(it, accounts) },
+            userGroups = userGroups.map(::userGroup),
             bookingsTotal = bookingsTotal,
             accounts = accounts.map(::account),
             bookings = bookings.map(::booking),
@@ -186,6 +191,25 @@ object VaultSnapshotMapper {
         openingBalanceDate = row.openingBalanceDate,
         balanceDerived = row.balanceDerived,
         connector = row.connector?.let(::connector),
+        userGroupUuid = row.userGroupUuid,
+    )
+
+    /**
+     * Eine Nutzergruppe aus `list_user_groups`. Namen, Farbe, Schalter und Baum kommen unverändert
+     * aus dem Kern; [UserGroup.accountIds] hält die eigenen Konten in der Reihenfolge des Kerns.
+     */
+    fun userGroup(row: CoreUserGroup): UserGroup = UserGroup(
+        uuid = row.uuid,
+        name = row.name,
+        sfSymbol = row.sfSymbol.ifBlank { "folder" },
+        colorHex = row.colorHex,
+        sortOrder = row.sortOrder,
+        includeInTotal = row.includeInTotal,
+        inTotal = row.inTotal,
+        isUngrouped = row.isUngrouped,
+        parentUuid = row.parentUuid,
+        depth = row.depth.toInt(),
+        accountIds = row.accounts.map { it.id.toString() },
     )
 
     private fun booking(row: CoreBooking): Booking = Booking(

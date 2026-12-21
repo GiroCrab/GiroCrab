@@ -2169,6 +2169,152 @@ class AppViewModel(
     }
 
     /**
+     * 4.3: die Gruppe mit diesem Namen unter denselben Geschwistern (Groß/Klein egal), wie iOS
+     * `userGroup(named:siblingOf:)`. Gruppen in anderen Eltern dürfen gleich heißen (#2627).
+     */
+    fun userGroupSiblingNamed(group: UserGroup, name: String): UserGroup? {
+        if (group.isUngrouped) return null
+        val key = name.trim().lowercase()
+        if (key.isEmpty()) return null
+        return _state.value.data.userGroups.firstOrNull {
+            !it.isUngrouped && it.uuid != group.uuid && it.parentUuid == group.parentUuid &&
+                it.name.trim().lowercase() == key
+        }
+    }
+
+    /**
+     * 4.3: benennt eine Gruppe um. Gibt es unter denselben Geschwistern schon eine Gruppe mit
+     * diesem Namen, wird nichts geschrieben und der Merge-Partner zurückgegeben (iOS
+     * `renameUserGroup`); die Oberfläche fragt dann nach dem Zusammenführen.
+     */
+    fun renameUserGroup(group: UserGroup, name: String): UserGroup? {
+        if (group.isUngrouped) return null
+        val current = _state.value.data.userGroups.firstOrNull { it.uuid == group.uuid } ?: group
+        val clean = name.trim()
+        if (clean.isEmpty()) return null
+        userGroupSiblingNamed(current, clean)?.let { return it }
+        if (clean == current.name) return null
+        writeThrough("Gruppe umbenennen", local = { it }) { v ->
+            v.updateUserGroup(current.uuid, clean, current.sfSymbol, current.includeInTotal)
+        }
+        return null
+    }
+
+    /**
+     * 4.3: legt eine Gruppe (oder Untergruppe in [parentUuid]) an; [movingAccountId] zieht ein
+     * Konto gleich mit hinein, wie iOS `createUserGroup(name:moving:parent:)`.
+     */
+    fun createUserGroup(
+        name: String,
+        sfSymbol: String = "folder",
+        parentUuid: String? = null,
+        movingAccountId: String? = null,
+    ) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        val parent = parentUuid?.takeIf { it.isNotEmpty() }
+        val symbol = sfSymbol.ifBlank { "folder" }
+        writeThrough("Gruppe anlegen", local = { it }) { v ->
+            val uuid = v.createUserGroupIn(clean, symbol, parent)
+            if (movingAccountId != null) v.moveAccountToGroup(coreId(movingAccountId), uuid, null)
+        }
+    }
+
+    /**
+     * 4.3: Name, Symbol und Gesamtsummen-Schalter in einem Kernaufruf (`update_user_group`).
+     * Nur echte Änderungen gehen an den Kern — ein unveränderter Wert schreibt nichts.
+     */
+    fun updateUserGroup(
+        group: UserGroup,
+        name: String? = null,
+        sfSymbol: String? = null,
+        includeInTotal: Boolean? = null,
+    ) {
+        val current = _state.value.data.userGroups.firstOrNull { it.uuid == group.uuid } ?: group
+        if (current.isUngrouped) return
+        val newName = name?.trim()?.takeIf { it.isNotEmpty() } ?: current.name
+        val newSymbol = sfSymbol?.takeIf { it.isNotBlank() } ?: current.sfSymbol
+        val newTotal = includeInTotal ?: current.includeInTotal
+        if (newName == current.name && newSymbol == current.sfSymbol && newTotal == current.includeInTotal) return
+        writeThrough("Gruppe speichern", local = { it }) { v ->
+            v.updateUserGroup(current.uuid, newName, newSymbol, newTotal)
+        }
+    }
+
+    /** 4.3: elterliche Gruppe setzen; nur bei echter Änderung (`set_user_group_parent`). */
+    fun setUserGroupParent(group: UserGroup, parentUuid: String?) {
+        val current = _state.value.data.userGroups.firstOrNull { it.uuid == group.uuid } ?: group
+        if (current.isUngrouped) return
+        val parent = parentUuid?.takeIf { it.isNotEmpty() }
+        if (parent == current.parentUuid) return
+        writeThrough("Gruppe verschieben", local = { it }) { v ->
+            v.setUserGroupParent(current.uuid, parent)
+        }
+    }
+
+    /** 4.3: Farbe einer Gruppe (`#RRGGBB`, `null` = keine); nur bei echter Änderung. */
+    fun setUserGroupColor(group: UserGroup, colorHex: String?) {
+        val current = _state.value.data.userGroups.firstOrNull { it.uuid == group.uuid } ?: group
+        if (current.isUngrouped) return
+        val next = colorHex?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
+        val old = current.colorHex.trim().takeIf { it.isNotEmpty() }?.uppercase()
+        if (next == old) return
+        writeThrough("Gruppenfarbe speichern", local = { it }) { v ->
+            v.setUserGroupColor(current.uuid, next)
+        }
+    }
+
+    /** 4.3: Gruppe löschen (`delete_user_group`); Konten und Untergruppen bleiben erhalten. */
+    fun deleteUserGroup(group: UserGroup) {
+        if (group.isUngrouped) return
+        writeThrough("Gruppe löschen", local = { it }) { v ->
+            v.deleteUserGroup(group.uuid)
+        }
+    }
+
+    /** 4.3: zwei Gruppen zusammenführen (`merge_user_groups`); [from] verschwindet. */
+    fun mergeUserGroups(from: UserGroup, into: UserGroup) {
+        if (from.isUngrouped || into.isUngrouped || from.uuid == into.uuid) return
+        writeThrough("Gruppen zusammenführen", local = { it }) { v ->
+            v.mergeUserGroups(from.uuid, into.uuid)
+        }
+    }
+
+    /** 4.3: Konto in eine Gruppe (oder `null` = „Ohne Gruppe“) verschieben, ans Ende. */
+    fun moveAccountToGroup(accountId: String, groupUuid: String?) {
+        val target = groupUuid?.takeIf { it.isNotEmpty() }
+        writeThrough("Konto verschieben", local = { it }) { v ->
+            v.moveAccountToGroup(coreId(accountId), target, null)
+        }
+    }
+
+    /** 4.3: Reihenfolge der Gruppen (`reorder_user_groups`); unverändert schreibt nichts. */
+    fun reorderUserGroups(uuids: List<String>) {
+        val current = _state.value.data.userGroups.filterNot { it.isUngrouped }.map { it.uuid }
+        val next = uuids.filter { it.isNotEmpty() }
+        if (next == current) return
+        writeThrough("Gruppenreihenfolge speichern", local = { it }) { v ->
+            v.reorderUserGroups(next)
+        }
+    }
+
+    /**
+     * 4.3: Reihenfolge der Konten in einer Gruppe (`reorder_accounts_in_group`). [groupUuid] `null`
+     * oder leer heißt „Ohne Gruppe“; unverändert schreibt nichts.
+     */
+    fun reorderAccountsInGroup(groupUuid: String?, accountIds: List<String>) {
+        val target = groupUuid?.takeIf { it.isNotEmpty() }
+        val group = _state.value.data.userGroups.firstOrNull {
+            if (target == null) it.isUngrouped else it.uuid == target
+        }
+        val current = group?.accountIds
+        if (current != null && accountIds == current) return
+        writeThrough("Kontoreihenfolge speichern", local = { it }) { v ->
+            v.reorderAccountsInGroup(target, accountIds.map(::coreId))
+        }
+    }
+
+    /**
      * Saves a rule through the core and applies it — the two steps the Apple client takes in
      * `saveRule` (`AppModel+Editing.swift`): `save_rule`, then `apply_rule` with the id the core
      * returned, then one reload. A new rule ("0") gets the next free priority (highest + 10); an

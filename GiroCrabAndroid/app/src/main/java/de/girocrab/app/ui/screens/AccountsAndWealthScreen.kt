@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.EventRepeat
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FiberNew
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Money
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.RequestQuote
@@ -197,6 +198,7 @@ fun AccountsAndWealthScreen(
     onSync: (Account) -> Unit = {},
     onEditAccount: (Account) -> Unit = {},
     onOpenWealth: () -> Unit = {},
+    onOpenGroups: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val masked = state.privacyMode
@@ -222,6 +224,25 @@ fun AccountsAndWealthScreen(
                     Text("Vermögen", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
                     Text(
                         formatMoney(wealth.net, wealth.currency, masked),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
+        item {
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onOpenGroups).padding(horizontal = 4.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.size(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Kontogruppen", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        "Gruppen anlegen, umbenennen und Konten zuordnen",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

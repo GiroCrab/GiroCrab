@@ -18,6 +18,73 @@ data class AccountGroup(
 )
 
 /**
+ * Eine Nutzergruppe (`list_user_groups` im Kern) — nicht zu verwechseln mit der Bankgruppe
+ * [AccountGroup]. Die Liste kommt als flacher Baum: Untergruppen folgen ihrer Gruppe mit
+ * größerem [depth]. `uuid == ""` und [isUngrouped] stehen für „Ohne Gruppe“.
+ */
+data class UserGroup(
+    val uuid: String,
+    val name: String,
+    val sfSymbol: String = "folder",
+    /** `#RRGGBB` oder leer = keine Farbe gewählt. */
+    val colorHex: String = "",
+    val sortOrder: Int = 0,
+    val includeInTotal: Boolean = true,
+    /** Wirksam: eigener Schalter, Gruppe darüber und Archiv. */
+    val inTotal: Boolean = true,
+    val isUngrouped: Boolean = false,
+    val parentUuid: String? = null,
+    val depth: Int = 0,
+    /** Die eigenen Konten der Gruppe, in der Reihenfolge des Kerns. */
+    val accountIds: List<String> = emptyList(),
+)
+
+/** Die Gruppe und alle Untergruppen (der Baum liegt flach vor, Untergruppen folgen direkt). */
+fun List<UserGroup>.userGroupSubtree(uuid: String): List<UserGroup> {
+    if (uuid.isEmpty()) return filter { it.uuid == uuid }
+    val index = indexOfFirst { it.uuid == uuid }
+    if (index < 0) return emptyList()
+    val depth = this[index].depth
+    return listOf(this[index]) + drop(index + 1).takeWhile { it.depth > depth && !it.isUngrouped }
+}
+
+/** Gruppen, in die [group] verschoben werden darf: alle außer ihr selbst und ihren Untergruppen. */
+fun List<UserGroup>.parentCandidates(group: UserGroup): List<UserGroup> {
+    val own = userGroupSubtree(group.uuid).map { it.uuid }.toSet()
+    return filter { !it.isUngrouped && it.uuid !in own }
+}
+
+/** „Keine Konten“ / „1 Konto“ / „3 Konten“ (iOS `accountCountText`). */
+fun userGroupAccountCountText(n: Int): String = when (n) {
+    0 -> "Keine Konten"
+    1 -> "1 Konto"
+    else -> "$n Konten"
+}
+
+/**
+ * Folgentext vor dem Löschen einer Gruppe (iOS `deleteMessage`): wohin die Konten und
+ * Untergruppen rücken und dass dabei nichts gelöscht wird.
+ */
+fun userGroupDeleteMessage(group: UserGroup, parentName: String?, subgroups: Int): String {
+    val target = parentName ?: "Ohne Gruppe"
+    val parts = mutableListOf<String>()
+    when (group.accountIds.size) {
+        0 -> if (subgroups == 0) return "Die Gruppe ist leer."
+        1 -> parts += "Das Konto wird nach „$target“ verschoben."
+        else -> parts += "${group.accountIds.size} Konten werden nach „$target“ verschoben."
+    }
+    if (subgroups > 0) {
+        parts += if (parentName == null) {
+            "Die Untergruppen bleiben erhalten und rücken auf die oberste Ebene."
+        } else {
+            "Die Untergruppen bleiben erhalten und rücken nach „$target“."
+        }
+    }
+    parts += "Es werden keine Konten oder Buchungen gelöscht."
+    return parts.joinToString(" ")
+}
+
+/**
  * Ein Bankzugang des Tresors (Stufe 3, `list_bank_connections`). Die PIN steht bewusst nicht hier:
  * der Kern hält sie in einer eigenen verschlüsselten Einstellung (`set_connection_pin`), der
  * Speicherabzug und die UI bekommen sie nie zu sehen.
@@ -121,6 +188,8 @@ data class Account(
     val openingBalanceCents: Long? = null,
     val openingBalanceDate: String = "",
     val balanceDerived: Boolean = false,
+    /** Nutzergruppe des Kontos; `null` = „Ohne Gruppe“. */
+    val userGroupUuid: String? = null,
 )
 
 /** Nur geänderte, getrimmte Felder; `null` heißt „nicht schreiben“ (wie iOS `saveAccount`). */
@@ -690,6 +759,8 @@ enum class SyncLogOutcome { OK, PARTIAL, ERROR, CANCELLED }
 /** Everything a vault (demo or own) provides. */
 data class VaultSnapshot(
     val groups: List<AccountGroup> = emptyList(),
+    /** Nutzergruppen aus `list_user_groups` (flacher Baum, „Ohne Gruppe“ am Ende). */
+    val userGroups: List<UserGroup> = emptyList(),
     /** How many bookings the core holds in total; more than [bookings] means a truncated page. */
     val bookingsTotal: Int = 0,
     val accounts: List<Account> = emptyList(),

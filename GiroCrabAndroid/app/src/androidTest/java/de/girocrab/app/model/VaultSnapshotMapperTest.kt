@@ -299,6 +299,39 @@ class VaultSnapshotMapperTest {
         assertEquals("3 × 333 × 1,001 = 999,999 — rounded to 1000", 1_000L, holding.valueCents)
     }
 
+    /** Block 4.3: der Snapshot trägt Nutzergruppen samt Baum, Farbe, Schalter und Kontozugehörigkeit. */
+    @Test
+    fun snapshotCarriesUserGroupsAndAccountMembership() {
+        val key = newKey()
+        lateinit var top: String
+        var accountId = 0L
+        withVault(key) { vault ->
+            top = vault.createUserGroupIn("Privat", "folder", null)
+            vault.createUserGroupIn("Familie", "house", top)
+            accountId = vault.createOfflineAccount("Giro", "CHECKING", "EUR", 123_45)
+            vault.moveAccountToGroup(accountId, top, null)
+            vault.setUserGroupColor(top, "#2563EB")
+            vault.updateUserGroup(top, "Privat & Familie", "house", false)
+        }
+
+        val snapshot = read(key)
+        val group = snapshot.userGroups.first { it.uuid == top }
+        assertEquals("Privat & Familie", group.name)
+        assertEquals("house", group.sfSymbol)
+        assertEquals("#2563EB", group.colorHex)
+        assertFalse("eigener Schalter aus", group.includeInTotal)
+        assertFalse("wirksam aus", group.inTotal)
+        assertFalse(group.isUngrouped)
+        assertNull(group.parentUuid)
+        assertEquals(0, group.depth)
+        assertEquals(listOf(accountId.toString()), group.accountIds)
+
+        val child = snapshot.userGroups.first { it.name == "Familie" }
+        assertEquals(top, child.parentUuid)
+        assertEquals(1, child.depth)
+        assertEquals(top, snapshot.accounts.first { it.id == accountId.toString() }.userGroupUuid)
+    }
+
     // --- helpers ---------------------------------------------------------------------------
 
     private fun newKey() = ByteArray(NativeVaultOpener.MASTER_KEY_BYTES).also { SecureRandom().nextBytes(it) }
