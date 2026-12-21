@@ -179,7 +179,7 @@ enum Theme {
 /// Opaque surfaces of one `AppSurfaceStyle`.
 struct SurfacePalette {
     let row, rowAlternate, dayBand, sidebar, inspectorBackground: ThemeShade
-    /// Solid fill of a selected booking row; its text turns white (`BookingRow`).
+    /// Accent swatch in the mobile colour preview. Mac selections use `ListSelectionPalette`.
     let rowSelection: ThemeShade
 
     /// Surfaces text is drawn on, for the contrast audit.
@@ -670,6 +670,7 @@ extension ConnectorKind {
         case .airPlus: return "AirPlus"
         case .bwBankCard: return "BW-Bank Kreditkarte"
         case .bitpanda: return "Bitpanda"
+        case .ethereum: return "Ethereum-Adressen"
         }
     }
 
@@ -720,6 +721,7 @@ extension ConnectorKind {
         case .airPlus: return "#003A70"
         case .bwBankCard: return "#E30613"
         case .bitpanda: return "#26B074"
+        case .ethereum: return "#627EEA"
         }
     }
 
@@ -777,6 +779,7 @@ extension ConnectorKind {
         case .airPlus: return "AP"
         case .bwBankCard: return "BW"
         case .bitpanda: return "BP"
+        case .ethereum: return "ETH"
         }
     }
 }

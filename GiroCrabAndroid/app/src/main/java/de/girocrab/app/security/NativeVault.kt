@@ -113,6 +113,14 @@ interface OwnVault : AutoCloseable {
     /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
     fun restoreBackup(backupPath: String, password: String)
 
+    /** Markiert eine Serie dauerhaft als nicht wiederkehrend (`ignore_recurring`). */
+    fun ignoreRecurring(seriesKey: String): Unit =
+        throw UnsupportedOperationException("ignoreRecurring läuft hier nicht über den Kern")
+
+    /** Gibt eine manuell markierte Serie an die automatische Erkennung zurück (`reset_recurring`). */
+    fun resetRecurring(seriesKey: String): Unit =
+        throw UnsupportedOperationException("resetRecurring läuft hier nicht über den Kern")
+
     /** Der Kern erkennt wiederkehrende Zahlungen selbst (`list_recurring`). */
     fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> =
         throw UnsupportedOperationException("listRecurring läuft hier nicht über den Kern")
@@ -312,6 +320,18 @@ interface OwnVault : AutoCloseable {
 
     /** Löscht einen Tag; er verschwindet von allen Buchungen, die Buchungen bleiben. */
     fun deleteTag(tagId: Long)
+
+    /** Benennt einen Tag um (`rename_tag`), ohne Buchungen oder Regeln zu verändern. */
+    fun renameTag(tagId: Long, name: String): Unit =
+        throw UnsupportedOperationException("renameTag läuft hier nicht über den Kern")
+
+    /** Führt einen Tag in einen anderen zusammen (`merge_tag_into`); der Quelltag verschwindet. */
+    fun mergeTagInto(sourceId: Long, targetId: Long): Unit =
+        throw UnsupportedOperationException("mergeTagInto läuft hier nicht über den Kern")
+
+    /** Setzt die Farbe eines Tags (`set_tag_color`), übergeben als `#RRGGBB`. */
+    fun setTagColor(tagId: Long, colorHex: String): Unit =
+        throw UnsupportedOperationException("setTagColor läuft hier nicht über den Kern")
 
     /** Legt eine Kategorie an und gibt ihre Id zurück (`Vault::create_category`). */
     fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String): Long
@@ -911,6 +931,14 @@ class NativeVaultOpener {
         override fun replaceSplitWithCategory(bookingId: Long, categoryId: Long?): Unit {
             callWith("replaceSplitWithCategory", bookingId, categoryId)
         }
+        override fun ignoreRecurring(seriesKey: String) {
+            callWith("ignoreRecurring", seriesKey)
+        }
+
+        override fun resetRecurring(seriesKey: String) {
+            callWith("resetRecurring", seriesKey)
+        }
+
         override fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> {
             val rows = callWith("listRecurring", accountIds) as? List<*>
                 ?: throw IllegalStateException("listRecurring lieferte keine Liste")
@@ -985,6 +1013,18 @@ class NativeVaultOpener {
 
         override fun deleteTag(tagId: Long) {
             callWith("deleteTag", tagId)
+        }
+
+        override fun renameTag(tagId: Long, name: String) {
+            callWith("renameTag", tagId, name)
+        }
+
+        override fun mergeTagInto(sourceId: Long, targetId: Long) {
+            callWith("mergeTagInto", sourceId, targetId)
+        }
+
+        override fun setTagColor(tagId: Long, colorHex: String) {
+            callWith("setTagColor", tagId, colorHex)
         }
 
         override fun createCategory(

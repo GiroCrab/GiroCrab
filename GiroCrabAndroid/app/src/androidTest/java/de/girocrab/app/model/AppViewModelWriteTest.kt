@@ -8,6 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import android.os.Looper
 import de.girocrab.app.MainActivity
+import de.girocrab.app.security.CoreRecurringSeries
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
@@ -152,6 +153,18 @@ class AppViewModelWriteTest {
         override fun listTransactionSplits(bookingId: Long): List<CoreSplit> = splitRows
         override fun createTag(name: String, colorHex: String) = write("createTag($name, $colorHex)")
         override fun deleteTag(tagId: Long) = write("deleteTag($tagId)")
+
+        override fun renameTag(tagId: Long, name: String) = write("renameTag($tagId, $name)")
+
+        override fun mergeTagInto(sourceId: Long, targetId: Long) = write("mergeTagInto($sourceId, $targetId)")
+
+        override fun setTagColor(tagId: Long, colorHex: String) = write("setTagColor($tagId, $colorHex)")
+
+        override fun ignoreRecurring(seriesKey: String) = write("ignoreRecurring($seriesKey)")
+
+        override fun resetRecurring(seriesKey: String) = write("resetRecurring($seriesKey)")
+
+        override fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> = emptyList()
         override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String) =
             write("createCategory($name, ${parentId ?: "null"}, $sfSymbol, $colorHex)").let { 1L }
         override fun deleteCategory(categoryId: Long) = write("deleteCategory($categoryId)")
@@ -203,13 +216,17 @@ class AppViewModelWriteTest {
         }
 
         /** Harmlos und ohne Protokoll: der Auto-Sync-Pfad liest das nur als Vorbedingung. */
-        override fun connectionStatus(connectionId: Long): ConnectionStatus =
-            ConnectionStatus(
+        var onConnectionStatus: ((Long) -> Unit)? = null
+
+        override fun connectionStatus(connectionId: Long): ConnectionStatus {
+            onConnectionStatus?.invoke(connectionId)
+            return ConnectionStatus(
                 hasPin = pins[connectionId] != null,
                 hasSession = false,
                 sessionSavedUnix = null,
                 consentValidUntil = null,
             )
+        }
         /** Was der Kern zu einer Rollenauswahl gefragt wurde, in Reihenfolge. */
         val roleQuestions = mutableListOf<String>()
 
@@ -1362,6 +1379,85 @@ class AppViewModelWriteTest {
         }
     }
 
+    /** 4.6: Tag-Pflege geht über den Kern und nimmt die abhängigen Buchungen/Regeln mit. */
+    @Test
+    fun aTagCanBeRenamedMergedAndRecolouredThroughTheCore() {
+        val vm = AppViewModel()
+        val source = Tag("5", "Alt")
+        val target = Tag("9", "Ziel")
+        var stored = VaultSnapshot(
+            tags = listOf(source, target),
+            bookings = listOf(booking().copy(tagIds = setOf("5"))),
+            rules = listOf(
+                Rule(
+                    id = "3", name = "Regel", field = RuleField.Counterparty,
+                    matchKind = MatchKind.Keyword, pattern = "Kiosk", categoryId = null,
+                    tagIds = setOf("5"),
+                ),
+            ),
+        )
+        val vault = RecordingVault(answer = { call ->
+            stored = when {
+                call.startsWith("renameTag") -> stored.copy(
+                    tags = stored.tags.map { if (it.id == "5") it.copy(name = "Neu") else it },
+                )
+                call.startsWith("mergeTagInto") -> stored.copy(
+                    tags = stored.tags.filterNot { it.id == "5" },
+                    bookings = stored.bookings.map { b ->
+                        if ("5" in b.tagIds) b.copy(tagIds = (b.tagIds - "5" + "9").toSet()) else b
+                    },
+                    rules = stored.rules.map { r ->
+                        if ("5" in r.tagIds) r.copy(tagIds = (r.tagIds - "5" + "9").toSet()) else r
+                    },
+                )
+                call.startsWith("setTagColor") -> stored.copy(
+                    tags = stored.tags.map { if (it.id == "9") it.copy(colorHex = 0xFFD32F2F) else it },
+                )
+                else -> stored
+            }
+            stored
+        })
+        vm.adoptOwnVault(stored, vault)
+
+        vm.renameTag("5", " Neu ")
+        await(vm)
+        assertEquals("Neu", vm.state.value.data.tags.first { it.id == "5" }.name)
+
+        vm.mergeTagInto("5", "9")
+        await(vm)
+        assertEquals(setOf("9"), vm.state.value.data.bookings.first().tagIds)
+        assertEquals(setOf("9"), vm.state.value.data.rules.first().tagIds)
+        assertFalse(vm.state.value.data.tags.any { it.id == "5" })
+
+        vm.setTagColor("9", 0xFFD32F2F)
+        await(vm)
+        assertEquals(0xFFD32F2F, vm.state.value.data.tags.first { it.id == "9" }.colorHex)
+        assertEquals(
+            listOf("renameTag(5, Neu)", "mergeTagInto(5, 9)", "setTagColor(9, #D32F2F)"),
+            vault.calls.filter {
+                it.startsWith("renameTag") || it.startsWith("mergeTagInto") || it.startsWith("setTagColor")
+            },
+        )
+    }
+
+    /** 4.5: „Nicht wiederkehrend" und „Automatisch erkennen" erreichen den Kern. */
+    @Test
+    fun aRecurringSeriesCanBeIgnoredAndRestoredThroughTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.ignoreRecurring("serie-1")
+        await(vm)
+        vm.resetRecurring("serie-1")
+        await(vm)
+
+        assertEquals(
+            listOf("ignoreRecurring(serie-1)", "resetRecurring(serie-1)"),
+            vault.calls.filter { it.startsWith("ignoreRecurring") || it.startsWith("resetRecurring") },
+        )
+    }
+
     /** #3148: Einnahmen/Ausgaben einer Ansicht kommen vom Kern, nicht aus Vorzeichen der Liste. */
     @Test
     fun theBookingsViewShowsTheCoreClassificationForTheCurrentScope() {
@@ -1676,9 +1772,33 @@ class AppViewModelWriteTest {
         vm.markBackgroundForTest()
 
         vm.autoSyncTick(nowUnix = 1_700_000_000L)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
 
         assertTrue("kein stiller Abruf bei Hintergrundsperre", vault.quietSecrets.isEmpty())
+    }
+
+    /** Ein während des Lookups geöffneter Dialog verbraucht keinen Zeitplan-Timer (#3516-Review). */
+    @Test
+    fun autoSyncDoesNotConsumeAttemptWhenABlockerAppearsDuringLookup() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "demo", "Testbank"))
+            pins[7] = "1234"
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking())), vault)
+        runBlocking { vm.banksLoad?.join() }
+        vm.setScheduleForTest(7, 6)
+        vault.onConnectionStatus = { vm.markBackgroundForTest() }
+
+        vm.autoSyncTick(nowUnix = 1_700_000_000L)
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
+
+        assertEquals(
+            "verworfener Tick schreibt keinen attempt-Zeitstempel",
+            null,
+            vault.getSetting(AutoSync.attemptKey(7))?.toLongOrNull(),
+        )
+        assertTrue("kein stiller Abruf ohne Timer-Verbrauch", vault.quietSecrets.isEmpty())
     }
 
     /** Mehrere fällige Zugänge: pro Tick wird genau ein Zugang still abgerufen. */
@@ -1697,7 +1817,7 @@ class AppViewModelWriteTest {
         vm.setScheduleForTest(8, 6)
 
         vm.autoSyncTick(nowUnix = 1_700_000_000L)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
 
         assertEquals("ein Zugang pro Tick", 1, vault.quietSecrets.size)
     }
@@ -1721,7 +1841,7 @@ class AppViewModelWriteTest {
         val now = 1_700_000_000L
 
         vm.autoSyncTick(nowUnix = now)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
         assertEquals("erster Versuch", 1, vault.quietSecrets.size)
         assertEquals(
             "die SCA-Sperre trägt den Tick-Zeitpunkt",
@@ -1730,11 +1850,11 @@ class AppViewModelWriteTest {
         )
 
         vm.autoSyncTick(nowUnix = now + 3600)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
         assertEquals("innerhalb der 24-h-Sperre kein neuer Versuch", 1, vault.quietSecrets.size)
 
         vm.autoSyncTick(nowUnix = now + AutoSync.scaBackOffHours * 3600 + 1)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
         assertEquals("nach Ablauf genau ein neuer Versuch", 2, vault.quietSecrets.size)
         assertEquals("Erfolg löscht die Sperre", "", vault.getSetting(AutoSync.scaBlockKey(7)))
     }
@@ -1754,7 +1874,7 @@ class AppViewModelWriteTest {
         val now = 1_700_000_000L
 
         vm.autoSyncTick(nowUnix = now)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
         assertEquals(
             "approvalSkipped setzt die 24-h-Sperre neu",
             now.toString(),
@@ -1762,8 +1882,55 @@ class AppViewModelWriteTest {
         )
 
         vm.autoSyncTick(nowUnix = now + 7 * 3600)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
         assertEquals("innerhalb der Sperre kein neuer Versuch", 1, vault.quietSecrets.size)
+    }
+
+    /** Ein manueller Stillabgleich schreibt bei approvalSkipped keine 24-h-Sperre. */
+    @Test
+    fun manualQuietSyncApprovalSkippedDoesNotSetScaBlock() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            banks.add(coreBank(7, "demo", "Fragende Bank"))
+            quietSteps += SyncStep.Finished(SyncSummary(approvalSkipped = true))
+        }
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        runBlocking { vm.banksLoad?.join() }
+
+        vm.startQuietSyncAll()
+        runBlocking { vm.lastSync?.join() }
+
+        assertNull(
+            "nur der geplante Pfad setzt die SCA-Sperre",
+            vault.tanStored[AutoSync.scaBlockKey(7)],
+        )
+    }
+
+    /** Ein erneutes Vorzeigen desselben Handles leert die gemerkten attempt-Fehler nicht. */
+    @Test
+    fun adoptOwnWithSameHandleKeepsAttemptedConnections() {
+        val vm = AppViewModel()
+        val vault = RecordingVault(failOn = "setSetting(autoSync.attempt").apply {
+            banks.add(coreBank(7, "demo", "Testbank"))
+            pins[7] = "1234"
+        }
+        val snapshot = VaultSnapshot(bookings = listOf(booking()))
+        vm.adoptOwnVault(snapshot, vault)
+        runBlocking { vm.banksLoad?.join() }
+        vm.setScheduleForTest(7, 6)
+
+        vm.autoSyncTick(nowUnix = 1_700_000_000L)
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
+        vm.adoptOwnVault(snapshot, vault)
+        vm.autoSyncTick(nowUnix = 1_700_000_000L + 7 * 3600)
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
+
+        assertEquals(
+            "derselbe Zugang wird in dieser Sitzung nicht erneut versucht",
+            1,
+            vault.calls.count { it.startsWith("setSetting(autoSync.attempt") },
+        )
+        assertTrue("kein stiller Abruf ohne attempt-Zeitstempel", vault.quietSecrets.isEmpty())
     }
 
     /** Eine SCA-Ablehnung des Kerns direkt aus dem Start (`CoreError::Bank`) sperrt im geplanten Pfad. */
@@ -1784,7 +1951,7 @@ class AppViewModelWriteTest {
         val now = 1_700_000_000L
 
         vm.autoSyncTick(nowUnix = now)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
 
         assertEquals(
             "CoreError::Bank SCA sperrt 24 h",
@@ -1836,13 +2003,13 @@ class AppViewModelWriteTest {
         vm.setScheduleForTest(7, 6)
 
         vm.autoSyncTick(nowUnix = 1_700_000_000L)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
 
         assertTrue("ohne attempt-Zeitstempel kein stiller Abruf", vault.quietSecrets.isEmpty())
         assertNotNull("der Schreibfehler ist sichtbar", vm.state.value.error)
 
         vm.autoSyncTick(nowUnix = 1_700_000_000L + 7 * 3600)
-        runBlocking { vm.lastSync?.join() }
+        runBlocking { vm.autoSyncTickJobForTest?.join() }
         assertTrue(
             "derselbe Zugang wird in dieser Sitzung nicht erneut versucht",
             vault.quietSecrets.isEmpty(),

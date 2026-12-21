@@ -112,7 +112,11 @@ für jede Variante. Ein neues Text-Token gehört in `Theme.textSpecs`, sonst pr�
 
 Akzent: das App-Blau aus dem Asset-Katalog (`AccentColor`). Wählt jemand in den Systemeinstellungen einen
 anderen Akzent, gilt dieser. Auswahlflächen (`Theme.selection`) sind der Akzent mit geringer Deckkraft;
-ausgewählte Buchungszeilen auf dem Mac sind voll gefüllt (`SurfacePalette.rowSelection`, Text weiß).
+auf dem Mac verwenden Buchungsliste und Hauptseitenleiste gemeinsam `ListSelectionPalette`.
+Bei „Akzent“ übernimmt die Auswahl das Kopfband, bei „Dezent“ wird dessen Farbe in Richtung
+der Schriftfarbe abgestuft. Ein schmaler Streifen links kennzeichnet die Auswahl zusätzlich.
+Die Schrift richtet sich nach der tatsächlichen Auswahlfläche. Das gilt auch für Summen,
+Symbole und hinterlegte Beschriftungen.
 
 ### Neutral
 
@@ -216,6 +220,10 @@ würde hier eine inhaltliche Prüfung nahelegen.
 
 Wird eine Verbesserung am Muster akzeptiert, prüfe, welche anderen Ansichten davon profitieren und wie
 sich das Muster dort sinnvoll anpassen lässt.
+
+Bei einer dauerhaften Zeilenauswahl wie in Buchungsliste und Seitenleiste bleiben die Spalten an
+ihrem Platz. Prüfe Kontraste auch auf den Flächen innerhalb der Zeile. Auswahl, Tastaturfokus und
+fachliche Merkmale wie „Geprüft“ bleiben unterscheidbar.
 
 ### Flat Sections
 
