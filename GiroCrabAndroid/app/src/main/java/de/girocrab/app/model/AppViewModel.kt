@@ -192,6 +192,8 @@ data class AppUiState(
      * Die Liste ersetzt damit den Betrag des tatsächlich gefilterten Splitteils, statt lokal zu raten.
      */
     val splitShownCents: Map<String, Long>? = null,
+    /** Kategorie-Vorschläge aus der Buchungshistorie (`suggest_categories`, #664), nach Buchungs-Id. */
+    val categorySuggestions: Map<String, BookingCategorySuggestion> = emptyMap(),
     val analyticsCashflow: List<PeriodCashflow> = emptyList(),
     /** Tag-Summen aus dem Kern (`tag_totals`), inklusive Splitteilen und Erstattungsrollen. */
     val analyticsTagTotals: List<CoreTagTotal> = emptyList(),
@@ -370,6 +372,9 @@ class AppViewModel(
     @Volatile private var splitShownGen = 0
     /** Die letzte Abfrage für die Split-Teile; Tests warten darauf statt zu schlafen (#3148). */
     var splitShownLoad: Job? = null
+    @Volatile private var categorySuggestionsGen = 0
+    /** Laufende Kernabfrage für Kategorie-Vorschläge (#664); Tests warten darauf. */
+    var categorySuggestionsLoad: Job? = null
         private set
     /** Die letzte Analyse-Ladung; Tests warten darauf, statt zu schlafen. */
     var analyticsLoad: Job? = null
@@ -471,6 +476,7 @@ class AppViewModel(
                     selectionKpi = null,
                     flowTotals = null,
                     splitShownCents = null,
+                    categorySuggestions = emptyMap(),
                 )
             }
             // Die Übernahme leert die KPI-Auswahl; eine Antwort des alten Laufs darf sie danach
@@ -480,6 +486,7 @@ class AppViewModel(
         autoSyncStart()
         reloadFlowTotals()
         reloadSplitShownCents()
+        reloadCategorySuggestions()
         loadKnownRecipients(vault)
         if (vault != null) reloadOfflineAccountIds(vault)
         else _state.update { it.copy(offlineAccountIds = emptySet()) }
@@ -783,7 +790,9 @@ class AppViewModel(
                 // Ein echter Moduswechsel leert `selectionKpi`; eine späte KPI-Antwort darf nach
                 // Demo → Own nicht wieder auftauchen.
                 ++selectionKpiGen
+                ++categorySuggestionsGen
             }
+            val demoSuggestions = if (discard) emptyMap() else computeDemoCategorySuggestions(demo.bookings)
             _state.update {
                 if (discard) it.copy(loading = false)
                 else it.copy(
@@ -813,6 +822,7 @@ class AppViewModel(
                     selectionKpi = null,
                     flowTotals = null, flowTotalsLoading = false,
                     splitShownCents = null,
+                    categorySuggestions = demoSuggestions,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                     selectedBookingIds = emptySet(),
                 )
@@ -1338,6 +1348,57 @@ class AppViewModel(
     }
 
     /**
+     * Kategorie-Vorschläge aus der Buchungshistorie über den Kern (`suggest_categories`, #664).
+     * Läuft im Hintergrund auf [ioDispatcher]; späte Antworten werden bei Tresor-, Modus- oder
+     * Generationswechsel verworfen. In der Demo gibt es keinen nativen Tresor — dort läuft der
+     * einfache Demo-Fallback.
+     */
+    fun reloadCategorySuggestions() {
+        val vault = ownVault
+        val state = _state.value
+        val gen = synchronized(recipientLock) {
+            ++categorySuggestionsGen
+            categorySuggestionsGen
+        }
+        if (vault == null || state.vaultState != VaultState.Own) {
+            if (state.vaultState == VaultState.Demo) {
+                val fallback = computeDemoCategorySuggestions(state.data.bookings)
+                synchronized(recipientLock) {
+                    if (gen == categorySuggestionsGen && _state.value.vaultState == VaultState.Demo) {
+                        _state.update { it.copy(categorySuggestions = fallback) }
+                    }
+                }
+            }
+            return
+        }
+        val ids = state.data.bookings
+            .filter { it.categoryId == null && it.splits.isEmpty() }
+            .mapNotNull { it.id.toLongOrNull() }
+        if (ids.isEmpty()) {
+            synchronized(recipientLock) {
+                val current = gen == categorySuggestionsGen &&
+                    _state.value.vaultState == VaultState.Own && ownVault === vault
+                if (current) _state.update { it.copy(categorySuggestions = emptyMap()) }
+            }
+            return
+        }
+        categorySuggestionsLoad = viewModelScope.launch(ioDispatcher) {
+            val found = try {
+                vault.suggestCategories(ids).associateBy { it.bookingId }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyMap()
+            }
+            synchronized(recipientLock) {
+                val current = gen == categorySuggestionsGen &&
+                    _state.value.vaultState == VaultState.Own && ownVault === vault
+                if (current) _state.update { it.copy(categorySuggestions = found) }
+            }
+        }
+    }
+
+    /**
      * KPI-Anteile einer ausdrücklich genannten Buchungsauswahl über den Kern (`booking_kpi_shares`),
      * getrennt je Währung und nach Kategorierolle klassifiziert. Eine leere Auswahl leerte den
      * Zustand, ohne den Kern zu fragen; eine späte Antwort wird verworfen, wenn Tresor, Modus oder
@@ -1504,6 +1565,7 @@ class AppViewModel(
                         }
                         reloadFlowTotals()
                         reloadSplitShownCents()
+                        reloadCategorySuggestions()
                         WriteOutcome.Written
                     },
                     onFailure = { e ->
@@ -1596,6 +1658,11 @@ class AppViewModel(
             val splitNow = v.listTransactionSplits(coreId(bookingId)).isNotEmpty()
             if (splitNow) v.replaceSplitWithCategory(coreId(bookingId), coreCategoryId)
             else v.setTransactionCategory(coreId(bookingId), coreCategoryId)
+        }
+        if (categoryId != null) {
+            _state.update { it.copy(categorySuggestions = it.categorySuggestions - bookingId) }
+        } else if (_state.value.vaultState == VaultState.Demo) {
+            reloadCategorySuggestions()
         }
     }
 
@@ -4525,3 +4592,39 @@ internal fun ruleSkipSummary(s: CoreRuleSkips): String? =
         s.alreadyCategorized.takeIf { it > 0u }?.let { "$it schon kategorisiert" },
         s.higherPriority.takeIf { it > 0u }?.let { "$it durch eine Regel mit höherer Priorität" },
     ).takeIf { it.isNotEmpty() }?.joinToString(", ")
+
+/**
+ * Lightweight fallback suggestions for Demo mode (no native vault handle): matches uncategorized
+ * bookings against earlier categorized bookings of the same counterparty or similar purpose words.
+ */
+internal fun computeDemoCategorySuggestions(bookings: List<Booking>): Map<String, BookingCategorySuggestion> {
+    val categorized = bookings.filter { it.categoryId != null && it.splits.isEmpty() }
+    if (categorized.isEmpty()) return emptyMap()
+    val result = LinkedHashMap<String, BookingCategorySuggestion>()
+    for (b in bookings) {
+        if (b.categoryId != null || b.splits.isEmpty().not()) continue
+        val cp = b.counterparty.trim().lowercase()
+        val sameDirection = categorized.filter { it.id != b.id && (it.amountCents >= 0) == (b.amountCents >= 0) }
+        val sameMerchant = if (cp.isEmpty()) emptyList() else {
+            sameDirection.filter { it.counterparty.trim().lowercase() == cp }
+        }
+        val (pool, basis) = if (sameMerchant.isNotEmpty()) {
+            sameMerchant to CategorySuggestionBasis.Merchant
+        } else {
+            val words = b.purpose.lowercase().split(Regex("\\W+")).filter { it.length >= 4 }.toSet()
+            val similar = if (words.isEmpty()) emptyList() else sameDirection.filter { o ->
+                o.purpose.lowercase().split(Regex("\\W+")).any { it in words }
+            }
+            similar to CategorySuggestionBasis.Similar
+        }
+        val best = pool.groupingBy { it.categoryId!! }.eachCount().maxByOrNull { it.value } ?: continue
+        result[b.id] = BookingCategorySuggestion(
+            bookingId = b.id,
+            categoryId = best.key,
+            basis = basis,
+            support = best.value,
+            considered = pool.size,
+        )
+    }
+    return result
+}

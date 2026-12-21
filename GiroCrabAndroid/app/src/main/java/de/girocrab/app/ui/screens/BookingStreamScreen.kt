@@ -164,6 +164,7 @@ fun BookingStreamScreen(
     selectedIds: Set<String> = emptySet(),
     onToggleSelection: (String) -> Unit = {},
     onClearSelection: () -> Unit = {},
+    onApplySuggestion: (bookingId: String, categoryId: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val masked = state.privacyMode
@@ -284,9 +285,14 @@ fun BookingStreamScreen(
         groups.forEach { g ->
             item(key = "h_${g.month}") { MonthHeader(g, masked) }
             items(g.items, key = { it.id }) { b ->
+                val suggestion = state.categorySuggestions[b.id]
+                val suggestedCategory = suggestion?.let { s ->
+                    data.categories.firstOrNull { it.id == s.categoryId }
+                }
                 SwipeableBookingRow(
                     booking = b,
                     category = data.categories.firstOrNull { it.id == b.categoryId },
+                    suggestedCategory = suggestedCategory,
                     tags = data.tags.filter { it.id in b.tagIds },
                     unchecked = !b.checked,
                     hasDocument = b.documentCount > 0,
@@ -296,6 +302,7 @@ fun BookingStreamScreen(
                     selected = b.id in selectedIds,
                     selectionActive = selectionActive,
                     onToggleChecked = { onToggleChecked(b.id) },
+                    onApplySuggestion = { catId -> onApplySuggestion(b.id, catId) },
                     onClick = {
                         if (selectionActive) onToggleSelection(b.id)
                         else expandedId = if (expandedId == b.id) null else b.id
@@ -633,6 +640,7 @@ private fun MonthHeader(g: MonthGroup, masked: Boolean) {
 private fun SwipeableBookingRow(
     booking: Booking,
     category: Category?,
+    suggestedCategory: Category?,
     tags: List<Tag>,
     unchecked: Boolean,
     hasDocument: Boolean,
@@ -642,6 +650,7 @@ private fun SwipeableBookingRow(
     selected: Boolean,
     selectionActive: Boolean,
     onToggleChecked: () -> Unit,
+    onApplySuggestion: (String) -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onOpen: () -> Unit,
@@ -700,6 +709,7 @@ private fun SwipeableBookingRow(
                 BookingRow(
                     booking = booking,
                     category = category,
+                    suggestedCategory = suggestedCategory,
                     tags = tags,
                     unchecked = unchecked,
                     hasDocument = hasDocument,
@@ -709,6 +719,7 @@ private fun SwipeableBookingRow(
                     selected = selected,
                     selectionActive = selectionActive,
                     onToggleChecked = onToggleChecked,
+                    onApplySuggestion = onApplySuggestion,
                     onClick = onClick,
                     onLongClick = onLongClick,
                     onOpen = onOpen,
@@ -723,6 +734,7 @@ private fun SwipeableBookingRow(
 private fun BookingRow(
     booking: Booking,
     category: Category?,
+    suggestedCategory: Category?,
     tags: List<Tag>,
     unchecked: Boolean,
     hasDocument: Boolean,
@@ -732,6 +744,7 @@ private fun BookingRow(
     selected: Boolean,
     selectionActive: Boolean,
     onToggleChecked: () -> Unit,
+    onApplySuggestion: (String) -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onOpen: () -> Unit,
@@ -790,16 +803,19 @@ private fun BookingRow(
                     )
                 } else {
                     Text("Ohne Kategorie", fontSize = MaterialTheme.typography.labelSmall.fontSize, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        "⟲ Vorschlag",
-                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                        maxLines = 1,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clip(RoundedCornerShape(50))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                            .clickable(onClick = if (selectionActive) onClick else onOpen)
-                            .padding(vertical = 1.dp, horizontal = 6.dp),
-                    )
+                    if (suggestedCategory != null) {
+                        Text(
+                            "⟲ ${suggestedCategory.name}",
+                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                .clickable { if (selectionActive) onClick() else onApplySuggestion(suggestedCategory.id) }
+                                .padding(vertical = 1.dp, horizontal = 6.dp),
+                        )
+                    }
                 }
                 if (booking.splits.isNotEmpty()) {
                     Text(

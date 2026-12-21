@@ -457,29 +457,15 @@ fun BookingDetailSheet(
     }
 }
 
-/** #832: suggest a category from earlier bookings of the same merchant / similar text. */
+/** #664/#832: category suggestion from core history (`suggest_categories`), 1-tap apply. */
 @Composable
 private fun CategorySuggestion(booking: Booking, state: AppUiState, onApply: (String) -> Unit) {
-    if (booking.categoryId != null) return
-    val all = state.data.bookings
-    val cp = booking.counterparty.trim().lowercase()
-    val sameMerchant = if (cp.isEmpty()) emptyList() else
-        all.filter { it.id != booking.id && it.categoryId != null && it.counterparty.trim().lowercase() == cp }
-    val (pool, reason) = if (sameMerchant.isNotEmpty()) {
-        sameMerchant to "Wie ${sameMerchant.size} frühere Buchungen dieses Händlers"
-    } else {
-        val words = booking.purpose.lowercase().split(Regex("\\W+")).filter { it.length >= 4 }.toSet()
-        val similar = if (words.isEmpty()) emptyList() else all.filter { o ->
-            o.id != booking.id && o.categoryId != null &&
-                o.purpose.lowercase().split(Regex("\\W+")).any { it in words }
-        }
-        similar to "Wie ${similar.size} Buchungen mit ähnlichem Text"
-    }
-    val best = pool.groupingBy { it.categoryId!! }.eachCount().maxByOrNull { it.value }?.key ?: return
-    val name = state.data.categories.firstOrNull { it.id == best }?.name ?: return
+    if (booking.categoryId != null || booking.splits.isNotEmpty()) return
+    val suggestion = state.categorySuggestions[booking.id] ?: return
+    val name = state.data.categories.firstOrNull { it.id == suggestion.categoryId }?.name ?: return
     Column {
-        AssistChip(onClick = { onApply(best) }, label = { Text("⟲ Vorschlag übernehmen: $name") })
-        Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        AssistChip(onClick = { onApply(suggestion.categoryId) }, label = { Text("⟲ Vorschlag übernehmen: $name") })
+        Text(suggestion.reasonText(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
