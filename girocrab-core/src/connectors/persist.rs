@@ -2342,6 +2342,17 @@ pub(crate) fn store_fetch_with_portal_context(
                 crate::standing_orders::replace_for_account(&tx, id, &orders)?;
             }
         }
+        // Scheduled transfers: complete per account, matched with the ones this app placed.
+        for r in &data.scheduled_transfers_fetched {
+            if let Some(id) = resolve(r) {
+                let orders: Vec<&crate::connectors::RemoteScheduledTransfer> = data
+                    .scheduled_transfers
+                    .iter()
+                    .filter(|o| &o.account_ref == r)
+                    .collect();
+                crate::planned::reconcile_scheduled(&tx, id, &orders)?;
+            }
+        }
         for st in &data.security_transactions {
             if let Some(id) = resolve(&st.account_ref) {
                 let mut t = st.transaction.clone();

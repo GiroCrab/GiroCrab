@@ -34,7 +34,6 @@ import uniffi.girocrab_core.ConnectorKind as CoreConnector
 import uniffi.girocrab_core.FinTsTanFunction as CoreTanFunction
 import uniffi.girocrab_core.AccountGroup as CoreGroup
 import uniffi.girocrab_core.BookingPage as CorePage
-import uniffi.girocrab_core.BookingFilter as CoreFilter
 import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
 import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.CategoryBudgetStatus as CoreCategoryBudgetStatus
