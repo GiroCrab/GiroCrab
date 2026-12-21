@@ -39,6 +39,7 @@ import de.girocrab.app.ui.screens.AnalyticsScreen
 import de.girocrab.app.ui.screens.BookingDetailSheet
 import de.girocrab.app.ui.screens.ManualBookingRequest
 import de.girocrab.app.ui.screens.ManualBookingSheet
+import de.girocrab.app.ui.screens.OfflineAccountSheet
 import de.girocrab.app.ui.screens.ImportPasswordDialog
 import de.girocrab.app.ui.screens.RestoreKeyDialog
 import de.girocrab.app.ui.screens.BookingStreamScreen
@@ -241,6 +242,7 @@ fun GiroCrabRoot(
     var showGroups by remember { mutableStateOf(false) }
     // 4.5b: der offene Editor für eine manuelle Buchung (neu oder bearbeiten); null = zu.
     var manualBooking by remember { mutableStateOf<ManualBookingRequest?>(null) }
+    var showNewOfflineAccount by rememberSaveable { mutableStateOf(false) }
     // Saveable: a process kill in the background must not lose which dialog was open — the
     // user returns from a password safe into the same flow (#2886 report). The dialog CONTENT
     // state (steps, query) is kept by the holder below, not by the process.
@@ -513,6 +515,7 @@ fun GiroCrabRoot(
                             onSync = { vm.startAccountSync(it.id) },
                             onEditAccount = { editingAccount = it },
                             onNewManualBooking = { accountId -> manualBooking = ManualBookingRequest(accountId) },
+                            onNewOfflineAccount = { showNewOfflineAccount = true },
                             onOpenWealth = {
                                 // Vermögen ist eine tresorweite Seite (wie „Vermögen“ in der iOS-Sidebar):
                                 // der zuletzt gewählte Kontofilter darf die Summen nicht auf ein Konto verzerren.
@@ -659,6 +662,17 @@ fun GiroCrabRoot(
                     )
                 }
             }
+        }
+        if (showNewOfflineAccount) {
+            OfflineAccountSheet(
+                masked = state.privacyMode,
+                saving = state.saving,
+                onCreate = { name, kind, currency, openingCents, note ->
+                    vm.createOfflineAccount(name, kind.coreKind, kind.appKind, currency, openingCents, note)
+                    showNewOfflineAccount = false
+                },
+                onDismiss = { showNewOfflineAccount = false },
+            )
         }
         if (showSyncLog) SyncLogSheet(state = state, vm = vm, onDismiss = { showSyncLog = false })
         if (showGroups) {
