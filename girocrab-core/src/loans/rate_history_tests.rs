@@ -1,0 +1,339 @@
+use super::*;
+use crate::loans::tests::{balance, seed, setup, temp_vault};
+use crate::loans::{LoanConditions, LoanExtraPayment};
+
+/// A loan account delivered by a bank connection: 10 000,00 debt, loan amount 12 000,00.
+fn bank_loan(v: &Vault) -> i64 {
+    let db = v.db().unwrap();
+    let g: i64 = db
+        .query_row("SELECT id FROM account_groups LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    db.execute(
+        "INSERT INTO accounts(group_id, external_ref, name, kind, balance_cents, balance_date, initial_balance_cents)
+         VALUES (?1, 'bank-loan', 'Bankdarlehen', 'loan', -1000000, '2026-10-15', -1200000)",
+        [g],
+    )
+    .unwrap();
+    db.last_insert_rowid()
+}
+
+fn pay(date: &str, cents: i64) -> LoanPayment {
+    LoanPayment {
+        transaction_id: 0,
+        booking_date: date.into(),
+        amount_cents: cents,
+        account_name: "Giro".into(),
+        text: String::new(),
+    }
+}
+
+#[test]
+fn an_expression_links_the_rates_without_making_a_manual_loan() {
+    let (v, _dir) = temp_vault();
+    let (_giro, rates, _rewe) = seed(&v);
+    let loan = bank_loan(&v);
+    assert_eq!(v.loan_match_expr(loan).unwrap(), "");
+    v.set_loan_match_expr(loan, " 4711 ".into()).unwrap();
+    assert_eq!(v.loan_match_expr(loan).unwrap(), "4711");
+    let links = v.list_loan_links().unwrap();
+    let mut linked: Vec<i64> = links.iter().map(|l| l.transaction_id).collect();
+    linked.sort();
+    assert_eq!(linked, rates);
+    assert!(links.iter().all(|l| l.by_rule && l.loan_account_id == loan));
+    // still a bank loan: its balance stays the bank's
+    assert!(!crate::loans::is_manual_loan(&v.db().unwrap(), loan).unwrap());
+    assert!(v.list_manual_loans().unwrap().is_empty());
+    assert_eq!(balance(&v, loan).0, -10_000_00);
+    // a new rate is linked with the next rules run
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+             VALUES (?1, 'r9', '2026-11-02', -30000, 'Autobank AG', 'Rate Kreditvertrag 4711')",
+            [_giro],
+        )
+        .unwrap();
+    crate::loans::apply_loan_rules(&v.db().unwrap()).unwrap();
+    assert_eq!(v.list_loan_links().unwrap().len(), 4);
+    // clearing unlinks
+    v.set_loan_match_expr(loan, String::new()).unwrap();
+    assert!(v.list_loan_links().unwrap().is_empty());
+}
+
+#[test]
+fn a_manual_loan_and_a_bad_expression_are_refused() {
+    let (v, _dir) = temp_vault();
+    seed(&v);
+    let manual = v
+        .create_manual_loan(setup("2026-08-01", 8_400_00, None, ""))
+        .unwrap();
+    assert!(v.set_loan_match_expr(manual, "4711".into()).is_err());
+    let loan = bank_loan(&v);
+    assert!(v.set_loan_match_expr(loan, "(4711".into()).is_err());
+    let giro: i64 = v
+        .db()
+        .unwrap()
+        .query_row("SELECT id FROM accounts WHERE kind = 'checking'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(v.set_loan_match_expr(giro, "4711".into()).is_err());
+}
+
+fn hist(
+    p: Vec<LoanPayment>,
+    original: Option<i64>,
+    remaining: i64,
+    rate: Option<i64>,
+) -> LoanPaymentHistory {
+    history_from(HistoryInput {
+        payments: p,
+        original,
+        remaining,
+        rate_ppm: rate,
+        extras: Vec::new(),
+    })
+}
+
+fn pay_t(date: &str, cents: i64, text: &str) -> LoanPayment {
+    LoanPayment {
+        text: text.into(),
+        ..pay(date, cents)
+    }
+}
+
+#[test]
+fn the_history_counts_missing_months_as_paid_and_late_rates_for_the_month_before() {
+    // newest first, as stored: May missing, the June rate booked on 2 July, a 30th-booked rate
+    let p = vec![
+        pay("2026-07-31", 300_00),
+        pay("2026-07-02", 300_00),
+        pay("2026-04-30", 250_00),
+        pay("2026-03-30", 250_00),
+        pay("2026-01-30", 250_00),
+    ];
+    let h = hist(p, None, 0, None);
+    assert_eq!(h.first_month, "2026-01");
+    assert_eq!(h.last_month, "2026-07");
+    assert_eq!(h.assumed_months, ["2026-02", "2026-05"]);
+    assert_eq!(h.assumed_cents, 500_00);
+    assert_eq!(h.paid_cents, 1_350_00);
+    assert_eq!(h.computed_months, 7);
+    // without a loan amount no split
+    assert_eq!((h.interest_cents, h.principal_cents), (None, None));
+    assert_eq!(hist(vec![], None, 0, None), LoanPaymentHistory::default());
+}
+
+#[test]
+fn interest_comes_from_the_text_else_from_the_debt_and_the_rate() {
+    // 12 000,00 at 6 %: 60,00 interest a month on the full debt
+    let p = vec![
+        pay_t(
+            "2026-03-31",
+            300_00,
+            "Darlehensrate Tilgung: 241,20 EUR Zinsen: 58,80 EUR",
+        ),
+        pay("2026-02-27", 300_00),
+        pay_t(
+            "2026-01-30",
+            300_00,
+            "TILGUNG 240,00 SOLLZINS. 6,0000 60,00",
+        ),
+    ];
+    let h = hist(p.clone(), Some(12_000_00), 11_277_60, Some(60_000));
+    // January read (60,00), February computed on 11 760,00 (58,80), March read (58,80)
+    assert_eq!(h.interest_cents, Some(177_60));
+    assert_eq!(h.principal_cents, Some(722_40));
+    assert_eq!(h.computed_months, 1);
+    assert_eq!(h.extra_principal_cents, None);
+    // the bank's balance is 1 000,00 lower: repaid besides the rates
+    let h = hist(p.clone(), Some(12_000_00), 10_277_60, Some(60_000));
+    assert_eq!(h.extra_principal_cents, Some(1_000_00));
+    // a month that needs a rate without one: no split
+    let h = hist(p, Some(12_000_00), 11_277_60, None);
+    assert_eq!(h.interest_cents, None);
+    // interest-only months: the whole rate is interest
+    let h = hist(
+        vec![pay("2026-02-27", 62_50), pay("2026-01-30", 62_50)],
+        Some(100_000_00),
+        100_000_00,
+        Some(7_500),
+    );
+    assert_eq!(
+        (h.interest_cents, h.principal_cents),
+        (Some(125_00), Some(0))
+    );
+}
+
+#[test]
+fn the_principal_is_read_from_bank_texts() {
+    assert_eq!(
+        principal_in_text("Tilgung 142,30 Sollzins. 1,1500% 55,12"),
+        Some(142_30)
+    );
+    assert_eq!(principal_in_text("TILGUNG: 1.084,17 EUR"), Some(1_084_17));
+    assert_eq!(
+        principal_in_text("Tilgung: 121,46 Eur Zinssatz: 2,15%"),
+        Some(121_46)
+    );
+    assert_eq!(principal_in_text("Darlehensrate in Höhe von 165,90"), None);
+    assert_eq!(principal_in_text("Tilgungsplan 2026"), None);
+}
+
+#[test]
+fn the_nominal_rate_is_read_from_bank_texts() {
+    assert_eq!(
+        rate_in_text("Darl. Abrechnung 123 Akt. Sollzinssatz 0,8500% Zinsen"),
+        Some(8_500)
+    );
+    assert_eq!(
+        rate_in_text("TILGUNG 88,41 SOLLZINS. 2,1500 77,30"),
+        Some(21_500)
+    );
+    assert_eq!(rate_in_text("ZINSSATZ 1,15 RATE 204,60"), Some(11_500));
+    assert_eq!(rate_in_text("Zinssatz: 4%"), Some(40_000));
+    assert_eq!(rate_in_text("Darlehensrate in Höhe von 165,90"), None);
+    assert_eq!(
+        rate_in_text("Zinssatz wie vereinbart, Vertrag 2019 fortgesetzt 12"),
+        None
+    );
+    assert_eq!(rate_in_text("Sollzinssatz 45,00"), None);
+}
+
+#[test]
+fn the_plan_of_a_bank_loan_takes_the_last_rate_and_the_rate_in_its_texts() {
+    let (v, _dir) = temp_vault();
+    seed(&v);
+    let loan = bank_loan(&v);
+    assert_eq!(v.loan_schedule(loan).unwrap().payment_cents, 0);
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, purpose)
+             VALUES (?1, 'l1', '2026-10-01', 25000, 'Tilgung ZINSSATZ 1,98')",
+            [loan],
+        )
+        .unwrap();
+    v.set_loan_match_expr(loan, "4711".into()).unwrap();
+    let plan = v.loan_schedule(loan).unwrap();
+    assert_eq!(plan.payment_cents, 300_00);
+    assert!(plan.total_interest_cents > 0);
+    // a stored payment wins
+    v.set_loan_conditions(
+        loan,
+        LoanConditions {
+            payment_cents: Some(500_00),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(v.loan_schedule(loan).unwrap().payment_cents, 500_00);
+    let h = v.loan_rate_history(loan).unwrap();
+    assert_eq!(h.payments.len(), 3);
+    assert_eq!(h.paid_cents, 900_00);
+    // rate from the loan's text (1,98 %): about 19,80 interest a month on 12 000,00
+    assert_eq!(h.computed_months, 3);
+    assert!(
+        h.interest_cents
+            .is_some_and(|i| (58_00..60_00).contains(&i))
+    );
+    assert_eq!(
+        h.principal_cents.unwrap() + h.interest_cents.unwrap(),
+        900_00
+    );
+    assert_eq!(h.payments[0].booking_date, "2026-10-01");
+    assert_eq!(h.payments[0].account_name, "Giro");
+}
+
+#[test]
+fn a_number_inside_a_longer_one_is_not_a_match() {
+    let (v, _dir) = temp_vault();
+    let (giro, _rates, _rewe) = seed(&v);
+    let loan = bank_loan(&v);
+    let db = v.db().unwrap();
+    for (id, text) in [
+        ("a", "Darlehensrate (Für Darlehen 89965778)"),
+        ("b", "Darlehensrate (Für Darlehen 489965778)"),
+    ] {
+        db.execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, purpose)
+             VALUES (?1, ?2, '2026-10-30', -20000, ?3)",
+            params![giro, id, text],
+        )
+        .unwrap();
+    }
+    drop(db);
+    v.set_loan_match_expr(loan, "/(?:^|[^0-9])89965778(?:[^0-9]|$)/".into())
+        .unwrap();
+    assert_eq!(v.loan_rate_history(loan).unwrap().payments.len(), 1);
+    // a bare number does the same, as typed (spaces allowed) and stored as typed
+    v.set_loan_match_expr(loan, "8996 5778".into()).unwrap();
+    assert_eq!(v.loan_match_expr(loan).unwrap(), "8996 5778");
+    let h = v.loan_rate_history(loan).unwrap();
+    assert_eq!(h.payments.len(), 1);
+    assert!(h.payments[0].text.contains("89965778)"));
+    assert_eq!(effective("4711 OR Kredit"), "4711 OR Kredit");
+    assert_eq!(effective("471"), "471");
+}
+
+#[test]
+fn entered_extra_repayments_lower_the_debt_from_their_month() {
+    // 12 000,00 at 6 %, 300,00 a month, 1 000,00 extra at the end of January
+    let p = vec![
+        pay("2026-03-31", 300_00),
+        pay("2026-02-27", 300_00),
+        pay("2026-01-30", 300_00),
+    ];
+    let input = |extras: Vec<LoanExtraPayment>| HistoryInput {
+        payments: p.clone(),
+        original: Some(12_000_00),
+        remaining: 10_000_00,
+        rate_ppm: Some(60_000),
+        extras,
+    };
+    let without = history_from(input(vec![]));
+    let with = history_from(input(vec![LoanExtraPayment {
+        date: "2026-01-31".into(),
+        amount_cents: 1_000_00,
+    }]));
+    // January 60,00, then about 5,00 a month less interest on 1 000,00 less debt (plus 0,02 on
+    // the principal that saved interest repays)
+    assert_eq!(
+        without.interest_cents.unwrap() - with.interest_cents.unwrap(),
+        10_02
+    );
+    assert_eq!(with.extras_cents, 1_000_00);
+    assert!(with.extra_principal_cents.unwrap_or(0) < without.extra_principal_cents.unwrap());
+}
+
+#[test]
+fn extra_repayments_are_stored_checked_and_cleared() {
+    let (v, _dir) = temp_vault();
+    seed(&v);
+    let loan = bank_loan(&v);
+    assert!(v.loan_extra_payments(loan).unwrap().is_empty());
+    let e = |d: &str, c: i64| LoanExtraPayment {
+        date: d.into(),
+        amount_cents: c,
+    };
+    v.set_loan_extra_payments(
+        loan,
+        vec![e("2026-04-30", 3_500_00), e("2021-04-30", 2_500_00)],
+    )
+    .unwrap();
+    assert_eq!(
+        v.loan_extra_payments(loan).unwrap(),
+        [e("2021-04-30", 2_500_00), e("2026-04-30", 3_500_00)]
+    );
+    assert_eq!(v.loan_rate_history(loan).unwrap().extras_cents, 6_000_00);
+    assert!(
+        v.set_loan_extra_payments(loan, vec![e("30.04.2021", 1)])
+            .is_err()
+    );
+    assert!(
+        v.set_loan_extra_payments(loan, vec![e("2021-04-30", 0)])
+            .is_err()
+    );
+    v.set_loan_extra_payments(loan, vec![]).unwrap();
+    assert!(v.loan_extra_payments(loan).unwrap().is_empty());
+}

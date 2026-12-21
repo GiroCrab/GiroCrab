@@ -31,6 +31,8 @@ mod history;
 #[cfg(test)]
 mod link_tests;
 mod plan;
+pub(crate) mod rate_history;
+pub use rate_history::{LoanPayment, LoanPaymentHistory};
 #[cfg(test)]
 mod plan_tests;
 pub use history::LoanPaymentMonth;
@@ -554,9 +556,15 @@ fn link_by_rules(conn: &Connection, only: Option<i64>) -> CoreResult<Vec<i64>> {
         let rows: Vec<(i64, String, String, bool)> = st
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<Result<_, _>>()?;
-        // A stored expression that no longer parses links nothing.
+        // A stored expression that no longer parses links nothing. In a bank or offline loan's, a
+        // bare loan number matches as a whole number.
         rows.into_iter()
             .filter_map(|(id, e, curr, manual)| {
+                let e = if manual {
+                    e
+                } else {
+                    rate_history::effective(&e)
+                };
                 compile_expr(&e)
                     .ok()
                     .flatten()
@@ -596,6 +604,7 @@ fn link_by_rules(conn: &Connection, only: Option<i64>) -> CoreResult<Vec<i64>> {
 pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> CoreResult<()> {
     conditions::merge_attached(conn, acc_map)?;
     match_rule::merge_attached(conn, acc_map)?;
+    rate_history::merge_attached(conn, acc_map)?;
     if !has_table(conn, "other", "loan_terms")? || !has_table(conn, "other", "loan_links")? {
         return Ok(());
     }
