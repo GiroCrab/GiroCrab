@@ -1750,38 +1750,59 @@ fn seeded_salary_category_shows_its_role_in_the_picker() {
 }
 
 #[test]
-fn card_payment_with_a_saveback_note_stays_consumption_in_the_starter_category() {
-    // #2583: the starter rule "Saveback|Round up" files a card payment whose
-    // text only notes the earned perk into "Saveback & Round up" (Investment
-    // role); the payment is still consumption.
+fn card_payment_with_saveback_note_and_saveback_bookings_follow_normal_rules() {
+    // #3247: without a "Saveback & Round up" starter rule, card payments carrying a
+    // Saveback note are filed into their real spending category, Saveback ETF
+    // executions go to ETF-Sparpläne, and synthetic Saveback credits stay uncategorised.
     let dir = crate::test_support::TempDir::new("roles-saveback-note");
     let v = vault(&dir);
     v.seed_demo_data().unwrap();
-    let booking = v
+    let picks: Vec<i64> = v
         .list_transactions(BookingFilter::default())
         .unwrap()
         .transactions
         .into_iter()
-        .find(|t| t.amount_cents < 0 && t.flow == crate::merchants::FlowKind::Consumption)
-        .unwrap();
-    v.db()
-        .unwrap()
-        .execute(
+        .filter(|t| t.amount_cents < 0 && t.flow == crate::merchants::FlowKind::Consumption)
+        .take(3)
+        .map(|t| t.id)
+        .collect();
+    let [card, exec, credit]: [i64; 3] =
+        picks.try_into().expect("demo has >= 3 consumption debits");
+    {
+        let db = v.db().unwrap();
+        db.execute(
             "UPDATE transactions SET counterparty='Rewe', purpose='Saveback · 1%: 0,32 €',
                booking_text='Saveback · 1%: 0,32 €', counterparty_iban='', category_id=NULL,
                rule_id=NULL, category_source='none'
              WHERE id=?1",
-            [booking.id],
+            [card],
         )
         .unwrap();
+        db.execute(
+            "UPDATE transactions SET counterparty='Core MSCI World', purpose='Saveback',
+               booking_text='Saveback', amount_cents=-547, counterparty_iban='', category_id=NULL,
+               rule_id=NULL, category_source='none'
+             WHERE id=?1",
+            [exec],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE transactions SET counterparty='Trade Republic', purpose='Saveback',
+               booking_text='Saveback', amount_cents=547, counterparty_iban='', category_id=NULL,
+               rule_id=NULL, category_source='none'
+             WHERE id=?1",
+            [credit],
+        )
+        .unwrap();
+    }
     v.apply_rules(true).unwrap();
-    let after = v
+    let all = v
         .list_transactions(BookingFilter::default())
         .unwrap()
-        .transactions
-        .into_iter()
-        .find(|t| t.id == booking.id)
-        .unwrap();
-    assert_eq!(after.category_name, "Saveback & Round up");
-    assert_eq!(after.flow, crate::merchants::FlowKind::Consumption);
+        .transactions;
+    let find = |id| all.iter().find(|t| t.id == id).unwrap();
+    assert_eq!(find(card).category_name, "Supermarkt");
+    assert_eq!(find(card).flow, crate::merchants::FlowKind::Consumption);
+    assert_eq!(find(exec).category_name, "ETF-Sparpläne");
+    assert_eq!(find(credit).category_name, "");
 }

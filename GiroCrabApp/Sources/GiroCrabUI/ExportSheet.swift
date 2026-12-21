@@ -468,6 +468,7 @@ struct ExportSheet: View {
                     Toggle("Saldo-Spalte (nach jeder Buchung)", isOn: $options.showRunningBalance)
                 }
                 if options.format == .pdf {
+                    Toggle("Anfangs- und Endsaldo", isOn: $options.showPeriodBalances)
                     Toggle("Nach Konto gruppieren", isOn: $options.groupByAccount)
                 }
                 Toggle("Nur erste Zeile Verwendungszweck", isOn: $options.firstLineOnly)
@@ -477,10 +478,6 @@ struct ExportSheet: View {
                 }
             } label: {
                 Text("Optionen")
-            }
-        } footer: {
-            if options.format == .pdf {
-                Text("Anfangssaldo und Endsaldo stehen immer im Kopf.").leadingFooter()
             }
         }
     }

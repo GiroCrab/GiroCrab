@@ -6361,13 +6361,13 @@
         }
       }
     },
-    "Anfangssaldo und Endsaldo stehen immer im Kopf." : {
+    "Anfangs- und Endsaldo" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Opening and closing balances always appear in the header."
+            "value" : "Opening and closing balance"
           }
         }
       }

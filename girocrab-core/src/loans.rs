@@ -504,8 +504,8 @@ pub(crate) fn unlink_mismatched_currency_links(conn: &Connection) -> CoreResult<
     Ok(removed)
 }
 
-/// Links unlinked bookings to the first manual loan (by id) whose expression
-/// matches, then refreshes every manual loan's balance. Called after every
+/// Links unlinked bookings by the loans' search expressions (see `link_by_rules`),
+/// then refreshes every manual loan's balance. Called after every
 /// import (via `apply_rules_inner`) and after loan edits.
 pub(crate) fn apply_loan_rules(conn: &Connection) -> CoreResult<u32> {
     if !has_table(conn, "main", "loan_terms")? {
@@ -530,34 +530,56 @@ pub(crate) fn apply_loan_rules_for(conn: &Connection, transaction_id: i64) -> Co
     Ok(())
 }
 
-/// Links the unlinked candidates (`only`: just that booking) to the first loan whose search
-/// expression matches them; the loans it linked to.
+/// Links the unlinked candidates (`only`: just that booking) to the loan whose search expression
+/// matches them (#3376: also bank and offline loans); the loans it linked to. A booking several
+/// manual loans match goes to the first (by id), as before. One that also matches a bank or
+/// offline loan stays open for the user to link by hand.
 fn link_by_rules(conn: &Connection, only: Option<i64>) -> CoreResult<Vec<i64>> {
-    let loans: Vec<(i64, SearchExpr, String)> = {
-        let mut st = conn.prepare(
-            "SELECT l.account_id, l.match_expr, a.currency FROM loan_terms l JOIN accounts a ON a.id = l.account_id
-              WHERE l.match_expr != '' AND a.kind = 'loan' AND a.archived_unix IS NULL AND a.deleted_ms IS NULL
-              ORDER BY l.account_id",
-        )?;
-        let rows: Vec<(i64, String, String)> = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+    let loans: Vec<(i64, SearchExpr, String, bool)> = {
+        let active = "a.kind = 'loan' AND a.archived_unix IS NULL AND a.deleted_ms IS NULL";
+        let mut sql = format!(
+            "SELECT l.account_id, l.match_expr, a.currency, 1 FROM loan_terms l JOIN accounts a ON a.id = l.account_id
+              WHERE l.match_expr != '' AND {active}"
+        );
+        if has_table(conn, "main", "loan_match_rules")? {
+            sql += &format!(
+                " UNION ALL
+                 SELECT r.account_id, r.match_expr, a.currency, 0 FROM loan_match_rules r JOIN accounts a ON a.id = r.account_id
+                  WHERE r.match_expr != '' AND {active}
+                    AND r.account_id NOT IN (SELECT account_id FROM loan_terms)"
+            );
+        }
+        sql += " ORDER BY 1";
+        let mut st = conn.prepare(&sql)?;
+        let rows: Vec<(i64, String, String, bool)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<Result<_, _>>()?;
         // A stored expression that no longer parses links nothing.
         rows.into_iter()
-            .filter_map(|(id, e, curr)| compile_expr(&e).ok().flatten().map(|x| (id, x, curr)))
+            .filter_map(|(id, e, curr, manual)| {
+                compile_expr(&e)
+                    .ok()
+                    .flatten()
+                    .map(|x| (id, x, curr, manual))
+            })
             .collect()
     };
     let mut linked = Vec::new();
     if !loans.is_empty() {
         for (c, excluded_from, currency) in candidates(conn, true, only)? {
-            let Some((loan, _, _)) = loans
+            let hits: Vec<_> = loans
                 .iter()
-                .filter(|(id, _, curr)| {
-                    Some(*id) != excluded_from && same_currency(&currency, curr)
+                .filter(|(id, e, curr, _)| {
+                    Some(*id) != excluded_from
+                        && same_currency(&currency, curr)
+                        && c.matches_expr(e)
                 })
-                .find(|(_, e, _)| c.matches_expr(e))
-            else {
-                continue;
+                .collect();
+            let loan = match hits.as_slice() {
+                [] => continue,
+                [(id, ..)] => id,
+                [(id, ..), ..] if hits.iter().all(|h| h.3) => id,
+                _ => continue,
             };
             conn.execute(
                 "INSERT OR REPLACE INTO loan_links(transaction_id, part_uuid, loan_account_id, source) VALUES (?1, '', ?2, 'rule')",
