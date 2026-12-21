@@ -424,6 +424,9 @@ impl<'a> Builder<'a> {
 
     /// Opening | closing balance of `rows`, one block per account currency.
     fn period_balances(&self, rows: &[Row]) -> String {
+        if self.options.hide_period_balances {
+            return String::new();
+        }
         let balances = self.day_balances(rows);
         balances
             .0

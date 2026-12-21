@@ -162,7 +162,7 @@ object DemoData {
         fun add(acc: String, date: LocalDate, cents: Long, who: String, purpose: String, cat: String? = null, tags: Set<String> = emptySet()) {
             val i = n++
             bookings += Booking(
-                "b$i", acc, date, amountCents = cents, counterparty = who, purpose = purpose, categoryId = cat, tagIds = tags,
+                "b$i", acc, date, amountCents = cents, counterparty = who, merchantName = who, purpose = purpose, categoryId = cat, tagIds = tags,
                 checked = !(date.isAfter(today.minusDays(20)) && i % 3 == 0),
                 documentCount = if (cat == "c_ins" || cat == "c_shop" || cat == "c_travel") 1 else 0,
             )
