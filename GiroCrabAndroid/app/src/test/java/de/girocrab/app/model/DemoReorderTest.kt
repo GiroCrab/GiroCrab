@@ -1,6 +1,7 @@
 package de.girocrab.app.model
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class DemoReorderTest {
@@ -15,7 +16,7 @@ class DemoReorderTest {
     }
 
     @Test
-    fun reorderCategoriesOnlySwapsMatchingParentSiblings() {
+    fun reorderCategoriesPreservesDepthFirstSubtreeOrder() {
         val snap = VaultSnapshot(
             categories = listOf(
                 Category("1", "RootA", parentId = null),
@@ -25,44 +26,67 @@ class DemoReorderTest {
             ),
         )
         val swappedRoots = snap.reorderCategoriesLocal(null, listOf("4", "1"))
-        assertEquals(listOf("4", "2", "3", "1"), swappedRoots.categories.map { it.id })
+        assertEquals(listOf("4", "1", "2", "3"), swappedRoots.categories.map { it.id })
 
         val swappedChildren = snap.reorderCategoriesLocal("1", listOf("3", "2"))
         assertEquals(listOf("1", "3", "2", "4"), swappedChildren.categories.map { it.id })
     }
 
     @Test
-    fun reorderUserGroupsKeepsUngroupedAtEnd() {
+    fun reorderUserGroupsKeepsUngroupedAtEndAndSubgroupsUnderParent() {
         val snap = VaultSnapshot(
             userGroups = listOf(
-                UserGroup(uuid = "g1", name = "G1"),
-                UserGroup(uuid = "g2", name = "G2"),
+                UserGroup(uuid = "g1", name = "G1", parentUuid = null, depth = 0),
+                UserGroup(uuid = "g1a", name = "G1a", parentUuid = "g1", depth = 1),
+                UserGroup(uuid = "g1b", name = "G1b", parentUuid = "g1", depth = 1),
+                UserGroup(uuid = "g2", name = "G2", parentUuid = null, depth = 0),
                 UserGroup(uuid = "", name = "Ohne Gruppe", isUngrouped = true),
             ),
         )
-        val next = snap.reorderUserGroupsLocal(listOf("g2", "g1"))
-        assertEquals(listOf("g2", "g1", ""), next.userGroups.map { it.uuid })
+        // Moving a subgroup ahead of its parent in the requested list must still keep it under its parent.
+        val movedSubgroupUp = snap.reorderUserGroupsLocal(listOf("g1a", "g1", "g1b", "g2"))
+        assertEquals(listOf("g1", "g1a", "g1b", "g2", ""), movedSubgroupUp.userGroups.map { it.uuid })
+
+        // Reordering sibling subgroups keeps them under their parent in the new order.
+        val swappedSubgroups = snap.reorderUserGroupsLocal(listOf("g1", "g1b", "g1a", "g2"))
+        assertEquals(listOf("g1", "g1b", "g1a", "g2", ""), swappedSubgroups.userGroups.map { it.uuid })
+
+        // Reordering root groups moves each root's subtree with it and keeps ungrouped last.
+        val swappedRoots = snap.reorderUserGroupsLocal(listOf("g2", "g1", "g1a", "g1b"))
+        assertEquals(listOf("g2", "g1", "g1a", "g1b", ""), swappedRoots.userGroups.map { it.uuid })
     }
 
     @Test
     fun reorderAndMoveAccountsInUserGroups() {
         val snap = VaultSnapshot(
             accounts = listOf(
-                Account(id = "a1", groupId = "g1", name = "K1", bankName = "B", iban = null, kind = AccountKind.Giro, balanceCents = 0),
-                Account(id = "a2", groupId = "g1", name = "K2", bankName = "B", iban = null, kind = AccountKind.Giro, balanceCents = 0),
+                Account(id = "a1", groupId = "bank1", name = "K1", bankName = "B", iban = null, kind = AccountKind.Giro, balanceCents = 0, userGroupUuid = "g1"),
+                Account(id = "a2", groupId = "bank1", name = "K2", bankName = "B", iban = null, kind = AccountKind.Giro, balanceCents = 0, userGroupUuid = "g1"),
             ),
             userGroups = listOf(
                 UserGroup(uuid = "g1", name = "G1", accountIds = listOf("a1", "a2")),
                 UserGroup(uuid = "g2", name = "G2", accountIds = emptyList()),
+                UserGroup(uuid = "", name = "Ohne Gruppe", isUngrouped = true, accountIds = emptyList()),
             ),
         )
         val reordered = snap.reorderAccountsInGroupLocal("g1", listOf("a2", "a1"))
         assertEquals(listOf("a2", "a1"), reordered.userGroups.first().accountIds)
-        assertEquals(listOf("a2", "a1"), reordered.accounts.map { it.id })
+        // Snapshot account order stays bank-sort-order (matching core reorderAccountsInGroup).
+        assertEquals(listOf("a1", "a2"), reordered.accounts.map { it.id })
 
         val moved = reordered.moveAccountToGroupLocal("a2", "g2")
         assertEquals(listOf("a1"), moved.userGroups[0].accountIds)
         assertEquals(listOf("a2"), moved.userGroups[1].accountIds)
-        assertEquals("g2", moved.accounts.first { it.id == "a2" }.groupId)
+        val movedA2 = moved.accounts.first { it.id == "a2" }
+        assertEquals("g2", movedA2.userGroupUuid)
+        assertEquals("bank1", movedA2.groupId)
+
+        val ungrouped = moved.moveAccountToGroupLocal("a2", null)
+        assertEquals(listOf("a1"), ungrouped.userGroups[0].accountIds)
+        assertEquals(emptyList<String>(), ungrouped.userGroups[1].accountIds)
+        assertEquals(listOf("a2"), ungrouped.userGroups[2].accountIds)
+        val ungroupedA2 = ungrouped.accounts.first { it.id == "a2" }
+        assertNull(ungroupedA2.userGroupUuid)
+        assertEquals("bank1", ungroupedA2.groupId)
     }
 }

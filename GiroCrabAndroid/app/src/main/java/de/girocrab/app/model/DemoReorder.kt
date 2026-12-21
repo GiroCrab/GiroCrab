@@ -13,21 +13,56 @@ internal fun VaultSnapshot.reorderTagsLocal(ids: List<String>): VaultSnapshot {
 }
 
 internal fun VaultSnapshot.reorderCategoriesLocal(parentId: String?, ids: List<String>): VaultSnapshot {
-    val byId = categories.associateBy { it.id }
-    val reorderedSiblings = ids.mapNotNull { byId[it] }.iterator()
-    val updated = categories.map { c ->
-        if (c.parentId == parentId && reorderedSiblings.hasNext()) reorderedSiblings.next() else c
+    val childrenByParent = categories.groupBy { it.parentId }.toMutableMap()
+    val siblings = childrenByParent[parentId].orEmpty()
+    val byId = siblings.associateBy { it.id }
+    val ordered = ids.mapNotNull { byId[it] }
+    val seen = ordered.mapTo(HashSet()) { it.id }
+    val rest = siblings.filterNot { it.id in seen }
+    childrenByParent[parentId] = ordered + rest
+
+    val result = ArrayList<Category>(categories.size)
+    val visited = HashSet<String>(categories.size)
+    fun visit(node: Category) {
+        if (!visited.add(node.id)) return
+        result.add(node)
+        childrenByParent[node.id]?.forEach(::visit)
     }
-    return copy(categories = updated)
+    childrenByParent[null]?.forEach(::visit)
+    for (c in categories) {
+        if (c.id !in visited) visit(c)
+    }
+    return copy(categories = result)
 }
 
 internal fun VaultSnapshot.reorderUserGroupsLocal(uuids: List<String>): VaultSnapshot {
-    val byUuid = userGroups.filterNot { it.isUngrouped }.associateBy { it.uuid }
+    val named = userGroups.filterNot { it.isUngrouped }
     val ungrouped = userGroups.filter { it.isUngrouped }
+    val byUuid = named.associateBy { it.uuid }
     val ordered = uuids.mapNotNull { byUuid[it] }
     val seen = ordered.mapTo(HashSet()) { it.uuid }
-    val rest = userGroups.filterNot { it.isUngrouped || it.uuid in seen }
-    return copy(userGroups = ordered + rest + ungrouped)
+    val flat = ordered + named.filterNot { it.uuid in seen }
+
+    val validUuids = flat.mapTo(HashSet()) { it.uuid }
+    val childrenByParent = LinkedHashMap<String?, MutableList<UserGroup>>()
+    for (g in flat) {
+        val effectiveParent = g.parentUuid?.takeIf { it in validUuids }
+        childrenByParent.getOrPut(effectiveParent) { mutableListOf() }.add(g)
+    }
+
+    val result = ArrayList<UserGroup>(userGroups.size)
+    val visited = HashSet<String>(named.size)
+    fun visit(group: UserGroup) {
+        if (!visited.add(group.uuid)) return
+        result.add(group)
+        childrenByParent[group.uuid]?.forEach(::visit)
+    }
+    childrenByParent[null]?.forEach(::visit)
+    for (g in flat) {
+        if (g.uuid !in visited) visit(g)
+    }
+    result.addAll(ungrouped)
+    return copy(userGroups = result)
 }
 
 internal fun VaultSnapshot.reorderAccountsInGroupLocal(groupUuid: String?, accountIds: List<String>): VaultSnapshot {
@@ -36,13 +71,7 @@ internal fun VaultSnapshot.reorderAccountsInGroupLocal(groupUuid: String?, accou
         val matches = if (target == null) g.isUngrouped else g.uuid == target
         if (matches) g.copy(accountIds = accountIds) else g
     }
-    val byId = accounts.associateBy { it.id }
-    val reorderedIter = accountIds.mapNotNull { byId[it] }.iterator()
-    val inTarget = accountIds.toSet()
-    val updatedAccounts = accounts.map { a ->
-        if (a.id in inTarget && reorderedIter.hasNext()) reorderedIter.next() else a
-    }
-    return copy(userGroups = updatedGroups, accounts = updatedAccounts)
+    return copy(userGroups = updatedGroups)
 }
 
 internal fun VaultSnapshot.moveAccountToGroupLocal(accountId: String, groupUuid: String?): VaultSnapshot {
@@ -53,7 +82,7 @@ internal fun VaultSnapshot.moveAccountToGroupLocal(accountId: String, groupUuid:
         g.copy(accountIds = if (isDest) without + accountId else without)
     }
     val updatedAccounts = accounts.map { a ->
-        if (a.id == accountId) a.copy(groupId = target ?: "") else a
+        if (a.id == accountId) a.copy(userGroupUuid = target) else a
     }
     return copy(userGroups = updatedGroups, accounts = updatedAccounts)
 }
