@@ -41,6 +41,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -50,6 +51,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -144,6 +146,15 @@ fun splitBadgeText(booking: de.girocrab.app.model.Booking, masked: Boolean): Str
     }
 }
 
+/** Die Ziehgeste darf nur denselben Abruf wie der Kopfzeilen-Knopf auslösen. */
+fun pullToRefreshAllowed(
+    demoActive: Boolean,
+    hasConnections: Boolean,
+    syncBusy: Boolean,
+    saving: Boolean,
+): Boolean = !demoActive && hasConnections && !syncBusy && !saving
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BookingStreamScreen(
     state: AppUiState,
@@ -185,8 +196,21 @@ fun BookingStreamScreen(
     val uncheckedVisible = shown.filter { !it.checked }
 
     Column(modifier.fillMaxSize()) {
+    PullToRefreshBox(
+        isRefreshing = state.syncBusy,
+        onRefresh = {
+            if (pullToRefreshAllowed(
+                    state.demoActive,
+                    state.bankConnections.isNotEmpty(),
+                    state.syncBusy,
+                    state.saving,
+                )
+            ) onFetch()
+        },
+        modifier = Modifier.fillMaxWidth().weight(1f),
+    ) {
     LazyColumn(
-        Modifier.fillMaxWidth().weight(1f),
+        Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         item {
@@ -259,11 +283,13 @@ fun BookingStreamScreen(
             )
         }
         item {
-            AnimatedVisibility(analytics) {
-                AnalyticsPanel(
-                    shown, data.categories, masked, state.flowTotals,
-                    loading = state.vaultState == VaultState.Own && state.flowTotalsLoading,
-                )
+            Column {
+                AnimatedVisibility(analytics) {
+                    AnalyticsPanel(
+                        shown, data.categories, masked, state.flowTotals,
+                        loading = state.vaultState == VaultState.Own && state.flowTotalsLoading,
+                    )
+                }
             }
         }
         if (groups.isEmpty()) {
@@ -306,6 +332,7 @@ fun BookingStreamScreen(
                 )
             }
         }
+    }
     }
     if (selectionActive) {
         SelectionSummaryBar(
