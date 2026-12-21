@@ -262,6 +262,16 @@ fun GiroCrabRoot(
             tab = next
         }
     }
+    val popTab: () -> Boolean = {
+        val popped = TabBackStack.pop(tabHistory, tab)
+        if (popped != null) {
+            tab = popped.first
+            tabHistory = popped.second
+            true
+        } else {
+            false
+        }
+    }
     // Aktiver Tab im „Mehr"-Screen; hier gehalten, damit ein Wechsel des Haupt-Tabs ihn bewahrt.
     var settingsTab by rememberSaveable { mutableStateOf(0) }
     var lockPreview by rememberSaveable { mutableStateOf(false) }
@@ -270,9 +280,7 @@ fun GiroCrabRoot(
         (state.vaultState == VaultState.Locked && !state.loading) || state.backgroundLocked || lockPreview
     BackHandler(enabled = lockPreview) { lockPreview = false }
     BackHandler(enabled = !locked && TabBackStack.pop(tabHistory, tab) != null) {
-        val popped = TabBackStack.pop(tabHistory, tab) ?: return@BackHandler
-        tab = popped.first
-        tabHistory = popped.second
+        popTab()
     }
     // The content stays composed under the lock overlay now, so FLAG_SECURE has to cover the
     // locked window as well — otherwise the recents thumbnail shows real bookings.
@@ -475,7 +483,7 @@ fun GiroCrabRoot(
                             onClearSelection = vm::clearSelection,
                             onApplySuggestion = vm::setCategory,
                             onClearScope = vm::selectAll,
-                            onBackToAccounts = { navigateTo(MainTab.Accounts) },
+                            onBackToAccounts = { if (!popTab()) tab = MainTab.Accounts },
                         )
                         MainTab.Accounts -> Column(Modifier.fillMaxSize()) {
                           // Das Abruf-Ergebnis steht als eigene, benannte Karte oben — nicht

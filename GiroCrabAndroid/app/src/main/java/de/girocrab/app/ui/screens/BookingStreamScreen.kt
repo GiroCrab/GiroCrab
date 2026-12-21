@@ -367,10 +367,7 @@ fun BalanceHeaderCard(
     Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (state.scope != Scope.All && onBackToAccounts != null) {
-                IconButton(
-                    onClick = onBackToAccounts,
-                    modifier = Modifier.size(32.dp),
-                ) {
+                IconButton(onClick = onBackToAccounts) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Zurück zu Konten",
