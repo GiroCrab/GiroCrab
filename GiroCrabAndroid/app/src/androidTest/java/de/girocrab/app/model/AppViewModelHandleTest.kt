@@ -106,6 +106,13 @@ class AppViewModelHandleTest {
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = notWired("setTransactionCategory")
         override fun updateTransactionNote(bookingId: Long, note: String) = notWired("updateTransactionNote")
         override fun setTransactionChecked(bookingId: Long, checked: Boolean) = notWired("setTransactionChecked")
+        override fun updateTransactionText(bookingId: Long, counterparty: String, purpose: String) =
+            notWired("updateTransactionText")
+        override fun setCheckedForIds(ids: List<Long>, checked: Boolean) = notWired("setCheckedForIds")
+        override fun setCheckedForFilter(
+            filter: uniffi.girocrab_core.BookingFilter,
+            checked: Boolean,
+        ): List<Long> = notWired("setCheckedForFilter")
         override fun setBookingTags(bookingId: Long, tagIds: List<Long>) = notWired("setBookingTags")
         override fun createTag(name: String, colorHex: String) = notWired("createTag")
         override fun deleteTag(tagId: Long) = notWired("deleteTag")

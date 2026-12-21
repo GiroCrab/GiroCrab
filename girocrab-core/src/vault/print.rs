@@ -62,12 +62,13 @@ impl Vault {
                 owner: a.owner,
             })
             .collect();
-        let daily_balances =
-            if request.options.show_daily_balance || request.options.statement_style {
-                daily_balances(&db, &rows)?
-            } else {
-                HashMap::new()
-            };
+        let daily_balances = if request.options.show_daily_balance
+            || (request.options.statement_style && !request.options.hide_period_balances)
+        {
+            daily_balances(&db, &rows)?
+        } else {
+            HashMap::new()
+        };
         drop(db);
         let data = PrintReportData {
             title: request.title.clone(),

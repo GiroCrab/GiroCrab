@@ -44,6 +44,7 @@ class WealthBreakdownTest {
         kind = kind,
         balanceCents = cents,
         includeInTotal = includeInTotal,
+        effectiveInTotal = includeInTotal,
         currency = currency,
     )
 
