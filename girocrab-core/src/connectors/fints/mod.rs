@@ -130,9 +130,8 @@ struct FinTsState {
     sec_func: String,
     tan_method_name: String,
     tan_medium: String,
-    /// Two-step functions the bank allows this user (3920; without one, those of HITANS when the
-    /// bank asks for strong authentication, #1023) with their names, in the bank's order: what
-    /// the login falls back to when it refuses our HKTAN (9110, #1641).
+    /// Two-step functions the bank allows this user (3920) with their names, in the bank's
+    /// order: what the login falls back to when it refuses our HKTAN (9110, #1641).
     #[serde(default)]
     tan_functions: Vec<(String, String)>,
     /// `sec_func` is the TAN method the user chose for this login (#2047): without that

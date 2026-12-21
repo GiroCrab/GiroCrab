@@ -15,6 +15,37 @@ use crate::error::CoreResult;
 use crate::models::{SecurityDirection, SecurityTransaction};
 use crate::schema::has_table;
 
+/// Schema step 73 (#3575): Trade Republic stored a Vorabpauschale as a dividend worth the charge
+/// plus the same charge again as its tax (the detail screen's "Steuer"). It becomes the tax line
+/// a fresh import writes: worth the charge, without units, price, fees or taxes. A charge of 0
+/// (covered by the allowance) is no transaction and goes. Stamped, so the iCloud merge carries
+/// the repair to copies that have the old row.
+///
+/// The charge is the debit of the cash booking the connector linked by the timeline id; without
+/// one, the value less the tax the import added. Not units × price: the import also derived a
+/// price from the value, so a stored price proves nothing.
+pub(crate) fn repair_trade_republic_vorabpauschale(conn: &Connection) -> CoreResult<()> {
+    const CHARGE: &str = "COALESCE((SELECT -t.amount_cents FROM transactions t
+                                    WHERE t.id = security_transactions.cash_transaction_id
+                                      AND t.deleted_ms IS NULL AND t.amount_cents <= 0),
+                                   value_cents - taxes_cents)";
+    conn.execute(
+        &format!(
+            "UPDATE security_transactions
+                SET direction = 'tax', value_cents = MAX({CHARGE}, 0), quantity = 0,
+                    price_cents = 0, fees_cents = 0, taxes_cents = 0, changed_ms = ?1,
+                    deleted_ms = CASE WHEN {CHARGE} > 0 THEN NULL ELSE ?1 END
+              WHERE direction = 'dividend' AND deleted_ms IS NULL
+                AND booking_text LIKE '%vorabpauschale%'
+                AND account_id IN (SELECT a.id FROM accounts a
+                                   JOIN bank_connections c ON c.id = a.connection_id
+                                   WHERE c.connector = 'traderepublic')"
+        ),
+        [now_ms()],
+    )?;
+    Ok(())
+}
+
 /// Inserts or refreshes a transaction of `account_id`, keyed by `external_id`.
 pub(crate) fn upsert(
     conn: &Connection,

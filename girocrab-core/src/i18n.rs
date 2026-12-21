@@ -2699,6 +2699,12 @@ fn english(de: &str) -> Option<&'static str> {
             "Create a REST app on developer.paypal.com with “Transaction Search” enabled."
         }
         "Secret derselben REST-App." => "Secret of the same REST app.",
+        "PayPal hat „Transaction Search“ für diese App noch nicht freigegeben. Prüfe den Haken unter {0} und speichere; sonst später noch einmal abrufen." => {
+            "PayPal has not yet granted “Transaction Search” to this app. Check the box under {0} and save; otherwise fetch again later."
+        }
+        " Das alte Zugriffsrecht konnte nicht abgemeldet werden." => {
+            " The old access token could not be revoked."
+        }
         "PayPal API-Benutzername" => "PayPal API username",
         "Nur für den Abruf per API-Signatur (klassische NVP-API): PayPal › Kontoeinstellungen › API-Zugriff." => {
             "Only for fetching via API signature (classic NVP API): PayPal › Account settings › API access."

@@ -3,7 +3,7 @@
 //! specification (as mirrored in hbci4java): header, KTI, SEPA descriptor,
 //! pain.001 (binary), order id, schedule (first date, M/W, interval, execution
 //! day, [v2: time,] last date), suspension, "may change", "may skip", "may
-//! delete".
+//! delete" (the three flags are optional: empty means the bank does not forbid it).
 
 use super::syntax::{Segment, SegmentBuilder};
 use super::{FinTsConnector, SepaAccount, sepa};
@@ -31,7 +31,9 @@ fn parse_hicdb(seg: &Segment, account_ref: &str) -> Option<RemoteStandingOrder> 
     };
     let xml = crate::text::decode_xml_bytes(seg.binary(3)?);
     let pay = pain_payment(&xml)?;
-    let flag = |e: usize| seg.get(e, 0) == "J";
+    // Optional elements: some banks (seen at the Berliner Sparkasse) leave all three empty.
+    // Only an explicit "N" forbids; the order job still checks BPD, UPD and the bank's reply.
+    let not_forbidden = |e: usize| seg.get(e, 0) != "N";
     Some(RemoteStandingOrder {
         account_ref: account_ref.to_string(),
         order_id: seg.get(4, 0).to_string(),
@@ -44,8 +46,8 @@ fn parse_hicdb(seg: &Segment, account_ref: &str) -> Option<RemoteStandingOrder> 
         time_unit,
         interval,
         exec_day,
-        can_change: flag(7),
-        can_delete: flag(9),
+        can_change: not_forbidden(7),
+        can_delete: not_forbidden(9),
     })
 }
 
@@ -221,13 +223,18 @@ mod tests {
     }
 
     fn hicdb_v(version: u32, details: &str) -> Segment {
+        hicdb_flags(version, details, "J+N+J")
+    }
+
+    /// `flags`: the elements "may change + may skip + may delete" as the bank sends them.
+    fn hicdb_flags(version: u32, details: &str, flags: &str) -> Segment {
         let mut raw = format!(
             "HICDB:5:{version}:3+DE02120300000000202051:BYLADEM1001:::280:12030000+urn?:iso?:std?:iso?:20022?:tech?:xsd?:pain.001.001.03+@{}@",
             PAIN.len()
         )
         .into_bytes();
         raw.extend_from_slice(PAIN.as_bytes());
-        raw.extend_from_slice(format!("+AB12CD+{details}++J+N+J'").as_bytes());
+        raw.extend_from_slice(format!("+AB12CD+{details}++{flags}'").as_bytes());
         parse_response(&raw).unwrap().remove(0)
     }
 
@@ -263,6 +270,21 @@ mod tests {
         // v2 without a last date but with a time: open-ended, the time is no end date.
         let o = parse_hicdb(&hicdb_v(2, "20260105:M:3:31:120000"), "acc").unwrap();
         assert_eq!(o.last_date, None);
+    }
+
+    #[test]
+    fn empty_flags_do_not_forbid_changing_or_deleting() {
+        // v2 as the Berliner Sparkasse sends it: the three flag elements are empty
+        let o = parse_hicdb(&hicdb_flags(2, "20260105:M:1:1:120000", "++"), "acc").unwrap();
+        assert!(o.can_change && o.can_delete);
+    }
+
+    #[test]
+    fn an_explicit_n_still_forbids() {
+        let o = parse_hicdb(&hicdb_flags(1, "20260105:M:1:1", "N+J+N"), "acc").unwrap();
+        assert!(!o.can_change && !o.can_delete);
+        let o = parse_hicdb(&hicdb_flags(1, "20260105:M:1:1", "J+J+N"), "acc").unwrap();
+        assert!(o.can_change && !o.can_delete);
     }
 
     #[test]

@@ -805,7 +805,7 @@ fn collections_are_not_touched_by_the_scheduled_transfer_fetch() {
     assert_eq!(v.count_planned_payments().unwrap(), 1);
 }
 
-// --- vault merge with the scheduled transfers of the bank (step 73) ---
+// --- vault merge with the scheduled transfers of the bank (step 74) ---
 
 fn rows_total(v: &Vault) -> i64 {
     v.db()
@@ -950,7 +950,7 @@ fn merge_from_a_vault_of_schema_71_keeps_numbers_and_leaves_rows_open() {
     let acc = account(&v, "Giro");
     reconcile(&v, acc, &[remote("B1", "", "2999-01-15", 900)]);
     let db = v.db().unwrap();
-    // `other` written before step 73: no bank_order_id, can_change, can_delete
+    // `other` written before step 74: no bank_order_id, can_change, can_delete
     db.execute_batch(
         "ATTACH ':memory:' AS other;
          CREATE TABLE other.planned_transfers (

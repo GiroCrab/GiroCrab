@@ -62,7 +62,7 @@ pub(crate) fn planned_settled(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
-/// Step 73: what the bank reports for a scheduled transfer (HKCSB): its order id and whether it
+/// Step 74: what the bank reports for a scheduled transfer (HKCSB): its order id and whether it
 /// may be changed or deleted. Rows recorded by this app at submission start without them and
 /// get them from the next fetch ([`reconcile_scheduled`]). Idempotent.
 pub(crate) fn planned_bank_order(conn: &Connection) -> CoreResult<()> {
@@ -620,7 +620,7 @@ struct OtherOrder {
 /// under the id the bank echoes, the other under `bank-<id>`).
 /// Settled wins (#1900): an order either side has settled (booked, deleted, or no longer
 /// listed by the bank) stays settled, so it does not come back from the other vault.
-/// The bank's order id and what it allows (step 73) are taken over only where this vault has no
+/// The bank's order id and what it allows (step 74) are taken over only where this vault has no
 /// order id yet: a row never loses its number, and an unnumbered one gets it.
 pub(crate) fn merge_attached(
     conn: &Connection,
