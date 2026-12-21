@@ -425,6 +425,10 @@ class AppViewModel(
     @Volatile private var documentsGen = 0
     /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
     @Volatile private var documentFilter = DocumentFilter()
+    /** `cacheDir/documents` aus [openDocument]; wird beim Sperren/Tresorwechsel geleert. */
+    private var documentPreviewDir: File? = null
+    /** Jede Tresor-Sitzung bekommt ihr eigenes Verzeichnis, damit ein alter Putsch nicht neu schreibt. */
+    private var documentPreviewGen = 0
     /** Die letzte Analyse-Ladung; Tests warten darauf, statt zu schlafen. */
     var analyticsLoad: Job? = null
         private set
@@ -494,6 +498,9 @@ class AppViewModel(
                 autoSyncAttemptedThisSession.clear()
                 retireSync()
                 closeOwnVault()
+                // Ein laufender Dokumentlesevorgang des alten Tresors darf nicht in den neuen
+                // Zustand schreiben (4.1a Review).
+                ++documentsGen
             }
             ownVault = vault
             ownSnapshot = snapshot
@@ -527,6 +534,7 @@ class AppViewModel(
                     flowTotals = null,
                     splitShownCents = null,
                     merchantHistory = null,
+                    documentsLoading = false,
                 )
             }
             // Die Übernahme leert die KPI-Auswahl; eine Antwort des alten Laufs darf sie danach
@@ -840,6 +848,8 @@ class AppViewModel(
                 // Demo → Own nicht wieder auftauchen.
                 ++selectionKpiGen
                 ++merchantHistoryGen
+                ++documentsGen
+                clearDocumentPreviewCache()
             }
             _state.update {
                 if (discard) it.copy(loading = false)
@@ -860,6 +870,9 @@ class AppViewModel(
                     // Das Protokoll liegt ebenfalls im eigenen Tresor, nicht in der Demo (#238).
                     syncLog = emptyList(), syncLogError = null,
                     recurring = emptyList(), recurringError = null,
+                    // 4.1a: Dokumente gehören zum eigenen Tresor, nicht in die Demo.
+                    documents = emptyList(), unseenDocuments = 0, documentsError = null,
+                    documentsLoading = false,
                     // Die Auswertung gehört zum Tresor/dem Modus, nicht in den nächsten
                     // (# CodeRabbit #3189 review).
                     analyticsEpoch = it.analyticsEpoch + 1,
@@ -891,7 +904,15 @@ class AppViewModel(
         } else {
             // Nothing read yet: back to the unlock screen. Falling into the demo here looked like
             // the own vault had been opened, only to reload demo data (#1429).
-            _state.update { it.copy(vaultState = VaultState.Locked, loading = false, error = null) }
+            ++documentsGen
+            clearDocumentPreviewCache()
+            _state.update {
+                it.copy(
+                    vaultState = VaultState.Locked, loading = false, error = null,
+                    documents = emptyList(), unseenDocuments = 0, documentsError = null,
+                    documentsLoading = false,
+                )
+            }
         }
     }
 
@@ -1166,6 +1187,8 @@ class AppViewModel(
             // Die Empfänger gehören zum geschlossenen Tresor (#2401) - nicht in den nächsten zeigen.
             // Dasselbe für wiederkehrende Zahlungen: ein anderer Tresor darf keine Serien erben.
             ++merchantHistoryGen
+            documentPreviewLoad?.cancel()
+            clearDocumentPreviewCache()
             _state.update {
                 it.copy(
                     knownRecipients = emptyList(),
@@ -1174,9 +1197,31 @@ class AppViewModel(
                     recoveryKey = null,
                     recurringError = null,
                     recurringEpoch = it.recurringEpoch + 1,
+                    // 4.1a: Dokumentmetadaten und ungelesene Zähler gehören zum geschlossenen Tresor.
+                    documents = emptyList(),
+                    unseenDocuments = 0,
+                    documentsError = null,
+                    syncLog = emptyList(), syncLogError = null,
                 )
             }
             if (vault != null) closeQuietly(vault)
+        }
+    }
+
+    /** Beim App-Start: Reste eines durch Prozessabbruch unterbrochenen Tresors entfernen. */
+    fun purgeDocumentPreviews(app: Context) {
+        viewModelScope.launch(ioDispatcher) {
+            runCatching { File(app.cacheDir, "documents").deleteRecursively() }
+        }
+    }
+
+    /** Entsorgt entschlüsselte Vorschaudateien, sobald der Tresor nicht mehr offen ist. */
+    private fun clearDocumentPreviewCache() {
+        val dir = documentPreviewDir ?: return
+        documentPreviewDir = null
+        ++documentPreviewGen
+        viewModelScope.launch(ioDispatcher) {
+            runCatching { dir.deleteRecursively() }
         }
     }
 
@@ -1567,12 +1612,26 @@ class AppViewModel(
                 withContext(ioDispatcher) {
                     val bytes = vault.getDocumentBytes(doc.id)
                     if (bytes.isEmpty()) return@withContext null
-                    val dir = File(app.cacheDir, "documents").apply { mkdirs() }
-                    val rawName = doc.fileName.ifBlank { "beleg-${doc.id}" }
-                    val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                    val withExt = if (safeName.substringAfterLast('.', "").isNotBlank()) safeName
-                        else "$safeName.${extensionFor(doc)}"
-                    File(dir, withExt).also { it.writeBytes(bytes) }
+                    synchronized(recipientLock) {
+                        // Sperre oder Tresorwechsel kann während des Core-Reads passiert sein;
+                        // sonst schriebe ein alter Lesevorgang nach dem Sperren plaintext zurück.
+                        if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                            return@withContext null
+                        }
+                        val root = File(app.cacheDir, "documents")
+                        // Auch nach einem Processesneustart dürfen keine fremden Klartextdateien liegen.
+                        runCatching {
+                            root.listFiles()?.filter { it.isDirectory && it.name != documentPreviewGen.toString() }
+                                ?.forEach { it.deleteRecursively() }
+                        }
+                        val dir = File(root, documentPreviewGen.toString()).apply { mkdirs() }
+                        documentPreviewDir = dir
+                        val rawName = doc.fileName.ifBlank { "beleg-${doc.id}" }
+                        val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        val withExt = if (safeName.substringAfterLast('.', "").isNotBlank()) safeName
+                            else "$safeName.${extensionFor(doc)}"
+                        File(dir, withExt).also { it.writeBytes(bytes) }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1582,6 +1641,15 @@ class AppViewModel(
             }
             if (stored == null) {
                 _state.update { it.copy(notice = "Dieses Dokument hat keine gespeicherte Datei.") }
+                return@launch
+            }
+            // Zweite Prüfung direkt vor dem Starten: inzwischen kann gesperrt oder gewechselt worden sein.
+            val stillOwn = synchronized(recipientLock) {
+                !cleared && ownVault === vault && _state.value.vaultState == VaultState.Own &&
+                    !_state.value.backgroundLocked
+            }
+            if (!stillOwn) {
+                clearDocumentPreviewCache()
                 return@launch
             }
             try {

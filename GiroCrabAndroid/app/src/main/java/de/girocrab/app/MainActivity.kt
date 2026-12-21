@@ -140,6 +140,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        vm.purgeDocumentPreviews(applicationContext)
         setContent {
             GiroCrabTheme {
               val backup by vm.backup.collectAsStateWithLifecycle()
