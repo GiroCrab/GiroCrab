@@ -29,18 +29,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.AccountKind
 import java.math.BigDecimal
-import java.math.RoundingMode
+import java.util.Currency
+import java.util.Locale
 
 /**
- * Offline account kinds accepted by `Vault::create_offline_account` (mirrors iOS
- * `OfflineAccountsUI.swift`; `Brokerage` and `Loan` are rejected by `offline.rs` and use
- * separate creation paths).
+ * Offline account kinds offered by "Neues Offline-Konto" — mirrors iOS
+ * `OfflineAccountOptions.kinds` (`OfflineAccountsUI.swift:388`).
+ * [Cash], [Savings], and [TimeDeposit] call `Vault::create_offline_account`;
+ * [Loan] calls `Vault::create_offline_loan`.
  */
 enum class OfflineAccountKindOption(
     val coreKind: String,
@@ -48,36 +51,193 @@ enum class OfflineAccountKindOption(
     val label: String,
 ) {
     Cash("CASH", AccountKind.Cash, "Bargeld"),
-    Checking("CHECKING", AccountKind.Giro, "Girokonto"),
     Savings("SAVINGS", AccountKind.Savings, "Sparkonto"),
-    CreditCard("CREDIT_CARD", AccountKind.CreditCard, "Kreditkarte"),
-    Wallet("PAYMENT_SERVICE", AccountKind.Wallet, "Wallet / Zahlungsdienst"),
+    TimeDeposit("TIME_DEPOSIT", AccountKind.TimeDeposit, "Festgeld"),
+    Loan("LOAN", AccountKind.Loan, "Darlehen / Kredit"),
 }
 
-private val OfflineCurrencies = listOf("EUR", "CHF", "USD", "GBP")
+/** ISO 4217 currency codes offered by default — mirrors iOS `OfflineAccountOptions.currencies`. */
+val OfflineCurrencies = listOf("EUR", "USD", "CHF", "GBP", "SEK", "DKK", "NOK", "PLN", "CZK")
+
+/** Picker sentinel for entering an arbitrary 3-letter ASCII ISO 4217 currency code. */
+const val OFFLINE_CURRENCY_OTHER = "__other"
 
 /**
- * Parses a signed Euro/currency amount into exact cents using [BigDecimal] (`""` → `0L`,
- * `"-12,50"` → `-1250L`, `"1.234,56"` → `123456L`). Returns `null` on invalid input or overflow.
+ * Resolves the currency to create the account with: either a picked ISO code or, when
+ * [picked] is [OFFLINE_CURRENCY_OTHER], a validated 3-letter ASCII ISO 4217 code (uppercased).
+ * Matches iOS `OfflineAccountOptions.currency(picked:typed:)` and core `clean_currency`.
+ */
+fun resolveOfflineCurrency(picked: String, typed: String): String? {
+    val raw = if (picked == OFFLINE_CURRENCY_OTHER) typed else picked
+    val code = raw.trim().uppercase(Locale.ROOT)
+    return code.takeIf { it.length == 3 && it.all { ch -> ch in 'A'..'Z' } }
+}
+
+internal fun formatOfflineCurrencyLabel(code: String, locale: Locale = Locale.getDefault()): String {
+    if (code == OFFLINE_CURRENCY_OTHER) return "Andere …"
+    val displayName = runCatching { Currency.getInstance(code).getDisplayName(locale) }.getOrNull()
+    return if (!displayName.isNullOrBlank() && displayName != code) "$code – $displayName" else code
+}
+
+private fun isThreeDigitGrouped(s: String, sep: Char): Boolean {
+    val parts = s.split(sep)
+    if (parts.size == 1) return parts[0].isNotEmpty() && parts[0].all { it.isDigit() }
+    return parts[0].length in 1..3 &&
+        parts[0].all { it.isDigit() } &&
+        parts.drop(1).all { p -> p.length == 3 && p.all { it.isDigit() } }
+}
+
+/**
+ * Parses a signed Euro/currency amount into exact cents using [BigDecimal].
+ *
+ * Follows the core's `parse_cents` (`girocrab-core/src/money.rs`):
+ * - Empty/blank input returns `0L`.
+ * - An optional `€` is only stripped at the start or end (never inside the number, so `12€34` is rejected).
+ * - With both `.` and `,`, the last separator is the decimal separator (1–2 digits) and the other
+ *   must form valid 3-digit thousands groups (`1.234,56` and `1,234.56` both parse to `123456L`).
+ * - With a single separator kind, repeated 3-digit groups (`1.234.567`) or a single separator before
+ *   exactly 3 digits after 1–3 digits without a leading zero (`1.234`) are treated as thousands
+ *   grouping; 1–2 trailing digits are treated as decimal (`12,50`, `12.34`, `-0.99`).
+ * - Ambiguous or >2-decimal inputs (e.g. `0.123`, `1234.567`) and `Long` overflow return `null`.
  */
 fun parseSignedAmountCents(raw: String): Long? {
-    val trimmed = raw.trim().replace(" ", "").replace("€", "")
-    if (trimmed.isEmpty()) return 0L
-    val normalized = when {
-        ',' in trimmed && '.' in trimmed -> trimmed.replace(".", "").replace(',', '.')
-        ',' in trimmed -> trimmed.replace(',', '.')
-        else -> trimmed
+    var s = raw.trim()
+    if (s.isEmpty()) return 0L
+
+    val hasLeadingEuro = s.startsWith('€')
+    val hasTrailingEuro = s.endsWith('€')
+    if (hasLeadingEuro && hasTrailingEuro) return null
+    if (hasLeadingEuro) s = s.removePrefix("€").trimStart()
+    else if (hasTrailingEuro) s = s.removeSuffix("€").trimEnd()
+    if (s.isEmpty()) return null
+
+    val negative = when {
+        s.startsWith('-') || s.startsWith('\u2212') -> {
+            s = s.substring(1).trimStart()
+            true
+        }
+        s.startsWith('+') -> {
+            s = s.substring(1).trimStart()
+            false
+        }
+        else -> false
     }
+    if (!hasLeadingEuro && !hasTrailingEuro && s.startsWith('€')) {
+        s = s.removePrefix("€").trimStart()
+    }
+    if (s.isEmpty()) return null
+    if (!s.all { it.isDigit() || it == '.' || it == ',' }) return null
+
+    val lastDot = s.lastIndexOf('.')
+    val lastComma = s.lastIndexOf(',')
+    val normalized = when {
+        lastDot >= 0 && lastComma >= 0 -> {
+            val dec = if (lastDot > lastComma) '.' else ','
+            val group = if (dec == '.') ',' else '.'
+            val parts = s.split(dec)
+            if (parts.size != 2) return null
+            val intPart = parts[0]
+            val fracPart = parts[1]
+            if (fracPart.length !in 1..2 || !fracPart.all { it.isDigit() }) return null
+            if (!isThreeDigitGrouped(intPart, group)) return null
+            intPart.replace(group.toString(), "") + "." + fracPart
+        }
+        lastDot >= 0 || lastComma >= 0 -> {
+            val sep = if (lastDot >= 0) '.' else ','
+            val parts = s.split(sep)
+            if (parts.size > 2) {
+                if (!isThreeDigitGrouped(s, sep)) return null
+                s.replace(sep.toString(), "")
+            } else {
+                val head = parts[0]
+                val tail = parts[1]
+                if (head.isEmpty() || tail.isEmpty()) return null
+                when (tail.length) {
+                    1, 2 -> "$head.$tail"
+                    3 -> {
+                        val validThousands = head.length in 1..3 && !head.startsWith('0')
+                        if (!validThousands) return null
+                        head + tail
+                    }
+                    else -> return null
+                }
+            }
+        }
+        else -> s
+    }
+
     return runCatching {
-        BigDecimal(normalized)
-            .movePointRight(2)
-            .setScale(0, RoundingMode.HALF_UP)
-            .longValueExact()
+        val bd = BigDecimal(normalized)
+        val signed = if (negative) bd.negate() else bd
+        signed.movePointRight(2).longValueExact()
     }.getOrNull()
 }
 
 /**
- * Sheet to create a new offline/manual account (mirrors iOS `NewOfflineAccountSheet` in
+ * Combines the parsed amount text with the explicit +/- sign toggle.
+ * Preserves an explicitly typed minus sign even when [negative] is false, and never double-negates.
+ */
+fun resolveSignedOpeningCents(raw: String, negative: Boolean): Long? {
+    val parsed = parseSignedAmountCents(raw) ?: return null
+    if (parsed == 0L) return 0L
+    return if (negative && parsed > 0L) -parsed else parsed
+}
+
+/** Validated payload produced by [OfflineAccountSheet] when the user taps "Anlegen". */
+data class OfflineAccountSubmission(
+    val name: String,
+    val kind: OfflineAccountKindOption,
+    val currency: String,
+    val openingCents: Long,
+    val loanOriginalCents: Long?,
+    val note: String,
+)
+
+/** Validates form inputs and builds an [OfflineAccountSubmission], or `null` if not submittable. */
+fun buildOfflineAccountSubmission(
+    masked: Boolean,
+    saving: Boolean,
+    name: String,
+    kind: OfflineAccountKindOption,
+    currencySelection: String,
+    customCurrency: String,
+    openingText: String,
+    openingNegative: Boolean,
+    loanOriginalText: String,
+    loanRemainingText: String,
+    note: String,
+): OfflineAccountSubmission? {
+    if (masked || saving) return null
+    val cleanName = name.trim()
+    if (cleanName.isEmpty()) return null
+    val currency = resolveOfflineCurrency(currencySelection, customCurrency) ?: return null
+    return if (kind == OfflineAccountKindOption.Loan) {
+        if (loanOriginalText.isBlank() || loanRemainingText.isBlank()) return null
+        val original = parseSignedAmountCents(loanOriginalText)?.takeIf { it > 0L } ?: return null
+        val remaining = parseSignedAmountCents(loanRemainingText)?.takeIf { it >= 0L } ?: return null
+        OfflineAccountSubmission(
+            name = cleanName,
+            kind = kind,
+            currency = currency,
+            openingCents = remaining,
+            loanOriginalCents = original,
+            note = note.trim(),
+        )
+    } else {
+        val opening = resolveSignedOpeningCents(openingText, openingNegative) ?: return null
+        OfflineAccountSubmission(
+            name = cleanName,
+            kind = kind,
+            currency = currency,
+            openingCents = opening,
+            loanOriginalCents = null,
+            note = note.trim(),
+        )
+    }
+}
+
+/**
+ * Sheet to create a new offline/manual account (mirrors iOS `OfflineAccountSheet` in
  * `OfflineAccountsUI.swift`).
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -85,23 +245,57 @@ fun parseSignedAmountCents(raw: String): Long? {
 fun OfflineAccountSheet(
     masked: Boolean,
     saving: Boolean,
-    onCreate: (name: String, kind: OfflineAccountKindOption, currency: String, openingCents: Long, note: String) -> Unit,
+    onCreate: (OfflineAccountSubmission) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var name by rememberSaveable { mutableStateOf("") }
     var kindName by rememberSaveable { mutableStateOf(OfflineAccountKindOption.Cash.name) }
-    var currency by rememberSaveable { mutableStateOf("EUR") }
+    var currencySelection by rememberSaveable { mutableStateOf("EUR") }
+    var customCurrency by rememberSaveable { mutableStateOf("") }
     var openingText by rememberSaveable { mutableStateOf("0,00") }
+    var openingNegative by rememberSaveable { mutableStateOf(false) }
+    var loanOriginalText by rememberSaveable { mutableStateOf("") }
+    var loanRemainingText by rememberSaveable { mutableStateOf("") }
     var note by rememberSaveable { mutableStateOf("") }
     var kindMenuOpen by remember { mutableStateOf(false) }
+    var currencyMenuOpen by remember { mutableStateOf(false) }
 
     val kind = remember(kindName) {
         runCatching { OfflineAccountKindOption.valueOf(kindName) }.getOrDefault(OfflineAccountKindOption.Cash)
     }
-    val parsedOpening = remember(openingText) { parseSignedAmountCents(openingText) }
+    val resolvedCurrency = remember(currencySelection, customCurrency) {
+        resolveOfflineCurrency(currencySelection, customCurrency)
+    }
+    val displayCurrency = resolvedCurrency ?: "EUR"
+    val parsedOpening = remember(openingText, openingNegative) {
+        resolveSignedOpeningCents(openingText, openingNegative)
+    }
+    val parsedLoanOriginal = remember(loanOriginalText) {
+        loanOriginalText.takeIf { it.isNotBlank() }?.let(::parseSignedAmountCents)?.takeIf { it > 0L }
+    }
+    val parsedLoanRemaining = remember(loanRemainingText) {
+        loanRemainingText.takeIf { it.isNotBlank() }?.let(::parseSignedAmountCents)?.takeIf { it >= 0L }
+    }
+    val submission = remember(
+        masked, saving, name, kind, currencySelection, customCurrency,
+        openingText, openingNegative, loanOriginalText, loanRemainingText, note,
+    ) {
+        buildOfflineAccountSubmission(
+            masked = masked,
+            saving = saving,
+            name = name,
+            kind = kind,
+            currencySelection = currencySelection,
+            customCurrency = customCurrency,
+            openingText = openingText,
+            openingNegative = openingNegative,
+            loanOriginalText = loanOriginalText,
+            loanRemainingText = loanRemainingText,
+            note = note,
+        )
+    }
     val visual = if (masked) PasswordVisualTransformation() else VisualTransformation.None
-    val canSubmit = !masked && !saving && name.isNotBlank() && parsedOpening != null
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -117,15 +311,19 @@ fun OfflineAccountSheet(
         ) {
             Text("Neues Offline-Konto", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Für Bargeld oder Konten ohne Bankzugang. Buchungen erfasst du manuell; der Saldo berechnet sich aus Startsaldo und Buchungen.",
+                if (masked) {
+                    "Zum Anlegen den Datenschutzmodus ausschalten."
+                } else {
+                    "Für Bargeld oder Konten ohne Bankzugang. Buchungen erfasst du manuell; der Saldo berechnet sich aus Startsaldo und Buchungen."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OutlinedTextField(
-                value = name,
+                value = if (masked) "••••••" else name,
                 onValueChange = { if (!masked) name = it },
                 label = { Text("Name") },
-                placeholder = { Text("z. B. Bargeld") },
+                placeholder = { Text("z. B. ${kind.label}") },
                 singleLine = true,
                 readOnly = masked,
                 visualTransformation = visual,
@@ -161,38 +359,133 @@ fun OfflineAccountSheet(
                     }
                 }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    "Währung",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            ExposedDropdownMenuBox(
+                expanded = currencyMenuOpen && !masked,
+                onExpandedChange = { if (!masked) currencyMenuOpen = it },
+            ) {
+                OutlinedTextField(
+                    value = formatOfflineCurrencyLabel(currencySelection),
+                    onValueChange = {},
+                    readOnly = true,
+                    singleLine = true,
+                    label = { Text("Währung") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(currencyMenuOpen) },
+                    modifier = Modifier
+                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                        .fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ExposedDropdownMenu(
+                    expanded = currencyMenuOpen && !masked,
+                    onDismissRequest = { currencyMenuOpen = false },
+                ) {
                     OfflineCurrencies.forEach { code ->
-                        FilterChip(
-                            selected = currency == code,
-                            onClick = { if (!masked) currency = code },
-                            label = { Text(code) },
+                        DropdownMenuItem(
+                            text = { Text(formatOfflineCurrencyLabel(code)) },
+                            onClick = {
+                                currencySelection = code
+                                currencyMenuOpen = false
+                            },
                         )
                     }
+                    DropdownMenuItem(
+                        text = { Text(formatOfflineCurrencyLabel(OFFLINE_CURRENCY_OTHER)) },
+                        onClick = {
+                            currencySelection = OFFLINE_CURRENCY_OTHER
+                            currencyMenuOpen = false
+                        },
+                    )
                 }
             }
+            if (currencySelection == OFFLINE_CURRENCY_OTHER) {
+                OutlinedTextField(
+                    value = if (masked) "••••" else customCurrency,
+                    onValueChange = { if (!masked) customCurrency = it },
+                    label = { Text("ISO-Code") },
+                    placeholder = { Text("z. B. JPY") },
+                    singleLine = true,
+                    readOnly = masked,
+                    visualTransformation = visual,
+                    isError = !masked && customCurrency.isNotBlank() && resolvedCurrency == null,
+                    supportingText = if (!masked && customCurrency.isNotBlank() && resolvedCurrency == null) {
+                        { Text("Dreistelliger ISO-Code (z. B. JPY)") }
+                    } else null,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (kind == OfflineAccountKindOption.Loan) {
+                OutlinedTextField(
+                    value = if (masked) "••••" else loanOriginalText,
+                    onValueChange = { if (!masked) loanOriginalText = it },
+                    label = { Text("Ursprünglicher Kreditbetrag ($displayCurrency)") },
+                    singleLine = true,
+                    readOnly = masked,
+                    visualTransformation = visual,
+                    isError = !masked && loanOriginalText.isNotBlank() && parsedLoanOriginal == null,
+                    supportingText = if (!masked && loanOriginalText.isNotBlank() && parsedLoanOriginal == null) {
+                        { Text("Bitte positiven Betrag größer als 0 eingeben") }
+                    } else null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = if (masked) "••••" else loanRemainingText,
+                    onValueChange = { if (!masked) loanRemainingText = it },
+                    label = { Text("Restschuld zum Start ($displayCurrency)") },
+                    singleLine = true,
+                    readOnly = masked,
+                    visualTransformation = visual,
+                    isError = !masked && loanRemainingText.isNotBlank() && parsedLoanRemaining == null,
+                    supportingText = if (!masked && loanRemainingText.isNotBlank() && parsedLoanRemaining == null) {
+                        { Text("Bitte Betrag größer oder gleich 0 eingeben") }
+                    } else null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !openingNegative,
+                        onClick = {
+                            openingNegative = false
+                            val stripped = openingText.trimStart()
+                            if (stripped.startsWith('-') || stripped.startsWith('\u2212')) {
+                                openingText = stripped.substring(1).trimStart()
+                            }
+                        },
+                        enabled = !masked,
+                        label = { Text("+ Guthaben") },
+                    )
+                    FilterChip(
+                        selected = openingNegative,
+                        onClick = {
+                            openingNegative = true
+                            val stripped = openingText.trimStart()
+                            if (stripped.startsWith('+')) {
+                                openingText = stripped.substring(1).trimStart()
+                            }
+                        },
+                        enabled = !masked,
+                        label = { Text("− Negativ") },
+                    )
+                }
+                OutlinedTextField(
+                    value = if (masked) "••••" else openingText,
+                    onValueChange = { if (!masked) openingText = it },
+                    label = { Text("Startsaldo ($displayCurrency)") },
+                    singleLine = true,
+                    readOnly = masked,
+                    visualTransformation = visual,
+                    isError = !masked && openingText.isNotBlank() && parsedOpening == null,
+                    supportingText = if (!masked && openingText.isNotBlank() && parsedOpening == null) {
+                        { Text("Bitte gültigen Betrag eingeben (z. B. 0,00 oder 1.234,56)") }
+                    } else null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             OutlinedTextField(
-                value = openingText,
-                onValueChange = { if (!masked) openingText = it },
-                label = { Text("Startsaldo ($currency)") },
-                singleLine = true,
-                readOnly = masked,
-                visualTransformation = visual,
-                isError = openingText.isNotBlank() && parsedOpening == null,
-                supportingText = if (openingText.isNotBlank() && parsedOpening == null) {
-                    { Text("Bitte gültigen Betrag eingeben (z. B. 0,00 oder -50,00)") }
-                } else null,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = note,
+                value = if (masked) "••••••" else note,
                 onValueChange = { if (!masked) note = it },
                 label = { Text("Notiz (optional)") },
                 readOnly = masked,
@@ -207,11 +500,8 @@ fun OfflineAccountSheet(
             ) {
                 TextButton(onClick = onDismiss) { Text("Abbrechen") }
                 Button(
-                    enabled = canSubmit,
-                    onClick = {
-                        val opening = parsedOpening ?: return@Button
-                        onCreate(name.trim(), kind, currency, opening, note.trim())
-                    },
+                    enabled = submission != null,
+                    onClick = { submission?.let(onCreate) },
                 ) { Text("Anlegen") }
             }
         }

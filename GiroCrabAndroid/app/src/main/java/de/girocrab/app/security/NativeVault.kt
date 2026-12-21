@@ -510,9 +510,20 @@ interface OwnVault : AutoCloseable {
     /**
      * Creates a local account — needed to prove an import really brought data along (#1428, 2.6)
      * and the entry point for manual accounts later. [kind] is one of `CHECKING`, `SAVINGS`,
-     * `CREDIT_CARD`, `PAYMENT_SERVICE`, `BROKERAGE`, `CASH`, `LOAN`.
+     * `TIME_DEPOSIT`, `CREDIT_CARD`, `PAYMENT_SERVICE`, `CASH`.
      */
     fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long
+
+    /**
+     * Creates an offline loan (`Vault::create_offline_loan`); both amounts are positive magnitudes
+     * (`originalCents > 0`, `remainingCents >= 0`).
+     */
+    fun createOfflineLoan(
+        name: String,
+        currency: String,
+        originalCents: Long,
+        remainingCents: Long,
+    ): Long = throw UnsupportedOperationException("createOfflineLoan läuft hier nicht über den Kern")
 
     /** Stammdatenbearbeitung (4.2): die Setter des Kerns, nur im eigenen Tresor. */
     fun renameAccount(accountId: Long, name: String): Unit =
@@ -1202,6 +1213,17 @@ class NativeVaultOpener {
             val raw = callWith("createOfflineAccount", name, value, currency, openingCents)
             return (raw as? Number)?.toLong()
                 ?: throw IllegalStateException("createOfflineAccount did not return an id")
+        }
+
+        override fun createOfflineLoan(
+            name: String,
+            currency: String,
+            originalCents: Long,
+            remainingCents: Long,
+        ): Long {
+            val raw = callWith("createOfflineLoan", name, currency, originalCents, remainingCents)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("createOfflineLoan did not return an id")
         }
 
         override fun renameAccount(accountId: Long, name: String) {

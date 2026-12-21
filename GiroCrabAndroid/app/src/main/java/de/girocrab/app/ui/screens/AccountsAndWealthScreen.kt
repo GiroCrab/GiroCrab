@@ -344,24 +344,36 @@ fun AccountsAndWealthScreen(
         // Wie iOS `OfflineAccountsUI.swift`: Offline-Konten gehören in den eigenen Tresor.
         if (state.vaultState == de.girocrab.app.model.VaultState.Own) {
             item {
+                val iconTint = if (masked) {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                } else {
+                    MaterialTheme.colorScheme.primary
+                }
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clickable(onClick = onNewOfflineAccount)
+                        .clickable(enabled = !masked, onClick = onNewOfflineAccount)
                         .padding(horizontal = 4.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = iconTint)
                     Spacer(Modifier.size(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Neues Offline-Konto", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
                         Text(
-                            "Bargeld oder Konto ohne Bankzugang anlegen",
+                            "Neues Offline-Konto",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = if (masked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            if (masked) "Im Datenschutzmodus nicht verfügbar" else "Bargeld oder Konto ohne Bankzugang anlegen",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!masked) {
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
