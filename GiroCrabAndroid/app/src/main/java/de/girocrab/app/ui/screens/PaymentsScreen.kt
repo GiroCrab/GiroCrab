@@ -1,5 +1,6 @@
 package de.girocrab.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -63,7 +64,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import de.girocrab.app.ui.theme.LocalGiroColors
+import de.girocrab.app.ui.theme.amountTextStyle
+import de.girocrab.app.ui.theme.tabular
 import de.girocrab.app.model.Account
 import de.girocrab.app.security.CoreRecurringSeries
 import de.girocrab.app.model.AccountKind
@@ -708,28 +713,58 @@ private fun PlannedTab(state: AppUiState, today: LocalDate, masked: Boolean) {
                         month.format(DateTimeFormatter.ofPattern("LLLL yyyy", Locale.GERMANY)),
                         style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
                     )
-                    Text(formatMoney(list.sumOf { it.amountCents }, masked = masked), style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        formatMoney(list.sumOf { it.amountCents }, masked = masked),
+                        style = amountTextStyle(MaterialTheme.typography.labelLarge),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
             items(list, key = { it.id }) { p ->
                 val accName = accounts.firstOrNull { it.id == p.accountId }?.name.orEmpty()
-                Card(Modifier.fillMaxWidth()) {
+                Card(
+                    Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(if (masked) "••••••" else p.counterparty, fontWeight = FontWeight.Medium, maxLines = 1)
+                            Text(
+                                if (masked) "••••••" else p.counterparty,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             // Purpose and account name are data like the counterparty: while the app is
                             // masked the line disappears entirely, as in the standing-order card.
                             if (!masked) {
                                 Text(
                                     listOf(p.purpose, accName).filter { it.isNotBlank() }.joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Text(p.kindText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                            Text(p.kindText, style = MaterialTheme.typography.labelSmall, color = LocalGiroColors.current.tertiary)
                         }
+                        Spacer(Modifier.width(8.dp))
                         Column(horizontalAlignment = Alignment.End) {
-                            Text(formatMoney(p.amountCents, masked = masked), fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            Text(p.date.format(dateFmt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                formatMoney(p.amountCents, masked = masked),
+                                style = amountTextStyle(MaterialTheme.typography.bodyMedium),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            Text(
+                                p.date.format(dateFmt),
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                     }
                 }
@@ -742,7 +777,10 @@ private fun PlannedTab(state: AppUiState, today: LocalDate, masked: Boolean) {
 private fun TotalCell(label: String, cents: Long, masked: Boolean, modifier: Modifier = Modifier) {
     Column(modifier) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(formatMoney(cents, masked = masked), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(
+            formatMoney(cents, masked = masked),
+            style = amountTextStyle(MaterialTheme.typography.titleSmall),
+        )
     }
 }
 
@@ -757,11 +795,28 @@ private fun StandingOrdersTab(state: AppUiState, today: LocalDate, masked: Boole
         if (orders.isEmpty()) item { Text("Keine Daueraufträge vorhanden.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         items(orders, key = { it.id }) { o ->
             val acc = state.data.accounts.firstOrNull { it.id == o.accountId }
-            Card(Modifier.fillMaxWidth()) {
+            Card(
+                Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(if (masked) "••••••" else o.recipient, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)
-                        Text(formatMoney(-abs(o.amountCents), masked = masked), fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (masked) "••••••" else o.recipient,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            formatMoney(-abs(o.amountCents), masked = masked),
+                            style = amountTextStyle(MaterialTheme.typography.bodyMedium),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                     Text(if (masked) "••••" else formatIban(o.iban), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (o.purpose.isNotBlank() && !masked) Text(o.purpose, style = MaterialTheme.typography.bodySmall)
@@ -776,7 +831,8 @@ private fun StandingOrdersTab(state: AppUiState, today: LocalDate, masked: Boole
                             " · nächste Ausführung ${next?.format(dateFmt) ?: note}" +
                             // The account name is data like the recipient: hidden while the app is masked.
                             acc?.takeUnless { masked }?.let { " · ${it.name}" }.orEmpty(),
-                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LocalGiroColors.current.tertiary,
                     )
                 }
             }
@@ -802,23 +858,36 @@ private fun DirectDebitsTab(state: AppUiState, today: LocalDate, masked: Boolean
         items(mandates, key = { it.id }) { m ->
             // Der Kern nennt die nächste Sequenz; eine lokale Umschaltung gäbe nur vor, etwas zu ändern.
             val seq = sequenceTypeFor(m, emptySet())
-            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors()) {
+            Card(
+                Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (masked) "••••••" else m.debtorName, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)
+                        Text(
+                            if (masked) "••••••" else m.debtorName,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Text(seq.code, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
-                    Text(if (masked) "••••" else formatIban(m.debtorIban), style = MaterialTheme.typography.bodySmall)
+                    Text(if (masked) "••••" else formatIban(m.debtorIban), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
                         "Schema ${m.scheme.label} · Mandatsreferenz ${if (masked) "••••" else m.reference}",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     if (m.defaultAmountCents > 0) {
-                        Text("Vorgabe ${formatMoney(m.defaultAmountCents, masked = masked)}", style = MaterialTheme.typography.bodySmall)
+                        Text("Vorgabe ${formatMoney(m.defaultAmountCents, masked = masked)}", style = MaterialTheme.typography.bodySmall.tabular())
                     }
                     Text(
                         "Unterschrieben ${m.signedDate.format(dateFmt)} · zuletzt eingezogen ${m.lastCollected?.format(dateFmt) ?: "nie"}",
-                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LocalGiroColors.current.tertiary,
                     )
                     Text(seq.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 }
@@ -1325,11 +1394,28 @@ private fun SubscriptionsTab(
             val account = state.data.accounts.firstOrNull { it.id == r.accountId.toString() }
             val accountName = account?.name.orEmpty()
             val currency = account?.currency ?: "EUR"
-            Card(Modifier.fillMaxWidth()) {
+            Card(
+                Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(if (masked) "••••••" else r.name, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)
-                        Text(formatMoney(r.amountCents, currency, masked), fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (masked) "••••••" else r.name,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            formatMoney(r.amountCents, currency, masked),
+                            style = amountTextStyle(MaterialTheme.typography.bodyMedium),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                     Text(
                         listOfNotNull(
@@ -1343,7 +1429,7 @@ private fun SubscriptionsTab(
                     Text(
                         "Zuletzt ${r.lastDate.takeIf { it.isNotBlank() } ?: "–"} · nächste ${r.nextDue.takeIf { it.isNotBlank() } ?: "–"} · ${r.occurrences} Buchungen",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = LocalGiroColors.current.tertiary,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { onIgnore(r.seriesKey) }) { Text("Nicht wiederkehrend") }
