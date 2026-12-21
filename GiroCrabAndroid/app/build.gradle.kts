@@ -118,7 +118,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     // UniFFI Kotlin bindings load the native library through JNA (AAR ships libjnidispatch).
-    implementation("net.java.dev.jna:jna:5.15.0@aar")
+    // 5.17.0 aligns all ABIs (including x86_64/32-bit, which were 0x1000 in 5.15.0) to 16 KB.
+    implementation("net.java.dev.jna:jna:5.17.0@aar")
 
     // Kotlin component of the Rust TLS verifier (rustls-platform-verifier).
     // The version is read from the root Cargo.lock so the Kotlin part always
