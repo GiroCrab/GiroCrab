@@ -296,8 +296,13 @@ fun BookingStreamScreen(
                     onToggleChecked = { onToggleChecked(b.id) },
                     onApplySuggestion = { catId -> onApplySuggestion(b.id, catId) },
                     onClick = {
-                        if (selectionActive) onToggleSelection(b.id)
-                        else onOpenBooking(b)
+                        // Normal mode matches iOS (single tap opens detail sheet); in Android's
+                        // long-press multi-selection mode, single tap intentionally toggles
+                        // selection so users can pick multiple rows for SelectionSummaryBar.
+                        when (bookingRowTapAction(selectionActive)) {
+                            BookingRowTapAction.ToggleSelection -> onToggleSelection(b.id)
+                            BookingRowTapAction.OpenDetail -> onOpenBooking(b)
+                        }
                     },
                     onLongClick = { onToggleSelection(b.id) },
                     onOpen = { onOpenBooking(b) },
@@ -825,3 +830,24 @@ private fun merchantInitials(name: String): String {
     }
     return letters.uppercase()
 }
+
+/**
+ * Action for a single tap on a booking row in [BookingStreamScreen].
+ *
+ * Outside selection mode (`selectionActive == false`), a single tap opens `BookingDetailSheet`,
+ * matching iOS `BookingListView.swift:selectRow()` (`model.showBookingSheet = true`).
+ *
+ * Intentional Android divergence when `selectionActive == true`: unlike iOS (which has no touch
+ * multi-selection mode and always replaces selection and opens the detail sheet), Android enters
+ * multi-selection via long-press (`SelectionSummaryBar`) because touch devices lack macOS
+ * ⌘/⇧-click modifiers. While selection mode is active, single tap toggles the tapped row in the
+ * selection instead of opening the detail sheet; "Fertig" or Back exits selection mode.
+ */
+internal enum class BookingRowTapAction {
+    OpenDetail,
+    ToggleSelection,
+}
+
+internal fun bookingRowTapAction(selectionActive: Boolean): BookingRowTapAction =
+    if (selectionActive) BookingRowTapAction.ToggleSelection
+    else BookingRowTapAction.OpenDetail
