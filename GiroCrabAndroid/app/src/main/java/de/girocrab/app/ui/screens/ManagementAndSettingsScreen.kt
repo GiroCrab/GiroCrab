@@ -738,7 +738,6 @@ fun TagManagerDialog(
                                         val to = upNeighbour?.let { allIds.indexOf(it) } ?: -1
                                         if (from >= 0 && to >= 0) onReorder(allIds.moved(from, to))
                                     },
-                                    modifier = Modifier.size(36.dp),
                                 ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben", modifier = Modifier.size(20.dp)) }
                                 IconButton(
                                     enabled = canReorder && downNeighbour != null,
@@ -747,11 +746,9 @@ fun TagManagerDialog(
                                         val to = downNeighbour?.let { allIds.indexOf(it) } ?: -1
                                         if (from >= 0 && to >= 0) onReorder(allIds.moved(from, to))
                                     },
-                                    modifier = Modifier.size(36.dp),
                                 ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten", modifier = Modifier.size(20.dp)) }
                                 IconButton(
                                     onClick = { onDelete(t.id) },
-                                    modifier = Modifier.size(36.dp),
                                 ) { Icon(Icons.Default.Delete, "Löschen", modifier = Modifier.size(18.dp)) }
                             }
                             FlowRow(
@@ -925,13 +922,11 @@ fun CategoryManagerDialog(
                             IconButton(
                                 enabled = state.vaultState == VaultState.Own && siblingIndex > 0,
                                 onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex - 1)) },
-                                modifier = Modifier.size(36.dp),
                             ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben", modifier = Modifier.size(20.dp)) }
                             IconButton(
                                 enabled = state.vaultState == VaultState.Own &&
                                     siblingIndex in 0 until siblings.lastIndex,
                                 onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex + 1)) },
-                                modifier = Modifier.size(36.dp),
                             ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten", modifier = Modifier.size(20.dp)) }
                             // Rollen gibt es nur mit Kern-Handle: im Demo-Modus kämen die
                             // Beschriftungen aus Kotlin statt aus dem Kern, und schreiben
@@ -944,7 +939,6 @@ fun CategoryManagerDialog(
                             }
                             IconButton(
                                 onClick = { onDelete(c.id) },
-                                modifier = Modifier.size(36.dp),
                             ) { Icon(Icons.Default.Delete, "Löschen", modifier = Modifier.size(18.dp)) }
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
