@@ -65,6 +65,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -800,6 +801,7 @@ fun TagManagerDialog(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CategoryManagerDialog(
     state: AppUiState,
@@ -812,15 +814,17 @@ fun CategoryManagerDialog(
 ) {
     var name by remember { mutableStateOf("") }
     var parent by remember { mutableStateOf<String?>(null) }
+    var parentMenuOpen by remember { mutableStateOf(false) }
     var roleFor by remember { mutableStateOf<Category?>(null) }
     val roots = state.data.categories.filter { it.parentId == null }
+    val selectedParentLabel = parent?.let { id -> roots.firstOrNull { it.id == id }?.name } ?: "Oberste Ebene"
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 24.dp),
         title = { Text("Kategorien verwalten") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -828,10 +832,38 @@ fun CategoryManagerDialog(
                     OutlinedTextField(name, { name = it }, label = { Text("Neue Kategorie") }, singleLine = true, modifier = Modifier.weight(1f))
                     TextButton(enabled = name.isNotBlank(), onClick = { onAdd(name, parent); name = "" }) { Text("Hinzufügen") }
                 }
-                Row(Modifier.horizontalScrollCompat(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = parent == null, onClick = { parent = null }, label = { Text("Oberkategorie") })
-                    roots.forEach { c -> FilterChip(selected = parent == c.id, onClick = { parent = c.id }, label = { Text("in ${c.name}") }) }
+                ExposedDropdownMenuBox(
+                    expanded = parentMenuOpen,
+                    onExpandedChange = { parentMenuOpen = it },
+                ) {
+                    OutlinedTextField(
+                        value = selectedParentLabel,
+                        onValueChange = {},
+                        readOnly = true,
+                        singleLine = true,
+                        label = { Text("Übergeordnete Kategorie") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(parentMenuOpen) },
+                        modifier = Modifier
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth(),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = parentMenuOpen,
+                        onDismissRequest = { parentMenuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Oberste Ebene") },
+                            onClick = { parent = null; parentMenuOpen = false },
+                        )
+                        roots.forEach { c ->
+                            DropdownMenuItem(
+                                text = { Text(c.name) },
+                                onClick = { parent = c.id; parentMenuOpen = false },
+                            )
+                        }
+                    }
                 }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                 LazyColumn(Modifier.weight(1f, fill = false)) {
                     val ordered = roots.flatMap { r -> listOf(r to 0) + state.data.categories.filter { it.parentId == r.id }.map { it to 1 } }
                     items(ordered, key = { it.first.id }) { (c, depth) ->
