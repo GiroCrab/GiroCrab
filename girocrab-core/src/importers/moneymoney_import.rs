@@ -2695,11 +2695,17 @@ fn same_tax_line(bank_purpose: &str, mm_name: &str, mm_purpose: &str) -> bool {
 /// An imported row with fingerprint `?2`. `import_fp != ''` is always true for a
 /// fingerprint, but SQLite uses the partial index `tx_import_fp` only when the query
 /// repeats its condition: a bound `import_fp = ?2` does not imply it.
+/// The fingerprint leaves the end-to-end reference out: with one in `?4` (its first
+/// word, as older imports kept no more), a row naming another is no match, and one
+/// naming it goes first (#3571).
 const IMPORTED_BY_FP_SQL: &str = "SELECT id FROM transactions
      WHERE account_id = ?1 AND import_fp = ?2 AND import_fp != ''
        AND external_id LIKE 'mm-%' AND external_id NOT LIKE 'mm-switch-pending-hold-%'
        AND (?3 = '' OR currency = '' OR upper(currency) = upper(?3))
-       AND deleted_ms IS NULL LIMIT 1";
+       AND deleted_ms IS NULL
+       AND (?4 = '' OR trim(end_to_end_id) IN ('', ?4)
+            OR substr(trim(end_to_end_id), 1, length(?4) + 1) = ?4 || ' ')
+     ORDER BY ?4 != '' AND trim(end_to_end_id) = '', id LIMIT 1";
 
 /// A FinTS/API booking arrives that was already imported from MoneyMoney:
 /// take over the row (category + note stay) instead of inserting a duplicate.
@@ -2760,7 +2766,10 @@ fn adopt_import_outcome(
     let fp = fingerprint(date, cents, iban, name, purpose);
     let by_fp: Option<i64> = conn
         .prepare_cached(IMPORTED_BY_FP_SQL)?
-        .query_row(params![account_id, fp, currency], |r| r.get(0))
+        .query_row(
+            params![account_id, fp, currency, e2e_ref(e2e).unwrap_or_default()],
+            |r| r.get(0),
+        )
         .optional()?;
     let id = match by_fp {
         Some(id) => id,
@@ -4187,7 +4196,7 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         let p = crate::test_support::query_plan(
             &v.db().unwrap(),
             IMPORTED_BY_FP_SQL,
-            params![1, "x", "EUR"],
+            params![1, "x", "EUR", "E-1"],
         );
         assert!(
             p.contains("INDEX tx_import_fp (account_id=? AND import_fp=?)"),

@@ -2674,3 +2674,46 @@ fn equal_payments_of_one_day_adopt_their_moneymoney_rows_by_end_to_end_reference
         ]
     );
 }
+
+/// Two MoneyMoney rows with one fingerprint, told apart only by their end-to-end
+/// references: the bank booking takes the row naming its own (#3571).
+#[test]
+fn fingerprint_twins_adopt_the_row_with_the_end_to_end_reference() {
+    let (v, conn) = setup();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![])).unwrap();
+    let fp = crate::importers::moneymoney_import::fingerprint(
+        "2026-12-01",
+        -2500,
+        "",
+        "Sportverein",
+        "Beitrag",
+    );
+    for (n, note, e2e) in [(1, "Januar", "E-1"), (2, "Februar", "E-2")] {
+        v.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                                          amount_cents, counterparty, purpose, note,
+                                          import_fp, end_to_end_id)
+                 SELECT id, ?1, '2026-12-01', '2026-12-01', -2500, 'Sportverein',
+                        'Beitrag', ?2, ?3, ?4 FROM accounts",
+                rusqlite::params![format!("mm-fp-{n}"), note, fp, e2e],
+            )
+            .unwrap();
+    }
+    let bank = RemoteTransaction {
+        external_id: "camt:R2".into(),
+        purpose: "Beitrag".into(),
+        end_to_end_id: "E-2".into(),
+        ..tx("2026-12-01", -2500, "Sportverein")
+    };
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(
+        live(&v),
+        [
+            ("mm-fp-1".into(), "Januar".into()),
+            ("camt:R2".into(), "Februar".into()),
+        ]
+    );
+}
