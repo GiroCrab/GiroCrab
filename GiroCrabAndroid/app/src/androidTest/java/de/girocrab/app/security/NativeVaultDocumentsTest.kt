@@ -10,6 +10,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -116,6 +117,116 @@ class NativeVaultDocumentsTest {
             assertFalse("ein unbekannter Filter liefert eine leere Liste", twice.listAllDocuments(DocumentFilter(search = "gibt-es-nicht")).isNotEmpty())
         } finally {
             twice.close()
+        }
+    }
+
+    @Test
+    fun attachLinkAccountMatchAndDeleteSurviveCloseAndReopen() {
+        val path = File(dir, "documents-write.sqlcipher").path
+        val key = randomKey()
+        val bytesBooking = "%PDF-1.4\nneu angehaengt\n".toByteArray()
+        val bytesAccount = "%PDF-1.4\nam konto abgelegt\n".toByteArray()
+        val bytesMatched = "%PDF-1.4\nzzz ohne treffer 98765\n".toByteArray()
+        var bookingId = 0L
+        var accountId = 0L
+        var bookingDocId = 0L
+        var accountDocId = 0L
+        var matchedDocId = 0L
+
+        val vault = handle(opener.open(path, key), "opener returned no handle (core not linked?)")
+        try {
+            vault.seedDemoData()
+            val snap = vault.snapshot()
+            bookingId = snap.bookings.mapNotNull { it.id.toLongOrNull() }.firstOrNull()
+                ?: throw AssertionError("die Demodaten enthalten keine numerische Buchung")
+            accountId = snap.accounts.mapNotNull { it.id.toLongOrNull() }.firstOrNull()
+                ?: throw AssertionError("die Demodaten enthalten kein numerisches Konto")
+
+            bookingDocId = vault.attachDocumentToBooking(bookingId, "neu-angehaengt.pdf", bytesBooking)
+            assertTrue("das angehängte Dokument hat eine Id", bookingDocId > 0L)
+            val bookingDoc = vault.listAllDocuments(DocumentFilter()).firstOrNull { it.id == bookingDocId }
+                ?: throw AssertionError("das angehängte Dokument fehlt in der Liste")
+            assertEquals("neu-angehaengt.pdf", bookingDoc.fileName)
+            assertEquals(bookingId, bookingDoc.bookingId)
+            assertArrayEquals("die Bytes kommen unverändert zurück", bytesBooking, vault.getDocumentBytes(bookingDocId))
+
+            accountDocId = vault.attachDocumentToAccount(
+                accountId,
+                "Am Konto",
+                "am-konto.pdf",
+                bytesAccount,
+                "beleg",
+            )
+            assertTrue("das Kontodokument hat eine Id", accountDocId > 0L)
+            val accountDoc = vault.listAllDocuments(DocumentFilter()).firstOrNull { it.id == accountDocId }
+                ?: throw AssertionError("das Kontodokument fehlt in der Liste")
+            assertEquals("Am Konto", accountDoc.title)
+            assertEquals("am-konto.pdf", accountDoc.fileName)
+            assertEquals(accountId, accountDoc.accountId)
+            assertNull("ohne Buchung angelegt", accountDoc.bookingId)
+            assertArrayEquals(bytesAccount, vault.getDocumentBytes(accountDocId))
+
+            vault.linkDocument(accountDocId, bookingId)
+            assertEquals(
+                "die Buchungszuordnung landet im Kern",
+                bookingId,
+                vault.listAllDocuments(DocumentFilter()).first { it.id == accountDocId }.bookingId,
+            )
+            vault.linkDocument(accountDocId, null)
+            assertNull(
+                "die Zuordnung lässt sich aufheben",
+                vault.listAllDocuments(DocumentFilter()).first { it.id == accountDocId }.bookingId,
+            )
+            vault.setDocumentAccount(accountDocId, null)
+            assertNull(
+                "die Konto-Zuordnung lässt sich aufheben",
+                vault.listAllDocuments(DocumentFilter()).first { it.id == accountDocId }.accountId,
+            )
+            vault.setDocumentAccount(accountDocId, accountId)
+            assertEquals(
+                "die Konto-Zuordnung lässt sich wieder setzen",
+                accountId,
+                vault.listAllDocuments(DocumentFilter()).first { it.id == accountDocId }.accountId,
+            )
+
+            val summary = vault.autoMatchDocumentForAccount(
+                "zzz-ohne-treffer-98765.pdf",
+                bytesMatched,
+                null,
+                accountId,
+            )
+            assertNull("ohne passenden Umsatz keine Zuordnung", summary)
+            val matched = vault.listAllDocuments(DocumentFilter())
+                .firstOrNull { it.fileName == "zzz-ohne-treffer-98765.pdf" }
+                ?: throw AssertionError("die automatisch abgelegte Datei fehlt")
+            matchedDocId = matched.id
+            assertEquals("ein Treffer im gewählten Konto bleibt dort", accountId, matched.accountId)
+            assertArrayEquals(bytesMatched, vault.getDocumentBytes(matchedDocId))
+
+            vault.deleteDocument(bookingDocId)
+            assertTrue(
+                "das gelöschte Dokument ist aus der Liste",
+                vault.listAllDocuments(DocumentFilter()).none { it.id == bookingDocId },
+            )
+            vault.linkDocument(accountDocId, bookingId)
+        } finally {
+            vault.close()
+        }
+
+        val reopened = handle(opener.open(path, key), "reopening returned no handle")
+        try {
+            val all = reopened.listAllDocuments(DocumentFilter())
+            assertTrue("das gelöschte Dokument bleibt gelöscht", all.none { it.id == bookingDocId })
+            val linked = all.firstOrNull { it.id == accountDocId }
+                ?: throw AssertionError("das Kontodokument fehlt nach dem Neuöffnen")
+            assertEquals("die Buchungszuordnung bleibt", bookingId, linked.bookingId)
+            assertArrayEquals(bytesAccount, reopened.getDocumentBytes(accountDocId))
+            val matched = all.firstOrNull { it.id == matchedDocId }
+                ?: throw AssertionError("das automatisch abgelegte Dokument fehlt nach dem Neuöffnen")
+            assertEquals("das Konto bleibt", accountId, matched.accountId)
+            assertArrayEquals(bytesMatched, reopened.getDocumentBytes(matchedDocId))
+        } finally {
+            reopened.close()
         }
     }
 

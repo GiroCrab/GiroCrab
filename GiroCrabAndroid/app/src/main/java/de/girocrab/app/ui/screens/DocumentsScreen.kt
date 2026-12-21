@@ -7,11 +7,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -57,6 +60,11 @@ fun DocumentsScreen(
     onOpen: (DocumentInfo) -> Unit,
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
+    onImport: () -> Unit = {},
+    onLinkDocuments: (List<Long>, Long) -> Unit = { _, _ -> },
+    onUnlinkDocuments: (List<Long>) -> Unit = {},
+    onSetAccount: (List<Long>, Long?) -> Unit = { _, _ -> },
+    onDeleteDocuments: (List<Long>) -> Unit = {},
 ) {
     var scope by rememberSaveable { mutableStateOf(DocumentScope.All) }
     var search by rememberSaveable { mutableStateOf("") }
@@ -64,6 +72,10 @@ fun DocumentsScreen(
     var connectionId by rememberSaveable { mutableStateOf<Long?>(null) }
     var unlinkedOnly by rememberSaveable { mutableStateOf(false) }
     var unseenOnly by rememberSaveable { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var deleting by remember { mutableStateOf<List<DocumentInfo>>(emptyList()) }
+    var assigningBooking by remember { mutableStateOf(false) }
+    var accountMenuOpen by remember { mutableStateOf(false) }
 
     val filter = DocumentFilter(
         accountId = accountId,
@@ -77,6 +89,14 @@ fun DocumentsScreen(
     }
 
     val visible = filterDocumentsForUi(state.documents, scope, unseenOnly)
+    val allAccounts = state.data.accounts
+    val selectedDocs = state.documents.filter { it.id in selectedIds }
+    val selectedIdList = selectedDocs.map { it.id }
+    val linkedSelectedIds = selectedDocs.filter { it.bookingId != null }.map { it.id }
+    LaunchedEffect(state.documents) {
+        val present = state.documents.map { it.id }.toSet()
+        selectedIds = selectedIds.intersect(present)
+    }
     val accounts = remember(state.data.accounts, state.documentAccountIds) {
         state.data.accounts.filter { account ->
             state.documentAccountIds.isEmpty() ||
@@ -158,6 +178,81 @@ fun DocumentsScreen(
             )
         }
 
+        TextButton(
+            onClick = onImport,
+            modifier = Modifier.fillMaxWidth().testTag("document-import"),
+        ) { Text("Beleg hinzufügen …") }
+
+        if (selectedDocs.isNotEmpty()) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        "${selectedDocs.size} ausgewählt",
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextButton(
+                            onClick = { onUnlinkDocuments(linkedSelectedIds) },
+                            enabled = linkedSelectedIds.isNotEmpty(),
+                            modifier = Modifier.testTag("document-unlink"),
+                        ) { Text("Zuordnung aufheben") }
+                        Box {
+                            TextButton(
+                                onClick = { accountMenuOpen = true },
+                                modifier = Modifier.testTag("document-set-account"),
+                            ) { Text("Konto zuordnen") }
+                            DropdownMenu(
+                                expanded = accountMenuOpen,
+                                onDismissRequest = { accountMenuOpen = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Ohne Konto") },
+                                    onClick = {
+                                        accountMenuOpen = false
+                                        onSetAccount(selectedIdList, null)
+                                    },
+                                )
+                                allAccounts.forEach { account ->
+                                    val target = account.id.toLongOrNull() ?: return@forEach
+                                    DropdownMenuItem(
+                                        text = { Text(account.name) },
+                                        onClick = {
+                                            accountMenuOpen = false
+                                            onSetAccount(selectedIdList, target)
+                                        },
+                                        modifier = Modifier.testTag("document-account-${account.id}"),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextButton(
+                            onClick = { assigningBooking = true },
+                            modifier = Modifier.testTag("document-set-booking"),
+                        ) { Text("Buchung zuordnen") }
+                        TextButton(
+                            onClick = { deleting = selectedDocs },
+                            modifier = Modifier.testTag("document-delete"),
+                        ) { Text("Löschen") }
+                        TextButton(
+                            onClick = { selectedIds = emptySet() },
+                            modifier = Modifier.testTag("document-clear-selection"),
+                        ) { Text("Auswahl aufheben") }
+                    }
+                }
+            }
+        }
+
         state.documentsError?.let { message ->
             Text(message, color = MaterialTheme.colorScheme.error)
         }
@@ -172,8 +267,87 @@ fun DocumentsScreen(
             )
         }
         visible.forEach { doc ->
-            DocumentRow(doc = doc, onMarkSeen = onMarkSeen, onOpen = onOpen)
+            DocumentRow(
+                doc = doc,
+                selected = doc.id in selectedIds,
+                onToggleSelect = {
+                    selectedIds = if (doc.id in selectedIds) selectedIds - doc.id else selectedIds + doc.id
+                },
+                onMarkSeen = onMarkSeen,
+                onOpen = onOpen,
+            )
         }
+    }
+
+    if (assigningBooking) {
+        AlertDialog(
+            onDismissRequest = { assigningBooking = false },
+            title = { Text("Buchung zuordnen") },
+            text = {
+                val choices = state.data.bookings.mapNotNull { booking ->
+                    booking.id.toLongOrNull()?.let { booking to it }
+                }
+                Column(
+                    Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                ) {
+                    if (choices.isEmpty()) {
+                        Text("Keine Buchung vorhanden.")
+                    }
+                    choices.forEach { (booking, bookingId) ->
+                        TextButton(
+                            onClick = {
+                                assigningBooking = false
+                                onLinkDocuments(selectedIdList, bookingId)
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("document-booking-${booking.id}"),
+                        ) {
+                            Text(
+                                listOf(
+                                    booking.bookingDate.toString(),
+                                    booking.counterparty.ifBlank { booking.purpose }.ifBlank { booking.id },
+                                ).joinToString(" · "),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { assigningBooking = false }) { Text("Abbrechen") }
+            },
+        )
+    }
+
+    if (deleting.isNotEmpty()) {
+        val count = deleting.size
+        AlertDialog(
+            onDismissRequest = { deleting = emptyList() },
+            title = { Text(if (count == 1) "Beleg löschen?" else "$count Belege löschen?") },
+            text = {
+                Text(
+                    if (count == 1) {
+                        "„${deleting.first().title}“ wird unwiderruflich gelöscht."
+                    } else {
+                        "$count Belege werden unwiderruflich gelöscht."
+                    },
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val ids = deleting.map { it.id }
+                        deleting = emptyList()
+                        selectedIds = emptySet()
+                        onDeleteDocuments(ids)
+                    },
+                    modifier = Modifier.testTag("document-delete-confirm"),
+                ) { Text("Löschen") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleting = emptyList() }) { Text("Abbrechen") }
+            },
+        )
     }
 }
 
@@ -209,6 +383,8 @@ private fun FilterMenu(
 @Composable
 private fun DocumentRow(
     doc: DocumentInfo,
+    selected: Boolean,
+    onToggleSelect: () -> Unit,
     onMarkSeen: (List<Long>, Boolean) -> Unit,
     onOpen: (DocumentInfo) -> Unit,
 ) {
@@ -218,37 +394,50 @@ private fun DocumentRow(
     Card(
         modifier = rowModifier,
     ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = doc.title.ifBlank { doc.fileName.ifBlank { "Dokument" } },
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!doc.seen && !doc.isLinkReceipt) {
+        Row(
+            Modifier.padding(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Checkbox(
+                checked = selected,
+                onCheckedChange = { onToggleSelect() },
+                modifier = Modifier.testTag("document-select-${doc.id}"),
+            )
+            Column(
+                Modifier.weight(1f).padding(start = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Ungelesen",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        text = doc.title.ifBlank { doc.fileName.ifBlank { "Dokument" } },
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    if (!doc.seen && !doc.isLinkReceipt) {
+                        Text(
+                            "Ungelesen",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
-            }
-            val details = listOfNotNull(
-                doc.originLabel,
-                doc.docType.takeIf { it.isNotBlank() },
-                doc.docDate.takeIf { it.isNotBlank() },
-                doc.accountName.takeIf { it.isNotBlank() },
-                doc.bookingLabel.takeIf { it.isNotBlank() },
-            ).joinToString(" · ")
-            if (details.isNotBlank()) {
-                Text(details, style = MaterialTheme.typography.bodySmall)
-            }
-            if (!doc.isLinkReceipt) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = { onMarkSeen(listOf(doc.id), !doc.seen) }) {
-                        Text(if (doc.seen) "Als ungelesen" else "Als gelesen")
+                val details = listOfNotNull(
+                    doc.originLabel,
+                    doc.docType.takeIf { it.isNotBlank() },
+                    doc.docDate.takeIf { it.isNotBlank() },
+                    doc.accountName.takeIf { it.isNotBlank() },
+                    doc.bookingLabel.takeIf { it.isNotBlank() },
+                ).joinToString(" · ")
+                if (details.isNotBlank()) {
+                    Text(details, style = MaterialTheme.typography.bodySmall)
+                }
+                if (!doc.isLinkReceipt) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { onMarkSeen(listOf(doc.id), !doc.seen) }) {
+                            Text(if (doc.seen) "Als ungelesen" else "Als gelesen")
+                        }
                     }
                 }
             }

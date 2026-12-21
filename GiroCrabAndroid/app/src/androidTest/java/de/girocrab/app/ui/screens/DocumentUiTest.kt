@@ -9,12 +9,18 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import de.girocrab.app.model.Account
+import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.AppUiState
+import de.girocrab.app.model.Booking
 import de.girocrab.app.model.DocumentFilter
 import de.girocrab.app.model.DocumentInfo
+import de.girocrab.app.model.VaultSnapshot
 import de.girocrab.app.model.VaultState
+import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -154,8 +160,93 @@ class DocumentUiTest {
     }
 
     @Test
-    fun theEntryShowsTheUnseenBadge() {
+    fun multiSelectionAssignsAccountLinksBookingUnlinksDeletesWithDialogAndStartsImport() {
+        val imported = mutableListOf<Unit>()
+        val deleted = mutableListOf<List<Long>>()
+        val linked = mutableListOf<Pair<List<Long>, Long>>()
+        val unlinked = mutableListOf<List<Long>>()
+        val assigned = mutableListOf<Pair<List<Long>, Long?>>()
+        val account = Account(
+            id = "7",
+            groupId = "g1",
+            bankName = "Testbank",
+            name = "Testkonto",
+            iban = null,
+            kind = AccountKind.Giro,
+            balanceCents = 0L,
+        )
+        val booking = Booking(
+            id = "99",
+            accountId = "7",
+            bookingDate = LocalDate.of(2026, 12, 18),
+            amountCents = -500L,
+            counterparty = "REWE",
+            purpose = "Einkauf",
+        )
+        val state = AppUiState(
+            vaultState = VaultState.Own,
+            documents = listOf(
+                doc(1L, "Erster Beleg"),
+                doc(2L, "Zweiter Beleg"),
+                doc(3L, "Dritter Beleg", seen = true),
+            ),
+            data = VaultSnapshot(accounts = listOf(account), bookings = listOf(booking)),
+            documentAccountIds = listOf(7L),
+        )
         compose.setContent {
+            MaterialTheme {
+                DocumentsScreen(
+                    state = state,
+                    onLoad = {},
+                    onMarkSeen = { _, _ -> },
+                    onMarkAllSeen = {},
+                    onOpen = {},
+                    onImport = { imported += Unit },
+                    onLinkDocuments = { ids, bookingId -> linked += ids to bookingId },
+                    onUnlinkDocuments = { ids -> unlinked += ids },
+                    onSetAccount = { ids, accountId -> assigned += ids to accountId },
+                    onDeleteDocuments = { ids -> deleted += ids },
+                )
+            }
+        }
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("document-import").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals("der Import-Einstieg meldet sich", 1, imported.size)
+
+        compose.onNodeWithTag("document-select-1").performScrollTo().performClick()
+        compose.onNodeWithTag("document-select-2").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("2 ausgewählt").assertExists()
+
+        compose.onNodeWithTag("document-unlink").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals("Zuordnung aufheben nimmt die Auswahl", listOf(listOf(1L, 2L)), unlinked)
+
+        compose.onNodeWithTag("document-set-account").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("document-account-7").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(listOf(1L, 2L) to 7L), assigned)
+
+        compose.onNodeWithTag("document-set-booking").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("document-booking-99").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(listOf(1L, 2L) to 99L), linked)
+
+        compose.onNodeWithTag("document-delete").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("2 Belege werden unwiderruflich gelöscht.").assertExists()
+        assertEquals("vor der Bestätigung wird nichts gelöscht", 0, deleted.size)
+        compose.onNodeWithTag("document-delete-confirm").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(listOf(1L, 2L)), deleted)
+    }
+
+    @Test
+    fun theEntryShowsTheUnseenBadge() {        compose.setContent {
             MaterialTheme {
                 Column {
                     DocumentsEntryRow(unseen = 3, onClick = {})

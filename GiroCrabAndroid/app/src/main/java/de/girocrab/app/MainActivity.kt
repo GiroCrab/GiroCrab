@@ -354,6 +354,42 @@ fun GiroCrabRoot(
         }
     }
 
+    // 4.1b: SAF-Import für Dokumente. Die gewählte Datei wird wie beim Backup in `cacheDir`
+    // zwischengespeichert; das ViewModel liest die Bytes im IO-Thread und legt sie im Kern ab.
+    val documentImportGeneration = remember { java.util.concurrent.atomic.AtomicInteger(0) }
+    val pickDocument = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val mine = documentImportGeneration.incrementAndGet()
+        scope.launch {
+            val target = runCatching { File.createTempFile("beleg-", ".import", context.cacheDir) }
+                .getOrElse {
+                    vm.setNotice("Im Zwischenspeicher ließ sich keine Datei anlegen.")
+                    return@launch
+                }
+            var handedOff = false
+            try {
+                val name = withContext(Dispatchers.IO) { documentName(context, uri) }
+                val copied = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            target.outputStream().use { output -> input.copyTo(output) }
+                        } ?: error("no stream")
+                    }.isSuccess
+                }
+                // Another selection was made while this one copied: its result wins, this one goes.
+                if (mine != documentImportGeneration.get()) return@launch
+                if (copied) {
+                    handedOff = true
+                    vm.importDocument(name, target.path)
+                } else {
+                    vm.setNotice("Die gewählte Datei ließ sich nicht lesen.")
+                }
+            } finally {
+                if (!handedOff) target.delete()
+            }
+        }
+    }
+
     if (state.loading && state.vaultState == VaultState.Locked) {
         Box(Modifier.fillMaxSize())
         return
@@ -559,6 +595,14 @@ fun GiroCrabRoot(
                                 onMarkAllSeen = vm::markAllDocumentsSeen,
                                 onOpen = { vm.openDocument(context, it) },
                                 onBack = { showDocuments = false },
+                                onImport = {
+                                    runCatching { pickDocument.launch("*/*") }
+                                        .onFailure { vm.setNotice("Keine Dateiauswahl verfügbar.") }
+                                },
+                                onLinkDocuments = vm::linkDocuments,
+                                onUnlinkDocuments = vm::unlinkDocuments,
+                                onSetAccount = vm::setDocumentsAccount,
+                                onDeleteDocuments = vm::deleteDocuments,
                             )
                         } else SettingsScreen(
                             state = state,
@@ -1150,4 +1194,25 @@ private fun describe(result: UnlockResult): String? = when (result) {
     UnlockResult.SoftReleased -> null
     UnlockResult.Unavailable -> "Entsperren ist auf diesem Gerät nicht verfügbar."
     is UnlockResult.Refused -> result.message ?: "Entsperren abgebrochen."
+}
+
+/** Anzeigename einer SAF-Datei; ohne Spalte bleibt der letzte Pfadteil. */
+private fun documentName(context: android.content.Context, uri: android.net.Uri): String {
+    runCatching {
+        context.contentResolver.query(
+            uri,
+            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) {
+                    cursor.getString(index)?.takeIf { it.isNotBlank() }?.let { return it }
+                }
+            }
+        }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "beleg"
 }

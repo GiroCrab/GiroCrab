@@ -190,6 +190,55 @@ interface OwnVault : AutoCloseable {
     /** Konten, die der Verbindungsfilter zählt (`Vault::document_connection_account_ids`). */
     fun documentConnectionAccountIds(connectionId: Long): List<Long> = emptyList()
 
+    // ---- Dokumente zuordnen und ablegen (Block 4.1b) ----
+    //
+    // Alles hier schreibt in den Tresor. Ein Fake ohne Kern wirft, statt einen stillen
+    // Erfolg vorzutäuschen — die Oberfläche zeigt sonst eine Änderung, die es nie gab.
+
+    /** Hängt einen Beleg an eine Buchung (`Vault::attach_document_to_booking`) und liefert die Id. */
+    fun attachDocumentToBooking(bookingId: Long, fileName: String, bytes: ByteArray): Long =
+        throw UnsupportedOperationException("attachDocumentToBooking läuft hier nicht über den Kern")
+
+    /**
+     * Legt ein Dokument ohne Buchung an einem Konto ab (`Vault::attach_document_to_account`)
+     * und liefert seine Id. [title] ist der angezeigte Titel, [docType] die Dokumentart.
+     */
+    fun attachDocumentToAccount(
+        accountId: Long,
+        title: String,
+        fileName: String,
+        bytes: ByteArray,
+        docType: String,
+    ): Long = throw UnsupportedOperationException(
+        "attachDocumentToAccount läuft hier nicht über den Kern",
+    )
+
+    /** Verknüpft ein Dokument mit einer Buchung oder hebt die Zuordnung auf (`Vault::link_document`). */
+    fun linkDocument(docId: Long, bookingId: Long?): Unit =
+        throw UnsupportedOperationException("linkDocument läuft hier nicht über den Kern")
+
+    /** Ordnet ein Dokument einem Konto zu; `null` = ohne Konto (`Vault::set_document_account`). */
+    fun setDocumentAccount(docId: Long, accountId: Long?): Unit =
+        throw UnsupportedOperationException("setDocumentAccount läuft hier nicht über den Kern")
+
+    /** Löscht ein gespeichertes Dokument (`Vault::delete_document`). */
+    fun deleteDocument(docId: Long): Unit =
+        throw UnsupportedOperationException("deleteDocument läuft hier nicht über den Kern")
+
+    /**
+     * Ordnet eine Datei automatisch einer Buchung zu, wahlweise nur innerhalb eines Kontos
+     * (`Vault::auto_match_document_for_account`). Liefert die kernbeschriebene Zusammenfassung
+     * oder `null`, wenn kein Umsatz passt — die Datei bleibt dann in „Belege & Postbox“.
+     */
+    fun autoMatchDocumentForAccount(
+        fileName: String,
+        bytes: ByteArray,
+        textHint: String?,
+        accountId: Long?,
+    ): String? = throw UnsupportedOperationException(
+        "autoMatchDocumentForAccount läuft hier nicht über den Kern",
+    )
+
     fun setMerchantRecognitionEnabled(enabled: Boolean): Unit {
         throw UnsupportedOperationException("setMerchantRecognitionEnabled läuft hier nicht über den Kern")
     }
@@ -1386,6 +1435,60 @@ class NativeVaultOpener {
                         )
                 }
                 ?: throw IllegalStateException("documentConnectionAccountIds did not return a list")
+
+        override fun attachDocumentToBooking(
+            bookingId: Long,
+            fileName: String,
+            bytes: ByteArray,
+        ): Long {
+            val raw = callWith("attachDocumentToBooking", bookingId, fileName, bytes)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("attachDocumentToBooking did not return an id")
+        }
+
+        override fun attachDocumentToAccount(
+            accountId: Long,
+            title: String,
+            fileName: String,
+            bytes: ByteArray,
+            docType: String,
+        ): Long {
+            val raw = callWith(
+                "attachDocumentToAccount",
+                accountId,
+                title,
+                fileName,
+                bytes,
+                docType,
+            )
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("attachDocumentToAccount did not return an id")
+        }
+
+        override fun linkDocument(docId: Long, bookingId: Long?) {
+            callWith("linkDocument", docId, bookingId)
+        }
+
+        override fun setDocumentAccount(docId: Long, accountId: Long?) {
+            callWith("setDocumentAccount", docId, accountId)
+        }
+
+        override fun deleteDocument(docId: Long) {
+            callWith("deleteDocument", docId)
+        }
+
+        override fun autoMatchDocumentForAccount(
+            fileName: String,
+            bytes: ByteArray,
+            textHint: String?,
+            accountId: Long?,
+        ): String? = callWith(
+            "autoMatchDocumentForAccount",
+            fileName,
+            bytes,
+            textHint,
+            accountId,
+        ) as? String
 
         @Suppress("UNCHECKED_CAST")
         override fun listSettings(): List<CoreSettingEntry> =

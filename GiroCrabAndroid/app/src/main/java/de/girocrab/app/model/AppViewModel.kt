@@ -1439,6 +1439,139 @@ class AppViewModel(
         )
     }
 
+    // ---- Dokumente zuordnen und ablegen (Block 4.1b) ----
+
+    /**
+     * Führt einen Dokument-Schreibzugriff aus und liest die Liste mit demselben Filter neu.
+     * Nichts wird optimistisch geändert; der Kern ist die Wahrheit. Auch nach einem Fehler wird
+     * neu gelesen, weil ein Mehrfachzugriff schon vorher geschriebene Dokumente haben kann.
+     */
+    private fun queueDocumentWrite(what: String, write: (OwnVault) -> Unit) {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) return
+        lastWrite = viewModelScope.launch {
+            runWrite(what, vault, write = write)
+            loadDocuments(documentFilter)
+        }
+    }
+
+    /**
+     * Mehrere Dokumente einzeln ändern: ein Fehler hält die übrigen nicht auf, der erste wird
+     * danach gemeldet (wie iOS `changeDocuments`). Der Reload folgt in [queueDocumentWrite].
+     */
+    private fun queueDocumentBatch(what: String, docIds: List<Long>, change: (OwnVault, Long) -> Unit) {
+        if (docIds.isEmpty()) return
+        queueDocumentWrite(what) { v ->
+            var failure: Throwable? = null
+            for (id in docIds) {
+                try {
+                    change(v, id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (failure == null) failure = e
+                }
+            }
+            failure?.let { throw it }
+        }
+    }
+
+    /** 4.1b: Hängt einen Beleg an eine Buchung (`attach_document_to_booking`), danach neu lesen. */
+    fun attachDocumentToBooking(bookingId: Long, fileName: String, bytes: ByteArray) {
+        queueDocumentWrite("Beleg an Buchung anhängen") { v ->
+            v.attachDocumentToBooking(bookingId, fileName, bytes)
+        }
+    }
+
+    /** 4.1b: Legt ein Dokument ohne Buchung an einem Konto ab (`attach_document_to_account`). */
+    fun attachDocumentToAccount(
+        accountId: Long,
+        title: String,
+        fileName: String,
+        bytes: ByteArray,
+        docType: String,
+    ) {
+        queueDocumentWrite("Dokument am Konto ablegen") { v ->
+            v.attachDocumentToAccount(accountId, title, fileName, bytes, docType)
+        }
+    }
+
+    /** 4.1b: Verknüpft ein Dokument mit einer Buchung oder hebt die Zuordnung auf. */
+    fun linkDocument(docId: Long, bookingId: Long?) {
+        queueDocumentWrite(if (bookingId == null) "Zuordnung aufheben" else "Dokument zuordnen") { v ->
+            v.linkDocument(docId, bookingId)
+        }
+    }
+
+    /** 4.1b: Ordnet mehrere Dokumente einer Buchung zu. */
+    fun linkDocuments(docIds: List<Long>, bookingId: Long) {
+        queueDocumentBatch("Dokumente zuordnen", docIds) { v, id -> v.linkDocument(id, bookingId) }
+    }
+
+    /** 4.1b: Hebt die Buchungszuordnung mehrerer Dokumente auf. */
+    fun unlinkDocuments(docIds: List<Long>) {
+        queueDocumentBatch("Zuordnung aufheben", docIds) { v, id -> v.linkDocument(id, null) }
+    }
+
+    /** 4.1b: Ordnet ein Dokument einem Konto zu oder nimmt die Konto-Zuordnung weg. */
+    fun setDocumentAccount(docId: Long, accountId: Long?) {
+        queueDocumentWrite(if (accountId == null) "Konto-Zuordnung aufheben" else "Dokument einem Konto zuordnen") { v ->
+            v.setDocumentAccount(docId, accountId)
+        }
+    }
+
+    /** 4.1b: Ordnet mehrere Dokumente einem Konto zu (`null` = ohne Konto). */
+    fun setDocumentsAccount(docIds: List<Long>, accountId: Long?) {
+        queueDocumentBatch(
+            if (accountId == null) "Konto-Zuordnung aufheben" else "Dokumente einem Konto zuordnen",
+            docIds,
+        ) { v, id -> v.setDocumentAccount(id, accountId) }
+    }
+
+    /** 4.1b: Löscht ein gespeichertes Dokument (`delete_document`). */
+    fun deleteDocument(docId: Long) {
+        queueDocumentWrite("Dokument löschen") { v -> v.deleteDocument(docId) }
+    }
+
+    /** 4.1b: Löscht mehrere Dokumente; ein Fehler hält die übrigen nicht auf. */
+    fun deleteDocuments(docIds: List<Long>) {
+        queueDocumentBatch("Dokumente löschen", docIds) { v, id -> v.deleteDocument(id) }
+    }
+
+    /**
+     * 4.1b: Legt eine über SAF gewählte Datei ab. Die Bytes liegen bereits im Zwischenspeicher
+     * (`cacheDir`), werden hier im IO-Thread gelesen und an den Kern gereicht. Der Kern ordnet
+     * die Datei automatisch zu — im gewählten Konto (`documentFilter.accountId` bzw. [accountId]),
+     * sonst über alle Konten; ohne Treffer bleibt sie in „Belege & Postbox“. Danach wird neu
+     * gelesen, der Zwischenspeicher gelöscht und die Kern-Zusammenfassung als Hinweis gezeigt.
+     */
+    fun importDocument(fileName: String, stagedPath: String, accountId: Long? = null) {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            runCatching { File(stagedPath).delete() }
+            return
+        }
+        val targetAccount = accountId ?: documentFilter.accountId
+        lastWrite = viewModelScope.launch {
+            var summary: String? = null
+            val outcome = runWrite("Beleg ablegen", vault) { v ->
+                val bytes = File(stagedPath).readBytes()
+                summary = v.autoMatchDocumentForAccount(fileName, bytes, null, targetAccount)
+            }
+            withContext(Dispatchers.IO) { runCatching { File(stagedPath).delete() } }
+            if (outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot) {
+                val message = summary?.let { "Beleg zugeordnet: $it" }
+                    ?: if (targetAccount != null) {
+                        "Kein passender Umsatz gefunden – beim Konto abgelegt"
+                    } else {
+                        "Kein passender Umsatz gefunden – in „Belege & Postbox“ abgelegt"
+                    }
+                _state.update { it.copy(notice = message) }
+            }
+            loadDocuments(documentFilter)
+        }
+    }
+
     /**
      * 4.1a: Schreibt die Bytes eines gespeicherten Dokuments im IO-Thread in `cacheDir/documents`
      * und öffnet die Datei über [FileProvider] mit `ACTION_VIEW`. Die Bytes bleiben in der
