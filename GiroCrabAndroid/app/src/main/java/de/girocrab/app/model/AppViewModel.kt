@@ -1883,9 +1883,9 @@ class AppViewModel(
     }
 
     /**
-     * Legt ein neues Offline-Konto im eigenen Tresor an (`create_offline_account`, optional
-     * `set_account_note`; gespiegelt an iOS `OfflineAccountsUI.swift`: nur im eigenen Tresor,
-     * nicht in der Demo).
+     * Legt ein neues Offline-Konto im eigenen Tresor an (`create_offline_account` bzw.
+     * `create_offline_loan` für Darlehen, optional `set_account_note`; gespiegelt an iOS
+     * `OfflineAccountsUI.swift`: nur im eigenen Tresor, nicht in der Demo).
      */
     fun createOfflineAccount(
         name: String,
@@ -1893,18 +1893,25 @@ class AppViewModel(
         currency: String,
         openingCents: Long,
         note: String = "",
+        loanOriginalCents: Long? = null,
     ) {
         if (_state.value.vaultState != VaultState.Own) return
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return
-        val cleanCurrency = currency.trim().uppercase().ifEmpty { "EUR" }
+        val cleanCurrency = currency.trim().uppercase(java.util.Locale.ROOT).ifEmpty { "EUR" }
         val cleanNote = note.trim()
         writeThrough(
             "Offline-Konto anlegen",
             local = { it },
             reloadOnFailedWrite = true,
         ) { v ->
-            val id = v.createOfflineAccount(cleanName, coreKind, cleanCurrency, openingCents)
+            val id = if (coreKind == "LOAN") {
+                val original = loanOriginalCents
+                    ?: throw IllegalArgumentException("Ursprünglicher Kreditbetrag fehlt")
+                v.createOfflineLoan(cleanName, cleanCurrency, original, openingCents)
+            } else {
+                v.createOfflineAccount(cleanName, coreKind, cleanCurrency, openingCents)
+            }
             try {
                 if (cleanNote.isNotEmpty()) {
                     v.setAccountNote(id, cleanNote)

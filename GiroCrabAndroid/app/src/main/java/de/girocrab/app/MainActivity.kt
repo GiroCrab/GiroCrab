@@ -669,8 +669,15 @@ fun GiroCrabRoot(
                 OfflineAccountSheet(
                     masked = state.privacyMode,
                     saving = state.saving,
-                    onCreate = { name, kind, currency, openingCents, note ->
-                        vm.createOfflineAccount(name, kind.coreKind, currency, openingCents, note)
+                    onCreate = { submission ->
+                        vm.createOfflineAccount(
+                            name = submission.name,
+                            coreKind = submission.kind.coreKind,
+                            currency = submission.currency,
+                            openingCents = submission.openingCents,
+                            note = submission.note,
+                            loanOriginalCents = submission.loanOriginalCents,
+                        )
                         showNewOfflineAccount = false
                     },
                     onDismiss = { showNewOfflineAccount = false },
