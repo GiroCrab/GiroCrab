@@ -308,6 +308,10 @@ data class Booking(
     val cleanPurpose: String = "",
     /** Händlername aus der Kern-Erkennung; iOS benennt die Zeile daraus. */
     val merchantName: String = "",
+    /** Stabiler Händlerschlüssel (`merchant.key`), Eingabe für `merchant_history`. */
+    val merchantKey: String = "",
+    /** Domain des Händlers (`merchant.domain`), leer wenn unbekannt. */
+    val merchantDomain: String = "",
     /** Zahlungsart des Kerns; die iOS-Zweckzeile unterdrückt Wiederholungen davon. */
     val paymentMethod: String = "",
     val reference: String? = null,
@@ -344,6 +348,29 @@ enum class TransferCause {
     LoanOutsideView,
     TextHint,
 }
+
+/**
+ * Eine Seite der Händler-Historie (`MerchantStats`): Anzahl, Summe in Cent, Durchschnitt und
+ * Zeitraum (erste/letzte Buchung). Beträge sind Cent-Longs.
+ */
+data class MerchantTally(
+    val key: String = "",
+    val name: String = "",
+    val count: Int = 0,
+    val totalCents: Long = 0,
+    val averageCents: Long = 0,
+    val firstDate: String = "",
+    val lastDate: String = "",
+)
+
+/**
+ * Händler-Historie einer Buchung (`merchant_history`): über alle Konten und über das eigene Konto
+ * der Buchung, in einem Kernlauf berechnet (#591).
+ */
+data class MerchantHistory(
+    val all: MerchantTally = MerchantTally(),
+    val account: MerchantTally = MerchantTally(),
+)
 
 /**
  * The loaded account whose IBAN matches [iban], ignoring spaces.

@@ -1,6 +1,9 @@
 package de.girocrab.app.ui.screens
 
 import de.girocrab.app.model.Booking
+import de.girocrab.app.model.MerchantTally
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
@@ -52,3 +55,24 @@ fun bookingPurposeLine(booking: Booking): String {
 
 private fun normalized(value: String): String =
     value.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+
+// ---- 4.8a: Händler-Historie (iOS `MerchantHistoryCard.statsRows`) ----
+
+private val HistoryDate: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("d. MMMM yyyy", Locale.GERMANY)
+
+/** Datum der Händler-Historie im langen deutschen Format; ein unlesbares Datum bleibt stehen. */
+fun merchantHistoryDate(iso: String): String =
+    runCatching { LocalDate.parse(iso).format(HistoryDate) }.getOrDefault(iso)
+
+/** Zeitraum der Händler-Historie: „Seit … · zuletzt …“ wie in iOS; leer heißt „–“. */
+fun merchantHistoryPeriod(stats: MerchantTally): String {
+    val first = stats.firstDate.takeIf { it.isNotBlank() }?.let(::merchantHistoryDate)
+    val last = stats.lastDate.takeIf { it.isNotBlank() }?.let(::merchantHistoryDate)
+    return when {
+        first != null && last != null -> "Seit $first · zuletzt $last"
+        first != null -> "Seit $first"
+        last != null -> "Zuletzt $last"
+        else -> "–"
+    }
+}

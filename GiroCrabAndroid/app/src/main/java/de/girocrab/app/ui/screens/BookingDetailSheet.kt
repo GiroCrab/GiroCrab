@@ -68,6 +68,9 @@ import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.AppViewModel
 import de.girocrab.app.model.Booking
+import de.girocrab.app.model.MerchantHistory
+import de.girocrab.app.model.MerchantHistoryState
+import de.girocrab.app.model.MerchantTally
 import de.girocrab.app.model.TransferCause
 import de.girocrab.app.model.Category
 import de.girocrab.app.model.SplitPart
@@ -357,6 +360,18 @@ fun BookingDetailSheet(
                 }
             }
 
+            // 4.8a: Händler-Historie aus dem Kern (`merchant_history`) statt lokaler Zählung.
+            state.merchantHistory
+                ?.takeIf { it.bookingId == booking.id && it.merchantKey == booking.merchantKey }
+                ?.let { historyState ->
+                    MerchantHistorySection(
+                        state = historyState,
+                        booking = booking,
+                        masked = masked,
+                        currency = booking.currency,
+                    )
+                }
+
             HorizontalDivider()
 
             CategorySuggestion(booking, state, chooseCategory)
@@ -457,29 +472,113 @@ fun BookingDetailSheet(
     }
 }
 
-/** #832: suggest a category from earlier bookings of the same merchant / similar text. */
+/** #832: suggest a category from earlier bookings with a similar purpose text. */
 @Composable
-private fun CategorySuggestion(booking: Booking, state: AppUiState, onApply: (String) -> Unit) {
+fun CategorySuggestion(booking: Booking, state: AppUiState, onApply: (String) -> Unit) {
     if (booking.categoryId != null) return
     val all = state.data.bookings
-    val cp = booking.counterparty.trim().lowercase()
-    val sameMerchant = if (cp.isEmpty()) emptyList() else
-        all.filter { it.id != booking.id && it.categoryId != null && it.counterparty.trim().lowercase() == cp }
-    val (pool, reason) = if (sameMerchant.isNotEmpty()) {
-        sameMerchant to "Wie ${sameMerchant.size} frühere Buchungen dieses Händlers"
-    } else {
-        val words = booking.purpose.lowercase().split(Regex("\\W+")).filter { it.length >= 4 }.toSet()
-        val similar = if (words.isEmpty()) emptyList() else all.filter { o ->
-            o.id != booking.id && o.categoryId != null &&
-                o.purpose.lowercase().split(Regex("\\W+")).any { it in words }
-        }
-        similar to "Wie ${similar.size} Buchungen mit ähnlichem Text"
+    // Die lokale Händler-Zählung ist durch die Kern-Historie ersetzt (4.8a); hier bleibt nur
+    // die Ähnlichkeit im Verwendungszweck.
+    val words = booking.purpose.lowercase().split(Regex("\\W+")).filter { it.length >= 4 }.toSet()
+    val similar = if (words.isEmpty()) emptyList() else all.filter { o ->
+        o.id != booking.id && o.categoryId != null &&
+            o.purpose.lowercase().split(Regex("\\W+")).any { it in words }
     }
-    val best = pool.groupingBy { it.categoryId!! }.eachCount().maxByOrNull { it.value }?.key ?: return
+    if (similar.isEmpty()) return
+    val best = similar.groupingBy { it.categoryId!! }.eachCount().maxByOrNull { it.value }?.key ?: return
     val name = state.data.categories.firstOrNull { it.id == best }?.name ?: return
     Column {
         AssistChip(onClick = { onApply(best) }, label = { Text("⟲ Vorschlag übernehmen: $name") })
-        Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            "Wie ${similar.size} Buchungen mit ähnlichem Text",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * 4.8a: Händler-Historie aus dem Kern (`MerchantHistoryCard` in iOS): Anzahl, Summe, Ø Betrag und
+ * Zeitraum über alle Konten; hat das eigene Konto weniger Buchungen, steht es zusätzlich darunter.
+ * Beträge maskiert [masked] wie anderswo im Datenschutzmodus.
+ */
+@Composable
+fun MerchantHistoryCard(
+    history: MerchantHistory,
+    masked: Boolean,
+    currency: String = "EUR",
+    merchantDomain: String = "",
+) {
+    val all = history.all
+    val own = history.account
+    // iOS zeigt die Kontohistorie nur, wenn sie weniger Buchungen hat als alle Konten.
+    val showOwn = own.count > 0 && own.count < all.count
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Händler-Historie", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            if (all.name.isNotBlank()) {
+                Text(if (masked) "••••••" else all.name, style = MaterialTheme.typography.bodyMedium)
+            }
+            if (merchantDomain.isNotBlank()) {
+                Text(
+                    if (masked) "••••••" else merchantDomain,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            HistoryRows("Alle Konten", all, masked, currency)
+            if (showOwn) {
+                HorizontalDivider()
+                HistoryRows("Dieses Konto", own, masked, currency)
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryRows(label: String, stats: MerchantTally, masked: Boolean, currency: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        DetailRow("Buchungen", "${stats.count}×")
+        DetailRow("Summe", formatMoney(stats.totalCents, currency, masked))
+        DetailRow("Ø Betrag", formatMoney(stats.averageCents, currency, masked))
+        DetailRow("Zeitraum", merchantHistoryPeriod(stats))
+    }
+}
+
+@Composable
+private fun MerchantHistorySection(
+    state: MerchantHistoryState,
+    booking: Booking,
+    masked: Boolean,
+    currency: String,
+) {
+    val history = state.history
+    when {
+        history != null -> MerchantHistoryCard(
+            history = history,
+            masked = masked,
+            currency = currency,
+            merchantDomain = booking.merchantDomain,
+        )
+        state.error != null -> Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Händler-Historie", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (masked) "••••••••" else state.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+        }
+        state.loading -> Text(
+            "Händler-Historie wird geladen …",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        // Ohne Kern (Demo) oder ohne Händlerschlüssel bleibt die Stelle leer — keine erfundene Historie.
     }
 }
 
