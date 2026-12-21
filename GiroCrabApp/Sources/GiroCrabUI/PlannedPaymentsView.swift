@@ -167,42 +167,79 @@ struct PlannedPaymentsView: View {
     }
 }
 
+/// Planned payments and mandates share the booking list's selection and amount colours on Mac.
+struct PaymentRowStyle: ViewModifier {
+    let selected: Bool
+    let palette: ListSelectionPalette
+    var active = true
+
+    var selection: ListSelectionPalette? {
+        #if os(macOS)
+        selected ? palette : nil
+        #else
+        nil
+        #endif
+    }
+
+    var rowOpacity: Double { active || selection != nil ? 1 : 0.65 }
+    var returnWarning: Color { selection?.readable(hex: Theme.negativeSpec.light) ?? Theme.negative }
+
+    func icon(_ name: String) -> some View {
+        let tint = active ? Theme.accent : Theme.tertiary
+        return Image(systemName: name)
+            .foregroundStyle(selection?.primary ?? tint)
+            .frame(width: 36, height: 36)
+            .background(Circle().fill(selection?.tagFill ?? tint.opacity(0.12)))
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(rowOpacity)
+            #if os(macOS)
+            .foregroundStyle(selection?.primary ?? Color.primary)
+            .environment(\.onSelectedBookingRow, selected)
+            .background { if let selection { ListSelectionFill(palette: selection) } }
+            #else
+            .background(selected ? Theme.selection : Color.clear)
+            #endif
+    }
+}
+
 /// One planned payment as a slice of a month card (same look as a booking row).
 private struct PlannedRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.listSelectionPalette) private var palette
     let payment: PlannedPayment
     let isLast: Bool
 
     var body: some View {
         let p = payment
+        let row = PaymentRowStyle(selected: model.selectedPlannedID == p.id, palette: palette)
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
             : AnyLayout(HStackLayout(spacing: 12))
         VStack(spacing: 0) {
             layout {
                 HStack(spacing: 12) {
-                    Image(systemName: p.kindSymbol)
-                        .foregroundStyle(Theme.accent)
-                        .frame(width: 36, height: 36)
-                        .background(Circle().fill(Theme.accent.opacity(0.12)))
+                    row.icon(p.kindSymbol)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(p.counterparty).appFont(.body, weight: .medium).lineLimit(typeSize.isAccessibilitySize ? nil : 1).sensitive()
                         Text(p.purpose.isEmpty ? p.accountName : "\(p.purpose) · \(p.accountName)")
-                            .appFont(.callout).foregroundStyle(Theme.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 1).sensitive()
-                        Text(p.kindText).appFont(.caption).foregroundStyle(Theme.tertiary)
+                            .appFont(.callout).foregroundStyle(RowText.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 1).sensitive()
+                        Text(p.kindText).appFont(.caption).foregroundStyle(RowText.tertiary)
                     }
                 }
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
                 VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
                     AmountLabel(cents: p.amountCents).lineLimit(1).fixedSize()
-                    Text(DateText.medium(p.date)).appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
+                    Text(DateText.medium(p.date)).appFont(.caption, monospacedDigit: true).foregroundStyle(RowText.secondary)
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
             .padding(.horizontal, 14)
             .padding(.vertical, 5)
-            .background(model.selectedPlannedID == p.id ? Theme.selection : Color.clear)
+            .modifier(row)
             .contentShape(Rectangle())
             .onTapGesture {
                 model.selectedPlannedID = p.id
@@ -211,7 +248,7 @@ private struct PlannedRow: View {
                 #endif
             }
             .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(model.selectedPlannedID == p.id ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAddTraits(row.selected ? [.isButton, .isSelected] : .isButton)
             .contextMenu { PlannedActions(payment: p) }
             if !isLast {
                 Rectangle().fill(Theme.border.opacity(0.7)).frame(height: 1).padding(.leading, 64)
