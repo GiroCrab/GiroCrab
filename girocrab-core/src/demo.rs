@@ -788,7 +788,7 @@ const STARTER_BUDGETS: &[(&str, i64)] = &[("Supermarkt", 60000), ("Restaurants &
 /// (#1992): every live row is a starter row (`builtin_role` = name) without an
 /// edit stamp and with the seeded values, and nothing else is live. Also accepts
 /// pre-#3247 vaults that still carry the untouched legacy "Saveback & Round up"
-/// category and starter rule (enabled before step 73 or disabled by step 73 with
+/// category and starter rule (enabled before step 75 or disabled by step 75 with
 /// `updated_ms = 0`). Anything uncertain (custom rows, edits, legacy rows
 /// without provenance) is `false`.
 pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
@@ -857,7 +857,7 @@ pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
         return same_keys(conn, rules, want_rules(starter_rules(), false));
     }
     // Pre-#3247 vaults carry the legacy "Saveback & Round up" category and starter rule
-    // (enabled before step 73, disabled by step 73 with updated_ms = 0); keep treating
+    // (enabled before step 75, disabled by step 75 with updated_ms = 0); keep treating
     // them as untouched so DB import still replaces the starter tree.
     let mut legacy = Vec::with_capacity(starter_rules().len() + 1);
     legacy.push((

@@ -1,0 +1,82 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 98701
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Giro",
+          "external_id": "camt:REF1",
+          "booking_date": "2026-12-01",
+          "value_date": "2026-12-01",
+          "amount_cents": -1299,
+          "counterparty": "Landesbank Hessen-Thueringen",
+          "purpose": "Kartenzahlung girocard 2026-11-30",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 98701
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Giro",
+          "external_id": "camt:REF1",
+          "booking_date": "2026-12-01",
+          "value_date": "2026-12-01",
+          "amount_cents": -1299,
+          "counterparty": "REWE Markt GmbH",
+          "purpose": "Kartenzahlung girocard 2026-11-30",
+          "purpose_code": "",
+          "category": "Lebensmittel › Supermarkt",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 98701
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Giro",
+          "external_id": "camt:REF1",
+          "booking_date": "2026-12-01",
+          "value_date": "2026-12-01",
+          "amount_cents": -1299,
+          "counterparty": "REWE Markt GmbH",
+          "purpose": "Kartenzahlung girocard 2026-11-30",
+          "purpose_code": "",
+          "category": "Lebensmittel › Supermarkt",
+          "flow": "Consumption",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}
