@@ -1139,6 +1139,12 @@ fn english(de: &str) -> Option<&'static str> {
             "The login to the online archive was not approved in the Consorsbank app."
         }
         "Post-Box" => "Post-Box",
+        "Die Liste der Dokumente konnte nicht gelesen werden." => {
+            "The list of documents could not be read."
+        }
+        "{0} von {1} Dokumenten nicht geladen, sie werden beim nächsten Abruf erneut versucht." => {
+            "{0} of {1} documents not downloaded; they are tried again with the next fetch."
+        }
         "Dokument aus der Post-Box" => "Document from the Post-Box",
         "In der ING App freigeben" => "Approve in the ING app",
         "Öffnen Sie die ING App und bestätigen Sie die Anmeldung. GiroCrab lädt danach die Dokumente aus der Post-Box." => {

@@ -107,8 +107,11 @@ pub(crate) struct FintsWithPostbox {
     since: String,
     stage: Stage,
     docs: Vec<RemoteDocument>,
-    /// The PostBox listing worked (even when it held nothing new).
+    /// The PostBox listing worked (even when it held nothing new) and every
+    /// listed document came: only then the PostBox counts as fetched.
     fetched: bool,
+    /// Why the PostBox part did not (fully) work, for the sync's warnings.
+    failure: Option<String>,
 }
 
 impl FintsWithPostbox {
@@ -128,6 +131,7 @@ impl FintsWithPostbox {
             stage: Stage::Rest,
             docs: Vec::new(),
             fetched: false,
+            failure: None,
         }
     }
 
@@ -162,15 +166,22 @@ impl FintsWithPostbox {
                         return Ok(progress(&self.rest.label(), 0, total));
                     }
                 }
-                None => crate::depot_debug::log("postbox: listing failed"),
+                None => {
+                    crate::depot_debug::log("postbox: listing failed");
+                    self.failure =
+                        Some(tr("Die Liste der Dokumente konnte nicht gelesen werden.").into());
+                }
             },
             Ok(Phase::ConfirmPayee(_)) => {
                 crate::depot_debug::log("postbox: unexpected payee check")
             }
-            Err(e) => crate::depot_debug::log(&format!(
-                "postbox: login failed ({})",
-                e.to_string().chars().take(60).collect::<String>()
-            )),
+            Err(e) => {
+                crate::depot_debug::log(&format!(
+                    "postbox: login failed ({})",
+                    e.to_string().chars().take(60).collect::<String>()
+                ));
+                self.failure = Some(e.to_string().chars().take(300).collect());
+            }
         }
         self.start_fints(ctx).await
     }
@@ -193,11 +204,19 @@ impl FintsWithPostbox {
         if *next < entries.len() {
             return Ok(progress(&self.rest.label(), *next, entries.len()));
         }
+        let loaded = self.docs.iter().filter(|d| !d.bytes.is_empty()).count();
         crate::depot_debug::log(&format!(
-            "postbox: {} of {} documents downloaded",
-            self.docs.iter().filter(|d| !d.bytes.is_empty()).count(),
+            "postbox: {loaded} of {} documents downloaded",
             entries.len()
         ));
+        if loaded < entries.len() {
+            // the window must not move past what is missing: the next sync tries again
+            self.fetched = false;
+            self.failure = Some(trf(
+                "{0} von {1} Dokumenten nicht geladen, sie werden beim nächsten Abruf erneut versucht.",
+                &[&(entries.len() - loaded), &entries.len()],
+            ));
+        }
         self.start_fints(ctx).await
     }
 
@@ -229,6 +248,7 @@ fn progress(label: &str, done: usize, total: usize) -> Phase {
 impl BankConnector for FintsWithPostbox {
     async fn begin(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
         self.stage = Stage::Rest;
+        self.failure = None;
         let rest = self.rest.begin(ctx).await;
         self.after_rest(ctx, rest).await
     }
@@ -277,6 +297,10 @@ impl BankConnector for FintsWithPostbox {
         ));
         out.documents.extend(docs);
         out.postbox_fetched = self.fetched;
+        if let Some(why) = self.failure.take() {
+            out.warnings
+                .push(trf("{0}: {1}", &[&self.rest.label(), &why]));
+        }
         Ok(out)
     }
 
@@ -804,6 +828,13 @@ mod tests {
         let out = w.fetch(&c).await.unwrap();
         assert!(!out.postbox_fetched, "the PostBox stays due");
         assert!(out.documents.is_empty());
+        // the reason reaches the sync's warnings, not only the debug log
+        assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+        assert!(
+            out.warnings[0].contains("invalid client"),
+            "{}",
+            out.warnings[0]
+        );
         assert_eq!(out.accounts.len(), 4);
         assert_eq!(
             *log.lock().unwrap(),
@@ -860,6 +891,10 @@ mod tests {
             out.documents[1].account_ref, "",
             "no hint and two Girokonten: no account"
         );
+        // the missing document keeps the PostBox due, and the sync says so
+        assert!(!out.postbox_fetched, "the window must not move past it");
+        assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+        assert!(out.warnings[0].contains("1 von 2"), "{}", out.warnings[0]);
     }
 
     #[tokio::test]

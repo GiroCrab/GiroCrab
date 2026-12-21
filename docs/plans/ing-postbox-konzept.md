@@ -1,6 +1,6 @@
 # Konzept: Kontoauszüge aus der ING-Post-Box
 
-Status: **umgesetzt, Test mit echtem Zugang steht aus** (`girocrab-core/src/connectors/ing_postbox.rs`, #1465) · Bezug: [Dokumentenabruf-Konzept](dokumentenabruf-konzept.md)\
+Status: **umgesetzt, Test mit echtem Zugang steht aus** (`girocrab-core/src/connectors/ing_postbox.rs`, #1465) · Bezug: Dokumentenabruf-Konzept (Diskussion #2321)\
 Grundlage: ein Abrufprotokoll eines Web-Abrufs der ING-Post-Box (Dezember 2026) und der vorhandene Code
 (`opel.rs`, `comdirect_postbox.rs`). Nicht gegen die echte Bank gebaut oder getestet. Alle Namen, Nummern und Werte
 unten sind Platzhalter.

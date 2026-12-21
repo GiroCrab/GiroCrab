@@ -343,11 +343,50 @@ async fn live() {
 fn page_shape_keeps_structure_but_no_values() {
     let shape = page_shape(APPROVAL_PAGE);
     assert!(shape.contains("Log-in bestätigen"), "{shape}");
-    assert!(shape.contains("auth-userInteraction-status"), "{shape}");
+    assert!(shape.contains("./login?x=…"), "{shape}");
+    assert!(
+        !shape.contains("userInteraction"),
+        "no value material: {shape}"
+    );
     let shape = page_shape(
         r#"<form id="f"><input name="view:alias:alias" value="1234567890"></form><script>x("./login?x=SECRETVALUE")</script>"#,
     );
     assert!(shape.contains("view:alias:alias"), "{shape}");
     assert!(!shape.contains("1234567890"), "{shape}");
     assert!(!shape.contains("SECRETVALUE"), "{shape}");
+}
+
+#[test]
+fn a_settlement_naming_depot_and_clearing_account_goes_to_the_depot() {
+    let giro = account(
+        AccountKind::Checking,
+        "1234567890",
+        "DE00500105171234567890",
+    );
+    let depot = account(AccountKind::Brokerage, "9876543210", "");
+    let accounts = [&giro, &depot];
+    let html = r#"<tr class="ibbr-table-row"><td>Abrechnung</td><td>Wertpapierabrechnung Depot 9876543210 Verrechnungskonto 1234567890</td><td>03.12.2026</td><td><a href="./postbox?x=dl">Download</a></td></tr>"#;
+    let row = &parse_rows(html)[0];
+    let mut source = IngPostbox::new(HashSet::new());
+    let e = entry(row, 0);
+    let d = stub(&e).unwrap();
+    source.listed.insert(d.source_url.clone(), e);
+    assert_eq!(
+        source
+            .assign(&d, &accounts)
+            .map(|a| a.external_ref.as_str()),
+        Some("ref-9876543210")
+    );
+}
+
+#[test]
+fn downloads_stop_once_the_sync_is_cancelled() {
+    let mut source = IngPostbox::new(HashSet::new());
+    source.cancelled.set();
+    let rows = parse_rows(POSTBOX_PAGE);
+    let e = entry(&rows[0], 0);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    assert!(rt.block_on(source.download(&e)).is_none());
 }

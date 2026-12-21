@@ -505,6 +505,8 @@ pub(crate) struct IngPostbox {
     current_box: Option<usize>,
     links: HashMap<String, Url>,
     overview: String,
+    /// Set once the user cancels the sync: no further download (each marks a document read).
+    cancelled: super::CancelFlag,
     logged_in: bool,
 }
 
@@ -524,6 +526,7 @@ impl IngPostbox {
             current_box: None,
             links: HashMap::new(),
             overview: String::new(),
+            cancelled: Default::default(),
             logged_in: false,
         }
     }
@@ -765,31 +768,38 @@ impl IngPostbox {
             return Err(unknown_page());
         }
         let mut rows = parse_rows(&html);
-        if let Some((name, id, options)) = range_select(&html)
-            && let Some(value) = range_for(since, crate::dates::today(), &options)
-            && let Some(ajax) = ajax_url_for(&html, &id)
-        {
+        // The page shows its default period. Without the period that covers `since` the
+        // listing would be incomplete and still count as done: then it fails instead,
+        // and the Post-Box stays due.
+        if let Some((name, id, options)) = range_select(&html) {
+            let incomplete = |why: String| {
+                Self::log(&format!("range not set ({why})"));
+                CoreError::Protocol {
+                    message: "ing postbox: period not set".into(),
+                }
+            };
+            let value = range_for(since, crate::dates::today(), &options)
+                .ok_or_else(|| incomplete("no matching option".into()))?;
+            let ajax = ajax_url_for(&html, &id).ok_or_else(|| incomplete("no Ajax URL".into()))?;
             let ajax = self.resolve(&ajax)?;
             let form = [(name, value.clone())];
-            match self
+            let a = self
                 .send(Method::POST, ajax, Some(&form), Some(&wicket_base(&url)))
                 .await
-            {
-                Ok(a) if a.status == 200 => {
-                    let fragment = ajax_components(&a.html());
-                    let updated = parse_rows(&fragment);
-                    Self::log(&format!(
-                        "range {value}: {} rows (page had {})",
-                        updated.len(),
-                        rows.len()
-                    ));
-                    if !updated.is_empty() || !fragment.is_empty() {
-                        rows = updated;
-                    }
-                }
-                Ok(a) => Self::log(&format!("range {value} HTTP {}", a.status)),
-                Err(_) => Self::log(&format!("range {value} request failed")),
+                .map_err(|_| incomplete(format!("{value} request failed")))?;
+            let fragment = ajax_components(&a.html());
+            if a.status != 200 || fragment.is_empty() {
+                return Err(incomplete(format!("{value} HTTP {}", a.status)));
             }
+            let updated = parse_rows(&fragment);
+            Self::log(&format!(
+                "range {value}: {} rows (page had {})",
+                updated.len(),
+                rows.len()
+            ));
+            rows = updated;
+        } else {
+            Self::log("no period select: the page's rows are the listing");
         }
         self.current_box = Some(boxno);
         self.links.clear();
@@ -903,19 +913,7 @@ fn page_shape(html: &str) -> String {
                     .filter(|c| c.is_ascii_alphanumeric() || "-_.:".contains(*c))
                     .take(80)
                     .collect();
-                // a Wicket path in the value (`3-1.0-auth-userInteraction-status`): only its words
-                let words: Vec<&str> = v
-                    .split(|c: char| !c.is_ascii_alphabetic())
-                    .filter(|w| w.len() >= 4 && w.chars().any(|c| c.is_ascii_lowercase()))
-                    .collect();
-                match (
-                    v.is_empty(),
-                    v.matches('-').count() >= 2 && !words.is_empty(),
-                ) {
-                    (true, _) => k,
-                    (false, true) => format!("{k}=…{}", words.join("-")),
-                    (false, false) => format!("{k}=…"),
-                }
+                if v.is_empty() { k } else { format!("{k}=…") }
             })
             .collect();
         format!("{path}?{}", keys.join("&"))
@@ -978,6 +976,7 @@ fn unknown_page() -> CoreError {
 impl PostboxSource for IngPostbox {
     async fn begin(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
         *self = Self::new(std::mem::take(&mut self.known));
+        self.cancelled = ctx.cancelled.clone();
         self.client = Some(
             client_builder(Duration::from_secs(60))
                 .user_agent(BROWSER_UA)
@@ -1120,8 +1119,15 @@ impl PostboxSource for IngPostbox {
 
     async fn download(&mut self, entry: &Value) -> Option<RemoteDocument> {
         for attempt in 0..2u64 {
+            if self.cancelled.is_set() {
+                Self::log("cancelled: no further download");
+                return None;
+            }
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_secs(1)).await;
+                if self.cancelled.is_set() {
+                    return None;
+                }
             }
             match self.download_once(entry).await {
                 Ok(doc) => return Some(doc),
@@ -1168,13 +1174,21 @@ impl PostboxSource for IngPostbox {
             .get(&doc.source_url)
             .and_then(|e| e["text"].as_str())
             .unwrap_or_default();
-        assign_account(&doc.title, row, accounts)
+        // `assign_account` sends a securities document to the depot by words of its title;
+        // a generic title ("Abrechnung") needs the row's classification
+        let securities = is_securities(row) && doc.doc_type != "kontoauszug";
+        let title = if securities {
+            format!("{} Wertpapier", doc.title)
+        } else {
+            doc.title.clone()
+        };
+        assign_account(&title, row, accounts)
             .or_else(|| {
                 let pdf = crate::documents::extract_pdf_text(&doc.bytes);
-                assign_account(&doc.title, &pdf, accounts)
+                assign_account(&title, &pdf, accounts)
             })
             .or_else(|| {
-                if !is_securities(row) {
+                if !securities {
                     return None;
                 }
                 let mut depots = accounts
