@@ -12,6 +12,8 @@ import java.time.LocalDate
 import uniffi.girocrab_core.AssetInterpolation
 import uniffi.girocrab_core.AssetItem as CoreAssetItem
 import uniffi.girocrab_core.AssetItemSetup as CoreAssetSetup
+import uniffi.girocrab_core.BookingDirection
+import uniffi.girocrab_core.BookingScope
 import uniffi.girocrab_core.BookingPage as CoreBookingPage
 import uniffi.girocrab_core.Holding as CoreHolding
 import uniffi.girocrab_core.Mandate as CoreMandate
@@ -126,6 +128,26 @@ class VaultSnapshotMapperTest {
         assertNull(filter.checked)
         // Whole days let the core return more rows than the limit — the page has to stay capped.
         assertFalse("a capped page must not be extended to whole days", filter.wholeDays)
+    }
+
+    /** #3148: die Abfrage für die Teilbetragsanzeige der Splitbuchung grenzt Teile nach Kategorie/Tag ein, ohne Deckel. */
+    @Test
+    fun splitBadgeFilterNarrowsPartsWithoutAPageLimit() {
+        val byCategory = VaultSnapshotMapper.splitBadgeFilter(listOf(1L, 2L), 5L, null)
+        assertEquals(listOf(1L, 2L), byCategory.accountIds)
+        assertEquals(5L, byCategory.categoryId)
+        assertTrue(byCategory.tagIds.isEmpty())
+        assertFalse(byCategory.untaggedOnly)
+        assertEquals(0u, byCategory.limit)
+        assertEquals(0u, byCategory.offset)
+        assertFalse(byCategory.wholeDays)
+        assertFalse("the local category filter is exact, so the core query must be too", byCategory.includeSubcategories)
+        assertEquals(BookingScope.ALL, byCategory.scope)
+        assertEquals(BookingDirection.ALL, byCategory.direction)
+
+        val byTag = VaultSnapshotMapper.splitBadgeFilter(listOf(1L), null, 9L)
+        assertNull(byTag.categoryId)
+        assertEquals(listOf(9L), byTag.tagIds)
     }
 
     /**
