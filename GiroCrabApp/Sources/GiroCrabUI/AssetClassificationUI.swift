@@ -223,8 +223,9 @@ struct AssetClassificationSheet: View {
     // an explicit "unclassified" from an older state reads as automatic: both mean "not assigned"
     private var initialAsset: String { current.assetClassSource == .user && current.assetClass != .unclassified ? current.assetClass.key : "" }
     /// The ISIN a ticker symbol can be kept for: a security (key `isin:…`), not a Sachwert or a
-    /// directly held coin.
+    /// directly held coin (some banks give one an ISIN of their own).
     static func tickerIsin(_ c: AssetClassification) -> String? {
+        if c.assetClass == .crypto, c.instrument == .directHolding { return nil }
         guard let key = c.securityKey, key.hasPrefix("isin:") else { return nil }
         return String(key.dropFirst(5))
     }
@@ -311,7 +312,11 @@ struct AssetClassificationSheet: View {
                 if model.isCurrent(pin), assetChanged || instrumentChanged { model.assetClassificationVersion += 1 }
                 saved = saved || assetChanged || instrumentChanged || changedTicker != nil
                 if advance && hasNext { index += 1; load() } else { dismiss() }
-            } catch { self.error = describe(error) }
+            } catch {
+                self.error = describe(error)
+                // the symbol is written first: it may be stored although a later write failed
+                if model.isCurrent(pin), changedTicker != nil { model.reloadSecuritySymbols() }
+            }
             busy = false
         }
     }

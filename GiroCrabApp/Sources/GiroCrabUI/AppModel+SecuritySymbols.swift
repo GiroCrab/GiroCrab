@@ -4,7 +4,8 @@ import GiroCrabCore
 extension AppModel {
     /// One small read; run on every vault swap and reload (an iCloud merge can change symbols).
     func reloadSecuritySymbols() {
-        guard let vault else { securitySymbols = [:]; return }
+        securitySymbols = [:] // also when the read fails: never another vault's symbols
+        guard let vault else { return }
         runCore { securitySymbols = try vault.securitySymbols() }
     }
 

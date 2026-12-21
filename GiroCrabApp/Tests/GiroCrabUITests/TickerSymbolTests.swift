@@ -6,9 +6,10 @@ import GiroCrabCore
 final class TickerSymbolTests: XCTestCase {
     private let isin = "IE00B4L5Y983"
 
-    private func classification(key: String?) -> AssetClassification {
-        AssetClassification(securityKey: key, assetClass: .equity, assetClassSource: .import,
-                            instrument: .etf, instrumentSource: .import)
+    private func classification(key: String?, asset: AssetClass = .equity,
+                                instrument: InstrumentKind = .etf) -> AssetClassification {
+        AssetClassification(securityKey: key, assetClass: asset, assetClassSource: .import,
+                            instrument: instrument, instrumentSource: .import)
     }
 
     /// The field is offered for securities with an ISIN only, and gets the ISIN without the key prefix.
@@ -17,6 +18,14 @@ final class TickerSymbolTests: XCTestCase {
         XCTAssertNil(AssetClassificationSheet.tickerIsin(classification(key: "crypto:BTC")))
         XCTAssertNil(AssetClassificationSheet.tickerIsin(classification(key: nil)))
         XCTAssertNil(AssetClassificationSheet.tickerIsin(classification(key: "asset:1")))
+    }
+
+    /// A coin held directly has no ticker field even with an ISIN; a crypto ETP does.
+    func testDirectlyHeldCoinHasNoTickerField() {
+        let key = "isin:XF000BTC0017"
+        XCTAssertNil(AssetClassificationSheet.tickerIsin(
+            classification(key: key, asset: .crypto, instrument: .directHolding)))
+        XCTAssertNotNil(AssetClassificationSheet.tickerIsin(classification(key: key, asset: .crypto)))
     }
 
     /// A stored symbol shows however the bank wrote the ISIN, and goes away with the vault it belongs to.
