@@ -646,6 +646,11 @@ pub struct FetchResult {
     /// Accounts (external refs) whose standing orders were fetched completely,
     /// including the ones that have none.
     pub standing_orders_fetched: Vec<String>,
+    /// Scheduled transfers (Terminüberweisungen, HKCSB) the bank reported; they are matched with
+    /// the stored ones of each account in `scheduled_transfers_fetched`.
+    pub scheduled_transfers: Vec<RemoteScheduledTransfer>,
+    /// Accounts (external refs) whose scheduled transfers were fetched completely.
+    pub scheduled_transfers_fetched: Vec<String>,
     /// Updated connector state to persist.
     pub state: Option<SecretJson>,
     /// Keep stored balances and add newly imported bookings to them
@@ -739,6 +744,8 @@ impl FetchResult {
         self.security_transactions.retain(|t| keep(&t.account_ref));
         self.standing_orders.retain(|o| keep(&o.account_ref));
         self.standing_orders_fetched.retain(|r| keep(r));
+        self.scheduled_transfers.retain(|o| keep(&o.account_ref));
+        self.scheduled_transfers_fetched.retain(|r| keep(r));
         self.statements_fetched.retain(|r| keep(r));
         self.documents.retain(|d| keep(&d.account_ref));
         self.withdrawn.retain(|(r, _)| keep(r));
