@@ -315,6 +315,15 @@ data class AppUiState(
     /** Generation des letzten erfolgreichen Dokumenten-Leselaufs; nur dann wird validiert. */
     val documentsLoadedGen: Int = 0,
     /** Wahr, solange die Kernabfrage für [flowTotals] läuft — kein dauerhaftes „Lädt …" nach Fehler. */
+    /**
+     * 4.7a: die zusammenhängend gelesenen Depotdaten des gewählten Depot-Kontos; `null` = kein
+     * Depot geöffnet oder Demo (dort zeigt die Ansicht weiter den Speicherabzug).
+     */
+    val depotRead: DepotReadState? = null,
+    /** Steigt, wenn der Tresor-Snapshot sich ändert; der Depot-Screen lädt Lesestände dann neu. */
+    val depotEpoch: Int = 0,
+    /** 4.7a: das offene Positionshistorie-Blatt; `null` = kein Blatt. */
+    val positionHistory: PositionHistoryState? = null,
     val flowTotalsLoading: Boolean = false,
     /**
      * `shown_cents` der kategorie-/tag-gefilterten Kernabfrage je Buchungs-Id (#3148), solange
@@ -801,6 +810,11 @@ class AppViewModel(
     var merchantLogoLoad: Job? = null
     /** 4.1a: das Lesen der Dokumentliste; Tests warten darauf statt zu schlafen. */
     var documentsLoad: Job? = null
+    /** 4.7a: das Lesen der Depotdaten; Tests warten darauf statt zu schlafen. */
+    var depotLoad: Job? = null
+        private set
+    /** 4.7a: das Lesen einer Positionshistorie; Tests warten darauf statt zu schlafen. */
+    var positionHistoryLoad: Job? = null
         private set
 
     /** 4.1a: das Stagen einer Vorschau; Tests warten darauf statt zu schlafen. */
@@ -843,6 +857,10 @@ class AppViewModel(
     @Volatile private var merchantHistoryGen = 0
     /** 4.1a: Generation der Dokumentliste; ein älterer Filter darf keinen neueren Stand überschreiben. */
     @Volatile private var documentsGen = 0
+    /** 4.7a: Generation des Depot-Reads; ein älterer Konto-Read darf keinen neueren überschreiben. */
+    @Volatile private var depotGen = 0
+    /** 4.7a: Generation der Positionshistorie; ein älteres Blatt darf kein neueres überschreiben. */
+    @Volatile private var positionHistoryGen = 0
     /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
     @Volatile private var documentFilter = DocumentFilter()
     /**
@@ -994,6 +1012,9 @@ class AppViewModel(
             cancelOfflineAccountCreation()
             // Eine laufende Händler-Historie gehört zur vorherigen Buchung/Tresor.
             ++merchantHistoryGen
+            // 4.7a: ein laufender Depot-Read gehört zum vorherigen Tresor.
+            ++depotGen
+            ++positionHistoryGen
             // 4.8b: dasselbe für das Händler-Logo.
             invalidateMerchantLogoLocked()
             // Ein anderer Tresor heißt: der alte Abruf gehört niemandem mehr (#2660 review). Ohne
@@ -1068,6 +1089,9 @@ class AppViewModel(
                     flowTotals = null,
                     merchantHistory = null,
                     merchantLogo = null,
+                    depotRead = null,
+                    depotEpoch = it.depotEpoch + 1,
+                    positionHistory = null,
                     splitShownCents = null,
                     categorySuggestions = emptyMap(),
                     // Das Lastschriftformular gehört zum Tresor: ein Wechsel/Kaltstart schließt es.
@@ -1415,6 +1439,8 @@ class AppViewModel(
             if (!discard) {
                 ++flowTotalsGen
                 ++merchantHistoryGen
+                ++depotGen
+                ++positionHistoryGen
                 ++documentsGen
                 clearPreviewFilesLocked()
                 ++splitShownGen
@@ -1475,6 +1501,8 @@ class AppViewModel(
                     flowTotals = null, flowTotalsLoading = false,
                     merchantHistory = null,
                     merchantLogo = null,
+                    depotRead = null, positionHistory = null,
+                    depotEpoch = it.depotEpoch + 1,
                     splitShownCents = null,
                     categorySuggestions = demoSuggestions,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
@@ -2742,6 +2770,8 @@ class AppViewModel(
                                     noticeDomain = null,
                                     merchantLogo = null,
                                     merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                                    depotRead = null, positionHistory = null,
+                                    depotEpoch = it.depotEpoch + 1,
                                 )
                             } else it
                         }
@@ -2892,6 +2922,8 @@ class AppViewModel(
             // Die Empfänger gehören zum geschlossenen Tresor (#2401) - nicht in den nächsten zeigen.
             // Dasselbe für wiederkehrende Zahlungen: ein anderer Tresor darf keine Serien erben.
             ++merchantHistoryGen
+            ++depotGen
+            ++positionHistoryGen
             invalidateMerchantLogoLocked()
             // Das Logo gehört zur Sitzung des Tresors, nicht in den nächsten.
             merchantLogoCache.clear()
@@ -2905,6 +2937,8 @@ class AppViewModel(
                     knownRecipients = emptyList(),
                     merchantHistory = null,
                     merchantLogo = null,
+                    depotRead = null,
+                    positionHistory = null,
                     recurring = emptyList(),
                     recoveryKey = null,
                     recurringError = null,
@@ -2999,6 +3033,7 @@ class AppViewModel(
         _state.update { it.copy(scope = Scope.All, selectedBookingIds = emptySet()) }
         refreshSelectionKpi()
         reloadFlowTotals()
+        clearDepotRead()
         reloadSplitShownCents()
     }
 
@@ -3014,6 +3049,10 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
+        // 4.7a: beim Öffnen eines Depot-Kontos die Depotdaten zusammenhängend aus dem Kern lesen
+        // (nur im eigenen Tresor; die Ansicht stößt das beim Öffnen ohne Scope-Wechsel ebenfalls an).
+        val depot = _state.value.data.accounts.firstOrNull { it.id == accountId }?.kind == AccountKind.Depot
+        if (depot) loadDepot(accountId) else clearDepotRead()
     }
 
     /** Long-Press/erkannter Tap: die Buchung kommt zur Auswahl hinzu oder fällt heraus. */
@@ -3235,6 +3274,177 @@ class AppViewModel(
             }
         }
     }
+
+    // ---- Depot lesen (Block 4.7a) ----
+
+    /**
+     * Liest die Depotdaten eines Kontos zusammenhängend aus dem Kern (`listSecurityTransactions`,
+     * `listHoldings`, `depotValueHistory`, `depotValuePositions`, `depotHistoryCoverage`,
+     * `depotSavingsPlans`) — nur im eigenen Tresor, auf [ioDispatcher] und mit Handle-, Modus- und
+     * Generation-Prüfung. `days` wird unverändert aus [DepotValueHistory.LOOKBACK_DAYS] übernommen;
+     * die Konto-Id geht als einzelne Liste an den Kern (leere Liste wäre dort „alle Depots").
+     */
+    fun loadDepot(accountId: String?) {
+        val vault = ownVault
+        val state = _state.value
+        val own = vault != null && state.vaultState == VaultState.Own
+        val id = accountId?.toLongOrNull()
+        val isDepot = id != null &&
+            state.data.accounts.firstOrNull { it.id == accountId }?.kind == AccountKind.Depot
+        val gen = synchronized(recipientLock) {
+            ++depotGen
+            ++positionHistoryGen
+            _state.update {
+                it.copy(
+                    depotRead = if (own && isDepot && id != null) {
+                        DepotReadState(accountId = id, loading = true)
+                    } else {
+                        null
+                    },
+                    positionHistory = null,
+                )
+            }
+            depotGen
+        }
+        if (!own || vault == null || id == null || !isDepot) return
+        depotLoad = viewModelScope.launch(ioDispatcher) {
+            val outcome = try {
+                val transactions = vault.listSecurityTransactions(id)
+                val (months, endOffset) = depotPlanWindow(transactions, java.time.YearMonth.now())
+                Result.success(
+                    DepotReadState(
+                        accountId = id,
+                        holdings = vault.listHoldings(id),
+                        transactions = transactions,
+                        valuePoints = vault.depotValueHistory(listOf(id), DepotValueHistory.LOOKBACK_DAYS),
+                        valuePositions = vault.depotValuePositions(id),
+                        coverage = vault.depotHistoryCoverage(listOf(id)),
+                        plans = vault.depotSavingsPlans(id, months, endOffset),
+                    ),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            synchronized(recipientLock) {
+                if (
+                    cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                    depotGen != gen
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { read -> _state.update { it.copy(depotRead = read) } },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                depotRead = DepotReadState(
+                                    accountId = id,
+                                    loading = false,
+                                    error = errorText("Depot", e),
+                                ),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** 4.7a: verwirft den Depotstand und eine offene Positionshistorie (Scope-Wechsel). */
+    private fun clearDepotRead() {
+        synchronized(recipientLock) {
+            ++depotGen
+            ++positionHistoryGen
+            if (_state.value.depotRead != null || _state.value.positionHistory != null) {
+                _state.update { it.copy(depotRead = null, positionHistory = null) }
+            }
+        }
+    }
+
+    /**
+     * 4.7a: Lädt die Tageswerte einer Position (`position_value_history`) für das geöffnete Blatt.
+     * Nur im eigenen Tresor, auf [ioDispatcher], mit Handle- und Generation-Prüfung.
+     */
+    fun loadPositionHistory(accountId: Long, position: ValuePosition) {
+        val vault = ownVault
+        val own = vault != null && _state.value.vaultState == VaultState.Own
+        val gen = synchronized(recipientLock) {
+            ++positionHistoryGen
+            _state.update {
+                it.copy(
+                    positionHistory = if (own) {
+                        PositionHistoryState(
+                            accountId = accountId,
+                            position = position.position,
+                            name = position.name,
+                            currency = position.currency,
+                            loading = true,
+                        )
+                    } else {
+                        null
+                    },
+                )
+            }
+            positionHistoryGen
+        }
+        if (!own || vault == null) return
+        positionHistoryLoad = viewModelScope.launch(ioDispatcher) {
+            val outcome = try {
+                Result.success(vault.positionValueHistory(accountId, position.position))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            synchronized(recipientLock) {
+                if (
+                    cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                    positionHistoryGen != gen
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { points ->
+                        _state.update {
+                            it.copy(
+                                positionHistory = PositionHistoryState(
+                                    accountId = accountId,
+                                    position = position.position,
+                                    name = position.name,
+                                    currency = position.currency,
+                                    points = points,
+                                ),
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                positionHistory = PositionHistoryState(
+                                    accountId = accountId,
+                                    position = position.position,
+                                    name = position.name,
+                                    currency = position.currency,
+                                    error = errorText("Wertverlauf", e),
+                                ),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** 4.7a: schließt das Positionshistorie-Blatt; späte Antworten verfallen. */
+    fun clearPositionHistory() {
+        synchronized(recipientLock) {
+            ++positionHistoryGen
+            _state.update { it.copy(positionHistory = null) }
+        }
+    }
+
 
     /** 4.1a: Markiert Dokumente über den Kern gelesen/ungelesen; danach wird neu gelesen. */
     fun markDocumentsSeen(docIds: List<Long>, seen: Boolean) {
@@ -4346,6 +4556,8 @@ class AppViewModel(
                                         data = snapshot,
                                         merchantLogo = null,
                                         merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                                        depotRead = null, positionHistory = null,
+                                        depotEpoch = it.depotEpoch + 1,
                                     )
                                 } else it
                             }
@@ -4392,6 +4604,8 @@ class AppViewModel(
                                                     merchantLogo = null,
                                                     merchantSettingsRevision =
                                                         st.merchantSettingsRevision + 1,
+                                                    depotRead = null, positionHistory = null,
+                                                    depotEpoch = st.depotEpoch + 1,
                                                 )
                                             } else st.copy(error = errorText(what, e))
                                         }
@@ -7650,6 +7864,8 @@ class AppViewModel(
                                     analyticsEpoch = it.analyticsEpoch + 1,
                                     merchantHistory = null,
                                     merchantLogo = null,
+                                    depotRead = null, positionHistory = null,
+                                    depotEpoch = it.depotEpoch + 1,
                                 )
                             } else {
                                 it
