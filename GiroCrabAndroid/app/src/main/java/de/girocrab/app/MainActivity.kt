@@ -42,6 +42,7 @@ import de.girocrab.app.ui.screens.ImportPasswordDialog
 import de.girocrab.app.ui.screens.RestoreKeyDialog
 import de.girocrab.app.ui.screens.BookingStreamScreen
 import de.girocrab.app.ui.screens.CategoryManagerDialog
+import de.girocrab.app.ui.screens.DocumentsScreen
 import de.girocrab.app.ui.screens.PaymentsScreen
 import de.girocrab.app.ui.screens.RuleEditorDialog
 import de.girocrab.app.ui.screens.SettingsScreen
@@ -71,6 +72,8 @@ import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -256,6 +259,8 @@ fun GiroCrabRoot(
     var tab by rememberSaveable { mutableStateOf(MainTab.Bookings) }
     // Aktiver Tab im „Mehr"-Screen; hier gehalten, damit ein Wechsel des Haupt-Tabs ihn bewahrt.
     var settingsTab by rememberSaveable { mutableStateOf(0) }
+    // 4.1a: „Belege & Postbox“ als Unterseite von „Mehr“.
+    var showDocuments by rememberSaveable { mutableStateOf(false) }
     var lockPreview by rememberSaveable { mutableStateOf(false) }
 
     val locked =
@@ -266,6 +271,10 @@ fun GiroCrabRoot(
     // Die wiederkehrenden Zahlungen kommen aus dem Kern; erst beim Öffnen des Zahlungs-Tabs lesen.
     LaunchedEffect(tab, state.vaultState, state.recurringEpoch) {
         if (tab == MainTab.Payments && state.vaultState == VaultState.Own) vm.loadRecurring()
+    }
+    // 4.1a: Das Ungelesen-Abzeichen am Einstieg „Mehr“ kommt aus dem Kern, nur im eigenen Tresor.
+    LaunchedEffect(state.vaultState) {
+        if (state.vaultState == VaultState.Own) vm.loadDocumentBadge()
     }
 
     // The unlocker owns the Keystore cipher: without an authenticated prompt nothing is unwrapped.
@@ -404,8 +413,16 @@ fun GiroCrabRoot(
                 MainTab.entries.filter { it != MainTab.Portfolio }.forEach { t ->
                     NavigationBarItem(
                         selected = tab == t || (t == MainTab.Accounts && tab == MainTab.Portfolio),
-                        onClick = { tab = t },
-                        icon = { Icon(t.icon, contentDescription = t.label) },
+                        onClick = { tab = t; if (t != MainTab.More) showDocuments = false },
+                        icon = {
+                            if (t == MainTab.More && state.unseenDocuments > 0) {
+                                BadgedBox(
+                                    badge = { Badge { Text(state.unseenDocuments.toString()) } },
+                                ) { Icon(t.icon, contentDescription = t.label) }
+                            } else {
+                                Icon(t.icon, contentDescription = t.label)
+                            }
+                        },
                         label = { Text(t.label, fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     )
                 }
@@ -534,7 +551,16 @@ fun GiroCrabRoot(
                             onScope = { id -> if (id == null) vm.selectAll() else vm.selectAccount(id) },
                           )
                         }
-                        MainTab.More -> SettingsScreen(
+                        MainTab.More -> if (showDocuments) {
+                            DocumentsScreen(
+                                state = state,
+                                onLoad = vm::loadDocuments,
+                                onMarkSeen = vm::markDocumentsSeen,
+                                onMarkAllSeen = vm::markAllDocumentsSeen,
+                                onOpen = { vm.openDocument(context, it) },
+                                onBack = { showDocuments = false },
+                            )
+                        } else SettingsScreen(
                             state = state,
                             settingsTab = settingsTab,
                             onSettingsTab = { settingsTab = it },
@@ -582,6 +608,7 @@ fun GiroCrabRoot(
                                 vm.selectAll()
                                 tab = MainTab.Portfolio
                             },
+                            onOpenDocuments = { showDocuments = true },
                         )
                     }
                 }

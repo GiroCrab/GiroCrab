@@ -1,9 +1,11 @@
 package de.girocrab.app.model
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.annotation.MainThread
+import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import de.girocrab.app.security.OwnVault
@@ -80,6 +82,14 @@ data class MerchantHistoryState(
     val history: MerchantHistory? = null,
     val loading: Boolean = false,
     val error: String? = null,
+)
+
+/** 4.1a: Ein Leseergebnis der Dokumentliste samt Zählern und Konto-Menüs. */
+private data class DocumentsRead(
+    val documents: List<DocumentInfo>,
+    val unseen: Int,
+    val accountIds: List<Long>,
+    val connectionIds: List<Long>,
 )
 
 data class AppUiState(
@@ -199,6 +209,21 @@ data class AppUiState(
      * offen oder Detail geschlossen. Im Demo-Modus bleibt sie leer.
      */
     val merchantHistory: MerchantHistoryState? = null,
+    /**
+     * 4.1a: Dokumentliste aus `list_all_documents` mit dem zuletzt geladenen Filter. Leer im Demo
+     * und solange nichts gelesen wurde.
+     */
+    val documents: List<DocumentInfo> = emptyList(),
+    /** Ungelesene Dokumente für das Abzeichen (`unseen_document_count`), 0 im Demo. */
+    val unseenDocuments: Int = 0,
+    /** Wahr, solange der Kern die Dokumentliste liest. */
+    val documentsLoading: Boolean = false,
+    /** Warum die Dokumentliste nicht gelesen werden konnte; `null` = kein Fehler. */
+    val documentsError: String? = null,
+    /** Konten mit mindestens einem Dokument (`document_account_ids`). */
+    val documentAccountIds: List<Long> = emptyList(),
+    /** Konten, die der gewählte Verbindungsfilter zählt (`document_connection_account_ids`). */
+    val documentConnectionAccountIds: List<Long> = emptyList(),
     /** Wahr, solange die Kernabfrage für [flowTotals] läuft — kein dauerhaftes „Lädt …" nach Fehler. */
     val flowTotalsLoading: Boolean = false,
     val analyticsCashflow: List<PeriodCashflow> = emptyList(),
@@ -340,6 +365,14 @@ class AppViewModel(
     var merchantHistoryLoad: Job? = null
         private set
 
+    /** 4.1a: das Lesen der Dokumentliste; Tests warten darauf statt zu schlafen. */
+    var documentsLoad: Job? = null
+        private set
+
+    /** 4.1a: das Stagen einer Vorschau; Tests warten darauf statt zu schlafen. */
+    var documentPreviewLoad: Job? = null
+        private set
+
     /** Bookings after scope, search and filter, newest first. */
     val visibleBookings: StateFlow<List<Booking>> = _state
         .map { filterBookings(it) }
@@ -374,6 +407,10 @@ class AppViewModel(
     @Volatile private var selectionKpiGen = 0
     /** Zählt die Händler-Historie-Reads: eine späte Antwort darf keine neuere Buchung überschreiben. */
     @Volatile private var merchantHistoryGen = 0
+    /** 4.1a: Generation der Dokumentliste; ein älterer Filter darf keinen neueren Stand überschreiben. */
+    @Volatile private var documentsGen = 0
+    /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
+    @Volatile private var documentFilter = DocumentFilter()
     /** Die letzte Analyse-Ladung; Tests warten darauf, statt zu schlafen. */
     var analyticsLoad: Job? = null
         private set
@@ -1275,6 +1312,200 @@ class AppViewModel(
             ++merchantHistoryGen
             _state.update { it.copy(merchantHistory = null) }
         }
+    }
+
+    // ---- Dokumente lesen (Block 4.1a) ----
+
+    /**
+     * Liest nur das Abzeichen (`unseen_document_count`) im eigenen Tresor — für den Einstieg in
+     * „Mehr“. Läuft auf [ioDispatcher] und prüft Handle und Modus unter [recipientLock]; ein
+     * Fehler lässt das Abzeichen bei 0, statt den Start mit einer Meldung zu stören.
+     */
+    fun loadDocumentBadge() {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update { it.copy(unseenDocuments = 0) }
+            return
+        }
+        viewModelScope.launch(ioDispatcher) {
+            val count = try {
+                vault.unseenDocumentCount()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@launch
+            }
+            synchronized(recipientLock) {
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                    return@launch
+                }
+                _state.update { it.copy(unseenDocuments = count) }
+            }
+        }
+    }
+
+    /**
+     * 4.1a: Lädt Dokumentliste, Ungelesen-Zahl und die Konto-Ids aus dem Kern
+     * (`list_all_documents`, `unseen_document_count`, `document_account_ids`). Der Filter geht
+     * unverändert an den Kern; die App rechnet nur den Scope (Belege/Postbox) lokal. Nur im
+     * eigenen Tresor und auf [ioDispatcher], das Ergebnis wird unter [recipientLock] gegen Handle,
+     * Modus und Generation geprüft.
+     */
+    fun loadDocuments(filter: DocumentFilter = DocumentFilter()) {
+        val vault = ownVault
+        val own = vault != null && _state.value.vaultState == VaultState.Own
+        val gen = synchronized(recipientLock) {
+            documentFilter = filter
+            ++documentsGen
+            _state.update {
+                it.copy(
+                    documentsLoading = own,
+                    documentsError = null,
+                    documents = if (own) it.documents else emptyList(),
+                    unseenDocuments = if (own) it.unseenDocuments else 0,
+                    documentAccountIds = if (own) it.documentAccountIds else emptyList(),
+                    documentConnectionAccountIds = emptyList(),
+                )
+            }
+            documentsGen
+        }
+        if (!own || vault == null) return
+        documentsLoad = viewModelScope.launch(ioDispatcher) {
+            val outcome = try {
+                val docs = vault.listAllDocuments(filter)
+                val unseen = vault.unseenDocumentCount()
+                val accountIds = vault.documentAccountIds()
+                val connectionIds = filter.connectionId?.let { vault.documentConnectionAccountIds(it) }
+                    ?: emptyList()
+                Result.success(DocumentsRead(docs, unseen, accountIds, connectionIds))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            synchronized(recipientLock) {
+                if (
+                    cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                    documentsGen != gen
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { read ->
+                        _state.update {
+                            it.copy(
+                                documents = read.documents,
+                                unseenDocuments = read.unseen,
+                                documentsLoading = false,
+                                documentsError = null,
+                                documentAccountIds = read.accountIds,
+                                documentConnectionAccountIds = read.connectionIds,
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                documentsLoading = false,
+                                documentsError = errorText("Dokumente", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** 4.1a: Markiert Dokumente über den Kern gelesen/ungelesen; danach wird neu gelesen. */
+    fun markDocumentsSeen(docIds: List<Long>, seen: Boolean) {
+        if (docIds.isEmpty()) return
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) return
+        queueWriteWithAfter(
+            what = if (seen) "Dokument als gelesen markieren" else "Dokument als ungelesen markieren",
+            write = { v -> v.markDocumentsSeen(docIds, seen) },
+            after = { loadDocuments(documentFilter) },
+        )
+    }
+
+    /** 4.1a: Markiert alle ungelesenen Dokumente gelesen (`mark_all_documents_seen`), ohne Optimismus. */
+    fun markAllDocumentsSeen() {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) return
+        queueWriteWithAfter(
+            what = "Alle Dokumente als gelesen markieren",
+            write = { v -> v.markAllDocumentsSeen(null) },
+            after = { loadDocuments(documentFilter) },
+        )
+    }
+
+    /**
+     * 4.1a: Schreibt die Bytes eines gespeicherten Dokuments im IO-Thread in `cacheDir/documents`
+     * und öffnet die Datei über [FileProvider] mit `ACTION_VIEW`. Die Bytes bleiben in der
+     * IO-Koroutine und werden nie im UI-Zustand gehalten; Link-Belege (negative Id, keine Bytes)
+     * werden nicht geöffnet. Nach erfolgreichem Öffnen wird das Dokument als gelesen markiert.
+     */
+    @MainThread
+    fun openDocument(app: Context, doc: DocumentInfo): Job? {
+        if (!doc.canPreview) {
+            _state.update {
+                it.copy(
+                    notice = if (doc.isLinkReceipt) {
+                        "Link-Belege haben keine gespeicherte Datei zum Öffnen."
+                    } else {
+                        "Dieses Dokument hat keine gespeicherte Datei."
+                    },
+                )
+            }
+            return null
+        }
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) return null
+        val job = viewModelScope.launch {
+            val stored = try {
+                withContext(ioDispatcher) {
+                    val bytes = vault.getDocumentBytes(doc.id)
+                    if (bytes.isEmpty()) return@withContext null
+                    val dir = File(app.cacheDir, "documents").apply { mkdirs() }
+                    val rawName = doc.fileName.ifBlank { "beleg-${doc.id}" }
+                    val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val withExt = if (safeName.substringAfterLast('.', "").isNotBlank()) safeName
+                        else "$safeName.${extensionFor(doc)}"
+                    File(dir, withExt).also { it.writeBytes(bytes) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(notice = errorText("Dokument öffnen", e)) }
+                return@launch
+            }
+            if (stored == null) {
+                _state.update { it.copy(notice = "Dieses Dokument hat keine gespeicherte Datei.") }
+                return@launch
+            }
+            try {
+                val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", stored)
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, doc.mimeType.ifBlank { "application/octet-stream" })
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                app.startActivity(intent)
+            } catch (e: Exception) {
+                _state.update { it.copy(notice = "Keine App zum Öffnen dieses Dokuments gefunden.") }
+                return@launch
+            }
+            if (!doc.seen) markDocumentsSeen(listOf(doc.id), true)
+        }
+        documentPreviewLoad = job
+        return job
+    }
+
+    private fun extensionFor(doc: DocumentInfo): String = when {
+        doc.mimeType == "application/pdf" -> "pdf"
+        doc.mimeType == "image/png" -> "png"
+        doc.mimeType == "image/jpeg" || doc.mimeType == "image/jpg" -> "jpg"
+        doc.mimeType == "image/webp" -> "webp"
+        else -> "bin"
     }
 
     /**

@@ -1,6 +1,8 @@
 package de.girocrab.app.security
 
 import de.girocrab.app.model.BookingsPaging
+import de.girocrab.app.model.DocumentFilter
+import de.girocrab.app.model.DocumentInfo
 import de.girocrab.app.model.FlowTotals
 import de.girocrab.app.model.MerchantHistory
 import de.girocrab.app.model.MerchantTally
@@ -67,6 +69,8 @@ import uniffi.girocrab_core.SyncStep as CoreSyncStep
 import uniffi.girocrab_core.SyncSummary as CoreSyncSummary
 import uniffi.girocrab_core.MerchantHistory as CoreMerchantHistory
 import uniffi.girocrab_core.MerchantStats as CoreMerchantStats
+import uniffi.girocrab_core.DocumentInfo as CoreDocumentInfo
+import uniffi.girocrab_core.DocumentFilter as CoreDocumentFilter
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -156,6 +160,35 @@ interface OwnVault : AutoCloseable {
      * die Kern-Konto-Id (`i64`).
      */
     fun merchantHistory(merchantKey: String, accountId: Long): MerchantHistory = MerchantHistory()
+
+    // ---- Dokumente lesen (Block 4.1a) ----
+    //
+    // Lesen ist harmlos: ein Fake ohne Kern liefert leere Listen, 0 und leere Bytes. Die beiden
+    // Schreibpfade der Gelesen-Markierung werfen, weil ein stiller No-op den Zustand nur so
+    // aussehen ließe, als hätte der Kern geschrieben.
+
+    /** Dokumentliste (`Vault::list_all_documents`) mit dem Filter des Kerns. */
+    fun listAllDocuments(filter: DocumentFilter): List<DocumentInfo> = emptyList()
+
+    /** Die Datei eines gespeicherten Dokuments (`Vault::get_document_bytes`); Link-Belege haben keine. */
+    fun getDocumentBytes(docId: Long): ByteArray = ByteArray(0)
+
+    /** Markiert Dokumente gelesen/ungelesen (`Vault::mark_documents_seen`), liefert die Zahl der Änderungen. */
+    fun markDocumentsSeen(docIds: List<Long>, seen: Boolean): Int =
+        throw UnsupportedOperationException("markDocumentsSeen läuft hier nicht über den Kern")
+
+    /** Markiert alle ungelesenen Dokumente gelesen (`Vault::mark_all_documents_seen`). */
+    fun markAllDocumentsSeen(accountId: Long?): Int =
+        throw UnsupportedOperationException("markAllDocumentsSeen läuft hier nicht über den Kern")
+
+    /** Zahl der ungelesenen Dokumente für das Abzeichen (`Vault::unseen_document_count`). */
+    fun unseenDocumentCount(): Int = 0
+
+    /** Konten, die mindestens ein Dokument tragen (`Vault::document_account_ids`). */
+    fun documentAccountIds(): List<Long> = emptyList()
+
+    /** Konten, die der Verbindungsfilter zählt (`Vault::document_connection_account_ids`). */
+    fun documentConnectionAccountIds(connectionId: Long): List<Long> = emptyList()
 
     fun setMerchantRecognitionEnabled(enabled: Boolean): Unit {
         throw UnsupportedOperationException("setMerchantRecognitionEnabled läuft hier nicht über den Kern")
@@ -1289,6 +1322,70 @@ class NativeVaultOpener {
             )
             return MerchantHistory(all = tally(raw.all), account = tally(raw.account))
         }
+
+        override fun listAllDocuments(filter: DocumentFilter): List<DocumentInfo> {
+            val coreFilter = CoreDocumentFilter(
+                accountId = filter.accountId,
+                docType = filter.docType,
+                search = filter.search,
+                unlinkedOnly = filter.unlinkedOnly,
+                connectionId = filter.connectionId,
+            )
+            val raw = callWith("listAllDocuments", coreFilter) as? List<*>
+                ?: throw IllegalStateException("listAllDocuments did not return a list")
+            return raw.map { row ->
+                val doc = row as? CoreDocumentInfo
+                    ?: throw IllegalStateException("listAllDocuments returned a non-document")
+                DocumentInfo(
+                    id = doc.id,
+                    bookingId = doc.bookingId,
+                    accountId = doc.accountId,
+                    title = doc.title,
+                    docType = doc.docType,
+                    mimeType = doc.mimeType,
+                    fileName = doc.fileName,
+                    sizeBytes = doc.sizeBytes.toLong(),
+                    sourceUrl = doc.sourceUrl,
+                    linkUrl = doc.linkUrl,
+                    docDate = doc.docDate,
+                    createdAt = doc.createdAt,
+                    bookingLabel = doc.bookingLabel,
+                    accountName = doc.accountName,
+                    seen = doc.seen,
+                )
+            }
+        }
+
+        override fun getDocumentBytes(docId: Long): ByteArray =
+            callWith("getDocumentBytes", docId) as? ByteArray
+                ?: throw IllegalStateException("getDocumentBytes did not return bytes")
+
+        override fun markDocumentsSeen(docIds: List<Long>, seen: Boolean): Int =
+            count(callWith("markDocumentsSeen", docIds, seen), "markDocumentsSeen")
+
+        override fun markAllDocumentsSeen(accountId: Long?): Int =
+            count(callWith("markAllDocumentsSeen", accountId), "markAllDocumentsSeen")
+
+        override fun unseenDocumentCount(): Int =
+            count(callNoArgs("unseenDocumentCount"), "unseenDocumentCount")
+
+        override fun documentAccountIds(): List<Long> =
+            (callNoArgs("documentAccountIds") as? List<*>)
+                ?.map { raw ->
+                    (raw as? Number)?.toLong()
+                        ?: throw IllegalStateException("documentAccountIds returned a non-number")
+                }
+                ?: throw IllegalStateException("documentAccountIds did not return a list")
+
+        override fun documentConnectionAccountIds(connectionId: Long): List<Long> =
+            (callWith("documentConnectionAccountIds", connectionId) as? List<*>)
+                ?.map { raw ->
+                    (raw as? Number)?.toLong()
+                        ?: throw IllegalStateException(
+                            "documentConnectionAccountIds returned a non-number",
+                        )
+                }
+                ?: throw IllegalStateException("documentConnectionAccountIds did not return a list")
 
         @Suppress("UNCHECKED_CAST")
         override fun listSettings(): List<CoreSettingEntry> =
