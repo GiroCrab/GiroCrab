@@ -1,3 +1,4 @@
+// test: serial-defaults
 #if os(macOS)
 import XCTest
 import GiroCrabCore
@@ -9,6 +10,50 @@ import PDFKit
 
 // Synthetic fixtures only. No account, network access or WebKit session required.
 final class DABImportTests: XCTestCase {
+    func testSelectedRetryDoesNotClearBatchFailure() {
+        var progress = DABAccountProgress()
+        XCTAssertEqual(progress.result, .idle)
+        progress.finishSelection(success: false)
+        XCTAssertEqual(progress.result, .incomplete)
+        progress.finishSelection(success: true)
+        XCTAssertEqual(progress.result, .complete)
+        progress.beginBatch()
+        progress.finishBatch(success: false)
+        progress.finishSelection(success: false)
+        progress.finishSelection(success: true)
+        XCTAssertEqual(progress.result, .incomplete)
+        progress.beginBatch()
+        progress.finishBatch(success: true)
+        XCTAssertEqual(progress.result, .complete)
+    }
+
+    func testFailedDocumentFetchPreventsSuccessfulRun() {
+        var progress = DABAccountProgress()
+        progress.beginBatch()
+        progress.finishBatch(success: true)
+        XCTAssertTrue(progress.isComplete) // documents disabled
+        progress.finishDocuments(success: false, message: "P25")
+        XCTAssertFalse(progress.isComplete)
+        XCTAssertEqual(progress.documentFailure, "P25")
+        progress.finishSelection(success: true)
+        XCTAssertFalse(progress.isComplete) // selecting an account does not retry the documents
+        progress.finishDocuments(success: true, message: "")
+        XCTAssertTrue(progress.isComplete)
+        XCTAssertNil(progress.documentFailure)
+    }
+
+    @MainActor
+    func testPendingDABLoginIsNotReplacedByBatch() {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let dab = BankConnection(id: 891, connector: .dab, displayName: "DAB", loginName: "demo",
+                                 bankCode: "", sfSymbol: "banknote", lastSyncUnix: nil, allAccountsArchived: false)
+        model.webLoginConnection = dab
+        model.requestSyncAll()
+        XCTAssertNil(model.syncRun)
+        XCTAssertEqual(model.webLoginConnection?.id, dab.id)
+        model.cancelAllSync()
+    }
+
     @MainActor
     func testDABLoginUsesNoBrowserSheet() {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
@@ -43,7 +88,8 @@ final class DABImportTests: XCTestCase {
         model.syncRun?.start(dab.id)
         model.webLoginConnection = dab
         model.webLoginImportedInSyncRun(dab.id, imported: 1)
-        model.failDABLogin(dab)
+        model.failDABLogin(dab, message: "P25")
+        XCTAssertEqual(model.syncRun?.status(of: dab.id), .failed(message: "P25"))
         XCTAssertNil(model.webLoginConnection)
         XCTAssertEqual(model.syncRun?.failedCount, 1)
         XCTAssertEqual(model.syncRun?.doneCount, 0)

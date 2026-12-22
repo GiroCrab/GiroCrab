@@ -329,9 +329,9 @@ fn dab_document_account(
         return Err(invalid());
     }
     use rusqlite::params;
-    let (count, account, depots, currencies): (i64, Option<i64>, i64, i64) = db.query_row(
+    let (count, account, depots, currencies, archived): (i64, Option<i64>, i64, i64, i64) = db.query_row(
         "SELECT COUNT(*), MIN(id), COUNT(CASE WHEN external_ref = ?3 THEN 1 END),
-                COUNT(DISTINCT currency)
+                COUNT(DISTINCT currency), COUNT(CASE WHEN archived_unix IS NOT NULL THEN 1 END)
          FROM accounts WHERE connection_id = ?1 AND deleted_ms IS NULL
          AND (external_ref IN (?2, ?3) OR external_ref GLOB ?4)",
         params![
@@ -340,7 +340,7 @@ fn dab_document_account(
             format!("depot:{number}"),
             format!("cash:[A-Z][A-Z][A-Z]:{number}")
         ],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
     )?;
     // The Postmanager supplies no currency. Keep the document unassigned
     // only for distinct cash currencies under the same login and number.
@@ -352,6 +352,9 @@ fn dab_document_account(
             message: tr("DAB: Bitte das zugehörige Konto oder Depot zuerst synchronisieren.")
                 .into(),
         });
+    }
+    if archived > 0 {
+        return Err(invalid());
     }
     Ok(account)
 }
@@ -642,6 +645,31 @@ mod tests {
         c["currency"] = json!("chf");
         assert!(snapshot(&c.to_string()).is_err());
     }
+    #[test]
+    fn dab_document_resolver_counts_archived_matches_before_routing() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE accounts (id INTEGER, connection_id INTEGER, external_ref TEXT, currency TEXT, deleted_ms INTEGER, archived_unix INTEGER);
+             INSERT INTO accounts VALUES (1, 7, 'cash:000000001234', 'EUR', NULL, NULL);",
+        )
+        .unwrap();
+        let number = "000000001234";
+        assert_eq!(dab_document_account(&db, 7, number).unwrap(), Some(1));
+        db.execute("UPDATE accounts SET archived_unix = 1 WHERE id = 1", [])
+            .unwrap();
+        assert!(dab_document_account(&db, 7, number).is_err());
+        db.execute_batch(
+            "INSERT INTO accounts VALUES (2, 7, 'cash:USD:000000001234', 'USD', NULL, NULL);",
+        )
+        .unwrap();
+        assert_eq!(dab_document_account(&db, 7, number).unwrap(), None);
+        db.execute_batch(
+            "INSERT INTO accounts VALUES (3, 7, 'depot:000000001234', 'EUR', NULL, NULL);",
+        )
+        .unwrap();
+        assert!(dab_document_account(&db, 7, number).is_err());
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn dab_repeat_sync_preserves_cash_depot_and_pdf() {

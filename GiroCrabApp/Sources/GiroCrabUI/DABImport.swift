@@ -1256,6 +1256,31 @@ private struct DABDocumentWindow: NSViewRepresentable {
     func updateNSView(_ view: WKWebView, context: Context) {}
 }
 
+// Keep a selected attempt independent of an unfinished multi-product run.
+struct DABAccountProgress {
+    enum Result: Equatable { case idle, incomplete, complete }
+    private(set) var batch: Result = .idle
+    private(set) var selected: Result = .idle
+    private(set) var documentFailure: String?
+    var isComplete: Bool { result == .complete && documentFailure == nil }
+
+    var result: Result {
+        if batch == .incomplete || selected == .incomplete { return .incomplete }
+        if batch == .complete || selected == .complete { return .complete }
+        return .idle
+    }
+
+    mutating func beginBatch() {
+        batch = .incomplete
+        selected = .idle
+        documentFailure = nil
+    }
+
+    mutating func finishBatch(success: Bool) { batch = success ? .complete : .incomplete }
+    mutating func finishSelection(success: Bool) { selected = success ? .complete : .incomplete }
+    mutating func finishDocuments(success: Bool, message: String) { documentFailure = success ? nil : message }
+}
+
 struct DABImportSheet: View {
     @StateObject private var session = DABSession()
     @Environment(\.dismiss) private var dismiss
@@ -1267,9 +1292,9 @@ struct DABImportSheet: View {
     @State private var openAfterApproval = false
     var accept: (Data) -> Void = { _ in }
     @State private var imported = 0
-    private enum AccountResult { case idle, incomplete, complete }
-    @State private var accountResult: AccountResult = .idle
-    private var synced: Bool { accountResult == .complete }
+    @State private var accountProgress = DABAccountProgress()
+    private var accountResult: DABAccountProgress.Result { accountProgress.result }
+    private var synced: Bool { accountProgress.isComplete }
     private var blocked: Bool {
         if let connection { return model.bankingGate(for: connection) != nil }
         return model.bankingGate(forNew: .dab) != nil
@@ -1481,6 +1506,8 @@ struct DABImportSheet: View {
                 if inline { model.endPortalBatch(for: c) }
                 model.webLoginImportedInSyncRun(c.id, imported: imported)
                 model.webLoginConnection = nil
+            } else if let postFailureMessage = accountProgress.documentFailure {
+                model.failDABLogin(c, message: postFailureMessage)
             } else if accountResult == .incomplete {
                 model.failDABLogin(c)
             } else {
@@ -1711,7 +1738,7 @@ struct DABImportSheet: View {
 
     private func syncAll(manualLogin: Bool = false) {
         guard !saving, session.permitted, let connection, let pin = model.pinVault() else { return }
-        accountResult = .incomplete
+        accountProgress.beginBatch()
         saving = true
         session.depotHint = nil
         session.failed = false
@@ -1860,14 +1887,16 @@ struct DABImportSheet: View {
                     }
                 }
                 try checkSession(pin)
-                accountResult = failures.isEmpty && done > 0 ? .complete : .incomplete
+                accountProgress.finishBatch(success: failures.isEmpty && done > 0)
                 var postReport = (message: "", complete: true)
                 if includePost && !model.documentsOffConnectionIDs.contains(connection.id) {
+                    accountProgress.finishDocuments(success: false, message: String(localized: "P27 · Postmanager unterbrochen"))
                     do { postReport = try await fetchPost(connection.id, pin) }
                     catch { postReport = (String(localized: "P27 · Postmanager unterbrochen"), false) }
                     try checkSession(pin)
+                    accountProgress.finishDocuments(success: postReport.complete, message: postReport.message)
                 }
-                completed = synced && postReport.complete
+                completed = synced
                 notice = String(done) + String(localized: " erfolgreich · ") + String(imported - before) + String(localized: " neue Buchungen")
                 if emptyPeriods > 0 { notice += " · " + String(emptyPeriods) + String(localized: " ohne Umsätze im Zeitraum") }
                 if !postReport.message.isEmpty { notice += "\n" + postReport.message }
@@ -1911,8 +1940,7 @@ struct DABImportSheet: View {
             let success = await capture(id, pin)
             guard model.isCurrent(pin), session.permitted else { return }
             saving = false
-            if !success { accountResult = .incomplete }
-            else if accountResult == .idle { accountResult = .complete }
+            accountProgress.finishSelection(success: success)
         }
     }
 
@@ -2091,7 +2119,7 @@ struct DABImportSheet: View {
             quickTask?.cancel()
             batch?.cancel()
             session.stop()
-            accountResult = .incomplete
+            accountProgress.finishBatch(success: false)
             finish()
         }
         .task { await watchManualLogin() }
@@ -2189,7 +2217,7 @@ struct DABImportSheet: View {
                             .help("Diese Dokumente bleiben bei der DAB ungeöffnet. Andere Kostenberichte werden berücksichtigt.")
                     }
                     if phase != .setup {
-                        Toggle("Manuell geöffnete PDFs im zugehörigen Konto speichern", isOn: $session.collectPDF)
+                        Toggle("Manuell geöffnete PDFs speichern (bei mehreren passenden Währungen unter „Ohne Konto“)", isOn: $session.collectPDF)
                             .onChange(of: session.collectPDF) { _, _ in session.saveStatus = "" }
                     }
                 }

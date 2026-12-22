@@ -29230,13 +29230,13 @@
         }
       }
     },
-    "Manuell geöffnete PDFs im zugehörigen Konto speichern" : {
+    "Manuell geöffnete PDFs speichern (bei mehreren passenden Währungen unter „Ohne Konto“)" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Save manually opened PDFs to the associated account"
+            "value" : "Save manually opened PDFs (under No Account when matching currencies differ)"
           }
         }
       }
