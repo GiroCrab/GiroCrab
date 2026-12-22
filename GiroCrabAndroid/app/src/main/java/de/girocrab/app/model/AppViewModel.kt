@@ -1100,6 +1100,7 @@ class AppViewModel(
     @MainThread
     fun stageFileImport(uri: Uri?, app: Context): Job? {
         if (uri == null) return null
+        if (_fileImport.value.importing) return null
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             _fileImport.value = FileImportUiState(
@@ -1160,7 +1161,7 @@ class AppViewModel(
         val vault = ownVault ?: return
 
         fileImportJob?.cancel()
-        _fileImport.update { it.copy(targetAccountId = accountId, loading = true, error = null) }
+        _fileImport.update { it.copy(targetAccountId = accountId, preview = null, loading = true, error = null) }
         val fileName = current.fileName
 
         fileImportJob = viewModelScope.launch {
@@ -1182,7 +1183,7 @@ class AppViewModel(
     @MainThread
     fun runFileImport(preserveCategories: Boolean, preserveNotes: Boolean): Job? {
         val current = _fileImport.value
-        if (!current.open || current.importing || current.loading) return null
+        if (!current.open || current.importing || current.loading || current.preview == null) return null
         val bytes = pendingFileImportBytes ?: return null
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
