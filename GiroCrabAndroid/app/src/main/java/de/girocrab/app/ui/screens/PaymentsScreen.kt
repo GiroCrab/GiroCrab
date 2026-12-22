@@ -60,7 +60,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -897,6 +906,15 @@ private fun TransferSheet(
     }
     val balance = payable.firstOrNull { it.id == accountId }?.balanceCents
     val canSend = accountId != null && recipient.isNotBlank() && ibanOk && cents != null && !(instant && date != null)
+    // Compose inserts a tab in multiline fields; the form keeps the Tab contract of the
+    // one-line fields (#2777 review).
+    val focusManager = LocalFocusManager.current
+    val tabMovesFocus: (KeyEvent) -> Boolean = { event ->
+        if (event.type == KeyEventType.KeyDown && event.key == Key.Tab) {
+            focusManager.moveFocus(if (event.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
+            true
+        } else false
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         // Die Banking-PIN gehört in den Tresor, nicht in einen Passwortmanager: Bitwarden
@@ -925,7 +943,8 @@ private fun TransferSheet(
                         recipientTyped = if (l.size > 2) l[0] + "\n" + l.drop(1).joinToString(" ") else typed
                         suggestOpen = true
                     },
-                    label = { Text("Empfänger") }, minLines = 2, maxLines = 2, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Empfänger") }, minLines = 2, maxLines = 2,
+                    modifier = Modifier.fillMaxWidth().onPreviewKeyEvent(tabMovesFocus),
                 )
                 if (suggestOpen) suggestions.forEach { k ->
                     Text(
@@ -958,7 +977,8 @@ private fun TransferSheet(
                     val l = typed.lines()
                     purpose = (if (l.size > 4) (l.take(3) + l.drop(3).filter { it.isNotEmpty() }.joinToString(" ")).joinToString("\n") else typed).take(140)
                 },
-                label = { Text("Verwendungszweck") }, modifier = Modifier.fillMaxWidth(), minLines = 4, maxLines = 4, supportingText = { Text("${purpose.length}/140") },
+                label = { Text("Verwendungszweck") }, modifier = Modifier.fillMaxWidth().onPreviewKeyEvent(tabMovesFocus),
+                minLines = 4, maxLines = 4, supportingText = { Text("${purpose.length}/140") },
             )
 
             Row(verticalAlignment = Alignment.CenterVertically) {

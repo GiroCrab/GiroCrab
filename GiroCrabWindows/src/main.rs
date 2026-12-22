@@ -2241,7 +2241,7 @@ fn apply_transfer_rule(win: &MainWindow, index: i32) {
 /// and masked in privacy mode; no state is kept.
 fn wire_transfer_bank(win: &MainWindow) {
     let weak = win.as_weak();
-    win.on_line_count(|text| text.split('\n').count() as i32);
+    win.on_limit_lines(|text, max| daily::limit_lines(text.as_str(), max.max(0) as usize).into());
     win.on_transfer_iban_edited(move |iban| {
         if let Some(win) = weak.upgrade() {
             let line = daily::iban_bank_line(iban.as_str(), privacy_on(&win));

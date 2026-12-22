@@ -19,7 +19,9 @@ TextArea {
 
     readonly property real lineHeight: contentHeight / Math.max(1, lineCount)
     Layout.minimumHeight: lines * lineHeight + topPadding + bottomPadding
-    Layout.maximumHeight: Layout.minimumHeight
+    // Long text wraps past the reserved lines; growing with it keeps the caret visible, the
+    // sheet's ScrollView takes the extra height (#2777 review).
+    Layout.preferredHeight: Math.max(Layout.minimumHeight, contentHeight + topPadding + bottomPadding)
     font.pixelSize: Theme.body
     wrapMode: TextEdit.Wrap
     selectByMouse: true
