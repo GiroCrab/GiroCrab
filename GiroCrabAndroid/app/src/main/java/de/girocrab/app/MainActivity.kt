@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 
 import android.app.LocaleManager
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import android.os.Bundle
@@ -343,7 +344,11 @@ fun GiroCrabRoot(
     var demoEscape by remember { mutableStateOf(false) }
     // Tresor anlegen (#1428): angeboten, sobald der Entsperren-Versuch „nichts eingerichtet“
     // meldete. Vorher nicht — auf einem Gerät mit Tresor ist der Punkt nur Verwirrung.
-    var offerSetup by remember { mutableStateOf(false) }
+    var offerSetup by rememberSaveable { mutableStateOf(false) }
+    // „Konto anlegen“ im Demo auf einem frischen Gerät: kein Entsperren ohne Tresor, sondern
+    // direkt der Anlege-Weg mit Hinweis und Rückweg in die Demo (iOS: allowCreate beim ersten Unlock).
+    // Beide Flags überleben Activity-Rekreation wie der pending Key im ViewModel (#1472).
+    var setupMode by rememberSaveable { mutableStateOf(false) }
     var keyRestoreAvailable by remember { mutableStateOf(false) }
     var showRestoreKey by remember { mutableStateOf(false) }
     // Der pending key liegt im ViewModel (#1472): Activity-Rekreation darf den Dialog nicht
@@ -450,6 +455,24 @@ fun GiroCrabRoot(
 
     // Bei aktiver Mehrfachauswahl führt Zurück zum Verlassen der Auswahl statt aus der App.
     BackHandler(enabled = state.selectedBookingIds.isNotEmpty()) { vm.clearSelection() }
+    // Jeder erfolgreiche Tresor-Zugang (Setup, Import, Key-Restore, Entsperren) räumt den
+    // Einrichtungszustand — sonst zeigt ein späterer Lock-Screen fälschlich „Eigenes Konto anlegen“.
+    LaunchedEffect(locked) {
+        if (!locked) {
+            setupMode = false
+            offerSetup = false
+        }
+    }
+    // „Konto anlegen“-Setup nur auf einem tatsächlich frischen Gerät (auch nach Prozess-Tod mit
+    // rememberSaveable); einmal pro Eintritt in den Lock-Screen prüfen, nicht je Recomposition.
+    val freshDevice = remember(locked, setupMode, offerSetup, context) { isFreshVaultDevice(context) }
+    // Aus dem „Konto anlegen“-Einstieg führt auch die System-Zurück-Taste in die Demo zurück.
+    BackHandler(enabled = locked && setupMode && freshDevice && !lockPreview && !state.backgroundLocked) {
+        setupMode = false
+        offerSetup = false
+        unlockMessage = null
+        vm.showDemo()
+    }
 
     // While locked the lock overlay must not end up below a window-based dialog: the whole
     // scaffold leaves the composition and the saved state restores it on unlock.
@@ -482,7 +505,16 @@ fun GiroCrabRoot(
             if (state.demoActive) {
                 DemoBanner(
                     vaultMayHoldRealData = state.vaultMayHoldRealData,
-                    onCreateOwnAccount = { vm.showOwnVault() },
+                    onCreateOwnAccount = {
+                        // On a fresh device there is nothing to unlock: go straight to the setup
+                        // screen with an explanation and a way back to the demo, instead of a
+                        // generic lock screen whose "Entsperren" button has no function.
+                        setupMode = isFreshVaultDevice(context)
+                        offerSetup = setupMode
+                        unlockMessage = null
+                        demoEscape = false
+                        vm.showOwnVault()
+                    },
                     onBackToOwnVault = vm::showOwnVault,
                     onTestLockScreen = { lockPreview = true },
                 )
@@ -800,9 +832,12 @@ fun GiroCrabRoot(
             }
         }
         if (locked) {
+        val gatedSetupMode = setupMode && !lockPreview && !state.backgroundLocked && freshDevice
         BiometricLockScreen(
             previewMode = lockPreview,
             message = unlockMessage,
+            setupMode = gatedSetupMode,
+            autoPrompt = !gatedSetupMode,
             onUnlockRequest = {
                 val request = unlocker
                 when {
@@ -841,12 +876,20 @@ fun GiroCrabRoot(
                 }
 
             },
-            onBackToDemo = { if (lockPreview) lockPreview = false else vm.showDemo() },
+            onBackToDemo = {
+                if (lockPreview) lockPreview = false
+                else {
+                    setupMode = false
+                    offerSetup = false
+                    unlockMessage = null
+                    vm.showDemo()
+                }
+            },
             demoEscape = demoEscape,
             onImportRequest = if (lockPreview || state.backgroundLocked) null else {{
                 pickBackup.launch(arrayOf("*/*"))
             }},
-            onSetupRequest = if (lockPreview || state.backgroundLocked || !offerSetup) null else {{
+            onSetupRequest = if (lockPreview || state.backgroundLocked || !offerSetup || !freshDevice) null else {{
                 val request = unlocker
                 if (request == null) {
                     unlockMessage = "Einrichten ist auf diesem Gerät nicht verfügbar."
@@ -856,6 +899,7 @@ fun GiroCrabRoot(
                         val opened = result as? UnlockResult.Opened
                         unlockMessage = if (opened != null) {
                             offerSetup = false
+                            setupMode = false
                             // Erst NACH der Übernahme setzen: adoptOwnSnapshot ruft closeOwnVault,
                             // und das löscht den pending Key (#3465 review).
                             val newKey = opened.recoveryKey
@@ -1140,6 +1184,18 @@ private fun GiroCrabIntro(skip: Boolean) {
             }
         }
     }
+}
+
+/** Ein frisches Gerät hat weder einen umwickelten Schlüssel noch eine Tresordatei (#1428/#1459). */
+private fun isFreshVaultDevice(context: Context): Boolean {
+    val keyNotSetUp = runCatching {
+        VaultKeyStore(VaultKeyStore.defaultFile(context.filesDir)).state() == VaultKeyStore.State.NotSetUp
+    }.getOrDefault(false)
+    val noVaultFile = runCatching {
+        val file = File(NativeVaultOpener().defaultVaultPath(context.filesDir))
+        !file.isFile || file.length() == 0L
+    }.getOrDefault(false)
+    return keyNotSetUp && noVaultFile
 }
 
 /**
