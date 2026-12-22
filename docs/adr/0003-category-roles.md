@@ -181,11 +181,19 @@ For example, `Gehalt` under `Einnahmen` received `Salary`, while `Gehalt` under
 | `Consumption`, `Income`, `Investment`, `Neutral` | Preserve stored roles and inheritance |
 | Stored `Salary` | Convert to `Income` and preserve pay-cycle behavior |
 | Stored `Loan` | Preserve loan links. The replacement role is still open |
-| No role chosen, default `Consumption`, all bookings currently count as investment | Set `Investment` once, before roles take precedence. Leave mixed categories unchanged |
+| No role chosen, default `Consumption`, has bookings and all of them count as investment today | Set `Investment` once, before roles take precedence |
 | Imported securities recognized by name | Resolve roles during import or migration, preserving user choices |
 
-Until built-in rules replace them, keyword and merchant checks still classify
-uncategorized bookings. They never override a category's role.
+The `Investment` step follows the existing
+[income step](../../girocrab-core/src/vault/categories/income_seed.rs): it assigns the
+role to the topmost matching category, leaves the stamp at zero and also covers categories
+created by a later import. Categories without bookings or with only some investment
+bookings stay unchanged.
+
+Once roles take precedence, keyword, merchant and account-kind checks no longer override
+a category's role. For a transition period they still classify uncategorized bookings.
+The last row of the classification table applies in full once built-in rules and
+transfer detection have replaced these checks.
 
 Before rollout, decide how to handle existing `Loan` choices, payments recognized
 as salary solely through their category, and links whose categories conflict with
