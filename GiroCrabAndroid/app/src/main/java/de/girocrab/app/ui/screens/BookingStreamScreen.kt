@@ -3,9 +3,7 @@ package de.girocrab.app.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import de.girocrab.app.ui.theme.GiroColors
@@ -62,6 +59,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -286,15 +286,12 @@ fun BookingStreamScreen(
                     booking = b,
                     category = data.categories.firstOrNull { it.id == b.categoryId },
                     suggestedCategory = suggestedCategory,
-                    tags = data.tags.filter { it.id in b.tagIds },
                     unchecked = !b.checked,
                     hasDocument = b.documentCount > 0,
                     masked = masked,
                     compact = compact,
                     selected = b.id in selectedIds,
                     selectionActive = selectionActive,
-                    onToggleChecked = { onToggleChecked(b.id) },
-                    onApplySuggestion = { catId -> onApplySuggestion(b.id, catId) },
                     onClick = {
                         // Normal mode matches iOS (single tap opens detail sheet); in Android's
                         // long-press multi-selection mode, single tap intentionally toggles
@@ -305,7 +302,6 @@ fun BookingStreamScreen(
                         }
                     },
                     onLongClick = { onToggleSelection(b.id) },
-                    onOpen = { onOpenBooking(b) },
                 )
             }
         }
@@ -634,29 +630,36 @@ private fun MonthHeader(g: MonthGroup, masked: Boolean) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun BookingRow(
+internal fun BookingRow(
     booking: Booking,
     category: Category?,
     suggestedCategory: Category?,
-    tags: List<Tag>,
     unchecked: Boolean,
     hasDocument: Boolean,
     masked: Boolean,
     compact: Boolean,
     selected: Boolean,
     selectionActive: Boolean,
-    onToggleChecked: () -> Unit,
-    onApplySuggestion: (String) -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
-    onOpen: () -> Unit,
 ) {
     // iOS: merchant name, else booking text; the purpose line is the cleaned text.
     val titleLine = bookingListTitle(booking)
     val purposeLine = bookingPurposeLine(booking)
     Row(
         Modifier.fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .semantics { this.selected = selected }
+            .combinedClickable(
+                role = Role.Button,
+                onClickLabel = if (selectionActive) {
+                    if (selected) "Auswahl aufheben" else "Auswählen"
+                } else {
+                    "Details öffnen"
+                },
+                onLongClickLabel = if (selected) "Auswahl aufheben" else "Auswählen",
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .background(
                 if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                 else Color.Transparent,
@@ -664,7 +667,7 @@ private fun BookingRow(
             .padding(start = 10.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        Box(Modifier.padding(end = 8.dp).clickable(onClick = if (selectionActive) onClick else onToggleChecked)) {
+        Box(Modifier.padding(end = 8.dp)) {
             Surface(
                 modifier = Modifier.size(32.dp),
                 shape = CircleShape,
@@ -714,7 +717,6 @@ private fun BookingRow(
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.clip(RoundedCornerShape(50))
                                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                                .clickable { if (selectionActive) onClick() else onApplySuggestion(suggestedCategory.id) }
                                 .padding(vertical = 1.dp, horizontal = 6.dp),
                         )
                     }
@@ -727,7 +729,6 @@ private fun BookingRow(
                         color = MaterialTheme.colorScheme.secondary,
                         modifier = Modifier.clip(RoundedCornerShape(50))
                             .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f))
-                            .clickable(onClick = if (selectionActive) onClick else onOpen)
                             .padding(vertical = 1.dp, horizontal = 6.dp),
                     )
                 }
