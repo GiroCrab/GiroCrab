@@ -678,9 +678,12 @@ fun GiroCrabRoot(
     // ModalBottomSheet opens its own window, which would draw ABOVE the lock overlay — gate it
     // like the AlertDialogs; `detail` stays set, so the sheet returns right after the unlock.
     if (!locked) {
-        detail?.let {
+        detail?.let { shown ->
+            // Der Sheet-Eingang ist ein Schnappschuss; nach einer Korrektur liest der Kern neu.
+            // Anzeige und Entwürfe folgen deshalb dem aktuellen Stand aus state.data.
+            val current = state.data.bookings.firstOrNull { it.id == shown.id } ?: shown
             BookingDetailSheet(
-                it, state, vm,
+                current, state, vm,
                 onDismiss = { detail = null },
                 onEditManualBooking = { booking ->
                     manualBooking = ManualBookingRequest(booking.accountId, booking)
@@ -694,16 +697,21 @@ fun GiroCrabRoot(
                     ManualBookingSheet(
                         request = request,
                         state = state,
-                        onDismiss = { manualBooking = null },
+                        onDismiss = {
+                            manualBookingStateHolder.removeState("manual-booking")
+                            manualBooking = null
+                        },
                         onClearError = vm::clearError,
                         onSave = { accountId, bookingId, date, cents, counterparty, purpose, categoryId, note ->
                             vm.saveManualBooking(
                                 accountId, bookingId, date, cents, counterparty, purpose, categoryId, note,
                             )
+                            manualBookingStateHolder.removeState("manual-booking")
                             manualBooking = null
                         },
                         onDelete = { id ->
                             vm.deleteManualBooking(id)
+                            manualBookingStateHolder.removeState("manual-booking")
                             manualBooking = null
                         },
                     )
@@ -733,7 +741,10 @@ fun GiroCrabRoot(
                     AccountEditSheet(
                         account = acc,
                         privacyMode = state.privacyMode,
-                        onDismiss = { editingAccount = null },
+                        onDismiss = {
+                            accountEditStateHolder.removeState("account-edit")
+                            editingAccount = null
+                        },
                         onSave = { draft -> vm.saveAccountAll(acc, draft) },
                         onCorrect = { cents -> vm.correctOfflineBalance(acc, cents) },
                     )

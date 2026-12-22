@@ -511,8 +511,11 @@ fun MerchantHistoryCard(
 ) {
     val all = history.all
     val own = history.account
-    // iOS zeigt die Kontohistorie nur, wenn sie weniger Buchungen hat als alle Konten.
-    val showOwn = own.count > 0 && own.count < all.count
+    // iOS zeigt die Kontohistorie nur, wenn sie weniger Buchungen hat als alle Konten. Der Kern
+    // zählt in `all` aber nur EUR-Buchungen, `own` in der Kontowährung: bei fremder Währung ist
+    // es eine eigene, nicht verschachtelte Menge und darf trotz gleicher/kleinerer Zahl stehen.
+    val showOwn = own.count > 0 &&
+        (own.count < all.count || !currency.equals("EUR", ignoreCase = true))
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Händler-Historie", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -526,7 +529,8 @@ fun MerchantHistoryCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            HistoryRows("Alle Konten", all, masked, currency)
+            // `history.all` enthält laut Kern nur EUR-Buchungen — unabhängig von der Kontowährung formatiert.
+            HistoryRows("Alle Konten", all, masked, "EUR")
             if (showOwn) {
                 HorizontalDivider()
                 HistoryRows("Dieses Konto", own, masked, currency)

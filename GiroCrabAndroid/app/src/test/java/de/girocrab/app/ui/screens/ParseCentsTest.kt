@@ -54,6 +54,18 @@ class ParseCentsTest {
     }
 
     @Test
+    fun balanceParserAcceptsZeroAndNegativeCents() {
+        assertEquals(0L, parseBalanceCents("0"))
+        assertEquals(0L, parseBalanceCents("0,00"))
+        assertEquals(-1250L, parseBalanceCents("-12,50"))
+        assertEquals(-125000L, parseBalanceCents("-1.250,00"))
+        assertEquals(-1234500L, parseBalanceCents("-12.345"))
+        assertEquals(1250L, parseBalanceCents("12,50"))
+        assertNull(parseBalanceCents(""))
+        assertNull(parseBalanceCents("abc"))
+    }
+
+    @Test
     fun epcFallbackKeepsDotDecimalAmount() {
         // Public example IBAN, no real account data.
         val payload = listOf("BCD", "002", "1", "SCT", "", "Beispiel GmbH", "DE89370400440532013000", "EUR12.50").joinToString("\n")

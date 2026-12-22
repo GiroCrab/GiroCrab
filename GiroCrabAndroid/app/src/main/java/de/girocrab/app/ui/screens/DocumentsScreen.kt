@@ -89,13 +89,16 @@ fun DocumentsScreen(
     }
 
     val visible = filterDocumentsForUi(state.documents, scope, unseenOnly)
+    val visibleIds = visible.map { it.id }.toSet()
+    val masked = state.privacyMode
     val allAccounts = state.data.accounts
-    val selectedDocs = state.documents.filter { it.id in selectedIds }
+    // Nur sichtbare Belege bleiben Ziele der Sammelaktionen: was Scope oder „Ungelesen“
+    // ausblendet, darf nicht still mitgelöscht oder umgehängt werden.
+    val selectedDocs = visible.filter { it.id in selectedIds }
     val selectedIdList = selectedDocs.map { it.id }
     val linkedSelectedIds = selectedDocs.filter { it.bookingId != null }.map { it.id }
-    LaunchedEffect(state.documents) {
-        val present = state.documents.map { it.id }.toSet()
-        selectedIds = selectedIds.intersect(present)
+    LaunchedEffect(visibleIds) {
+        selectedIds = selectedIds.intersect(visibleIds)
     }
     val accounts = remember(state.data.accounts, state.documentAccountIds) {
         state.data.accounts.filter { account ->
@@ -104,7 +107,8 @@ fun DocumentsScreen(
         }
     }
     val connections = state.bankConnections
-    val accountLabel = accounts.firstOrNull { it.id.toLongOrNull() == accountId }?.name ?: "Alle Konten"
+    val accountLabel = accounts.firstOrNull { it.id.toLongOrNull() == accountId }
+        ?.let { if (masked) "••••••" else it.name } ?: "Alle Konten"
     val connectionLabel = connections.firstOrNull { it.id == connectionId }?.let { connectionLabel(it) }
         ?: "Alle Verbindungen"
 
@@ -150,7 +154,9 @@ fun DocumentsScreen(
                 active = accountId != null,
                 modifier = Modifier.weight(1f),
                 options = listOf<Pair<Long?, String>>(null to "Alle Konten") +
-                    accounts.map { account -> account.id.toLongOrNull() to account.name },
+                    accounts.map { account ->
+                        account.id.toLongOrNull() to if (masked) "••••••" else account.name
+                    },
                 onSelect = { accountId = it },
             )
             FilterMenu(
@@ -221,7 +227,7 @@ fun DocumentsScreen(
                                 allAccounts.forEach { account ->
                                     val target = account.id.toLongOrNull() ?: return@forEach
                                     DropdownMenuItem(
-                                        text = { Text(account.name) },
+                                        text = { Text(if (masked) "••••••" else account.name) },
                                         onClick = {
                                             accountMenuOpen = false
                                             onSetAccount(selectedIdList, target)
@@ -270,6 +276,7 @@ fun DocumentsScreen(
             DocumentRow(
                 doc = doc,
                 selected = doc.id in selectedIds,
+                masked = masked,
                 onToggleSelect = {
                     selectedIds = if (doc.id in selectedIds) selectedIds - doc.id else selectedIds + doc.id
                 },
@@ -304,7 +311,11 @@ fun DocumentsScreen(
                             Text(
                                 listOf(
                                     booking.bookingDate.toString(),
-                                    booking.counterparty.ifBlank { booking.purpose }.ifBlank { booking.id },
+                                    if (masked) {
+                                        "••••••"
+                                    } else {
+                                        booking.counterparty.ifBlank { booking.purpose }.ifBlank { booking.id }
+                                    },
                                 ).joinToString(" · "),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -384,6 +395,7 @@ private fun FilterMenu(
 private fun DocumentRow(
     doc: DocumentInfo,
     selected: Boolean,
+    masked: Boolean,
     onToggleSelect: () -> Unit,
     onMarkSeen: (List<Long>, Boolean) -> Unit,
     onOpen: (DocumentInfo) -> Unit,
@@ -427,8 +439,8 @@ private fun DocumentRow(
                     doc.originLabel,
                     doc.docType.takeIf { it.isNotBlank() },
                     doc.docDate.takeIf { it.isNotBlank() },
-                    doc.accountName.takeIf { it.isNotBlank() },
-                    doc.bookingLabel.takeIf { it.isNotBlank() },
+                    doc.accountName.takeIf { it.isNotBlank() }?.let { if (masked) "••••••" else it },
+                    doc.bookingLabel.takeIf { it.isNotBlank() }?.let { if (masked) "••••••" else it },
                 ).joinToString(" · ")
                 if (details.isNotBlank()) {
                     Text(details, style = MaterialTheme.typography.bodySmall)

@@ -148,6 +148,8 @@ data class AppUiState(
     /** Abrufprotokoll aus dem eigenen Tresor (#238); leer in der Demo. Meldungen sind kernbereinigt. */
     val syncLog: List<SyncLogEntry> = emptyList(),
     val syncLogError: String? = null,
+    /** Zählt erfolgreiche Protokoll-Schreibvorgänge; ein offenes Abrufprotokoll liest danach neu. */
+    val syncLogRevision: Int = 0,
     /**
      * Der laufende Abruf (Stufe 3.2): Bank-Roundtrip, TAN-Warten oder eine Frage während des
      * Abrufs. Getrennt von [saving], weil ein Abruf auch auf eine Freigabe in der Bank-App wartet.
@@ -411,6 +413,13 @@ class AppViewModel(
     @Volatile private var documentsGen = 0
     /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
     @Volatile private var documentFilter = DocumentFilter()
+    /**
+     * Entschlüsselte Vorschauen in `cacheDir/documents`, in der Reihenfolge ihrer Nutzung; höchstens
+     * [MAX_RETAINED_PREVIEWS] bleiben liegen. Zugriff nur unter [recipientLock].
+     */
+    private val previewFiles = LinkedHashSet<File>()
+    /** Ordner der entschlüsselten Vorschauen, damit Sperren auch Reste eines früheren Laufs entfernt. */
+    private var previewDir: File? = null
     /** Die letzte Analyse-Ladung; Tests warten darauf, statt zu schlafen. */
     var analyticsLoad: Job? = null
         private set
@@ -794,6 +803,8 @@ class AppViewModel(
             if (!discard) {
                 ++flowTotalsGen
                 ++merchantHistoryGen
+                ++documentsGen
+                clearPreviewFilesLocked()
             }
             _state.update {
                 if (discard) it.copy(loading = false)
@@ -803,6 +814,10 @@ class AppViewModel(
                     bankConnections = emptyList(), tanChoice = null, syncSchedule = null,
                     // 4.5b: Offline-Konten gehören zum eigenen Tresor, nicht in die Demo.
                     offlineAccountIds = emptySet(),
+                    // 4.1a: Belege & Postbox gehören zum eigenen Tresor, nicht in die Demo.
+                    documents = emptyList(), unseenDocuments = 0, documentsLoading = false,
+                    documentsError = null, documentAccountIds = emptyList(),
+                    documentConnectionAccountIds = emptyList(),
                     // Die Empfänger gehören zum eigenen Tresor und nicht in die Demo (#2401).
                     knownRecipients = emptyList(),
                     recoveryKey = null,
@@ -1125,6 +1140,9 @@ class AppViewModel(
                     recurringEpoch = it.recurringEpoch + 1,
                 )
             }
+            // Beim Sperren/Schließen die Vorschau-Dateien löschen; entschlüsselte Belege dürfen nicht
+            // außerhalb des Tresors liegen bleiben (gleiche Regel wie im Apple-Client).
+            clearPreviewFilesLocked()
             if (vault != null) closeQuietly(vault)
         }
     }
@@ -1156,7 +1174,12 @@ class AppViewModel(
 
     // ---- Selection / search / filters ----
 
-    fun togglePrivacy() = _state.update { it.copy(privacyMode = !it.privacyMode) }
+    fun togglePrivacy() {
+        val next = !_state.value.privacyMode
+        _state.update { it.copy(privacyMode = next) }
+        // Datenschutzmodus an: bereits entschlüsselte Vorschauen verlassen den Cache.
+        if (next) synchronized(recipientLock) { clearPreviewFilesLocked() }
+    }
     fun setSearch(text: String) = _state.update { it.copy(search = text) }
     fun setRecoveryKey(key: String?) = _state.update { it.copy(recoveryKey = key) }
 
@@ -1592,28 +1615,64 @@ class AppViewModel(
             }
             return null
         }
+        val state = _state.value
+        if (state.privacyMode || state.backgroundLocked) {
+            _state.update { it.copy(notice = "Belege werden im Datenschutzmodus nicht geöffnet.") }
+            return null
+        }
         val vault = ownVault
-        if (vault == null || _state.value.vaultState != VaultState.Own) return null
+        if (vault == null || state.vaultState != VaultState.Own) return null
         val job = viewModelScope.launch {
+            var produced: File? = null
             val stored = try {
                 withContext(ioDispatcher) {
                     val bytes = vault.getDocumentBytes(doc.id)
                     if (bytes.isEmpty()) return@withContext null
                     val dir = File(app.cacheDir, "documents").apply { mkdirs() }
+                    synchronized(recipientLock) { previewDir = dir }
                     val rawName = doc.fileName.ifBlank { "beleg-${doc.id}" }
                     val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
                     val withExt = if (safeName.substringAfterLast('.', "").isNotBlank()) safeName
                         else "$safeName.${extensionFor(doc)}"
-                    File(dir, withExt).also { it.writeBytes(bytes) }
+                    // Der Name trägt die Id: gleichnamige Belege überschreiben sich nicht.
+                    val target = File(dir, "${doc.id}-$withExt")
+                    target.writeBytes(bytes)
+                    produced = target
+                    target
                 }
             } catch (e: CancellationException) {
+                // Auch ein Abbruch nach blockierendem writeBytes darf keine Datei zurücklassen.
+                produced?.let { runCatching { it.delete() } }
                 throw e
             } catch (e: Exception) {
+                produced?.let { runCatching { it.delete() } }
                 _state.update { it.copy(notice = errorText("Dokument öffnen", e)) }
                 return@launch
             }
             if (stored == null) {
                 _state.update { it.copy(notice = "Dieses Dokument hat keine gespeicherte Datei.") }
+                return@launch
+            }
+            // Ein blockierendes writeBytes endet auch nach Abbruch: erst nach dem Schreiben prüfen,
+            // ob der Tresor noch offen und entsperrt und nicht im Datenschutzmodus ist. Sonst die
+            // Datei wieder löschen, statt sie als Vorschau liegen zu lassen.
+            val accepted = synchronized(recipientLock) {
+                val current = _state.value
+                if (
+                    cleared || ownVault !== vault || current.vaultState != VaultState.Own ||
+                    current.privacyMode || current.backgroundLocked
+                ) {
+                    false
+                } else {
+                    rememberPreviewFileLocked(stored)
+                    true
+                }
+            }
+            if (!accepted) {
+                runCatching { stored.delete() }
+                if (_state.value.privacyMode) {
+                    _state.update { it.copy(notice = "Belege werden im Datenschutzmodus nicht geöffnet.") }
+                }
                 return@launch
             }
             try {
@@ -1624,6 +1683,7 @@ class AppViewModel(
                 }
                 app.startActivity(intent)
             } catch (e: Exception) {
+                forgetPreviewFile(stored)
                 _state.update { it.copy(notice = "Keine App zum Öffnen dieses Dokuments gefunden.") }
                 return@launch
             }
@@ -1631,6 +1691,36 @@ class AppViewModel(
         }
         documentPreviewLoad = job
         return job
+    }
+
+    /** Merkt eine Vorschau; über [MAX_RETAINED_PREVIEWS] hinaus fliegt die älteste Datei. */
+    private fun rememberPreviewFileLocked(file: File) {
+        previewFiles.remove(file)
+        previewFiles.add(file)
+        while (previewFiles.size > MAX_RETAINED_PREVIEWS) {
+            val oldest = previewFiles.first()
+            previewFiles.remove(oldest)
+            runCatching { oldest.delete() }
+        }
+    }
+
+    /** Die Vorschau wurde nicht angezeigt: Datei und Merk-Eintrag entfernen. */
+    private fun forgetPreviewFile(file: File) {
+        synchronized(recipientLock) {
+            previewFiles.remove(file)
+            runCatching { file.delete() }
+        }
+    }
+
+    /**
+     * Löscht alle entschlüsselten Vorschauen (Sperren, Tresorwechsel, Demo, onCleared) samt Resten
+     * eines früheren Laufs im Cache-Ordner. Nur unter [recipientLock] aufrufen.
+     */
+    private fun clearPreviewFilesLocked() {
+        val tracked = previewFiles.toList()
+        previewFiles.clear()
+        tracked.forEach { runCatching { it.delete() } }
+        previewDir?.listFiles()?.forEach { runCatching { it.delete() } }
     }
 
     private fun extensionFor(doc: DocumentInfo): String = when {
@@ -2030,6 +2120,10 @@ class AppViewModel(
                     },
                 )
             },
+            // Ein späterer Setter kann scheitern, nachdem ein früherer schon geschrieben hat;
+            // dann muss der neu gelesene Kernstand den alten Snapshot ersetzen (wie bei
+            // saveAccountDetails).
+            reloadOnFailedWrite = true,
         ) { v ->
             val id = coreId(account.id)
             basic.name?.let { v.renameAccount(id, it) }
@@ -4522,8 +4616,15 @@ class AppViewModel(
         outcome: CoreSyncLogOutcome, message: String, imported: Int,
     ) {
         if (vault == null || connectionId == null) return
-        withContext(Dispatchers.IO) {
+        val written = withContext(Dispatchers.IO) {
             runCatching { vault.logSync(connectionId, source, outcome, message, imported) }
+        }
+        if (written.isSuccess) {
+            synchronized(recipientLock) {
+                if (ownVault === vault && _state.value.vaultState == VaultState.Own) {
+                    _state.update { it.copy(syncLogRevision = it.syncLogRevision + 1) }
+                }
+            }
         }
     }
 
@@ -4761,6 +4862,9 @@ class AppViewModel(
          * the count is what the user reads, and nobody scrolls 10 000 rows in a dialog (#1880).
          */
         const val PREVIEW_LIMIT = 200
+
+        /** Höchstzahl entschlüsselter Beleg-Vorschauen im Cache; ältere werden zuerst gelöscht. */
+        private const val MAX_RETAINED_PREVIEWS = 8
 
         /** Schlüssel der eigenen FinTS-Produkt-ID im Kern (`connectors::fints::product_id::OWN_KEY`). */
         const val FINTS_PRODUCT_ID_KEY = "fints.product_id"

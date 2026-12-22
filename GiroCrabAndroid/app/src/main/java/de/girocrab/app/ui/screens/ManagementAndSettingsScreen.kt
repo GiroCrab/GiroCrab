@@ -656,9 +656,14 @@ fun TagManagerDialog(
                         val uses = state.data.bookings.count { t.id in it.tagIds }
                         val ruleCount = state.data.rules.count { t.id in it.tagIds }
                         val ruleText = if (ruleCount == 0) "Ohne Regel" else if (ruleCount == 1) "1 Regel" else "$ruleCount Regeln"
-                        // Die volle Tag-Liste ist die Schreibreihenfolge des Kerns (#4.6a).
+                        // Die volle Tag-Liste ist die Schreibreihenfolge des Kerns (#4.6a). Getauscht
+                        // wird mit dem sichtbaren Nachbarn (Filter „Ohne Regel“ blendet Tags aus),
+                        // nicht mit dem flachen Nachbarn der vollen Liste.
                         val allIds = state.data.tags.map { it.id }
-                        val tagIndex = allIds.indexOf(t.id)
+                        val visibleIndex = shown.indexOfFirst { it.id == t.id }
+                        val upNeighbour = shown.getOrNull(visibleIndex - 1)?.id
+                        val downNeighbour = shown.getOrNull(visibleIndex + 1)?.id
+                        val canReorder = state.vaultState == VaultState.Own
                         ListItem(
                             leadingContent = { Box(Modifier.size(14.dp).background(Color(t.colorHex), CircleShape)) },
                             headlineContent = {
@@ -671,12 +676,20 @@ fun TagManagerDialog(
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                         IconButton(
-                                            enabled = tagIndex > 0,
-                                            onClick = { onReorder(allIds.swapped(tagIndex, tagIndex - 1)) },
+                                            enabled = canReorder && upNeighbour != null,
+                                            onClick = {
+                                                val from = allIds.indexOf(t.id)
+                                                val to = upNeighbour?.let { allIds.indexOf(it) } ?: -1
+                                                if (from >= 0 && to >= 0) onReorder(allIds.swapped(from, to))
+                                            },
                                         ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben") }
                                         IconButton(
-                                            enabled = tagIndex in 0 until allIds.lastIndex,
-                                            onClick = { onReorder(allIds.swapped(tagIndex, tagIndex + 1)) },
+                                            enabled = canReorder && downNeighbour != null,
+                                            onClick = {
+                                                val from = allIds.indexOf(t.id)
+                                                val to = downNeighbour?.let { allIds.indexOf(it) } ?: -1
+                                                if (from >= 0 && to >= 0) onReorder(allIds.swapped(from, to))
+                                            },
                                         ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten") }
                                         TextButton(onClick = { renameFor = t.id; renameText = t.name }) { Text("Umbenennen") }
                                         TextButton(onClick = { colorFor = t.id }) { Text("Farbe") }
@@ -791,11 +804,12 @@ fun CategoryManagerDialog(
                             trailingContent = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(
-                                        enabled = siblingIndex > 0,
+                                        enabled = state.vaultState == VaultState.Own && siblingIndex > 0,
                                         onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex - 1)) },
                                     ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben") }
                                     IconButton(
-                                        enabled = siblingIndex in 0 until siblings.lastIndex,
+                                        enabled = state.vaultState == VaultState.Own &&
+                                            siblingIndex in 0 until siblings.lastIndex,
                                         onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex + 1)) },
                                     ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten") }
                                     // Rollen gibt es nur mit Kern-Handle: im Demo-Modus kämen die
