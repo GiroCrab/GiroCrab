@@ -1566,6 +1566,9 @@ pub(crate) fn store_fetch_with_portal_context(
             let mut ambiguous = false;
             let existing = match stored {
                 Some(id) => Some(id),
+                None if kind == ConnectorKind::Dab => {
+                    super::dab::adopt_exact(&tx, connection_id, &bank_name, acc)?
+                }
                 None => crate::importers::moneymoney_db::adopt_account_checked(
                     &tx,
                     connection_id,
@@ -1588,7 +1591,7 @@ pub(crate) fn store_fetch_with_portal_context(
             // (e.g. comdirect Depot / Tagesgeld): link them to this connection.
             let existing = match existing {
                 Some(id) => Some(id),
-                None if ambiguous => None,
+                None if ambiguous || kind == ConnectorKind::Dab => None,
                 None => adopt_unlinked(&tx, connection_id, &bank_name, acc, fetched_depots.len())?,
             };
             // A deleted duplicate of an imported account (created before the

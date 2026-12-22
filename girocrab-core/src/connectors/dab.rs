@@ -104,6 +104,7 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
     };
     let mut result = FetchResult {
         bank_name: Some("DAB BNP Paribas".into()),
+        single_account: true,
         ..Default::default()
     };
     let mut sum = if depot { 0 } else { cents(&input.opening)? };
@@ -243,8 +244,68 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
     });
     Ok(result)
 }
+/// A DAB capture identifies only the selected product, not the entire login.
+/// Never infer its identity from the number of products in this capture.
+pub(super) fn adopt_exact(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+    bank_name: &str,
+    account: &RemoteAccount,
+) -> CoreResult<Option<i64>> {
+    use rusqlite::params;
+    let number = account.account_number.trim_start_matches('0');
+    if number.is_empty() {
+        return Ok(None);
+    }
+    let ids = db
+        .prepare(
+            "SELECT id FROM accounts
+         WHERE kind = ?2 AND upper(currency) = ?3
+           AND ltrim(replace(account_number, ' ', ''), '0') = ?4
+           AND ((connection_id = ?1 AND external_ref LIKE 'moneymoney-db:%')
+             OR (connection_id IS NULL AND lower(trim(bank_name)) = lower(trim(?5))))
+         LIMIT 2",
+        )?
+        .query_map(
+            params![
+                connection_id,
+                account.kind.as_str(),
+                account.currency,
+                number,
+                bank_name
+            ],
+            |r| r.get::<_, i64>(0),
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    let [id] = ids.as_slice() else {
+        return Ok(None);
+    };
+    if !crate::sync_merge::fetch_keeps_account_deleted(db, connection_id, *id)? {
+        db.execute(
+            "UPDATE accounts SET connection_id = ?1, external_ref = ?2 WHERE id = ?3",
+            params![connection_id, account.external_ref, id],
+        )?;
+    }
+    Ok(Some(*id))
+}
+
 #[uniffi::export]
 impl Vault {
+    /// Called only after the browser confirms all requested account captures.
+    pub fn complete_dab_account_sync(&self, connection_id: i64) -> CoreResult<()> {
+        crate::banking_gate::check_connector("dab")?;
+        let db = self.db()?;
+        if db.execute(
+            "UPDATE bank_connections SET last_sync_unix = strftime('%s','now')
+             WHERE id = ?1 AND connector = 'dab' AND deleted_ms IS NULL",
+            [connection_id],
+        )? != 1
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     pub fn import_dab_snapshot(
         self: Arc<Self>,
         connection_id: i64,
@@ -370,6 +431,94 @@ mod tests {
         d["rows"][0][3] = json!("Aktie");
         assert!(snapshot(&d.to_string()).is_err());
     }
+    #[test]
+    fn dab_partial_depot_capture_requires_exact_identity_and_keeps_login_stale() {
+        for linked in [false, true] {
+            let dir = crate::test_support::TempDir::new("dab_partial");
+            let v =
+                Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+            let connection = {
+                let db = v.db().unwrap();
+                // Simulate an existing Mac vault on any platform.
+                db.execute(
+                    "INSERT INTO bank_connections(connector, display_name, login_name, last_sync_unix)
+                     VALUES ('dab', 'DAB BNP Paribas', 'Test', 1)",
+                    [],
+                ).unwrap();
+                let id = db.last_insert_rowid();
+                db.execute(
+                    "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+                    [],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name,
+                         account_number, kind, currency, balance_cents)
+                     VALUES (?1, (SELECT MIN(id) FROM account_groups), 'moneymoney-db:other',
+                         'Test Depot', 'DAB BNP Paribas', '9876543210', 'brokerage', 'EUR', 7500)",
+                    [linked.then_some(id)],
+                )
+                .unwrap();
+                id
+            };
+            let mut d = json!({"product":"depot","number":"1234567890","opening":"","balance":"100,00 EUR","date":"","rows":[
+                ["Demo","TEST01","10","Aktie","","12,00","120,00","EUR","14,00","EUR","100,00","+10,00","+11,11%"]
+            ]});
+            let first = snapshot(&d.to_string()).unwrap();
+            assert!(first.single_account);
+            super::super::store_fetch(&v, ConnectorKind::Dab, connection, first).unwrap();
+            {
+                let db = v.db().unwrap();
+                let old: (Option<i64>, i64) = db.query_row(
+                    "SELECT connection_id, balance_cents FROM accounts WHERE external_ref = 'moneymoney-db:other'",
+                    [], |r| Ok((r.get(0)?, r.get(1)?)),
+                ).unwrap();
+                assert_eq!(old, (linked.then_some(connection), 7500));
+                let (last_sync, last_fetch): (i64, Option<i64>) = db
+                    .query_row(
+                        "SELECT c.last_sync_unix, a.last_fetch_unix FROM bank_connections c
+                     JOIN accounts a ON c.id = a.connection_id
+                     WHERE a.external_ref = 'depot:1234567890'",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .unwrap();
+                assert_eq!(last_sync, 1);
+                assert!(last_fetch.is_some_and(|t| t > 1));
+            }
+            d["number"] = json!("9876543210");
+            super::super::store_fetch(
+                &v,
+                ConnectorKind::Dab,
+                connection,
+                snapshot(&d.to_string()).unwrap(),
+            )
+            .unwrap();
+            let db = v.db().unwrap();
+            let (count, stale): (i64, i64) = db
+                .query_row(
+                    "SELECT COUNT(*), (SELECT last_sync_unix FROM bank_connections WHERE id = ?1)
+                 FROM accounts WHERE connection_id = ?1",
+                    [connection],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!((count, stale), (2, 1));
+            drop(db);
+            v.complete_dab_account_sync(connection).unwrap();
+            let fresh: i64 = v
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT last_sync_unix FROM bank_connections WHERE id = ?1",
+                    [connection],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(fresh > 1);
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn dab_empty_period_reconciles_and_keeps_history() {
