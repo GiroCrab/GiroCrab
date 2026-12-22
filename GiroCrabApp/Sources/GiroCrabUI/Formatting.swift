@@ -790,7 +790,6 @@ extension FlowKind {
         case .consumption: return String(localized: "Konsum")
         case .income: return String(localized: "Einnahme")
         case .investment: return String(localized: "Investment")
-        case .perk: return String(localized: "Perk")
         case .transfer: return String(localized: "Umbuchung")
         case .loan: return String(localized: "Darlehen")
         }

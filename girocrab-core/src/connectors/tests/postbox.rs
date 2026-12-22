@@ -38,6 +38,7 @@ fn doc(account_ref: &str, id: &str) -> RemoteDocument {
         bytes: b"%PDF-1.4 test".to_vec(),
         source_url: format!("comdirect:postbox:{id}"),
         date: "2026-11-10".into(),
+        delivered: String::new(),
     }
 }
 

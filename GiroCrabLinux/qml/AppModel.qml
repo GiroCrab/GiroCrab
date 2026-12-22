@@ -446,7 +446,7 @@ QtObject {
     readonly property var scopes: [
         { id: "All", title: qsTr("Alle Buchungen"), shortTitle: qsTr("Alle") },
         { id: "Everyday", title: qsTr("Alltag & Konsum"), shortTitle: qsTr("Alltag") },
-        { id: "Investments", title: qsTr("Sparpläne & Perks"), shortTitle: qsTr("Sparpläne") }]
+        { id: "Investments", title: qsTr("Sparpläne & Investitionen"), shortTitle: qsTr("Sparpläne") }]
     readonly property var statusFilters: [
         { id: "all", title: qsTr("Alle") }, { id: "new", title: qsTr("Neu") }, { id: "checked", title: qsTr("Geprüft") }]
     readonly property var directions: [
@@ -2451,7 +2451,7 @@ QtObject {
     }
     readonly property bool isMultiSelection: Object.keys(selectedBookingIDs).length > 1
     readonly property var flowLabels: ({ Consumption: qsTr("Konsum"), Income: qsTr("Einnahme"), Investment: qsTr("Investment"),
-                                         Perk: qsTr("Perk"), Transfer: qsTr("Umbuchung"), Loan: qsTr("Darlehen") })
+                                         Transfer: qsTr("Umbuchung"), Loan: qsTr("Darlehen") })
     readonly property var intervalLabels: ({ Monthly: qsTr("Monatlich"), Quarterly: qsTr("Vierteljährlich"), HalfYearly: qsTr("Halbjährlich"),
                                              Yearly: qsTr("Jährlich"), Custom: qsTr("Individuell") })
 

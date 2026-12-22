@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Wallet
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -202,6 +203,7 @@ fun AccountsAndWealthScreen(
     onNewManualBooking: (String?) -> Unit = {},
     onOpenWealth: () -> Unit = {},
     onOpenGroups: () -> Unit = {},
+    onImportFile: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val masked = state.privacyMode
@@ -254,6 +256,27 @@ fun AccountsAndWealthScreen(
                     )
                 }
                 Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
+        if (!state.demoActive) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClick = onImportFile).padding(horizontal = 4.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.UploadFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.size(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Buchungen aus Datei importieren", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                        Text(
+                            "CSV, XML, CAMT oder MT940",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
 

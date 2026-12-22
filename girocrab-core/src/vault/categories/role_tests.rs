@@ -794,12 +794,6 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
     ) -> FlowKind {
         let contains_any = |text: &str, needles: &[&str]| needles.iter().any(|n| text.contains(n));
         let t = normalise(&format!("{counterparty} {purpose} {booking_text}"));
-        if contains_any(
-            &t,
-            &["saveback", "round up", "roundup", "round-up", "aufrunden"],
-        ) {
-            return FlowKind::Perk;
-        }
         if top_category == "Sparen & Investieren"
             || matches!(
                 merchant_kind,
@@ -976,7 +970,7 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
                 };
                 let is_own = transfer_cat
                     || (cat_id.is_none()
-                        && !matches!(legacy, FlowKind::Investment | FlowKind::Perk)
+                        && legacy != FlowKind::Investment
                         && (own_iban || pair_transfers.contains_key(&b.id)));
                 if is_own {
                     legacy = FlowKind::Transfer;
@@ -991,7 +985,7 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
             };
 
         let mut expected_flow = SelectionFlow::default();
-        let (mut inc, mut exp, mut cons, mut inv, mut perk) = (0i64, 0i64, 0i64, 0i64, 0i64);
+        let (mut inc, mut exp, mut cons, mut inv) = (0i64, 0i64, 0i64, 0i64);
         let mut by_month: HashMap<String, (i64, i64)> = HashMap::new();
         for b in &page.transactions {
             let legacy = classify_one(b, b.category_id, &b.category_path, b.amount_cents);
@@ -1029,7 +1023,6 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
                     match flow {
                         FlowKind::Consumption => cons += amt,
                         FlowKind::Investment => inv += amt,
-                        FlowKind::Perk => perk += amt,
                         _ => {}
                     }
                     expected_flow.add(flow, amt);
@@ -1048,7 +1041,6 @@ fn category_roles_preserve_legacy_builtin_classification_and_kpis() {
         assert_eq!(page.expense_cents, exp, "{label}: expense_cents");
         assert_eq!(page.consumption_cents, cons, "{label}: consumption_cents");
         assert_eq!(page.investment_cents, inv, "{label}: investment_cents");
-        assert_eq!(page.perk_cents, perk, "{label}: perk_cents");
         let flow_tuple =
             |f: &SelectionFlow| (f.consumption_cents, f.invested_cents, f.income_cents);
         assert_eq!(
@@ -1763,11 +1755,11 @@ fn card_payment_with_saveback_note_and_saveback_bookings_follow_normal_rules() {
         .transactions
         .into_iter()
         .filter(|t| t.amount_cents < 0 && t.flow == crate::merchants::FlowKind::Consumption)
-        .take(3)
+        .take(4)
         .map(|t| t.id)
         .collect();
-    let [card, exec, credit]: [i64; 3] =
-        picks.try_into().expect("demo has >= 3 consumption debits");
+    let [card, exec, uncategorised_exec, credit]: [i64; 4] =
+        picks.try_into().expect("demo has >= 4 consumption debits");
     {
         let db = v.db().unwrap();
         db.execute(
@@ -1784,6 +1776,14 @@ fn card_payment_with_saveback_note_and_saveback_bookings_follow_normal_rules() {
                rule_id=NULL, category_source='none'
              WHERE id=?1",
             [exec],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE transactions SET counterparty='Global Equity ETF', purpose='Round up',
+               booking_text='Round up', amount_cents=-45, counterparty_iban='', category_id=NULL,
+               rule_id=NULL, category_source='none'
+             WHERE id=?1",
+            [uncategorised_exec],
         )
         .unwrap();
         db.execute(
@@ -1804,5 +1804,34 @@ fn card_payment_with_saveback_note_and_saveback_bookings_follow_normal_rules() {
     assert_eq!(find(card).category_name, "Supermarkt");
     assert_eq!(find(card).flow, crate::merchants::FlowKind::Consumption);
     assert_eq!(find(exec).category_name, "ETF-Sparpläne");
+    assert_eq!(find(exec).flow, crate::merchants::FlowKind::Investment);
+    assert_eq!(find(uncategorised_exec).category_name, "");
+    assert_eq!(
+        find(uncategorised_exec).flow,
+        crate::merchants::FlowKind::Investment
+    );
     assert_eq!(find(credit).category_name, "");
+    assert_eq!(find(credit).flow, crate::merchants::FlowKind::Income);
+
+    // Paired Saveback credit (+5,47 €) + ETF execution (-5,47 €): income +5,47 €,
+    // invested +5,47 €, expense +5,47 € -> free cashflow = 0 €.
+    let mut pair_flow = crate::models::SelectionFlow::default();
+    pair_flow.add(find(exec).flow, find(exec).amount_cents);
+    pair_flow.add(find(credit).flow, find(credit).amount_cents);
+    assert_eq!(
+        (
+            pair_flow.income_cents,
+            pair_flow.invested_cents,
+            pair_flow.consumption_cents
+        ),
+        (547, 547, 0)
+    );
+    assert_eq!(
+        crate::models::kpi_side(find(exec).flow, find(exec).amount_cents),
+        crate::models::KpiSide::Expense
+    );
+    assert_eq!(
+        crate::models::kpi_side(find(credit).flow, find(credit).amount_cents),
+        crate::models::KpiSide::Income
+    );
 }

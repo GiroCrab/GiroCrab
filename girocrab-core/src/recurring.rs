@@ -543,7 +543,7 @@ fn build_series(
 ) -> Vec<RecurringSeries> {
     let mut groups: HashMap<String, Vec<&Booking>> = HashMap::new();
     for b in bookings {
-        if matches!(b.flow, FlowKind::Transfer | FlowKind::Perk) || b.amount_cents == 0 {
+        if b.flow == FlowKind::Transfer || b.amount_cents == 0 {
             continue;
         }
         let key = series_key(b);

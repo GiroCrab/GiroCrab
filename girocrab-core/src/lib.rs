@@ -80,6 +80,7 @@ mod schema;
 pub mod search_expr;
 pub mod secret;
 mod securities;
+mod security_symbols;
 pub mod security_transactions;
 pub mod smart_search;
 pub mod standing_orders;
