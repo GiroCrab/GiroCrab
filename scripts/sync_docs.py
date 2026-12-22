@@ -164,6 +164,7 @@ CONNECTOR_DOCS = {
     "dab": ("DAB BNP Paribas", "DAB BNP Paribas"),
     "easybank": ("easybank (ehem. Barclays)", "easybank"),
     "equateplus": ("EquatePlus", "EquatePlus"),
+    "ethereum": ("Ethereum-Adressen", "Ethereum"),
     "flatex": ("flatex (flatexDEGIRO Bank)", "flatexDEGIRO Bank"),
     "fnz": ("FNZ Bank", "FNZ Bank"),
     "goandgrow": ("Go & Grow", "Go & Grow"),

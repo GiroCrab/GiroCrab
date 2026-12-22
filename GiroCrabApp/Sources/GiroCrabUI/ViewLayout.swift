@@ -29,6 +29,7 @@ enum ViewLayout {
     // Display-only preference for individual Amazon Visa accounts.
     static let amazonVisaUsedCreditKey = "amazonVisaUsedCredit"
     static let amazonVisaUsedCreditDefault = false
+    static let advanziaUsedCreditKey = "advanziaUsedCreditAccountIDs"
     static let headerBankNameKey = "booking.header.showBankName"
     static let headerAccountIdentifierKey = "booking.header.showAccountIdentifier"
     static let headerAccountHolderKey = "booking.header.showAccountHolder"
