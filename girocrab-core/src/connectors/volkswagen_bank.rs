@@ -402,8 +402,11 @@ impl Portal for HttpPortal {
                     // Also in an ordinary sync when it says so: an account without
                     // recent bookings would fail every time (#1081).
                     Err(e) => {
-                        let retry = ctx.full_fetch || start_date_refused(&e);
-                        let from = super::history::retry_since(from, retry, e)?;
+                        let retry = start_date_refused(&e, ctx.full_fetch);
+                        super::history::retry_since(from, retry, e)?;
+                        // counted from the bank's day, like `dateTo`
+                        let days = crate::dates::days(super::history::QUIET_MAX_DAYS);
+                        let from = crate::dates::iso(today - days);
                         let flow = self.cash_flow(number, &from, today).await?;
                         // nothing is missing when the account's last fetch was within these days
                         let last_fetch = ctx.last_fetch_by_account.get(account_ref);
@@ -611,10 +614,16 @@ fn parse_cashflow(v: &Value, account_ref: &str) -> CoreResult<Vec<RemoteTransact
     Ok(out)
 }
 
-/// The portal names the start date as the reason of its refusal.
-fn start_date_refused(e: &CoreError) -> bool {
-    matches!(e, CoreError::Bank { code, message }
-        if code == "400" && message.contains("DateFrom is too far in the past"))
+/// Whether the portal refused the start date: an HTTP error has to name it as the
+/// reason. The portal's own `Status` gives none and counts in the full fetch (#1043).
+fn start_date_refused(e: &CoreError, full_fetch: bool) -> bool {
+    let CoreError::Bank { code, message } = e else {
+        return false;
+    };
+    match code.parse::<u16>() {
+        Ok(status) => status == 400 && message.contains("DateFrom is too far in the past"),
+        Err(_) => full_fetch,
+    }
 }
 
 /// The booking list leaves the unused side of credit/debit empty.

@@ -8,8 +8,9 @@ use std::{
 
 use super::*;
 
+/// The bank's day, also when the computer is in another time zone.
 fn back(days: i64) -> String {
-    crate::dates::iso(crate::dates::today() - crate::dates::days(days))
+    crate::dates::iso(berlin_today() - crate::dates::days(days))
 }
 
 /// Reads one HTTP request (headers and `Content-Length` body).
@@ -135,12 +136,18 @@ async fn an_account_without_recent_bookings_keeps_syncing() {
 }
 
 #[tokio::test]
-async fn an_ordinary_sync_shortens_its_period_only_for_a_refused_start_date() {
+async fn a_sync_shortens_its_period_only_for_a_refused_start_date() {
     let other = r#"{"Message":"The request is invalid."}"#;
-    for (status, answer) in [("400 Bad Request", other), ("503 Unavailable", TOO_FAR)] {
-        let (mut portal, asked) = serve(back(91), status, answer);
-        let sync = ctx(back(200), false, Some(back(7)));
-        assert!(portal.load(&sync).await.is_err(), "{status}");
-        assert_eq!(asked.lock().unwrap().len(), 1, "{status}");
+    for (status, answer) in [
+        ("400 Bad Request", other),
+        ("404 Not Found", other),
+        ("503 Unavailable", TOO_FAR),
+    ] {
+        for full_fetch in [false, true] {
+            let (mut portal, asked) = serve(back(91), status, answer);
+            let sync = ctx(back(200), full_fetch, Some(back(7)));
+            assert!(portal.load(&sync).await.is_err(), "{status} {full_fetch}");
+            assert_eq!(asked.lock().unwrap().len(), 1, "{status} {full_fetch}");
+        }
     }
 }
