@@ -3840,6 +3840,12 @@ fn amounts_above_the_sepa_limit_are_rejected_before_the_tan() {
 }
 
 #[test]
+fn transfer_purpose_line_breaks_become_spaces() {
+    let line = super::persist::one_line_purpose("Rechnung 4711\r\nKunde 12\nDanke\n");
+    assert_eq!(line, "Rechnung 4711 Kunde 12 Danke");
+}
+
+#[test]
 fn savings_transfer_only_goes_to_an_own_active_checking_account() {
     let (v, path) = demo_vault();
     let accounts = v.list_accounts().unwrap();

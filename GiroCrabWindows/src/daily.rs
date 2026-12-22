@@ -683,7 +683,9 @@ pub fn validate_transfer(i: &TransferInput) -> Result<SepaTransferRequest, Strin
     if i.account_id <= 0 {
         return Err("Bitte ein Absenderkonto wählen.".into());
     }
-    let name = i.name.trim();
+    // the multiline fields may hold line breaks; SEPA texts are one line
+    let name = i.name.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    let name = name.trim();
     if name.is_empty() {
         return Err("Der Empfängername fehlt.".into());
     }
@@ -698,7 +700,8 @@ pub fn validate_transfer(i: &TransferInput) -> Result<SepaTransferRequest, Strin
     if cents <= 0 {
         return Err("Der Betrag muss größer als 0 sein.".into());
     }
-    let purpose = i.purpose.trim();
+    let purpose = i.purpose.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    let purpose = purpose.trim();
     if purpose.chars().count() > 140 {
         return Err("Der Verwendungszweck darf höchstens 140 Zeichen lang sein.".into());
     }
@@ -1069,6 +1072,22 @@ mod tests {
         );
         assert!(parse_execution_date("2020-01-01", "2026-01-01").is_err());
         assert!(parse_execution_date("32.13.2027", "2026-01-01").is_err());
+    }
+
+    #[test]
+    fn transfer_text_line_breaks_become_spaces() {
+        let input = TransferInput {
+            account_id: 1,
+            name: "Erika\nMuster".into(),
+            iban: "DE89370400440532013000".into(),
+            amount: "1,00".into(),
+            purpose: "Rechnung 4711\r\nKunde 12\nDanke\n".into(),
+            instant: false,
+            date: String::new(),
+        };
+        let request = validate_transfer(&input).unwrap();
+        assert_eq!(request.purpose, "Rechnung 4711 Kunde 12 Danke");
+        assert_eq!(request.recipient_name, "Erika Muster");
     }
 
     #[test]

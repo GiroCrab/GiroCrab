@@ -3786,6 +3786,13 @@ pub(crate) fn postbox_window(
     }
 }
 
+/// The apps' purpose fields take line breaks, SEPA remittance text is one line:
+/// breaks become spaces.
+pub(super) fn one_line_purpose(purpose: &str) -> String {
+    let joined = purpose.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    joined.trim().to_string()
+}
+
 #[uniffi::export]
 impl Vault {
     /// Prepares a SEPA transfer from a FinTS account. `secret` = PIN (empty =
@@ -3819,7 +3826,8 @@ impl Vault {
         if request.recipient_name.trim().is_empty() {
             return Err(CoreError::invalid(tr("Der Empfängername fehlt.")));
         }
-        if request.purpose.chars().count() > 140 {
+        let purpose = one_line_purpose(&request.purpose);
+        if purpose.chars().count() > 140 {
             return Err(CoreError::invalid(tr(
                 "Der Verwendungszweck darf höchstens 140 Zeichen lang sein.",
             )));
@@ -3866,7 +3874,7 @@ impl Vault {
                 .filter(|b| !b.trim().is_empty())
                 .map(|b| normalize_iban(&b)),
             amount_cents: request.amount_cents,
-            purpose: request.purpose.trim().to_string(),
+            purpose,
             instant: request.instant,
             execution_date: exec_date,
             end_to_end_id: new_end_to_end_id(),

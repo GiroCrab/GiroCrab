@@ -1016,6 +1016,7 @@ export component MainWindow inherits Window {
     in-out property <string> transfer-status;
     // Pre-fill from girocrab://transfer URL / --transfer-url (#431); never auto-submitted.
     in-out property <string> transfer-pre-name;
+    pure callback line-count(string) -> int;
     in-out property <string> transfer-pre-iban;
     in-out property <string> transfer-pre-amount;
     in-out property <string> transfer-pre-purpose;
@@ -2577,7 +2578,12 @@ export component MainWindow inherits Window {
                     current-index <=> root.tr-account-index;
                     selected(value) => { root.transfer-account-changed(self.current-index); }
                 }
-                if !root.tr-recipient-locked : tr-name := LineEdit { text <=> root.transfer-pre-name; edited => { root.girocode-open = false; } placeholder-text: "Empfänger (Name)"; }
+                // two lines at most: Return is swallowed once there is a break
+                if !root.tr-recipient-locked : FocusScope {
+                    height: 56px;
+                    capture-key-pressed(event) => { event.text == Key.Return && root.line-count(root.transfer-pre-name) >= 2 ? accept : reject }
+                    TextEdit { width: parent.width; height: parent.height; wrap: word-wrap; text <=> root.transfer-pre-name; edited => { root.girocode-open = false; } placeholder-text: "Empfänger (Name)"; }
+                }
                 if !root.tr-recipient-locked : tr-iban := LineEdit { text <=> root.transfer-pre-iban; edited => { root.girocode-open = false; root.transfer-iban-edited(self.text); } placeholder-text: "IBAN des Empfängers"; }
                 if root.tr-recipient-locked : VerticalLayout {
                     spacing: 4px;
@@ -2590,7 +2596,12 @@ export component MainWindow inherits Window {
                     color: Theme.muted; font-size: 11px; wrap: word-wrap;
                 }
                 tr-amount := LineEdit { text <=> root.transfer-pre-amount; edited => { root.girocode-open = false; } placeholder-text: "Betrag in EUR, z. B. 12,50"; }
-                tr-purpose := LineEdit { text <=> root.transfer-pre-purpose; edited => { root.girocode-open = false; } placeholder-text: "Verwendungszweck (max. 140 Zeichen)"; }
+                // four lines at most
+                FocusScope {
+                    height: 96px;
+                    capture-key-pressed(event) => { event.text == Key.Return && root.line-count(root.transfer-pre-purpose) >= 4 ? accept : reject }
+                    tr-purpose := TextEdit { width: parent.width; height: parent.height; wrap: word-wrap; text <=> root.transfer-pre-purpose; edited => { root.girocode-open = false; } placeholder-text: "Verwendungszweck (max. 140 Zeichen)"; }
+                }
                 HorizontalLayout {
                     alignment: start;
                     Button { text: "Aus Zwischenablage einfügen"; clicked => { root.paste-transfer(); } }

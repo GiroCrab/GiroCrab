@@ -1,0 +1,58 @@
+// Multiline field over a one-line value (recipient and purpose): the line breaks stay in the
+// field, `edited` hands on the text with spaces instead. Return adds a line, Tab moves on.
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+TextArea {
+    id: field
+    /// The one-line value; set from elsewhere it replaces what was typed.
+    property string value
+    /// Visible height in lines.
+    property int lines: 4
+    /// -1 = no limit.
+    property int maxLines: -1
+    property int maxLength: -1
+    /// Returns true if it used Return itself (a highlighted suggestion).
+    property var takeReturn: null
+    signal edited(string line)
+
+    readonly property real lineHeight: contentHeight / Math.max(1, lineCount)
+    Layout.minimumHeight: lines * lineHeight + topPadding + bottomPadding
+    Layout.maximumHeight: Layout.minimumHeight
+    font.pixelSize: Theme.body
+    wrapMode: TextEdit.Wrap
+    selectByMouse: true
+    clip: true
+
+    function oneLine(s) { return s.replace(/\r\n|[\r\n\u2028\u2029]/g, " ") }
+    function limited(s) {
+        let parts = s.split(/\r\n|[\r\n\u2028\u2029]/)
+        if (maxLines > 0 && parts.length > maxLines)
+            parts = parts.slice(0, maxLines - 1).concat(parts.slice(maxLines - 1).join(" "))
+        const t = parts.join("\n")
+        return maxLength < 0 ? t : t.slice(0, maxLength)
+    }
+    function handleReturn(e) {
+        e.accepted = (takeReturn !== null && takeReturn()) || (maxLines > 0 && text.split("\n").length >= maxLines)
+    }
+
+    Component.onCompleted: text = value
+    onValueChanged: if (oneLine(text) !== value) text = value
+    onTextChanged: {
+        if (oneLine(text) === value) return
+        const t = limited(text)
+        if (t !== text) {
+            const at = cursorPosition
+            text = t   // handled again by this handler
+            cursorPosition = Math.min(at, t.length)
+            return
+        }
+        edited(oneLine(t))
+    }
+    Keys.onReturnPressed: e => handleReturn(e)
+    Keys.onEnterPressed: e => handleReturn(e)
+    Keys.onTabPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+    Keys.onBacktabPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
+    Sensitive {}
+}

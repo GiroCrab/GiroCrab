@@ -11,6 +11,11 @@ struct StandingOrderSheet: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #endif
     @State private var reviewing = false
+    /// Recipient and purpose as typed, with their line breaks; the draft stays one line.
+    @State private var typedName = ""
+    @State private var typedPurpose = ""
+    /// Return then adds a line instead of pressing the default button.
+    @FocusState private var purposeFocused: Bool
     /// The recipient list under the name field and the own account chosen for an Umbuchung (#1475),
     /// both shared with the transfer form (`RecipientEntry.swift`).
     @State private var suggestions = RecipientSuggestions()
@@ -204,7 +209,8 @@ struct StandingOrderSheet: View {
                 } else {
                     // LabeledContent keeps the field names on iOS, where a TextField in a Form shows only its prompt
                     LabeledContent("Empfänger") {
-                        RecipientNameField(name: $model.standingDraft.name, suggestions: suggestions, pick: pick)
+                        RecipientNameField(name: $model.standingDraft.name, typed: $typedName,
+                                           suggestions: suggestions, pick: pick)
                     }
                     LabeledContent("IBAN") {
                         HStack(spacing: 8) {
@@ -247,9 +253,9 @@ struct StandingOrderSheet: View {
                     }
                 }
                 LabeledContent("Verwendungszweck") {
-                    TextField("Verwendungszweck", text: $model.standingDraft.purpose, prompt: Text("optional"), axis: .vertical)
-                        .transferField()
-                        .lineLimit(1...3)
+                    LinesEditor(label: "Verwendungszweck", prompt: "optional", lines: 4,
+                                text: $model.standingDraft.purpose, typed: $typedPurpose, maxLines: 4, maxLength: 140)
+                        .focused($purposeFocused)
                         .sensitive()
                 }
             }
@@ -387,7 +393,8 @@ struct StandingOrderSheet: View {
                 model.standingDraft.iban = TransferSheetView.groupedIBAN(draft.iban)  // grouped even if the field never lost the focus
                 reviewing = true
             }
-                .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!draft.isValid)
+                .keyboardShortcut(purposeFocused || suggestions.focused ? nil : .defaultAction)
+                .buttonStyle(.borderedProminent).disabled(!draft.isValid)
         }
     }
 

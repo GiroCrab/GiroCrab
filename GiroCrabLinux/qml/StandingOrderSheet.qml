@@ -273,16 +273,22 @@ Sheet {
                     FormRow {
                         visible: !sheet.ownTransfer
                         label: qsTr("Empfänger")
-                        TextField {
+                        LinesField {
                             id: nameField
-                            Layout.preferredWidth: 280; horizontalAlignment: TextInput.AlignRight
+                            Layout.preferredWidth: 280
+                            lines: 2; maxLines: 2
                             placeholderText: qsTr("Name")
-                            text: sheet.draft.name
+                            value: sheet.draft.name
+                            takeReturn: () => {
+                                if (sheet.highlighted < 0 || sheet.highlighted >= sheet.suggestions.length) return false
+                                sheet.pick(sheet.suggestions[sheet.highlighted])
+                                return true
+                            }
                             Accessible.name: qsTr("Empfänger")
-                            onTextEdited: {
-                                if (text !== sheet.pickedName) sheet.pickedName = null
+                            onEdited: line => {
+                                if (line !== sheet.pickedName) sheet.pickedName = null
                                 sheet.nameEdited = true
-                                Payments.setStanding({ name: text })
+                                Payments.setStanding({ name: line })
                                 sheet.refreshSuggestions()
                             }
                             onActiveFocusChanged: sheet.refreshSuggestions()
@@ -290,7 +296,6 @@ Sheet {
                             Keys.onDownPressed: e => e.accepted = sheet.moveHighlight(1)
                             Keys.onUpPressed: e => e.accepted = sheet.moveHighlight(-1)
                             Keys.onEscapePressed: e => { e.accepted = sheet.suggestions.length > 0; sheet.suggestions = [] }
-                            Sensitive {}
                         }
                     }
                     FormRow {
@@ -351,13 +356,14 @@ Sheet {
                     }
                     FormRow {
                         label: qsTr("Verwendungszweck")
-                        TextField {
-                            Layout.preferredWidth: 280; horizontalAlignment: TextInput.AlignRight
+                        LinesField {
+                            id: purposeLines
+                            Layout.preferredWidth: 280
+                            maxLines: 4; maxLength: 140
                             placeholderText: qsTr("optional")
-                            maximumLength: 140
-                            text: sheet.draft.purpose
-                            onTextEdited: Payments.setStanding({ purpose: text })
-                            Sensitive {}
+                            value: sheet.draft.purpose
+                            Accessible.name: qsTr("Verwendungszweck")
+                            onEdited: line => Payments.setStanding({ purpose: line })
                         }
                     }
                 }
@@ -508,7 +514,9 @@ Sheet {
     // .keyboardShortcut(.defaultAction) – not for a deletion
     Shortcut {
         sequences: ["Return", "Enter"]
+        // in the recipient and purpose field Return adds a line
         enabled: sheet.visible && !sheet.isDelete && !templatesButton.dialogOpen && !recipientsDialog.visible
+                 && !((nameField.activeFocus || purposeLines.activeFocus) && sheet.editing)
         onActivated: {
             // Return takes the recipient chosen with ↑/↓
             if (sheet.editing && sheet.highlighted >= 0 && sheet.highlighted < sheet.suggestions.length) {

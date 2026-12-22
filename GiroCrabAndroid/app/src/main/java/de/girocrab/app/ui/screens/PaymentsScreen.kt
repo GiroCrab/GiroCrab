@@ -871,7 +871,9 @@ private fun TransferSheet(
     var accountId by remember(initial) { mutableStateOf(initial?.accountId ?: payable.firstOrNull()?.id) }
     // `revision` im Schlüssel: derselbe eingefügte Inhalt erneut eingefügt (nach Bearbeitung)
     // muss die Felder neu setzen, obwohl `prefill` gleich bleibt.
-    var recipient by remember(prefill, initial, revision) { mutableStateOf(prefill?.name ?: initial?.recipient.orEmpty()) }
+    var recipientTyped by remember(prefill, initial, revision) { mutableStateOf(prefill?.name ?: initial?.recipient.orEmpty()) }
+    // the field takes a line break; checks, suggestions and the bank get one line
+    val recipient = recipientTyped.lines().joinToString(" ")
     var iban by remember(prefill, initial, revision) {
         mutableStateOf(prefill?.iban?.let(::formatIban) ?: initial?.iban?.let(::formatIban).orEmpty())
     }
@@ -917,13 +919,18 @@ private fun TransferSheet(
 
             Column {
                 OutlinedTextField(
-                    recipient, { recipient = it; suggestOpen = true }, label = { Text("Empfänger") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    recipientTyped,
+                    { typed ->
+                        val l = typed.lines()
+                        recipientTyped = if (l.size > 2) l[0] + "\n" + l.drop(1).joinToString(" ") else typed
+                        suggestOpen = true
+                    },
+                    label = { Text("Empfänger") }, minLines = 2, maxLines = 2, modifier = Modifier.fillMaxWidth(),
                 )
                 if (suggestOpen) suggestions.forEach { k ->
                     Text(
                         recipientSuggestionLabel(k, masked = state.privacyMode),
-                        Modifier.fillMaxWidth().clickable { recipient = k.name; iban = formatIban(k.iban); suggestOpen = false }.padding(8.dp),
+                        Modifier.fillMaxWidth().clickable { recipientTyped = k.name; iban = formatIban(k.iban); suggestOpen = false }.padding(8.dp),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
@@ -945,7 +952,14 @@ private fun TransferSheet(
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 isError = amount.isNotBlank() && cents == null,
             )
-            OutlinedTextField(purpose, { purpose = it.take(140) }, label = { Text("Verwendungszweck") }, modifier = Modifier.fillMaxWidth(), supportingText = { Text("${purpose.length}/140") })
+            OutlinedTextField(
+                purpose,
+                { typed ->
+                    val l = typed.lines()
+                    purpose = (if (l.size > 4) (l.take(3) + l.drop(3).filter { it.isNotEmpty() }.joinToString(" ")).joinToString("\n") else typed).take(140)
+                },
+                label = { Text("Verwendungszweck") }, modifier = Modifier.fillMaxWidth(), minLines = 4, maxLines = 4, supportingText = { Text("${purpose.length}/140") },
+            )
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -979,7 +993,7 @@ private fun TransferSheet(
                     enabled = canSend,
                     onClick = {
                         onSubmit(
-                            SepaTransferDraft(accountId!!, recipient.trim(), iban.filter { !it.isWhitespace() }, cents!!, purpose.trim(), instant, date),
+                            SepaTransferDraft(accountId!!, recipient.trim(), iban.filter { !it.isWhitespace() }, cents!!, purpose.lines().joinToString(" ").trim(), instant, date),
                             pin,
                         )
                     },
