@@ -196,7 +196,7 @@ fun RecurringCard(
                                 } else null,
                                 onClick = {
                                     menuOpen = false
-                                    onSetInterval(interval)
+                                    if (series?.interval != interval.coreName) onSetInterval(interval)
                                 },
                             )
                         }
@@ -265,7 +265,6 @@ fun RecurringCard(
             } else {
                 emptyList()
             },
-            masked = masked,
             onDismiss = { customOpen = false },
             onSave = { dates ->
                 customOpen = false
@@ -282,7 +281,6 @@ fun RecurringCard(
 @Composable
 fun CustomDatesDialog(
     initialDates: List<String>,
-    masked: Boolean,
     onDismiss: () -> Unit,
     onSave: (List<String>) -> Unit,
 ) {
@@ -301,10 +299,9 @@ fun CustomDatesDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 OutlinedTextField(
-                    value = if (masked) "••••" else text,
-                    onValueChange = { if (!masked) text = it },
+                    value = text,
+                    onValueChange = { text = it },
                     singleLine = true,
-                    readOnly = masked,
                     label = { Text("15.03., 15.08.") },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -324,7 +321,7 @@ fun CustomDatesDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = !masked && parsed.valid.isNotEmpty() && parsed.invalid.isEmpty(),
+                enabled = parsed.valid.isNotEmpty() && parsed.invalid.isEmpty(),
                 onClick = { onSave(parsed.valid) },
             ) { Text("Speichern") }
         },

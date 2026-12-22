@@ -161,7 +161,6 @@ class RecurringSectionTest {
             MaterialTheme {
                 CustomDatesDialog(
                     initialDates = emptyList(),
-                    masked = false,
                     onDismiss = {},
                     onSave = { saved = it },
                 )
