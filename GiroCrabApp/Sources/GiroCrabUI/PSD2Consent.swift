@@ -131,6 +131,9 @@ extension AppModel {
     func startAutoSync() {
         autoSyncTask?.cancel()
         guard !isDemo else { return }
+        #if os(macOS)
+        observeScreenLock()
+        #endif
         autoSyncTask = Task { [weak self] in
             // let the launch / unlock settle first
             try? await Task.sleep(nanoseconds: 60 * 1_000_000_000)
@@ -146,6 +149,31 @@ extension AppModel {
         autoSyncTask?.cancel()
         autoSyncTask = nil
     }
+
+    /// Lock state of the Mac's screen (#3641). While locked the schedule only
+    /// skips; the unlock starts it anew, so a fetch missed meanwhile is caught
+    /// up once after the settling minute, not once per missed slot.
+    func screenLockChanged(locked: Bool) {
+        guard locked != screenLocked else { return }
+        screenLocked = locked
+        if !locked, autoSyncTask != nil { startAutoSync() }
+    }
+
+    #if os(macOS)
+    /// The distributed lock notifications: posted for every lock (menu, hot
+    /// corner, ⌃⌘Q, lid), also while the display stays on, unlike
+    /// `NSWorkspace.screensDidSleepNotification` (display sleep) or
+    /// `sessionDidResignActiveNotification` (only fast user switching).
+    private func observeScreenLock() {
+        guard screenLockObservers.isEmpty else { return }
+        let center = DistributedNotificationCenter.default()
+        screenLockObservers = [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)].map { name, locked in
+            center.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.screenLockChanged(locked: locked) }
+            }
+        }
+    }
+    #endif
 
     /// Starts at most one quiet sync when nothing else is going on.
     func autoSyncTick(now: Date = Date()) {
@@ -178,7 +206,7 @@ extension AppModel {
               bankingGate(for: connection) == nil else { return false }
         let hours = syncSchedule(connection.id)
         let attempt = AppDefaults.store.double(forKey: AutoSync.attemptKey(connection.id))
-        guard AutoSync.decide(hours: hours, isUnlocked: true, lastSyncUnix: connection.lastSyncUnix,
+        guard AutoSync.decide(hours: hours, isUnlocked: !screenLocked, lastSyncUnix: connection.lastSyncUnix,
                               lastAttemptUnix: attempt > 0 ? Int64(attempt) : nil, now: now) == .run else { return false }
         // The last scheduled fetch of this login failed on a demanded approval
         // (FinTS TAN / app approval, #1997): retrying at every interval would
