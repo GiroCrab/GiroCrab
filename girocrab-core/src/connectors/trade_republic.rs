@@ -4501,7 +4501,7 @@ mod tests {
             ]
         );
 
-        // Synthetic credit classifies as Perk (Saveback) through the normal persistence + listing path
+        // Without a category, the positive synthetic credit follows direction (#3247).
         let page = v
             .list_transactions(crate::models::BookingFilter::default())
             .unwrap();
@@ -4510,7 +4510,7 @@ mod tests {
             .iter()
             .find(|b| b.amount_cents == 547 && b.counterparty == "Trade Republic")
             .expect("synthetic Saveback credit listed");
-        assert_eq!(credit.flow, FlowKind::Perk);
+        assert_eq!(credit.flow, FlowKind::Income);
 
         // Soft-deleting the synthetic credit keeps it deleted on future syncs
         v.db()

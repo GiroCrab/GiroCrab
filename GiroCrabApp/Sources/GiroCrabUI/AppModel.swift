@@ -39,6 +39,7 @@ public final class AppModel {
                 savingsStore.accounts = []
                 savingsStore.loaded = false
                 savingsStore.editor = nil
+                reloadSecuritySymbols()
             }
             showRuleEditor = false
             ruleDraft = nil
@@ -897,6 +898,8 @@ public final class AppModel {
     /// Bumped to hand keyboard focus back to the booking list (e.g. Esc in the note field).
     var focusListToken = 0
     var showMoneyMoneyImport = false
+    /// Ticker symbol per ISIN (`AppModel+SecuritySymbols`).
+    var securitySymbols: [String: String] = [:]
     /// (demo, `--demo-sheet moneymoney`) canned preview so the sheet can be shown without a file.
     var demoImportPreview: MoneyMoneyImportPreview?
     /// (demo, `--demo-sheet moneymoney-db`) canned database preview with invented data.

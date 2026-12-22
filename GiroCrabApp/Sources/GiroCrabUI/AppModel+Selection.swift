@@ -528,7 +528,7 @@ extension AppModel {
         errorMessage = describe(error)
     }
 
-    /// Switches the booking filter ("Alle Buchungen" / "Alltag & Konsum" / "Sparpläne & Perks") as set by a
+    /// Switches the booking filter ("Alle Buchungen" / "Alltag & Konsum" / "Sparpläne & Investitionen") as set by a
     /// UI control: a chosen category would narrow the new filter to its bookings and often leave
     /// the list empty, so it ends and the filter shows all its bookings first.
     func selectScope(_ newScope: BookingScope) {
