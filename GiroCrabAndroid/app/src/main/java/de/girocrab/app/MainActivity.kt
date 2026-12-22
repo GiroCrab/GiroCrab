@@ -857,10 +857,8 @@ fun GiroCrabRoot(
                 },
             )
         }
-        }
-        // Wie die anderen Dialoge: hinter dem Lockoverlay darf der Schlüssel nicht erreichbar
-        // sein (CodeRabbit #3465). Der pending key bleibt erhalten und erscheint nach dem Unlock.
-        if (!locked) {
+        // Schlüssel-Wiederherstellung gehört auf den Lock-Screen: bei lokalem Tresor startet
+        // die App im Locked-Zustand, sonst sieht man nach KeyInvalidated keinen Dialog.
         if (showRestoreKey) {
             RestoreKeyDialog(
                 onDismiss = { showRestoreKey = false },
@@ -883,6 +881,10 @@ fun GiroCrabRoot(
                 },
             )
         }
+        }
+        // Wie die anderen Dialoge: hinter dem Lockoverlay darf der Schlüssel nicht erreichbar
+        // sein (CodeRabbit #3465). Der pending key bleibt erhalten und erscheint nach dem Unlock.
+        if (!locked) {
             state.recoveryKey?.let { key ->
                 RecoveryKeyDialog(
                     key = key,
