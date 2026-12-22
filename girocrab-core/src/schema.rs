@@ -151,6 +151,7 @@
 //!   transfer it reported (HKCSB): `bank_order_id`, `can_change`, `can_delete`.
 //! - 75: disable untouched legacy "Saveback & Round up" starter rule and re-evaluate its
 //!   rule-assigned bookings (#3247).
+//! - 76: `security_symbols` (ticker symbol per ISIN, entered by the user).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -242,6 +243,7 @@ const STEPS: &[Step] = &[
     Step::Hook(crate::security_transactions::repair_trade_republic_vorabpauschale), // 73: repair (#3575)
     Step::Hook(crate::planned::planned_bank_order),                                 // 74
     Step::Hook(disable_saveback_starter_rule),                                      // 75 (#3247)
+    Step::Sql(crate::security_symbols::SCHEMA), // 76: ticker symbol per ISIN
 ];
 
 const STEP_DISABLE_SAVEBACK_RULE: i64 = 75;
@@ -1738,7 +1740,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 75);
+        assert_eq!(SCHEMA_VERSION, 76);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose
