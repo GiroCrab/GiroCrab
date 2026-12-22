@@ -401,7 +401,7 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
         (
             ConnectorKind::Dab,
             "DAB BNP Paribas",
-            "dab bnp paribas smartbroker dabbdemmxxx",
+            "dab, dab bnp paribas, smartbroker, dabbdemmxxx",
             "tradingcenter 70120400",
         ),
         (
@@ -653,6 +653,9 @@ pub fn search(
             out.extend(fints_directory::lookup(&blz).map(fints_result));
             out.push(own_result(ConnectorKind::Comdirect, "comdirect"));
         } else if let Some(kind) = own_login_for_blz(&blz) {
+            if kind == ConnectorKind::Dab {
+                out.extend(fints_directory::lookup(&blz).map(fints_result));
+            }
             // ahead of the FinTS directory: the login that delivers statements
             out.push(own_result(kind, own_name(kind)));
         } else if let Some(b) = fints_directory::lookup(&blz) {
@@ -661,12 +664,21 @@ pub fn search(
         return out;
     }
 
-    #[cfg(target_os = "macos")]
-    if matches!(q.as_str(), "dabbdemm" | "dabbdemmxxx") {
-        return vec![own_result(ConnectorKind::Dab, "DAB BNP Paribas")];
-    }
     // BIC ("DEUTDEFFXXX"): the FinTS banks that use it
     let by_bic = fints_directory::search_by_bic(query, per_group_limit);
+    #[cfg(target_os = "macos")]
+    if matches!(
+        query
+            .split_whitespace()
+            .collect::<String>()
+            .to_ascii_lowercase()
+            .as_str(),
+        "dabbdemm" | "dabbdemmxxx"
+    ) {
+        out.extend(by_bic.into_iter().map(fints_result));
+        out.push(own_result(ConnectorKind::Dab, "DAB BNP Paribas"));
+        return out;
+    }
     if !by_bic.is_empty() {
         return by_bic.into_iter().map(fints_result).collect();
     }
@@ -1346,6 +1358,32 @@ mod tests {
 
     #[test]
     fn dab_search() {
+        for name in ["DAB", "DAB BNP Paribas", "Smartbroker"] {
+            assert_eq!(
+                own_login_for_name(name) == Some(ConnectorKind::Dab),
+                cfg!(target_os = "macos")
+            );
+        }
+        assert_ne!(own_login_for_name("DABei"), Some(ConnectorKind::Dab));
+        for q in [
+            "70120400",
+            "DABBDEMM",
+            "DABB DEMM",
+            "dabb demm xxx",
+            "DABBDEMMXXX",
+        ] {
+            let hits = search(q, vec![], 12);
+            assert!(
+                hits.iter()
+                    .any(|r| r.mode == BankAccessMode::FinTs && r.blz == "70120400"),
+                "{q}"
+            );
+            assert_eq!(
+                hits.iter().any(|r| r.connector == Some(ConnectorKind::Dab)),
+                cfg!(target_os = "macos"),
+                "{q}"
+            );
+        }
         for q in [
             "dab",
             "DAB BNP Paribas",

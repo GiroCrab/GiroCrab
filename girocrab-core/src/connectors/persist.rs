@@ -1678,6 +1678,16 @@ pub(crate) fn store_fetch_with_portal_context(
                     archived_ids.insert(acc.external_ref.clone(), id);
                     continue;
                 }
+                // Compare the actual matched account under the same transaction as the write.
+                if kind == ConnectorKind::Dab
+                    && tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND balance_date>?2)",
+                        params![id, acc.balance_date],
+                        |row| row.get::<_, bool>(0),
+                    )?
+                {
+                    return Err(super::dab::invalid());
+                }
             }
             let is_new = existing.is_none();
             // The account identity is resolved inside this transaction. Missing
