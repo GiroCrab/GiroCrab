@@ -313,6 +313,11 @@ fun GiroCrabRoot(
         val booking = detail
         if (booking == null) vm.clearMerchantHistory() else vm.loadMerchantHistory(booking)
     }
+    // 4.5: die Serienliste steht nicht im Snapshot. Sie muss auch beim Öffnen der Buchungsdetails
+    // da sein, damit die Karte den Ist-Turnus zeigt und nicht „nicht erkannt".
+    LaunchedEffect(detail?.id, state.vaultState, state.recurringEpoch) {
+        if (detail != null && state.vaultState == VaultState.Own) vm.loadRecurring()
+    }
     var showSyncLog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
     var showGroups by remember { mutableStateOf(false) }
@@ -738,6 +743,7 @@ fun GiroCrabRoot(
                             state = state,
                             onIgnoreRecurring = vm::ignoreRecurring,
                             onResetRecurring = vm::resetRecurring,
+                            onSetRecurringInterval = vm::setRecurringInterval,
                             onSubmitTransfer = vm::startTransfer,
                             onSubmitTransferCode = vm::submitTransferCode,
                             onConfirmTransferPayee = vm::confirmTransferPayee,

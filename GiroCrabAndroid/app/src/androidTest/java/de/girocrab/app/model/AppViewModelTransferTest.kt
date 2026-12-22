@@ -760,6 +760,11 @@ class AppViewModelTransferTest {
             return recipients
         }
         override fun seedDemoData(): Int = unused("seedDemoData")
+        override fun markBookingRecurring(
+            bookingId: Long,
+            interval: RecurrenceInterval,
+            customDates: List<String>,
+        ) = unused("markBookingRecurring")
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = unused("setTransactionCategory")
         override fun updateTransactionNote(bookingId: Long, note: String) = unused("updateTransactionNote")
         override fun setTransactionChecked(bookingId: Long, checked: Boolean) = unused("setTransactionChecked")

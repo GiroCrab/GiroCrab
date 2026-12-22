@@ -330,8 +330,30 @@ data class Booking(
     val counterpartyIban: String = "",
     /** Separate from [purpose] in the core; rules can match it on its own. */
     val bookingText: String = "",
+    /** Series key from the core (`Booking.recurrence_key`); "" = no recurring series. */
+    val recurrenceKey: String = "",
 ) {
     val isIncome get() = amountCents > 0
+}
+
+/**
+ * Recurrence interval as the Apple client exposes it (`RecurrenceInterval` in the core).
+ * [coreName] is the UniFFI enum name (`CoreRecurringSeries.interval`), [label] the menu text.
+ */
+enum class RecurrenceInterval(val coreName: String, val label: String) {
+    Monthly("MONTHLY", "Monatlich"),
+    Quarterly("QUARTERLY", "Vierteljährlich"),
+    HalfYearly("HALF_YEARLY", "Halbjährlich"),
+    Yearly("YEARLY", "Jährlich"),
+    Custom("CUSTOM", "Individuell");
+
+    companion object {
+        /** Choices offered in the recurring menu, in the Apple client's order. */
+        val fixed: List<RecurrenceInterval> = listOf(Monthly, Quarterly, HalfYearly, Yearly)
+
+        fun fromCoreName(name: String): RecurrenceInterval? =
+            values().firstOrNull { it.coreName == name }
+    }
 }
 
 /**

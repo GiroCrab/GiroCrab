@@ -6020,7 +6020,44 @@ class AppViewModel(
      * Schreiben deshalb gezielt neu lesen (unter demselben Mutex wie der Schreibzugriff).
      */
     private fun recurringWrite(what: String, write: (OwnVault) -> Unit) {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update {
+                it.copy(error = "$what fehlgeschlagen: Der eigene Tresor ist nicht geöffnet.")
+            }
+            return
+        }
         queueWriteWithAfter(what, write, after = { loadRecurring() })
+    }
+
+    /**
+     * 4.5: markiert die Serie einer Buchung als wiederkehrend oder stellt ihren Turnus um
+     * (`mark_booking_recurring`). Der Kern speichert die Entscheidung; danach kommen Snapshot
+     * und Serienliste aus dem Tresor zurück. [customDates] sind MM-DD-Daten und gelten nur für
+     * [RecurrenceInterval.Custom].
+     */
+    fun markBookingRecurring(
+        bookingId: String,
+        interval: RecurrenceInterval,
+        customDates: List<String> = emptyList(),
+    ) {
+        val id = bookingId.toLongOrNull()
+        if (id == null) {
+            _state.update {
+                it.copy(error = "Als wiederkehrend markieren fehlgeschlagen: „$bookingId“ ist keine Kern-Id.")
+            }
+            return
+        }
+        recurringWrite("Als wiederkehrend markieren") { it.markBookingRecurring(id, interval, customDates) }
+    }
+
+    /**
+     * Apple-Referenz `setRecurringInterval`: ändert den Turnus einer ganzen Serie; die letzte
+     * Buchung der Serie trägt die manuelle Markierung.
+     */
+    fun setRecurringInterval(series: CoreRecurringSeries, interval: RecurrenceInterval) {
+        if (series.interval == interval.coreName) return
+        recurringWrite("Turnus ändern") { it.markBookingRecurring(series.lastBookingId, interval) }
     }
 
     fun ignoreRecurring(seriesKey: String) =

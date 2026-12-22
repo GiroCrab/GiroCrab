@@ -272,6 +272,11 @@ private class LockVault(
         splits: List<uniffi.girocrab_core.TransactionSplitInput>,
     ): Unit = throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
     override fun seedDemoData(): Int = unused("seedDemoData")
+    override fun markBookingRecurring(
+        bookingId: Long,
+        interval: de.girocrab.app.model.RecurrenceInterval,
+        customDates: List<String>,
+    ) = unused("markBookingRecurring")
     override fun setTransactionCategory(bookingId: Long, categoryId: Long?) {
         categoryError?.let { throw it }
     }

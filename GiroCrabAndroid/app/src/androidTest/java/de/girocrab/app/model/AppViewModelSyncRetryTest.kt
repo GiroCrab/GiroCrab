@@ -306,6 +306,12 @@ class AppViewModelSyncRetryTest {
 
         override fun bookingKpiShares(ids: List<Long>): List<de.girocrab.app.model.CoreKpiShare> = emptyList()
 
+        override fun markBookingRecurring(
+            bookingId: Long,
+            interval: RecurrenceInterval,
+            customDates: List<String>,
+        ) = notWired("markBookingRecurring")
+
         private fun notWired(member: String): Nothing = throw UnsupportedOperationException(member)
     }
 

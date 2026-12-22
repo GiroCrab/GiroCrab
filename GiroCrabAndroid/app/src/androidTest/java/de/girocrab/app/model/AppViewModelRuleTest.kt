@@ -192,6 +192,12 @@ class AppViewModelRuleTest {
 
         override fun bookingKpiShares(ids: List<Long>): List<de.girocrab.app.model.CoreKpiShare> = emptyList()
 
+        override fun markBookingRecurring(
+            bookingId: Long,
+            interval: RecurrenceInterval,
+            customDates: List<String>,
+        ) = notWired()
+
         private fun notWired(): Nothing = throw UnsupportedOperationException("not part of this test")
     }
 

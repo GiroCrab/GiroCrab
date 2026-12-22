@@ -263,6 +263,14 @@ class AppViewModelWriteTest {
 
         override fun resetRecurring(seriesKey: String) = write("resetRecurring($seriesKey)")
 
+        override fun markBookingRecurring(
+            bookingId: Long,
+            interval: RecurrenceInterval,
+            customDates: List<String>,
+        ) = write(
+            "markBookingRecurring($bookingId, ${interval.coreName}, ${customDates.joinToString(",")})",
+        )
+
         override fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> = emptyList()
         override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String) =
             write("createCategory($name, ${parentId ?: "null"}, $sfSymbol, $colorHex)").let { 1L }
@@ -1625,6 +1633,94 @@ class AppViewModelWriteTest {
             listOf("ignoreRecurring(serie-1)", "resetRecurring(serie-1)"),
             vault.calls.filter { it.startsWith("ignoreRecurring") || it.startsWith("resetRecurring") },
         )
+    }
+
+    /** 4.5: markieren und Custom-Daten laufen über `mark_booking_recurring`, danach Snapshot-Reload. */
+    @Test
+    fun aBookingIsMarkedRecurringThroughTheCore() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.markBookingRecurring("42", RecurrenceInterval.Quarterly)
+        await(vm)
+        vm.markBookingRecurring("42", RecurrenceInterval.Custom, listOf("03-15", "08-15"))
+        await(vm)
+
+        assertEquals(
+            listOf(
+                "markBookingRecurring(42, QUARTERLY, )",
+                "markBookingRecurring(42, CUSTOM, 03-15,08-15)",
+            ),
+            vault.calls.filter { it.startsWith("markBookingRecurring") },
+        )
+        assertEquals("the snapshot is re-read after every write", 2, vault.reloads)
+        assertNull(vm.state.value.error)
+    }
+
+    /** Apple `setRecurringInterval`: die letzte Buchung der Serie trägt den neuen Turnus. */
+    @Test
+    fun changingASeriesIntervalUsesItsLatestBooking() {
+        val vm = AppViewModel()
+        val vault = RecordingVault()
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        val series = CoreRecurringSeries(
+            seriesKey = "s1",
+            name = "Miete",
+            categoryName = "Wohnen",
+            categorySymbol = "house",
+            accountId = 7,
+            interval = "MONTHLY",
+            amountCents = -90_000,
+            lastDate = "2026-12-01",
+            nextDue = "2027-01-01",
+            occurrences = 3,
+            source = "MANUAL",
+            baseKey = "k1",
+            lastBookingId = 88,
+        )
+
+        vm.setRecurringInterval(series, RecurrenceInterval.Quarterly)
+        await(vm)
+        // Der gleiche Turnus ist ein No-Op (Apple guarded `s.interval != interval`).
+        vm.setRecurringInterval(series, RecurrenceInterval.Monthly)
+        await(vm)
+
+        assertEquals(
+            listOf("markBookingRecurring(88, QUARTERLY, )"),
+            vault.calls.filter { it.startsWith("markBookingRecurring") },
+        )
+    }
+
+    /** Ohne eigenen Tresor bleibt der Schreibwunsch nicht still: er erscheint als Fehler. */
+    @Test
+    fun markingRecurringWithoutAVaultReportsAVisibleError() {
+        val vm = AppViewModel()
+
+        vm.markBookingRecurring("42", RecurrenceInterval.Monthly)
+
+        val error = vm.state.value.error
+        assertNotNull("a missing vault must not fail silently", error)
+        assertTrue("unexpected message: $error", error!!.contains("nicht geöffnet"))
+    }
+
+    /** Ein abgelehnter Kern-Schreibzugriff ist sichtbar; die Buchung gilt nicht als gespeichert. */
+    @Test
+    fun aRejectedRecurringMarkShowsTheCoresError() {
+        val vm = AppViewModel()
+        val vault = RecordingVault(failOn = "markBookingRecurring")
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.markBookingRecurring("42", RecurrenceInterval.Monthly)
+        await(vm)
+
+        val error = vm.state.value.error
+        assertNotNull("the rejected write has to surface", error)
+        assertTrue(
+            "unexpected message: $error",
+            error!!.startsWith("Als wiederkehrend markieren fehlgeschlagen"),
+        )
+        assertEquals(0, vault.reloads)
     }
 
     /** #3148: Einnahmen/Ausgaben einer Ansicht kommen vom Kern, nicht aus Vorzeichen der Liste. */

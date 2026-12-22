@@ -171,6 +171,12 @@ class AppViewModelUserGroupTest {
 
         override fun reorderAccountsInGroup(groupUuid: String?, accountIds: List<Long>) =
             record("reorderAccountsInGroup(${groupUuid ?: "null"}, ${accountIds.joinToString(", ")})")
+
+        override fun markBookingRecurring(
+            bookingId: Long,
+            interval: RecurrenceInterval,
+            customDates: List<String>,
+        ) = notWired()
     }
 
     private fun group(

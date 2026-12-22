@@ -2,6 +2,7 @@ package de.girocrab.app.ui.screens
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.activity.compose.BackHandler
@@ -78,6 +80,7 @@ import de.girocrab.app.model.KnownRecipient
 import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.CorePaymentParser
 import de.girocrab.app.model.DirectDebitMandate
+import de.girocrab.app.model.RecurrenceInterval
 import de.girocrab.app.model.StandingOrder
 import de.girocrab.app.model.noNextRunNote
 import de.girocrab.app.model.StandingOrderRun
@@ -543,6 +546,7 @@ fun PaymentsScreen(
     onPasteClipboard: () -> String? = { null },
     onIgnoreRecurring: (String) -> Unit = {},
     onResetRecurring: (String) -> Unit = {},
+    onSetRecurringInterval: (CoreRecurringSeries, RecurrenceInterval) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     today: LocalDate = LocalDate.now(),
 ) {
@@ -659,7 +663,7 @@ fun PaymentsScreen(
                     TARGET_PLANNED -> PlannedTab(state, today, masked)
                     TARGET_DIRECT_DEBITS -> DirectDebitsTab(state, today, masked)
                     TARGET_STANDING_ORDERS -> StandingOrdersTab(state, today, masked)
-                    else -> SubscriptionsTab(state, masked, onIgnoreRecurring, onResetRecurring)
+                    else -> SubscriptionsTab(state, masked, onIgnoreRecurring, onResetRecurring, onSetRecurringInterval)
                 }
             }
         }
@@ -1976,6 +1980,7 @@ private fun SubscriptionsTab(
     masked: Boolean,
     onIgnore: (String) -> Unit,
     onReset: (String) -> Unit,
+    onSetInterval: (CoreRecurringSeries, RecurrenceInterval) -> Unit,
 ) {
     val series = state.recurring.sortedBy { it.nextDue }
     LazyColumn(
@@ -2025,7 +2030,34 @@ private fun SubscriptionsTab(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.outline,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        // iOS `seriesActions`: fixed interval choices; the series' latest booking
+                        // carries the manual mark (`mark_booking_recurring`).
+                        var intervalMenu by remember(r.seriesKey) { mutableStateOf(false) }
+                        Box {
+                            TextButton(onClick = { intervalMenu = true }) { Text("Turnus ändern") }
+                            DropdownMenu(
+                                expanded = intervalMenu,
+                                onDismissRequest = { intervalMenu = false },
+                            ) {
+                                RecurrenceInterval.fixed.forEach { interval ->
+                                    val selected = r.interval == interval.coreName
+                                    DropdownMenuItem(
+                                        text = { Text(interval.label) },
+                                        leadingIcon = if (selected) {
+                                            { Icon(Icons.Default.Check, contentDescription = "Aktuell") }
+                                        } else null,
+                                        onClick = {
+                                            intervalMenu = false
+                                            onSetInterval(r, interval)
+                                        },
+                                    )
+                                }
+                            }
+                        }
                         TextButton(onClick = { onIgnore(r.seriesKey) }) { Text("Nicht wiederkehrend") }
                         if (r.source == "MANUAL") {
                             TextButton(onClick = { onReset(r.seriesKey) }) { Text("Automatisch erkennen") }

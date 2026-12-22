@@ -86,6 +86,11 @@ class AppViewModelMerchantHistoryTest {
             CoreRuleSkips(0u, 0u, 0u, 0u, 0u)
         override fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking> = notWired()
         override fun knownRecipients(): List<CoreKnownRecipient> = emptyList()
+        override fun markBookingRecurring(
+            bookingId: Long,
+            interval: RecurrenceInterval,
+            customDates: List<String>,
+        ) = notWired()
 
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = notWired()
         override fun updateTransactionNote(bookingId: Long, note: String) = notWired()
