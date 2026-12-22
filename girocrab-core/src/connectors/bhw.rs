@@ -1060,6 +1060,7 @@ impl BhwConnector {
                         bytes: Vec::new(),
                         source_url: source,
                         date: m.date.clone(),
+                        delivered: String::new(),
                     });
                 }
                 continue;
@@ -1147,6 +1148,7 @@ impl BhwConnector {
                 bytes,
                 source_url: source,
                 date: m.date.clone(),
+                delivered: String::new(),
             });
         }
         Ok((out, incomplete))

@@ -926,6 +926,7 @@ impl FordMoneyConnector {
                 bytes,
                 source_url: format!("fordmoney:postbox:{}", row.key()),
                 date: row.date.clone(),
+                delivered: String::new(),
             });
         };
         let is_wanted = |row: &PostboxRow, known: &KnownDocuments| {
