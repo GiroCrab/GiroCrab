@@ -10643,6 +10643,17 @@
         }
       }
     },
+    "Bitte Empfänger und IBAN genau prüfen. Die Bank bestätigt die Änderung mit einer TAN." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Please check recipient and IBAN carefully. The bank confirms the change with a TAN."
+          }
+        }
+      }
+    },
     "Bitte Empfänger und IBAN genau prüfen. Eine freigegebene Überweisung lässt sich meist nicht mehr zurückholen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13211,6 +13222,17 @@
         }
       }
     },
+    "Der Auftrag hat die Bank erreicht, aber die Antwort ist nicht eindeutig. Bitte zuerst im Online-Banking prüfen, ob die Terminüberweisung geändert oder gelöscht wurde, bevor Sie es erneut versuchen.\n\nBank: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The order reached the bank, but the answer is not clear. Please first check in online banking whether the scheduled transfer was changed or deleted before trying again.\n\nBank: %@"
+          }
+        }
+      }
+    },
     "Der Auftrag hat die Bank erreicht, aber die Antwort ist nicht eindeutig. Die Überweisung wurde möglicherweise bereits ausgeführt.\n\nBitte prüfen Sie zuerst Ihr Konto (Umsätze oder Online-Banking), bevor Sie sie erneut senden. In GiroCrab ist sie als „Status unklar“ vorgemerkt.\n\nReferenz (EndToEnd-ID): %@\nBank: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14797,6 +14819,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The parts must add up to %@ before you can save."
+          }
+        }
+      }
+    },
+    "Die Terminüberweisung wird bei der Bank gelöscht und nicht ausgeführt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The scheduled transfer is deleted at the bank and will not be executed."
           }
         }
       }
@@ -37367,6 +37400,17 @@
         }
       }
     },
+    "Status der Terminüberweisung unklar" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Status of the scheduled transfer unclear"
+          }
+        }
+      }
+    },
     "Status der Überweisung unklar" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39030,6 +39074,83 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Scheduled transfer"
+          }
+        }
+      }
+    },
+    "Terminüberweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scheduled transfer cancelled – nothing was sent as long as the TAN was not confirmed."
+          }
+        }
+      }
+    },
+    "Terminüberweisung gelöscht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scheduled transfer deleted"
+          }
+        }
+      }
+    },
+    "Terminüberweisung geändert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scheduled transfer changed"
+          }
+        }
+      }
+    },
+    "Terminüberweisung löschen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete scheduled transfer"
+          }
+        }
+      }
+    },
+    "Terminüberweisung löschen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete scheduled transfer …"
+          }
+        }
+      }
+    },
+    "Terminüberweisung ändern" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change scheduled transfer"
+          }
+        }
+      }
+    },
+    "Terminüberweisung ändern …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Change scheduled transfer …"
           }
         }
       }

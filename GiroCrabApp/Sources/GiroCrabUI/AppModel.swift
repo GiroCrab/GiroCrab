@@ -1082,6 +1082,13 @@ public final class AppModel {
     /// What the bank of the order being edited allows (nil = unknown, the form offers everything).
     var standingLimits: StandingOrderLimits?
     var activeTransferIsStanding = false
+    /// Terminüberweisungen ändern/löschen: sheet, the order being edited, the bank's orders, whether the running session is one.
+    var showScheduledSheet = false { didSet { if !showScheduledSheet { resumePaymentLink() } } }
+    var scheduledDraft = ScheduledDraft()
+    var scheduledTransfers: [ScheduledTransferInfo] = []
+    var activeTransferIsScheduled = false
+    /// Set when the bank's answer to a scheduled-transfer request was unclear (alert text).
+    var scheduledUnknown: String?
     /// Set when the bank's answer to a standing-order request was unclear (alert text).
     var standingUnknown: String?
     /// Bumped whenever a sync wrote a row to the Abrufprotokoll (#238); the log window reloads on it.
@@ -2182,7 +2189,7 @@ public final class AppModel {
     /// Active sheet, form draft or bank dialog that an automatic vault switch must not discard.
     private var hasActiveModalOrDraft: Bool {
         showSettings || showRuleEditor || showTagManager || showTransferSheet
-            || showBatchSheet || showStandingSheet || refundPickerBookingID != nil || refundGroupIDs != nil
+            || showBatchSheet || showStandingSheet || showScheduledSheet || refundPickerBookingID != nil || refundGroupIDs != nil
             || splitBookingID != nil || customRecurringBookingID != nil
             || webLoginConnection != nil || activeChallenge != nil || pendingLogin != nil
             || setupRequest != nil || payeeCheck != nil || advanziaWorkflow != nil
@@ -2509,6 +2516,8 @@ public final class AppModel {
         showTransferSheet = false
         showBatchSheet = false
         showStandingSheet = false
+        showScheduledSheet = false
+        activeTransferIsScheduled = false
         activeTransferIsBatch = false
         activeTransferIsDebit = false
         activeTransferIsStanding = false
@@ -2518,6 +2527,8 @@ public final class AppModel {
         batchDraft.pin = ""
         standingDraft = StandingDraft()
         standingOrders = []
+        scheduledDraft = ScheduledDraft()
+        scheduledTransfers = []
         Task {
             await session?.cancel()
             _ = await transfer?.cancel()  // result cannot be shown once locked

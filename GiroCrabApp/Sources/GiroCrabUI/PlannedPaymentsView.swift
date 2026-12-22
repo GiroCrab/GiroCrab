@@ -331,6 +331,15 @@ struct PlannedActions: View {
             }
             Divider()
         }
+        if let order = model.scheduledTransfer(for: payment), model.canEditScheduledTransfers {
+            if order.canChange {
+                Button("Terminüberweisung ändern …", systemImage: "pencil") { model.editScheduledTransfer(order) }
+            }
+            if order.canDelete {
+                Button("Terminüberweisung löschen …", systemImage: "trash", role: .destructive) { model.deleteScheduledTransfer(order) }
+            }
+            Divider()
+        }
         Button("Konto anzeigen", systemImage: "building.columns") {
             model.sidebarSelection = .account(payment.accountId)
         }

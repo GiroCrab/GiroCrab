@@ -1148,6 +1148,11 @@ extension AppModel {
                 cancelTransferSession(t, confirmedMessage: nil)
                 return
             }
+            if activeTransferIsScheduled {
+                cancelScheduledTransferRun()
+                cancelTransferSession(t, confirmedMessage: nil)
+                return
+            }
             if activeTransferIsStanding {
                 // not a transfer: the standing-order sheet comes back, not the transfer form
                 cancelStandingOrderRun()

@@ -176,7 +176,7 @@ extension AppModel {
         // `vaultState`, not only `vault`: the lock-screen preview keeps the demo vault loaded.
         guard let payment = pendingPaymentLink, vault != nil, vaultState == .open, accountsLoaded,
               syncingConnectionID == nil, activeTransfer == nil, !transferKindSwitching,
-              !showTransferSheet, !showBatchSheet, !showStandingSheet else { return }
+              !showTransferSheet, !showBatchSheet, !showStandingSheet, !showScheduledSheet else { return }
         pendingPaymentLink = nil
         // The link names a recipient, and a savings account books only to own accounts:
         // without a checking account to send from, the link's recipient would be lost.
@@ -325,6 +325,10 @@ extension AppModel {
                 finishStandingOrder()
                 return
             }
+            if activeTransferIsScheduled {
+                finishScheduledTransfer()
+                return
+            }
             plannedVersion += 1 // a scheduled transfer now shows under „Geplant“
             pollTask?.cancel()
             activeChallenge = nil
@@ -354,6 +358,10 @@ extension AppModel {
             }
             if activeTransferIsStanding {
                 standingOrderOutcomeUnknown(reason: reason)
+                return
+            }
+            if activeTransferIsScheduled {
+                scheduledTransferOutcomeUnknown(reason: reason)
                 return
             }
             // May have been executed: no retry button, clear the draft so it
@@ -456,6 +464,8 @@ extension AppModel {
             failDebitRun(error)
         } else if activeTransferIsStanding {
             failStandingOrder()
+        } else if activeTransferIsScheduled {
+            failScheduledTransfer()
         } else if activeTransferIsBatch {
             batchDraft.pin = ""
             activeTransferIsBatch = false
