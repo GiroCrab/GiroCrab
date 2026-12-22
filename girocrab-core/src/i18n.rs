@@ -251,6 +251,21 @@ fn english(de: &str) -> Option<&'static str> {
         "Die ISIN ist ungültig (Prüfziffer stimmt nicht)." => {
             "The ISIN is invalid (check digit does not match)."
         }
+        "Die Symbolsuche ist nicht erreichbar. Bitte das Symbol selbst eintragen." => {
+            "The symbol search is not reachable. Please enter the symbol yourself."
+        }
+        "Der Anbieter lehnt die Anfrage gerade ab (zu viele Anfragen). Bitte später erneut versuchen oder das Symbol selbst eintragen." => {
+            "The provider is refusing the request right now (too many requests). Please try again later or enter the symbol yourself."
+        }
+        "Kein Symbol in der Währung der Position gefunden. Bitte das Symbol selbst eintragen." => {
+            "No symbol in the currency of the position found. Please enter the symbol yourself."
+        }
+        "Die Währung der Position ist unbekannt. Bitte das Symbol selbst eintragen." => {
+            "The currency of the position is unknown. Please enter the symbol yourself."
+        }
+        "Das Tickersymbol wurde inzwischen geändert. Bitte den Dialog neu öffnen." => {
+            "The ticker symbol has changed meanwhile. Please open the dialog again."
+        }
         "Das Tickersymbol darf höchstens 20 Zeichen haben: Buchstaben, Ziffern und . - _ ^ =" => {
             "The ticker symbol may have at most 20 characters: letters, digits and . - _ ^ ="
         }
