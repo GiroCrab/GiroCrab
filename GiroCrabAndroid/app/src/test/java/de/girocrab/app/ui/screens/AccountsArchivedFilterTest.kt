@@ -21,6 +21,7 @@ class AccountsArchivedFilterTest {
         balanceCents: Long = 10_000L,
         archived: Boolean = false,
         hidden: Boolean = false,
+        currency: String = "EUR",
     ) = Account(
         id = id,
         groupId = groupId,
@@ -29,6 +30,7 @@ class AccountsArchivedFilterTest {
         iban = null,
         kind = AccountKind.Giro,
         balanceCents = balanceCents,
+        currency = currency,
         archived = archived,
         hidden = hidden,
     )
@@ -83,6 +85,22 @@ class AccountsArchivedFilterTest {
         )
         assertEquals(80_000L, groupBalanceCents(accounts))
         assertEquals(0L, groupBalanceCents(listOf(account("a4", archivedOnlyGroup.id, balanceCents = 99_900L, archived = true))))
+    }
+
+    @Test
+    fun groupBalanceCurrencyIsNullWhenActiveAccountsMixCurrencies() {
+        val mixed = listOf(
+            account("a1", fintsGroup.id, currency = "EUR"),
+            account("a2", fintsGroup.id, currency = "USD"),
+            account("a3", fintsGroup.id, currency = "KRW", archived = true),
+        )
+        assertEquals(null, groupBalanceCurrency(mixed))
+        assertEquals("EUR", groupBalanceCurrency(mixed.take(1)))
+        assertEquals("USD", groupBalanceCurrency(listOf(
+            account("a1", fintsGroup.id, currency = "USD"),
+            account("a3", fintsGroup.id, currency = "KRW", archived = true),
+        )))
+        assertEquals(null, groupBalanceCurrency(listOf(account("a4", archivedOnlyGroup.id, archived = true))))
     }
 
     @Test

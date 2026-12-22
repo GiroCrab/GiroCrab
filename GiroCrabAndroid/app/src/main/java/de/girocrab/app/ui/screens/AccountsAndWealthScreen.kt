@@ -231,6 +231,13 @@ fun partitionVisibleAccounts(
 fun groupBalanceCents(accounts: List<Account>): Long =
     accounts.filterNot { it.archived }.sumOf { it.balanceCents }
 
+/** Currency of a group header total, or null when active accounts mix currencies (no fake EUR sum). */
+fun groupBalanceCurrency(accounts: List<Account>): String? {
+    val active = accounts.filterNot { it.archived }
+    val currency = active.firstOrNull()?.currency ?: return null
+    return if (active.all { it.currency == currency }) currency else null
+}
+
 /** Whether the per-account Sync action is available for [account] in [group]. */
 fun canSyncAccount(account: Account, group: AccountGroup?): Boolean =
     !account.archived &&
@@ -423,8 +430,9 @@ private fun AccountGroupSection(
                 Spacer(Modifier.size(8.dp))
                 Text(group.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f).clickable(onClick = onSelectGroup), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (accounts.any { !it.archived }) {
-                    Text(formatMoney(groupBalanceCents(accounts), masked = masked),
+                val totalCurrency = groupBalanceCurrency(accounts)
+                if (totalCurrency != null) {
+                    Text(formatMoney(groupBalanceCents(accounts), currency = totalCurrency, masked = masked),
                         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
