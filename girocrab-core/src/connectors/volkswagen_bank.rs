@@ -390,10 +390,18 @@ impl Portal for HttpPortal {
         }
         let due = ctx.documents.due_statements();
         let wanted = numbers(due);
+        let refs: Vec<String> = accounts
+            .iter()
+            .map(|a| a.remote.external_ref.clone())
+            .collect();
+        let only = ctx.only_among(&refs);
         let mut out = FetchResult::default();
         for account in accounts {
-            if account.cash_flow {
-                let account_ref = &account.remote.external_ref;
+            let account_ref = &account.remote.external_ref;
+            if account.cash_flow && only.is_none_or(|r| r == account_ref) {
+                if ctx.cancelled.is_set() {
+                    return Err(CoreError::SessionClosed);
+                }
                 let number = &account.remote.account_number;
                 let from = ctx.since_for(account_ref);
                 let flow = match self.cash_flow(number, from, today).await {
@@ -408,11 +416,16 @@ impl Portal for HttpPortal {
                         if from >= shorter.as_str() || !start_date_refused(&e, ctx.full_fetch) {
                             return Err(e);
                         }
+                        if ctx.cancelled.is_set() {
+                            return Err(CoreError::SessionClosed);
+                        }
                         let from = shorter;
                         let flow = self.cash_flow(number, &from, today).await?;
-                        // nothing is missing when the account's last fetch was within these days
+                        // nothing is missing when the account's last fetch was within these
+                        // days, or when what it brings is not stored
                         let last_fetch = ctx.last_fetch_by_account.get(account_ref);
-                        let covered = last_fetch.is_some_and(|day| *day >= from);
+                        let covered = last_fetch.is_some_and(|day| *day >= from)
+                            || ctx.skipped_accounts.contains(account_ref);
                         if ctx.full_fetch || !covered {
                             out.warnings
                                 .push(super::history::refused_warning(account_ref, &from));
