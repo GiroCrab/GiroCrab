@@ -400,6 +400,27 @@ fn english(de: &str) -> Option<&'static str> {
         "{0}: Daueraufträge – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Daueraufträge bleiben unverändert." => {
             "{0}: standing orders – The bank did not allow this request ({1}). The stored standing orders stay as they are."
         }
+        "Für diese Bank werden Terminüberweisungen nicht geändert." => {
+            "Scheduled transfers cannot be changed for this bank."
+        }
+        "Terminüberweisungen lassen sich nur bei FinTS-Konten ändern." => {
+            "Scheduled transfers can only be changed for FinTS accounts."
+        }
+        "Die Terminüberweisung ist nicht mehr vorhanden. Bitte die Konten neu abrufen." => {
+            "The scheduled transfer no longer exists. Please fetch the accounts again."
+        }
+        "Die Bank hat für diese Terminüberweisung keine Auftragsnummer gemeldet. Bitte die Konten neu abrufen." => {
+            "The bank did not report an order number for this scheduled transfer. Please fetch the accounts again."
+        }
+        "Die Bank erlaubt nicht, diese Terminüberweisung zu ändern." => {
+            "The bank does not allow changing this scheduled transfer."
+        }
+        "Die Bank erlaubt nicht, diese Terminüberweisung zu löschen." => {
+            "The bank does not allow deleting this scheduled transfer."
+        }
+        "Dieses Konto oder diese Bank erlaubt diese Änderung an der Terminüberweisung per FinTS ({0}) nicht. Bitte in der Banking-App ändern." => {
+            "This account or bank does not allow this change to the scheduled transfer via FinTS ({0}). Please change it in your banking app."
+        }
         "Die Bank lieferte die Terminüberweisungen nicht vollständig (zu viele Seiten)." => {
             "The bank did not return the scheduled transfers completely (too many pages)."
         }

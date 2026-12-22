@@ -1507,6 +1507,37 @@ pub struct StandingOrderRequest {
     pub exec_day: u32,
 }
 
+/// What to do with a scheduled transfer (Terminüberweisung) at the bank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ScheduledTransferAction {
+    /// Replace the data of the order `order_row_id` (HKCSA).
+    Change,
+    /// Delete the order `order_row_id` (HKCSL). Only the account and the id count.
+    Delete,
+}
+
+/// Change or delete a scheduled transfer (Terminüberweisung, HKCSA/HKCSL). The order is the
+/// stored one (`order_row_id`, from `list_scheduled_transfers`); the bank's order id and, for a
+/// deletion, the data to send come from the vault, not from the caller.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ScheduledTransferRequest {
+    pub account_id: i64,
+    pub action: ScheduledTransferAction,
+    /// `ScheduledTransferInfo::id` of the order to change or delete.
+    pub order_row_id: i64,
+    pub recipient_name: String,
+    pub recipient_iban: String,
+    pub recipient_bic: Option<String>,
+    /// Must be > 0.
+    pub amount_cents: i64,
+    /// Verwendungszweck, max. 140 characters.
+    pub purpose: String,
+    /// Execution date `YYYY-MM-DD`, in the future.
+    pub execution_date: String,
+}
+
 /// What the bank allows when creating or changing a standing order, as far as its
 /// parameters (BPD) say. An empty list means "no restriction" or "not known".
 #[derive(Debug, Clone, Default, uniffi::Record)]
