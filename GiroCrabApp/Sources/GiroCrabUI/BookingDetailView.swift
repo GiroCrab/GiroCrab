@@ -636,7 +636,7 @@ struct FlowBadge: View {
     private var color: Color {
         if split { return Theme.secondary }
         return switch flow {
-        case .investment, .perk: Theme.invest
+        case .investment: Theme.invest
         case .income: Theme.inflow
         case .loan: Theme.loan
         case .transfer: Theme.secondary

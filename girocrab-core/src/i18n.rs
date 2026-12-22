@@ -248,6 +248,12 @@ fn default_name_en(de: &str) -> Option<&'static str> {
 /// English text for a German source string; `None` = no translation.
 fn english(de: &str) -> Option<&'static str> {
     Some(match de {
+        "Die ISIN ist ungültig (Prüfziffer stimmt nicht)." => {
+            "The ISIN is invalid (check digit does not match)."
+        }
+        "Das Tickersymbol darf höchstens 20 Zeichen haben: Buchstaben, Ziffern und . - _ ^ =" => {
+            "The ticker symbol may have at most 20 characters: letters, digits and . - _ ^ ="
+        }
         "Bitte das bestehende Advanzia-Konto einmalig für diesen Zugang bestätigen." => {
             "Please confirm the existing Advanzia account once for this connection."
         }
@@ -2802,8 +2808,6 @@ fn english(de: &str) -> Option<&'static str> {
         "PayPal" => "PayPal",
         "Enable Banking (PSD2)" => "Enable Banking (PSD2)",
         // ------------------------------------------------------------ merchants.rs (payment method labels, asset classes)
-        "Saveback" => "Saveback",
-        "Round up" => "Round up",
         "Sparplan" => "Savings plan",
         "Zinsen" => "Interest",
         "Dauerauftrag" => "Standing order",

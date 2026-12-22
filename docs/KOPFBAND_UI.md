@@ -18,7 +18,7 @@ Diagramme, Filter, Umschalter, Knöpfe und Kennzahlenreihen gehören nicht ins B
 | Kategorie | Summe im Zeitraum | – |
 | Neue Umsätze | Anzahl | Eingänge · Ausgänge (Euro, erst wenn alle geladen sind) |
 | Ohne Kategorie | Anzahl | – |
-| Sparpläne & Perks | monatlich investiert | aktive Sparpläne |
+| Sparpläne & Investitionen | monatlich investiert | aktive Sparpläne |
 | Depot, Sachwerte-Konto | Wert | unrealisierter Gewinn bzw. Anzahl Positionen |
 | Vermögen – Alles, Cash, Wertpapiere, Sachwerte | Nettovermögen bzw. Wert des Reiters | Werte · Schulden, unrealisierter Gewinn bzw. Positionen |
 | Vermögen – Ausschüttungen | Netto im gewählten Jahr bzw. über alle Jahre | – |
