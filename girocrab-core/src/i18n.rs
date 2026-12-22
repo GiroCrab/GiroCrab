@@ -259,6 +259,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Zeile gehört nicht zu diesem Wertpapier" => {
             "The row does not belong to this security"
         }
+        "ISIN fehlt oder ist ungültig" => "ISIN missing or invalid",
         "Währung fehlt" => "Currency missing",
         "Währung ist kein Code aus drei Großbuchstaben" => {
             "Currency is not a code of three capital letters"

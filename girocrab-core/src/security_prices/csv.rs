@@ -378,10 +378,28 @@ fn parse(data: &[u8], isin: &str, currency: Option<&str>) -> CoreResult<Parsed> 
     let order = slash_order(body.iter().map(|(_, f, _)| f[date_col].as_str()));
     let mut valid: Vec<(usize, String, String, &str)> = Vec::new();
     for (line, f, price) in &body {
-        if let Some(c) = cols.isin
-            && normalized_isin(&f[c]).as_deref() != Some(isin)
-        {
-            p.skip(*line, "Die Zeile gehört nicht zu diesem Wertpapier");
+        if let Some(c) = cols.isin {
+            match normalized_isin(&f[c]) {
+                Some(own) if own == isin => {}
+                Some(_) => {
+                    p.skip(*line, "Die Zeile gehört nicht zu diesem Wertpapier");
+                    continue;
+                }
+                None => {
+                    p.reject(*line, "ISIN fehlt oder ist ungültig");
+                    continue;
+                }
+            }
+        }
+        let date = match parse_date(&f[date_col], order) {
+            Ok(d) => d,
+            Err(reason) => {
+                p.reject(*line, reason);
+                continue;
+            }
+        };
+        if price.is_empty() || price.eq_ignore_ascii_case("null") {
+            p.skip(*line, "Kein Schlusskurs für diesen Tag");
             continue;
         }
         let stated = cols
@@ -395,17 +413,6 @@ fn parse(data: &[u8], isin: &str, currency: Option<&str>) -> CoreResult<Parsed> 
         };
         if !is_currency(&currency) {
             p.reject(*line, "Währung ist kein Code aus drei Großbuchstaben");
-            continue;
-        }
-        let date = match parse_date(&f[date_col], order) {
-            Ok(d) => d,
-            Err(reason) => {
-                p.reject(*line, reason);
-                continue;
-            }
-        };
-        if price.is_empty() || price.eq_ignore_ascii_case("null") {
-            p.skip(*line, "Kein Schlusskurs für diesen Tag");
             continue;
         }
         valid.push((*line, date, currency, price));

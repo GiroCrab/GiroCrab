@@ -374,22 +374,40 @@ fn prices_in_another_currency_than_the_position_are_pointed_out() {
     assert_eq!((own(&v), differs(&v)), (None, None));
     sql(
         &v,
+        "INSERT INTO accounts(id, group_id, external_ref, name, kind)
+         VALUES (901, 1, 'a', 'Depot A', 'depot'), (902, 1, 'b', 'Depot B', 'depot')",
+    );
+    sql(
+        &v,
         &format!(
             "INSERT INTO security_transactions(account_id, external_id, booking_date, isin, currency)
-             VALUES (1, 'a', '2026-02-01', '{PM}', 'GBP')"
+             VALUES (901, 'a', '2026-02-01', '{PM}', 'GBP'),
+                    (902, 'b', '2026-02-02', '{PM}', 'CHF')"
         ),
     );
+    assert_eq!(differs(&v).as_deref(), Some("CHF"));
+    // a deleted account keeps its rows, but they no longer count
+    let delete = |v: &Vault, id: i64| {
+        sql(
+            v,
+            &format!("UPDATE accounts SET deleted_ms = 1 WHERE id = {id}"),
+        )
+    };
+    delete(&v, 902);
     assert_eq!(differs(&v).as_deref(), Some("GBP"));
     // what the depot reports counts more than a trade, the newest report most
     sql(
         &v,
         &format!(
             "INSERT INTO depot_observations(account_id, kind, position, currency, source, value_date, observed_ms, value_cents)
-             VALUES (1, 'position', '{PM}', 'USD', 'fetch', '2026-01-02', 1, 100),
-                    (1, 'position', '{PM}', 'EUR', 'fetch', '2026-01-01', 2, 100)"
+             VALUES (901, 'position', '{PM}', 'USD', 'fetch', '2026-01-02', 1, 100),
+                    (901, 'position', '{PM}', 'EUR', 'fetch', '2026-01-01', 2, 100),
+                    (902, 'position', '{PM}', 'CHF', 'fetch', '2026-01-03', 3, 100)"
         ),
     );
     assert_eq!((own(&v).as_deref(), differs(&v)), (Some("USD"), None));
+    delete(&v, 901);
+    assert_eq!(own(&v), None);
 }
 
 /// 2026-01-02, -05 and -06, 14:30 UTC (09:30 in New York).
@@ -615,6 +633,13 @@ fn a_file_with_faulty_rows_does_not_replace_the_series() {
         csv(&[("02", "100"), ("05", "0"), ("06", "102")]),
         csv(&[("02", "100"), ("05", "101;"), ("06", "102")]),
         faulty_json,
+        // an ISIN with a wrong check digit or none may well mean this security
+        format!(
+            "Datum;ISIN;Kurs;Währung\n2026-01-02;{PM};100;USD\n2026-01-05;US7181721091;101;USD\n"
+        ),
+        format!("Datum;ISIN;Kurs;Währung\n2026-01-02;{PM};100;USD\n2026-01-05;;101;USD\n"),
+        // without a price, but the day is unreadable
+        csv(&[("02", "100"), ("0x", ""), ("06", "102")]),
     ] {
         assert!(replace(file).is_err());
         assert_eq!(shown(&v), before);
@@ -624,6 +649,12 @@ fn a_file_with_faulty_rows_does_not_replace_the_series() {
         csv(&[("02", "100"), ("05", ""), ("06", "102")]),
         csv(&[("02", "100"), ("05", "null"), ("06", "102")]),
         chart(NEW_YORK, DAYS, "100,null,102"),
+        // such a row needs no currency either
+        csv(&[("02", "100"), ("06", "102")]) + "2026-01-05;null;\n",
+        // another security is none of our business
+        format!(
+            "Datum;ISIN;Kurs;Währung\n2026-01-02;{PM};100;USD\n2026-01-05;DE0007164600;9;EUR\n2026-01-06;{PM};102;USD\n"
+        ),
     ] {
         let r = replace(file).unwrap();
         assert_eq!((r.rejected, shown(&v).len()), (1, 2));

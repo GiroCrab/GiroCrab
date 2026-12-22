@@ -93,13 +93,16 @@ fn stored(conn: &Connection, key: &str) -> CoreResult<Vec<SecurityPricePoint>> {
     Ok(out)
 }
 
-/// The currency of the newest position observation, else of the newest trade.
+/// The currency of the newest position observation, else of the newest trade. A deleted account keeps
+/// its rows, but they no longer count.
 fn holding_currency(conn: &Connection, key: &str) -> CoreResult<Option<String>> {
     for sql in [
         "SELECT currency FROM depot_observations WHERE kind = 'position' AND position = ?1
-         AND currency <> '' ORDER BY value_date DESC, observed_ms DESC LIMIT 1",
+         AND currency <> '' AND account_id IN (SELECT id FROM accounts WHERE deleted_ms IS NULL)
+         ORDER BY value_date DESC, observed_ms DESC LIMIT 1",
         "SELECT currency FROM security_transactions WHERE isin = ?1 AND deleted_ms IS NULL
-         AND currency <> '' ORDER BY booking_date DESC, id DESC LIMIT 1",
+         AND currency <> '' AND account_id IN (SELECT id FROM accounts WHERE deleted_ms IS NULL)
+         ORDER BY booking_date DESC, id DESC LIMIT 1",
     ] {
         let found = conn.query_row(sql, [key], |r| r.get(0)).optional()?;
         if found.is_some() {
