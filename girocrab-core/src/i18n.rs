@@ -336,6 +336,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Diese Vormerkung darf nicht verworfen werden." => {
             "This pending charge cannot be discarded."
         }
+        "Die Vormerkung kann dieser Buchung nicht mehr zugeordnet werden." => {
+            "This pending transaction can no longer be matched to the posting."
+        }
         "Ungültiger Betrag." => "Invalid amount.",
         "Ungültiger Bankkontostand." => "Invalid bank balance.",
         "Antwort zu groß." => "Response is too large.",
