@@ -5,13 +5,14 @@ use crate::{
     error::{CoreError, CoreResult},
     i18n::tr,
     models::{AccountKind, ConnectorKind, Holding},
+    sync_log::{SyncLogOutcome, SyncLogSource},
     vault::Vault,
 };
 use rust_decimal::{Decimal, prelude::ToPrimitive};
 use serde::Deserialize;
 use std::{collections::HashSet, sync::Arc};
 
-fn invalid() -> CoreError {
+pub(super) fn invalid() -> CoreError {
     CoreError::InvalidInput{message:tr("DAB: Konto, Datum oder Beträge nicht eindeutig. Bitte die vollständige aktuelle Übersicht öffnen.").into()}
 }
 #[derive(Deserialize)]
@@ -249,21 +250,51 @@ impl Vault {
         connection_id: i64,
         snapshot_json: String,
     ) -> CoreResult<SyncSummary> {
-        if self.portal_connection(connection_id)?.0 != ConnectorKind::Dab {
-            return Err(invalid());
-        }
-        crate::banking_gate::check_connector("dab")?;
-        let data = snapshot(&snapshot_json)?;
-        let product = &data.accounts[0];
-        let stale: bool = self.db()?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM accounts WHERE connection_id=?1 AND external_ref=?2 AND deleted_ms IS NULL AND balance_date>?3)",
-            rusqlite::params![connection_id, product.external_ref, product.balance_date], |row| row.get(0))?;
-        if stale {
-            return Err(invalid());
-        }
-        let summary = super::store_fetch(&self, ConnectorKind::Dab, connection_id, data)?;
+        let result = (|| {
+            if self.portal_connection(connection_id)?.0 != ConnectorKind::Dab {
+                return Err(invalid());
+            }
+            crate::banking_gate::check_connector("dab")?;
+            super::store_fetch(
+                &self,
+                ConnectorKind::Dab,
+                connection_id,
+                snapshot(&snapshot_json)?,
+            )
+        })();
+        let (outcome, message, imported) = match &result {
+            Ok(summary) if summary.accounts_updated == 0 => (
+                SyncLogOutcome::Partial,
+                tr("DAB: Konto oder Depot übersprungen.").into(),
+                0,
+            ),
+            Ok(summary)
+                if !summary.warnings.is_empty()
+                    || summary.history_incomplete
+                    || summary.approval_skipped =>
+            {
+                (
+                    SyncLogOutcome::Partial,
+                    summary.warnings.join(" / "),
+                    summary.transactions_imported,
+                )
+            }
+            Ok(summary) => (
+                SyncLogOutcome::Ok,
+                String::new(),
+                summary.transactions_imported,
+            ),
+            Err(error) => (SyncLogOutcome::Error, error.to_string(), 0),
+        };
+        let _ = self.log_sync(
+            Some(connection_id),
+            SyncLogSource::Manual,
+            outcome,
+            message,
+            imported,
+        );
         let _ = self.checkpoint();
-        Ok(summary)
+        result
     }
 }
 pub struct WebOnlyConnector;
@@ -357,6 +388,34 @@ mod tests {
         assert_eq!(summary.transactions_imported, 0);
         let state:(i64,String,i64)=v.db().unwrap().query_row("SELECT a.balance_cents,a.balance_date,COUNT(t.id) FROM accounts a LEFT JOIN transactions t ON t.account_id=a.id AND t.deleted_ms IS NULL WHERE a.connection_id=?1 GROUP BY a.id",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(state, (1234, "2026-04-04".into(), 1));
+        let account = v.list_accounts().unwrap()[0].id;
+        c["date"] = json!("01.04.2026");
+        let stale = snapshot(&c.to_string()).unwrap();
+        assert!(super::super::store_fetch(&v, ConnectorKind::Dab, id, stale).is_err());
+        v.set_account_archived(account, true).unwrap();
+        c["date"] = json!("05.04.2026");
+        assert_eq!(
+            v.clone()
+                .import_dab_snapshot(id, c.to_string())
+                .unwrap()
+                .accounts_updated,
+            0
+        );
+        let date: String = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT balance_date FROM accounts WHERE id=?1",
+                [account],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(date, "2026-04-04");
+        assert!(v.clone().import_dab_snapshot(id, "{}".into()).is_err());
+        let log = v.list_sync_log(Default::default()).unwrap();
+        assert_eq!(log[0].outcome, SyncLogOutcome::Error);
+        assert_eq!(log[1].outcome, SyncLogOutcome::Partial);
+        assert_eq!(log[2].outcome, SyncLogOutcome::Ok);
         c["product"] = json!("depot");
         c["currency"] = json!("EUR");
         c["balance"] = json!("0,00");

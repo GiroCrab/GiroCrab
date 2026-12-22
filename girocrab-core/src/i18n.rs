@@ -465,6 +465,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Der DAB-Abruf ist derzeit auf dem Mac verfügbar." => {
             "DAB sync is currently available on Mac."
         }
+        "DAB: Konto oder Depot übersprungen." => "DAB: Account or portfolio skipped.",
         "DAB Tradingcenter (macOS). Beim optionalen Schnellabruf werden Zugangsnummer und Identifier im lokalen macOS-Schlüsselbund gespeichert." => {
             "DAB Tradingcenter (macOS). Optional quick sync stores the access number and identifier in the local macOS Keychain."
         }
