@@ -900,6 +900,8 @@ public final class AppModel {
     var showMoneyMoneyImport = false
     /// Ticker symbol per ISIN (`AppModel+SecuritySymbols`).
     var securitySymbols: [String: String] = [:]
+    /// Bumped by each reload of them: an off-main read started before is stale.
+    @ObservationIgnored var securitySymbolsGeneration = 0
     /// (demo, `--demo-sheet moneymoney`) canned preview so the sheet can be shown without a file.
     var demoImportPreview: MoneyMoneyImportPreview?
     /// (demo, `--demo-sheet moneymoney-db`) canned database preview with invented data.
@@ -1164,6 +1166,10 @@ public final class AppModel {
     @ObservationIgnored var bankingPolicy: BankingPolicy = .shared
     /// Scheduled PSD2 sync loop (see PSD2Consent.swift).
     @ObservationIgnored var autoSyncTask: Task<Void, Never>?
+    /// The Mac's screen is locked (#3641): no scheduled fetch starts, so no bank
+    /// sends an approval nobody asked for; unlocking restarts the schedule.
+    @ObservationIgnored var screenLocked = false
+    @ObservationIgnored var screenLockObservers: [NSObjectProtocol] = []
     /// The running sync was started by the schedule: no login prompts, no error dialogs.
     var quietSyncConnectionID: Int64?
     /// What the last scheduled fetch did, for the menu bar popover (GitHub #546).

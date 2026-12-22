@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -1034,6 +1035,7 @@ fun SettingsScreen(
     onCommitFintsProductId: () -> Unit = {},
     onExportBackup: (String) -> Unit,
     onRestoreBackup: () -> Unit,
+    onImportFile: () -> Unit = {},
     onOpenRules: () -> Unit,
     onOpenTags: () -> Unit,
     onOpenCategories: () -> Unit,
@@ -1433,6 +1435,20 @@ fun SettingsScreen(
                 }
                 if (backupBusy) Text("Sicherung läuft …", style = MaterialTheme.typography.bodySmall)
                 Text("Hinweis: Beim Wiederherstellen auf einem neuen Gerät werden Geräteeinstellungen (Privatsphäre, FinTS-ID, Sync-Ordner) nicht übernommen und müssen neu gesetzt werden.", style = MaterialTheme.typography.bodySmall)
+                if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
+            }
+            SettingsSection("Buchungen aus Datei importieren") {
+                Text(
+                    "Historische Buchungen aus CSV, XML, CAMT oder MT940 in ein bestehendes Konto oder ein neues Archivkonto importieren.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedButton(
+                    onClick = onImportFile,
+                    enabled = !state.demoActive && !backupBusy,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Buchungen aus Datei importieren")
+                }
                 if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
             }
             }
