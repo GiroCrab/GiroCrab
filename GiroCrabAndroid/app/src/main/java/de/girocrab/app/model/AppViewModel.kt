@@ -2028,7 +2028,22 @@ class AppViewModel(
                 throw e
             } catch (e: Exception) {
                 produced?.let { runCatching { it.delete() } }
-                _state.update { it.copy(notice = errorText("Dokument öffnen", e)) }
+                synchronized(recipientLock) {
+                    val current = _state.value
+                    if (
+                        previewWriteAccepted(
+                            cleared = cleared,
+                            ownVaultMatches = ownVault === vault,
+                            ownVaultOpen = current.vaultState == VaultState.Own,
+                            privacyMode = current.privacyMode,
+                            backgroundLocked = current.backgroundLocked,
+                            previewGenAtStart = genAtStart,
+                            previewGen = previewGen,
+                        )
+                    ) {
+                        _state.update { it.copy(notice = errorText("Dokument öffnen", e)) }
+                    }
+                }
                 return@launch
             }
             if (stored == null) {
@@ -2225,7 +2240,14 @@ class AppViewModel(
             return
         }
         val text = previewInUse.entries.joinToString("\n") { (file, at) -> "${file.name}\t$at" }
-        runCatching { sidecar.writeText(text) }
+        val tmp = File(cacheDir, "$PREVIEW_LEASE_FILE.tmp")
+        runCatching {
+            tmp.writeText(text)
+            if (!tmp.renameTo(sidecar)) {
+                tmp.delete()
+                sidecar.writeText(text)
+            }
+        }
     }
 
     /**

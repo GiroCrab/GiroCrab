@@ -380,6 +380,7 @@ fun DocumentsScreen(
                         ) {
                             items(choices, key = { it.first.id }) { (booking, bookingId) ->
                                 TextButton(
+                                    enabled = !masked,
                                     onClick = {
                                         assigningBooking = false
                                         onLinkDocuments(selectedIdList, bookingId)
