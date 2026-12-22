@@ -111,6 +111,43 @@ data class CoreRecurringSeries(
 /** Ein Kern-Tag-Total (#3148): Nettosumme, nicht Kotlin-Einnahme/Ausgabe. */
 data class CoreTagTotal(val tagId: Long?, val count: Int, val netCents: Long)
 
+/** Eine Beispielbuchung aus der Datei-Import-Vorschau. */
+data class CoreFileImportSample(
+    val bookingDate: String,
+    val amountCents: Long,
+    val currency: String,
+    val counterparty: String,
+    val purpose: String,
+    val merchantName: String,
+)
+
+/** Trockenlauf-Vorschau für den Buchungsimport aus Datei (CSV/XML/CAMT/MT940). */
+data class CoreFileImportPreview(
+    val totalRows: Int,
+    val newBookings: Int,
+    val duplicatesSkippedOrEnriched: Int,
+    val notesCount: Int,
+    val dateRangeStart: String?,
+    val dateRangeEnd: String?,
+    val detectedCategories: List<String>,
+    val sampleBookings: List<CoreFileImportSample>,
+    val suggestedAccountName: String,
+    val suggestedAccountId: Long?,
+)
+
+/** Ergebnis eines Buchungsimports aus Datei. */
+data class CoreFileImportResult(
+    val accountId: Long,
+    val accountCreated: Boolean,
+    val totalRows: Int,
+    val imported: Int,
+    val duplicates: Int,
+    val enriched: Int,
+    val notesImported: Int,
+    val categoriesCreated: Int,
+    val balanceCents: Long,
+)
+
 interface OwnVault : AutoCloseable {
     /**
      * Kategorie für eine Splitbuchung setzen und die Teile in einem Schritt entfernen (#1662,
@@ -140,6 +177,24 @@ interface OwnVault : AutoCloseable {
 
     /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
     fun restoreBackup(backupPath: String, password: String)
+
+    /** Trockenlauf für den Buchungsimport aus Datei (CSV/XML/CAMT/MT940). */
+    fun previewFileImport(
+        data: ByteArray,
+        fileName: String,
+        targetAccountId: Long?,
+    ): CoreFileImportPreview =
+        throw UnsupportedOperationException("previewFileImport läuft hier nicht über den Kern")
+
+    /** Importiert Buchungen aus Datei (CSV/XML/CAMT/MT940). */
+    fun importFileData(
+        data: ByteArray,
+        fileName: String,
+        targetAccountId: Long?,
+        preserveCategories: Boolean,
+        preserveNotes: Boolean,
+    ): CoreFileImportResult =
+        throw UnsupportedOperationException("importFileData läuft hier nicht über den Kern")
 
     /** Markiert eine Serie dauerhaft als nicht wiederkehrend (`ignore_recurring`). */
     fun ignoreRecurring(seriesKey: String): Unit =
@@ -1287,6 +1342,67 @@ class NativeVaultOpener {
 
         override fun resetRecurring(seriesKey: String) {
             callWith("resetRecurring", seriesKey)
+        }
+
+        override fun previewFileImport(
+            data: ByteArray,
+            fileName: String,
+            targetAccountId: Long?,
+        ): CoreFileImportPreview {
+            val raw = callWith("previewMoneymoneyImport", data, fileName, targetAccountId)
+            val p = raw as? uniffi.girocrab_core.MoneyMoneyImportPreview
+                ?: throw IllegalStateException("previewMoneymoneyImport lieferte keine Vorschau")
+            return CoreFileImportPreview(
+                totalRows = p.totalRows.toInt(),
+                newBookings = p.newBookings.toInt(),
+                duplicatesSkippedOrEnriched = p.duplicatesSkippedOrEnriched.toInt(),
+                notesCount = p.notesCount.toInt(),
+                dateRangeStart = p.dateRangeStart,
+                dateRangeEnd = p.dateRangeEnd,
+                detectedCategories = p.detectedCategories,
+                sampleBookings = p.sampleBookings.map { b ->
+                    CoreFileImportSample(
+                        bookingDate = b.bookingDate,
+                        amountCents = b.amountCents,
+                        currency = b.currency.ifBlank { "EUR" },
+                        counterparty = b.counterparty,
+                        purpose = b.purpose,
+                        merchantName = b.merchantName,
+                    )
+                },
+                suggestedAccountName = p.suggestedAccountName,
+                suggestedAccountId = p.suggestedAccountId,
+            )
+        }
+
+        override fun importFileData(
+            data: ByteArray,
+            fileName: String,
+            targetAccountId: Long?,
+            preserveCategories: Boolean,
+            preserveNotes: Boolean,
+        ): CoreFileImportResult {
+            val raw = callWith(
+                "importMoneymoneyData",
+                data,
+                fileName,
+                targetAccountId,
+                preserveCategories,
+                preserveNotes,
+            )
+            val r = raw as? uniffi.girocrab_core.MoneyMoneyImportResult
+                ?: throw IllegalStateException("importMoneymoneyData lieferte kein Ergebnis")
+            return CoreFileImportResult(
+                accountId = r.accountId,
+                accountCreated = r.accountCreated,
+                totalRows = r.totalRows.toInt(),
+                imported = r.imported.toInt(),
+                duplicates = r.duplicates.toInt(),
+                enriched = r.enriched.toInt(),
+                notesImported = r.notesImported.toInt(),
+                categoriesCreated = r.categoriesCreated.toInt(),
+                balanceCents = r.balanceCents,
+            )
         }
 
         override fun tagTotals(from: String?, to: String?, accountIds: List<Long>): List<CoreTagTotal> {

@@ -209,11 +209,12 @@ impl Vault {
 /// Anything unmatched is inserted. A row the bank numbered earlier but does not list any more
 /// was deleted or executed: it is marked settled (like a booked one, so a vault merge cannot
 /// bring it back). Rows without a bank order id are never removed here; the booking match does that.
+/// Returns the stored rows of the orders in the list: the bank confirmed them as open.
 pub(crate) fn reconcile_scheduled(
     conn: &Connection,
     account_id: i64,
     orders: &[&crate::connectors::RemoteScheduledTransfer],
-) -> CoreResult<()> {
+) -> CoreResult<Vec<i64>> {
     match_scheduled(conn, account_id, orders, true)
 }
 
@@ -223,7 +224,7 @@ pub(crate) fn update_scheduled(
     conn: &Connection,
     account_id: i64,
     orders: &[&crate::connectors::RemoteScheduledTransfer],
-) -> CoreResult<()> {
+) -> CoreResult<Vec<i64>> {
     match_scheduled(conn, account_id, orders, false)
 }
 
@@ -232,7 +233,7 @@ fn match_scheduled(
     account_id: i64,
     orders: &[&crate::connectors::RemoteScheduledTransfer],
     complete: bool,
-) -> CoreResult<()> {
+) -> CoreResult<Vec<i64>> {
     prune_old(conn)?;
     let mut claimed: Vec<i64> = Vec::new();
     for o in orders {
@@ -337,7 +338,7 @@ fn match_scheduled(
         }
     }
     if !complete {
-        return Ok(());
+        return Ok(claimed);
     }
     let mut q = conn.prepare(
         "SELECT id FROM planned_transfers
@@ -352,7 +353,7 @@ fn match_scheduled(
             params![id, crate::dates::now_ms()],
         )?;
     }
-    Ok(())
+    Ok(claimed)
 }
 
 fn check_date(label: &str, d: &str) -> CoreResult<()> {
@@ -515,10 +516,13 @@ impl Vault {
 /// (`fetched`, their ids) count, so a later fetch cannot use the same booking for a second
 /// order. Pending/held rows are no bookings. Orders the bank executes early or on another
 /// day (weekend, holiday) would otherwise stay until their date has passed.
+/// An order the bank just listed as open (`confirmed`, #3660) is settled by its end-to-end id
+/// only: another payment of the same amount to the same payee must not take it.
 pub(crate) fn drop_booked(
     db: &Connection,
     account_id: i64,
     fetched: &std::collections::HashSet<i64>,
+    confirmed: &std::collections::HashSet<i64>,
 ) -> CoreResult<()> {
     struct Order {
         id: i64,
@@ -593,6 +597,9 @@ pub(crate) fn drop_booked(
                 if !mine.is_empty() && !theirs.is_empty() && !order.iban.is_empty() {
                     // both carry an id and the order names a payee: the id alone decides
                     return pass == 0 && mine == theirs;
+                }
+                if confirmed.contains(&order.id) {
+                    return false;
                 }
                 match pass {
                     0 => false,
