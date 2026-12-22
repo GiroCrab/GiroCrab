@@ -1,10 +1,10 @@
-//! Abruf-Protokoll (GiroCrab/GiroCrab#238): one row per finished bank sync or
-//! top-level data import, so a failed run can be looked at afterwards
+//! Abruf-Protokoll (GiroCrab/GiroCrab#238): one row per finished fetch or
+//! top-level database import, so a failed run can be looked at afterwards
 //! ("Protokoll" window).
 //!
-//! Scope: only top-level bank-fetch flows ([`Vault::log_sync`]) and top-level
-//! database-import entry points (`Vault::log_import`) write to this log.
-//! Vault-merge routines (`sync_merge`), internal importer helpers, and
+//! Scope: only top-level fetches (bank connections and crypto prices, via
+//! [`Vault::log_sync`]) and top-level database imports (`Vault::log_import`)
+//! write to this log. Vault merges (`sync_merge`), internal importer helpers and
 //! category/booking mutations do not log here.
 //!
 //! The log lives in the vault (encrypted, local to this device: it is not part
