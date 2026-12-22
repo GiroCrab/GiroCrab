@@ -1463,7 +1463,13 @@ private fun StandingOrderSheet(
             )
             OutlinedTextField(
                 value = if (masked) "•••• •••• ${iban.filter { !it.isWhitespace() }.takeLast(4)}" else iban,
-                onValueChange = { if (!masked) iban = formatIban(it) },
+                onValueChange = { raw ->
+                    if (!masked) {
+                        val next = formatIban(raw)
+                        if (next.filter { !it.isWhitespace() } != iban.filter { !it.isWhitespace() }) bic = ""
+                        iban = next
+                    }
+                },
                 label = { Text("IBAN") },
                 singleLine = true,
                 readOnly = masked,
