@@ -1414,6 +1414,23 @@ class AppViewModel(
         _fileImport.value = FileImportUiState()
     }
 
+    private fun readBoundedFile(file: File, maxBytes: Long): ByteArray =
+        file.inputStream().use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw IllegalArgumentException("Die Datei ist zu groß (maximal 25 MB).")
+                }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
+
     private fun readBoundedBytes(app: Context, uri: Uri, maxBytes: Long): ByteArray {
         app.contentResolver.openInputStream(uri)?.use { input ->
             val out = ByteArrayOutputStream()
@@ -1896,12 +1913,18 @@ class AppViewModel(
 
     /** 4.1b: Löscht ein gespeichertes Dokument (`delete_document`). */
     fun deleteDocument(docId: Long) {
-        queueDocumentWrite("Dokument löschen") { v -> v.deleteDocument(docId) }
+        queueDocumentWrite("Dokument löschen") { v ->
+            v.deleteDocument(docId)
+            synchronized(recipientLock) { clearPreviewFilesForDocumentsLocked(setOf(docId)) }
+        }
     }
 
     /** 4.1b: Löscht mehrere Dokumente; ein Fehler hält die übrigen nicht auf. */
     fun deleteDocuments(docIds: List<Long>) {
-        queueDocumentBatch("Dokumente löschen", docIds) { v, id -> v.deleteDocument(id) }
+        queueDocumentBatch("Dokumente löschen", docIds) { v, id ->
+            v.deleteDocument(id)
+            synchronized(recipientLock) { clearPreviewFilesForDocumentsLocked(setOf(id)) }
+        }
     }
 
     /**
@@ -1912,19 +1935,26 @@ class AppViewModel(
      * gelesen, der Zwischenspeicher gelöscht und die Kern-Zusammenfassung als Hinweis gezeigt.
      */
     fun importDocument(fileName: String, stagedPath: String, accountId: Long? = null) {
+        val staged = File(stagedPath)
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
-            runCatching { File(stagedPath).delete() }
+            runCatching { staged.delete() }
+            _state.update { it.copy(notice = "Belege können nur im eigenen Tresor abgelegt werden.") }
+            return
+        }
+        validateFileImportSize(staged.length())?.let { message ->
+            runCatching { staged.delete() }
+            _state.update { it.copy(notice = message) }
             return
         }
         val targetAccount = accountId ?: documentFilter.accountId
         lastWrite = viewModelScope.launch {
             var summary: String? = null
             val outcome = runWrite("Beleg ablegen", vault) { v ->
-                val bytes = File(stagedPath).readBytes()
+                val bytes = readBoundedFile(staged, MAX_FILE_IMPORT_BYTES)
                 summary = v.autoMatchDocumentForAccount(fileName, bytes, null, targetAccount)
             }
-            withContext(Dispatchers.IO) { runCatching { File(stagedPath).delete() } }
+            withContext(Dispatchers.IO) { runCatching { staged.delete() } }
             if (outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot) {
                 val message = summary?.let { "Beleg zugeordnet: $it" }
                     ?: if (targetAccount != null) {
@@ -1983,8 +2013,9 @@ class AppViewModel(
                     val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
                     val withExt = if (safeName.substringAfterLast('.', "").isNotBlank()) safeName
                         else "$safeName.${extensionFor(doc)}"
-                    // Der Name trägt die Id: gleichnamige Belege überschreiben sich nicht.
-                    val target = File(dir, "${doc.id}-$withExt")
+                    // Id und laufbezogene UUID im Namen: gleichnamige Belege und parallele
+                    // Vorschau-Jobs überschreiben sich nicht gegenseitig.
+                    val target = File(dir, "${doc.id}-${java.util.UUID.randomUUID()}-$withExt")
                     writePreviewFile(target) { it.writeBytes(bytes) }
                     // Erst nach erfolgreichem Schreiben als erzeugt merken; ein Fehlerpfad im
                     // Helfer löscht die angefangene Datei selbst.
@@ -2102,6 +2133,28 @@ class AppViewModel(
     }
 
     /**
+     * Löscht entschlüsselte Vorschauen gelöschter Dokumente samt Freigaben, ohne Vorschauen
+     * anderer Dokumente zu beschädigen. Dateinamen beginnen mit `"<docId>-"` (auch Altnamen ohne
+     * UUID). Nur unter [recipientLock] aufrufen.
+     */
+    private fun clearPreviewFilesForDocumentsLocked(docIds: Set<Long>) {
+        if (docIds.isEmpty()) return
+        ++previewGen
+        val prefixes = docIds.map { "$it-" }
+        fun belongs(file: File): Boolean = prefixes.any { file.name.startsWith(it) }
+        val removedTracked = previewFiles.filter { belongs(it) }
+        previewFiles.removeAll { belongs(it) }
+        removedTracked.forEach { runCatching { it.delete() } }
+        val removedInUse = previewInUse.keys.filter { belongs(it) }
+        removedInUse.forEach { previewInUse.remove(it) }
+        if (removedInUse.isNotEmpty()) persistPreviewLeasesLocked()
+        val dir = previewDir ?: attachedCacheDir?.let { File(it, "documents") }
+        dir?.listFiles()?.forEach { file ->
+            if (belongs(file)) runCatching { file.delete() }
+        }
+    }
+
+    /**
      * Merkt den Cache-Ordner der App, damit Reste eines früheren Prozesses auch ohne vorherige
      * Vorschau beim Sperren oder Start entfernt werden. Ist bereits ein eigener Tresor offen,
      * bleibt der Cache unangetastet (dort können entschlüsselte Vorschauen liegen).
@@ -2114,8 +2167,19 @@ class AppViewModel(
             // die ein danach gestarteter Viewer noch liest, vor der Bereinigung geschützt.
             restorePreviewLeasesLocked(cacheDir)
             val state = _state.value
-            if (state.vaultState != VaultState.Own && previewFiles.isEmpty() && previewInUse.isEmpty()) {
-                clearPreviewFilesLocked()
+            if (state.vaultState != VaultState.Own) {
+                val leased = previewInUse.keys.toSet()
+                if (leased.isEmpty()) {
+                    clearPreviewFilesLocked()
+                } else {
+                    // Aktive Freigaben eines früheren Prozesses bleiben geschützt; alles andere
+                    // (auch unleased Reste vor dem Neustart) wird beim Start entfernt.
+                    previewFiles.removeAll { it !in leased }
+                    val dir = previewDir ?: File(cacheDir, "documents").also { previewDir = it }
+                    dir.listFiles()?.forEach { file ->
+                        if (file !in leased) runCatching { file.delete() }
+                    }
+                }
             }
         }
     }

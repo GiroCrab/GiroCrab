@@ -40,6 +40,7 @@ import de.girocrab.app.ui.screens.connector
 import de.girocrab.app.ui.screens.AnalyticsScreen
 import de.girocrab.app.ui.screens.BookingDetailSheet
 import de.girocrab.app.ui.screens.FileImportSheet
+import de.girocrab.app.ui.screens.MAX_FILE_IMPORT_BYTES
 import de.girocrab.app.ui.screens.ManualBookingRequest
 import de.girocrab.app.ui.screens.ManualBookingSheet
 import de.girocrab.app.ui.screens.ImportPasswordDialog
@@ -434,15 +435,29 @@ fun GiroCrabRoot(
                 val copied = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openInputStream(uri)?.use { input ->
-                            target.outputStream().use { output -> input.copyTo(output) }
+                            target.outputStream().use { output ->
+                                val buffer = ByteArray(16 * 1024)
+                                var total = 0L
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    total += count
+                                    if (total > MAX_FILE_IMPORT_BYTES) {
+                                        throw IllegalArgumentException("Die Datei ist zu groß (maximal 25 MB).")
+                                    }
+                                    output.write(buffer, 0, count)
+                                }
+                            }
                         } ?: error("no stream")
-                    }.isSuccess
+                    }
                 }
                 // Another selection was made while this one copied: its result wins, this one goes.
                 if (mine != documentImportGeneration.get()) return@launch
-                if (copied) {
+                if (copied.isSuccess) {
                     handedOff = true
                     vm.importDocument(name, target.path)
+                } else if (copied.exceptionOrNull() is IllegalArgumentException) {
+                    vm.setNotice("Die Datei ist zu groß (maximal 25 MB).")
                 } else {
                     vm.setNotice("Die gewählte Datei ließ sich nicht lesen.")
                 }

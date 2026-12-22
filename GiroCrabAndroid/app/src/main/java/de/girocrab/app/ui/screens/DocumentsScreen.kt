@@ -4,13 +4,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Card
@@ -75,6 +76,7 @@ fun DocumentsScreen(
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var deleting by remember { mutableStateOf<List<DocumentInfo>>(emptyList()) }
     var assigningBooking by remember { mutableStateOf(false) }
+    var bookingSearch by remember { mutableStateOf("") }
     var accountMenuOpen by remember { mutableStateOf(false) }
 
     val filter = DocumentFilter(
@@ -100,10 +102,20 @@ fun DocumentsScreen(
     LaunchedEffect(visibleIds) {
         selectedIds = selectedIds.intersect(visibleIds)
     }
-    val accounts = remember(state.data.accounts, state.documentAccountIds) {
+    val relevantAccountIds = if (connectionId != null) {
+        state.documentConnectionAccountIds
+    } else {
+        state.documentAccountIds
+    }
+    val accounts = remember(state.data.accounts, relevantAccountIds, state.documentsLoading, connectionId) {
         state.data.accounts.filter { account ->
-            state.documentAccountIds.isEmpty() ||
-                account.id.toLongOrNull() in state.documentAccountIds
+            (relevantAccountIds.isEmpty() && (connectionId == null || state.documentsLoading)) ||
+                account.id.toLongOrNull() in relevantAccountIds
+        }
+    }
+    LaunchedEffect(connectionId, state.documentsLoading, relevantAccountIds) {
+        if (accountId != null && !state.documentsLoading && accountId !in relevantAccountIds) {
+            accountId = null
         }
     }
     val connections = state.bankConnections
@@ -112,167 +124,198 @@ fun DocumentsScreen(
     val connectionLabel = connections.firstOrNull { it.id == connectionId }?.let { connectionLabel(it) }
         ?: "Alle Verbindungen"
 
-    Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (onBack != null) {
-                TextButton(onClick = onBack) { Text("Zurück") }
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (onBack != null) {
+                    TextButton(onClick = onBack) { Text("Zurück") }
+                }
+                Text(
+                    "Belege & Postbox",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onMarkAllSeen,
+                    enabled = state.unseenDocuments > 0,
+                ) { Text("Alle als gelesen") }
             }
-            Text("Belege & Postbox", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            TextButton(
-                onClick = onMarkAllSeen,
-                enabled = state.unseenDocuments > 0,
-            ) { Text("Alle als gelesen") }
         }
 
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            DocumentScope.entries.forEachIndexed { index, item ->
-                SegmentedButton(
-                    selected = scope == item,
-                    onClick = { scope = item },
-                    shape = SegmentedButtonDefaults.itemShape(index, DocumentScope.entries.size),
-                    modifier = Modifier.testTag("document-scope-${item.name}"),
-                ) {
-                    Text(if (item == DocumentScope.All) "Alle" else item.label)
+        item {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                DocumentScope.entries.forEachIndexed { index, item ->
+                    SegmentedButton(
+                        selected = scope == item,
+                        onClick = { scope = item },
+                        shape = SegmentedButtonDefaults.itemShape(index, DocumentScope.entries.size),
+                        modifier = Modifier.testTag("document-scope-${item.name}"),
+                    ) {
+                        Text(if (item == DocumentScope.All) "Alle" else item.label)
+                    }
                 }
             }
         }
 
-        OutlinedTextField(
-            value = search,
-            onValueChange = { search = it },
-            label = { Text("Suchen") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("document-search"),
-        )
+        item {
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                label = { Text("Suchen") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("document-search"),
+            )
+        }
 
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterMenu(
-                label = accountLabel,
-                active = accountId != null,
-                modifier = Modifier.weight(1f),
-                options = listOf<Pair<Long?, String>>(null to "Alle Konten") +
-                    accounts.map { account ->
-                        account.id.toLongOrNull() to if (masked) "••••••" else account.name
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterMenu(
+                    label = accountLabel,
+                    active = accountId != null,
+                    modifier = Modifier.weight(1f),
+                    options = listOf<Pair<Long?, String>>(null to "Alle Konten") +
+                        accounts.map { account ->
+                            account.id.toLongOrNull() to if (masked) "••••••" else account.name
+                        },
+                    onSelect = { accountId = it },
+                )
+                FilterMenu(
+                    label = connectionLabel,
+                    active = connectionId != null,
+                    modifier = Modifier.weight(1f),
+                    options = listOf<Pair<Long?, String>>(null to "Alle Verbindungen") +
+                        connections.map { connection -> connection.id to connectionLabel(connection) },
+                    onSelect = {
+                        connectionId = it
+                        accountId = null
                     },
-                onSelect = { accountId = it },
-            )
-            FilterMenu(
-                label = connectionLabel,
-                active = connectionId != null,
-                modifier = Modifier.weight(1f),
-                options = listOf<Pair<Long?, String>>(null to "Alle Verbindungen") +
-                    connections.map { connection -> connection.id to connectionLabel(connection) },
-                onSelect = { connectionId = it },
-            )
+                )
+            }
         }
 
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = unseenOnly,
-                onClick = { unseenOnly = !unseenOnly },
-                label = { Text("Ungelesen") },
-                modifier = Modifier.testTag("document-unseen"),
-            )
-            FilterChip(
-                selected = unlinkedOnly,
-                onClick = { unlinkedOnly = !unlinkedOnly },
-                label = { Text("Ohne Buchung") },
-                modifier = Modifier.testTag("document-unlinked"),
-            )
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = unseenOnly,
+                    onClick = { unseenOnly = !unseenOnly },
+                    label = { Text("Ungelesen") },
+                    modifier = Modifier.testTag("document-unseen"),
+                )
+                FilterChip(
+                    selected = unlinkedOnly,
+                    onClick = { unlinkedOnly = !unlinkedOnly },
+                    label = { Text("Ohne Buchung") },
+                    modifier = Modifier.testTag("document-unlinked"),
+                )
+            }
         }
 
-        TextButton(
-            onClick = onImport,
-            modifier = Modifier.fillMaxWidth().testTag("document-import"),
-        ) { Text("Beleg hinzufügen …") }
+        item {
+            TextButton(
+                onClick = onImport,
+                modifier = Modifier.fillMaxWidth().testTag("document-import"),
+            ) { Text("Beleg hinzufügen …") }
+        }
 
         if (selectedDocs.isNotEmpty()) {
-            Card(Modifier.fillMaxWidth()) {
-                Column(
-                    Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        "${selectedDocs.size} ausgewählt",
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        TextButton(
-                            onClick = { onUnlinkDocuments(linkedSelectedIds) },
-                            enabled = linkedSelectedIds.isNotEmpty(),
-                            modifier = Modifier.testTag("document-unlink"),
-                        ) { Text("Zuordnung aufheben") }
-                        Box {
+                        Text(
+                            "${selectedDocs.size} ausgewählt",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             TextButton(
-                                onClick = { accountMenuOpen = true },
-                                modifier = Modifier.testTag("document-set-account"),
-                            ) { Text("Konto zuordnen") }
-                            DropdownMenu(
-                                expanded = accountMenuOpen,
-                                onDismissRequest = { accountMenuOpen = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Ohne Konto") },
-                                    onClick = {
-                                        accountMenuOpen = false
-                                        onSetAccount(selectedIdList, null)
-                                    },
-                                )
-                                allAccounts.forEach { account ->
-                                    val target = account.id.toLongOrNull() ?: return@forEach
+                                onClick = { onUnlinkDocuments(linkedSelectedIds) },
+                                enabled = linkedSelectedIds.isNotEmpty(),
+                                modifier = Modifier.testTag("document-unlink"),
+                            ) { Text("Zuordnung aufheben") }
+                            Box {
+                                TextButton(
+                                    onClick = { accountMenuOpen = true },
+                                    modifier = Modifier.testTag("document-set-account"),
+                                ) { Text("Konto zuordnen") }
+                                DropdownMenu(
+                                    expanded = accountMenuOpen,
+                                    onDismissRequest = { accountMenuOpen = false },
+                                ) {
                                     DropdownMenuItem(
-                                        text = { Text(if (masked) "••••••" else account.name) },
+                                        text = { Text("Ohne Konto") },
                                         onClick = {
                                             accountMenuOpen = false
-                                            onSetAccount(selectedIdList, target)
+                                            onSetAccount(selectedIdList, null)
                                         },
-                                        modifier = Modifier.testTag("document-account-${account.id}"),
                                     )
+                                    allAccounts.forEach { account ->
+                                        val target = account.id.toLongOrNull() ?: return@forEach
+                                        DropdownMenuItem(
+                                            text = { Text(if (masked) "••••••" else account.name) },
+                                            onClick = {
+                                                accountMenuOpen = false
+                                                onSetAccount(selectedIdList, target)
+                                            },
+                                            modifier = Modifier.testTag("document-account-${account.id}"),
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        TextButton(
-                            onClick = { assigningBooking = true },
-                            modifier = Modifier.testTag("document-set-booking"),
-                        ) { Text("Buchung zuordnen") }
-                        TextButton(
-                            onClick = { deleting = selectedDocs },
-                            modifier = Modifier.testTag("document-delete"),
-                        ) { Text("Löschen") }
-                        TextButton(
-                            onClick = { selectedIds = emptySet() },
-                            modifier = Modifier.testTag("document-clear-selection"),
-                        ) { Text("Auswahl aufheben") }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    bookingSearch = ""
+                                    assigningBooking = true
+                                },
+                                modifier = Modifier.testTag("document-set-booking"),
+                            ) { Text("Buchung zuordnen") }
+                            TextButton(
+                                onClick = { deleting = selectedDocs },
+                                modifier = Modifier.testTag("document-delete"),
+                            ) { Text("Löschen") }
+                            TextButton(
+                                onClick = { selectedIds = emptySet() },
+                                modifier = Modifier.testTag("document-clear-selection"),
+                            ) { Text("Auswahl aufheben") }
+                        }
                     }
                 }
             }
         }
 
         state.documentsError?.let { message ->
-            Text(message, color = MaterialTheme.colorScheme.error)
+            item {
+                Text(message, color = MaterialTheme.colorScheme.error)
+            }
         }
         if (state.documentsLoading && state.documents.isEmpty()) {
-            Text("Dokumente werden geladen …", style = MaterialTheme.typography.bodySmall)
+            item {
+                Text("Dokumente werden geladen …", style = MaterialTheme.typography.bodySmall)
+            }
         }
         if (visible.isEmpty() && !state.documentsLoading) {
-            Text(
-                "Keine Dokumente",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            item {
+                Text(
+                    "Keine Dokumente",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
-        visible.forEach { doc ->
+        items(visible, key = { it.id }) { doc ->
             DocumentRow(
                 doc = doc,
                 selected = doc.id in selectedIds,
@@ -291,35 +334,61 @@ fun DocumentsScreen(
             onDismissRequest = { assigningBooking = false },
             title = { Text("Buchung zuordnen") },
             text = {
-                val choices = state.data.bookings.mapNotNull { booking ->
-                    booking.id.toLongOrNull()?.let { booking to it }
-                }
-                Column(
-                    Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
-                ) {
-                    if (choices.isEmpty()) {
-                        Text("Keine Buchung vorhanden.")
+                val choices = remember(state.data.bookings, bookingSearch) {
+                    val query = bookingSearch.trim()
+                    state.data.bookings.mapNotNull { booking ->
+                        booking.id.toLongOrNull()?.let { booking to it }
+                    }.filter { (booking, _) ->
+                        query.isEmpty() || listOf(
+                            booking.counterparty,
+                            booking.purpose,
+                            booking.bookingDate.toString(),
+                            booking.id,
+                        ).any { it.contains(query, ignoreCase = true) }
                     }
-                    choices.forEach { (booking, bookingId) ->
-                        TextButton(
-                            onClick = {
-                                assigningBooking = false
-                                onLinkDocuments(selectedIdList, bookingId)
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag("document-booking-${booking.id}"),
+                }
+                Column(Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = bookingSearch,
+                        onValueChange = { bookingSearch = it },
+                        label = { Text("Buchung suchen") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("document-booking-search"),
+                    )
+                    if (choices.isEmpty()) {
+                        Text(
+                            "Keine Buchung vorhanden.",
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    } else {
+                        LazyColumn(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp)
+                                .padding(top = 8.dp),
                         ) {
-                            Text(
-                                listOf(
-                                    booking.bookingDate.toString(),
-                                    if (masked) {
-                                        "••••••"
-                                    } else {
-                                        booking.counterparty.ifBlank { booking.purpose }.ifBlank { booking.id }
+                            items(choices, key = { it.first.id }) { (booking, bookingId) ->
+                                TextButton(
+                                    onClick = {
+                                        assigningBooking = false
+                                        onLinkDocuments(selectedIdList, bookingId)
                                     },
-                                ).joinToString(" · "),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                                    modifier = Modifier.fillMaxWidth().testTag("document-booking-${booking.id}"),
+                                ) {
+                                    Text(
+                                        listOf(
+                                            booking.bookingDate.toString(),
+                                            if (masked) {
+                                                "••••••"
+                                            } else {
+                                                booking.counterparty.ifBlank { booking.purpose }.ifBlank { booking.id }
+                                            },
+                                        ).joinToString(" · "),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -338,7 +407,8 @@ fun DocumentsScreen(
             text = {
                 Text(
                     if (count == 1) {
-                        "„${deleting.first().title}“ wird unwiderruflich gelöscht."
+                        val title = if (masked) "••••••" else deleting.first().title
+                        "„$title“ wird unwiderruflich gelöscht."
                     } else {
                         "$count Belege werden unwiderruflich gelöscht."
                     },
@@ -421,7 +491,11 @@ private fun DocumentRow(
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = doc.title.ifBlank { doc.fileName.ifBlank { "Dokument" } },
+                        text = if (masked) {
+                            "••••••"
+                        } else {
+                            doc.title.ifBlank { doc.fileName.ifBlank { "Dokument" } }
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.weight(1f),
                         maxLines = 2,
