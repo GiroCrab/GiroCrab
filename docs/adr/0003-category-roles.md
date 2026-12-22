@@ -121,7 +121,7 @@ The core derives `is_linked_transfer` from the presence of a transfer link. It
 stores no separate transfer flag for classification. The inspector explains how
 the pair was linked separately from why each booking received its category.
 
-**Refunds.** A linked refund must share the original purchase's category. For split
+**Refunds.** A newly linked refund must share the original purchase's category. For split
 bookings this applies to the linked parts. If both sides are uncategorized, ask the
 user to choose one category for both before linking. Cancelling leaves both unchanged.
 
@@ -179,8 +179,9 @@ For example, `Gehalt` under `Einnahmen` received `Salary`, while `Gehalt` under
 | Existing state | Proposed treatment |
 | --- | --- |
 | `Consumption`, `Income`, `Investment`, `Neutral` | Preserve stored roles and inheritance |
-| Stored `Salary` | Convert to `Income` and preserve pay-cycle behavior |
-| Stored `Loan` | Preserve loan links. The replacement role is still open |
+| Stored `Salary` | Convert to `Income`. First mark inflows recognized as salary only through their category |
+| Stored `Loan` | Convert to `Consumption`, preserve loan links and list past inflows once for review |
+| Linked refunds in different categories | Keep links and categories, point out the difference in the inspector |
 | No role chosen, default `Consumption`, has bookings and all of them count as investment today | Set `Investment` once, before roles take precedence |
 | Imported securities recognized by name | Resolve roles during import or migration, preserving user choices |
 
@@ -195,9 +196,26 @@ a category's role. For a transition period they still classify uncategorized boo
 The last row of the classification table applies in full once built-in rules and
 transfer detection have replaced these checks.
 
-Before rollout, decide how to handle existing `Loan` choices, payments recognized
-as salary solely through their category, and links whose categories conflict with
-the proposed requirements. Document the resulting changes to historical reports.
+If two devices reach different results for the same category before syncing, the merge
+settles on one. When nobody chose a role and the category has the same parent on both,
+`Investment` wins over no role, even if only the device with fewer bookings set it.
+We accept this because the role is visible and can be corrected.
+
+**Loans.** Instalments keep counting as expenses. A payout currently counts as neither
+income nor expense. Under `Consumption`, a €10,000 payout would reduce spending by
+€10,000. GiroCrab therefore lists the inflows in converted categories once, so users
+can move payouts to a neutral category.
+
+**Salary.** Some inflows are recognized as salary only because of their category, without
+a salary code, keyword or mark. The migration marks them as salary so they still start a
+pay cycle. Later payments from the same IBAN are then recognized too, including unrelated
+ones such as expense reimbursements, which users can mark as not salary. New payments
+without an IBAN or another salary signal need a manual mark.
+
+**Refunds.** The shared category is required only for new links. Existing links between
+different categories keep working and their reports do not change.
+
+Document the resulting changes to historical reports before rollout.
 
 ## Confirmation
 
@@ -213,7 +231,9 @@ link between uncategorized bookings leaves both unchanged.
 
 Extend the existing [role tests](../../girocrab-core/src/vault/categories/role_tests.rs),
 [sync tests](../../girocrab-core/src/sync_merge/categories.rs) and schema fixtures to
-cover the migration, inherited roles and explicit choices to inherit.
+cover the migration, inherited roles and explicit choices to inherit. Include a loan
+payout, a salary recognized only through its category, and an existing refund link
+between different categories.
 
 ## Glossary
 
