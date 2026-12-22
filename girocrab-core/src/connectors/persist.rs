@@ -3364,6 +3364,7 @@ impl Vault {
             state,
             ctx_settings,
             since,
+            last_sync,
             history,
             bounded_history_from,
             skipped,
@@ -3558,6 +3559,11 @@ impl Vault {
                 .as_deref()
                 .map(|v| super::history::HistoryRange::parse(v).days(kind));
             let since = since_window(today, days, &newest, full_days);
+            let last_sync: Option<String> = db.query_row(
+                "SELECT date(last_sync_unix, 'unixepoch') FROM bank_connections WHERE id = ?1",
+                [connection_id],
+                |r| r.get(0),
+            )?;
             (
                 kind,
                 key_str,
@@ -3565,6 +3571,7 @@ impl Vault {
                 state,
                 settings,
                 since,
+                last_sync,
                 history,
                 bounded_history_from,
                 skipped,
@@ -3589,6 +3596,7 @@ impl Vault {
             state,
             since,
             since_by_account,
+            last_sync,
             full_fetch: history.is_some(),
             bounded_history_from,
             documents,

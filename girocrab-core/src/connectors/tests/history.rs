@@ -324,8 +324,11 @@ async fn only_a_full_user_sync_reaches_back_and_finishes_it() {
     }
     // stored: the login goes on incrementally
     assert_eq!(v.pending_full_history(conn.id).unwrap(), None);
-    let next = since(&v.clone().begin_sync(conn.id, "pin".into(), true).unwrap());
-    assert!(next > back(400));
+    let next = v.clone().begin_sync(conn.id, "pin".into(), true).unwrap();
+    assert!(since(&next) > back(400));
+    // the connector learns when that was (UTC day, so up to a day off)
+    let last_sync = next.clone_context().unwrap().last_sync.unwrap();
+    assert!(last_sync >= back(1), "{last_sync}");
     let _ = std::fs::remove_file(path);
 }
 
