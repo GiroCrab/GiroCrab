@@ -89,6 +89,18 @@ data class MerchantHistoryState(
     val error: String? = null,
 )
 
+/**
+ * 4.8b: Logo der offenen Händler-Domain (`fetch_logo`). [domain] hält eine späte Antwort von
+ * einer inzwischen anderen Domain fern; [error] ist nur ein echter Kernfehler. `bytes == null`
+ * ohne Fehler heißt: Online-Logos sind aus, es gibt kein Logo oder ein Negativ-Cache ist frisch.
+ */
+data class MerchantLogoState(
+    val domain: String,
+    val bytes: ByteArray? = null,
+    val loading: Boolean = false,
+    val error: String? = null,
+)
+
 data class AppUiState(
     val vaultState: VaultState = VaultState.Locked,
     /** True once the own vault may contain real data; demo must then never overwrite it. */
@@ -208,6 +220,13 @@ data class AppUiState(
      * offen oder Detail geschlossen. Im Demo-Modus bleibt sie leer.
      */
     val merchantHistory: MerchantHistoryState? = null,
+    /**
+     * 4.8b: Logo der zuletzt angefragten Händler-Domain aus `fetch_logo`; `null` = keine Buchung
+     * offen oder keine Domain. Im Demo-Modus bleibt es leer.
+     */
+    val merchantLogo: MerchantLogoState? = null,
+    /** Zählt Händler-Schreibzugriffe (Domain-Override); der Detail-Effekt lädt Logo/Historie neu. */
+    val merchantSettingsRevision: Int = 0,
     /** Wahr, solange die Kernabfrage für [flowTotals] läuft — kein dauerhaftes „Lädt …" nach Fehler. */
     val flowTotalsLoading: Boolean = false,
     /**
@@ -386,6 +405,10 @@ class AppViewModel(
     var merchantHistoryLoad: Job? = null
         private set
 
+    /** 4.8b: das Laden des Händler-Logos; Tests warten darauf statt zu schlafen. */
+    var merchantLogoLoad: Job? = null
+        private set
+
     /** Bookings after scope, search and filter, newest first. */
     val visibleBookings: StateFlow<List<Booking>> = _state
         .map { filterBookings(it) }
@@ -428,6 +451,10 @@ class AppViewModel(
         private set
     /** Zählt die Händler-Historie-Reads: eine späte Antwort darf keine neuere Buchung überschreiben. */
     @Volatile private var merchantHistoryGen = 0
+    /** 4.8b: Generationszähler des Logo-Ladens; späte Antworten verfallen. */
+    @Volatile private var merchantLogoGen = 0
+    /** 4.8b: Logos je Domain für die Dauer der Sitzung (wie `logoCache` in iOS). */
+    private val merchantLogoCache = HashMap<String, ByteArray>()
     /** Die letzte Analyse-Ladung; Tests warten darauf, statt zu schlafen. */
     var analyticsLoad: Job? = null
         private set
@@ -496,6 +523,8 @@ class AppViewModel(
             val sameHandle = ownVault === vault
             // Eine laufende Händler-Historie gehört zur vorherigen Buchung/Tresor.
             ++merchantHistoryGen
+            // 4.8b: dasselbe für das Händler-Logo.
+            ++merchantLogoGen
             // Ein anderer Tresor heißt: der alte Abruf gehört niemandem mehr (#2660 review). Ohne
             // das blieben `activeSync` und sein Treiber am Leben und schrieben in den neuen Zustand,
             // obwohl ihre Banksitzung zu einem anderen Tresor gehört.
@@ -539,6 +568,7 @@ class AppViewModel(
                     flowTotals = null,
                     splitShownCents = null,
                     merchantHistory = null,
+                    merchantLogo = null,
                     categorySuggestions = emptyMap(),
                 )
             }
@@ -854,6 +884,7 @@ class AppViewModel(
                 // Demo → Own nicht wieder auftauchen.
                 ++selectionKpiGen
                 ++merchantHistoryGen
+                ++merchantLogoGen
                 ++categorySuggestionsGen
             }
             val demoSuggestions = if (discard) emptyMap() else computeDemoCategorySuggestions(demo.bookings)
@@ -887,6 +918,7 @@ class AppViewModel(
                     flowTotals = null, flowTotalsLoading = false,
                     splitShownCents = null,
                     merchantHistory = null,
+                    merchantLogo = null,
                     categorySuggestions = demoSuggestions,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                     selectedBookingIds = emptySet(),
@@ -1403,10 +1435,14 @@ class AppViewModel(
             // Die Empfänger gehören zum geschlossenen Tresor (#2401) - nicht in den nächsten zeigen.
             // Dasselbe für wiederkehrende Zahlungen: ein anderer Tresor darf keine Serien erben.
             ++merchantHistoryGen
+            ++merchantLogoGen
+            // Das Logo gehört zur Sitzung des Tresors, nicht in den nächsten.
+            merchantLogoCache.clear()
             _state.update {
                 it.copy(
                     knownRecipients = emptyList(),
                     merchantHistory = null,
+                    merchantLogo = null,
                     recurring = emptyList(),
                     recoveryKey = null,
                     recurringError = null,
@@ -1708,6 +1744,160 @@ class AppViewModel(
         synchronized(recipientLock) {
             ++merchantHistoryGen
             _state.update { it.copy(merchantHistory = null) }
+        }
+    }
+
+    /**
+     * 4.8b: Lädt das Logo einer Händler-Domain aus `fetch_logo` (Tier 2) oder dem Sitzungs-Cache.
+     * Läuft nur im eigenen Tresor und auf [ioDispatcher]; Ergebnis und Fehler werden unter
+     * [recipientLock] gegen Handle, Modus und Generation geprüft. `null` vom Kern (Online-Logos
+     * aus, kein Favicon, frisches Negativ) ist kein Fehler; nur ein Kernfehler steht sichtbar in
+     * [MerchantLogoState.error].
+     */
+    fun loadMerchantLogo(domain: String) {
+        val clean = domain.trim()
+        if (clean.isEmpty()) {
+            synchronized(recipientLock) {
+                ++merchantLogoGen
+                _state.update { it.copy(merchantLogo = null) }
+            }
+            return
+        }
+        val vault = ownVault
+        val own = vault != null && _state.value.vaultState == VaultState.Own
+        var cached: ByteArray? = null
+        var gen = 0
+        synchronized(recipientLock) {
+            gen = ++merchantLogoGen
+            cached = if (own) merchantLogoCache[clean] else null
+            when {
+                !own || vault == null ->
+                    _state.update { it.copy(merchantLogo = null) }
+                cached != null ->
+                    _state.update {
+                        it.copy(merchantLogo = MerchantLogoState(domain = clean, bytes = cached))
+                    }
+                else ->
+                    _state.update {
+                        it.copy(merchantLogo = MerchantLogoState(domain = clean, loading = true))
+                    }
+            }
+        }
+        if (vault == null || !own || cached != null) return
+        merchantLogoLoad = viewModelScope.launch(ioDispatcher) {
+            val outcome = try {
+                Result.success(vault.fetchLogo(clean))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            synchronized(recipientLock) {
+                if (
+                    cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                    merchantLogoGen != gen
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { bytes ->
+                        if (bytes != null) merchantLogoCache[clean] = bytes
+                        _state.update {
+                            it.copy(merchantLogo = MerchantLogoState(domain = clean, bytes = bytes))
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                merchantLogo = MerchantLogoState(
+                                    domain = clean,
+                                    error = errorText("Logo laden", e),
+                                ),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** 4.8b: Leert das Logo der offenen Buchung beim Schließen; späte Antworten verfallen. */
+    fun clearMerchantLogo() {
+        synchronized(recipientLock) {
+            ++merchantLogoGen
+            _state.update { it.copy(merchantLogo = null) }
+        }
+    }
+
+    /**
+     * 4.8b: Setzt (`domain`) oder entfernt (`null`) die manuelle Logo-Domain eines Händlers über
+     * den Kern (`set_merchant_domain`, iOS `storeMerchantDomain`). Der Snapshot wird danach neu
+     * gelesen, damit jede Buchung des Händlers die neue Domain zeigt; der Logo-Cache der Sitzung
+     * verfällt, und [AppUiState.merchantSettingsRevision] stößt das Neuladen des offenen Details an.
+     * Ein Kernfehler erscheint als [AppUiState.error]; im Demo-Modus gibt es keinen Kern und die
+     * Änderung bleibt lokal wie bei [writeThrough].
+     */
+    fun setMerchantDomain(merchantKey: String, domain: String?) {
+        val key = merchantKey.trim()
+        if (key.isEmpty()) {
+            _state.update {
+                it.copy(error = "Händler-Domain speichern fehlgeschlagen: Händlerschlüssel fehlt.")
+            }
+            return
+        }
+        val clean = domain?.trim()?.takeIf { it.isNotEmpty() }
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            editData { d ->
+                d.copy(
+                    bookings = d.bookings.map { b ->
+                        if (b.merchantKey == key) {
+                            b.copy(
+                                merchantDomain = clean ?: "",
+                                merchantDomainSource = if (clean != null) "override" else "",
+                            )
+                        } else {
+                            b
+                        }
+                    },
+                )
+            }
+            synchronized(recipientLock) {
+                ++merchantLogoGen
+                _state.update {
+                    it.copy(
+                        merchantLogo = null,
+                        merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                        notice = when {
+                            clean == null -> "Domain-Zuordnung entfernt"
+                            it.privacyMode -> "Domain gespeichert"
+                            else -> "Domain für $key: $clean"
+                        },
+                    )
+                }
+            }
+            return
+        }
+        var stored: String? = null
+        queueWriteWithAfter(
+            "Händler-Domain speichern",
+            write = { v -> stored = v.setMerchantDomain(key, clean) },
+        ) {
+            synchronized(recipientLock) {
+                merchantLogoCache.clear()
+                ++merchantLogoGen
+                _state.update {
+                    it.copy(
+                        merchantLogo = null,
+                        merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                        notice = when {
+                            stored == null -> "Domain-Zuordnung entfernt"
+                            it.privacyMode -> "Domain gespeichert"
+                            else -> "Domain für $key: $stored – Logo wird geladen"
+                        },
+                    )
+                }
+            }
         }
     }
 
@@ -3692,6 +3882,7 @@ class AppViewModel(
                         // Eine laufende Händler-Historie gehört zu den alten Daten; der Effekt lädt
                         // sie über `analyticsEpoch` neu, sobald eine Buchung offen ist.
                         ++merchantHistoryGen
+                        ++merchantLogoGen
                         _state.update {
                             if (it.vaultState == VaultState.Own) {
                                 // Nach jedem Write ist die Auswertung alt (# CodeRabbit #3189 review):
@@ -3700,6 +3891,7 @@ class AppViewModel(
                                     data = lists.snapshot, bankConnections = lists.connections,
                                     analyticsEpoch = it.analyticsEpoch + 1,
                                     merchantHistory = null,
+                                    merchantLogo = null,
                                 )
                             } else {
                                 it

@@ -130,6 +130,9 @@ class AppViewModelRuleTest {
         // #2401: die Empfängerliste kommt aus dem Kern; dieser Test handelt von Regeln.
         override fun knownRecipients(): List<CoreKnownRecipient> = emptyList()
 
+        override fun setMerchantDomain(merchantKey: String, domain: String?): String? = notWired()
+        override suspend fun fetchLogo(domain: String): ByteArray? = null
+
         // Not part of this test: the write path of #1430 has its own.
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = notWired()
         override fun updateTransactionNote(bookingId: Long, note: String) = notWired()

@@ -256,6 +256,8 @@ object VaultSnapshotMapper {
         // `merchant_history`, die Domain steht auf der Händler-Historie-Karte.
         merchantKey = row.merchant.key,
         merchantDomain = row.merchant.domain,
+        merchantDomainSource = row.merchant.domainSource,
+        merchantIsPerson = row.merchant.isPerson,
         paymentMethod = row.paymentMethod,
         categoryId = row.categoryId?.toString(),
         categoryByRule = row.categorySource == CoreCategorySource.RULE,

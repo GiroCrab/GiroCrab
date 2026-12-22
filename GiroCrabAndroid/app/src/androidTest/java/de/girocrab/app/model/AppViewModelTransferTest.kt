@@ -483,6 +483,10 @@ class AppViewModelTransferTest {
             return VaultSnapshot()
         }
 
+        // 4.8b: Händler-Domain und Logo sind nicht Teil der Transfertests.
+        override fun setMerchantDomain(merchantKey: String, domain: String?): String? = null
+        override suspend fun fetchLogo(domain: String): ByteArray? = null
+
         // Splits haben ihren eigenen Test (`AppViewModelWriteTest`).
         override fun setTransactionSplits(
             bookingId: Long,

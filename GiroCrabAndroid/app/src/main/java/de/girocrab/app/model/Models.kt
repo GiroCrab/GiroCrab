@@ -312,6 +312,13 @@ data class Booking(
     val merchantKey: String = "",
     /** Domain des Händlers (`merchant.domain`), leer wenn unbekannt. */
     val merchantDomain: String = "",
+    /**
+     * 4.8b: Quelle der Domain (`merchant.domainSource`): `dictionary`, `company`, `override`,
+     * `person` oder leer. Die Domain-Zeile unterscheidet damit „manuell“ von erkannten Quellen.
+     */
+    val merchantDomainSource: String = "",
+    /** 4.8b: Der Kern hält die Gegenseite für eine Privatperson (`merchant.isPerson`). */
+    val merchantIsPerson: Boolean = false,
     /** Zahlungsart des Kerns; die iOS-Zweckzeile unterdrückt Wiederholungen davon. */
     val paymentMethod: String = "",
     val reference: String? = null,

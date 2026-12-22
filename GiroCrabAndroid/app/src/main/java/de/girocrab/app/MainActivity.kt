@@ -272,12 +272,29 @@ fun GiroCrabRoot(
     val visible by vm.visibleBookings.collectAsStateWithLifecycle()
     val fileImport by vm.fileImport.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<Booking?>(null) }
-    // 4.8a: Händler-Historie der offenen Buchung kommt aus dem Kern; beim Schließen die Karte leeren.
-    // `analyticsEpoch` steigt bei Tresorübernahme und nach jedem Bank-Schreibzugriff: eine automatisch
-    // synchronisierte Buchung lädt die Historie damit neu, statt bis zum nächsten Öffnen alt zu bleiben.
-    LaunchedEffect(detail?.id, detail?.merchantKey, state.vaultState, state.analyticsEpoch) {
-        val booking = detail
-        if (booking == null) vm.clearMerchantHistory() else vm.loadMerchantHistory(booking)
+    // Die gewählte Buchung kann sich durch einen Kern-Write (Domain, Kategorie …) ändern: lies
+    // den aktuellen Stand aus dem Snapshot, statt am alten Objekt zu kleben.
+    val openBooking = detail?.let { selected ->
+        state.data.bookings.firstOrNull { it.id == selected.id } ?: selected
+    }
+    // 4.8a/b: Händler-Historie und Logo der offenen Buchung kommen aus dem Kern; beim Schließen
+    // beide leeren. `analyticsEpoch` und `merchantSettingsRevision` steigen nach Schreibzugriffen,
+    // damit eine geänderte Domain sofort neu gelesen und geladen wird.
+    LaunchedEffect(
+        openBooking?.id,
+        openBooking?.merchantKey,
+        state.vaultState,
+        state.analyticsEpoch,
+        state.merchantSettingsRevision,
+    ) {
+        val booking = openBooking
+        if (booking == null) {
+            vm.clearMerchantHistory()
+            vm.clearMerchantLogo()
+        } else {
+            vm.loadMerchantHistory(booking)
+            vm.loadMerchantLogo(booking.merchantDomain)
+        }
     }
     var showSyncLog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
@@ -674,7 +691,7 @@ fun GiroCrabRoot(
     // ModalBottomSheet opens its own window, which would draw ABOVE the lock overlay — gate it
     // like the AlertDialogs; `detail` stays set, so the sheet returns right after the unlock.
     if (!locked) {
-        detail?.let {
+        openBooking?.let {
             BookingDetailSheet(
                 it, state, vm,
                 onDismiss = { detail = null },

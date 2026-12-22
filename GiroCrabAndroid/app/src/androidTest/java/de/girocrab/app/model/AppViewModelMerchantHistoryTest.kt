@@ -75,6 +75,9 @@ class AppViewModelMerchantHistoryTest {
         override fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking> = notWired()
         override fun knownRecipients(): List<CoreKnownRecipient> = emptyList()
 
+        override fun setMerchantDomain(merchantKey: String, domain: String?): String? = notWired()
+        override suspend fun fetchLogo(domain: String): ByteArray? = null
+
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = notWired()
         override fun updateTransactionNote(bookingId: Long, note: String) = notWired()
         override fun setTransactionChecked(bookingId: Long, checked: Boolean) = notWired()

@@ -521,6 +521,13 @@ class AppViewModelWriteTest {
         // Fehlermeldung im Zustand landen und die Schreibprüfungen darunter stören.
         override fun knownRecipients(): List<uniffi.girocrab_core.KnownRecipient> = emptyList()
 
+        // 4.8b: Händler-Domain schreibt wie der Kern und merkt den Aufruf; Logo holt kein Test hier.
+        override fun setMerchantDomain(merchantKey: String, domain: String?): String? {
+            write("setMerchantDomain($merchantKey, $domain)")
+            return domain?.trim()?.takeIf { it.contains('.') }
+        }
+        override suspend fun fetchLogo(domain: String): ByteArray? = null
+
         // 3.4 (#3148): die Auswertung liest die Summen aus dem Kern; der Fake hält beide Listen bereit.
         var analyticsCashflow: List<CorePeriodCashflow> = emptyList()
         var analyticsCategories: List<CoreCategory> = emptyList()
