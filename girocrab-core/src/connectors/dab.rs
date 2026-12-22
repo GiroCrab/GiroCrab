@@ -104,6 +104,7 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
     };
     let mut result = FetchResult {
         bank_name: Some("DAB BNP Paribas".into()),
+        single_account: true,
         ..Default::default()
     };
     let mut sum = if depot { 0 } else { cents(&input.opening)? };
@@ -243,8 +244,68 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
     });
     Ok(result)
 }
+/// A DAB capture identifies only the selected product, not the entire login.
+/// Never infer its identity from the number of products in this capture.
+pub(super) fn adopt_exact(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+    bank_name: &str,
+    account: &RemoteAccount,
+) -> CoreResult<Option<i64>> {
+    use rusqlite::params;
+    let number = account.account_number.trim_start_matches('0');
+    if number.is_empty() {
+        return Ok(None);
+    }
+    let ids = db
+        .prepare(
+            "SELECT id FROM accounts
+         WHERE kind = ?2 AND upper(currency) = ?3
+           AND ltrim(replace(account_number, ' ', ''), '0') = ?4
+           AND ((connection_id = ?1 AND external_ref LIKE 'moneymoney-db:%')
+             OR (connection_id IS NULL AND lower(trim(bank_name)) = lower(trim(?5))))
+         LIMIT 2",
+        )?
+        .query_map(
+            params![
+                connection_id,
+                account.kind.as_str(),
+                account.currency,
+                number,
+                bank_name
+            ],
+            |r| r.get::<_, i64>(0),
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    let [id] = ids.as_slice() else {
+        return Ok(None);
+    };
+    if !crate::sync_merge::fetch_keeps_account_deleted(db, connection_id, *id)? {
+        db.execute(
+            "UPDATE accounts SET connection_id = ?1, external_ref = ?2 WHERE id = ?3",
+            params![connection_id, account.external_ref, id],
+        )?;
+    }
+    Ok(Some(*id))
+}
+
 #[uniffi::export]
 impl Vault {
+    /// Called only after the browser confirms all requested account captures.
+    pub fn complete_dab_account_sync(&self, connection_id: i64) -> CoreResult<()> {
+        crate::banking_gate::check_connector("dab")?;
+        let db = self.db()?;
+        if db.execute(
+            "UPDATE bank_connections SET last_sync_unix = strftime('%s','now')
+             WHERE id = ?1 AND connector = 'dab' AND deleted_ms IS NULL",
+            [connection_id],
+        )? != 1
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     pub fn import_dab_snapshot(
         self: Arc<Self>,
         connection_id: i64,
@@ -329,19 +390,20 @@ fn dab_document_account(
         return Err(invalid());
     }
     use rusqlite::params;
-    let (count, account, depots, currencies, archived): (i64, Option<i64>, i64, i64, i64) = db.query_row(
-        "SELECT COUNT(*), MIN(id), COUNT(CASE WHEN external_ref = ?3 THEN 1 END),
+    let (count, account, depots, currencies, archived): (i64, Option<i64>, i64, i64, i64) = db
+        .query_row(
+            "SELECT COUNT(*), MIN(id), COUNT(CASE WHEN external_ref = ?3 THEN 1 END),
                 COUNT(DISTINCT currency), COUNT(CASE WHEN archived_unix IS NOT NULL THEN 1 END)
          FROM accounts WHERE connection_id = ?1 AND deleted_ms IS NULL
          AND (external_ref IN (?2, ?3) OR external_ref GLOB ?4)",
-        params![
-            connection_id,
-            format!("cash:{number}"),
-            format!("depot:{number}"),
-            format!("cash:[A-Z][A-Z][A-Z]:{number}")
-        ],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-    )?;
+            params![
+                connection_id,
+                format!("cash:{number}"),
+                format!("depot:{number}"),
+                format!("cash:[A-Z][A-Z][A-Z]:{number}")
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )?;
     // The Postmanager supplies no currency. Keep the document unassigned
     // only for distinct cash currencies under the same login and number.
     if count > 1 && depots == 0 && currencies == count {
@@ -359,11 +421,45 @@ fn dab_document_account(
     Ok(account)
 }
 
-fn dab_source(connection_id: i64, number: &str, document_id: &str) -> CoreResult<String> {
+// A vault's numeric connection ID is local. Hash the portable connection
+// identity, so the document source also survives remapping without exposing
+// the login name in document metadata.
+fn dab_source_prefix(db: &rusqlite::Connection, connection_id: i64) -> CoreResult<String> {
+    use sha2::{Digest, Sha256};
+    let identity = crate::sync_merge::connection_key(db, connection_id)?;
+    Ok(format!(
+        "dab:v2:{}",
+        hex::encode(Sha256::digest(identity.as_bytes()))
+    ))
+}
+
+fn dab_source(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+    number: &str,
+    document_id: &str,
+) -> CoreResult<String> {
     if !(1..=32).contains(&document_id.len()) || !document_id.bytes().all(|b| b.is_ascii_digit()) {
         return Err(invalid());
     }
-    Ok(format!("dab:{connection_id}:post:{number}:{document_id}"))
+    Ok(format!(
+        "{}:post:{number}:{document_id}",
+        dab_source_prefix(db, connection_id)?
+    ))
+}
+
+fn dab_post_known(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+    number: &str,
+    document_id: &str,
+) -> CoreResult<bool> {
+    Ok(
+        crate::documents::source_known(db, &dab_source(db, connection_id, number, document_id)?)?
+        // The pre-release connector used a local ID. Keep recognizing its
+        // existing documents; the merge also pairs DAB copies by content.
+        || crate::documents::source_known(db, &format!("dab:{connection_id}:post:{number}:{document_id}"))?,
+    )
 }
 
 #[uniffi::export]
@@ -383,10 +479,7 @@ impl Vault {
             return Err(invalid());
         }
         dab_document_account(&db, connection_id, &number)?;
-        Ok(!crate::documents::source_known(
-            &db,
-            &dab_source(connection_id, &number, &document_id)?,
-        )?)
+        Ok(!dab_post_known(&db, connection_id, &number, &document_id)?)
     }
 
     pub fn import_dab_post(
@@ -398,9 +491,14 @@ impl Vault {
         bytes: Vec<u8>,
         document_id: String,
     ) -> CoreResult<bool> {
-        let result = dab_source(connection_id, &number, &document_id).and_then(|source| {
-            self.save_dab_pdf(connection_id, number, title, received, bytes, Some(source))
-        });
+        let result = self.save_dab_pdf(
+            connection_id,
+            number,
+            title,
+            received,
+            bytes,
+            Some(document_id),
+        );
         self.log_dab_pdf(connection_id, result)
     }
 
@@ -442,7 +540,7 @@ impl Vault {
         title: String,
         received: String,
         bytes: Vec<u8>,
-        source: Option<String>,
+        document_id: Option<String>,
     ) -> CoreResult<bool> {
         use sha2::{Digest, Sha256};
         if self.portal_connection(connection_id)?.0 != ConnectorKind::Dab
@@ -462,13 +560,18 @@ impl Vault {
             return Err(invalid());
         }
         let account = dab_document_account(&db, connection_id, &number)?;
-        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-        let source = source.unwrap_or_else(|| {
+        let source = if let Some(document_id) = document_id {
+            if dab_post_known(&db, connection_id, &number, &document_id)? {
+                return Ok(false);
+            }
+            dab_source(&db, connection_id, &number, &document_id)?
+        } else {
             format!(
-                "dab:{connection_id}:{}",
-                URL_SAFE_NO_PAD.encode(Sha256::digest(&bytes))
+                "{}:file:{}",
+                dab_source_prefix(&db, connection_id)?,
+                hex::encode(Sha256::digest(&bytes))
             )
-        });
+        };
         if crate::documents::source_known(&db, &source)?
             || crate::documents::same_file(&db, &bytes)?.is_some()
         {
@@ -541,6 +644,94 @@ mod tests {
         d["rows"][0][3] = json!("Aktie");
         assert!(snapshot(&d.to_string()).is_err());
     }
+    #[test]
+    fn dab_partial_depot_capture_requires_exact_identity_and_keeps_login_stale() {
+        for linked in [false, true] {
+            let dir = crate::test_support::TempDir::new("dab_partial");
+            let v =
+                Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+            let connection = {
+                let db = v.db().unwrap();
+                // Simulate an existing Mac vault on any platform.
+                db.execute(
+                    "INSERT INTO bank_connections(connector, display_name, login_name, last_sync_unix)
+                     VALUES ('dab', 'DAB BNP Paribas', 'Test', 1)",
+                    [],
+                ).unwrap();
+                let id = db.last_insert_rowid();
+                db.execute(
+                    "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+                    [],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name,
+                         account_number, kind, currency, balance_cents)
+                     VALUES (?1, (SELECT MIN(id) FROM account_groups), 'moneymoney-db:other',
+                         'Test Depot', 'DAB BNP Paribas', '9876543210', 'brokerage', 'EUR', 7500)",
+                    [linked.then_some(id)],
+                )
+                .unwrap();
+                id
+            };
+            let mut d = json!({"product":"depot","number":"1234567890","opening":"","balance":"100,00 EUR","date":"","rows":[
+                ["Demo","TEST01","10","Aktie","","12,00","120,00","EUR","14,00","EUR","100,00","+10,00","+11,11%"]
+            ]});
+            let first = snapshot(&d.to_string()).unwrap();
+            assert!(first.single_account);
+            super::super::store_fetch(&v, ConnectorKind::Dab, connection, first).unwrap();
+            {
+                let db = v.db().unwrap();
+                let old: (Option<i64>, i64) = db.query_row(
+                    "SELECT connection_id, balance_cents FROM accounts WHERE external_ref = 'moneymoney-db:other'",
+                    [], |r| Ok((r.get(0)?, r.get(1)?)),
+                ).unwrap();
+                assert_eq!(old, (linked.then_some(connection), 7500));
+                let (last_sync, last_fetch): (i64, Option<i64>) = db
+                    .query_row(
+                        "SELECT c.last_sync_unix, a.last_fetch_unix FROM bank_connections c
+                     JOIN accounts a ON c.id = a.connection_id
+                     WHERE a.external_ref = 'depot:1234567890'",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .unwrap();
+                assert_eq!(last_sync, 1);
+                assert!(last_fetch.is_some_and(|t| t > 1));
+            }
+            d["number"] = json!("9876543210");
+            super::super::store_fetch(
+                &v,
+                ConnectorKind::Dab,
+                connection,
+                snapshot(&d.to_string()).unwrap(),
+            )
+            .unwrap();
+            let db = v.db().unwrap();
+            let (count, stale): (i64, i64) = db
+                .query_row(
+                    "SELECT COUNT(*), (SELECT last_sync_unix FROM bank_connections WHERE id = ?1)
+                 FROM accounts WHERE connection_id = ?1",
+                    [connection],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!((count, stale), (2, 1));
+            drop(db);
+            v.complete_dab_account_sync(connection).unwrap();
+            let fresh: i64 = v
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT last_sync_unix FROM bank_connections WHERE id = ?1",
+                    [connection],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(fresh > 1);
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn dab_empty_period_reconciles_and_keeps_history() {
@@ -645,6 +836,116 @@ mod tests {
         c["currency"] = json!("chf");
         assert!(snapshot(&c.to_string()).is_err());
     }
+    #[test]
+    fn dab_documents_merge_across_local_connection_ids_and_capture_methods() {
+        let number = "000000001234";
+        // Same portable login, different local IDs, and both capture methods.
+        for mode in ["post", "manual", "legacy", "deleted"] {
+            let dir = crate::test_support::TempDir::new("dab_document_merge");
+            let make = |name: &str, connection: i64| {
+                let v = Vault::open(dir.join(name).to_string_lossy().into(), vec![7; 32]).unwrap();
+                let db = v.db().unwrap();
+                db.execute(
+                    "INSERT INTO bank_connections(id, connector, display_name, login_name, sync_key)
+                     VALUES (?1, 'dab', 'DAB', 'Test', 'dab|Test|70120400')",
+                    [connection],
+                ).unwrap();
+                db.execute(
+                    "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+                    [],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, account_number)
+                     VALUES (?1, (SELECT id FROM account_groups WHERE name = 'Test'), ?2, 'Test', ?3)",
+                    rusqlite::params![connection, format!("cash:{number}"), number],
+                ).unwrap();
+                drop(db);
+                v
+            };
+            let a = make("a.db", 7);
+            let b = make("b.db", 42);
+            let bytes = b"%PDF-1.4\nTest\n%%EOF".to_vec();
+            let post = |v: &Arc<Vault>, id| {
+                v.clone()
+                    .import_dab_post(
+                        id,
+                        number.into(),
+                        "Test".into(),
+                        "03.02.2026".into(),
+                        bytes.clone(),
+                        "42".into(),
+                    )
+                    .unwrap()
+            };
+            assert!(post(&a, 7));
+            if mode == "manual" {
+                assert!(
+                    b.clone()
+                        .import_dab_pdf(
+                            42,
+                            number.into(),
+                            "Test".into(),
+                            "03.02.2026".into(),
+                            bytes.clone()
+                        )
+                        .unwrap()
+                );
+            } else {
+                assert!(post(&b, 42));
+            }
+            if mode == "post" {
+                let source = |v: &Vault| -> String {
+                    v.db()
+                        .unwrap()
+                        .query_row("SELECT source_url FROM booking_documents", [], |r| r.get(0))
+                        .unwrap()
+                };
+                assert_eq!(source(&a), source(&b));
+                assert!(!source(&a).contains("Test"));
+            }
+            if mode == "legacy" || mode == "deleted" {
+                b.db()
+                    .unwrap()
+                    .execute(
+                        "UPDATE booking_documents SET source_url = ?1",
+                        [format!("dab:42:post:{number}:42")],
+                    )
+                    .unwrap();
+                assert!(!b.dab_post_needed(42, number.into(), "42".into()).unwrap());
+            }
+            if mode == "deleted" {
+                a.db()
+                    .unwrap()
+                    .execute("UPDATE booking_documents SET created_at = 1", [])
+                    .unwrap();
+                b.db()
+                    .unwrap()
+                    .execute("UPDATE booking_documents SET created_at = 1", [])
+                    .unwrap();
+                let id = a
+                    .db()
+                    .unwrap()
+                    .query_row("SELECT id FROM booking_documents", [], |r| r.get(0))
+                    .unwrap();
+                a.delete_document(id).unwrap();
+            }
+            a.checkpoint().unwrap();
+            b.checkpoint().unwrap();
+            a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
+            a.checkpoint().unwrap();
+            b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+            for v in [&a, &b] {
+                let count: i64 = v
+                    .db()
+                    .unwrap()
+                    .query_row("SELECT COUNT(*) FROM booking_documents", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(count, if mode == "deleted" { 0 } else { 1 }, "{mode}");
+            }
+        }
+    }
+
     #[test]
     fn dab_document_resolver_counts_archived_matches_before_routing() {
         let db = rusqlite::Connection::open_in_memory().unwrap();

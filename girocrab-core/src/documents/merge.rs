@@ -3,10 +3,13 @@
 //!
 //! Two rows are the same document if they have the same `uuid`, the same `source_url`
 //! (the bank's own document), or, for files without one, the same bytes on the same
-//! booking (or on none on one side). Such copies then share the smaller `uuid`.
+//! booking (or on none on one side). DAB imports also deduplicate byte-identical PDFs
+//! across source keys (legacy local IDs or manual/automatic capture). Such copies
+//! then share the smaller `uuid`.
 //!
 //! A deletion stays. It takes the row with its `uuid` and any copy of the same
-//! `source_url` stored before it; a later fetch of that bank document is a new one.
+//! `source_url` (or byte-identical DAB source) stored before it; a later fetch of
+//! that bank document is a new one.
 //!
 //! Booking and account: the newest assignment of the user wins (`updated_ms`). Where
 //! neither device's user assigned anything, a missing booking or account is filled in;
@@ -80,6 +83,7 @@ struct Tombstones {
     uuids: HashSet<String>,
     /// `source_url` -> time of its latest deletion, in seconds
     sources: HashMap<String, i64>,
+    dab_hashes: HashMap<String, i64>,
 }
 
 impl Tombstones {
@@ -96,15 +100,24 @@ impl Tombstones {
         let mut stones = Self {
             uuids: HashSet::new(),
             sources: HashMap::new(),
+            dab_hashes: HashMap::new(),
         };
-        let mut read =
-            conn.prepare("SELECT uuid, source_url, deleted_ms FROM main.document_tombstones")?;
+        let mut read = conn.prepare(
+            "SELECT uuid, source_url, deleted_ms, content_sha256 FROM main.document_tombstones",
+        )?;
         let mut rows = read.query([])?;
         while let Some(r) = rows.next()? {
             stones.uuids.insert(r.get(0)?);
             let source: String = r.get(1)?;
             if !source.is_empty() {
                 let at = r.get::<_, i64>(2)? / 1000;
+                if source.starts_with("dab:") {
+                    let hash: String = r.get(3)?;
+                    if !hash.is_empty() {
+                        let latest = stones.dab_hashes.entry(hash).or_insert(at);
+                        *latest = (*latest).max(at);
+                    }
+                }
                 let latest = stones.sources.entry(source).or_insert(at);
                 *latest = (*latest).max(at);
             }
@@ -118,6 +131,11 @@ impl Tombstones {
                 .sources
                 .get(&row.source)
                 .is_some_and(|&at| row.created_at < at)
+            || (row.source.starts_with("dab:")
+                && self
+                    .dab_hashes
+                    .get(&row.hash)
+                    .is_some_and(|&at| row.created_at < at))
     }
 }
 
@@ -152,6 +170,25 @@ fn pair(local: &[Row], other: &[Row]) -> Vec<Option<usize>> {
     for (o, row) in other.iter().enumerate() {
         if found[o].is_none()
             && let Some(&i) = by_source.get(row.source.as_str())
+        {
+            found[o] = Some(i);
+            taken.insert(i);
+        }
+    }
+    // DAB's importer rejects byte-identical PDFs regardless of capture method.
+    // Legacy numeric connection IDs and manual captures may have other sources.
+    let mut dab_by_hash: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, row) in local.iter().enumerate() {
+        if row.source.starts_with("dab:") && !row.hash.is_empty() && !taken.contains(&i) {
+            dab_by_hash.entry(row.hash.as_str()).or_default().push(i);
+        }
+    }
+    for (o, row) in other.iter().enumerate() {
+        if found[o].is_none()
+            && row.source.starts_with("dab:")
+            && let Some(&i) = dab_by_hash
+                .get(row.hash.as_str())
+                .and_then(|c| c.iter().find(|i| !taken.contains(*i)))
         {
             found[o] = Some(i);
             taken.insert(i);

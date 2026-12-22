@@ -1887,6 +1887,12 @@ struct DABImportSheet: View {
                     }
                 }
                 try checkSession(pin)
+                if failures.isEmpty && done > 0 {
+                    let id = connection.id
+                    try await pin.run { try $0.completeDabAccountSync(connectionId: id) }
+                    await pin.checkpoint()
+                    try checkSession(pin)
+                }
                 accountProgress.finishBatch(success: failures.isEmpty && done > 0)
                 var postReport = (message: "", complete: true)
                 if includePost && !model.documentsOffConnectionIDs.contains(connection.id) {
