@@ -6,7 +6,9 @@ import java.time.LocalDate
 
 enum class ConnectorKind { FinTS, Comdirect, TradeRepublic, EnableBanking, PayPal, Import, Manual }
 
-enum class AccountKind { Giro, Savings, CreditCard, Depot, Loan, Wallet, Cash }
+enum class AccountKind {
+    Giro, Savings, TimeDeposit, BuildingSavings, CreditCard, Depot, Loan, Wallet, Cash, Order,
+}
 
 data class AccountGroup(
     val id: String,
@@ -16,8 +18,76 @@ data class AccountGroup(
 )
 
 /**
+ * Eine Nutzergruppe (`list_user_groups` im Kern) — nicht zu verwechseln mit der Bankgruppe
+ * [AccountGroup]. Die Liste kommt als flacher Baum: Untergruppen folgen ihrer Gruppe mit
+ * größerem [depth]. `uuid == ""` und [isUngrouped] stehen für „Ohne Gruppe“.
+ */
+data class UserGroup(
+    val uuid: String,
+    val name: String,
+    val sfSymbol: String = "folder",
+    /** `#RRGGBB` oder leer = keine Farbe gewählt. */
+    val colorHex: String = "",
+    val sortOrder: Int = 0,
+    val includeInTotal: Boolean = true,
+    /** Wirksam: eigener Schalter, Gruppe darüber und Archiv. */
+    val inTotal: Boolean = true,
+    val isUngrouped: Boolean = false,
+    val parentUuid: String? = null,
+    val depth: Int = 0,
+    /** Die eigenen Konten der Gruppe, in der Reihenfolge des Kerns. */
+    val accountIds: List<String> = emptyList(),
+)
+
+/** Die Gruppe und alle Untergruppen (der Baum liegt flach vor, Untergruppen folgen direkt). */
+fun List<UserGroup>.userGroupSubtree(uuid: String): List<UserGroup> {
+    if (uuid.isEmpty()) return filter { it.uuid == uuid }
+    val index = indexOfFirst { it.uuid == uuid }
+    if (index < 0) return emptyList()
+    val depth = this[index].depth
+    return listOf(this[index]) + drop(index + 1).takeWhile { it.depth > depth && !it.isUngrouped }
+}
+
+/** Gruppen, in die [group] verschoben werden darf: alle außer ihr selbst und ihren Untergruppen. */
+fun List<UserGroup>.parentCandidates(group: UserGroup): List<UserGroup> {
+    val own = userGroupSubtree(group.uuid).map { it.uuid }.toSet()
+    return filter { !it.isUngrouped && it.uuid !in own }
+}
+
+/** „Keine Konten“ / „1 Konto“ / „3 Konten“ (iOS `accountCountText`). */
+fun userGroupAccountCountText(n: Int): String = when (n) {
+    0 -> "Keine Konten"
+    1 -> "1 Konto"
+    else -> "$n Konten"
+}
+
+/**
+ * Folgentext vor dem Löschen einer Gruppe (iOS `deleteMessage`): wohin die Konten und
+ * Untergruppen rücken und dass dabei nichts gelöscht wird.
+ */
+fun userGroupDeleteMessage(group: UserGroup, parentName: String?, subgroups: Int): String {
+    val target = parentName ?: "Ohne Gruppe"
+    val parts = mutableListOf<String>()
+    when (group.accountIds.size) {
+        0 -> if (subgroups == 0) return "Die Gruppe ist leer."
+        1 -> parts += "Das Konto wird nach „$target“ verschoben."
+        else -> parts += "${group.accountIds.size} Konten werden nach „$target“ verschoben."
+    }
+    if (subgroups > 0) {
+        parts += if (parentName == null) {
+            "Die Untergruppen bleiben erhalten und rücken auf die oberste Ebene."
+        } else {
+            "Die Untergruppen bleiben erhalten und rücken nach „$target“."
+        }
+    }
+    parts += "Es werden keine Konten oder Buchungen gelöscht."
+    return parts.joinToString(" ")
+}
+
+/**
  * Ein Bankzugang des Tresors (Stufe 3, `list_bank_connections`). Die PIN steht bewusst nicht hier:
- * der Kern speichert sie nicht, sie geht bei jedem Abruf in die Sitzung.
+ * der Kern hält sie in einer eigenen verschlüsselten Einstellung (`set_connection_pin`), der
+ * Speicherabzug und die UI bekommen sie nie zu sehen.
  */
 data class BankConnection(
     val id: Long,
@@ -36,6 +106,18 @@ data class BankConnection(
     val lastSyncUnix: Long? = null,
     /** Alle Konten dieses Zugangs sind archiviert. */
     val allAccountsArchived: Boolean = false,
+)
+
+/**
+ * Was der Kern über die gespeicherten Zugangsdaten eines Zugangs meldet (`connection_status`):
+ * nur die Flags und Zeitangaben, nie PIN oder Session selbst.
+ */
+data class ConnectionStatus(
+    val hasPin: Boolean,
+    val hasSession: Boolean,
+    val sessionSavedUnix: Long?,
+    /** RFC3339 aus dem Kern; Umrechnung zu Unix-Sekunden erst in Task 3. */
+    val consentValidUntil: String?,
 )
 
 /** Ein TAN-Verfahren der Bank für einen FinTS-Zugang (#2047): Code wie gespeichert und Name. */
@@ -84,13 +166,103 @@ data class Account(
     val balanceCents: Long,
     val currency: String = "EUR",
     val hidden: Boolean = false,
-    /** The core's `inTotal`: false = the account is excluded from overall sums. */
+    /** Der eigene Schalter des Nutzers — fuer die Bearbeitung, nicht die wirksame Summenzugehoerigkeit. */
     val includeInTotal: Boolean = true,
+    /** Das wirksame `inTotal` aus Kern: eigener Schalter, Gruppe und Archiv. */
+    val effectiveInTotal: Boolean = true,
+    /** False = die IBAN kommt von der Bank und laesst sich nicht aendern (`iban_editable`). */
+    val ibanEditable: Boolean = true,
     /** Account holder (#587). */
     val holder: String = "",
     /** Connector of this account's connection (`CoreAccount.connector`); null for offline accounts. */
     val connector: ConnectorKind? = null,
+    /** Kern-Id des Bankzugangs; `null` bei Offline-/Demo-Konten. */
+    val connectionId: Long? = null,
+    /** Notiz unter dem Kontonamen (#512); leer = keine. */
+    val note: String = "",
+    /** Markerfarbe als ARGB (aus `color_hex` des Kerns). */
+    val colorHex: Long = 0xFF607D8B,
+    /** Das Konto wurde aufgelöst (`archived_unix` im Kern). */
+    val archived: Boolean = false,
+    /** Startsaldo nur für abgeleitete Salden (`balance_derived`). */
+    val openingBalanceCents: Long? = null,
+    val openingBalanceDate: String = "",
+    val balanceDerived: Boolean = false,
+    /** Nutzergruppe des Kontos; `null` = „Ohne Gruppe“. */
+    val userGroupUuid: String? = null,
 )
+
+/** Nur geänderte, getrimmte Felder; `null` heißt „nicht schreiben“ (wie iOS `saveAccount`). */
+data class AccountDetailChanges(
+    val name: String? = null,
+    val owner: String? = null,
+    val iban: String? = null,
+    val includeInTotal: Boolean? = null,
+)
+
+fun accountDetailChanges(
+    account: Account,
+    name: String,
+    owner: String,
+    iban: String,
+    includeInTotal: Boolean,
+): AccountDetailChanges {
+    val newName = name.trim()
+    val newOwner = owner.trim()
+    val newIban = iban.trim()
+    return AccountDetailChanges(
+        name = newName.takeIf { it.isNotEmpty() && it != account.name.trim() },
+        owner = newOwner.takeIf { it != account.holder.trim() },
+        // Eine von der Bank gelieferte IBAN lässt der Kern nicht überschreiben (#3584 review).
+        iban = newIban.takeIf { account.ibanEditable && it != (account.iban ?: "").trim() },
+        includeInTotal = includeInTotal.takeIf { it != account.includeInTotal },
+    )
+}
+
+/** Der gesamte Bearbeitungsstand des Kontos, wie ihn das Sheet zurückgibt. */
+data class AccountEditDraft(
+    val name: String,
+    val owner: String,
+    val iban: String,
+    val includeInTotal: Boolean,
+    val note: String,
+    /** `null` = Standardfarbe des Kerns. */
+    val colorHex: Long?,
+    val archived: Boolean,
+    val kind: AccountKind,
+    /** Nur gültig bei abgeleiteten, nicht archivierten Salden. */
+    val openingCents: Long? = null,
+)
+
+private fun hex(color: Long): String = "#%06X".format(color and 0xFFFFFF)
+
+/** 4.2, zweite Hälfte: nur geänderte Werte; `null` heißt „nicht schreiben“. */
+data class AccountMoreChanges(
+    val note: String? = null,
+    val colorHex: String? = null,
+    val resetColor: Boolean = false,
+    val archived: Boolean? = null,
+    val kind: AccountKind? = null,
+)
+
+fun accountMoreChanges(
+    account: Account,
+    note: String,
+    colorHex: Long?,
+    archived: Boolean,
+    kind: AccountKind,
+): AccountMoreChanges {
+    val newNote = note.trim()
+    return AccountMoreChanges(
+        note = newNote.takeIf { it != account.note.trim() },
+        colorHex = colorHex?.let(::hex)?.takeIf { it != hex(account.colorHex) && it != "#000000" },
+        // Ein expliziter Klick auf „Standardfarbe“ immer an den Kern geben: auch eine
+        // grau angezeigte Farbe kann eine abweichende Standardfarbe des Kerns verdecken.
+        resetColor = colorHex == null,
+        archived = archived.takeIf { it != account.archived },
+        kind = kind.takeIf { it != account.kind },
+    )
+}
 
 /** Eine Einstellung, wie der Kern sie führt (`SettingEntry`, `Vault::list_settings`). */
 data class VaultSetting(
@@ -132,6 +304,16 @@ data class Booking(
     val shownCents: Long? = null,
     val counterparty: String,
     val purpose: String,
+    /** Kernwert `cleanPurpose`: Zweck ohne SEPA-Schlüssel und Terminal-Codes. */
+    val cleanPurpose: String = "",
+    /** Händlername aus der Kern-Erkennung; iOS benennt die Zeile daraus. */
+    val merchantName: String = "",
+    /** Stabiler Händlerschlüssel (`merchant.key`), Eingabe für `merchant_history`. */
+    val merchantKey: String = "",
+    /** Domain des Händlers (`merchant.domain`), leer wenn unbekannt. */
+    val merchantDomain: String = "",
+    /** Zahlungsart des Kerns; die iOS-Zweckzeile unterdrückt Wiederholungen davon. */
+    val paymentMethod: String = "",
     val reference: String? = null,
     val categoryId: String? = null,
     val categoryByRule: Boolean = false,
@@ -168,6 +350,29 @@ enum class TransferCause {
 }
 
 /**
+ * Eine Seite der Händler-Historie (`MerchantStats`): Anzahl, Summe in Cent, Durchschnitt und
+ * Zeitraum (erste/letzte Buchung). Beträge sind Cent-Longs.
+ */
+data class MerchantTally(
+    val key: String = "",
+    val name: String = "",
+    val count: Int = 0,
+    val totalCents: Long = 0,
+    val averageCents: Long = 0,
+    val firstDate: String = "",
+    val lastDate: String = "",
+)
+
+/**
+ * Händler-Historie einer Buchung (`merchant_history`): über alle Konten und über das eigene Konto
+ * der Buchung, in einem Kernlauf berechnet (#591).
+ */
+data class MerchantHistory(
+    val all: MerchantTally = MerchantTally(),
+    val account: MerchantTally = MerchantTally(),
+)
+
+/**
  * The loaded account whose IBAN matches [iban], ignoring spaces.
  *
  * One rule for two places that must agree: the detail sheet names the target account from it, and
@@ -181,6 +386,23 @@ fun ownAccountFor(iban: String, accounts: List<Account>, excludeAccountId: Strin
         account.id != excludeAccountId && account.iban?.filterNot(Char::isWhitespace) == needle
     }
 }
+
+/**
+ * 4.5b: Konten, die manuelle Buchungen annehmen — Offline-Konten laut Kern
+ * (`list_offline_account_ids`), nicht archiviert, in Sidebar-Reihenfolge (iOS `offlineAccounts`).
+ * Eine leere Liste blendet den Editor aus, statt am Kern mit „account is not offline“ zu scheitern.
+ */
+fun manualBookingAccounts(data: VaultSnapshot, offlineAccountIds: Set<Long>): List<Account> =
+    data.accounts.filter { account ->
+        !account.archived && account.id.toLongOrNull()?.let { it in offlineAccountIds } == true
+    }
+
+/** 4.5b: Ob eine Buchung von Hand bearbeitet oder gelöscht werden darf (iOS `isManuallyEditable`). */
+fun canEditManualBooking(
+    booking: Booking,
+    data: VaultSnapshot,
+    offlineAccountIds: Set<Long>,
+): Boolean = manualBookingAccounts(data, offlineAccountIds).any { it.id == booking.accountId }
 
 data class Category(
     val id: String,
@@ -209,6 +431,17 @@ data class PeriodCashflow(
 )
 
 /**
+ * Einnahmen und Ausgaben der laufenden Ansicht, vom Kern klassifiziert (`selection_flow`).
+ * Beide Beträge sind positiv; Umbuchungen zwischen eigenen Konten und Erstattungen nach
+ * Kategorierolle zählt der Kern, nicht die App. [expenseCents] fasst Konsum und Investition
+ * zusammen (die drei Rohwerte des Kerns sind consumption/invested/income).
+ */
+data class FlowTotals(
+    val incomeCents: Long,
+    val expenseCents: Long,
+)
+
+/**
  * Ein Kategoriebetrag über den Kern (`list_categories_filtered_amount`): die Summe einer Kategorie
  * über den gewählten Zeitraum. [amountCents] ist positiv (der Kern liefert Ausgaben negativ).
  * `id == ""` steht für die unkategorisierten Ausgaben (Drill-down wie `null`).
@@ -220,6 +453,96 @@ data class CategoryAmount(
     val monthlyBudgetCents: Long?,
     val amountCents: Long,
 )
+
+/**
+ * Monatsbudget eines Kategorie über den Kern (`list_category_budget_progress`): [spentCents] ist
+ * der Verbrauch des Monats (Splits und Erstattungen berücksichtigt), [percent] = spent / budget *
+ * 100. Der Kern liefert die tresorweiten Werte ohne Kontoauswahl — wie die Budgetkarte in iOS.
+ */
+data class CoreCategoryBudgetProgress(
+    val categoryId: Long,
+    val name: String,
+    val budgetCents: Long,
+    val spentCents: Long,
+    val percent: Double,
+)
+
+/**
+ * Der Anteil einer Buchung an Einnahmen/Ausgaben über den Kern (`booking_kpi_shares`), je Währung
+ * getrennt. Die Vorzeichen- und Rollenregeln kommen vom Kern; die App addiert nichts.
+ */
+data class CoreKpiShare(
+    val bookingId: Long,
+    val currency: String,
+    val incomeCents: Long,
+    val expenseCents: Long,
+)
+
+/**
+ * Auswertung einer Auswahl von Buchungen: [shares] ist die Antwort des Kerns je Buchungs-Id,
+ * [complete] ist false, wenn eine angefragte Id keinen Share hat (gelöschte Buchung).
+ */
+data class SelectionKpi(
+    val shares: Map<Long, CoreKpiShare>,
+    val complete: Boolean,
+)
+
+/**
+ * Summe einer gewählten Buchungsauswahl je Währung. [amountCents] ist die Summe der
+ * Buchungsbeträge (`amountCents`, wie iOS); [incomeCents]/[expenseCents] stammen aus
+ * `booking_kpi_shares` und bleiben `null`, solange die Auswertung unvollständig ist oder
+ * ein Share fehlt/zu einer anderen Währung gehört — nie als 0 ausgeben.
+ */
+data class SelectionTotal(
+    val currency: String,
+    val amountCents: Long,
+    val incomeCents: Long?,
+    val expenseCents: Long?,
+)
+
+private fun normalizedCurrency(currency: String): String =
+    if (currency.isBlank()) "EUR" else currency.trim().uppercase()
+
+/**
+ * Reine Summenhilfe für die Auswahlleiste: Währungen bleiben getrennt und werden nie
+ * addiert; bei `complete == false`, fehlendem oder währungsfremdem Share bleiben
+ * Einnahmen/Ausgaben `null`.
+ */
+fun selectionTotals(
+    bookings: List<Booking>,
+    kpi: SelectionKpi?,
+    complete: Boolean,
+): List<SelectionTotal> {
+    if (bookings.isEmpty()) return emptyList()
+    return bookings
+        .groupBy { normalizedCurrency(it.currency) }
+        .toSortedMap()
+        .map { (currency, rows) ->
+            val amount = rows.sumOf { it.amountCents }
+            var income: Long? = null
+            var expense: Long? = null
+            if (kpi != null && complete) {
+                var allMatches = true
+                var sumIncome = 0L
+                var sumExpense = 0L
+                for (b in rows) {
+                    val id = b.id.toLongOrNull()
+                    val share = id?.let { kpi.shares[it] }
+                    if (share == null || normalizedCurrency(share.currency) != currency) {
+                        allMatches = false
+                        break
+                    }
+                    sumIncome += share.incomeCents
+                    sumExpense += share.expenseCents
+                }
+                if (allMatches) {
+                    income = sumIncome
+                    expense = sumExpense
+                }
+            }
+            SelectionTotal(currency, amount, income, expense)
+        }
+}
 
 /**
  * Die finanzielle Rolle einer Kategorie (ADR 0003, #931) — dieselben sechs Rollen wie im Kern
@@ -519,9 +842,50 @@ data class BookingFilter(
     val isActive get() = this != BookingFilter()
 }
 
+/** Eine Zeile des Abrufprotokolls (#238). [message] ist die vom Kern beim Schreiben bereinigte Meldung. */
+data class SyncLogEntry(
+    val id: Long,
+    val timestampMs: Long,
+    val connectionName: String,
+    val source: SyncLogSource,
+    val outcome: SyncLogOutcome,
+    val message: String,
+    val imported: Int,
+)
+
+enum class SyncLogSource { MANUAL, AUTOMATIC, STATEMENTS }
+
+enum class SyncLogOutcome { OK, PARTIAL, ERROR, CANCELLED }
+/** What a category suggestion from the core (`SuggestionBasis`, #664) is based on. */
+enum class CategorySuggestionBasis { Iban, Merchant, Similar }
+
+/** Category suggested by the core for an uncategorized booking (`CategorySuggestion`, #664). */
+data class BookingCategorySuggestion(
+    val bookingId: String,
+    val categoryId: String,
+    val basis: CategorySuggestionBasis,
+    val support: Int,
+    val considered: Int,
+) {
+    /** Short German explanation matching iOS (`BookingDetailView`). */
+    fun reasonText(): String = when (basis) {
+        CategorySuggestionBasis.Iban ->
+            if (support == 1) "Wie 1 frühere Buchung an diese IBAN"
+            else "Wie $support frühere Buchungen an diese IBAN"
+        CategorySuggestionBasis.Merchant ->
+            if (support == 1) "Wie 1 frühere Buchung dieses Händlers"
+            else "Wie $support frühere Buchungen dieses Händlers"
+        CategorySuggestionBasis.Similar ->
+            if (support == 1) "Wie 1 ähnliche Buchung"
+            else "Wie $support ähnliche Buchungen"
+    }
+}
+
 /** Everything a vault (demo or own) provides. */
 data class VaultSnapshot(
     val groups: List<AccountGroup> = emptyList(),
+    /** Nutzergruppen aus `list_user_groups` (flacher Baum, „Ohne Gruppe“ am Ende). */
+    val userGroups: List<UserGroup> = emptyList(),
     /** How many bookings the core holds in total; more than [bookings] means a truncated page. */
     val bookingsTotal: Int = 0,
     val accounts: List<Account> = emptyList(),

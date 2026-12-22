@@ -2048,6 +2048,7 @@ dependencies = [
  "des",
  "futures-util",
  "getrandom 0.4.4",
+ "girocrab-pipe",
  "hex",
  "hmac",
  "icu_normalizer",
@@ -2064,6 +2065,7 @@ dependencies = [
  "regex",
  "reqwest",
  "ripemd",
+ "roxmltree",
  "rsa",
  "rusqlite",
  "rust_decimal",
@@ -2084,12 +2086,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "girocrab-mcp"
+version = "0.9.4"
+dependencies = [
+ "girocrab-pipe",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "girocrab-pipe"
+version = "0.9.4"
+dependencies = [
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "girocrab-windows"
 version = "0.9.4"
 dependencies = [
  "base64",
  "clipboard-win",
  "girocrab-core",
+ "girocrab-mcp",
+ "girocrab-pipe",
  "image",
  "jiff",
  "keyring",

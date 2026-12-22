@@ -1,6 +1,8 @@
 //! The protocol side of the adapter against a stand-in for the app, and the
 //! built binary over stdio.
 
+#![cfg(unix)]
+
 mod common;
 
 use common::{ShortDir, adapter_at, call, offline, rpc, text};

@@ -154,7 +154,11 @@ extension AppModel {
         var filter = currentFilter
         filter.limit = 0
         filter.offset = 0
-        if let accountIDs, !accountIDs.isEmpty { filter.accountIds = accountIDs }
+        if let accountIDs, !accountIDs.isEmpty {
+            filter.accountIds = accountIDs
+            // Directly chosen accounts are included. Keep hidden owners out of indirect loan matches (#3485).
+            if sidebarSelection == .allAccounts { filter.excludeArchivedAccounts = !showArchivedAccounts }
+        }
         if ignoreListFilters {
             filter.categoryId = nil
             filter.includeSubcategories = true

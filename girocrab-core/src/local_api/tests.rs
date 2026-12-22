@@ -135,6 +135,41 @@ fn accounts_are_an_allow_list_without_numbers_by_default() {
 }
 
 #[test]
+fn shared_accounts_return_bank_credit_values_without_a_derived_fallback() {
+    let (_d, v) = demo();
+    let shared = account_id(&v, "Musterbank Girokonto");
+    let hidden = account_id(&v, "Tagesgeld Plus");
+    {
+        let db = v.db().unwrap();
+        // 2100-01-01: later than the demo connection's sync (seeded at "now"), so the account's
+        // own fetch time is what `last_sync_unix` reports whatever day the test runs
+        db.execute(
+            "UPDATE accounts SET kind='credit_card', credit_limit_cents=750000,
+                    available_credit_cents=536987, last_fetch_unix=4102444800 WHERE id IN (?1,?2)",
+            [shared, hidden],
+        )
+        .unwrap();
+    }
+    share(&v, &[shared], |_| {});
+    let accounts = ok(&v, "accounts", Value::Null);
+    assert_eq!(accounts.as_array().unwrap().len(), 1);
+    assert_eq!(accounts[0]["id"], shared);
+    assert_eq!(accounts[0]["credit_limit_cents"], 750000);
+    assert_eq!(accounts[0]["available_credit_cents"], 536987);
+    assert_eq!(accounts[0]["last_sync_unix"], 4102444800i64);
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET available_credit_cents=NULL WHERE id=?1",
+            [shared],
+        )
+        .unwrap();
+    let accounts = ok(&v, "accounts", Value::Null);
+    assert_eq!(accounts[0]["credit_limit_cents"], 750000);
+    assert!(accounts[0].get("available_credit_cents").is_none());
+}
+
+#[test]
 fn bookings_stay_in_shared_accounts_and_hide_ibans_and_notes() {
     let (_d, v) = demo();
     let giro = account_id(&v, "Musterbank Girokonto");

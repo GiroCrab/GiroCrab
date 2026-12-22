@@ -438,6 +438,7 @@ pub fn display_name(id: &str) -> String {
         "ayvens" => "Ayvens Bank",
         "bwbank" => "BW-Bank Kreditkarte",
         "bitpanda" => "Bitpanda",
+        "ethereum" => "Ethereum-Adressen",
         other => other,
     };
     match tail {

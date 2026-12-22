@@ -75,7 +75,13 @@ and `migrate` runs the missing ones in a single transaction.
 | 68 | tags on split parts (#2773): `transaction_tags.part_uuid` (`''` = whole booking), primary key `(transaction_id, part_uuid, tag_id)`. A split booking's tags move to every one of its parts, so no sum changes; from then on a split booking carries its tags only on its parts. |
 | 69 | `tx_date_id` also covers `amount_cents` and `currency` for the ordered booking list and its sums (#3090). |
 | 70 | stored documents get what a merge between devices needs (#2124): `booking_documents.uuid` (existing rows derive the same one in every copy of a vault), `content_sha256`, `updated_ms`, `seen_ms`; table `document_tombstones` keeps identity, file hash and `source_url` of a deleted document; merged by `documents::merge`. |
-| 71+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 71 | `savings_terms`: nominal rate, interval and start date of the automatic interest credits of an offline savings account (#1785); newest edit wins on merge, switching it off stays as a tombstone |
+| 72 | `loan_match_rules`: search expression of a bank or offline loan account (rule syntax; a manual loan keeps its own in `loan_terms`), stamped by `updated_ms`; on merge the newer stamp wins per account, a folded twin hands its row to the bank account (#3376) |
+| 73 | repair (#3575): a Vorabpauschale of Trade Republic stored as a dividend (its value the charge plus the same charge as tax) becomes the tax line a fresh import writes, worth the charge; one without a charge is deleted. `changed_ms` is stamped, so the merge carries the repair |
+| 74 | scheduled transfers the bank reports (HKCSB): `planned_transfers.bank_order_id` (the bank's order id, `''` = not numbered yet), `can_change` and `can_delete`; a vault merge takes them over only where the row has no order id yet |
+| 75 | disables the untouched legacy "Saveback & Round up" starter rule (`enabled = 0`, keeping `updated_ms = 0` and `deleted_ms IS NULL` for sync safety; only when category name and `builtin_role` are still `"Saveback & Round up"`) and, once all schema steps finish, re-evaluates only bookings placed by that rule (`category_source = 'rule'`, non-archived accounts, preserving existing `category_ms` values without advancing them) (#3247). |
+| 76 | `security_symbols`: ticker symbol per ISIN, apart from the holdings so that it survives every fetch and counts for all depots; newest change wins on merge, removing it stays as an empty symbol (`docs/DEPOT_DATENMODELL.md`) |
+| 77+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 
@@ -136,9 +142,9 @@ module adds its own methods to it and reaches the database through `self.db()`.
 - Free functions for Swift are exported only from `ffi.rs`, as wrappers that forward to the
   feature module (`scripts/lint-ffi-exports.sh`, CI). Elsewhere `#[uniffi::export]` marks only
   `impl` blocks of exported objects and callback traits.
-- `unsafe` code lives only in `sys.rs` (safe wrappers around the libc calls std lacks): the
-  core's `Cargo.toml` denies `unsafe_code` (every other workspace member forbids it) and
-  `scripts/lint-no-obfuscation.sh` (CI) lets only that file lift it. The script also keeps
+- Only the core (libc) and `girocrab-pipe` (Win32 pipe security) deny `unsafe_code`
+  instead of forbidding it. `scripts/lint-no-obfuscation.sh` (CI) allows only their
+  respective `src/sys.rs` to lift that restriction. The script also keeps
   processes, embedded files other than `data/` and dynamic loading out of the core and
   Base64/hex decoding out of the payment path. Two checks back its text patterns: `clippy.toml`
   bans process and loader calls by resolved path, and `--compiled` (CI) lists the files and

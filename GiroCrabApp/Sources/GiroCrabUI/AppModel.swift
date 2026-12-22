@@ -32,6 +32,15 @@ public final class AppModel {
             heldBookings = [:]; goneBookingIDs = []
             refundUndo = nil
             offlineStore.loanPaymentRequest = nil
+            // savings accounts and drafts belong to the previous vault
+            if vault !== oldValue {
+                savingsStore.loadTask?.cancel()
+                savingsStore.loadTask = nil
+                savingsStore.accounts = []
+                savingsStore.loaded = false
+                savingsStore.editor = nil
+                reloadSecuritySymbols()
+            }
             showRuleEditor = false
             ruleDraft = nil
             advanziaWorkflow?.cancel()
@@ -49,6 +58,8 @@ public final class AppModel {
     var depotTab: DepotTab = .positions { didSet { if oldValue != depotTab { noteNavigation() } } }
     /// Manual loans (GitHub #36), see ManualLoansUI.swift.
     @ObservationIgnored let loanStore = ManualLoanStore()
+    /// Automatic interest for offline savings accounts (#1785), see SavingsInterestUI.swift.
+    @ObservationIgnored let savingsStore = SavingsStore()
     /// Sachwerte (GitHub #87), see TangibleAssetsUI.swift.
     @ObservationIgnored let assetStore = AssetStore()
     /// Crypto holdings (#1836), see CryptoHoldingsUI.swift.
@@ -171,6 +182,8 @@ public final class AppModel {
     /// Currency of `history`, set with it (`publishHistory`): the chart's accounts are not always
     /// the list's, a group with one active dollar account and an archived euro one plots dollars.
     var historyCurrency = "EUR"
+    /// Display-only issuer data from the request that produced the current history.
+    var historyCreditSnapshot: UsedCreditDisplay.HistoryProjection?
     /// Monthly sums of the selected category incl. subcategories (chart above its bookings, #502).
     var categoryHistory: [CategoryPeriodSum] = []
     /// What the selected category holds in currencies other than EUR (#1049): "Zusätzlich: …" in the header.
@@ -774,6 +787,8 @@ public final class AppModel {
     /// "Belege & Postbox" filtered to one bank connection (#1042); nil = all, `documentsWithoutAccount` =
     /// documents without an account (they have no bank connection). Set it with `selectDocumentsConnection`.
     var documentsConnectionFilter: Int64?
+    /// iPad: search, filters and selection of the documents view survive a rotation (the view is rebuilt under a new parent).
+    let documentsUI = DocumentsUIState()
     static let documentsWithoutAccount: Int64 = -1
     /// „Geplant“ (#240): payments with a bank order, the filters and a reload
     /// marker (set by everything that can change them: transfers, syncs).
@@ -883,6 +898,10 @@ public final class AppModel {
     /// Bumped to hand keyboard focus back to the booking list (e.g. Esc in the note field).
     var focusListToken = 0
     var showMoneyMoneyImport = false
+    /// Ticker symbol per ISIN (`AppModel+SecuritySymbols`).
+    var securitySymbols: [String: String] = [:]
+    /// Bumped by each reload of them: an off-main read started before is stale.
+    @ObservationIgnored var securitySymbolsGeneration = 0
     /// (demo, `--demo-sheet moneymoney`) canned preview so the sheet can be shown without a file.
     var demoImportPreview: MoneyMoneyImportPreview?
     /// (demo, `--demo-sheet moneymoney-db`) canned database preview with invented data.
@@ -1147,6 +1166,10 @@ public final class AppModel {
     @ObservationIgnored var bankingPolicy: BankingPolicy = .shared
     /// Scheduled PSD2 sync loop (see PSD2Consent.swift).
     @ObservationIgnored var autoSyncTask: Task<Void, Never>?
+    /// The Mac's screen is locked (#3641): no scheduled fetch starts, so no bank
+    /// sends an approval nobody asked for; unlocking restarts the schedule.
+    @ObservationIgnored var screenLocked = false
+    @ObservationIgnored var screenLockObservers: [NSObjectProtocol] = []
     /// The running sync was started by the schedule: no login prompts, no error dialogs.
     var quietSyncConnectionID: Int64?
     /// What the last scheduled fetch did, for the menu bar popover (GitHub #546).
@@ -1288,6 +1311,8 @@ public final class AppModel {
         StartupClock.mark("AppModel.init begin")
         ViewLayout.migrateDiagramSwitch()
         HeaderBandOptions.migrate()
+        InspectorDetail.migrate()
+        if let level = options.inspectorDetail { AppDefaults.store.set(level.rawValue, forKey: InspectorDetail.defaultsKey) }
         runningBalanceObserver = AppDefaults.store.observe(\.showRunningBalance, options: [.old, .new]) { [weak self] _, change in
             guard let on = change.newValue, on != change.oldValue else { return }
             Task { @MainActor in self?.runningBalanceSettingChanged(on: on) }
@@ -1703,6 +1728,7 @@ public final class AppModel {
         selectedBookingID = nil
         selectAllAccountsForReloadAll()
         reloadAll()
+        bookDueSavingsInterest()
         // Sachwerte: the demo's gold items load real prices from the API
         refreshAssetPrices()
         #if os(macOS)
@@ -2180,6 +2206,7 @@ public final class AppModel {
             guard let self else { return }
             if self.vault === v {
                 self.reloadAllInBackground()
+                self.bookDueSavingsInterest()
                 // a merged deletion listed the login's portal session (#3001)
                 Task { await self.removeDeletedPortalStores() }
             } else if self.ownVault === v {
@@ -2239,6 +2266,7 @@ public final class AppModel {
             self.reloadAllInBackground()
             // a merged deletion listed the login's portal session (#3001)
             Task { await self.removeDeletedPortalStores() }
+            self.bookDueSavingsInterest()
         }
         return ran
     }
@@ -2271,7 +2299,7 @@ public final class AppModel {
         AppDefaults.store.set(true, forKey: Self.realDataKey)
         logoCache = [:]; institutionLogoCache = [:]
         // nothing of the vault shown before (demo) may appear under the new one
-        page = nil; bookings = []; history = []; categoryOtherCurrencies = []; listBalances = ListBalances()
+        page = nil; bookings = []; history = []; historyCreditSnapshot = nil; categoryOtherCurrencies = []; listBalances = ListBalances()
         assetClassificationVersion += 1
         // cheap, indexed calls; everything that scans bookings goes off the main thread
         reloadAccounts()
@@ -2293,6 +2321,7 @@ public final class AppModel {
         vaultState = .open
         selectedBookingID = bookings.first?.id
         startAutoSync()
+        bookDueSavingsInterest()
         reconcileEnableBankingKey()
         writeSuggestionEvalIfAsked()
         // portal sessions of logins deleted while locked or not yet removed (#3001)
@@ -2447,6 +2476,7 @@ public final class AppModel {
         accountsLoaded = false
         groups = []; userGroups = []; accountsByID = [:]; accountMarkers = [:]; bookings = []; categories = []; categoryTree = []; rules = []; tags = []; suspendsFilterReloads = true; tagFilter = BookingTagFilter(); suspendsFilterReloads = false; showTagFilter = false; showTagManager = false; tagDraft = TagDraft(); connections = []; settings = []
         stickyBookingID = nil; heldBookings = [:]
+        historyCreditSnapshot = nil
         page = nil; listBalances = ListBalances(); dashboard = nil; merchantStats = nil; merchantAccountStats = nil; categorySuggestion = nil; listSuggestions = [:]; logoCache = [:]; institutionLogoCache = [:]
     }
 

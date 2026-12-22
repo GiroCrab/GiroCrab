@@ -735,20 +735,18 @@ impl BookingFinisher {
         // transfer wording in the booking text (MoneyMoney types internal transfers
         // "Umbuchung", comdirect "Übertrag / Überweisung") — only apply to bookings
         // the user has not categorised and that `classify()` did not already see as
-        // investment / perk: an explicit category ("Sonstige Einnahmen" on a child's
+        // investment: an explicit category ("Sonstige Einnahmen" on a child's
         // account) or an ETF savings plan on a depot settlement account must keep its
         // flow (Issue #94).
         let own_transfer = transfer_category
-            || (category_id.is_none()
-                && !matches!(flow, FlowKind::Investment | FlowKind::Perk)
-                && {
-                    // normalised only here: most entries are categorised
-                    let iban = normalize_iban(salary.iban);
-                    !iban.is_empty() && self.own_ibans.contains(&iban)
-                });
-        let pair = facts.pair.filter(|_| {
-            category_id.is_none() && !matches!(flow, FlowKind::Investment | FlowKind::Perk)
-        });
+            || (category_id.is_none() && flow != FlowKind::Investment && {
+                // normalised only here: most entries are categorised
+                let iban = normalize_iban(salary.iban);
+                !iban.is_empty() && self.own_ibans.contains(&iban)
+            });
+        let pair = facts
+            .pair
+            .filter(|_| category_id.is_none() && flow != FlowKind::Investment);
         if own_transfer || pair.is_some() {
             flow = FlowKind::Transfer;
             transfer_reason = if transfer_category {
@@ -840,7 +838,7 @@ impl Vault {
             None
         };
         let mut wh: Vec<String> = vec![LIVE_BOOKINGS_SQL.into()];
-        if filter.exclude_archived_accounts {
+        if filter.exclude_archived_accounts && filter.account_ids.is_empty() {
             wh.push("a.archived_unix IS NULL".into());
         }
         let mut args: Vec<Box<dyn ToSql>> = vec![];
@@ -856,6 +854,11 @@ impl Vault {
                 })
                 .collect();
             let mut clause = format!("t.account_id IN ({})", ph.join(","));
+            if filter.exclude_archived_accounts {
+                // Only direct selections may include archived owners. Capture the predicate
+                // before loan references and manual links widen the account scope (#3485).
+                wh.push(format!("(a.archived_unix IS NULL OR {clause})"));
+            }
             // Loan view: also surface bookings of other accounts (e.g. the Girokonto's
             // monthly "Zins / Tilgung" debits) that reference the loan's IBAN / account number.
             // Only for loans without bookings of their own (#1783): a loan whose bank delivers
@@ -1520,8 +1523,8 @@ pub(crate) fn filters_by_class(filter: &BookingFilter) -> bool {
 fn keeps(filter: &BookingFilter, flow: FlowKind, merchant: &str) -> bool {
     let in_scope = match filter.scope {
         BookingScope::All => true,
-        BookingScope::Everyday => !matches!(flow, FlowKind::Investment | FlowKind::Perk),
-        BookingScope::Investments => matches!(flow, FlowKind::Investment | FlowKind::Perk),
+        BookingScope::Everyday => flow != FlowKind::Investment,
+        BookingScope::Investments => flow == FlowKind::Investment,
     };
     // Detected own transfers are no open work for "Ohne Kategorie" (#302).
     let hidden_transfer = filter.uncategorized_only && flow == FlowKind::Transfer;
@@ -2122,7 +2125,6 @@ struct PageSums {
     expense: i64,
     consumption: i64,
     investment: i64,
-    perk: i64,
     flow: SelectionFlow,
 }
 
@@ -2138,7 +2140,6 @@ impl PageSums {
         match flow {
             FlowKind::Consumption => self.consumption += share,
             FlowKind::Investment => self.investment += share,
-            FlowKind::Perk => self.perk += share,
             _ => {}
         }
         self.flow.add(flow, share);
@@ -2152,7 +2153,6 @@ impl PageSums {
             expense_cents: self.expense,
             consumption_cents: self.consumption,
             investment_cents: self.investment,
-            perk_cents: self.perk,
             flow: self.flow,
             running_balances: Vec::new(),
             day_balances: Vec::new(),
@@ -3416,6 +3416,45 @@ mod paging_tests {
         assert!(hidden.transactions.iter().all(|b| b.account_id != checking));
         assert!(hidden.total_count < included.total_count);
         assert_eq!(v.count_transactions(filter).unwrap(), hidden.total_count);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn archived_export_keeps_only_explicitly_selected_archived_owners() {
+        let (v, p) = demo();
+        let accounts = v.list_accounts().unwrap();
+        let id = |name: &str| accounts.iter().find(|a| a.name == name).unwrap().id;
+        let checking = id("Musterbank Girokonto");
+        let card = id("Visa Gold Kreditkarte");
+        let loan = id("Immobilien-Darlehen");
+        v.set_account_archived(checking, true).unwrap();
+        v.set_account_archived(card, true).unwrap();
+
+        // The loan also matches instalments owned by the unselected checking account.
+        let mut filter = BookingFilter {
+            account_ids: vec![loan, card],
+            ..Default::default()
+        };
+        let all = v.list_transactions(filter.clone()).unwrap();
+        assert!(all.transactions.iter().any(|b| b.account_id == checking));
+        let selected = all
+            .transactions
+            .iter()
+            .filter(|b| b.account_id == card)
+            .count();
+        assert!(selected > 0);
+
+        filter.exclude_archived_accounts = true;
+        let page = v.list_transactions(filter.clone()).unwrap();
+        assert_eq!(
+            page.transactions
+                .iter()
+                .filter(|b| b.account_id == card)
+                .count(),
+            selected
+        );
+        assert!(page.transactions.iter().all(|b| b.account_id != checking));
+        assert_eq!(v.count_transactions(filter).unwrap(), page.total_count);
         let _ = std::fs::remove_file(p);
     }
 
@@ -5146,7 +5185,6 @@ mod list_cache_tests {
             "{filter:?}"
         );
         assert_eq!(light.investment_cents, full.investment_cents, "{filter:?}");
-        assert_eq!(light.perk_cents, full.perk_cents, "{filter:?}");
         let flows = |p: &BookingPage| p.transactions.iter().map(|b| b.flow).collect::<Vec<_>>();
         assert_eq!(flows(&light), flows(&full), "{filter:?}");
         let shown = |p: &BookingPage| {
@@ -6411,9 +6449,9 @@ mod list_cache_tests {
         assert!(!Arc::ptr_eq(&before, &after));
         assert!(Arc::ptr_eq(&before[&id].merchant, &after[&id].merchant));
         for (column, value, flow) in [
+            ("counterparty", "Umbuchung", FlowKind::Transfer),
             ("booking_text", "Darlehen", FlowKind::Loan),
             ("purpose", "Sparplan", FlowKind::Investment),
-            ("counterparty", "Saveback", FlowKind::Perk),
         ] {
             db.execute(
                 &format!("UPDATE transactions SET {column}=?1 WHERE id=?2"),

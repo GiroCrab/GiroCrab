@@ -73,6 +73,18 @@ class VaultUnlocker(
     private val setupTitle: String = "GiroCrab einrichten",
     private val setupSubtitle: String = "Bestätige deine Identität, um den Tresor anzulegen",
 ) {
+    companion object {
+        /**
+         * Whether a device-wrapped vault key or a non-empty vault database already exists on this
+         * device. Checked at cold launch so users who have set up or imported a vault land directly
+         * on the biometric lock screen instead of the demo app.
+         */
+        fun hasLocalVault(filesDir: File, opener: NativeVaultOpener = NativeVaultOpener()): Boolean {
+            val keyFile = VaultKeyStore.defaultFile(filesDir)
+            val vaultFile = File(opener.defaultVaultPath(filesDir))
+            return (keyFile.isFile && keyFile.length() > 0L) || (vaultFile.isFile && vaultFile.length() > 0L)
+        }
+    }
     /** A second request while a prompt is open must not stack a second prompt. */
     private var prompting = false
 
@@ -268,6 +280,10 @@ class VaultUnlocker(
                 onResult(UnlockResult.Unavailable)
                 return
             }
+            // Wie im Apple-Client (`AppModel.swift`): neuer Tresor bekommt sofort den deutschen
+            // Starter-Kategoriebaum samt Starter-Regeln (`seed_starter_categories`, No-Op falls
+            // bereits Kategorien existieren).
+            runCatching { vault.seedStarterCategories() }
             // Der Schlüssel existiert nur bei diesem einen Anlege-Vorgang roh (#1472). Er wird
             // Base64-kodiert genau einmal an die UI gegeben und danach wie jeder Rohschlüssel
             // überschrieben. Die UI zeigt ihn in einem nicht wegklickbaren Dialog zum Sichern.

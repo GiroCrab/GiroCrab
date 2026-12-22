@@ -478,6 +478,8 @@ fun PaymentsScreen(
     onDismissTransfer: () -> Unit = {},
     onScanQr: (((String) -> Unit) -> Unit)? = null,
     onPasteClipboard: () -> String? = { null },
+    onIgnoreRecurring: (String) -> Unit = {},
+    onResetRecurring: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     today: LocalDate = LocalDate.now(),
 ) {
@@ -576,7 +578,7 @@ fun PaymentsScreen(
                     TARGET_PLANNED -> PlannedTab(state, today, masked)
                     TARGET_DIRECT_DEBITS -> DirectDebitsTab(state, today, masked)
                     TARGET_STANDING_ORDERS -> StandingOrdersTab(state, today, masked)
-                    else -> SubscriptionsTab(state, masked)
+                    else -> SubscriptionsTab(state, masked, onIgnoreRecurring, onResetRecurring)
                 }
             }
         }
@@ -1289,7 +1291,12 @@ private fun TransferHome(onNew: () -> Unit, onQuickFill: () -> Unit) {
 }
 
 @Composable
-private fun SubscriptionsTab(state: AppUiState, masked: Boolean) {
+private fun SubscriptionsTab(
+    state: AppUiState,
+    masked: Boolean,
+    onIgnore: (String) -> Unit,
+    onReset: (String) -> Unit,
+) {
     val series = state.recurring.sortedBy { it.nextDue }
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -1338,6 +1345,12 @@ private fun SubscriptionsTab(state: AppUiState, masked: Boolean) {
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.outline,
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { onIgnore(r.seriesKey) }) { Text("Nicht wiederkehrend") }
+                        if (r.source == "MANUAL") {
+                            TextButton(onClick = { onReset(r.seriesKey) }) { Text("Automatisch erkennen") }
+                        }
+                    }
                 }
             }
         }

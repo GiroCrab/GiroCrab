@@ -128,7 +128,7 @@ impl Vault {
     }
 
     /// Re-evaluates automatic assignments previously made by the edited rule.
-    fn refresh_rule_categories(
+    pub(crate) fn refresh_rule_categories(
         conn: &Connection,
         rules: &[Rule],
         rule_id: i64,

@@ -207,6 +207,17 @@
         }
       }
     },
+    "%@ bei %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ at %2$@"
+          }
+        }
+      }
+    },
     "%@ beibehalten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1929,6 +1940,17 @@
         }
       }
     },
+    "%lld Zinsgutschrift(en) gebucht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld interest credit(s) booked"
+          }
+        }
+      }
+    },
     "%lld abgerufen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2599,47 +2621,6 @@
         }
       }
     },
-    "%u Ausführungen" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%u Ausführung"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%u Ausführungen"
-                }
-              }
-            }
-          }
-        },
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%u execution"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%u executions"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "%u Bankzugänge angelegt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3230,28 +3211,6 @@
         }
       }
     },
-    "%u× gutgeschrieben" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%u× credited"
-          }
-        }
-      }
-    },
-    "%u× investiert" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%u× invested"
-          }
-        }
-      }
-    },
     "(%lld)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3292,6 +3251,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "(by hand)"
+          }
+        }
+      }
+    },
+    "+ %lld weitere" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "+ %lld more"
           }
         }
       }
@@ -3374,17 +3344,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "1"
-          }
-        }
-      }
-    },
-    "1 % Saveback" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "1% Saveback"
           }
         }
       }
@@ -6044,6 +6003,17 @@
         }
       }
     },
+    "Amazon Visa: Verbraucht statt Kontostand anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Amazon Visa: Show used credit instead of account balance"
+          }
+        }
+      }
+    },
     "Amazon hat eine unerwartete Antwort geliefert." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6314,13 +6284,13 @@
         }
       }
     },
-    "Anfangssaldo und Endsaldo stehen immer im Kopf." : {
+    "Anfangs- und Endsaldo" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Opening and closing balances always appear in the header."
+            "value" : "Opening and closing balance"
           }
         }
       }
@@ -7133,6 +7103,17 @@
         }
       }
     },
+    "Artikel" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Items"
+          }
+        }
+      }
+    },
     "Artikel einklappen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7305,17 +7286,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "What lies beneath this report is captured, including open dialogs. If the problem is elsewhere, go there with “Capture Another View …”. A new capture discards the markings, as the content may have moved."
-          }
-        }
-      }
-    },
-    "Aufgerundete Cent-Beträge jeder Kartenzahlung, monatlich investiert." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rounded-up cents from every card payment, invested monthly."
           }
         }
       }
@@ -8639,6 +8609,17 @@
         }
       }
     },
+    "Bankdaten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bank data"
+          }
+        }
+      }
+    },
     "Banken" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8969,6 +8950,16 @@
         }
       }
     },
+    "Beanspruchten Kreditrahmen anzeigen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show used credit"
+          }
+        }
+      }
+    },
     "Bearbeiten / Details" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -9086,6 +9077,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Start"
+          }
+        }
+      }
+    },
+    "Bei %@ bisher" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "So far at %@"
           }
         }
       }
@@ -9482,6 +9484,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Document matched: %@"
+          }
+        }
+      }
+    },
+    "Beleg öffnen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open receipt"
           }
         }
       }
@@ -10553,6 +10566,17 @@
         }
       }
     },
+    "Bisher gutgeschrieben" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credited so far"
+          }
+        }
+      }
+    },
     "Bitcoin Core (eigener Knoten)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11022,17 +11046,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Hides the KPIs (Consumption, Invested, Income, Open Fixed Costs) and the cash flow card above the booking list. The header chart has its own \"Show Chart\" switch. Budgets are independent and have their own switch too. Also available in the View menu."
-          }
-        }
-      }
-    },
-    "Bonus auf Kartenzahlungen, automatisch in den Sparplan investiert." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bonus on card payments, automatically invested in your savings plan."
           }
         }
       }
@@ -13770,6 +13783,28 @@
         }
       }
     },
+    "Detailgrad" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Level of detail"
+          }
+        }
+      }
+    },
+    "Detailgrad: Einfach / Erweitert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Level of detail: Simple / Advanced"
+          }
+        }
+      }
+    },
     "Details" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14410,6 +14445,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The group is empty."
+          }
+        }
+      }
+    },
+    "Die Gutschrift erfolgt am Monats-, Quartals- bzw. Jahresende. Bereits gebuchte Zinsen bleiben unverändert; der Zinseszins wird mit jedem Saldo automatisch berücksichtigt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The credit is booked at the end of the month, quarter or year. Interest already booked stays unchanged; compound interest is included automatically with every balance."
           }
         }
       }
@@ -16818,6 +16864,28 @@
         }
       }
     },
+    "Einfach" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Simple"
+          }
+        }
+      }
+    },
+    "Einfach zeigt im Inspektor Kopf, Aktionen und eine Zeile je Angabe. Erweitert zeigt alle Abschnitte und lässt sich mit „Anpassen“ ordnen. Der Schalter im Kopf des Inspektors ändert dieselbe Einstellung." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Simple shows the head, the actions and one line per item in the inspector. Advanced shows every section and can be arranged with “Customize”. The switch at the top of the inspector changes the same setting."
+          }
+        }
+      }
+    },
     "Einfügen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17823,6 +17891,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Recognises the merchant of a booking from its counterparty and purpose and shows its name and signet. When off, bookings show their counterparty (without one, the start of the purpose) without a merchant name or logo. What counts as consumption, investment or a recurring payment does not change."
+          }
+        }
+      }
+    },
+    "Ermitteln" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Look up"
           }
         }
       }
@@ -19994,6 +20073,17 @@
         }
       }
     },
+    "Gefunden wurde %@. Gespeichert wird erst mit „Speichern“." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Found %@. Nothing is stored until you save."
+          }
+        }
+      }
+    },
     "Gefundene Dateien werden geprüft …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21770,6 +21860,28 @@
         }
       }
     },
+    "Gutgeschrieben" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credited"
+          }
+        }
+      }
+    },
+    "Gutgeschrieben: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credited: %@"
+          }
+        }
+      }
+    },
     "Gutschein" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21777,6 +21889,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Voucher"
+          }
+        }
+      }
+    },
+    "Gutschrift" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credit"
           }
         }
       }
@@ -22019,6 +22142,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Help & FAQ"
+          }
+        }
+      }
+    },
+    "Hinterlegen Sie Zinssatz und Gutschrift-Intervall – GiroCrab berechnet die Zinsen taggenau und bucht sie automatisch." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter the interest rate and credit interval – GiroCrab calculates the interest by the day and books it automatically."
           }
         }
       }
@@ -23787,6 +23921,17 @@
         }
       }
     },
+    "Jetzt buchen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Book now"
+          }
+        }
+      }
+    },
     "Jetzt in „%@“" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25305,6 +25450,17 @@
         }
       }
     },
+    "Keine Zinsen fällig" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No interest due"
+          }
+        }
+      }
+    },
     "Keine bewerteten Positionen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25538,17 +25694,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cinema"
-          }
-        }
-      }
-    },
-    "Klassifizierung bearbeiten" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Edit classification"
           }
         }
       }
@@ -25978,6 +26123,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fetch accounts and depot"
+          }
+        }
+      }
+    },
+    "Konten und Kategorien" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accounts and Categories"
           }
         }
       }
@@ -27497,6 +27653,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show Latest Transaction"
+          }
+        }
+      }
+    },
+    "Letzte Gutschrift" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Last credit"
           }
         }
       }
@@ -31502,6 +31669,17 @@
         }
       }
     },
+    "Nominaler Jahreszins. GiroCrab rechnet taggenau (actual/365) auf den jeweiligen Saldo." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nominal annual rate. GiroCrab calculates by the day (actual/365) on the respective balance."
+          }
+        }
+      }
+    },
     "Normale Überweisung" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32094,6 +32272,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Next Transaction"
+          }
+        }
+      }
+    },
+    "Nächste Gutschrift" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Next credit"
           }
         }
       }
@@ -33200,17 +33389,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Over FinTS, only PDF statements are fetched, and only if the bank offers them over FinTS: during sync for accounts that have “Fetch statements automatically when syncing” switched on under “Documents”, otherwise with “Fetch statements” in the same place. GiroCrab does not fetch Postbox documents such as securities or income statements over FinTS."
-          }
-        }
-      }
-    },
-    "Perk" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Perk"
           }
         }
       }
@@ -35016,17 +35194,6 @@
         }
       }
     },
-    "Round up" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Round up"
-          }
-        }
-      }
-    },
     "Ruft die Kontostände im gewählten Abstand ab, solange GiroCrab läuft und der Tresor entsperrt ist. Bei gesperrtem Tresor wird der Abruf übersprungen und nach dem Entsperren nachgeholt. Es werden nur Zugänge mit gespeicherter PIN oder gültiger Freigabe abgerufen, nie mit einem Anmeldedialog." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35519,17 +35686,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Collection"
-          }
-        }
-      }
-    },
-    "Saveback (1 %)" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Saveback (1%)"
           }
         }
       }
@@ -36037,6 +36193,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Since Last Salary"
+          }
+        }
+      }
+    },
+    "Seit letzter Gutschrift" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Since the last credit"
           }
         }
       }
@@ -36628,13 +36795,13 @@
         }
       }
     },
-    "Sparpläne & Perks" : {
+    "Sparpläne & Investitionen" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Savings Plans & Perks"
+            "value" : "Savings Plans & Investments"
           }
         }
       }
@@ -36877,6 +37044,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Stable"
+          }
+        }
+      }
+    },
+    "Stammdaten bearbeiten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit master data"
           }
         }
       }
@@ -37707,6 +37885,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Search rule"
+          }
+        }
+      }
+    },
+    "Sucht das Symbol zur ISIN bei OpenFIGI (Bloomberg) und prüft es bei Yahoo Finance. Gesendet werden die ISIN und der gefundene Ticker, keine Beträge oder Bestände." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Looks up the symbol for the ISIN at OpenFIGI (Bloomberg) and checks it at Yahoo Finance. Sent are the ISIN and the ticker found, no amounts or holdings."
           }
         }
       }
@@ -38900,6 +39089,39 @@
         }
       }
     },
+    "Tickersymbol" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ticker symbol"
+          }
+        }
+      }
+    },
+    "Tickersymbol ersetzen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replace ticker symbol?"
+          }
+        }
+      }
+    },
+    "Tickersymbol kopieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy ticker symbol"
+          }
+        }
+      }
+    },
     "Tickets" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -38940,17 +39162,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Principal portion"
-          }
-        }
-      }
-    },
-    "Trade Republic Perks" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Trade Republic Perks"
           }
         }
       }
@@ -40283,6 +40494,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Connections via %@ are locked because this version contains a security vulnerability or a serious bug in bank access. Your data stays readable."
+          }
+        }
+      }
+    },
+    "Verbraucht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Used"
           }
         }
       }
@@ -43110,6 +43332,17 @@
         }
       }
     },
+    "Zahlungsansicht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Payment View"
+          }
+        }
+      }
+    },
     "Zahlungsart" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43227,6 +43460,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shows the category in every transaction row. When off, it only appears in the transaction's details. An account's menu can also hide it for that account only."
+          }
+        }
+      }
+    },
+    "Zeigt in der Seitenleiste, im Kontokopf, in aktuellen Summen und im heutigen Saldoverlauf den verbrauchten Betrag einschließlich Vormerkungen. Gebuchte Salden, frühere Saldenverläufe und Auswertungen bleiben unverändert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows used Amazon Visa credit including authorizations in the sidebar, account header, current totals and today's balance history. Booked balances, past balance history and statistics remain unchanged."
           }
         }
       }
@@ -43502,6 +43746,94 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Interest"
+          }
+        }
+      }
+    },
+    "Zinsen ab" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interest from"
+          }
+        }
+      }
+    },
+    "Zinsen automatisch berechnen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Calculate interest automatically"
+          }
+        }
+      }
+    },
+    "Zinsen automatisch berechnen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Calculate interest automatically…"
+          }
+        }
+      }
+    },
+    "Zinsen automatisch gutschreiben" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Credit interest automatically"
+          }
+        }
+      }
+    },
+    "Zinsen bearbeiten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit interest"
+          }
+        }
+      }
+    },
+    "Zinsen bearbeiten …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit interest…"
+          }
+        }
+      }
+    },
+    "Zinsen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interest…"
+          }
+        }
+      }
+    },
+    "Zinssatz p. a. in %" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interest rate p.a. in %"
           }
         }
       }
@@ -44484,17 +44816,6 @@
         }
       }
     },
-    "diesen Monat %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "this month %@"
-          }
-        }
-      }
-    },
     "enablebanking.com/cp/applications öffnen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45297,6 +45618,17 @@
         }
       }
     },
+    "z. B. 3,5" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "e.g. 3.5"
+          }
+        }
+      }
+    },
     "z. B. 30.000,00" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45315,6 +45647,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "e.g. 4.99"
+          }
+        }
+      }
+    },
+    "z. B. 4I1.DE, leer = keins" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "e.g. 4I1.DE, empty = none"
           }
         }
       }

@@ -371,6 +371,29 @@ fn dismiss_possible_duplicate(v: &Vault, a: &Value) -> R {
     })
 }
 
+/// Automatic interest (#1785, SavingsInterest.qml): `vault_identity` binds the write to the vault on
+/// screen, an account id of another vault never gets terms or a credit.
+fn update_savings_setup(v: &Vault, a: &Value) -> R {
+    let identity: String = arg(a, "vault_identity")?;
+    let account: i64 = arg(a, "account_id")?;
+    let setup = arg(a, "setup")?;
+    with_pinned_vault(v, &identity, || {
+        v.update_savings_setup(account, setup)
+            .map_err(|e| e.to_string())?;
+        ok(())
+    })
+}
+
+/// Books the due interest credits of `account_id` (null: every savings account); returns their number.
+fn book_savings_interest(v: &Vault, a: &Value) -> R {
+    let identity: String = arg(a, "vault_identity")?;
+    let account: Option<i64> = arg(a, "account_id")?;
+    with_pinned_vault(v, &identity, || {
+        ok(v.book_savings_interest(account)
+            .map_err(|e| e.to_string())?)
+    })
+}
+
 /// Folders of the Postfach browser (#2379): one per download, in the temp dir, mode 0700.
 const POSTBOX_DIR_PREFIX: &str = "girocrab-postbox-";
 /// Largest download read (the core refuses documents above its own limit).
@@ -992,6 +1015,9 @@ fn call(method: &str, a: &Value) -> R {
         // Konten › „Mögliche Doppel …“ (#1497, #2576)
         "merge_possible_duplicate" => merge_possible_duplicate(&*vault()?, a),
         "dismiss_possible_duplicate" => dismiss_possible_duplicate(&*vault()?, a),
+        // automatic interest of offline savings accounts (#1785)
+        "update_savings_setup" => update_savings_setup(&*vault()?, a),
+        "book_savings_interest" => book_savings_interest(&*vault()?, a),
         // catalog / directory (free functions of the core)
         "bank_catalog" => ok(girocrab_core::bank_catalog()),
         "fints_presets" => ok(girocrab_core::connectors::fints_presets::fints_presets()),
@@ -2350,6 +2376,7 @@ vault_methods! {
     fints_product_id_mode() set_fints_product_id_mode(mode) fints_product_id_source()
     list_holdings(account_id) balance_history(account_ids, days)
     balance_history_aggregate(account_ids, days)
+    balance_history_with_visa(account_ids, days, aggregate)
     // ConnectionEditSheet › „Dokumente neu einsortieren …“ (AppModel+Documents.swift)
     resort_portal_documents(connection_id)
     // DepotPositionsTable › „Einstandskurs bearbeiten …“ (#1987)
@@ -2489,6 +2516,8 @@ vault_methods! {
     correct_offline_balance(account_id, target_cents)
     // Offline-Darlehen mit manueller Tilgung (#1981)
     create_offline_loan(name, currency, original_cents, remaining_cents)
+    // Tagesgeldzinsen (#1785)
+    list_savings_accounts()
     mirror_offline_loan_payment(booking_id, account_id, principal_cents)
     // --- Geplante Zahlungen (AppModel+Planned, PlannedPaymentsView) ---
     list_planned_payments(from, to, account_ids) planned_payment_totals(from, to, account_ids)
@@ -4978,6 +5007,43 @@ mod tests {
             call("delete_bookings", json!({ "booking_ids": ids })),
             json!(0)
         );
+        drop(v);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Tagesgeldzinsen (#1785, SavingsInterest.qml): the demo account's terms, a change of them and
+    /// the idempotent booking; without the vault's pin nothing is written.
+    #[test]
+    fn savings_interest_calls() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let path =
+            std::env::temp_dir().join(format!("girocrab-savings-{}.girocrab", std::process::id()));
+        let v = Vault::open(path.display().to_string(), vec![7; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let list = || {
+            dispatch_vault(&v, "list_savings_accounts", &json!({}))
+                .unwrap()
+                .unwrap()
+        };
+        let before = list();
+        assert_eq!(before[0]["setup"]["interval"], json!("Monthly"));
+        assert!(before[0]["status"]["credited_cents"].as_i64().unwrap() > 0);
+        let id = before[0]["account_id"].clone();
+        let setup = json!({ "rate_ppm": 35_000, "interval": "Quarterly",
+                            "start_date": before[0]["setup"]["start_date"] });
+
+        let stale = json!({ "vault_identity": "x", "account_id": id, "setup": setup });
+        assert!(super::update_savings_setup(&v, &stale).is_err());
+        assert!(super::book_savings_interest(&v, &stale).is_err());
+        assert_eq!(list(), before);
+
+        let identity = super::pin_refund_target(&v);
+        let args = json!({ "vault_identity": identity, "account_id": id, "setup": setup });
+        super::update_savings_setup(&v, &args).unwrap();
+        assert_eq!(list()[0]["setup"], setup);
+        super::book_savings_interest(&v, &args).unwrap();
+        let all = json!({ "vault_identity": identity, "account_id": null });
+        assert_eq!(super::book_savings_interest(&v, &all).unwrap(), json!(0));
         drop(v);
         let _ = std::fs::remove_file(&path);
     }

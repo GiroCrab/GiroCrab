@@ -77,6 +77,7 @@ fn order_name(seg_id: &str) -> &'static str {
         "HKKKU" | "DKKKU" => tr("Kartenumsätze"),
         "HKWPD" => tr("Depotbestand"),
         "HKCDB" => tr("Daueraufträge"),
+        "HKCSB" => tr("Terminüberweisungen"),
         "HKEKA" | "HKEKP" | "HKKAU" => tr("Kontoauszüge"),
         _ => tr("diesen Auftrag"),
     }
@@ -625,7 +626,6 @@ impl FinTsConnector {
 
     pub(super) async fn sync_dialog(&mut self, ctx: &ConnectContext) -> CoreResult<()> {
         self.reset_dialog();
-        let opened_with = self.st.system_id.clone();
         let payload = vec![
             self.hkidn(ctx, 3),
             self.hkvvb(4),
@@ -639,37 +639,11 @@ impl FinTsConnector {
         }
         reply.check()?;
         self.learn_bpd(&reply);
-        // The system ID from HISYN is for the next dialog: HKTAB and HKEND keep the one this
-        // dialog was opened with. A Sparkasse refused an HKTAB that carried the new one with
-        // 9010 "Bankreferenz/Dialog-ID ist nicht gültig" (#2048).
-        let assigned = std::mem::replace(&mut self.st.system_id, opened_with);
-        // Optional: TAN media list (needed by some banks for HKTAN).
-        let tab_v = self.version("HKTAB");
-        if self.bank_supports("HKTAB")
-            && let Ok(r) = self
-                .send(
-                    ctx,
-                    vec![
-                        SegmentBuilder::new("HKTAB", 3, tab_v)
-                            .raw("0")
-                            .raw("A")
-                            .build(),
-                    ],
-                    "999",
-                    None,
-                )
-                .await
-        {
-            self.learn_bpd(&r);
-            // a lock reported only here: neither HKEND nor the login may follow (both carry
-            // the PIN); the system ID from HISYN stays valid
-            if let Some(e) = self.refused_login(&r) {
-                self.st.system_id = assigned;
-                return Err(e);
-            }
-        }
+        // The dialog ends with the system ID from HISYN: the Deutsche Bank refuses an HKEND that
+        // carries the one the dialog was opened with (9210 "Kundensystem-ID ungültig", #3412),
+        // Sparkassen and the Deutsche Bank take the new one. Nothing else goes out here: no bank
+        // took an HKTAB in this dialog, with either ID (#2048, #2084, #3412).
         self.end_dialog(ctx, "999").await;
-        self.st.system_id = assigned;
         if self.st.system_id.is_empty() {
             return Err(CoreError::protocol(
                 "bank did not assign a customer system ID (HISYN)",

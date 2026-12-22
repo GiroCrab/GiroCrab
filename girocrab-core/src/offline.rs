@@ -428,6 +428,18 @@ impl Vault {
                 )?;
                 amount_changed = changed;
                 date_changed = tx.query_row("SELECT booking_date != ?2 OR COALESCE(value_date,'') != ?2 FROM transactions WHERE id=?1", params![id,date], |r| r.get(0))?;
+                if date_changed {
+                    let external_id: String = tx.query_row(
+                        "SELECT external_id FROM transactions WHERE id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )?;
+                    if external_id.starts_with("savings-interest-") {
+                        return Err(CoreError::invalid(tr(
+                            "Das Datum einer Zinsgutschrift lässt sich nicht ändern.",
+                        )));
+                    }
+                }
                 if amount_changed && has_splits && splits.as_ref().is_none_or(Vec::is_empty) {
                     return Err(CoreError::invalid(tr(
                         "Bitte passen Sie die Aufteilung zusammen mit dem Buchungsbetrag an.",

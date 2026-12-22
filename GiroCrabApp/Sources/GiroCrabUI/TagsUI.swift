@@ -316,6 +316,8 @@ struct TagsCard: View {
             claimFocus()
         }
         .onChange(of: model.pendingTagFocus) { _, _ in claimFocus() }
+        // a row of the simple inspector mounts this card only when it opens for the request
+        .onAppear { claimFocus() }
     }
 
     private var removeFromPalette: ((Int64) -> Void)? {
@@ -450,7 +452,7 @@ struct TagOverflowBadge: View {
     #endif
 
     var body: some View {
-        let badge = Text("+\(tags.count - 2)").appFont(.caption2).foregroundStyle(Theme.secondary)
+        let badge = Text("+\(tags.count - 2)").appFont(.caption2).foregroundStyle(RowText.symbol)
         #if os(macOS)
         badge
             .padding(.horizontal, 2)

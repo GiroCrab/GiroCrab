@@ -20,6 +20,7 @@ extension AppModel {
         let all = Perf.signposter.beginInterval("reloadAll")
         defer { Perf.signposter.endInterval("reloadAll", all) }
         reloadAccounts()
+        reloadSecuritySymbols()
         refreshSidebarCounts()
         refreshSalaryCycle()
         refreshRecurring()
@@ -46,6 +47,7 @@ extension AppModel {
         assetClassificationVersion += 1
         merchantSettingsRevision += 1
         reloadAccounts()
+        reloadSecuritySymbols()
         refreshSidebarCounts()
         mirrorDocumentsIfEnabled()
         reloadRules()
@@ -1290,21 +1292,32 @@ extension AppModel {
         settlePendingSelectionLoad()
         guard let vault else { return }
         let (ids, days, aggregate) = historyRequest
+        let credit = historyCreditContext(for: ids)
         let (from, to) = periodRange
         runCore {
-            let pts = aggregate
-                ? try vault.balanceHistoryAggregate(accountIds: ids, days: days)
-                : try vault.balanceHistory(accountIds: ids, days: days)
-            publishHistory(pts, accounts: ids, from: from, to: to)
+            let pts = try vault.balanceHistoryWithVisa(accountIds: ids, days: days, aggregate: aggregate)
+            publishHistory(pts, accounts: ids, from: from, to: to, credit: credit)
         }
     }
 
     /// The chart's points and their currency change together: the currency is that of the series
     /// the core returned for `ids` (one account its own, several the EUR sum), never that of a
     /// selection whose points are still loading (#2781).
-    func publishHistory(_ points: [DailyBalance], accounts ids: [Int64], from: String?, to: String?) {
-        history = Self.trimmedHistory(points, from: from, to: to)
-        historyCurrency = sumCurrency(forAccounts: ids)
+    func publishHistory(_ response: BalanceHistoryWithVisa, accounts ids: [Int64], from: String?, to: String?,
+                        credit: UsedCreditDisplay.HistorySnapshot? = nil) {
+        history = Self.trimmedHistory(response.points, from: from, to: to)
+        historyCurrency = credit?.currency ?? sumCurrency(forAccounts: ids)
+        // If the account metadata changed while the Core query ran, do not apply its old data.
+        if let credit, credit == historyCreditContext(for: historyRequest.ids) {
+            historyCreditSnapshot = .init(context: credit, core: response)
+        } else {
+            historyCreditSnapshot = nil
+        }
+    }
+
+    func historyCreditContext(for ids: [Int64]) -> UsedCreditDisplay.HistorySnapshot {
+        UsedCreditDisplay.HistorySnapshot(ids: ids, currency: sumCurrency(forAccounts: ids),
+                                          date: DateText.iso(Date()), accounts: allAccounts)
     }
 
     /// Accounts, day count and aggregate flag of the balance chart for the current selection and period.
@@ -1789,15 +1802,15 @@ extension AppModel {
 
     /// The accounts „Alle Konten“ and „Ohne Kategorie“ list and count: the chosen ones; with none chosen, while
     /// the sidebar hides archived accounts (switched off, no longer fetched), only the active ones (#2317, #3378).
-    /// Empty = all accounts, as before, also when every account is archived.
+    /// The core treats an empty ID list as all accounts, so keep the exclusion even when none are active (#3485).
     private func shownAccountScope(_ chosen: [Int64]) -> ([Int64], Bool) {
         guard chosen.isEmpty, !showArchivedAccounts, hasArchivedAccounts else { return (chosen, false) }
         let active = allAccounts.filter { !$0.isArchived }.map(\.id)
         // The owner check also excludes archived bookings matched through an active loan.
-        return (active, !active.isEmpty)
+        return (active, true)
     }
 
-    /// Everyday spending this month (never includes ETF plans / perks).
+    /// Everyday spending this month (never includes ETF plans or other investments).
     /// The tiles have no figures for the shown selection: it is loading, or its load failed
     /// (`selectionFlow` may still hold the previous selection's).
     var selectionFiguresMissing: Bool { isLoadingSelection || page == nil }
@@ -1882,6 +1895,49 @@ extension AppModel {
         let split = HeaderTotal.split(AllAccountsTotal.totals(of: allAccounts).map { ($0.currency, $0.cents) })
         guard split.currency == balanceCurrency, split.cents != hb.cents else { return nil }
         return split.cents
+    }
+
+    /// Display-only totals: the underlying headerBalance and Core sums stay booked.
+    private var displayHeaderAccounts: [Account] {
+        if case .userGroup(let uuid) = shownSelection {
+            return userGroupBalanceAccounts(uuid)
+        }
+        return headerTotalAccounts ?? []
+    }
+
+    func displayHeaderTotalSplit(showUsedCredit: Bool) -> HeaderTotal.Split? {
+        guard var split = headerTotalSplit else { return nil }
+        let accounts = displayHeaderAccounts
+        split.cents = UsedCreditDisplay.adjust(split.cents, currency: split.currency, accounts: accounts, enabled: showUsedCredit)
+        split.others = split.others.map { .init(currency: $0.currency,
+            cents: UsedCreditDisplay.adjust($0.cents, currency: $0.currency, accounts: accounts, enabled: showUsedCredit)) }
+        return split
+    }
+
+    func displayHeaderBalance(showUsedCredit: Bool) -> (label: String, cents: Int64)? {
+        guard let hb = headerBalance else { return nil }
+        guard !isOrderSelection else { return hb }
+        if let split = displayHeaderTotalSplit(showUsedCredit: showUsedCredit) { return (hb.label, split.cents) }
+        return (hb.label, UsedCreditDisplay.adjust(hb.cents, currency: balanceCurrency,
+                                                 accounts: displayHeaderAccounts, enabled: showUsedCredit))
+    }
+
+    func displayHeaderOverallTotal(showUsedCredit: Bool) -> Int64? {
+        switch shownSelection {
+        case .allAccounts, .none: break
+        default: return nil
+        }
+        guard !isOrderSelection, let hb = displayHeaderBalance(showUsedCredit: showUsedCredit) else { return nil }
+        let split = HeaderTotal.split(AllAccountsTotal.totals(of: allAccounts, showUsedCredit: showUsedCredit))
+        guard split.currency == balanceCurrency, split.cents != hb.cents else { return nil }
+        return split.cents
+    }
+
+    /// Only today's point can reflect today's authorizations; never rewrite past history.
+    func displayHistory(showUsedCredit: Bool) -> [DailyBalance] {
+        guard showUsedCredit, !selectionFiguresMissing, shownSelection == sidebarSelection,
+              let snapshot = historyCreditSnapshot else { return history }
+        return snapshot.display(history, current: historyCreditContext(for: historyAccountIDs(shownSelection)), enabled: showUsedCredit)
     }
 
     private var headerBalanceUnsplit: (label: String, cents: Int64)? {
@@ -2060,6 +2116,7 @@ extension AppModel {
 
     func rebuildAccountIndex() {
         reloadLoans()
+        reloadSavings()
         reloadAssets()
         reloadCryptoAccounts()
         reloadOfflineAccounts()

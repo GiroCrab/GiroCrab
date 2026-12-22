@@ -1,9 +1,9 @@
 //! MCP adapter for GiroCrab's local analysis interface (#136, PoC part 3).
 //!
 //! An MCP client starts `girocrab-mcp` and speaks JSON-RPC 2.0 over stdio, one
-//! message per line. Each tool call becomes one request on the socket the app
+//! message per line. Each tool call becomes one request on the socket or pipe the app
 //! serves (`docs/local-api.md`). This program never opens the vault: it only
-//! forwards, and whatever the socket refuses (locked, turned off, wrong key)
+//! forwards, and whatever the app refuses (locked, turned off, wrong key)
 //! comes back as a tool error the assistant can explain to the user.
 //!
 //! Read-only, except `set_category`, `set_tags`, `set_splits` and `create_rule`,
@@ -13,8 +13,7 @@
 //! `tools/list`, `tools/call`; notifications are accepted and ignored.
 
 use serde_json::{Map, Value, json};
-use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::os::unix::net::UnixStream;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -30,8 +29,8 @@ const STRUCTURED_FROM: &str = "2025-06-18";
 /// core's by a test.
 pub const API_VERSION: u32 = 1;
 /// `busy` or no answer (app at its connection limit, closing): tries after
-/// the first. Asking again is harmless: `busy` comes before the request is
-/// read, and the two edits are idempotent (a repeat reads `unchanged`).
+/// the first. A busy server hasn't read the request. After a lost reply,
+/// retry only reads and, on Unix, the two idempotent edits.
 const RETRIES: u32 = 3;
 const RETRY_WAIT: Duration = Duration::from_millis(250);
 /// One request on the socket, also while the app paces requests.
@@ -48,7 +47,7 @@ pub struct Config {
 pub fn no_token() -> String {
     format!(
         "No access key configured. Create one in GiroCrab ({SETTINGS}) and set \
-         GIROCRAB_API_TOKEN (or --token-file) in this program's configuration."
+         GIROCRAB_API_TOKEN in this program's configuration."
     )
 }
 
@@ -486,13 +485,17 @@ fn api_error(code: &str, message: &str) -> ToolError {
 
 /// Why one exchange brought no answer.
 enum NoAnswer {
+    /// No pipe instance was available. Nothing was sent, so a retry is safe.
+    #[cfg(windows)]
+    Busy,
     /// Closed or reset before an answer line: worth another try.
     Retry,
     /// Told to the user as it is (cannot connect, timeout, unreadable answer).
     Fail(ToolError),
 }
 
-fn connect_error(socket: &Path, e: std::io::Error) -> ToolError {
+#[cfg(unix)]
+fn connect_error(socket: &Path, e: io::Error) -> ToolError {
     let socket = socket.display();
     let (problem, text) = match e.kind() {
         ErrorKind::NotFound | ErrorKind::ConnectionRefused => (
@@ -525,19 +528,75 @@ fn connect_error(socket: &Path, e: std::io::Error) -> ToolError {
 /// One request on a fresh connection: the protocol keeps no state on a
 /// connection, and the app closes idle ones anyway. The answer is read even
 /// when the write failed, because the app answers `busy` without reading.
+#[cfg(unix)]
 fn exchange(socket: &Path, line: &str) -> Result<Value, NoAnswer> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
     let stream =
         UnixStream::connect(socket).map_err(|e| NoAnswer::Fail(connect_error(socket, e)))?;
     // Fails (EINVAL on macOS) only on a connection the app already closed:
     // the read below then returns at once.
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    let _ = writeln!(&stream, "{line}");
+    let _ = (&stream).write_all(line.as_bytes());
     let mut answer = String::new();
+    parse_answer(BufReader::new(&stream).read_line(&mut answer), &answer)
+}
+
+#[cfg(windows)]
+fn exchange(socket: &Path, line: &str) -> Result<Value, NoAnswer> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let fail = |_| NoAnswer::Fail(ToolError::other("Cannot open or verify the local pipe."));
+    if socket.as_os_str() != girocrab_pipe::name().map_err(fail)?.as_str() {
+        return Err(NoAnswer::Fail(ToolError::other(
+            "Only the local GiroCrab pipe for this user is allowed.",
+        )));
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(fail)?;
+    runtime.block_on(async {
+        // connect() verifies the server's SID before returning a writable pipe.
+        let mut pipe = girocrab_pipe::connect().map_err(|e| match e.kind() {
+            ErrorKind::WouldBlock => NoAnswer::Busy,
+            ErrorKind::NotFound => NoAnswer::Fail(ToolError::new(
+                Problem::Unreachable,
+                format!("GiroCrab is not reachable. Unlock it and check {SETTINGS}."),
+            )),
+            _ => fail(e),
+        })?;
+        let mut answer = String::new();
+        let read = tokio::time::timeout(IO_TIMEOUT, async {
+            // A busy server can answer before reading the request.
+            let _ = pipe.write_all(line.as_bytes()).await;
+            BufReader::new(pipe).read_line(&mut answer).await
+        })
+        .await
+        .unwrap_or_else(|_| Err(ErrorKind::TimedOut.into()));
+        parse_answer(read, &answer)
+    })
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn rejects_a_different_pipe_before_connecting() {
+    let mut adapter = Adapter::new(Config {
+        socket: PathBuf::from(r"\\.\pipe\unexpected"),
+        token: Ok("gcapi_test".into()),
+    });
+    let err = adapter.check().unwrap_err();
+    assert_eq!(err.problem, Problem::Other);
+    assert!(err.message.contains("Only the local GiroCrab pipe"));
+}
+
+fn parse_answer(read: io::Result<usize>, answer: &str) -> Result<Value, NoAnswer> {
     let fail = |text: String| NoAnswer::Fail(ToolError::other(text));
-    match BufReader::new(&stream).read_line(&mut answer) {
+    match read {
         Ok(n) if n > 0 => {
-            serde_json::from_str(&answer).map_err(|e| fail(format!("{UNREADABLE}: {e}")))
+            serde_json::from_str(answer).map_err(|e| fail(format!("{UNREADABLE}: {e}")))
         }
         Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
             Err(fail(format!(
@@ -668,8 +727,10 @@ impl Adapter {
         method: &str,
         params: Value,
     ) -> Result<Value, ToolError> {
-        let line = json!({ "v": API_VERSION, "token": token, "method": method, "params": params })
-            .to_string();
+        let mut line =
+            json!({ "v": API_VERSION, "token": token, "method": method, "params": params })
+                .to_string();
+        line.push('\n');
         let mut retries = RETRIES;
         loop {
             let refused = match exchange(&self.config.socket, &line) {
@@ -689,6 +750,8 @@ impl Adapter {
                     }
                 },
                 Ok(_) => return Err(ToolError::other(format!("{UNREADABLE}."))),
+                #[cfg(windows)]
+                Err(NoAnswer::Busy) => api_error("busy", ""),
                 Err(NoAnswer::Fail(e)) => return Err(e),
                 // The app may have stored it before the connection closed: sending a
                 // non-idempotent write again can duplicate or alter state (`busy` comes
@@ -699,7 +762,7 @@ impl Adapter {
                          been created. Check list_rules before trying again.",
                     ));
                 }
-                Err(NoAnswer::Retry) if non_idempotent_edit(method) => {
+                Err(NoAnswer::Retry) if cannot_replay_edit(method) => {
                     return Err(ToolError::other(
                         "GiroCrab closed the connection without an answer; the booking may \
                          already have been changed. Check list_transactions before trying again.",
@@ -725,11 +788,14 @@ fn creates(method: &str) -> bool {
         .any(|t| t.method == method && t.access == Access::Create)
 }
 
-/// Whether the socket method is a non-idempotent edit that must not be retried after EOF/reset.
-fn non_idempotent_edit(method: &str) -> bool {
-    TOOLS
-        .iter()
-        .any(|t| t.method == method && t.access == Access::EditNonIdempotent)
+/// After a dropped pipe, only reads can be replayed. Keep the existing Unix
+/// policy for idempotent edits.
+fn cannot_replay_edit(method: &str) -> bool {
+    TOOLS.iter().any(|t| {
+        t.method == method
+            && (t.access == Access::EditNonIdempotent
+                || (cfg!(windows) && t.access == Access::Edit))
+    })
 }
 
 fn tool_result(text: String, is_error: bool) -> Value {

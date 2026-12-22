@@ -103,8 +103,7 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
         .background(Theme.canvas)
         #endif
         #if os(iOS)
-        // in the navigation bar, never as a capsule floating over the scrolling cards
-        .searchable(text: searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: searchPrompt)
+        .mobileToolbarSearch(text: searchText, prompt: searchPrompt)
         #else
         .searchable(text: searchText, placement: .toolbar, prompt: searchPrompt)
         #endif

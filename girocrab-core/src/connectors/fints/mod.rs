@@ -55,6 +55,7 @@ pub mod mt940;
 pub mod pain008;
 pub mod product_id;
 pub(crate) mod rah10;
+mod scheduled;
 pub mod sepa;
 mod standing;
 mod standing_order;
@@ -92,6 +93,35 @@ pub(crate) fn tan_function_key(connection_id: i64) -> String {
     format!("fints.tan_function.{connection_id}")
 }
 
+/// `state` without its customer system ID, `None` if it holds none: the address that
+/// assigned it is no longer used, so the next login synchronises again.
+pub(crate) fn without_system_id(state: &SecretJson) -> Option<SecretJson> {
+    let mut st: FinTsState = state.decode().ok()?;
+    if st.system_id.is_empty() {
+        return None;
+    }
+    st.system_id.clear();
+    SecretJson::encode(&st).ok()
+}
+
+/// Forgets the customer system IDs of every login of `connector` (one FinTS bank code, so one
+/// address) after its address moved (`replacement_for_retired_url`, #1023).
+pub(crate) fn forget_system_ids(db: &rusqlite::Connection, connector: &str) -> CoreResult<()> {
+    let rows: Vec<(i64, SecretJson)> = db
+        .prepare(
+            "SELECT id, state_json FROM bank_connections
+             WHERE connector = ?1 AND deleted_ms IS NULL",
+        )?
+        .query_map([connector], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, state) in rows {
+        if let Some(state) = without_system_id(&state) {
+            crate::vault::connections::store_state(db, id, &state)?;
+        }
+    }
+    Ok(())
+}
+
 /// Persisted between syncs (in bank_connections.state_json).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct FinTsState {
@@ -100,9 +130,8 @@ struct FinTsState {
     sec_func: String,
     tan_method_name: String,
     tan_medium: String,
-    /// Two-step functions the bank allows this user (3920; without one, those of HITANS when the
-    /// bank asks for strong authentication, #1023) with their names, in the bank's order: what
-    /// the login falls back to when it refuses our HKTAN (9110, #1641).
+    /// Two-step functions the bank allows this user (3920) with their names, in the bank's
+    /// order: what the login falls back to when it refuses our HKTAN (9110, #1641).
     #[serde(default)]
     tan_functions: Vec<(String, String)>,
     /// `sec_func` is the TAN method the user chose for this login (#2047): without that
@@ -1260,6 +1289,37 @@ impl BankConnector for FinTsConnector {
                         ));
                     }
                     Err(e) => errors.push(trf("{0}: Daueraufträge – {1}", &[&label, &e])),
+                }
+            }
+
+            // --- Scheduled transfers (HKCSB), read-only, in the same dialog like the standing
+            // orders: orders placed elsewhere show up, and the bank's order id is kept for later.
+            if kind == AccountKind::Checking && self.bank_supports("HKCSB") && allowed("HKCSB") {
+                match self.scheduled_transfers(ctx, acc, label).await {
+                    Ok((orders, unreadable)) => {
+                        ok_any = true;
+                        if unreadable > 0 {
+                            let of = unreadable + orders.len();
+                            let what = trf(
+                                "{0} von {1} Aufträgen der Bank konnten nicht gelesen werden.",
+                                &[&unreadable, &of],
+                            );
+                            errors.push(trf("{0}: Terminüberweisungen – {1}", &[&label, &what]));
+                        }
+                        result.scheduled_transfers.extend(orders);
+                        result.scheduled_transfers_fetched.push(label.clone());
+                    }
+                    Err(e) if scheduled::refused_for_this_dialog(&e) => {
+                        let said = match &e {
+                            CoreError::Bank { message, .. } => message.clone(),
+                            other => other.to_string(),
+                        };
+                        not_offered.push(trf(
+                            "{0}: Terminüberweisungen – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Terminüberweisungen bleiben unverändert.",
+                            &[&label, &said],
+                        ));
+                    }
+                    Err(e) => errors.push(trf("{0}: Terminüberweisungen – {1}", &[&label, &e])),
                 }
             }
 

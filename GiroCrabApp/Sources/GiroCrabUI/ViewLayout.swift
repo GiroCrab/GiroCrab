@@ -26,6 +26,10 @@ enum ViewLayout {
     static let budgetsCollapsedKey = "budgetsCollapsed"
     /// „Abgerufen vor …“ under the balance of a single account; off by default (#815).
     static let lastFetchKey = "showLastFetch"
+    // Display-only preference for individual Amazon Visa accounts.
+    static let amazonVisaUsedCreditKey = "amazonVisaUsedCredit"
+    static let amazonVisaUsedCreditDefault = false
+    static let advanziaUsedCreditKey = "advanziaUsedCreditAccountIDs"
     static let headerBankNameKey = "booking.header.showBankName"
     static let headerAccountIdentifierKey = "booking.header.showAccountIdentifier"
     static let headerAccountHolderKey = "booking.header.showAccountHolder"

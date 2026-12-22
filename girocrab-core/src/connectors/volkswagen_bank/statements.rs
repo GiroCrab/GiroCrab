@@ -217,6 +217,7 @@ fn document(e: &Entry, bytes: Vec<u8>) -> RemoteDocument {
         bytes,
         source_url: format!("{SOURCE_PREFIX}{}", e.id),
         date: e.date.to_string(),
+        delivered: String::new(),
     }
 }
 

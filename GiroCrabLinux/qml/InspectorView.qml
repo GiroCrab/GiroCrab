@@ -95,6 +95,12 @@ Rectangle {
                 Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16
             }
 
+            SavingsInterestCard {
+                visible: info !== null
+                account: AppModel.selectedAccount
+                Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16
+            }
+
             // Keine Buchung ausgewählt
             Card {
                 visible: inspector.bookingPage && !AppModel.isMultiSelection && inspector.b === null
@@ -415,7 +421,7 @@ Rectangle {
         property string flow
         property bool split: false
         readonly property color tint: split ? Theme.secondary
-                                    : flow === "Investment" || flow === "Perk" ? Theme.invest : flow === "Income" ? Theme.inflow
+                                    : flow === "Investment" ? Theme.invest : flow === "Income" ? Theme.inflow
                                     : flow === "Loan" ? Theme.loan : flow === "Transfer" ? Theme.secondary : Theme.outflow
         implicitWidth: fl.implicitWidth + 14; implicitHeight: fl.implicitHeight + 4; radius: height / 2
         color: Theme.withAlpha(tint, 0.08)

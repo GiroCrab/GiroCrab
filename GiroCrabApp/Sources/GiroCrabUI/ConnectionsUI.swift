@@ -253,6 +253,7 @@ struct ConnectionEditSheet: View {
         case .comdirect: return ["comdirect.client_id", "comdirect.client_secret"]
         case .kontist: return ["kontist.client_id", "kontist.client_secret"]
         case .bitcoin: return ["bitcoin.esplora_url"]
+        case .ethereum: return ["ethereum.rpc_url"]
         case .payPal: return ["paypal.client_id", "paypal.client_secret", "paypal.environment"]
         case .tradeRepublic: return []
         case .americanExpress, .amazonVisa, .advanzia, .edenred: return []
@@ -817,6 +818,7 @@ struct ConnectionEditSheet: View {
         case .payPal: return "PayPal REST-App"
         case .kontist: return "Kontist OAuth2-Client"
         case .bitcoin: return "Bitcoin-Server (Esplora)"
+        case .ethereum: return "Ethereum-Server (JSON-RPC)"
         case .bunq: return "bunq API"
         case .bitpanda: return "Bitpanda Public API"
         case .ibkr: return "Interactive Brokers Flex Web Service"
