@@ -3,6 +3,9 @@ import GiroCrabCore
 #if canImport(UserNotifications)
 @preconcurrency import UserNotifications
 #endif
+#if os(macOS)
+import CoreGraphics
+#endif
 
 /// PSD2 (Enable Banking) consents: expiry display, scheduled background
 /// syncs while the app runs, and a notification before a consent expires.
@@ -164,14 +167,21 @@ extension AppModel {
     /// corner, ⌃⌘Q, lid), also while the display stays on, unlike
     /// `NSWorkspace.screensDidSleepNotification` (display sleep) or
     /// `sessionDidResignActiveNotification` (only fast user switching).
+    /// Delivered immediately: AppKit holds distributed notifications back while
+    /// the app is inactive, which it is behind the lock screen. After the
+    /// registration the current state is read once (a lock before the first
+    /// schedule start, e.g. while the vault loads).
     private func observeScreenLock() {
         guard screenLockObservers.isEmpty else { return }
         let center = DistributedNotificationCenter.default()
         screenLockObservers = [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)].map { name, locked in
-            center.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.screenLockChanged(locked: locked) }
-            }
+            let observer = ScreenLockObserver { [weak self] in self?.screenLockChanged(locked: locked) }
+            center.addObserver(observer, selector: #selector(ScreenLockObserver.fire), name: Notification.Name(name),
+                               object: nil, suspensionBehavior: .deliverImmediately)
+            return observer
         }
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        if session?["CGSSessionScreenIsLocked"] as? Bool == true { screenLockChanged(locked: true) }
     }
     #endif
 
@@ -285,3 +295,12 @@ extension AppModel {
         return parts
     }
 }
+
+#if os(macOS)
+/// Target of a selector-based observer (only that API takes a suspension behaviour).
+private final class ScreenLockObserver: NSObject {
+    private let action: @MainActor () -> Void
+    init(_ action: @escaping @MainActor () -> Void) { self.action = action }
+    @objc func fire() { Task { @MainActor [action] in action() } }
+}
+#endif
