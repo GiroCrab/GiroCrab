@@ -63,6 +63,9 @@ import uniffi.girocrab_core.ChallengeKind as CoreChallengeKind
 import uniffi.girocrab_core.PayeeCheck as CorePayeeCheck
 import uniffi.girocrab_core.PayeeMatch as CorePayeeMatch
 import uniffi.girocrab_core.SepaTransferRequest as CoreTransferRequest
+import uniffi.girocrab_core.StandingOrderAction as CoreStandingOrderAction
+import uniffi.girocrab_core.StandingOrderRequest as CoreStandingOrderRequest
+import uniffi.girocrab_core.TransferTemplate as CoreTransferTemplate
 import uniffi.girocrab_core.TransferOutcome as CoreTransferOutcome
 import uniffi.girocrab_core.TransferSession as CoreTransferSession
 import uniffi.girocrab_core.TransferStep as CoreTransferStep
@@ -569,6 +572,28 @@ interface OwnVault : AutoCloseable {
      * execution date) and answers with its own message — the app does not pre-check any of it.
      */
     fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun
+
+    /**
+     * Saved transfer templates (`Vault::list_transfer_templates`). A fake without a core answers
+     * empty so opening the form never fails; the real handle throws when the core cannot answer.
+     */
+    fun listTransferTemplates(): List<TransferTemplate> = emptyList()
+
+    /** Inserts (`id == 0`) or updates a template and returns its id (`Vault::save_transfer_template`). */
+    fun saveTransferTemplate(template: TransferTemplate): Long =
+        throw UnsupportedOperationException("saveTransferTemplate läuft hier nicht über den Kern")
+
+    /** Deletes a template (`Vault::delete_transfer_template`). */
+    fun deleteTransferTemplate(id: Long): Unit =
+        throw UnsupportedOperationException("deleteTransferTemplate läuft hier nicht über den Kern")
+
+    /**
+     * Starts a standing order (`Vault::begin_standing_order`); [TransferRun] is the same TAN state
+     * machine a transfer uses. `secret` and `demo` follow [beginTransfer]; the core validates the
+     * request and FinTS-only limitation itself.
+     */
+    fun beginStandingOrder(request: StandingOrderRequest, secret: String, demo: Boolean): TransferRun =
+        throw UnsupportedOperationException("beginStandingOrder läuft hier nicht über den Kern")
 
     /**
      * Starts the bank fetch for one connection (`Vault::begin_sync`); [SyncRun] is the state machine
@@ -1618,6 +1643,72 @@ class NativeVaultOpener {
             )
             val session = callWith("beginTransfer", coreRequest, secret, demo)
                 ?: throw IllegalStateException("beginTransfer did not return a session")
+            return CoreTransferRun(session as CoreTransferSession)
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        override fun listTransferTemplates(): List<TransferTemplate> =
+            (callWith("listTransferTemplates") as? List<CoreTransferTemplate>
+                ?: throw IllegalStateException("listTransferTemplates did not return a list"))
+                .map { row ->
+                    TransferTemplate(
+                        id = row.id,
+                        name = row.name,
+                        recipientName = row.recipientName,
+                        recipientIban = row.recipientIban,
+                        recipientBic = row.recipientBic,
+                        defaultAmountCents = row.defaultAmountCents,
+                        defaultPurpose = row.defaultPurpose,
+                    )
+                }
+
+        override fun saveTransferTemplate(template: TransferTemplate): Long {
+            // The record is built typed, like the transfer request: a wrong argument order inside
+            // the generated constructor would otherwise only fail as a reflection error.
+            val coreTemplate = CoreTransferTemplate(
+                id = template.id,
+                name = template.name,
+                recipientName = template.recipientName,
+                recipientIban = template.recipientIban,
+                recipientBic = template.recipientBic,
+                defaultAmountCents = template.defaultAmountCents,
+                defaultPurpose = template.defaultPurpose,
+            )
+            val raw = callWith("saveTransferTemplate", coreTemplate)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("saveTransferTemplate did not return an id")
+        }
+
+        override fun deleteTransferTemplate(id: Long) {
+            callWith("deleteTransferTemplate", id)
+        }
+
+        override fun beginStandingOrder(
+            request: StandingOrderRequest,
+            secret: String,
+            demo: Boolean,
+        ): TransferRun {
+            val coreRequest = CoreStandingOrderRequest(
+                accountId = request.accountId,
+                action = when (request.action) {
+                    StandingOrderAction.CREATE -> CoreStandingOrderAction.CREATE
+                    StandingOrderAction.CHANGE -> CoreStandingOrderAction.CHANGE
+                    StandingOrderAction.DELETE -> CoreStandingOrderAction.DELETE
+                },
+                orderRowId = request.orderRowId,
+                recipientName = request.recipientName,
+                recipientIban = request.recipientIban,
+                recipientBic = request.recipientBic,
+                amountCents = request.amountCents,
+                purpose = request.purpose,
+                firstDate = request.firstDate,
+                lastDate = request.lastDate,
+                timeUnit = request.timeUnit,
+                interval = request.interval.toUInt(),
+                execDay = request.execDay.toUInt(),
+            )
+            val session = callWith("beginStandingOrder", coreRequest, secret, demo)
+                ?: throw IllegalStateException("beginStandingOrder did not return a session")
             return CoreTransferRun(session as CoreTransferSession)
         }
 

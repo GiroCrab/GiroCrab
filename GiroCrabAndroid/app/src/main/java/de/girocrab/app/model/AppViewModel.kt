@@ -19,13 +19,17 @@ import de.girocrab.app.security.TransferOutcome
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
 import de.girocrab.app.security.TransferStep
+import de.girocrab.app.security.TransferTemplate
 import de.girocrab.app.security.TransferUnknown
+import de.girocrab.app.security.StandingOrderAction
+import de.girocrab.app.security.StandingOrderRequest
 import de.girocrab.app.security.SyncChallenge
 import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.SyncStep
 import de.girocrab.app.security.SyncSummary
 import de.girocrab.app.ui.screens.MAX_FILE_IMPORT_BYTES
 import de.girocrab.app.ui.screens.SepaTransferDraft
+import de.girocrab.app.ui.screens.StandingOrderDraft
 import de.girocrab.app.ui.screens.formatFileImportNotice
 import de.girocrab.app.ui.screens.isValidIban
 import de.girocrab.app.ui.screens.resolveInitialImportTarget
@@ -283,6 +287,13 @@ data class AppUiState(
     val transferSentNotBooked: String? = null,
     /** One line about the last finished transfer. */
     val transferDone: String? = null,
+    /**
+     * The open transfer run is a standing order: success and failure lines say "Dauerauftrag", and
+     * the unknown/cancel dialogs do not call it an Überweisung.
+     */
+    val transferIsStanding: Boolean = false,
+    /** Saved transfer templates (`list_transfer_templates`), loaded when the form opens. */
+    val transferTemplates: List<TransferTemplate> = emptyList(),
 ) {
     val demoActive get() = vaultState == VaultState.Demo
     val isUnlocked get() = vaultState != VaultState.Locked
@@ -504,6 +515,7 @@ class AppViewModel(
                 // Vorzeigen desselben Handles (z. B. nach showDemo) behält die gemerkten Zugänge.
                 autoSyncAttemptedThisSession.clear()
                 retireSync()
+                ++templateGeneration
                 closeOwnVault()
             }
             ownVault = vault
@@ -525,6 +537,7 @@ class AppViewModel(
                     backgroundLocked = locked || it.backgroundLocked,
                     bankConnections = if (sameHandle) it.bankConnections else emptyList(),
                     offlineAccountIds = if (sameHandle) it.offlineAccountIds else emptySet(),
+                    transferTemplates = if (sameHandle) it.transferTemplates else emptyList(),
                     tanChoice = if (sameHandle) it.tanChoice else null,
                     syncSchedule = if (sameHandle) it.syncSchedule else null,
                     // Die Auswertung gehört zum Tresor/dem Modus, nicht in den nächsten
@@ -2365,14 +2378,190 @@ class AppViewModel(
 
     private var activeTransfer: TransferRun? = null
 
+    /** True while the open run belongs to `beginStandingOrder` (same TAN rail, other wording). */
+    private var activeTransferIsStanding = false
+
     /**
      * Counts up on every start, on a lock and on teardown. A late answer of an older run therefore
      * finds no open run and writes nothing into the fresh state (#2311 review).
      */
     private var transferGeneration = 0
 
+    /** Counts up on every template read/write and vault change; older template answers are dropped. */
+    private var templateGeneration = 0
+
     /** Der laufende Überweisungslauf; die Tests warten darauf wie auf [lastWrite]. */
     var lastTransfer: Job? = null
+
+    /** Der letzte Vorlagen-Lesevorgang; Tests warten darauf wie auf [lastWrite]. */
+    var lastTemplates: Job? = null
+
+    /**
+     * Loads the saved transfer templates (`Vault::list_transfer_templates`) for the open form.
+     * Results from an older generation or a replaced/locked vault are dropped; the list belongs
+     * to the vault that was asked, never to the next one.
+     */
+    fun loadTransferTemplates() {
+        val vault = ownVault
+        val generation = ++templateGeneration
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update { it.copy(transferTemplates = emptyList()) }
+            return
+        }
+        lastTemplates = viewModelScope.launch {
+            // The read shares the write lock: a template write committed on IO must not be
+            // overtaken by a list that was read just before it and lands afterwards.
+            val outcome = writeLock.withLock {
+                try {
+                    Result.success(withContext(Dispatchers.IO) { vault.listTransferTemplates() })
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            if (generation != templateGeneration || cleared || ownVault !== vault ||
+                _state.value.vaultState != VaultState.Own
+            ) {
+                return@launch
+            }
+            outcome.fold(
+                onSuccess = { rows -> _state.update { it.copy(transferTemplates = rows) } },
+                onFailure = { e -> _state.update { it.copy(error = errorText("Vorlagen lesen", e)) } },
+            )
+        }
+    }
+
+    /**
+     * Saves a template (`Vault::save_transfer_template`) and reloads the list from the vault.
+     * Uses [lastWrite] and [writeLock] like every other core write, and refuses to write while
+     * privacy mode hides the data — the core's message is shown on failure.
+     */
+    fun saveTransferTemplate(template: TransferTemplate) {
+        if (_state.value.privacyMode) {
+            _state.update { it.copy(error = "Im Datenschutzmodus lassen sich keine Vorlagen speichern.") }
+            return
+        }
+        templateWrite("Vorlage speichern") { v -> v.saveTransferTemplate(template) }
+    }
+
+    /** Deletes a template (`Vault::delete_transfer_template`) and reloads the list. */
+    fun deleteTransferTemplate(id: Long) {
+        if (_state.value.privacyMode) {
+            _state.update { it.copy(error = "Im Datenschutzmodus lassen sich keine Vorlagen löschen.") }
+            return
+        }
+        templateWrite("Vorlage löschen") { v -> v.deleteTransferTemplate(id) }
+    }
+
+    /**
+     * One template write plus list reload under [writeLock]. The vault-identity and generation
+     * checks after the IO work mirror [runWrite]: a lock or vault switch drops the result.
+     */
+    private fun templateWrite(
+        what: String,
+        write: (OwnVault) -> Unit,
+    ) {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update { it.copy(error = "Überweisungsvorlagen gibt es nur im eigenen Tresor.") }
+            return
+        }
+        val generation = ++templateGeneration
+        lastWrite = viewModelScope.launch {
+            writeLock.withLock {
+                _state.update { it.copy(saving = true) }
+                try {
+                    val rows = withContext(Dispatchers.IO) {
+                        write(vault)
+                        vault.listTransferTemplates()
+                    }
+                    if (generation == templateGeneration && !cleared && ownVault === vault &&
+                        _state.value.vaultState == VaultState.Own
+                    ) {
+                        _state.update { it.copy(transferTemplates = rows) }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (!cleared && ownVault === vault) {
+                        _state.update { it.copy(error = errorText(what, e)) }
+                    }
+                } finally {
+                    if (!cleared && ownVault === vault) _state.update { it.copy(saving = false) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Starts a standing order (`Vault::begin_standing_order`). It runs through the same TAN rail
+     * as [startTransfer]; only the success/cancel/unknown wording differs. The vault must be open
+     * (no demo bank), and the core validates the order (FinTS only, date, rhythm, IBAN).
+     */
+    fun startStandingOrder(draft: StandingOrderDraft, pin: String = "") {
+        if (_state.value.privacyMode) {
+            _state.update { it.copy(error = "Im Datenschutzmodus lassen sich keine Daueraufträge anlegen.") }
+            return
+        }
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update { it.copy(error = "Daueraufträge lassen sich nur im eigenen Tresor anlegen.") }
+            return
+        }
+        if (_state.value.transferBusy || activeTransfer != null) {
+            _state.update { it.copy(error = "Es läuft bereits eine Überweisung.") }
+            return
+        }
+        val accountId = draft.accountId.toLongOrNull()
+        if (accountId == null) {
+            _state.update { it.copy(error = "Dieser Dauerauftrag braucht ein Konto aus dem Tresor.") }
+            return
+        }
+        val bic = draft.bic.trim().uppercase(java.util.Locale.ROOT).ifEmpty { null }
+        val request = StandingOrderRequest(
+            accountId = accountId,
+            action = StandingOrderAction.CREATE,
+            orderRowId = null,
+            recipientName = draft.recipient.trim(),
+            recipientIban = draft.iban.filter { !it.isWhitespace() }.uppercase(java.util.Locale.ROOT),
+            recipientBic = bic,
+            amountCents = draft.amountCents,
+            purpose = draft.purpose.trim(),
+            firstDate = draft.firstDate.toString(),
+            lastDate = draft.lastDate?.toString(),
+            timeUnit = draft.unit,
+            interval = draft.interval,
+            execDay = draft.execDay,
+        )
+        _state.update {
+            it.copy(
+                transferBusy = true,
+                error = null,
+                transferDone = null,
+                transferChallenge = null,
+                transferPayee = null,
+                transferInstantDeclined = null,
+                transferUnknown = null,
+                transferSentNotBooked = null,
+                transferIsStanding = true,
+            )
+        }
+        val generation = ++transferGeneration
+        lastTransfer = viewModelScope.launch {
+            try {
+                val run = withContext(Dispatchers.IO) { vault.beginStandingOrder(request, pin, demo = false) }
+                activeTransfer = run
+                activeTransferIsStanding = true
+                _state.update { it.copy(transferCancelNotice = null) }
+                driveTransfer(run, withContext(Dispatchers.IO) { run.start() }, vault, generation)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == transferGeneration) failTransfer(e)
+            }
+        }
+    }
 
     /**
      * Starts a transfer. Without a vault (demo) the booking is only marked locally, as before — the
@@ -2384,7 +2573,10 @@ class AppViewModel(
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             submitTransfer(draft)
             _state.update {
-                it.copy(transferDone = "Demo-Tresor: Überweisung nur vorgemerkt — es wurde nichts gesendet.")
+                it.copy(
+                    transferIsStanding = false,
+                    transferDone = "Demo-Tresor: Überweisung nur vorgemerkt — es wurde nichts gesendet.",
+                )
             }
             return
         }
@@ -2421,6 +2613,7 @@ class AppViewModel(
                 transferInstantDeclined = null,
                 transferUnknown = null,
                 transferSentNotBooked = null,
+                transferIsStanding = false,
             )
         }
         val generation = ++transferGeneration
@@ -2493,6 +2686,7 @@ class AppViewModel(
             try {
                 when (val outcome = withContext(Dispatchers.IO) { run.cancel() }) {
                     is TransferCancel.Cancelled -> {
+                        val standing = activeTransferIsStanding || _state.value.transferIsStanding
                         closeTransfer()
                         _state.update {
                             it.copy(
@@ -2500,7 +2694,12 @@ class AppViewModel(
                                 transferChallenge = null,
                                 transferPayee = null,
                                 transferCancelNotice = null,
-                                transferDone = "Überweisung abgebrochen — es wurde nichts gesendet.",
+                                transferIsStanding = false,
+                                transferDone = if (standing) {
+                                    "Dauerauftrag abgebrochen — es wurde nichts gesendet."
+                                } else {
+                                    "Überweisung abgebrochen — es wurde nichts gesendet."
+                                },
                             )
                         }
                     }
@@ -2526,6 +2725,7 @@ class AppViewModel(
             transferUnknown = null,
             transferSentNotBooked = null,
             transferDone = null,
+            transferIsStanding = false,
         )
     }
 
@@ -2568,21 +2768,28 @@ class AppViewModel(
                     // Nothing was sent: the draft stays, the form can offer a normal transfer.
                     closeTransfer()
                     _state.update {
-                        it.copy(transferBusy = false, transferChallenge = null, transferInstantDeclined = current.reason)
+                        it.copy(
+                            transferBusy = false,
+                            transferChallenge = null,
+                            transferInstantDeclined = current.reason,
+                            transferIsStanding = false,
+                        )
                     }
                     return
                 }
                 is TransferStep.OutcomeUnknown -> {
+                    val standing = activeTransferIsStanding || _state.value.transferIsStanding
                     closeTransfer()
                     _state.update {
                         it.copy(
                             transferBusy = false,
                             transferChallenge = null,
                             transferUnknown = TransferUnknown(current.reason, current.endToEndId),
+                            transferIsStanding = standing,
                         )
                     }
                     // The core stored a booking marked "Status unklar" unless that write failed too.
-                    if (vault != null) runWrite("Überweisung laden", vault) { }
+                    if (vault != null) runWrite(if (standing) "Dauerauftrag laden" else "Überweisung laden", vault) { }
                     return
                 }
             }
@@ -2602,13 +2809,15 @@ class AppViewModel(
             if (step !is TransferStep.StillWaiting) return step
             if (expiresAt != null && System.currentTimeMillis() > expiresAt) {
                 // Not a success and not a failure of the app: the bank stopped waiting.
-                throw IllegalStateException("Die Freigabe ist abgelaufen. Bitte die Überweisung neu starten.")
+                val what = if (_state.value.transferIsStanding) "den Dauerauftrag" else "die Überweisung"
+                throw IllegalStateException("Die Freigabe ist abgelaufen. Bitte $what neu starten.")
             }
             _state.update { it.copy(transferChallenge = step.challenge) }
         }
     }
 
     private suspend fun finishTransfer(outcome: TransferOutcome, vault: OwnVault?) {
+        val standing = activeTransferIsStanding || _state.value.transferIsStanding
         closeTransfer()
         val booked = outcome.recordError == null
         _state.update {
@@ -2617,9 +2826,11 @@ class AppViewModel(
                 transferChallenge = null,
                 transferPayee = null,
                 transferCancelNotice = null,
+                transferIsStanding = false,
                 // A booked transfer gets the success line; an unbooked one must not look like it.
                 transferDone = when {
                     !booked -> null
+                    standing -> "Dauerauftrag angelegt"
                     outcome.instant -> "Echtzeitüberweisung freigegeben und vorgemerkt"
                     else -> "Überweisung freigegeben und vorgemerkt"
                 },
@@ -2629,19 +2840,29 @@ class AppViewModel(
                 transferSentNotBooked = outcome.recordError?.let { reason -> "Gesendet, aber nicht gebucht: $reason" },
             )
         }
-        if (vault != null) runWrite("Überweisung laden", vault) { }
+        if (vault != null) {
+            runWrite(if (standing) "Dauerauftrag laden" else "Überweisung laden", vault) { }
+        }
     }
 
     private fun failTransfer(e: Throwable) {
+        val standing = activeTransferIsStanding || _state.value.transferIsStanding
         closeTransfer()
         _state.update {
-            it.copy(transferBusy = false, transferChallenge = null, transferPayee = null, error = errorText("Überweisung", e))
+            it.copy(
+                transferBusy = false,
+                transferChallenge = null,
+                transferPayee = null,
+                transferIsStanding = false,
+                error = errorText(if (standing) "Dauerauftrag" else "Überweisung", e),
+            )
         }
     }
 
     private fun closeTransfer() {
         runCatching { activeTransfer?.close() }
         activeTransfer = null
+        activeTransferIsStanding = false
     }
 
     /**

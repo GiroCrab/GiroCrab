@@ -582,6 +582,11 @@ fun GiroCrabRoot(
                             onConfirmTransferPayee = vm::confirmTransferPayee,
                             onCancelTransfer = vm::cancelTransfer,
                             onDismissTransfer = vm::dismissTransfer,
+                            onClearError = vm::clearError,
+                            onLoadTransferTemplates = vm::loadTransferTemplates,
+                            onSaveTransferTemplate = vm::saveTransferTemplate,
+                            onDeleteTransferTemplate = vm::deleteTransferTemplate,
+                            onSubmitStandingOrder = vm::startStandingOrder,
                             onPasteClipboard = {
                                 runCatching {
                                     context.getSystemService(android.content.ClipboardManager::class.java)
