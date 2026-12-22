@@ -92,6 +92,7 @@ without repeating the detection logic, following the approach in
 - **Why does it count this way?** Show the effective role and, when inherited, the
   category it came from. Identify the default `Consumption` role when no ancestor
   supplies one. For an uncategorized booking, explain that the amount's sign decides.
+  During the transition, name the signal that decided instead, such as a keyword.
 
 For the €10 contribution above, the inspector could show “Your rule ‘Kaffeekasse’
 matched the recipient IBAN” and “Spending · Consumption inherited from Essen & Trinken”.
@@ -116,9 +117,11 @@ GiroCrab stores no transfer flag and no pairs. The booking details look up a mat
 booking on another own account when opened. A stored pair could become outdated with
 every change or differ between devices.
 
-**Refunds.** A newly linked refund must share the original purchase's category. For split
-bookings this applies to the linked parts. If both sides are uncategorized, ask the
-user to choose one category for both before linking. Cancelling leaves both unchanged.
+**Refunds.** The categories of a refund and its purchase must match before a new link is
+created. For split bookings this applies to the linked parts. If they differ or both are
+missing, GiroCrab asks the user to choose one category for both. If the user declines, it
+creates no link. The link itself still changes no amounts, categories or balances, as
+decided in [ADR 0004](0004-refund-links.md).
 
 If a user later changes the category of one side, offer to change the other side too.
 If they decline, keep the link and point out the difference in the inspector.
@@ -126,8 +129,7 @@ If they decline, keep the link and point out the difference in the inspector.
 For a €100 purchase in `Kleidung`, a €30 refund in `Freizeit` would still produce €70
 of total spending if both roles were `Consumption`. But `Kleidung` would show €100
 and `Freizeit` would fall by €30. Matching the category gives the correct €70 for
-`Kleidung` across the two bookings. This requires revisiting the linking workflow in
-[ADR 0004](0004-refund-links.md). Netting across periods remains optional.
+`Kleidung` across the two bookings. Netting across periods remains optional.
 
 ## Not covered
 
@@ -162,8 +164,8 @@ Choosing “inherit” clears the stored role and records the time too. Both cho
 the starter tree from replacement on the next database import. When seeding roles, the core
 only fills empty roles with a zero stamp and leaves the stamp at zero.
 
-The [iCloud merge](../../girocrab-core/src/sync_merge/categories.rs) keeps the newer
-`role` and `role_ms` together. When it combines duplicates, it keeps each copy's role
+For chosen roles, the [iCloud merge](../../girocrab-core/src/sync_merge/categories.rs)
+keeps the newer `role` and `role_ms` together. When it combines duplicates, it keeps each copy's role
 on that copy. At read time, `role_winners` applies the latest user choice across the
 copies. An automatic role stays with its original copy. Copying a role into the surviving
 category during sync would make the result depend on which devices synced first.
@@ -202,8 +204,8 @@ Document the resulting changes to historical reports before rollout.
 
 ## Confirmation
 
-Test the classification table for both directions, including uncategorized bookings
-and split parts. With the amount and effective role fixed, changing the merchant,
+Test the classification table for both directions, including split parts and, after the
+transition, uncategorized bookings. With the amount and effective role fixed, changing the merchant,
 text, account kind, IBAN, salary flag or loan link must leave classification unchanged.
 
 Use the coffee fund example to check that a user rule placed first wins over the
