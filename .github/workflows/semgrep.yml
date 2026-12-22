@@ -21,9 +21,10 @@ jobs:
         run: |
           set -e
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          git clone --quiet "http://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
-          SHA=$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["head"]["sha"])')
-          git checkout --quiet "$SHA"
+          git clone --quiet "https://github.com/${GITHUB_REPOSITORY}.git" .
+          PR_NUM=$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["number"])')
+          git fetch --quiet origin "+refs/pull/$PR_NUM/head:refs/remotes/pr/head"
+          git checkout --quiet FETCH_HEAD
       - name: Scan changed files
         run: |
           set -e
