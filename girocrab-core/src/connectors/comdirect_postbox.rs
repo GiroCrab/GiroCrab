@@ -691,6 +691,7 @@ mod tests {
             bytes: crate::documents::simple_pdf(&[text.to_string()]),
             source_url: format!("comdirect:postbox:{title}"),
             date: "2026-11-10".into(),
+            delivered: String::new(),
         }
     }
 

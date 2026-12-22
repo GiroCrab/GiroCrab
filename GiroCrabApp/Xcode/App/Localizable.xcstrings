@@ -207,6 +207,17 @@
         }
       }
     },
+    "%@ bei %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ at %2$@"
+          }
+        }
+      }
+    },
     "%@ beibehalten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17928,6 +17939,17 @@
         }
       }
     },
+    "Ermitteln" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Look up"
+          }
+        }
+      }
+    },
     "Erneut prüfen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -20091,6 +20113,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Filtered total"
+          }
+        }
+      }
+    },
+    "Gefunden wurde %@. Gespeichert wird erst mit „Speichern“." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Found %@. Nothing is stored until you save."
           }
         }
       }
@@ -37911,6 +37944,17 @@
         }
       }
     },
+    "Sucht das Symbol zur ISIN bei OpenFIGI (Bloomberg) und prüft es bei Yahoo Finance. Gesendet werden die ISIN und der gefundene Ticker, keine Beträge oder Bestände." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Looks up the symbol for the ISIN at OpenFIGI (Bloomberg) and checks it at Yahoo Finance. Sent are the ISIN and the ticker found, no amounts or holdings."
+          }
+        }
+      }
+    },
     "Suchwörter" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39107,6 +39151,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ticker symbol"
+          }
+        }
+      }
+    },
+    "Tickersymbol ersetzen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replace ticker symbol?"
           }
         }
       }

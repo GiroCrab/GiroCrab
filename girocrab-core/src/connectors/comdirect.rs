@@ -288,6 +288,7 @@ pub(crate) fn postbox_stub(d: &Value) -> Option<crate::documents::RemoteDocument
         bytes: Vec::new(),
         source_url: format!("comdirect:postbox:{id}"),
         date,
+        delivered: delivery_date(d),
     })
 }
 
@@ -1531,5 +1532,54 @@ mod tests {
                 .date,
             "2026-12-07"
         );
+    }
+
+    /// The date in the title dates the document, the day of delivery decides whether it is unread: a
+    /// statement as of two months ago that comdirect delivers today is new.
+    #[test]
+    fn a_document_delivered_today_is_unread_whatever_date_its_title_names() {
+        use crate::connectors::{FetchResult, store_fetch};
+        let dir = crate::test_support::TempDir::new("girocrab-postbox-unread");
+        let path = dir.join("v.db").to_string_lossy().to_string();
+        let v = crate::vault::Vault::open(path, vec![7u8; 32]).unwrap();
+        let c = {
+            let db = v.db().unwrap();
+            db.execute(
+                "INSERT INTO bank_connections(connector, display_name, login_name) VALUES ('fints:20041155', 'comdirect', 'x')",
+                [],
+            )
+            .unwrap();
+            db.last_insert_rowid()
+        };
+        let ago = |n| crate::dates::today() - crate::dates::days(n);
+        let entry = |id: &str, reported: jiff::civil::Date, delivered: jiff::civil::Date| {
+            let title = format!("Ertragsaufstellung per {}", reported.strftime("%d.%m.%Y"));
+            let mut d = super::postbox_stub(&serde_json::json!({
+                "documentId": id, "name": title, "dateCreation": format!("{delivered}T08:00:00+01:00"),
+            }))
+            .unwrap();
+            d.bytes = format!("%PDF-1.4 {id}").into_bytes();
+            d
+        };
+        let data = FetchResult {
+            documents: vec![
+                entry("new", ago(60), ago(0)),
+                entry("old", ago(90), ago(60)),
+            ],
+            postbox_fetched: true,
+            ..Default::default()
+        };
+        store_fetch(&v, crate::models::ConnectorKind::FinTsGeneric, c, data).unwrap();
+        let db = v.db().unwrap();
+        let stored = |id: &str| -> (String, bool) {
+            db.query_row(
+                "SELECT doc_date, seen_at IS NOT NULL FROM booking_documents WHERE source_url = ?1",
+                [format!("comdirect:postbox:{id}")],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(stored("new"), (ago(60).to_string(), false));
+        assert_eq!(stored("old"), (ago(90).to_string(), true));
     }
 }
