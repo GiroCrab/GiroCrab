@@ -361,6 +361,12 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             "krypto crypto bitcoin aktien etf depot broker",
         ),
         (
+            ConnectorKind::Stripe,
+            "Stripe",
+            "stripe",
+            "zahlungsdienst payment kartenzahlung shop",
+        ),
+        (
             ConnectorKind::Monefit,
             "Monefit SmartSaver",
             "monefit",

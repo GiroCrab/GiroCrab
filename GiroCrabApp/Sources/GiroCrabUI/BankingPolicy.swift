@@ -198,6 +198,7 @@ public struct BankingGate: Equatable, Sendable {
         case "bwbank": base = "BW-Bank Kreditkarte"
         case "bitpanda": base = "Bitpanda"
         case "ethereum": base = "Ethereum-Adressen"
+        case "stripe": base = "Stripe"
         default: base = parts.first ?? id
         }
         guard parts.count == 2 else { return base }
