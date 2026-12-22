@@ -2482,7 +2482,7 @@ QtObject {
     function loginRequired(kind) {
         return ["Comdirect", "TradeRepublic", "Advanzia", "VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "AlteLeipziger",
                 "HanseaticBank", "Easybank", "Ibkr", "Trading212", "Kontist", "VolkswagenBank", "Uberspace", "FordMoney",
-                "OpelDirektbank", "Bhw", "Monefit", "GoAndGrow", "AyvensBank", "BwBankCard", "Ethereum"].indexOf(kind) >= 0
+                "OpelDirektbank", "Bhw", "Monefit", "GoAndGrow", "AyvensBank", "BwBankCard", "Ethereum", "Ffb"].indexOf(kind) >= 0
     }
     function isMagicDemoLogin(login) { return (login || "").trim().toLowerCase() === "demo" }
     /// Settings a connector still needs (`AppModel.missingSettings(for:)`).

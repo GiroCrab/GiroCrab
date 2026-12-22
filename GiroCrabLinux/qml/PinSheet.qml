@@ -24,8 +24,11 @@ Sheet {
     // the PIN never outlives the sheet (cancel, Escape, lock)
     onRejected: { secret.text = ""; AppModel.cancelPendingLogin() }
     onClosed: secret.text = ""
+    /// PinSheet.canSync: an optional login is only a display name
+    readonly property bool canSync: secret.text !== "" && !(connection && AppModel.loginRequired(connection.connector) && login.text.trim() === "")
     function start() {
-        if (secret.text === "") return
+        // the return key gets here past the disabled button
+        if (!canSync) return
         const l = isTR ? AppModel.core("normalize_phone_number", { input: login.text }) : login.text.trim()
         if (l !== connection.login_name) AppModel.updateConnection(connection.id, connection.display_name, l)
         const s = secret.text
@@ -95,8 +98,7 @@ Sheet {
         SyncPromptButtons {
             Layout.fillWidth: true
             defaultTitle: qsTr("Abrufen")
-            // PinSheet.canSync: an optional login is only a display name
-            defaultEnabled: secret.text !== "" && !(sheet.connection && AppModel.loginRequired(sheet.connection.connector) && login.text.trim() === "")
+            defaultEnabled: sheet.canSync
             onCancel: AppModel.cancelPendingLogin()
             onAccept: sheet.start()
         }

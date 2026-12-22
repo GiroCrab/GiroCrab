@@ -18,6 +18,7 @@ final class StripeConnectorTests: XCTestCase {
         XCTAssertTrue(PinSheet.canSync(.stripe, login: " ", secret: "rk_live_x"))
         XCTAssertFalse(PinSheet.canSync(.stripe, login: "Shop", secret: ""))
         XCTAssertFalse(PinSheet.canSync(.finTsGeneric, login: " ", secret: "12345"))
+        XCTAssertFalse(PinSheet.canSync(.ffb, login: "", secret: "12345"))
     }
 
     func testStripeIsNoPortalLoginAndHasItsOwnLook() {

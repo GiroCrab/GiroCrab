@@ -137,7 +137,8 @@ struct PinSheet: View {
     }
 
     private func start() {
-        guard !secret.isEmpty else { return }
+        // the return key gets here past the disabled button
+        guard Self.canSync(connection.connector, login: login, secret: secret) else { return }
         saveLoginIfChanged()
         let s = secret
         secret = ""
