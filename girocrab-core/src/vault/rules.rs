@@ -201,7 +201,18 @@ impl Vault {
             "SELECT {}
              FROM transactions t LEFT JOIN accounts a ON a.id = t.account_id
              WHERE a.archived_unix IS NULL AND a.deleted_ms IS NULL AND t.deleted_ms IS NULL AND {source_sql}{ids_sql}
-               AND NOT EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id = t.id)",
+               AND NOT EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id = t.id)
+               -- Leave an explicitly cleared Advanzia hold uncategorised once its posting exists.
+               -- The category clear and its timestamp also survive vault merges.
+               AND NOT (
+                   t.category_id IS NULL AND t.category_ms > 0 AND trim(t.purpose) <> ''
+                   AND (t.external_id LIKE 'pending-hold-portal-advanzia-%'
+                        OR t.external_id LIKE 'advanzia-hold-%')
+                   AND EXISTS (SELECT 1 FROM transactions b WHERE b.account_id = t.account_id
+                       AND b.booking_date = t.booking_date AND b.amount_cents = t.amount_cents
+                       AND b.currency = t.currency AND b.purpose = t.purpose COLLATE NOCASE
+                       AND b.external_id LIKE 'advanzia-post-%')
+               )",
             RuleRow::COLUMNS
         ))?;
         let rows: Vec<RuleRow> = stmt

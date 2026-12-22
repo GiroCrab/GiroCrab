@@ -535,3 +535,128 @@ fn bank_picker_finds_the_supported_portal_without_claiming_all_mastercards() {
             .any(|bank| bank.connector == Some(ConnectorKind::Advanzia))
     );
 }
+
+fn matching_card_body(entries: &[(&str, &str, &str)]) -> String {
+    let transactions: Vec<_> = entries
+        .iter()
+        .map(|(status, reference, purpose)| {
+            serde_json::json!({
+                "amount": -12.34, "currency": "EUR",
+                "transactionDate": "2026-11-12",
+                "status": status, "uniqueReference": reference, "reference": reference,
+                "merchantName": "FICTIONAL SHOP", "text": purpose
+            })
+        })
+        .collect();
+    serde_json::json!({ "transactions": transactions }).to_string()
+}
+
+fn transaction_edits(v: &Vault, row: i64) -> (Option<i64>, String) {
+    v.db()
+        .unwrap()
+        .query_row(
+            "SELECT category_id,note FROM transactions WHERE id=?1",
+            [row],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+}
+
+#[test]
+fn advanzia_copies_edits_while_hold_is_open_but_never_to_a_later_duplicate() {
+    let (v, id, _dir) = setup();
+    let hold = ("PENDING", "hold", "Fictional Order A");
+    let booking = ("APPROVED", "booked", "FICTIONAL ORDER A");
+    let duplicate = ("APPROVED", "another-booking", hold.2);
+    let sync_entries = |entries: &[(&str, &str, &str)]| {
+        sync(&v, id, vec![matching_card_body(entries)], "-12.34").unwrap();
+    };
+
+    sync_entries(&[hold]);
+    let hold_id = rows(&v)[0].0;
+    let category = v
+        .create_category("Test category".into(), None, "tag".into(), "#000000".into())
+        .unwrap();
+    v.set_transaction_category(hold_id, Some(category)).unwrap();
+    v.update_transaction_note(hold_id, "test note".into())
+        .unwrap();
+    let rule = v
+        .save_rule(crate::models::Rule {
+            id: 0,
+            name: "Test rule".into(),
+            category_id: category,
+            field: crate::models::RuleField::Purpose,
+            match_kind: crate::models::MatchKind::Keyword,
+            pattern: hold.2.into(),
+            case_sensitive: true,
+            min_amount_cents: None,
+            max_amount_cents: None,
+            account_ids: vec![],
+            priority: 0,
+            enabled: true,
+            match_count: 0,
+            tag_ids: vec![],
+        })
+        .unwrap();
+
+    sync_entries(&[hold, booking]);
+    assert_eq!(v.advanzia_open_holds(id).unwrap().len(), 1);
+    let first = rows(&v)[1].0;
+    assert_eq!(
+        transaction_edits(&v, first),
+        (Some(category), "test note".into())
+    );
+    assert_eq!(transaction_edits(&v, hold_id), (None, "test note".into()));
+    let csv = v
+        .export_booking_csv(crate::export::BookingCsvRequest {
+            filter: crate::models::BookingFilter {
+                category_id: Some(category),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(csv.booking_count, 1);
+    sync_entries(&[hold, booking]);
+    assert_eq!(transaction_edits(&v, hold_id), (None, "test note".into()));
+    v.delete_rule(rule).unwrap();
+
+    v.update_transaction_note(first, "edited after booking".into())
+        .unwrap();
+    sync_entries(&[hold, booking, duplicate]);
+    let stored = rows(&v);
+    assert_eq!(stored.len(), 3);
+    assert!(stored.iter().all(|row| row.3.is_none()));
+    assert_eq!(
+        transaction_edits(&v, first),
+        (Some(category), "edited after booking".into())
+    );
+    assert_eq!(transaction_edits(&v, stored[2].0), (None, String::new()));
+
+    sync_entries(&[booking, duplicate]);
+    assert!(v.advanzia_open_holds(id).unwrap().is_empty());
+    assert_eq!(transaction_edits(&v, first).1, "edited after booking");
+}
+
+#[test]
+fn advanzia_does_not_copy_edits_to_ambiguous_or_different_postings() {
+    let (v, id, _dir) = setup();
+    let hold = ("PENDING", "hold", "FICTIONAL ORDER B");
+    sync(&v, id, vec![matching_card_body(&[hold])], "0").unwrap();
+    let hold_id = rows(&v)[0].0;
+    v.update_transaction_note(hold_id, "test note".into())
+        .unwrap();
+
+    let entries = [
+        hold,
+        ("APPROVED", "first", hold.2),
+        ("APPROVED", "second", "Fictional Order B"),
+        ("APPROVED", "different", "FICTIONAL ORDER C"),
+    ];
+    sync(&v, id, vec![matching_card_body(&entries)], "-37.02").unwrap();
+    let stored = rows(&v);
+    assert_eq!(stored.len(), 4);
+    for row in &stored[1..] {
+        assert_eq!(transaction_edits(&v, row.0), (None, String::new()));
+    }
+}

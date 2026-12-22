@@ -2460,12 +2460,13 @@ pub(crate) fn store_fetch_with_portal_context(
                     })?;
                     rows.collect::<Result<_, _>>()?
                 };
+                if kind == ConnectorKind::Advanzia && !inserted_ids.is_empty() {
+                    take_over_advanzia_hold_entries(&tx, &stale, &inserted_ids)?;
+                }
                 let mut vanished = Vec::new();
                 for (row_id, ext) in stale {
                     if !current.contains(ext.as_str()) {
                         if kind == ConnectorKind::Advanzia {
-                            // hidden, not gone: it comes back with its entries, so
-                            // they are not copied to a booking as well
                             super::advanzia::withdraw_hold(&tx, row_id, observed_ms)?;
                         } else {
                             crate::sync_merge::soft_delete_booking(&tx, row_id)?;
@@ -4474,26 +4475,82 @@ fn take_over_hold_entries(
             .filter(|id| id.as_ref().map_or(true, |id| inserted.contains(id)))
             .collect::<Result<_, _>>()?;
         let [booking] = booked[..] else { continue };
-        // SET expressions see the old values of the booking
-        const TAKE: &str = "transactions.category_source <> 'manual' AND h.category_source = 'manual' AND h.category_id IS NOT NULL";
-        tx.execute(
-            &format!(
-                "UPDATE transactions SET
-                    note = CASE WHEN transactions.note = '' THEN h.note ELSE transactions.note END,
-                    note_ms = CASE WHEN transactions.note = '' AND h.note <> '' THEN h.note_ms ELSE transactions.note_ms END,
-                    category_id = CASE WHEN {TAKE} THEN h.category_id ELSE transactions.category_id END,
-                    category_ms = CASE WHEN {TAKE} THEN h.category_ms ELSE transactions.category_ms END,
-                    rule_id = CASE WHEN {TAKE} THEN NULL ELSE transactions.rule_id END,
-                    category_source = CASE WHEN {TAKE} THEN 'manual' ELSE transactions.category_source END
-                   FROM (SELECT note, note_ms, category_id, category_ms, category_source
-                           FROM transactions WHERE id = ?2) AS h
-                  WHERE transactions.id = ?1"
-            ),
-            params![booking, hold],
-        )?;
-        // an adopted import may be split: no category of its own next to the parts (#1662)
-        crate::planning::enforce_split_rules_for(tx, booking)?;
+        copy_hold_entries(tx, *hold, booking)?;
     }
+    Ok(())
+}
+
+fn take_over_advanzia_hold_entries(
+    tx: &rusqlite::Connection,
+    open_holds: &[(i64, String)],
+    inserted: &HashSet<i64>,
+) -> CoreResult<()> {
+    // Look at existing postings too. A second posting, even in a later fetch,
+    // makes the signature ambiguous and must never receive the first hold's edits.
+    let mut matching_postings = tx.prepare_cached(
+        "SELECT b.id, b.deleted_ms IS NULL,
+                h.category_source = 'manual' AND h.category_id IS NOT NULL
+                  AND b.category_source <> 'manual'
+                  AND NOT EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id = b.id)
+           FROM transactions h
+           JOIN transactions b ON b.account_id = h.account_id
+                AND b.booking_date = h.booking_date AND b.amount_cents = h.amount_cents
+                AND b.currency = h.currency AND b.purpose = h.purpose COLLATE NOCASE
+          WHERE h.id = ?1 AND trim(h.purpose) <> ''
+            AND (h.category_source = 'manual' OR h.note <> '')
+            AND b.external_id LIKE 'advanzia-post-%'
+            AND NOT EXISTS (
+                SELECT 1 FROM transactions other WHERE other.account_id = h.account_id
+                 AND other.booking_date = h.booking_date AND other.amount_cents = h.amount_cents
+                 AND other.currency = h.currency AND other.purpose = h.purpose COLLATE NOCASE
+                 AND other.deleted_ms IS NULL AND other.id <> h.id
+                 AND (other.external_id LIKE 'pending-hold-portal-advanzia-%'
+                      OR other.external_id LIKE 'advanzia-hold-%')
+            )
+          LIMIT 2",
+    )?;
+    for (hold, _) in open_holds {
+        let bookings = matching_postings
+            .query_map([hold], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        if let [(booking, true, moves_category)] = bookings.as_slice()
+            && inserted.contains(booking)
+        {
+            copy_hold_entries(tx, *hold, *booking)?;
+            if *moves_category {
+                crate::vault::bookings::write_manual_category(tx, *hold, None)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn copy_hold_entries(tx: &rusqlite::Connection, hold: i64, booking: i64) -> CoreResult<()> {
+    // SET expressions see the old values of the booking
+    const TAKE: &str = "transactions.category_source <> 'manual' AND h.category_source = 'manual' AND h.category_id IS NOT NULL";
+    tx.execute(
+        &format!(
+            "UPDATE transactions SET
+                note = CASE WHEN transactions.note = '' THEN h.note ELSE transactions.note END,
+                note_ms = CASE WHEN transactions.note = '' AND h.note <> '' THEN h.note_ms ELSE transactions.note_ms END,
+                category_id = CASE WHEN {TAKE} THEN h.category_id ELSE transactions.category_id END,
+                category_ms = CASE WHEN {TAKE} THEN h.category_ms ELSE transactions.category_ms END,
+                rule_id = CASE WHEN {TAKE} THEN NULL ELSE transactions.rule_id END,
+                category_source = CASE WHEN {TAKE} THEN 'manual' ELSE transactions.category_source END
+               FROM (SELECT note, note_ms, category_id, category_ms, category_source
+                       FROM transactions WHERE id = ?2) AS h
+              WHERE transactions.id = ?1"
+        ),
+        params![booking, hold],
+    )?;
+    // an adopted import may be split: no category of its own next to the parts (#1662)
+    crate::planning::enforce_split_rules_for(tx, booking)?;
     Ok(())
 }
 
@@ -4987,4 +5044,49 @@ pub(super) fn single_account_ref(
         )));
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod advanzia_category_move_tests {
+    use super::*;
+
+    #[test]
+    fn advanzia_keeps_the_hold_category_if_the_posting_already_has_one() {
+        let dir = crate::test_support::TempDir::new("advanzia-category-move");
+        let v = Vault::open(
+            dir.join("test.girocrab").to_string_lossy().into(),
+            vec![7; 32],
+        )
+        .unwrap();
+        let db = v.db().unwrap();
+        db.execute_batch(
+            "INSERT INTO account_groups (id, name) VALUES (10, 'Test');
+             INSERT INTO accounts (id, group_id, external_ref, name, kind, currency)
+                  VALUES (10, 10, 'test', 'Test', 'credit_card', 'EUR');
+             INSERT INTO categories (id, name) VALUES (11, 'Hold'), (12, 'Posting');
+             INSERT INTO transactions (id, account_id, external_id, booking_date, amount_cents,
+                  currency, purpose, category_id, category_source, note)
+                  VALUES (11, 10, 'advanzia-hold-test', '2026-11-12', -100, 'EUR',
+                          'Invented order', 11, 'manual', 'test note'),
+                         (12, 10, 'advanzia-post-test', '2026-11-12', -100, 'EUR',
+                          'Invented order', 12, 'manual', '');",
+        )
+        .unwrap();
+        take_over_advanzia_hold_entries(
+            &db,
+            &[(11, "advanzia-hold-test".into())],
+            &HashSet::from([12]),
+        )
+        .unwrap();
+        for (row, category) in [(11_i64, 11_i64), (12, 12)] {
+            let actual: (i64, String) = db
+                .query_row(
+                    "SELECT category_id, note FROM transactions WHERE id = ?1",
+                    [row],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(actual, (category, "test note".into()));
+        }
+    }
 }

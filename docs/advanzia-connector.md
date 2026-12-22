@@ -119,10 +119,17 @@ gelöschte Vormerkung bleibt gelöscht. Bereits vorhandene Löschmarkierungen oh
 Herkunftsangabe bleiben ebenfalls erhalten. Der gemeldete Kartensaldo bleibt in
 allen diesen Fällen maßgeblich.
 
-Endgültige Buchungen werden unabhängig davon anhand ihrer Bankreferenz
-importiert. Kategorie, Notiz, Prüfmarkierung und Tags einer Vormerkung werden
-dabei nicht auf eine Buchung übertragen. Die normalen Regeln gelten für neu
-gebuchte Umsätze.
+Endgültige Buchungen werden anhand ihrer Bankreferenz importiert. Bei der
+ersten passenden Buchung übernimmt GiroCrab die manuelle Kategorie und Notiz
+einer Vormerkung, wenn auf derselben Karte Verwendungszweck, Betrag, Währung
+und Transaktionsdatum übereinstimmen und das Paar eindeutig ist. Beim
+Verwendungszweck wird die Groß- und Kleinschreibung für A bis Z ignoriert.
+Die Übernahme kann stattfinden, während die Vormerkung noch als offen gemeldet
+wird. Sobald die Kategorie tatsächlich übernommen wurde, wird sie an der
+Vormerkung entfernt. Ihre Notiz bleibt. Bereits auf der Buchung gesetzte
+manuelle Angaben haben Vorrang. Weitere Buchungen mit denselben Merkmalen
+werden regulär importiert und erhalten keine Angaben aus der Vormerkung.
+Prüfmarkierungen und Tags bleiben am jeweiligen Eintrag.
 
 ## PDF-Monatsabrechnungen (#1975)
 
