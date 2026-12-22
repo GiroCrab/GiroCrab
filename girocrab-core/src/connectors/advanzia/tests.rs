@@ -81,13 +81,27 @@ fn imports_bank_credit_amounts_separately_and_handles_optional_values() {
     assert_eq!(account().credit_limit_cents, Some(500_000));
     assert_eq!(account().available_credit_cents, Some(351_219));
 
+    // A cached value without evidence for the exact pair cannot be exported or displayed.
+    let id = account().id;
+    vault
+        .db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET available_credit_cents=0 WHERE id=?1",
+            [id],
+        )
+        .unwrap();
+    assert_eq!(account().available_credit_cents, None);
+    fetch(r#"{"balance":-1200.23,"creditLimit":5000,"openToBuy":0}"#).unwrap();
+    assert_eq!(account().available_credit_cents, Some(0));
+
     fetch(r#"{"balance":-650,"creditLimit":"wrong","openToBuy":0}"#).unwrap();
     assert_eq!(account().balance_cents, -65_000);
     assert_eq!(account().credit_limit_cents, Some(500_000));
-    assert_eq!(account().available_credit_cents, Some(0));
+    assert_eq!(account().available_credit_cents, None);
 
     assert!(fetch(r#"{"balance":null,"openToBuy":123}"#).is_err());
-    assert_eq!(account().available_credit_cents, Some(0));
+    assert_eq!(account().available_credit_cents, None);
 
     fetch(r#"{"balance":-660,"creditLimit":-1,"openToBuy":1.001}"#).unwrap();
     assert_eq!(account().balance_cents, -66_000);
@@ -96,6 +110,9 @@ fn imports_bank_credit_amounts_separately_and_handles_optional_values() {
 
     fetch(r#"{"balance":-670,"creditLimit":0,"openToBuy":-1.23}"#).unwrap();
     assert_eq!(account().credit_limit_cents, None);
+    assert_eq!(account().available_credit_cents, None);
+
+    fetch(r#"{"balance":-670,"creditLimit":5000,"openToBuy":-1.23}"#).unwrap();
     assert_eq!(account().available_credit_cents, Some(-123));
 
     fetch("-670").unwrap();

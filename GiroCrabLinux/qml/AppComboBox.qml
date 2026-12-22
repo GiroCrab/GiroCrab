@@ -10,6 +10,34 @@ ComboBox {
     /// Index from which the entries are personal (account names) and covered in privacy mode and reports;
     /// -1: none. Entries before it (e.g. „Alle Konten“) stay readable.
     property int sensitiveFrom: -1
+    // The shown value ends in "…" when it does not fit (Fusion's read-only text field cut it off
+    // mid-word, e.g. an IBAN after the account name). No AppComboBox is editable.
+    // Wrapped in an Item: its implicit width stays 0 like Fusion's text field, so the box keeps
+    // its width instead of growing with the text.
+    contentItem: Item {
+        implicitHeight: label.implicitHeight
+        Text {
+            id: label
+            anchors.fill: parent
+            leftPadding: 4 - control.padding
+            rightPadding: 4 - control.padding
+            topPadding: 4; bottomPadding: 4
+            text: control.displayText
+            textFormat: Text.PlainText   // a name like "<b>Miete</b>" is shown literally
+            font: control.font
+            color: control.palette.buttonText
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        Rectangle {   // keyboard focus ring (Fusion draws it in its text field)
+            x: 1 - control.leftPadding; y: 1
+            width: control.width - 2; height: control.height - 2
+            radius: 1.7
+            color: "transparent"
+            border.color: Theme.withAlpha(Theme.accent, 0.4)
+            visible: control.visualFocus
+        }
+    }
     delegate: AppMenuItem {
         required property var model
         required property var modelData

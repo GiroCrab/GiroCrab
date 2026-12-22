@@ -14,14 +14,14 @@ enum AllAccountsTotal {
     /// Accounts counted in the total (`inTotal`: not archived, not in a group
     /// left out of the total), summed per currency: other currencies first
     /// (alphabetical), euro last, like MoneyMoney.
-    static func totals(of accounts: [Account]) -> [(currency: String, cents: Int64)] {
+    static func totals(of accounts: [Account], showUsedCredit: Bool = false) -> [(currency: String, cents: Int64)] {
         var sums: [String: Int64] = [:]
         for a in accounts where a.inTotal {
             let code = a.currency.isEmpty ? "EUR" : a.currency.uppercased()
             sums[code, default: 0] += a.balanceCents
         }
         return sums
-            .map { (currency: $0.key, cents: $0.value) }
+            .map { (currency: $0.key, cents: UsedCreditDisplay.adjust($0.value, currency: $0.key, accounts: accounts.filter(\.inTotal), enabled: showUsedCredit)) }
             .sorted { ($0.currency == "EUR" ? 1 : 0, $0.currency) < ($1.currency == "EUR" ? 1 : 0, $1.currency) }
     }
 }
@@ -54,7 +54,12 @@ enum HeaderTotal {
 /// every group away and shows the total per currency.
 struct AllAccountsRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.selectedSidebarPalette) private var selection
     @Environment(\.sidebarUsesLargeText) private var usesLargeText
+    @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
+    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var visaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
+    @AppStorage(ViewLayout.advanziaUsedCreditKey) private var advanziaUsedCredit = ""
+    private var showVisaUsedCredit: Bool { _ = advanziaUsedCredit; return visaUsedCredit }
 
     var body: some View {
         let hasAccounts = !model.allAccounts.isEmpty
@@ -71,7 +76,7 @@ struct AllAccountsRow: View {
                     DisclosureChevron(open: open)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(SidebarInk.secondary)
                 .accessibilityLabel(open ? "Alle Konten einklappen" : "Alle Konten ausklappen")
                 .accessibilityValue(open ? "Ausgeklappt" : "Eingeklappt")
             } else {
@@ -79,10 +84,10 @@ struct AllAccountsRow: View {
             }
             SidebarNavigationIcon(systemName: "square.grid.2x2")
             #if os(macOS)
-            let totals = AllAccountsTotal.totals(of: model.allAccounts)
+            let totals = AllAccountsTotal.totals(of: model.allAccounts, showUsedCredit: showVisaUsedCredit)
             SidebarValueRow(hasAmount: !totals.isEmpty) {
                 Text("Alle Konten").fontWeight(.semibold).appDefaultFont()
-                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(density.nameLineLimit).fixedSize(horizontal: false, vertical: true)
             } amount: {
                 VStack(alignment: .trailing, spacing: 1) {
                     ForEach(totals, id: \.currency) { total in
@@ -103,7 +108,7 @@ struct AllAccountsRow: View {
                 if !usesLargeText {
                     Spacer(minLength: 2)
                 }
-                ForEach(AllAccountsTotal.totals(of: model.allAccounts), id: \.currency) { total in
+                ForEach(AllAccountsTotal.totals(of: model.allAccounts, showUsedCredit: showVisaUsedCredit), id: \.currency) { total in
                     totalAmount(total)
                 }
             }
@@ -112,11 +117,16 @@ struct AllAccountsRow: View {
         }
     }
 
+    /// Every currency on the selection uses the full title contrast, including a negative total.
+    static func totalColor(cents: Int64, selection: ListSelectionPalette?) -> Color {
+        selection?.primary ?? (cents < 0 ? Theme.negative : Theme.secondary)
+    }
+
     private func totalAmount(_ total: (currency: String, cents: Int64)) -> some View {
         Text(Money.format(total.cents, currency: total.currency))
             .sensitive(.amounts)
             .appFont(.footnote, weight: .semibold, monospacedDigit: true)
-            .foregroundStyle(total.cents < 0 ? Theme.negative : Theme.secondary)
+            .foregroundStyle(Self.totalColor(cents: total.cents, selection: selection))
             .lineLimit(1)
             .fixedSize()
     }

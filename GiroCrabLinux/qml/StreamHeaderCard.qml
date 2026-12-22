@@ -26,16 +26,24 @@ Card {
         return limit !== null ? qsTr("Verfügbar %1 von %2").arg(Fmt.money(available, a.currency)).arg(Fmt.money(limit, a.currency))
                               : qsTr("Verfügbar %1").arg(Fmt.money(available, a.currency))
     }
+    // Presentation only; booked balances and past chart points remain unchanged.
+    readonly property var visaUsed: Fmt.visaUsedCredit(account, AppModel.uiDefaults.amazonVisaUsedCredit)
+    readonly property bool usesVisaHeader: !selectedItem && !!AppModel.headerBalance && visaUsed !== null
     readonly property var balance: selectedItem
         ? { label: selectedItem.sold ? qsTr("Verkauft") : qsTr("Wert heute"), cents: selectedItem.holding.value_cents }
         : isOfflineLoan && AppModel.headerBalance && !AppModel.headerTotalSplit
         ? { label: qsTr("Restschuld"), cents: -account.balance_cents }
-        : AppModel.headerBalance
+        : usesVisaHeader
+        ? { label: qsTr("Verbraucht"), cents: visaUsed }
+        : AppModel.displayHeaderBalance
+    // Keep existing copy behavior for unadjusted amounts; protect the new card and total figures.
+    readonly property bool usesVisaBalance: usesVisaHeader || (!selectedItem && !isOfflineLoan && !!balance && !!AppModel.headerBalance && balance.cents !== AppModel.headerBalance.cents)
+    readonly property bool balanceCopyAllowed: !!balance && (!usesVisaBalance || (AppModel.isUnlocked && AppModel.allowsBookingCopy))
     /// Sachwerte: "Sachwerte · Auto (Kombi)" while an item is selected, else "Sachwerte · Gesamt".
     readonly property string headerTitle: isTangible ? AppModel.title + " · " + (selectedItem ? selectedItem.setup.name : qsTr("Gesamt")) : AppModel.title
     /// The item's history follows the selected period like the account chart.
     readonly property var chartPoints: {
-        if (!selectedItem) return AppModel.history
+        if (!selectedItem) return AppModel.displayHistory
         const r = AppModel.periodRange()
         return AppModel.selectedAssetHistory.filter(p => (!r[0] || p.date >= r[0]) && (!r[1] || p.date <= r[1]))
     }
@@ -48,6 +56,9 @@ Card {
     readonly property int openFixed: AppModel.recurringMonth ? AppModel.recurringMonth.items.filter(i => !i.booked && i.amount_cents < 0).length : 0
     /// `@AppStorage(ViewLayout.compactHeaderKey)`: title, balance and the filter row only (#358).
     readonly property bool compact: AppModel.compactHeader
+    /// StreamHeaderCard.Part (#3102): false = the figures on the header band, true = only the filter
+    /// row, an area of its own below the band (BookingStreamView), the same with the header minimised.
+    property bool filterPart: false
     readonly property string compactHeaderTitle: compact ? qsTr("Kopfbereich einblenden") : qsTr("Kopfbereich minimieren")
     readonly property bool isCategory: AppModel.sidebarSelection.startsWith("category:")
     readonly property bool showAnalytics: AppModel.uiDefaults.showAccountAnalytics
@@ -77,10 +88,12 @@ Card {
 
     // ViewLayout.cardPadding / cardVerticalPadding(collapsed:) (#603)
     padding: 12
-    verticalPadding: compact ? 4 : 12
+    verticalPadding: filterPart ? 8 : compact ? 4 : 12
 
+    // the figures on the band; the filter row below it (#3102) builds none of them
+    Loader { active: !card.filterPart; width: parent.width; sourceComponent: figures }
+    Component { id: figures
     ColumnLayout {
-        width: parent.width
         spacing: 8   // ViewLayout.cardSpacing
         RowLayout {
             Layout.fillWidth: true
@@ -145,15 +158,7 @@ Card {
                     AppMenuItem { text: qsTr("Kontostand"); onTriggered: AppModel.copyToClipboard(Fmt.clipboard(card.account.balance_cents)) }
                 }
             }
-            // Folded: period and status filters share the title row (GitHub #603).
-            Loader {
-                active: card.compact && !card.isDepot
-                visible: active
-                Layout.fillWidth: true
-                Layout.alignment: Qt.AlignVCenter
-                sourceComponent: filterRow
-            }
-            Item { visible: !card.compact || card.isDepot; Layout.fillWidth: true; Layout.preferredWidth: 0 }
+            Item { Layout.fillWidth: true; Layout.preferredWidth: 0 }
             ColumnLayout {
                 visible: card.balance !== null
                 spacing: 2
@@ -161,16 +166,19 @@ Card {
                 // "<Label> kopieren" on the balance
                 TapHandler {
                     acceptedButtons: Qt.RightButton
+                    enabled: card.balanceCopyAllowed
                     onTapped: balanceCopyMenu.popup()
                 }
                 AppMenu {
                     id: balanceCopyMenu
                     AppMenuItem { text: card.balance ? qsTr("%1 kopieren").arg(card.balance.label) : ""; icon.name: SF.icon("doc.on.doc")
-                               onTriggered: AppModel.copyToClipboard(Fmt.clipboard(card.balance.cents)) }
+                               enabled: card.balanceCopyAllowed
+                               onTriggered: { if (card.balanceCopyAllowed) AppModel.copyToClipboard(Fmt.clipboard(card.balance.cents)) } }
                 }
                 Text {
                     Layout.alignment: Qt.AlignRight
                     text: card.balance ? Fmt.money(card.balance.cents) : ""
+                    Accessible.name: AppModel.masking(card.usesVisaHeader && card.compact ? card.balance.label + ": " + text : text, AppModel.redactAmounts)
                     font.pixelSize: card.compact ? Theme.subheadline + 1 : Theme.largeTitle + 4; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
                     color: card.account && card.account.kind === "Loan" ? HeaderBand.loan : HeaderBand.text
                     Sensitive { amounts: true }
@@ -178,11 +186,18 @@ Card {
                 Text { visible: !card.compact; Layout.alignment: Qt.AlignRight; text: card.balance ? card.balance.label : ""; font.pixelSize: Theme.caption; color: HeaderBand.secondary }
                 // BalanceHeaderView.swift: the credit line the issuer reports (#1143, #2626)
                 Text {
-                    readonly property string line: card.compact || card.selectedItem ? "" : card.creditLine(card.account)
+                    readonly property string line: (card.compact && !card.usesVisaHeader) || card.selectedItem ? "" : card.creditLine(card.account)
                     visible: line !== ""
                     Layout.alignment: Qt.AlignRight
                     text: line
-                    font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: HeaderBand.secondary
+                    Accessible.name: AppModel.masking(text, AppModel.redactAmounts)
+                    readonly property bool visa: card.usesVisaHeader
+                    Layout.maximumWidth: visa ? Math.max(100, card.width * 0.55) : implicitWidth
+                    horizontalAlignment: Text.AlignRight
+                    wrapMode: visa ? Text.WordWrap : Text.NoWrap
+                    font.pixelSize: visa ? Theme.title2 : Theme.caption
+                    font.weight: Font.Normal
+                    font.features: { "tnum": 1 }; color: visa ? HeaderBand.text : HeaderBand.secondary
                     Sensitive { amounts: true }
                 }
                 // BalanceHeaderView.swift: „Abgerufen vor …“ of a single account, switchable (#815)
@@ -199,7 +214,7 @@ Card {
                 }
                 // #569: the total adds up the base currency only, further currencies stand apart
                 Text {
-                    readonly property var split: card.account === null && !card.selectedItem ? AppModel.headerTotalSplit : null
+                    readonly property var split: card.account === null && !card.selectedItem ? AppModel.displayHeaderTotalSplit : null
                     visible: split !== null
                     Layout.alignment: Qt.AlignRight
                     text: split ? qsTr("Zusätzlich: %1").arg(split.others.map(o => Fmt.money(o.cents, o.currency)).join(" · ")) : ""
@@ -214,6 +229,13 @@ Card {
 
         LoanProgressCard {
             visible: !card.compact && card.account !== null && card.account.kind === "Loan"
+            Layout.fillWidth: true
+            account: card.account
+            compact: true
+            onBand: true
+        }
+        SavingsInterestCard {
+            visible: !card.compact && info !== null
             Layout.fillWidth: true
             account: card.account
             compact: true
@@ -270,7 +292,7 @@ Card {
             KPI { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1
                   title: qsTr("Konsumausgaben"); subtitle: AppModel.periodSubtitle; value: AppModel.isLoadingSelection ? "–" : Fmt.money(-AppModel.consumptionThisMonth); tint: Theme.outflow }
             KPI { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1
-                  title: qsTr("Investiert"); subtitle: qsTr("Sparpläne & Perks"); value: AppModel.isLoadingSelection ? "–" : Fmt.money(AppModel.investedThisMonth); tint: Theme.invest }
+                  title: qsTr("Investiert"); subtitle: qsTr("Sparpläne & Investitionen"); value: AppModel.isLoadingSelection ? "–" : Fmt.money(AppModel.investedThisMonth); tint: Theme.invest }
             KPI { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1
                   title: qsTr("Einnahmen"); subtitle: AppModel.periodSubtitle; value: AppModel.isLoadingSelection ? "–" : Fmt.money(AppModel.incomeThisMonth); tint: Theme.inflow }
             KPI { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1
@@ -282,13 +304,33 @@ Card {
                   HoverHandler { id: fixedHover } }
         }
 
-        // filterRow: below the KPIs, or in the title row while the header is minimised (#603)
-        Loader {
-            active: !card.isDepot && !card.compact
-            visible: active
+        // depotRow
+        RowLayout {
+            visible: card.isDepot
             Layout.fillWidth: true
-            sourceComponent: filterRow
+            IconButton { onBand: true; text: qsTr("Dokumente"); symbol: "doc.text"; symbolSize: 12; font.pixelSize: Theme.caption
+                         onClicked: AppModel.openAccountDocuments(card.account) }
+            // a depot has no filter row: its analytics switch sits here, as the pill did before
+            Loader { active: card.isDepot && card.showsControl("analytics"); visible: active; sourceComponent: analyticsControl }
+            Item { Layout.fillWidth: true }
+            Text { visible: !card.isTangible; text: qsTr("Depot: Positionen statt Buchungen"); font.pixelSize: Theme.caption; color: HeaderBand.secondary }
+            BusyIndicator { visible: card.isTangible && AppModel.assetRefreshing; running: visible; implicitWidth: 18; implicitHeight: 18 }
+            IconButton { onBand: true
+                visible: card.isTangible && !AppModel.assetRefreshing && card.account !== null
+                         && AppModel.assetItems(card.account.id).some(i => i.setup.price_source !== "manual")
+                text: qsTr("Metallkurse aktualisieren"); symbol: "arrow.clockwise"; symbolSize: 12; font.pixelSize: Theme.caption
+                ToolTip.text: qsTr("Metallkurse jetzt abrufen")
+                onClicked: AppModel.refreshAssetPrices(true)
+            }
+            IconButton { onBand: true
+                visible: card.isTangible
+                text: qsTr("Sachwert hinzufügen"); symbol: "plus"; symbolSize: 12; font.pixelSize: Theme.caption
+                onClicked: AppModel.openAssetEditor(card.account.id)
+            }
         }
+    }
+    }
+
         Component {
         id: filterRow
         // ViewThatFits { filterContent; ScrollView(.horizontal) { filterContent } }: never let the
@@ -325,7 +367,7 @@ Card {
                 }
             }
             Item { Layout.fillWidth: true }
-            Text { text: qsTr("%1 Buchungen").arg(AppModel.bookingCountLabel); font.pixelSize: Theme.caption; color: HeaderBand.secondary }
+            Text { text: qsTr("%1 Buchungen").arg(AppModel.bookingCountLabel); font.pixelSize: Theme.caption; color: Theme.secondary }
         }
         }
         }
@@ -397,7 +439,7 @@ Card {
                 MenuLabel {
                     id: tagFilterButton
                     symbol: TagFilter.isActive ? "tag.fill" : "tag"; text: TagFilter.title; chevron: false
-                    tint: TagFilter.isActive ? HeaderBand.accent : HeaderBand.text
+                    tint: TagFilter.isActive ? Theme.accent : Theme.text
                     onClicked: TagFilter.shown = !TagFilter.shown
                     ToolTip.visible: hovered && !TagFilter.shown; ToolTip.delay: 600; ToolTip.text: qsTr("Nach Tags filtern")
                     TagFilterPopover { wanted: TagFilter.shown }
@@ -470,7 +512,7 @@ Card {
                         ToolTip.visible: hovered && !amountPopover.visible; ToolTip.delay: 600; ToolTip.text: qsTr("Nach Betrag filtern")
                         AmountFilterPopover { id: amountPopover }
                     }
-                    IconButton { onBand: true
+                    IconButton {
                         visible: ListFilters.amountActive
                         symbol: "xmark.circle.fill"; symbolSize: 13
                         implicitWidth: 20; implicitHeight: 20
@@ -495,7 +537,7 @@ Card {
         }
         // BalanceHeaderView.swift › refreshAccount (#3116): only the selected account, never its whole login
         Component { id: refreshAccountControl
-            IconButton { onBand: true
+            IconButton {
                 symbol: "arrow.clockwise"; symbolSize: 15
                 enabled: AppModel.selectedAccountForSync !== null
                 ToolTip.text: qsTr("Aktualisieren") + " (" + Fmt.keys("Strg+Umschalt+R") + ")"
@@ -505,49 +547,28 @@ Card {
         }
         // headerSeparator: Divider().frame(height: 20)
         Component { id: separatorControl
-            Rectangle { implicitWidth: 1; implicitHeight: 20; color: HeaderBand.rule; Accessible.ignored: true }
+            Rectangle { implicitWidth: 1; implicitHeight: 20; color: Theme.border; Accessible.ignored: true }
         }
         // analyticsButton: Cashflow and budgets of this account on / off
         Component { id: analyticsControl
-            IconButton { onBand: true
+            // on the band in a depot's row, below it in the filter row
+            IconButton { onBand: !card.filterPart
                 symbol: "chart.bar.xaxis"; symbolSize: 15; checked: card.showAnalytics
                 ToolTip.text: qsTr("Cashflow und Budgets für dieses Konto ein-/ausblenden")
                 Accessible.name: qsTr("Analyse")
                 onClicked: AppModel.uiDefaults.showAccountAnalytics = !card.showAnalytics
             }
         }
-        // depotRow
-        RowLayout {
-            visible: card.isDepot
-            Layout.fillWidth: true
-            IconButton { onBand: true; text: qsTr("Dokumente"); symbol: "doc.text"; symbolSize: 12; font.pixelSize: Theme.caption
-                         onClicked: AppModel.openAccountDocuments(card.account) }
-            // a depot has no filter row: its analytics switch sits here, as the pill did before
-            Loader { active: card.isDepot && card.showsControl("analytics"); visible: active; sourceComponent: analyticsControl }
-            Item { Layout.fillWidth: true }
-            Text { visible: !card.isTangible; text: qsTr("Depot: Positionen statt Buchungen"); font.pixelSize: Theme.caption; color: HeaderBand.secondary }
-            BusyIndicator { visible: card.isTangible && AppModel.assetRefreshing; running: visible; implicitWidth: 18; implicitHeight: 18 }
-            IconButton { onBand: true
-                visible: card.isTangible && !AppModel.assetRefreshing && card.account !== null
-                         && AppModel.assetItems(card.account.id).some(i => i.setup.price_source !== "manual")
-                text: qsTr("Metallkurse aktualisieren"); symbol: "arrow.clockwise"; symbolSize: 12; font.pixelSize: Theme.caption
-                ToolTip.text: qsTr("Metallkurse jetzt abrufen")
-                onClicked: AppModel.refreshAssetPrices(true)
-            }
-            IconButton { onBand: true
-                visible: card.isTangible
-                text: qsTr("Sachwert hinzufügen"); symbol: "plus"; symbolSize: 12; font.pixelSize: Theme.caption
-                onClicked: AppModel.openAssetEditor(card.account.id)
-            }
-        }
-    }
+
+    // filterRow below the band (#3102); a depot has none, its controls stay in depotRow
+    Loader { active: card.filterPart && !card.isDepot; width: parent.width; sourceComponent: filterRow }
 
     component MenuLabel: Item {
         id: ml
         property string symbol
         property string text
         property bool chevron: true
-        property color tint: HeaderBand.text
+        property color tint: Theme.text
         /// The label shows amounts (the amount pill's range): covered in privacy mode / bug reports.
         property bool sensitiveText: false
         readonly property bool hovered: mlArea.containsMouse
@@ -564,7 +585,7 @@ Card {
         Rectangle {
             visible: ml.activeFocus
             anchors.fill: parent; anchors.margins: -3
-            radius: 5; color: "transparent"; border.width: 2; border.color: HeaderBand.accent
+            radius: 5; color: "transparent"; border.width: 2; border.color: Theme.accent
         }
         RowLayout {
             id: r

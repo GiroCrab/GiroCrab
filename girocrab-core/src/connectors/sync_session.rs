@@ -193,8 +193,13 @@ impl SyncSession {
     }
 
     /// Runs one login step and goes on to the fetch once the login is done.
+    ///
+    /// With `keep_on_network`, a network error leaves the login state in place instead of closing
+    /// the session: the bank still waits for its approval, and the next `poll` asks again. All
+    /// other errors, and every other step, close the session as before.
     async fn login_step(
         &self,
+        keep_on_network: bool,
         call: impl AsyncFnOnce(&mut Active) -> CoreResult<Phase>,
     ) -> CoreResult<SyncStep> {
         let mut st = self.state.lock().await;
@@ -223,6 +228,11 @@ impl SyncSession {
                 self.drive(&mut st).await
             }
             Err(e) => {
+                if keep_on_network && matches!(e, CoreError::Network { .. }) {
+                    // Der Bankdialog bleibt offen — sie wartet weiter auf die Freigabe in ihrer
+                    // App. Kein `close`: der nächste `poll` fragt denselben Login erneut.
+                    return Err(e);
+                }
                 let mut a = close(&mut st);
                 a.connector.finish(&a.ctx).await;
                 Err(e)
@@ -315,10 +325,12 @@ impl SyncSession {
                             if let Some(state) = kept_state
                                 && let Ok(db) = self.vault.db()
                             {
-                                let _ = crate::vault::connections::store_state(
-                                    &db,
-                                    f.connection_id,
-                                    &state,
+                                // not into a login deleted meanwhile: deleting it dropped its
+                                // bank session, adding it again revives the row
+                                let _ = db.execute(
+                                    "UPDATE bank_connections SET state_json = ?1
+                                     WHERE id = ?2 AND deleted_ms IS NULL",
+                                    rusqlite::params![state, f.connection_id],
                                 );
                             }
                             return Err(e);
@@ -341,7 +353,7 @@ impl SyncSession {
                             && summary.history_incomplete)
                     {
                         let db = self.vault.db()?;
-                        super::history::finish(&db, f.connection_id, history)?;
+                        super::history::finish(&db, f.connection_id, self.kind, history)?;
                     }
                     return Ok(SyncStep::Finished { summary });
                 }
@@ -372,7 +384,7 @@ impl SyncSession {
     /// Phase 1: log in. Returns a challenge or finishes the sync.
     pub async fn start(&self) -> Result<SyncStep, CoreError> {
         let quiet = !self.interactive.load(Ordering::SeqCst);
-        self.login_step(async |s| {
+        self.login_step(false, async |s| {
             // an automatic sync asks nobody: no login that sends a code (#2382)
             match s.connector.login_code_challenge() {
                 Some(challenge) if quiet => Ok(Phase::Challenge(challenge)),
@@ -390,7 +402,7 @@ impl SyncSession {
             return self.answer(PromptAnswer::Code(code)).await;
         }
         let code = ChallengeResponse::Code(code);
-        self.login_step(async |s| s.connector.respond(&s.ctx, code).await)
+        self.login_step(false, async |s| s.connector.respond(&s.ctx, code).await)
             .await
     }
 
@@ -399,8 +411,10 @@ impl SyncSession {
         if self.fetching().await {
             return self.answer(PromptAnswer::Poll).await;
         }
-        self.login_step(async |s| s.connector.respond(&s.ctx, ChallengeResponse::Poll).await)
-            .await
+        self.login_step(true, async |s| {
+            s.connector.respond(&s.ctx, ChallengeResponse::Poll).await
+        })
+        .await
     }
 
     /// Whether the login is done and the sync is fetching: a challenge from now

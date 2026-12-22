@@ -8,17 +8,16 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 
 const USAGE: &str = "\
-girocrab-mcp: MCP server (stdio) for GiroCrab's read-only local interface
+girocrab-mcp: MCP server (stdio) for GiroCrab's local interface
 
 Usage: girocrab-mcp [--socket <path>] [--token-file <path>] [--check [--json]]
 
-The access key comes from GiroCrab (Settings › Analysis). Pass it in the
-environment as GIROCRAB_API_TOKEN, or as a file with --token-file; never as an
-argument (other programs can read the command line).
+Set GIROCRAB_API_TOKEN to the access key from GiroCrab (Settings › Analysis).
+Never pass the key as an argument. Windows uses a fixed local pipe for this user.
 
-  --socket <path>      socket of the app (default: GIROCRAB_API_SOCKET, or
+  --socket <path>      Unix only: app socket (default: GIROCRAB_API_SOCKET, or
                        ~/Library/Application Support/GiroCrab/local-api/girocrab.sock)
-  --token-file <path>  file holding the access key (should be readable only by you)
+  --token-file <path>  Unix only: key file (should be readable only by you)
   --check              test the connection and the key, print the result and exit
                        (0 works, 3 not reachable, 4 no key, 5 key not accepted,
                        6 turned off, 7 locked, 8 busy, 1 other)
@@ -90,15 +89,14 @@ fn main() {
 /// The configuration, and whether `--check` and `--json` were asked for.
 fn config(args: Vec<String>) -> Result<(Config, bool, bool), String> {
     let mut socket = std::env::var_os("GIROCRAB_API_SOCKET").map(PathBuf::from);
-    let mut token = std::env::var("GIROCRAB_API_TOKEN").map_err(|_| no_token());
+    let mut token_file = None;
     let (mut check, mut json_output) = (false, false);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--socket" => socket = Some(args.next().ok_or("--socket needs a path")?.into()),
             "--token-file" => {
-                let path = args.next().ok_or("--token-file needs a path")?;
-                token = read_token_file(&path);
+                token_file = Some(args.next().ok_or("--token-file needs a path")?);
             }
             "--check" => check = true,
             "--json" => json_output = true,
@@ -110,12 +108,25 @@ fn config(args: Vec<String>) -> Result<(Config, bool, bool), String> {
                 print!("{USAGE}");
                 std::process::exit(0);
             }
-            other => return Err(format!("unknown argument: {other}\n\n{USAGE}")),
+            _ => return Err(format!("unknown argument\n\n{USAGE}")),
         }
     }
+    let token = std::env::var("GIROCRAB_API_TOKEN").map_err(|_| no_token());
+    #[cfg(unix)]
+    let token = token_file.as_deref().map(read_token_file).unwrap_or(token);
+    #[cfg(unix)]
     let socket = socket
         .or_else(default_socket)
         .ok_or("no socket path: pass --socket or GIROCRAB_API_SOCKET")?;
+    #[cfg(windows)]
+    let socket = {
+        if socket.is_some() || token_file.is_some() {
+            return Err(
+                "Windows uses a fixed local pipe and GIROCRAB_API_TOKEN. Remove --socket, GIROCRAB_API_SOCKET and --token-file.".into(),
+            );
+        }
+        PathBuf::from(girocrab_pipe::name().map_err(|_| "Cannot identify local pipe.")?)
+    };
     let token = token.and_then(|t| {
         let t = t.trim().to_string();
         if t.is_empty() { Err(no_token()) } else { Ok(t) }
@@ -124,6 +135,7 @@ fn config(args: Vec<String>) -> Result<(Config, bool, bool), String> {
 }
 
 /// The key, or a message for the user (the adapter still starts, see `main`).
+#[cfg(unix)]
 fn read_token_file(path: &str) -> Result<String, String> {
     use std::os::unix::fs::PermissionsExt;
     let unreadable = |e: std::io::Error| {
@@ -139,6 +151,7 @@ fn read_token_file(path: &str) -> Result<String, String> {
 }
 
 /// Where the macOS app puts its socket.
+#[cfg(unix)]
 fn default_socket() -> Option<PathBuf> {
     if !cfg!(target_os = "macos") {
         return None;

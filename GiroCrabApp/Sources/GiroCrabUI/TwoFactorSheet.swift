@@ -77,8 +77,13 @@ struct TwoFactorSheet: View {
                     }
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text(active.waiting ? "Warte auf Freigabe …" : "Push-Nachricht gesendet")
-                            .appFont(.callout).foregroundStyle(.secondary)
+                        if active.retrying {
+                            Text(ActiveChallenge.retryNotice).appFont(.callout).foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text(active.waiting ? "Warte auf Freigabe …" : "Push-Nachricht gesendet")
+                                .appFont(.callout).foregroundStyle(.secondary)
+                        }
                     }
                     if c.methodName == "Online-Archiv · Consorsbank App" {
                         // as on the bank's page: the SecurePlus generator instead of the app (#1024)

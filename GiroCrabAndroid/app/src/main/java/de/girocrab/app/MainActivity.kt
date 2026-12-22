@@ -10,11 +10,13 @@ import androidx.compose.foundation.background
 import android.app.LocaleManager
 import android.content.ActivityNotFoundException
 import android.os.Build
+import android.os.SystemClock
 import android.os.Bundle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import android.os.LocaleList
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,6 +28,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import de.girocrab.app.ui.screens.BankAccess
 import de.girocrab.app.model.Booking
 import de.girocrab.app.ui.screens.AccountsAndWealthScreen
+import de.girocrab.app.ui.screens.AccountEditSheet
+import de.girocrab.app.ui.screens.AccountGroupsSheet
 import de.girocrab.app.ui.screens.AccountsBadges
 import de.girocrab.app.ui.screens.PortfolioAndAssetsScreen
 import de.girocrab.app.ui.screens.SyncInteractionHost
@@ -33,12 +37,16 @@ import de.girocrab.app.ui.screens.AddBankDialog
 import de.girocrab.app.ui.screens.connector
 import de.girocrab.app.ui.screens.AnalyticsScreen
 import de.girocrab.app.ui.screens.BookingDetailSheet
+import de.girocrab.app.ui.screens.ManualBookingRequest
+import de.girocrab.app.ui.screens.ManualBookingSheet
 import de.girocrab.app.ui.screens.ImportPasswordDialog
+import de.girocrab.app.ui.screens.RestoreKeyDialog
 import de.girocrab.app.ui.screens.BookingStreamScreen
 import de.girocrab.app.ui.screens.CategoryManagerDialog
 import de.girocrab.app.ui.screens.PaymentsScreen
 import de.girocrab.app.ui.screens.RuleEditorDialog
 import de.girocrab.app.ui.screens.SettingsScreen
+import de.girocrab.app.ui.screens.SyncLogSheet
 import de.girocrab.app.ui.screens.TagManagerDialog
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +56,9 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -74,12 +85,14 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -89,8 +102,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import de.girocrab.app.model.Account
 import de.girocrab.app.model.AppViewModel
 import de.girocrab.app.model.VaultState
+import de.girocrab.app.model.Scope
 import de.girocrab.app.security.AndroidCipherPrompt
 import de.girocrab.app.security.ImportResult
 import de.girocrab.app.security.NativeVaultOpener
@@ -114,21 +129,6 @@ enum class MainTab(val label: String, val icon: ImageVector) {
     Payments("Zahlungen", Icons.Default.Payments),
     Portfolio("Depot", Icons.Default.Savings),
     More("Mehr", Icons.Default.MoreHoriz),
-}
-
-/** Prominent segmented toggle at the top of Konten: accounts vs. Depot / Vermögen. */
-@androidx.compose.runtime.Composable
-private fun AccountsWealthToggle(portfolio: Boolean, onSelect: (portfolio: Boolean) -> Unit) {
-    val labels = listOf("Konten", "Depot / Vermögen")
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        labels.forEachIndexed { i, label ->
-            SegmentedButton(
-                selected = (i == 1) == portfolio,
-                onClick = { onSelect(i == 1) },
-                shape = SegmentedButtonDefaults.itemShape(index = i, count = labels.size),
-            ) { Text(label, maxLines = 1) }
-        }
-    }
 }
 
 /** FragmentActivity (not ComponentActivity) because BiometricPrompt requires it. */
@@ -208,11 +208,19 @@ class MainActivity : FragmentActivity() {
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
 
+    override fun onStart() {
+        super.onStart()
+        // Rückkehr aus dem Hintergrund: nach der Frist sperrt das ViewModel die Oberfläche,
+        // innerhalb der Frist bleibt sie offen (kurzer Wechsel in die Bank-App und zurück).
+        vm.appCameToForeground(SystemClock.elapsedRealtime())
+    }
+
     override fun onStop() {
         super.onStop()
-        // #1428 (2.5): leaving the foreground locks the window, not the vault. The snapshot stays
-        // loaded, so coming back costs one prompt instead of a full re-read of the vault.
-        if (!isChangingConfigurations) vm.lockForBackground()
+        // #1428 (2.5): leaving the foreground only records the time; the vault stays open and the
+        // snapshot stays loaded, so coming back costs one prompt instead of a full re-read.
+        // Gesperrt wird erst, wenn die Rückkehr nach der Frist kommt (appCameToForeground).
+        if (!isChangingConfigurations) vm.appWentToBackground(SystemClock.elapsedRealtime())
     }
 }
 
@@ -228,22 +236,51 @@ fun GiroCrabRoot(
     val state by vm.state.collectAsStateWithLifecycle()
     val visible by vm.visibleBookings.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<Booking?>(null) }
+    var showSyncLog by remember { mutableStateOf(false) }
+    var editingAccount by remember { mutableStateOf<Account?>(null) }
+    var showGroups by remember { mutableStateOf(false) }
+    // 4.5b: der offene Editor für eine manuelle Buchung (neu oder bearbeiten); null = zu.
+    var manualBooking by remember { mutableStateOf<ManualBookingRequest?>(null) }
     // Saveable: a process kill in the background must not lose which dialog was open — the
     // user returns from a password safe into the same flow (#2886 report). The dialog CONTENT
     // state (steps, query) is kept by the holder below, not by the process.
     var dialog by rememberSaveable { mutableStateOf<ManagementDialog?>(null) }
     val dialogStateHolder = rememberSaveableStateHolder()
     val scaffoldStateHolder = rememberSaveableStateHolder()
+    val accountEditStateHolder = rememberSaveableStateHolder()
+    val manualBookingStateHolder = rememberSaveableStateHolder()
     var tab by rememberSaveable { mutableStateOf(MainTab.Bookings) }
+    var tabHistory by rememberSaveable(
+        stateSaver = listSaver(
+            save = { list -> list.map { it.name } },
+            restore = { names -> names.mapNotNull { runCatching { MainTab.valueOf(it) }.getOrNull() } },
+        ),
+    ) { mutableStateOf(emptyList<MainTab>()) }
+    val navigateTo: (MainTab) -> Unit = { next ->
+        if (next != tab) {
+            tabHistory = TabBackStack.push(tabHistory, from = tab, to = next)
+            tab = next
+        }
+    }
     // Aktiver Tab im „Mehr"-Screen; hier gehalten, damit ein Wechsel des Haupt-Tabs ihn bewahrt.
     var settingsTab by rememberSaveable { mutableStateOf(0) }
     var lockPreview by rememberSaveable { mutableStateOf(false) }
 
     val locked =
         (state.vaultState == VaultState.Locked && !state.loading) || state.backgroundLocked || lockPreview
+    BackHandler(enabled = lockPreview) { lockPreview = false }
+    BackHandler(enabled = !locked && TabBackStack.pop(tabHistory, tab) != null) {
+        val popped = TabBackStack.pop(tabHistory, tab) ?: return@BackHandler
+        tab = popped.first
+        tabHistory = popped.second
+    }
     // The content stays composed under the lock overlay now, so FLAG_SECURE has to cover the
     // locked window as well — otherwise the recents thumbnail shows real bookings.
     LaunchedEffect(state.privacyMode, locked) { setSecure(state.privacyMode || locked) }
+    // Die wiederkehrenden Zahlungen kommen aus dem Kern; erst beim Öffnen des Zahlungs-Tabs lesen.
+    LaunchedEffect(tab, state.vaultState, state.recurringEpoch) {
+        if (tab == MainTab.Payments && state.vaultState == VaultState.Own) vm.loadRecurring()
+    }
 
     // The unlocker owns the Keystore cipher: without an authenticated prompt nothing is unwrapped.
     val context = LocalContext.current
@@ -263,6 +300,10 @@ fun GiroCrabRoot(
     // Tresor anlegen (#1428): angeboten, sobald der Entsperren-Versuch „nichts eingerichtet“
     // meldete. Vorher nicht — auf einem Gerät mit Tresor ist der Punkt nur Verwirrung.
     var offerSetup by remember { mutableStateOf(false) }
+    var keyRestoreAvailable by remember { mutableStateOf(false) }
+    var showRestoreKey by remember { mutableStateOf(false) }
+    // Der pending key liegt im ViewModel (#1472): Activity-Rekreation darf den Dialog nicht
+    // verlieren, aber ein Bundle darf den Schlüssel nie enthalten.
 
     // Import path from #1428 (2.6): Android never creates a vault, so this is the only way in.
     val importer = remember(context) {
@@ -343,6 +384,28 @@ fun GiroCrabRoot(
         snackbarHostState.showSnackbar(message, withDismissAction = true, duration = SnackbarDuration.Indefinite)
         vm.clearError()
     }
+    LaunchedEffect(state.notice, locked) {
+        if (locked) return@LaunchedEffect
+        val message = state.notice ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message, withDismissAction = true)
+        vm.clearNotice()
+    }
+    // 4.5a: „Alle als gelesen“ ist über denselben Snackbar-Host zurücknehmbar wie Fehler und
+    // Meldungen — kein zweiter Host in der Buchungsliste, der über dem Sperrbildschirm liegt.
+    LaunchedEffect(state.undoCheckedIds, locked) {
+        if (locked) return@LaunchedEffect
+        val ids = state.undoCheckedIds
+        if (ids.isEmpty()) return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = "${ids.size} Umsätze als gelesen markiert",
+            actionLabel = "Rückgängig",
+            withDismissAction = true,
+        )
+        if (result == SnackbarResult.ActionPerformed) vm.undoMarkAllChecked() else vm.clearUndoChecked()
+    }
+
+    // Bei aktiver Mehrfachauswahl führt Zurück zum Verlassen der Auswahl statt aus der App.
+    BackHandler(enabled = state.selectedBookingIds.isNotEmpty()) { vm.clearSelection() }
 
     // While locked the lock overlay must not end up below a window-based dialog: the whole
     // scaffold leaves the composition and the saved state restores it on unlock.
@@ -358,7 +421,7 @@ fun GiroCrabRoot(
                 MainTab.entries.filter { it != MainTab.Portfolio }.forEach { t ->
                     NavigationBarItem(
                         selected = tab == t || (t == MainTab.Accounts && tab == MainTab.Portfolio),
-                        onClick = { tab = t },
+                        onClick = { navigateTo(t) },
                         icon = { Icon(t.icon, contentDescription = t.label) },
                         label = { Text(t.label, fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     )
@@ -375,7 +438,7 @@ fun GiroCrabRoot(
             if (state.demoActive) {
                 DemoBanner(
                     vaultMayHoldRealData = state.vaultMayHoldRealData,
-                    onCreateOwnAccount = { vm.showOwnVault(); tab = MainTab.Accounts },
+                    onCreateOwnAccount = { vm.showOwnVault() },
                     onBackToOwnVault = vm::showOwnVault,
                     onTestLockScreen = { lockPreview = true },
                 )
@@ -384,9 +447,13 @@ fun GiroCrabRoot(
                 val ownEmpty = state.vaultState == VaultState.Own && state.data.accounts.isEmpty()
                 when {
                     ownEmpty && tab == MainTab.Bookings -> EmptyVaultCard(
-                        onAddBank = { tab = MainTab.Accounts },
-                        onImport = { tab = MainTab.More },
-                        onRestore = { tab = MainTab.More },
+                        // iOS EmptyVaultCard: „Bank suchen und hinzufügen“ öffnet den Anlege-Dialog
+                        // direkt (AddBankSheet), nicht erst die leere Kontoübersicht.
+                        onAddBank = { dialog = ManagementDialog.AddBank },
+                        onRestore = {
+                            navigateTo(MainTab.More)
+                            settingsTab = 4
+                        },
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
                     else -> when (tab) {
@@ -395,12 +462,43 @@ fun GiroCrabRoot(
                             bookings = visible,
                             onSearch = vm::setSearch,
                             onFilter = vm::setFilter,
-                            onNewTransfer = { tab = MainTab.Payments },
+                            onFetch = {
+                                val accountId = (state.scope as? Scope.OneAccount)?.accountId
+                                if (accountId != null) vm.startAccountSync(accountId) else vm.requestSyncAll()
+                            },
+                            onNewTransfer = { navigateTo(MainTab.Payments) },
                             onOpenBooking = { detail = it },
                             onToggleChecked = vm::toggleBookingChecked,
+                            onMarkAllChecked = vm::markAllChecked,
+                            selectedIds = state.selectedBookingIds,
+                            onToggleSelection = vm::toggleBookingSelection,
+                            onClearSelection = vm::clearSelection,
+                            onApplySuggestion = vm::setCategory,
                         )
                         MainTab.Accounts -> Column(Modifier.fillMaxSize()) {
-                          AccountsWealthToggle(portfolio = false, onSelect = { tab = if (it) MainTab.Portfolio else MainTab.Accounts })
+                          // Das Abruf-Ergebnis steht als eigene, benannte Karte oben — nicht
+                          // beziehungslos unter der Kontenliste. Im Privatsphäre-Modus bleibt es
+                          // ausgeblendet, wie in den Einstellungen.
+                          if (!state.privacyMode && (state.syncBusy || state.syncNotice != null || state.syncWarnings.isNotEmpty())) {
+                            Card(
+                              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                              Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    if (state.syncBusy) "Abruf läuft …" else "Abruf abgeschlossen",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                                state.syncWarnings.forEach { warning ->
+                                  Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                }
+                                if (!state.syncBusy) {
+                                  TextButton(onClick = vm::dismissSyncNotice) { Text("Fertig") }
+                                }
+                              }
+                            }
+                          }
                           AccountsAndWealthScreen(
                             modifier = Modifier.weight(1f),
                             state = state,
@@ -410,33 +508,21 @@ fun GiroCrabRoot(
                                 unreadByAccount = state.data.bookings.filter { !it.checked }.groupingBy { it.accountId }.eachCount(),
                                 documentsByAccount = state.data.bookings.groupBy { it.accountId }.mapValues { (_, v) -> v.sumOf { it.documentCount } },
                             ),
-                            onSelectGroup = { vm.selectGroup(it); tab = MainTab.Bookings },
-                            onSelectAccount = { vm.selectAccount(it); tab = MainTab.Bookings },
+                            onSelectGroup = { vm.selectGroup(it); navigateTo(MainTab.Bookings) },
+                            onSelectAccount = { vm.selectAccount(it); navigateTo(MainTab.Bookings) },
                             onSync = { vm.startAccountSync(it.id) },
+                            onEditAccount = { editingAccount = it },
+                            onNewManualBooking = { accountId -> manualBooking = ManualBookingRequest(accountId) },
+                            onOpenWealth = {
+                                // Vermögen ist eine tresorweite Seite (wie „Vermögen“ in der iOS-Sidebar):
+                                // der zuletzt gewählte Kontofilter darf die Summen nicht auf ein Konto verzerren.
+                                vm.selectAll()
+                                navigateTo(MainTab.Portfolio)
+                            },
+                            onOpenGroups = { showGroups = true },
                           )
-                          // Ergebnis des letzten Abrufs auch auf dem Konten-Reiter zeigen (#2809
-                          // review): Die Schaltflächen zum Abrufen leben hier — die Meldung darf
-                          // nicht nur im Mehr-Reiter stehen. Im Privatsphäre-Modus bleibt sie
-                          // ausgeblendet, wie in den Einstellungen.
-                          if (!state.privacyMode && (state.syncBusy || state.syncNotice != null || state.syncWarnings.isNotEmpty())) {
-                            Card(
-                              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                            ) {
-                              Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                if (state.syncBusy) Text("Abruf läuft …", style = MaterialTheme.typography.bodySmall)
-                                state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                                state.syncWarnings.forEach { warning ->
-                                  Text(warning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                                }
-                                if (!state.syncBusy) {
-                                  TextButton(onClick = vm::dismissSyncNotice) { Text("Meldung schließen") }
-                                }
-                              }
-                            }
-                          }
                         }
-                        MainTab.Analytics -> AnalyticsScreen(state, vm, onShowBookings = { tab = MainTab.Bookings })
+                        MainTab.Analytics -> AnalyticsScreen(state, vm, onShowBookings = { navigateTo(MainTab.Bookings) })
                         MainTab.Payments -> if (locked) {
                             // TransferRunDialogs is a sheet window and would sit above the lock;
                             // transferChallenge is ViewModel state, so the TAN step returns
@@ -444,20 +530,29 @@ fun GiroCrabRoot(
                             Box(Modifier.fillMaxSize())
                         } else PaymentsScreen(
                             state = state,
+                            onIgnoreRecurring = vm::ignoreRecurring,
+                            onResetRecurring = vm::resetRecurring,
                             onSubmitTransfer = vm::startTransfer,
                             onSubmitTransferCode = vm::submitTransferCode,
                             onConfirmTransferPayee = vm::confirmTransferPayee,
                             onCancelTransfer = vm::cancelTransfer,
                             onDismissTransfer = vm::dismissTransfer,
+                            onPasteClipboard = {
+                                runCatching {
+                                    context.getSystemService(android.content.ClipboardManager::class.java)
+                                        ?.primaryClip?.takeIf { it.itemCount > 0 }
+                                        ?.getItemAt(0)?.coerceToText(context)?.toString()
+                                }.getOrNull()
+                            },
                         )
                         MainTab.Portfolio -> Column(Modifier.fillMaxSize()) {
-                          AccountsWealthToggle(portfolio = true, onSelect = { tab = if (it) MainTab.Portfolio else MainTab.Accounts })
                           PortfolioAndAssetsScreen(
                             state = state,
                             onUpsertLoan = vm::upsertLoan,
                             onDeleteLoan = vm::deleteLoan,
                             onUpsertAsset = vm::upsertAsset,
                             onDeleteAsset = vm::deleteAsset,
+                            onScope = { id -> if (id == null) vm.selectAll() else vm.selectAccount(id) },
                           )
                         }
                         MainTab.More -> SettingsScreen(
@@ -471,15 +566,30 @@ fun GiroCrabRoot(
                             onCommitFintsProductId = vm::commitFintsProductId,
                             onExportBackup = onExportBackup,
                             onRestoreBackup = onRestoreBackup,
+                            onStartQuietSync = vm::startQuietSyncAll,
+                            onOpenSyncLog = { showSyncLog = true },
+                            onSaveSetting = vm::setVaultSetting,
+                            onRevealSetting = { key -> vm.revealSetting(key) },
+                            merchantEnabled = state.merchantEnabled,
+                            merchantBuiltin = state.merchantBuiltin,
+                            merchantCustomNames = state.merchantCustomNames,
+                            merchantError = state.merchantError,
+                            onLoadMerchants = vm::loadMerchantSettings,
+                            onToggleMerchant = vm::setMerchantRecognitionEnabled,
+                            onToggleBuiltinMerchant = { key, on -> vm.setBuiltinMerchantEnabled(key, on) },
                             backupBusy = backupBusy,
                             onOpenRules = { dialog = ManagementDialog.Rules },
                             onOpenTags = { dialog = ManagementDialog.Tags },
                             onOpenCategories = { dialog = ManagementDialog.Categories },
                             onAddBank = { dialog = ManagementDialog.AddBank },
                             onDeleteBank = vm::deleteBankConnection,
+                            onSaveBankEdit = vm::updateBankConnection,
                             onTanChoice = vm::openTanChoice,
                             onSaveTanChoice = vm::saveTanChoice,
                             onCloseTanChoice = vm::closeTanChoice,
+                            onSyncSchedule = vm::openSyncSchedule,
+                            onSaveSyncSchedule = vm::saveSyncSchedule,
+                            onCloseSyncSchedule = vm::closeSyncSchedule,
                             onSyncBank = vm::requestSync,
                             onStartSync = vm::startSync,
                             onSyncCode = vm::submitSyncCode,
@@ -489,7 +599,10 @@ fun GiroCrabRoot(
                                 vm.dismissSyncPrompt()
                                 vm.dismissSyncNotice()
                             },
-                            onOpenPortfolio = { tab = MainTab.Portfolio },
+                            onOpenPortfolio = {
+                                vm.selectAll()
+                                navigateTo(MainTab.Portfolio)
+                            },
                         )
                     }
                 }
@@ -515,7 +628,68 @@ fun GiroCrabRoot(
     // ModalBottomSheet opens its own window, which would draw ABOVE the lock overlay — gate it
     // like the AlertDialogs; `detail` stays set, so the sheet returns right after the unlock.
     if (!locked) {
-        detail?.let { BookingDetailSheet(it, state, vm, onDismiss = { detail = null }) }
+        detail?.let {
+            BookingDetailSheet(
+                it, state, vm,
+                onDismiss = { detail = null },
+                onEditManualBooking = { booking ->
+                    manualBooking = ManualBookingRequest(booking.accountId, booking)
+                    detail = null
+                },
+            )
+        }
+        manualBooking?.let { request ->
+            manualBookingStateHolder.SaveableStateProvider("manual-booking") {
+                key(request.booking?.id ?: request.accountId) {
+                    ManualBookingSheet(
+                        request = request,
+                        state = state,
+                        onDismiss = { manualBooking = null },
+                        onClearError = vm::clearError,
+                        onSave = { accountId, bookingId, date, cents, counterparty, purpose, categoryId, note ->
+                            vm.saveManualBooking(
+                                accountId, bookingId, date, cents, counterparty, purpose, categoryId, note,
+                            )
+                            manualBooking = null
+                        },
+                        onDelete = { id ->
+                            vm.deleteManualBooking(id)
+                            manualBooking = null
+                        },
+                    )
+                }
+            }
+        }
+        if (showSyncLog) SyncLogSheet(state = state, vm = vm, onDismiss = { showSyncLog = false })
+        if (showGroups) {
+            AccountGroupsSheet(
+                state = state,
+                onDismiss = { showGroups = false },
+                onCreate = { name, parent -> vm.createUserGroup(name, parentUuid = parent) },
+                onRename = { group, name -> vm.renameUserGroup(group, name) },
+                onMerge = { from, into -> vm.mergeUserGroups(from, into) },
+                onSetParent = { group, parent -> vm.setUserGroupParent(group, parent) },
+                onUpdate = { group, name, symbol, total -> vm.updateUserGroup(group, name, symbol, total) },
+                onColor = { group, hex -> vm.setUserGroupColor(group, hex) },
+                onDelete = { group -> vm.deleteUserGroup(group) },
+                onMoveAccount = { accountId, groupUuid -> vm.moveAccountToGroup(accountId, groupUuid) },
+                onReorderAccounts = { groupUuid, ids -> vm.reorderAccountsInGroup(groupUuid, ids) },
+                onReorderGroups = { ids -> vm.reorderUserGroups(ids) },
+            )
+        }
+        editingAccount?.let { acc ->
+            accountEditStateHolder.SaveableStateProvider("account-edit") {
+                key(acc.id) {
+                    AccountEditSheet(
+                        account = acc,
+                        privacyMode = state.privacyMode,
+                        onDismiss = { editingAccount = null },
+                        onSave = { draft -> vm.saveAccountAll(acc, draft) },
+                        onCorrect = { cents -> vm.correctOfflineBalance(acc, cents) },
+                    )
+                }
+            }
+        }
     }
 
         if (!locked) {
@@ -525,7 +699,8 @@ fun GiroCrabRoot(
             state = state,
             onDismiss = { dialog = null },
             // Der Zugang wird im Tresor angelegt; Konten und Buchungen kommen mit dem Abruf
-            // (Stufe 3, Schritt 2). Die PIN aus dem Dialog wird bewusst nicht gespeichert.
+            // (Stufe 3, Schritt 2). Die PIN aus dem Dialog geht an den ersten Abruf und wird
+            // nicht im Tresor gespeichert.
             // Die Bankleitzahl geht mit: der Kern legt den FinTS-Zugang dann als `fints:<blz>` an
             // und findet die FinTS-URL dieses Instituts (#2660 review).
             onConnect = { req ->
@@ -534,19 +709,30 @@ fun GiroCrabRoot(
                     // er anonym und der Abruf wüsste nicht, welche Bank gemeint ist (#2848 Review).
                     req.access == BankAccess.Psd2 && req.aspsp.isNotBlank() ->
                         vm.addEnableBankingConnection(req.aspsp, req.country, req.bank.name, req.userId)
-                    else -> vm.addBankConnection(req.connector(), req.bank.name, req.userId, req.bank.blz)
+                    else -> vm.addBankConnection(req.connector(), req.bank.name, req.userId, req.bank.blz, req.pin)
                 }
             },
             onTryDemo = { vm.showDemo(); dialog = null },
         )
         ManagementDialog.Rules -> RulesListDialog(state, vm, onDismiss = { dialog = null })
-        ManagementDialog.Tags -> TagManagerDialog(state, onAdd = { vm.addTag(it) }, onDelete = vm::deleteTag, onDismiss = { dialog = null })
+        ManagementDialog.Tags -> TagManagerDialog(
+            state,
+            onAdd = { vm.addTag(it) },
+            onDelete = vm::deleteTag,
+            onRename = vm::renameTag,
+            onMerge = vm::mergeTagInto,
+            onColor = vm::setTagColor,
+            onReorder = vm::reorderTags,
+            onClearError = vm::clearError,
+            onDismiss = { dialog = null },
+        )
         ManagementDialog.Categories -> CategoryManagerDialog(
             state,
             onAdd = { n, p -> vm.addCategory(n, parentId = p) },
             onDelete = vm::deleteCategory,
             onRoles = vm::categoryRoleChoices,
             onSetRole = vm::setCategoryRole,
+            onReorder = vm::reorderCategories,
             onDismiss = { dialog = null },
         )
         null -> Unit
@@ -586,6 +772,7 @@ fun GiroCrabRoot(
                             } else {
                                 describe(result)
                             }
+                            keyRestoreAvailable = result is UnlockResult.KeyInvalidated
                             demoEscape = false
                             // Nichts eingerichtet: der Anlege-Weg erscheint, wie im Apple-Client.
                             offerSetup = result is UnlockResult.NoVaultOnDevice
@@ -606,14 +793,28 @@ fun GiroCrabRoot(
                 } else {
                     unlockMessage = null
                     request.setup { result ->
-                        unlockMessage = if (result is UnlockResult.Opened) {
+                        val opened = result as? UnlockResult.Opened
+                        unlockMessage = if (opened != null) {
                             offerSetup = false
-                            adoptOwnSnapshot(vm, result.vault, "Tresor angelegt, Inhalt aber nicht lesbar")
+                            // Erst NACH der Übernahme setzen: adoptOwnSnapshot ruft closeOwnVault,
+                            // und das löscht den pending Key (#3465 review).
+                            val newKey = opened.recoveryKey
+                            // Neuer, leerer Tresor: die Einrichtungs-Karte wartet auf dem Umsatz-Tab
+                            // (iOS EmptyVaultCard) — nicht auf einer leeren Kontoübersicht.
+                            tab = MainTab.Bookings
+                            val message = adoptOwnSnapshot(
+                                vm, opened.vault, "Tresor angelegt, Inhalt aber nicht lesbar",
+                            )
+                            vm.setRecoveryKey(newKey)
+                            message
                         } else {
                             describe(result)
                         }
                     }
                 }
+            }},
+            onKeyRestoreRequest = if (lockPreview || state.backgroundLocked || !keyRestoreAvailable) null else {{
+                showRestoreKey = true
             }},
         )
         pendingBackup?.let { file ->
@@ -649,7 +850,111 @@ fun GiroCrabRoot(
             )
         }
         }
+        // Wie die anderen Dialoge: hinter dem Lockoverlay darf der Schlüssel nicht erreichbar
+        // sein (CodeRabbit #3465). Der pending key bleibt erhalten und erscheint nach dem Unlock.
+        if (!locked) {
+        if (showRestoreKey) {
+            RestoreKeyDialog(
+                onDismiss = { showRestoreKey = false },
+                onSubmit = { text ->
+                    showRestoreKey = false
+                    val request = unlocker
+                    if (request == null) {
+                        unlockMessage = "Schlüssel-Wiederherstellung ist auf diesem Gerät nicht verfügbar."
+                    } else {
+                        unlockMessage = "Tresor-Schlüssel wird wiederhergestellt …"
+                        request.importKey(text) { result ->
+                            unlockMessage = if (result is UnlockResult.Opened) {
+                                keyRestoreAvailable = false
+                                adoptOwnSnapshot(vm, result.vault, "Schlüssel wiederhergestellt, Inhalt aber nicht lesbar")
+                            } else {
+                                describe(result)
+                            }
+                        }
+                    }
+                },
+            )
+        }
+            state.recoveryKey?.let { key ->
+                RecoveryKeyDialog(
+                    key = key,
+                    onCopied = { copyRecoveryKey(context, key) },
+                    onDone = { vm.setRecoveryKey(null) },
+                )
+            }
+        }
     }
+}
+
+/** Nicht wegklickbar: der Schlüssel wird genau einmal gezeigt und muss aktiv bestätigt werden. */
+@Composable
+private fun RecoveryKeyDialog(key: String, onCopied: () -> Unit, onDone: () -> Unit) {
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = {},
+        properties = androidx.compose.ui.window.DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+        ),
+    ) {
+        androidx.compose.material3.Card(
+            colors = androidx.compose.material3.CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            ),
+            shape = MaterialTheme.shapes.medium,
+        ) {
+            Column(
+                Modifier.padding(24.dp)
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Tresor-Schlüssel jetzt sichern", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    "Dieser Schlüssel ist die einzige Möglichkeit, den Tresor wieder zu öffnen, " +
+                        "wenn das Gerät oder die Biometrie verloren geht. Die App zeigt ihn " +
+                        "nur dieses eine Mal. Speichern Sie ihn jetzt in Ihrem Passwort-Safe.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    "Nicht teilen, nicht in einem Notizfeld oder Chat ablegen. Ohne Schlüssel " +
+                        "und ohne vorherige Sicherung sind die Daten dauerhaft verloren.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.Button(onClick = onCopied) {
+                        Text("Schlüssel kopieren")
+                    }
+                    androidx.compose.material3.TextButton(onClick = onDone) {
+                        Text("Ich habe ihn sicher gespeichert")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Kopiert den Schlüssel und löscht die Zwischenablage nach 60 s, falls sie unverändert blieb. */
+private fun copyRecoveryKey(context: android.content.Context, key: String) {
+    val manager = context.getSystemService(android.content.ClipboardManager::class.java)
+    val clip = android.content.ClipData.newPlainText("GiroCrab Tresor-Schlüssel", key)
+    // Ohne diesen Extra zeigt Android 13+ den Schlüssel in der Clipboard-Vorschau (#3465).
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+        clip.description.setExtras(android.os.PersistableBundle().apply {
+            putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+        })
+    }
+    manager.setPrimaryClip(clip)
+    // Kein Listener: unter Android 10 wird er ohne Eingabefokus nicht informiert, und ein
+    // Klassifizierungs-Update sieht wie eine Änderung aus (#3465 review). Stattdessen beim
+    // Timer den aktuellen Text lesen: nur wenn es noch unser Schlüssel ist, löschen. Ein
+    // Lese-Fehler (App im Hintergrund) bedeutet „nicht löschen“ — fremde Clips bleiben erhalten.
+    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+        val current = runCatching { manager.primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull()
+        if (current == key && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            manager.clearPrimaryClip()
+        }
+    }, 60_000L)
 }
 
 enum class ManagementDialog { AddBank, Rules, Tags, Categories }

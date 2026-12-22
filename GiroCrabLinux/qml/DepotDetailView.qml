@@ -5,7 +5,7 @@ import QtQuick.Layouts
 // DepotDetailView.swift (#564): a securities depot as a view of its own – value, four depot
 // figures, composition, positions or activities. No cash flow, budgets, booking scopes or booking
 // filters; the search (DepotState.query) and the sort are the view's own. The tab (Strg+1 / Strg+2)
-// is DepotState.depotTab, switched in the toolbar.
+// is DepotState.depotTab, switched in the toolbar (Strg+4: the savings plans, #3019).
 AssetAccountFrame {
     id: dv
     property var account: null
@@ -26,11 +26,17 @@ AssetAccountFrame {
     property var historyRequest: null
     property bool demoSheetShown: false
     property int dataAccount: -1
+    /// Counts the loads, so the plans follow a reloaded depot.
+    property int dataGeneration: 0
     readonly property bool loaded: loadState === "loaded" && account !== null && dataAccount === account.id
     readonly property var holdings: loaded ? assets.map(a => a.holding) : []
 
     property var sort: ({ key: "value", ascending: false })
     property string activityFilter: "all"
+    /// Calendar year of the activities (null: all years); a new depot or period shows all years again.
+    property var activityYear: null
+    readonly property string activityYearScope: (account ? account.id : "") + "|" + DepotState.depotPeriodTitle
+    onActivityYearScopeChanged: activityYear = null
     property string compositionMode: "position"
     /// Positions behind the slice clicked in the composition card (null: all).
     property var compositionFilter: null
@@ -64,7 +70,7 @@ AssetAccountFrame {
             }
             assets = r[0]; transactions = r[1]; valuePoints = r[2]; heldHistory = byId
             soldPositions = r[3].filter(v => !v.held).sort((a, b) => a.last_date < b.last_date ? 1 : a.last_date > b.last_date ? -1 : 0)
-            dataAccount = id; loadState = "loaded"
+            dataAccount = id; dataGeneration++; loadState = "loaded"
             // (developer) `--demo-sheet datenlage`: the coverage sheet of this depot, once
             if (["datenlage", "datenlage-nachgeladen"].indexOf(AppModel.demoSheet) >= 0 && !demoSheetShown) {
                 demoSheetShown = true
@@ -86,14 +92,44 @@ AssetAccountFrame {
     function openHistory(v) {
         historyRequest = { accountId: account.id, key: v.position, name: v.name, currency: v.currency }
     }
-    /// A sold position matches the search by name or key (ISIN).
-    function matchesSold(v, query) {
-        const q = query.trim().toLowerCase()
-        return q === "" || v.name.toLowerCase().indexOf(q) >= 0 || v.position.toLowerCase().indexOf(q) >= 0
-    }
+    /// SoldPosition.matches: every word in the name or the key (ISIN), like the held positions.
+    function matchesSold(v, query) { return DepotMetrics.matches(query, [v.name, v.position]) }
 
     readonly property var value: DepotMetrics.resolveValue(account ? account.balance_cents : 0, holdings)
     readonly property var periodRange: DepotState.depotPeriodRange
+    readonly property bool distributionsTab: DepotState.depotTab === "distributions"
+
+    // MARK: savings plans (#3019): the plans of the period's months (DepotPlans.window), loaded on their tab
+    readonly property bool plansTab: DepotState.depotTab === "plans"
+    readonly property string periodKey: DepotPlans.key(periodRange)
+    /// The depot, its load and the period the plans tab needs now ("" while it is not shown).
+    readonly property string plansWanted: loaded && plansTab ? [dataAccount, dataGeneration, periodKey].join("|") : ""
+    property string plansFor: ""
+    /// InvestmentDashboard of the depot's plans, for `plansFor`.
+    property var plans: null
+    property int plansGeneration: 0
+    readonly property var currentPlans: plansWanted !== "" && plansFor === plansWanted ? plans : null
+    onPlansWantedChanged: if (plansWanted !== "" && plansWanted !== plansFor) Qt.callLater(reloadPlans)
+    /// A new period or depot starts at the newest months.
+    onPeriodKeyChanged: planBack = 0
+    onDataAccountChanged: planBack = 0
+    function reloadPlans() {
+        const wanted = plansWanted
+        if (wanted === "" || wanted === plansFor) return
+        const gen = ++plansGeneration
+        const w = DepotPlans.window(periodRange[0], periodRange[1], DepotPlans.earliest(transactions))
+        AppModel.corePromise("depot_savings_plans", { account_id: dataAccount, months: w.months, end_offset_months: w.endOffset }).then(d => {
+            if (gen !== plansGeneration) return
+            plans = d; plansFor = wanted
+        }, err => {
+            if (gen !== plansGeneration) return
+            failure = err && err.message ? err.message : String(err)
+            loadState = "failed"
+        })
+    }
+    /// Months back from the period's end the grid shows (its arrows).
+    property int planBack: 0
+    readonly property var shownPlans: currentPlans ? DepotPlans.matching(currentPlans, DepotState.query) : null
 
     // MARK: header
     AssetHeaderCard {
@@ -104,6 +140,8 @@ AssetAccountFrame {
         valueCents: dv.value.cents
         valueLabel: dv.value.source === "positionSum" ? qsTr("Summe der Positionen") : qsTr("Depotwert")
         periodForDepot: true
+        // the distributions tab has its own period and figures: name, bank and value only
+        plain: dv.distributionsTab
         valueHelp: qsTr("Depotwert laut Bank. Das Guthaben des Verrechnungskontos ist nicht enthalten.")
         valueNote: dv.value.differenceCents !== null
                    ? qsTr("Positionen: %1 (%2 Differenz)").arg(Fmt.money(dv.value.positionSumCents, dv.currency)).arg(DepotMetrics.signedMoney(dv.value.differenceCents, dv.currency)) : ""
@@ -113,20 +151,23 @@ AssetAccountFrame {
         // has none: nothing is drawn there, and nothing is derived from bookings.
         chartContent: dv.loaded ? DepotValueHistory.chartContent(dv.valuePoints, dv.periodRange) : ({ kind: "loading" })
         chartFootnote: DepotValueHistory.footnote
+        // the plans tab: what was paid in over the period instead of the value history
+        accessory: dv.plansTab ? plansSummary : null
         subtitle: [
             Text { visible: !!dv.account && dv.account.bank_name !== ""; text: dv.account ? dv.account.bank_name : ""
                    font.pixelSize: Theme.caption; color: Theme.secondary; elide: Text.ElideRight },
             // "Bewertung vom 14.11.2026 · Abruf vor 2 Stunden"; each part only when the data has it
             Text {
+                visible: !dv.distributionsTab
                 readonly property var parts: [dv.account && dv.account.balance_date ? qsTr("Bewertung vom %1").arg(Fmt.medium(dv.account.balance_date)) : null,
                                               dv.syncStamp > 0 ? qsTr("Abruf %1").arg(Fmt.relative(dv.syncStamp)) : null].filter(x => x)
                 text: parts.length ? parts.join(" · ") : qsTr("Noch kein Abruf")
                 font.pixelSize: Theme.caption; color: Theme.secondary; wrapMode: Text.WordWrap; maximumLineCount: 2
                 Layout.fillWidth: true
             },
-            Text { visible: dv.loaded; text: qsTr("%1 Positionen").arg(dv.assets.length); font.pixelSize: Theme.caption; color: Theme.secondary },
+            Text { visible: dv.loaded && !dv.distributionsTab && !dv.plansTab; text: qsTr("%1 Positionen").arg(dv.assets.length); font.pixelSize: Theme.caption; color: Theme.secondary },
             // coverageButton (#2725)
-            IconButton { visible: !!dv.account; symbol: "calendar.badge.checkmark"; symbolSize: 13
+            IconButton { visible: !!dv.account && !dv.distributionsTab && !dv.plansTab; symbol: "calendar.badge.checkmark"; symbolSize: 13
                          text: qsTr("Datenlage …"); font.pixelSize: Theme.caption
                          ToolTip.text: qsTr("Zeigt, für welche Tage der Wertverlauf Werte hat und wo Lücken sind"); ToolTip.visible: hovered; ToolTip.delay: 600
                          onClicked: AppModel.coverageAccountIds = [dv.account.id] }
@@ -165,12 +206,13 @@ AssetAccountFrame {
         }
     }
 
-    // MARK: four figures
+    // MARK: four figures (the plans tab has its figures in the header line)
     DepotMetricGrid {
-        visible: dv.loaded
+        visible: dv.loaded && DepotState.depotTab !== "distributions" && !dv.plansTab
         Layout.fillWidth: true
         wide: dv.wide
-        tiles: dv.loaded ? DepotMetrics.securitiesTiles(dv.assets, dv.transactions, dv.currency, DepotState.depotPeriodTitle, dv.periodRange[0], dv.periodRange[1]) : []
+        tiles: dv.loaded ? DepotMetrics.securitiesTiles(dv.assets, dv.transactions, dv.currency, DepotState.depotPeriodTitle, dv.periodRange[0], dv.periodRange[1],
+                                                             () => DepotState.depotTab = "distributions") : []
     }
 
     // MARK: composition
@@ -234,6 +276,13 @@ AssetAccountFrame {
     readonly property var positions: loaded ? DepotMetrics.makePositions(assets) : []
     readonly property var shownPositions: DepotMetrics.sortedPositions(
         DepotMetrics.filteredByKeys(DepotMetrics.filteredByQuery(positions, DepotState.query), compositionFilter, positions), sort)
+    // DepotDetailView.swift exportButton: the activities carry theirs in their filter row
+    DepotCSVButton {
+        visible: dv.loaded && DepotState.depotTab === "positions" && dv.assets.length > 0
+        Layout.alignment: Qt.AlignRight
+        fileName: DepotCSV.filename(dv.account ? dv.account.name : "", "Positionen", null)
+        csv: () => DepotCSV.positions(dv.shownPositions, dv.currency)
+    }
     Unavailable {
         visible: dv.loaded && DepotState.depotTab === "positions" && dv.assets.length > 0 && dv.shownPositions.length === 0
         symbol: "magnifyingglass"; title: qsTr("Keine Treffer")
@@ -251,6 +300,9 @@ AssetAccountFrame {
         onCopyAll: AppModel.copyHoldings(dv.positions.map(p => DepotMetrics.clipboardLine(p.holding, dv.currency)).join("\n"))
         historyAvailable: p => !!dv.heldHistory[p.id]
         onHistoryRequested: p => { const v = dv.heldHistory[p.id]; if (v) dv.openHistory(v) }
+        // „Aktivitäten anzeigen“: the activities tab, searched for the position's ISIN (or WKN), every kind
+        showsActivities: true
+        onActivitiesRequested: p => { DepotState.query = p.identifier; dv.activityFilter = "all"; dv.activityYear = null; DepotState.depotTab = "activities" }
         // a crypto holding keeps its positions by hand: the purchase price is part of the position
         ownPositionEdit: dv.crypto ? { edit: p => { Crypto.editor = Crypto.request(dv.account.id, p) },
                                        remove: p => { Crypto.deleting = Crypto.request(dv.account.id, p) } } : null
@@ -272,17 +324,100 @@ AssetAccountFrame {
     }
     PurchasePriceSheet { id: purchaseSheet; onSaved: dv.reload() }
 
+    // distributions (#3070): the same view as under Vermögen, for this depot only
+    DistributionsView {
+        visible: DepotState.depotTab === "distributions"
+        active: visible
+        Layout.fillWidth: true
+        depots: dv.account ? [{ id: dv.account.id, name: dv.account.name, currency: dv.currency }] : []
+        assets: dv.loaded ? dv.assets : []
+        transactions: dv.loaded ? dv.transactions : []
+        query: DepotState.query
+        wide: dv.wide
+    }
+
     // activities
     DepotActivitiesView {
         visible: dv.loaded && DepotState.depotTab === "activities"
         Layout.fillWidth: true
         all: dv.loaded ? dv.transactions : []
-        shown: dv.loaded && DepotState.depotTab === "activities" ? DepotMetrics.filteredActivities(dv.transactions, dv.account.id, dv.activityFilter, DepotState.query, dv.periodRange[0], dv.periodRange[1]) : []
+        shown: dv.loaded && DepotState.depotTab === "activities" ? DepotMetrics.inYear(DepotMetrics.filteredActivities(dv.transactions, dv.account.id, dv.activityFilter, DepotState.query, dv.periodRange[0], dv.periodRange[1]), dv.activityYear) : []
+        years: dv.loaded && DepotState.depotTab === "activities" ? DepotMetrics.activityYears(dv.transactions, dv.account.id, dv.periodRange[0], dv.periodRange[1]) : []
+        year: dv.activityYear
         filter: dv.activityFilter
         query: DepotState.query
         periodTitle: DepotState.depotPeriodTitle
         wide: dv.wide
+        currency: dv.currency
+        exportName: DepotCSV.filename(dv.account ? dv.account.name : "", "Aktivitaeten", dv.activityYear)
         onFilterRequested: f => dv.activityFilter = f
+        onYearRequested: y => dv.activityYear = y
+    }
+
+    // plans: the grid shows as many months of the period as fit (12, 9 or 6), the newest first; the
+    // arrows page through the rest of the period
+    BusyIndicator { visible: dv.loaded && dv.plansTab && dv.currentPlans === null; running: visible; Layout.alignment: Qt.AlignHCenter
+                    Layout.topMargin: 30; implicitWidth: 20; implicitHeight: 20; padding: 0 }
+    Unavailable {
+        visible: dv.currentPlans !== null && dv.currentPlans.plans.length === 0
+        Layout.topMargin: 30
+        symbol: "calendar.badge.clock"; title: qsTr("Keine Sparpläne erkannt")
+        message: qsTr("In diesem Zeitraum wurden keine wiederkehrenden Sparplan-Käufe erkannt. Sparplan-Ausführungen erscheinen hier, sobald das Depot sie liefert.")
+    }
+    Unavailable {
+        visible: dv.currentPlans !== null && dv.currentPlans.plans.length > 0 && dv.shownPlans.plans.length === 0
+        Layout.topMargin: 30
+        symbol: "magnifyingglass"; title: qsTr("Keine Treffer")
+        message: qsTr("Kein Sparplan passt zu „%1“.").arg(AppModel.redactedSearch(DepotState.query))
+    }
+    ColumnLayout {
+        id: planPage
+        visible: dv.shownPlans !== null && dv.shownPlans.plans.length > 0
+        Layout.fillWidth: true
+        spacing: 8
+        /// The share card beside the grid (min. 260 px) where 6 months still fit next to it, else below it.
+        readonly property real nameRoom: 360 * Theme.textScale
+        readonly property bool shareBeside: width - 274 - nameRoom >= 6 * 50
+        /// Months that fit beside the plan names: 12, 9 or 6 (a month column is 50 px).
+        readonly property int size: { const room = width - nameRoom - (shareBeside ? 274 : 0)
+                                      return [12, 9, 6].find(n => n * 50 <= room) || 6 }
+        readonly property var all: dv.currentPlans ? dv.currentPlans.months : []
+        readonly property var page: DepotPlans.page(all, size, dv.planBack)
+        function range(m) { return m.length ? Fmt.monthLabel(m[0]) + " – " + Fmt.monthLabel(m[m.length - 1]) : "" }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+            // „Juli 26 – Dez. 26 von Jan. 25 – Dez. 26“: nothing of the period is cut off silently
+            Text { text: planPage.page.shown.length < planPage.all.length ? qsTr("%1 von %2").arg(planPage.range(planPage.page.shown)).arg(planPage.range(planPage.all))
+                                                                            : planPage.range(planPage.all)
+                   font.pixelSize: Theme.caption; font.features: { "tnum": 1 }; color: Theme.secondary; Layout.fillWidth: true }
+            IconButton { visible: planPage.page.earlier || planPage.page.later; enabled: planPage.page.earlier; symbol: "chevron.left"; symbolSize: 12
+                         ToolTip.text: qsTr("Frühere Monate"); onClicked: dv.planBack = planPage.page.back + planPage.page.shown.length }
+            IconButton { visible: planPage.page.earlier || planPage.page.later; enabled: planPage.page.later; symbol: "chevron.right"; symbolSize: 12
+                         ToolTip.text: qsTr("Spätere Monate"); onClicked: dv.planBack = Math.max(planPage.page.back - planPage.page.shown.length, 0) }
+        }
+        GridLayout {
+            Layout.fillWidth: true
+            columns: planPage.shareBeside ? 2 : 1
+            columnSpacing: 14; rowSpacing: 14
+            PlanGrid {
+                Layout.fillWidth: true; Layout.alignment: Qt.AlignTop
+                currency: dv.currency
+                showsCaption: false
+                dashboard: dv.shownPlans ? Object.assign({}, dv.shownPlans, { months: planPage.page.shown }) : null
+            }
+            DepotPlanShareCard {
+                Layout.fillWidth: !planPage.shareBeside; Layout.preferredWidth: 260; Layout.alignment: Qt.AlignTop
+                dashboard: dv.currentPlans
+                currency: dv.currency
+            }
+        }
+    }
+
+    // DepotPlansChart: what was paid in, the period chips and the months stacked by plan
+    Component {
+        id: plansSummary
+        DepotPlansChart { dashboard: dv.currentPlans; currency: dv.currency }
     }
 
     component Unavailable: ColumnLayout {

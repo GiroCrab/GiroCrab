@@ -2,43 +2,44 @@ import SwiftUI
 import Charts
 import GiroCrabCore
 
-/// Chart controls in the row below the header chart (#634): hidden, line, bars or pie in one
-/// group, then the bar width. „Ausgeblendet“ folds only the chart (the row, balance, KPIs and
-/// filters stay) and keeps the chosen type for when the chart is shown again. The whole row
-/// hides only with a minimised header, not with „Auswertungen anzeigen“ (GitHub #1760).
+/// Chart controls in the row below the header chart (#634): line, bars or pie in one group, then the
+/// bar width. The toolbar's „Diagramm“ hides the chart together with this row.
 struct HeaderChartControls<Unit: View>: View {
-    @Binding var collapsed: Bool
+    /// The types offered here: a folder of only depots has no pie (no expenses to split). A stored
+    /// type that is not offered shows as the line; the setting itself stays for the other views.
+    var styles: [BalanceChartStyle] = BalanceChartStyle.allCases
     @ViewBuilder var unitMenu: Unit
     @AppStorage(BalanceChartStyle.defaultsKey) private var style: BalanceChartStyle = .line
 
-    private enum Choice: Hashable {
-        case hidden
-        case style(BalanceChartStyle)
-    }
+    private var shownStyle: BalanceChartStyle { styles.contains(style) ? style : .line }
 
-    private var selection: Binding<Choice> {
-        Binding(get: { collapsed ? .hidden : .style(style) }, set: { choice in
-            withAnimation(Motion.animation(.easeInOut(duration: 0.25))) {
-                switch choice {
-                case .hidden: collapsed = true
-                case .style(let s): style = s; collapsed = false
-                }
-            }
-        })
+    private var shownSelection: Binding<BalanceChartStyle> {
+        Binding(get: { shownStyle }, set: { style = $0 })
     }
 
     var body: some View {
         HStack(spacing: 8) {
-            Picker("Diagramm", selection: selection) {
-                Image(systemName: "eye.slash")
-                    .accessibilityLabel("Ausgeblendet")
-                    .help("Ausgeblendet")
-                    .tag(Choice.hidden)
-                ForEach(BalanceChartStyle.allCases) { s in
+            #if os(iOS)
+            ForEach(styles) { choice in
+                Button {
+                    withAnimation(Motion.animation(.easeInOut(duration: 0.25))) { style = choice }
+                } label: {
+                    Image(systemName: choice.systemImage)
+                        .mobileTouchTarget()
+                        .background(shownStyle == choice ? Theme.accent.opacity(0.16) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(choice.title)
+                .accessibilityAddTraits(shownStyle == choice ? .isSelected : [])
+            }
+            #else
+            Picker("Diagramm", selection: shownSelection.animation(Motion.animation(.easeInOut(duration: 0.25)))) {
+                ForEach(styles) { s in
                     Image(systemName: s.systemImage)
                         .accessibilityLabel(s.title)
                         .help(s.title)
-                        .tag(Choice.style(s))
+                        .tag(s)
                 }
             }
             .pickerStyle(.segmented)
@@ -46,12 +47,10 @@ struct HeaderChartControls<Unit: View>: View {
             .controlSize(.small)
             .fixedSize()
             .help("Diagrammart")
-            if !collapsed && style == .pie { PieValueModeMenu() }
-            if !collapsed { unitMenu }
-            Spacer(minLength: 0)
-            #if os(macOS)
-            HeaderBandColorButton()
             #endif
+            if shownStyle == .pie { PieValueModeMenu() }
+            unitMenu
+            Spacer(minLength: 0)
         }
         .appFont(.caption)
         .foregroundStyle(BandText.secondary)
@@ -77,6 +76,9 @@ struct BarUnitMenu: View {
             .pickerStyle(.inline)
         } label: {
             Text(label).appFont(.caption2).foregroundStyle(BandText.secondary)
+                #if os(iOS)
+                .mobileTouchTarget()
+                #endif
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.visible)
@@ -90,10 +92,12 @@ struct BarUnitMenu: View {
 /// The chart types as an inline picker (right click on a chart).
 struct ChartStyleInlinePicker: View {
     @AppStorage(BalanceChartStyle.defaultsKey) private var style: BalanceChartStyle = .line
+    /// The types offered (a folder of only depots has no pie, `HeaderChartControls.styles`).
+    var styles: [BalanceChartStyle] = BalanceChartStyle.allCases
 
     var body: some View {
-        Picker("Darstellung", selection: $style) {
-            ForEach(BalanceChartStyle.allCases) { Text($0.title).tag($0) }
+        Picker("Darstellung", selection: Binding(get: { styles.contains(style) ? style : .line }, set: { style = $0 })) {
+            ForEach(styles) { Text($0.title).tag($0) }
         }
         .pickerStyle(.inline)
     }

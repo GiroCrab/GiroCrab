@@ -1,6 +1,9 @@
 package de.girocrab.app.ui.screens
 
+import de.girocrab.app.security.CoreBuiltinMerchant
+import de.girocrab.app.model.AutoSync
 import de.girocrab.app.model.VaultState
+import de.girocrab.app.model.SyncSchedule
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -32,7 +35,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Password
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.foundation.text.KeyboardActions
@@ -41,6 +48,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -60,6 +69,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -76,6 +86,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -233,7 +244,7 @@ fun AddBankDialog(
     val canNext = when (step) {
         0 -> bank != null
         1 -> bank != null && access in bank.ways
-        // Die PIN wird hier nur gesammelt, nicht gespeichert; der erste Abruf fragt sie erneut
+        // Die PIN ist freiwillig: der erste Abruf nimmt sie mit, gespeichert wird sie nicht
         // (Stufe 3, Schritt 2). Verbindlich ist der Anmeldename.
         else -> userId.isNotBlank() && (!needsProductId || productId.isNotBlank())
     }
@@ -264,6 +275,9 @@ fun AddBankDialog(
                                         bankAspsp = ""
                                         bankCountry = ""
                                         access = b.ways.first()
+                                        // Andere Bank, andere PIN: die zuvor getippte bleibt nicht
+                                        // für den ersten Abruf der neuen Bank stehen (#3324 Review).
+                                        pin = ""
                                         // Auch hier: ein Klick reicht — die populären Banken
                                         // landen direkt bei den Anmeldedaten.
                                         step = 2
@@ -305,6 +319,9 @@ fun AddBankDialog(
                                         bankAspsp = hit.aspsp
                                         bankCountry = hit.country
                                         access = if (hit.mode == BankAccessMode.PSD2) BankAccess.Psd2 else BankAccess.FinTS
+                                        // Andere Bank, andere PIN: die zuvor getippte bleibt nicht
+                                        // für den ersten Abruf der neuen Bank stehen (#3324 Review).
+                                        pin = ""
                                         // Ein Treffer Klick genügt: der Weg steht fest, also direkt
                                         // zu den Anmeldedaten. Der Zwischenschritt bleibt über
                                         // „Zurück" erreichbar.
@@ -336,7 +353,7 @@ fun AddBankDialog(
                             pin, { pin = it }, label = { Text("PIN (wird nicht gespeichert)") }, singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            supportingText = { Text("GiroCrab speichert keine Bank-PIN; der erste Abruf fragt sie erneut.") },
+                            supportingText = { Text("Wird nicht gespeichert — der erste Abruf nutzt sie einmal.") },
                             modifier = Modifier.fillMaxWidth(),
                         )
                         if (needsProductId) {
@@ -555,6 +572,7 @@ fun RuleEditorDialog(
                 }
                 // A tag-only rule changes tags but sets no category, so "updated" covers both.
                 state.ruleApplied?.let { Text("$it Buchungen aktualisiert.", style = MaterialTheme.typography.bodySmall) }
+                state.ruleSkipped?.let { Text("Übersprungen: $it.", style = MaterialTheme.typography.bodySmall) }
             }
         },
         confirmButton = { Button(enabled = valid, onClick = { onSave(rule); onDismiss() }) { Text("Speichern") } },
@@ -586,26 +604,48 @@ private fun <T : Enum<T>> EnumDropdown(label: String, value: T, options: List<T>
 // Tag & category managers
 // ---------------------------------------------------------------------------------------------
 
+/** Copies with the entries at [a] and [b] swapped; out-of-range indices leave the list as is. */
+private fun List<String>.swapped(a: Int, b: Int): List<String> {
+    if (a !in indices || b !in indices || a == b) return this
+    return toMutableList().also {
+        val tmp = it[a]
+        it[a] = it[b]
+        it[b] = tmp
+    }
+}
+
 @Composable
 fun TagManagerDialog(
     state: AppUiState,
     onAdd: (String) -> Unit,
     onDelete: (String) -> Unit,
+    onRename: (String, String) -> Unit,
+    onMerge: (String, String) -> Unit,
+    onColor: (String, Long) -> Unit,
+    onReorder: (List<String>) -> Unit,
+    onClearError: () -> Unit,
     onDismiss: () -> Unit,
-    onRename: (id: String, name: String) -> Unit = { _, _ -> },
-    onMerge: (fromId: String, intoId: String) -> Unit = { _, _ -> },
 ) {
     var name by remember { mutableStateOf("") }
     var onlyNoRule by remember { mutableStateOf(false) }
-    var renaming by remember { mutableStateOf<de.girocrab.app.model.Tag?>(null) }
-    var merging by remember { mutableStateOf<de.girocrab.app.model.Tag?>(null) }
+    var renameFor by remember { mutableStateOf<String?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var colorFor by remember { mutableStateOf<String?>(null) }
+    var mergeFrom by remember { mutableStateOf<String?>(null) }
     val shown = state.data.tags.filter { t -> !onlyNoRule || state.data.rules.none { t.id in it.tagIds } }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Tags verwalten (#716)") },
+        title = { Text("Tags verwalten") },
         text = {
             Column {
+                if (state.error != null) {
+                    Text(
+                        state.error.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton(onClick = onClearError) { Text("Meldung schließen") }
+                }
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     OutlinedTextField(name, { name = it }, label = { Text("Neuer Tag") }, singleLine = true, modifier = Modifier.weight(1f))
                     TextButton(enabled = name.isNotBlank(), onClick = { onAdd(name.trim()); name = "" }) { Text("Erstellen") }
@@ -616,18 +656,51 @@ fun TagManagerDialog(
                         val uses = state.data.bookings.count { t.id in it.tagIds }
                         val ruleCount = state.data.rules.count { t.id in it.tagIds }
                         val ruleText = if (ruleCount == 0) "Ohne Regel" else if (ruleCount == 1) "1 Regel" else "$ruleCount Regeln"
+                        // Die volle Tag-Liste ist die Schreibreihenfolge des Kerns (#4.6a).
+                        val allIds = state.data.tags.map { it.id }
+                        val tagIndex = allIds.indexOf(t.id)
                         ListItem(
                             leadingContent = { Box(Modifier.size(14.dp).background(Color(t.colorHex), CircleShape)) },
-                            headlineContent = { Text("#${t.name}") },
-                            supportingContent = { Text("${if (uses == 1) "1 Buchung" else "$uses Buchungen"} · $ruleText") },
-                            trailingContent = {
-                                Row {
-                                    TextButton(onClick = { renaming = t; renameText = t.name }) { Text("Umbenennen") }
-                                    TextButton(enabled = state.data.tags.size > 1, onClick = { merging = t }) { Text("Zusammenführen") }
-                                    IconButton(onClick = { onDelete(t.id) }) { Icon(Icons.Default.Delete, "Löschen") }
+                            headlineContent = {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("#${t.name}")
+                                    Text(
+                                        "${if (uses == 1) "1 Buchung" else "$uses Buchungen"} · $ruleText",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        IconButton(
+                                            enabled = tagIndex > 0,
+                                            onClick = { onReorder(allIds.swapped(tagIndex, tagIndex - 1)) },
+                                        ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben") }
+                                        IconButton(
+                                            enabled = tagIndex in 0 until allIds.lastIndex,
+                                            onClick = { onReorder(allIds.swapped(tagIndex, tagIndex + 1)) },
+                                        ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten") }
+                                        TextButton(onClick = { renameFor = t.id; renameText = t.name }) { Text("Umbenennen") }
+                                        TextButton(onClick = { colorFor = t.id }) { Text("Farbe") }
+                                        TextButton(onClick = {
+                                            mergeFrom = if (mergeFrom == t.id) null else t.id
+                                        }) { Text(if (mergeFrom == t.id) "Abbrechen" else "Verschmelzen") }
+                                        IconButton(onClick = { onDelete(t.id) }) { Icon(Icons.Default.Delete, "Löschen") }
+                                    }
                                 }
                             },
                         )
+                    }
+                }
+                mergeFrom?.let { source ->
+                    val sourceName = state.data.tags.firstOrNull { it.id == source }?.name.orEmpty()
+                    Text("„#$sourceName“ zusammenführen in:", style = MaterialTheme.typography.bodySmall)
+                    Row(Modifier.horizontalScrollCompat(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        state.data.tags.filter { it.id != source }.forEach { target ->
+                            FilterChip(
+                                selected = false,
+                                onClick = { onMerge(source, target.id); mergeFrom = null },
+                                label = { Text("#${target.name}") },
+                            )
+                        }
                     }
                 }
                 Text("Regeln können Tags vergeben (Kategorie: Keine (nur Tags)).", style = MaterialTheme.typography.bodySmall)
@@ -635,28 +708,47 @@ fun TagManagerDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Fertig") } },
     )
-    renaming?.let { t ->
+    renameFor?.let { id ->
         AlertDialog(
-            onDismissRequest = { renaming = null },
+            onDismissRequest = { renameFor = null },
             title = { Text("Tag umbenennen") },
-            text = { OutlinedTextField(renameText, { renameText = it }, singleLine = true, label = { Text("Name") }) },
-            confirmButton = { TextButton(enabled = renameText.isNotBlank(), onClick = { onRename(t.id, renameText.trim()); renaming = null }) { Text("Umbenennen") } },
-            dismissButton = { TextButton(onClick = { renaming = null }) { Text("Abbrechen") } },
+            text = {
+                OutlinedTextField(
+                    renameText, { renameText = it },
+                    label = { Text("Neuer Name") }, singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onRename(id, renameText.trim())
+                    renameFor = null
+                }) { Text("Speichern") }
+            },
+            dismissButton = { TextButton(onClick = { renameFor = null }) { Text("Abbrechen") } },
         )
     }
-    merging?.let { from ->
+    colorFor?.let { id ->
         AlertDialog(
-            onDismissRequest = { merging = null },
-            title = { Text("„#${from.name}“ zusammenführen mit …") },
+            onDismissRequest = { colorFor = null },
+            title = { Text("Tag-Farbe") },
             text = {
-                Column {
-                    state.data.tags.filter { it.id != from.id }.forEach { into ->
-                        TextButton(onClick = { onMerge(from.id, into.id); merging = null }) { Text("#${into.name}") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        0xFF1976D2L to "Blau", 0xFF388E3CL to "Grün", 0xFFD32F2FL to "Rot",
+                        0xFFF57C00L to "Orange", 0xFF7B1FA2L to "Violett", 0xFF607D8BL to "Grau",
+                    ).forEach { (c, label) ->
+                        Box(
+                            Modifier.size(36.dp)
+                                .background(Color(c), CircleShape)
+                                .clickable { onColor(id, c); colorFor = null }
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "Farbe $label"
+                                },
+                        )
                     }
                 }
             },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { merging = null }) { Text("Abbrechen") } },
+            confirmButton = { TextButton(onClick = { colorFor = null }) { Text("Fertig") } },
         )
     }
 }
@@ -668,6 +760,7 @@ fun CategoryManagerDialog(
     onDelete: (String) -> Unit,
     onRoles: (Category) -> List<CategoryRoleChoice>?,
     onSetRole: (String, CategoryRole?) -> Unit,
+    onReorder: (String?, List<String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
@@ -688,12 +781,23 @@ fun CategoryManagerDialog(
                 LazyColumn(Modifier.weight(1f, fill = false)) {
                     val ordered = roots.flatMap { r -> listOf(r to 0) + state.data.categories.filter { it.parentId == r.id }.map { it to 1 } }
                     items(ordered, key = { it.first.id }) { (c, depth) ->
+                        // Nur die Geschwister: der Parent bleibt beim Tauschen unverändert (#4.6a).
+                        val siblings = state.data.categories.filter { it.parentId == c.parentId }.map { it.id }
+                        val siblingIndex = siblings.indexOf(c.id)
                         ListItem(
                             modifier = Modifier.padding(start = (depth * 20).dp),
                             leadingContent = { Box(Modifier.size(14.dp).background(Color(c.colorHex), CircleShape)) },
                             headlineContent = { Text(c.name) },
                             trailingContent = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        enabled = siblingIndex > 0,
+                                        onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex - 1)) },
+                                    ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben") }
+                                    IconButton(
+                                        enabled = siblingIndex in 0 until siblings.lastIndex,
+                                        onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex + 1)) },
+                                    ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten") }
                                     // Rollen gibt es nur mit Kern-Handle: im Demo-Modus kämen die
                                     // Beschriftungen aus Kotlin statt aus dem Kern, und schreiben
                                     // ließe sich dort nichts (#931).
@@ -840,6 +944,82 @@ private fun TanChoiceDialog(
     )
 }
 
+/** Zugänge mit planbarem Login; Import, Manuell sowie Trade Republic und PayPal laufen nicht still. */
+private fun supportsSchedule(conn: BankConnection): Boolean = conn.connector !in setOf(
+    ConnectorKind.Import,
+    ConnectorKind.Manual,
+    ConnectorKind.TradeRepublic,
+    ConnectorKind.PayPal,
+)
+
+/**
+ * „Automatischer Abruf" je Zugang (iOS `AutoSync`): 7 Intervalle + „Nie"; der Wert liegt als
+ * `sync.schedule.<id>` im Tresor. Der Akku-Hinweis ist permanent sichtbar und bewusst nur Text:
+ * kein Systemdialog und keine `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`-Berechtigung.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SyncScheduleDialog(
+    schedule: SyncSchedule,
+    saving: Boolean,
+    error: String?,
+    onSave: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember(schedule) { mutableStateOf(schedule.stored) }
+    var open by remember { mutableStateOf(false) }
+    val options = AutoSync.scheduleOptions(schedule.stored)
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = { Text("Automatischer Abruf") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(schedule.displayName, style = MaterialTheme.typography.bodySmall)
+                ExposedDropdownMenuBox(
+                    expanded = open,
+                    onExpandedChange = { if (!saving) open = it },
+                ) {
+                    OutlinedTextField(
+                        value = AutoSync.label(draft),
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Zeitplan") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(open) },
+                        enabled = !saving,
+                        modifier = Modifier.menuAnchor().fillMaxWidth(),
+                    )
+                    ExposedDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                        options.forEach { hours ->
+                            DropdownMenuItem(
+                                text = { Text(AutoSync.label(hours)) },
+                                onClick = {
+                                    draft = hours
+                                    open = false
+                                },
+                            )
+                        }
+                    }
+                }
+                Text(
+                    "Der automatische Abruf läuft nur, während GiroCrab geöffnet und der Tresor entsperrt ist. " +
+                        "Akku-Optimierung und Energiesparmodus können den Abruf zusätzlich verzögern oder " +
+                        "aussetzen — für einen zuverlässigen Zeitplan die Akku-Optimierung für GiroCrab deaktivieren.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                error?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(draft) }, enabled = draft != schedule.stored && !saving) { Text("Speichern") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !saving) { Text("Abbrechen") }
+        },
+    )
+}
+
 @Composable
 fun SettingsScreen(
     state: AppUiState,
@@ -859,11 +1039,17 @@ fun SettingsScreen(
     onOpenCategories: () -> Unit,
     onAddBank: () -> Unit,
     onDeleteBank: (Long) -> Unit = {},
+    /** Name, Anmeldename und optional PIN eines Zugangs über den Kern ändern (Stufe 3). */
+    onSaveBankEdit: (Long, String, String, String?, Boolean) -> Unit = { _, _, _, _, _ -> },
     onSyncBank: (BankConnection) -> Unit = {},
     /** „TAN-Verfahren" eines FinTS-Zugangs öffnen, speichern ("" = automatisch), schließen (#2047). */
     onTanChoice: (BankConnection) -> Unit = {},
     onSaveTanChoice: (String) -> Unit = {},
     onCloseTanChoice: () -> Unit = {},
+    /** „Automatischer Abruf" eines Zugangs öffnen, speichern, schließen. */
+    onSyncSchedule: (Long) -> Unit = {},
+    onSaveSyncSchedule: (Int) -> Unit = {},
+    onCloseSyncSchedule: () -> Unit = {},
     /** Stillabgleich über alle Zugänge (`begin_quiet_sync`, ohne Frage an den Nutzer). */
     onStartQuietSync: () -> Unit = {},
     onStartSync: (Long, String) -> Unit = { _, _ -> },
@@ -872,15 +1058,17 @@ fun SettingsScreen(
     onCancelSync: () -> Unit = {},
     onDismissSync: () -> Unit = {},
     onOpenPortfolio: () -> Unit = {},
-    onSyncNow: (folder: String) -> Unit = {},
-    onCopyVaultKey: () -> Unit = {},
-    onVaultSwitch: (String) -> Unit = {},
+    onOpenSyncLog: () -> Unit = {},
     onSaveSetting: (key: String, value: String) -> Unit = { _, _ -> },
     onRevealSetting: suspend (key: String) -> String = { "" },
-    onVaultCreate: (String) -> Unit = {},
-    onVaultDelete: (String) -> Unit = {},
-    vaultNames: List<String> = listOf("Haupttresor"),
-    activeVault: String = vaultNames.firstOrNull() ?: "Haupttresor",
+    /** Einstellungen › Händler: Mitgelieferte und eigene Händler, gelesen aus dem Kern. */
+    merchantEnabled: Boolean = false,
+    merchantBuiltin: List<CoreBuiltinMerchant> = emptyList(),
+    merchantCustomNames: List<String> = emptyList(),
+    merchantError: String? = null,
+    onLoadMerchants: () -> Unit = {},
+    onToggleMerchant: (Boolean) -> Unit = {},
+    onToggleBuiltinMerchant: (String, Boolean) -> Unit = { _, _ -> },
     verifiedAnnouncements: List<Announcement> = state.data.announcements,
     /** True while the core writes or reads a backup; the section shows it instead of a progress lie. */
     backupBusy: Boolean = false,
@@ -889,32 +1077,28 @@ fun SettingsScreen(
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         AnnouncementsBanner(verifiedAnnouncements)
 
+        // Händlerliste beim Öffnen des Tabs und nach einem Tresorwechsel aus dem Kern lesen —
+        // auch wenn der Tab über eine Rotation hinweg offen bleibt.
+        LaunchedEffect(settingsTab, state.vaultState) {
+            if (settingsTab == 3) onLoadMerchants()
+        }
+
 
         var bankToDelete by remember { mutableStateOf<BankConnection?>(null) }
+        var bankToEdit by remember { mutableStateOf<BankConnection?>(null) }
+        var editName by remember { mutableStateOf("") }
+        var editLogin by remember { mutableStateOf("") }
+        var editPin by remember { mutableStateOf("") }
+        var editClearPin by remember { mutableStateOf(false) }
 
         // Einstellungen als Tabs, wie iOS SettingsView.swift (Allgemein/Banken/Darstellung/Sicherheit).
         // Der Zustand liegt beim Aufrufer (MainActivity), damit ein Wechsel des Haupt-Tabs den
         // gewählten Einstellungen-Tab bewahrt (CodeRabbit-Review #3224).
-        TabRow(selectedTabIndex = settingsTab) {
-            listOf("Allgemein", "Banken", "Verwalten", "Tresor").forEachIndexed { i, title ->
+        ScrollableTabRow(selectedTabIndex = settingsTab, edgePadding = 0.dp) {
+            listOf("Allgemein", "Darstellung", "Banken", "Händler", "Sicherheit").forEachIndexed { i, title ->
                 Tab(selected = settingsTab == i, onClick = { onSettingsTab(i) }, text = { Text(title, maxLines = 1) })
             }
         }
-        var couple by rememberSaveable { mutableStateOf(false) }
-        var bankAlloc by remember { mutableStateOf<Map<String, Int>>(if (state.demoActive) mapOf("Musterbank" to 450, "Trade Republic" to 350) else emptyMap()) }
-        var newBank by rememberSaveable { mutableStateOf("") }
-        var newAmount by rememberSaveable { mutableStateOf("") }
-        val limit = if (couple) 2000 else 1000
-        val allocated = bankAlloc.values.sum()
-        var exportFormat by rememberSaveable { mutableStateOf(0) }
-        var exportCsvIban by rememberSaveable { mutableStateOf(false) }
-        var exportCsvTags by rememberSaveable { mutableStateOf(false) }
-        var exportRange by rememberSaveable { mutableStateOf("Dieser Monat") }
-        var exportAccount by rememberSaveable { mutableStateOf("Alle Konten") }
-        var exportMsg by remember { mutableStateOf<String?>(null) }
-        var newVault by rememberSaveable { mutableStateOf("") }
-        var syncOn by rememberSaveable { mutableStateOf(false) }
-        var syncFolder by rememberSaveable { mutableStateOf("") }
         var backupPw by remember { mutableStateOf("") }
         val pwOk = backupPw.length >= 8
         var draft by rememberSaveable { mutableStateOf("") }
@@ -931,6 +1115,23 @@ fun SettingsScreen(
                         ) { Text(label) }
                     }
                 }
+            }
+            SettingsSection("Verwalten") {
+                ListItem(headlineContent = { Text("Depot / Vermögen") }, modifier = Modifier.clickable(onClick = onOpenPortfolio))
+                ListItem(headlineContent = { Text("Regeln (${state.data.rules.size})") }, modifier = Modifier.clickable(onClick = onOpenRules))
+                ListItem(headlineContent = { Text("Kategorien (${state.data.categories.size})") }, modifier = Modifier.clickable(onClick = onOpenCategories))
+                ListItem(headlineContent = { Text("Tags (${state.data.tags.size})") }, modifier = Modifier.clickable(onClick = onOpenTags))
+            }
+            SettingsSection("Hilfe") {
+                ListItem(
+                    headlineContent = { Text("Abrufprotokoll") },
+                    supportingContent = { Text("Abrufe, Fehler und bereinigte Meldungen aus diesem Tresor.") },
+                    modifier = Modifier.clickable(onClick = onOpenSyncLog),
+                )
+            }
+            }
+            1 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SettingsSection("Darstellung") {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Privatsphäre-Modus")
@@ -938,9 +1139,14 @@ fun SettingsScreen(
                     }
                     Switch(checked = state.privacyMode, onCheckedChange = { onTogglePrivacy() })
                 }
+                Text(
+                    "Helligkeit und Schriftgröße kommen von Android: GiroCrab folgt dem System. " +
+                        "Weitere Farbstile, Diagrammfarben und Logos bietet diese Version noch nicht.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
             }
-            1 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            2 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SettingsSection("Bankzugänge") {
                 Text(
                     "Zugänge und Konten führt der Kern; GiroCrab speichert keine Bank-PIN. Konten und Buchungen kommen mit dem Abruf.",
@@ -967,12 +1173,33 @@ fun SettingsScreen(
                         },
                         trailingContent = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = {
+                                    bankToEdit = conn
+                                    editName = conn.displayName
+                                    editLogin = conn.loginName
+                                    editPin = ""
+                                    editClearPin = false
+                                }) {
+                                    Icon(
+                                        Icons.Default.Edit,
+                                        contentDescription = "Bankzugang ${conn.displayName} bearbeiten",
+                                    )
+                                }
                                 // iOS `ConnectionEditSheet` › „TAN-Verfahren" (#2047): nur FinTS fragt TANs nach Verfahren
                                 if (conn.connector == ConnectorKind.FinTS) {
                                     IconButton(onClick = { onTanChoice(conn) }) {
                                         Icon(
                                             Icons.Default.Password,
                                             contentDescription = "TAN-Verfahren von ${conn.displayName}",
+                                        )
+                                    }
+                                }
+                                // Automatischer Abruf (iOS-Parität): nur Zugänge mit planbarem Login.
+                                if (supportsSchedule(conn)) {
+                                    IconButton(onClick = { onSyncSchedule(conn.id) }) {
+                                        Icon(
+                                            Icons.Default.Schedule,
+                                            contentDescription = "Automatischen Abruf für ${conn.displayName} einstellen",
                                         )
                                     }
                                 }
@@ -1017,7 +1244,20 @@ fun SettingsScreen(
                 if (!state.privacyMode) {
                     SettingsSection("Letzter Abruf") {
                         if (state.syncBusy) {
-                            Text("Abruf läuft …", style = MaterialTheme.typography.bodySmall)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Text(
+                                    if (state.syncRetrying) {
+                                        "Verbindung gestört – neuer Versuch läuft …"
+                                    } else {
+                                        "Abruf läuft …"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
                         }
                         state.syncNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                         state.syncWarnings.forEach { warning ->
@@ -1028,7 +1268,7 @@ fun SettingsScreen(
                             )
                         }
                     if (!state.syncBusy) {
-                        TextButton(onClick = onDismissSync) { Text("Meldung schließen") }
+                        TextButton(onClick = onDismissSync) { Text("Fertig") }
                     }
                     }
                 }
@@ -1090,7 +1330,7 @@ fun SettingsScreen(
                     Text(
                         "Diese Version enthält keine FinTS-Produktregistrierung. FinTS-Abrufe brauchen eine Registrierung " +
                             "bei der Deutschen Kreditwirtschaft (Die DK nimmt für GiroCrab keine Einzelregistrierungen " +
-                            "mehr an — wer selbst baut, wendet sich an registrierung@hbci-zka.de, siehe #1126).",
+                            "mehr an — wer selbst baut, wendet sich an registrierung@hbci-zka.de).",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
@@ -1114,119 +1354,62 @@ fun SettingsScreen(
                 }
             }
             }
-            2 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SettingsSection("Verwalten") {
-                ListItem(headlineContent = { Text("Depot / Vermögen") }, modifier = Modifier.clickable(onClick = onOpenPortfolio))
-                ListItem(headlineContent = { Text("Regeln (${state.data.rules.size})") }, modifier = Modifier.clickable(onClick = onOpenRules))
-                ListItem(headlineContent = { Text("Kategorien (${state.data.categories.size})") }, modifier = Modifier.clickable(onClick = onOpenCategories))
-                ListItem(headlineContent = { Text("Tags (${state.data.tags.size})") }, modifier = Modifier.clickable(onClick = onOpenTags))
-            }
-
-            SettingsSection("Freistellungsaufträge & Sparer-Pauschbetrag") {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf(false to "Einzelperson (1.000 €)", true to "Ehepaar (2.000 €)").forEachIndexed { i, (c, label) ->
-                        SegmentedButton(selected = couple == c, onClick = { couple = c }, shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
-                    }
-                }
-                Text("Erteilt je Bank", style = MaterialTheme.typography.labelMedium)
-                if (bankAlloc.isEmpty()) Text("Noch keine Freistellungsaufträge erfasst", style = MaterialTheme.typography.bodySmall)
-                bankAlloc.forEach { (bank, amt) ->
-                    ListItem(
-                        headlineContent = { Text(bank) },
-                        supportingContent = { Text("$amt €") },
-                        trailingContent = { IconButton(onClick = { bankAlloc = bankAlloc - bank }) { Icon(Icons.Default.Delete, "Entfernen") } },
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    OutlinedTextField(newBank, { newBank = it }, label = { Text("Bank") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(
-                        newAmount, { newAmount = it.filter(Char::isDigit) }, label = { Text("€") }, singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.width(90.dp),
-                    )
-                    TextButton(
-                        enabled = newBank.isNotBlank() && (newAmount.toIntOrNull() ?: 0) > 0,
-                        onClick = { bankAlloc = bankAlloc + (newBank.trim() to newAmount.toInt()); newBank = ""; newAmount = "" },
-                    ) { Text("Hinzufügen") }
-                }
-                val free = limit - allocated
-                Text(
-                    if (free >= 0) "Verfügbar / Nicht verteilt: $free €" else "Überzeichnet um ${-free} €",
-                    color = if (free >= 0) Color.Unspecified else MaterialTheme.colorScheme.error,
-                )
-                Text(if (state.demoActive) "Ausgeschöpft: 312,40 € aus Zinsen & Dividenden" else "Ausgeschöpft: noch keine Kapitalerträge erfasst")
-            }
-
-            SettingsSection("Umsätze exportieren") {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf("PDF", "CSV", "CAMT.053").forEachIndexed { i, label ->
-                        SegmentedButton(selected = exportFormat == i, onClick = { exportFormat = i }, shape = SegmentedButtonDefaults.itemShape(i, 3)) { Text(label) }
-                    }
-                }
-                Row(Modifier.horizontalScrollCompat(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("Dieser Monat", "Letzter Monat", "Dieses Jahr", "Alles").forEach { r ->
-                        FilterChip(selected = exportRange == r, onClick = { exportRange = r }, label = { Text(r) })
-                    }
-                }
-                Row(Modifier.horizontalScrollCompat(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    (listOf("Alle Konten") + state.data.accounts.map { it.name }).forEach { a ->
-                        FilterChip(selected = exportAccount == a, onClick = { exportAccount = a }, label = { Text(a) })
-                    }
-                }
-                if (exportFormat == 1) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(selected = exportCsvIban, onClick = { exportCsvIban = !exportCsvIban }, label = { Text("IBAN") })
-                        FilterChip(selected = exportCsvTags, onClick = { exportCsvTags = !exportCsvTags }, label = { Text("Tags") })
-                    }
-                }
-                Button(onClick = {
-                    exportMsg = "Export vorbereitet: ${listOf("PDF", "CSV", "CAMT.053")[exportFormat]} · $exportRange · $exportAccount"
-                }) { Text("Exportieren …") }
-                exportMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            }
-            }
             3 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SettingsSection("Tresor wechseln / Neuer Tresor …") {
-                var pendingDelete by remember { mutableStateOf<String?>(null) }
-                Text("Aktiver Tresor: $activeVault", style = MaterialTheme.typography.labelMedium)
-                vaultNames.forEach { name ->
-                    ListItem(
-                        headlineContent = { Text(name) },
-                        trailingContent = {
-                            if (name != vaultNames.first()) {
-                                TextButton(onClick = { pendingDelete = name }) { Text("Löschen") }
-                            }
-                        },
-                        modifier = Modifier.clickable { onVaultSwitch(name) },
-                    )
-                }
-                Text("Jeder Tresor ist getrennt verschlüsselt (z. B. Familie / Kinder, Geschäftlich). Löschen betrifft nur den gewählten Tresor.", style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(newVault, { newVault = it }, label = { Text("Name des neuen Tresors") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Button(onClick = { onVaultCreate(newVault.trim()); newVault = "" }, enabled = newVault.isNotBlank() && !state.demoActive) { Text("Neuer Tresor") }
-                pendingDelete?.let { victim ->
-                    AlertDialog(
-                        onDismissRequest = { pendingDelete = null },
-                        title = { Text("Tresor „$victim“ löschen?") },
-                        text = { Text("Nur dieser Tresor wird gelöscht, die übrigen Tresore bleiben erhalten.") },
-                        confirmButton = { TextButton(onClick = { onVaultDelete(victim); pendingDelete = null }) { Text("Löschen") } },
-                        dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Abbrechen") } },
-                    )
-                }
-            }
-            SettingsSection("Tresor-Synchronisation (iCloud Drive / Cloud-Ordner)") {
+            var showAllMerchants by remember { mutableStateOf(false) }
+            SettingsSection("Händlererkennung") {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Text("Synchronisation aktiv", Modifier.weight(1f))
-                    Switch(checked = syncOn, onCheckedChange = { syncOn = it })
+                    Column(Modifier.weight(1f)) {
+                        Text("Händler erkennen")
+                        Text("Steuert die Händlererkennung im Tresor anhand von Zahlungspartner und Verwendungszweck. Auswertungen bleiben gleich.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(
+                        checked = merchantEnabled,
+                        enabled = !state.demoActive && state.vaultState == VaultState.Own && !state.saving,
+                        onCheckedChange = { onToggleMerchant(it) },
+                    )
                 }
-                OutlinedTextField(
-                    syncFolder, { syncFolder = it }, label = { Text("Ordnerpfad") },
-                    singleLine = true, enabled = syncOn, modifier = Modifier.fillMaxWidth(),
+                merchantError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                if (state.demoActive) {
+                    Text("Im Demo-Modus gibt es keine Händlereinstellungen.", style = MaterialTheme.typography.bodySmall)
+                }
+                Text(
+                    "Die Schalter steuern die Erkennung im Tresor. Die Buchungsliste zeigt in dieser " +
+                        "Version weiter den Zahlungspartner; erkannte Namen werden noch nicht angezeigt.",
+                    style = MaterialTheme.typography.bodySmall,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onSyncNow(syncFolder) }, enabled = syncOn && syncFolder.isNotBlank() && !state.demoActive) { Text("Jetzt synchronisieren") }
-                    OutlinedButton(onClick = onCopyVaultKey, enabled = !state.demoActive) { Text("Tresor-Schlüssel kopieren") }
-                }
-                if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
             }
+            SettingsSection("Mitgelieferte Händler") {
+                Text(
+                    "Die Reihenfolge entspricht der Erkennung: der erste passende Händler gilt.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                val shown = if (showAllMerchants) merchantBuiltin else merchantBuiltin.take(100)
+                shown.forEach { m ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        Text(m.name.ifBlank { m.key }, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = m.enabled,
+                            enabled = merchantEnabled && !state.demoActive && !state.saving,
+                            onCheckedChange = { onToggleBuiltinMerchant(m.key, it) },
+                        )
+                    }
+                }
+                if (merchantBuiltin.isEmpty() && merchantError == null) {
+                    Text("Noch keine Händlerliste gelesen.", style = MaterialTheme.typography.bodySmall)
+                }
+                if (merchantBuiltin.size > 100 && !showAllMerchants) {
+                    TextButton(onClick = { showAllMerchants = true }) {
+                        Text("Alle ${merchantBuiltin.size} Händler anzeigen")
+                    }
+                }
+            }
+            if (!state.demoActive && merchantCustomNames.isNotEmpty()) {
+                SettingsSection("Eigene Händler") {
+                    merchantCustomNames.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+            }
+            4 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SettingsSection("Verschlüsseltes Backup") {
                 Text(
                     "Die Sicherung wird mit diesem Passwort verschlüsselt (Format der Desktop-App) und lässt sich auf einem anderen Gerät damit öffnen.",
@@ -1265,6 +1448,16 @@ fun SettingsScreen(
             )
         }
 
+        state.syncSchedule?.let { schedule ->
+            SyncScheduleDialog(
+                schedule = schedule,
+                saving = state.saving,
+                error = state.error,
+                onSave = onSaveSyncSchedule,
+                onDismiss = onCloseSyncSchedule,
+            )
+        }
+
         // Löschen nimmt mehr mit als eine Zeile: der Kern entfernt Konten und Buchungen und
         // verwirft die gespeicherten Zugangsdaten. Das gehört vorher gesagt (Review #2659).
         val pending = bankToDelete
@@ -1284,6 +1477,72 @@ fun SettingsScreen(
                 },
                 dismissButton = {
                     TextButton(onClick = { bankToDelete = null }) { Text("Abbrechen") }
+                },
+            )
+        }
+
+        // Zugang bearbeiten: Name und Anmeldename über update_bank_connection, die PIN optional
+        // über set_connection_pin. Sie steht nie im Snapshot und wird nicht angezeigt.
+        val editing = bankToEdit
+        if (editing != null) {
+            AlertDialog(
+                onDismissRequest = { bankToEdit = null; editPin = "" },
+                title = { Text("Zugang bearbeiten") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = editName,
+                            onValueChange = { editName = it },
+                            label = { Text("Name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = editLogin,
+                            onValueChange = { editLogin = it },
+                            label = { Text("Anmeldename") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = editPin,
+                            onValueChange = { editPin = it },
+                            label = { Text("Neue PIN (optional)") },
+                            singleLine = true,
+                            enabled = !editClearPin,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = editClearPin,
+                                onCheckedChange = { clear ->
+                                    editClearPin = clear
+                                    if (clear) editPin = ""
+                                },
+                            )
+                            Text("Gespeicherte PIN entfernen")
+                        }
+                        Text(
+                            "Ändert sich der Anmeldename, verwirft der Kern die gespeicherte Sitzung. " +
+                                "Die PIN liegt nur verschlüsselt im Tresor und wird nie angezeigt.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onSaveBankEdit(editing.id, editName, editLogin, editPin, editClearPin)
+                            editPin = ""
+                            bankToEdit = null
+                        },
+                        enabled = editName.isNotBlank() && editLogin.isNotBlank(),
+                    ) { Text("Speichern") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { bankToEdit = null; editPin = "" }) { Text("Abbrechen") }
                 },
             )
         }
@@ -1310,8 +1569,11 @@ private fun SettingEditDialog(
     onReveal: suspend (String) -> String,
     onDismiss: () -> Unit,
 ) {
-    var text by rememberSaveable(setting.key) { mutableStateOf(if (setting.isSecret) "" else setting.value) }
-    var revealed by rememberSaveable(setting.key) { mutableStateOf(false) }
+    // Geheimnisse nie in den gespeicherten Instance-State: der eingeblendete Klartext liegt
+    // bis zum Schließen nur im Speicher (wie die PIN im Bank-Dialog).
+    var text by remember(setting.key) { mutableStateOf(if (setting.isSecret) "" else setting.value) }
+    var revealed by remember(setting.key) { mutableStateOf(false) }
+    var revealError by remember(setting.key) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1345,12 +1607,22 @@ private fun SettingEditDialog(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
+                revealError?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
                 if (setting.isSecret && setting.hasValue) {
                     TextButton(
                         onClick = {
                             scope.launch {
-                                text = onReveal(setting.key)
-                                revealed = true
+                                try {
+                                    text = onReveal(setting.key)
+                                    revealed = true
+                                    revealError = null
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    revealError = e.message ?: "Der Wert konnte nicht gelesen werden."
+                                }
                             }
                         },
                     ) { Text("Gespeicherten Wert anzeigen") }
@@ -1394,6 +1666,7 @@ private fun SyncChallengeDialog(
     challenge: SyncChallenge,
     fetching: Boolean,
     busy: Boolean,
+    retrying: Boolean,
     onCode: (String) -> Unit,
     onSkip: () -> Unit,
     onCancel: () -> Unit,
@@ -1464,6 +1737,20 @@ private fun SyncChallengeDialog(
                         "Anmeldung bei der Bank — dieser Schritt lässt sich nur abbrechen.",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                }
+                if (retrying) {
+                    // Der Poll ist am Netz gescheitert; der Lauf lebt weiter und fragt im nächsten
+                    // Takt erneut — sichtbar, statt still zu warten.
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            "Verbindung gestört – neuer Versuch läuft …",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
                 if (needsCode) {
                     OutlinedTextField(
@@ -1558,6 +1845,7 @@ internal fun SyncInteractionHost(
                 challenge = challenge,
                 fetching = state.syncFetching,
                 busy = state.syncBusy,
+                retrying = state.syncRetrying,
                 onCode = onSyncCode,
                 onSkip = onSkipSyncOrder,
                 onCancel = onCancelSync,

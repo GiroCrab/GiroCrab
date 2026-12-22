@@ -164,6 +164,41 @@ final class SyncBatchTests: XCTestCase {
         try await waitForChallenge(of: never)
     }
 
+    func testAScheduledLoginCanBeLeftOutOfSyncAllAndKeepsItsInterval() throws {
+        let logins = batch
+        XCTAssertGreaterThanOrEqual(logins.count, 2)
+        guard logins.count >= 2 else { return }
+        let wallet = logins[0]
+        let other = logins[1]
+        XCTAssertTrue(model.offersSyncAllExclusion(wallet))
+        XCTAssertTrue(model.syncAllIncludes(wallet.id), "logins join by default")
+        XCTAssertTrue(model.setSyncSchedule(wallet.id, 24))
+        XCTAssertTrue(model.setSyncSchedule(other.id, 24))
+        XCTAssertTrue(model.syncAllConnections().contains { $0.id == wallet.id })
+
+        XCTAssertTrue(model.setSyncAllIncludes(wallet.id, false))
+        let vault = try XCTUnwrap(model.vault)
+        XCTAssertEqual(try vault.getSetting(key: AppModel.syncAllExcludedKey(wallet.id)), "1")
+        XCTAssertFalse(model.syncAllConnections().contains { $0.id == wallet.id }, "left out of the batch")
+        XCTAssertTrue(model.syncAllConnections().contains { $0.id == other.id }, "the others stay")
+        XCTAssertEqual(model.syncSchedule(wallet.id), 24, "the background interval stays")
+
+        XCTAssertTrue(model.setSyncAllIncludes(wallet.id, true))
+        XCTAssertTrue(model.syncAllConnections().contains { $0.id == wallet.id })
+    }
+
+    func testBrowserLoginsKeepTheirOwnSyncAllSwitch() throws {
+        model.bankingPolicy = BankingPolicy(publicKeys: [], store: MemoryBankingPolicyStore(),
+                                            fetcher: nil, bundled: nil, distribution: .developerID,
+                                            bundleVersion: "1")
+        let vault = try XCTUnwrap(model.vault)
+        let fnzID = try vault.addBankConnection(connector: .fnz, displayName: "FNZ Test", loginName: "fnz-test-user")
+        model.reloadAccounts()
+        let fnz = try XCTUnwrap(model.connections.first { $0.id == fnzID })
+        XCTAssertFalse(model.offersSyncAllExclusion(fnz), "one switch per login, not two")
+        XCTAssertFalse(model.setSyncAllIncludes(fnz.id, false))
+    }
+
     func testSchedulesAreStoredPerConnectionInItsVault() throws {
         let defaults = AppDefaults.store
         let previous = defaults.object(forKey: AutoSync.hoursKey)

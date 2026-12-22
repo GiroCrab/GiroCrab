@@ -371,6 +371,15 @@ async fn a_failed_fetch_keeps_the_state_its_connector_hands_back() {
 }
 
 #[tokio::test]
+async fn a_failed_fetch_does_not_bring_back_the_state_of_a_deleted_login() {
+    let (s, vault, connection_id) = failing_session(Some(r#"{"sca_seen":["HKSAL"]}"#));
+    s.set_quiet();
+    vault.delete_bank_connection(connection_id).unwrap();
+    assert!(s.start().await.is_err());
+    assert_eq!(stored_state(&vault, connection_id), "{}");
+}
+
+#[tokio::test]
 async fn a_failed_fetch_without_news_leaves_the_stored_state_alone() {
     let (s, vault, connection_id) = failing_session(None);
     s.set_quiet();

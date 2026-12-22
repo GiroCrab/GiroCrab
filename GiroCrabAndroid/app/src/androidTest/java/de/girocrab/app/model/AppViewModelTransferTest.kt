@@ -28,7 +28,11 @@ import kotlinx.coroutines.runBlocking
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
+import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
+import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
+import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.Rule as CoreRule
 
 /**
@@ -556,12 +560,51 @@ class AppViewModelTransferTest {
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = unused("setTransactionCategory")
         override fun updateTransactionNote(bookingId: Long, note: String) = unused("updateTransactionNote")
         override fun setTransactionChecked(bookingId: Long, checked: Boolean) = unused("setTransactionChecked")
+        override fun updateTransactionText(bookingId: Long, counterparty: String, purpose: String) =
+            unused("updateTransactionText")
+        override fun setCheckedForIds(ids: List<Long>, checked: Boolean) = unused("setCheckedForIds")
+        override fun setCheckedForFilter(
+            filter: uniffi.girocrab_core.BookingFilter,
+            checked: Boolean,
+        ): List<Long> = unused("setCheckedForFilter")
         override fun setBookingTags(bookingId: Long, tagIds: List<Long>) = unused("setBookingTags")
         override fun createTag(name: String, colorHex: String) = unused("createTag")
         override fun deleteTag(tagId: Long) = unused("deleteTag")
         override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String): Long =
             unused("createCategory")
         override fun deleteCategory(categoryId: Long) = unused("deleteCategory")
+
+        // 3.4 (#3148): die Auswertung hat ihren eigenen Test (`AppViewModelWriteTest`).
+        override fun cashflowByPeriod(
+            granularity: CorePeriodGranularity,
+            count: Int,
+            accountIds: List<Long>?,
+            respectInTotal: Boolean,
+        ): List<CorePeriodCashflow> = unused("cashflowByPeriod")
+
+        override fun listCategoriesFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): List<CoreCategory> = unused("listCategoriesFilteredAmount")
+
+        override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = unused("setCategoryBudget")
+
+        // 3.4 (#3148): Budgetfortschritt und KPI-Shares haben ihren Test in AppViewModelWriteTest;
+        // der Screen-Effekt liest den Fortschritt beim Öffnen, deshalb hier harmlos leer.
+        override fun listCategoryBudgetProgress(
+            year: Int,
+            month: Int,
+        ): List<de.girocrab.app.model.CoreCategoryBudgetProgress> = emptyList()
+
+        override fun bookingKpiShares(ids: List<Long>): List<de.girocrab.app.model.CoreKpiShare> = emptyList()
+
         override fun close() = Unit
     }
 
@@ -720,7 +763,18 @@ class AppViewModelTransferTest {
         val before = vm.state.value
         val next = TransferVault(steps = emptyList())
         vm.adoptOwnVault(snapshotWithAccount(), next)
-        assertEquals("der Zustand sieht nach dem Wechsel gleich aus", before, vm.state.value)
+        // Der Tresorwechsel erhöht `analyticsEpoch` (#3189) und `recurringEpoch` (#3440) —
+        // Auswertung und Vertragsliste laden danach neu. Alles andere muss unverändert aussehen:
+        // genau das ist die Prämisse dieses Tests.
+        assertEquals(
+            "der Zustand sieht nach dem Wechsel bis auf die Lade-Zähler gleich aus",
+            before.copy(
+                analyticsEpoch = before.analyticsEpoch + 1,
+                recurringEpoch = before.recurringEpoch + 1,
+                flowTotalsLoading = true,
+            ),
+            vm.state.value,
+        )
 
         gate.countDown()
         io.settle()

@@ -1,9 +1,16 @@
 package de.girocrab.app.security
 
+import de.girocrab.app.model.BookingCategorySuggestion
 import de.girocrab.app.model.BookingsPaging
+import de.girocrab.app.model.CategorySuggestionBasis
+import de.girocrab.app.model.FlowTotals
 import de.girocrab.app.model.CategoryRole
 import de.girocrab.app.model.CategoryRoleChoice
+import de.girocrab.app.model.ConnectionStatus
+import de.girocrab.app.model.CoreCategoryBudgetProgress
+import de.girocrab.app.model.CoreKpiShare
 import de.girocrab.app.model.TanMethod
+import de.girocrab.app.model.UserGroup
 import de.girocrab.app.model.VaultSnapshot
 import de.girocrab.app.model.VaultSnapshotMapper
 import java.io.File
@@ -11,23 +18,41 @@ import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.time.LocalDate
 import uniffi.girocrab_core.Account as CoreAccount
+import uniffi.girocrab_core.AccountKind as CoreAccountKind
 import uniffi.girocrab_core.AssetItem as CoreAssetItem
 import uniffi.girocrab_core.Mandate as CoreMandate
 import uniffi.girocrab_core.ManualLoan as CoreManualLoan
+import uniffi.girocrab_core.ManualBookingSetup as CoreManualBookingSetup
 import uniffi.girocrab_core.StandingOrderInfo as CoreStandingOrder
 import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
 import uniffi.girocrab_core.BankConnection as CoreBankConnection
+import uniffi.girocrab_core.ConnectionStatus as CoreConnectionStatus
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.BookingFilter as CoreFilter
 import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
 import uniffi.girocrab_core.ConnectorKind as CoreConnector
 import uniffi.girocrab_core.FinTsTanFunction as CoreTanFunction
 import uniffi.girocrab_core.AccountGroup as CoreGroup
 import uniffi.girocrab_core.BookingPage as CorePage
+import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
 import uniffi.girocrab_core.Category as CoreCategory
+import uniffi.girocrab_core.CategoryBudgetStatus as CoreCategoryBudgetStatus
+import uniffi.girocrab_core.CategorySuggestion as CoreCategorySuggestion
+import uniffi.girocrab_core.SuggestionBasis as CoreSuggestionBasis
+import uniffi.girocrab_core.BookingKpiShare as CoreBookingKpiShare
+import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
+import uniffi.girocrab_core.SelectionFlow as CoreSelectionFlow
+import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.Holding as CoreHolding
 import uniffi.girocrab_core.Rule as CoreRule
+import uniffi.girocrab_core.RuleSkips as CoreRuleSkips
 import uniffi.girocrab_core.SettingEntry as CoreSettingEntry
+import uniffi.girocrab_core.SyncLogEntry as CoreSyncLogEntry
+import uniffi.girocrab_core.SyncLogFilter as CoreSyncLogFilter
+import uniffi.girocrab_core.SyncLogOutcome as CoreSyncLogOutcome
+import uniffi.girocrab_core.SyncLogSource as CoreSyncLogSource
 import uniffi.girocrab_core.Tag as CoreTag
+import uniffi.girocrab_core.UserGroup as CoreUserGroup
 import uniffi.girocrab_core.TransactionSplit as CoreSplit
 import uniffi.girocrab_core.TransactionSplitInput as CoreSplitInput
 import uniffi.girocrab_core.CancelOutcome as CoreCancelOutcome
@@ -54,12 +79,54 @@ import uniffi.girocrab_core.SyncSummary as CoreSyncSummary
  * reflection call would make "no accounts" and "the binding could not be reached" look identical —
  * and a test asserting zero would then always pass.
  */
+/** Bundled merchant as the recognition settings show it (core `BuiltinMerchant`). */
+data class CoreBuiltinMerchant(val key: String, val name: String, val enabled: Boolean)
+
+/** Master switch and lists of the core's merchant recognition (`MerchantRecognition`). */
+data class CoreMerchantRecognition(
+    val enabled: Boolean,
+    val builtin: List<CoreBuiltinMerchant> = emptyList(),
+    val customNames: List<String> = emptyList(),
+)
+
+/** Eine wiederkehrende Zahlung aus dem Kern (`RecurringSeries`), flach für die Oberfläche. */
+data class CoreRecurringSeries(
+    val seriesKey: String,
+    val name: String,
+    val categoryName: String,
+    val categorySymbol: String,
+    val accountId: Long,
+    val interval: String,
+    val amountCents: Long,
+    val lastDate: String,
+    val nextDue: String,
+    val occurrences: Long,
+    val source: String,
+)
+
+/** Ein Kern-Tag-Total (#3148): Nettosumme, nicht Kotlin-Einnahme/Ausgabe. */
+data class CoreTagTotal(val tagId: Long?, val count: Int, val netCents: Long)
+
 interface OwnVault : AutoCloseable {
+    /**
+     * Kategorie für eine Splitbuchung setzen und die Teile in einem Schritt entfernen (#1662,
+     * #3148): der Kern prüft die Kategorie und stellt Kreditverknüpfungen wieder her.
+     */
+    fun replaceSplitWithCategory(bookingId: Long, categoryId: Long?): Unit =
+        throw UnsupportedOperationException("replaceSplitWithCategory läuft hier nicht über den Kern")
     val accountCount: Int
     val accountNames: List<String>
 
     /** Writes a password-protected copy of this vault — the same format the desktop uses. */
     fun writeBackup(destPath: String, password: String)
+
+    /**
+     * Legt den deutschen Starter-Kategoriebaum samt Starter-Regeln an (`seed_starter_categories`).
+     * No-Op, sobald Kategorien existieren oder je existiert haben.
+     */
+    fun seedStarterCategories(): Int = 0
+    /** Kategorie-Vorschläge aus der Buchungshistorie (`suggest_categories`, #664). */
+    fun suggestCategories(bookingIds: List<Long>): List<BookingCategorySuggestion> = emptyList()
 
     /** Persists an app setting inside the vault (e.g. `fints.product_id`). */
     fun setSetting(key: String, value: String)
@@ -69,6 +136,38 @@ interface OwnVault : AutoCloseable {
 
     /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
     fun restoreBackup(backupPath: String, password: String)
+
+    /** Markiert eine Serie dauerhaft als nicht wiederkehrend (`ignore_recurring`). */
+    fun ignoreRecurring(seriesKey: String): Unit =
+        throw UnsupportedOperationException("ignoreRecurring läuft hier nicht über den Kern")
+
+    /** Gibt eine manuell markierte Serie an die automatische Erkennung zurück (`reset_recurring`). */
+    fun resetRecurring(seriesKey: String): Unit =
+        throw UnsupportedOperationException("resetRecurring läuft hier nicht über den Kern")
+
+    /**
+     * Tag-Summen aus dem Kern (`tag_totals`), mit Splitteilen und Erstattungsrollen.
+     * Demo/Tests ohne Kern liefern die Ausnahme wie bei den anderen Kern-Only-Abfragen.
+     */
+    fun tagTotals(from: String?, to: String?, accountIds: List<Long>): List<CoreTagTotal> =
+        throw UnsupportedOperationException("tagTotals läuft hier nicht über den Kern")
+
+    /** Der Kern erkennt wiederkehrende Zahlungen selbst (`list_recurring`). */
+    fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> =
+        throw UnsupportedOperationException("listRecurring läuft hier nicht über den Kern")
+
+    /** Einstellungen › Händler: master switch, bundled merchants and own merchants. */
+    fun merchantRecognition(): CoreMerchantRecognition {
+        throw UnsupportedOperationException("merchantRecognition läuft hier nicht über den Kern")
+    }
+
+    fun setMerchantRecognitionEnabled(enabled: Boolean): Unit {
+        throw UnsupportedOperationException("setMerchantRecognitionEnabled läuft hier nicht über den Kern")
+    }
+
+    fun setBuiltinMerchantEnabled(key: String, enabled: Boolean): Unit {
+        throw UnsupportedOperationException("setBuiltinMerchantEnabled läuft hier nicht über den Kern")
+    }
 
     /**
      * Die Bankzugänge des Tresors (`list_bank_connections`, Stufe 3). Sie stehen nicht im
@@ -81,7 +180,8 @@ interface OwnVault : AutoCloseable {
     /**
      * Legt einen Bankzugang an (`add_bank_connection`) und gibt seine Id zurück. [connector] ist
      * der Name des App-Connectors (`FinTS`, `Comdirect`, `EnableBanking`, `PayPal`,
-     * `TradeRepublic`). Die PIN wird **nicht** gespeichert — sie geht je Abruf in die Session.
+     * `TradeRepublic`). Die PIN geht zunächst **nicht** in den Kern; sie kann danach über
+     * [setConnectionPin] hinterlegt werden (Stufe 3). Ohne hinterlegte PIN fragt der Abruf sie jedes Mal.
      */
     fun addBankConnection(connector: String, displayName: String, loginName: String): Long =
         throw UnsupportedOperationException("addBankConnection läuft hier nicht über den Kern")
@@ -110,6 +210,28 @@ interface OwnVault : AutoCloseable {
         throw UnsupportedOperationException("deleteBankConnection läuft hier nicht über den Kern")
 
     /**
+     * Ändert Anzeigename und Anmeldename eines Zugangs (`update_bank_connection`). Der Kern
+     * normalisiert den Namen je Connector, räumt eine gespeicherte Session weg, wenn sich der
+     * Anmeldename ändert, und nimmt die Konten des Zugangs mit um.
+     */
+    fun updateBankConnection(connectionId: Long, displayName: String, loginName: String): Unit =
+        throw UnsupportedOperationException("updateBankConnection läuft hier nicht über den Kern")
+
+    /**
+     * Hinterlegt (`Some`) oder entfernt (`null`) die PIN eines Zugangs im verschlüsselten Tresor
+     * (`set_connection_pin`). Sie wird nie in den App-Speicherabzug übernommen und nicht protokolliert.
+     */
+    fun setConnectionPin(connectionId: Long, pin: String?): Unit =
+        throw UnsupportedOperationException("setConnectionPin läuft hier nicht über den Kern")
+
+    /**
+     * Gespeicherte Zugangsdaten eines Zugangs (`connection_status`): ob PIN oder Session ohne
+     * Nutzerfrage vorhanden sind. Die Geheimnisse selbst liefert der Kern hier nicht.
+     */
+    fun connectionStatus(connectionId: Long): ConnectionStatus =
+        throw UnsupportedOperationException("connectionStatus läuft hier nicht über den Kern")
+
+    /**
      * Die TAN-Verfahren, die die Bank dem FinTS-Zugang beim letzten Abruf erlaubt hat (#2047,
      * `fints_tan_functions`); leer vor dem ersten Abruf. Die Wahl ist die Einstellung
      * `fints.tan_function.<id>`.
@@ -127,6 +249,57 @@ interface OwnVault : AutoCloseable {
      * `CREDIT_CARD`, `PAYMENT_SERVICE`, `BROKERAGE`, `CASH`, `LOAN`.
      */
     fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long
+
+    /** Stammdatenbearbeitung (4.2): die Setter des Kerns, nur im eigenen Tresor. */
+    fun renameAccount(accountId: Long, name: String): Unit =
+        throw UnsupportedOperationException("renameAccount läuft hier nicht über den Kern")
+
+    fun setAccountOwner(accountId: Long, owner: String): Unit =
+        throw UnsupportedOperationException("setAccountOwner läuft hier nicht über den Kern")
+
+    fun setAccountIban(accountId: Long, iban: String): Unit =
+        throw UnsupportedOperationException("setAccountIban läuft hier nicht über den Kern")
+
+    fun setAccountIncludeInTotal(accountId: Long, include: Boolean): Unit =
+        throw UnsupportedOperationException("setAccountIncludeInTotal läuft hier nicht über den Kern")
+
+    fun setAccountNote(accountId: Long, note: String): Unit =
+        throw UnsupportedOperationException("setAccountNote läuft hier nicht über den Kern")
+
+    fun setAccountColor(accountId: Long, colorHex: String?): Unit =
+        throw UnsupportedOperationException("setAccountColor läuft hier nicht über den Kern")
+
+    fun setAccountArchived(accountId: Long, archived: Boolean): Unit =
+        throw UnsupportedOperationException("setAccountArchived läuft hier nicht über den Kern")
+
+    fun setAccountKind(accountId: Long, kind: CoreAccountKind): Unit =
+        throw UnsupportedOperationException("setAccountKind läuft hier nicht über den Kern")
+
+    fun setAccountOpeningBalance(accountId: Long, cents: Long?, date: String): Unit =
+        throw UnsupportedOperationException("setAccountOpeningBalance läuft hier nicht über den Kern")
+
+    fun correctOfflineBalance(accountId: Long, targetCents: Long): Long? =
+        throw UnsupportedOperationException("correctOfflineBalance läuft hier nicht über den Kern")
+
+    // ---- Manuelle Buchungen (Block 4.5b) ----
+    //
+    // Lesen ist harmlos: ein Fake ohne Offline-Konten liefert eine leere Liste und die Oberfläche
+    // blendet den Editor aus. Schreiben geht nur im echten Tresor; ein Stillfall wirft.
+
+    /** Ids der Konten, die manuelle Buchungen annehmen (`Vault::list_offline_account_ids`). */
+    fun listOfflineAccountIds(): List<Long> = emptyList()
+
+    /**
+     * Legt eine Buchung in einem Offline-Konto an (`bookingId == null`) oder ändert eine
+     * (`Vault::save_manual_booking`) und liefert die Buchungs-Id. [setup] trägt den Betrag in Cent,
+     * negativ = Ausgabe; `0` ist nur bei einer bestehenden Splitbuchung erlaubt.
+     */
+    fun saveManualBooking(accountId: Long, bookingId: Long?, setup: CoreManualBookingSetup): Long =
+        throw UnsupportedOperationException("saveManualBooking läuft hier nicht über den Kern")
+
+    /** Löscht eine Buchung eines Offline-Kontos (`Vault::delete_manual_booking`). */
+    fun deleteManualBooking(bookingId: Long): Unit =
+        throw UnsupportedOperationException("deleteManualBooking läuft hier nicht über den Kern")
 
     /**
      * Reads the whole vault into the app's snapshot format (#1429, 3.1).
@@ -167,6 +340,13 @@ interface OwnVault : AutoCloseable {
     /** Wendet genau eine Regel an — die Aktion aus dem Regel-Editor (#759, `Vault::apply_rule`). */
     fun applyRule(ruleId: Long, onlyUncategorized: Boolean): Int
 
+    /**
+     * Warum [applyRule] Treffer der Regel ausgelassen hat (#2376, `Vault::rule_skipped_matches`):
+     * nach einem Lauf ohne Änderung fragen. Ohne eigene Antwort (Test-Tresore) ist nichts übersprungen.
+     */
+    fun ruleSkippedMatches(ruleId: Long, onlyUncategorized: Boolean): CoreRuleSkips =
+        CoreRuleSkips(0u, 0u, 0u, 0u, 0u)
+
     /** Bis zu [limit] der neuesten Buchungen, die die (noch ungespeicherte) Regel trifft. */
     fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking>
 
@@ -176,6 +356,43 @@ interface OwnVault : AutoCloseable {
      * selbst. Die App rechnet die Liste nicht nach (#2401).
      */
     fun knownRecipients(): List<CoreKnownRecipient>
+
+    // ---- Nutzergruppen (Block 4.3) ----
+    //
+    // Lesen ist harmlos: ein Fake ohne Gruppen liefert eine leere Liste. Schreiben läuft nur im
+    // echten Tresor; ein Stillfall dort ist ein Fehler (`UnsupportedOperationException`), kein
+    // stiller No-op.
+
+    /** Nutzergruppen des Tresors (`list_user_groups`), flach als Baum mit „Ohne Gruppe“ am Ende. */
+    fun listUserGroups(): List<UserGroup> = emptyList()
+
+    /** Legt eine Gruppe in [parentUuid] an (`create_user_group_in`) und liefert ihre uuid. */
+    fun createUserGroupIn(name: String, sfSymbol: String, parentUuid: String?): String =
+        throw UnsupportedOperationException("createUserGroupIn läuft hier nicht über den Kern")
+
+    fun updateUserGroup(uuid: String, name: String, sfSymbol: String, includeInTotal: Boolean): Unit =
+        throw UnsupportedOperationException("updateUserGroup läuft hier nicht über den Kern")
+
+    fun setUserGroupParent(uuid: String, parentUuid: String?): Unit =
+        throw UnsupportedOperationException("setUserGroupParent läuft hier nicht über den Kern")
+
+    fun deleteUserGroup(uuid: String): Unit =
+        throw UnsupportedOperationException("deleteUserGroup läuft hier nicht über den Kern")
+
+    fun mergeUserGroups(fromUuid: String, intoUuid: String): Unit =
+        throw UnsupportedOperationException("mergeUserGroups läuft hier nicht über den Kern")
+
+    fun moveAccountToGroup(accountId: Long, groupUuid: String?, index: Int? = null): Unit =
+        throw UnsupportedOperationException("moveAccountToGroup läuft hier nicht über den Kern")
+
+    fun setUserGroupColor(uuid: String, colorHex: String?): Unit =
+        throw UnsupportedOperationException("setUserGroupColor läuft hier nicht über den Kern")
+
+    fun reorderUserGroups(uuids: List<String>): Unit =
+        throw UnsupportedOperationException("reorderUserGroups läuft hier nicht über den Kern")
+
+    fun reorderAccountsInGroup(groupUuid: String?, accountIds: List<Long>): Unit =
+        throw UnsupportedOperationException("reorderAccountsInGroup läuft hier nicht über den Kern")
 
     // ---- Schreibzugriffe (#1430) ----
     //
@@ -201,6 +418,28 @@ interface OwnVault : AutoCloseable {
     /** Geprüft-Häkchen einer Buchung (`Vault::set_transaction_checked`). */
     fun setTransactionChecked(bookingId: Long, checked: Boolean)
 
+    /**
+     * Korrigiert Gegenpartei und Verwendungszweck einer Buchung (`Vault::update_transaction_text`);
+     * der Kern trimmt beide Texte. Nur diese beiden Felder — der Buchungstext bleibt unberührt.
+     */
+    fun updateTransactionText(bookingId: Long, counterparty: String, purpose: String): Unit =
+        throw UnsupportedOperationException("updateTransactionText läuft hier nicht über den Kern")
+
+    /**
+     * Setzt das Geprüft-Häkchen für genau diese Buchungen (`Vault::set_checked_for_ids`) — die
+     * Rücknahme von „Alle als gelesen“.
+     */
+    fun setCheckedForIds(ids: List<Long>, checked: Boolean): Unit =
+        throw UnsupportedOperationException("setCheckedForIds läuft hier nicht über den Kern")
+
+    /**
+     * Setzt das Häkchen für alle Buchungen eines Kernfilters (`Vault::set_checked_for_filter`) und
+     * liefert die tatsächlich geänderten Ids. Die App verdrahtet ihn noch nicht mit ihrem lokalen
+     * Filter (4.5a); gebunden und getestet ist er allein über diese Brücke.
+     */
+    fun setCheckedForFilter(filter: CoreFilter, checked: Boolean): List<Long> =
+        throw UnsupportedOperationException("setCheckedForFilter läuft hier nicht über den Kern")
+
     /** Ersetzt die Tags einer Buchung vollständig (`Vault::set_booking_tags`). */
     fun setBookingTags(bookingId: Long, tagIds: List<Long>)
 
@@ -222,6 +461,29 @@ interface OwnVault : AutoCloseable {
 
     /** Löscht einen Tag; er verschwindet von allen Buchungen, die Buchungen bleiben. */
     fun deleteTag(tagId: Long)
+
+    /** Benennt einen Tag um (`rename_tag`), ohne Buchungen oder Regeln zu verändern. */
+    fun renameTag(tagId: Long, name: String): Unit =
+        throw UnsupportedOperationException("renameTag läuft hier nicht über den Kern")
+
+    /** Führt einen Tag in einen anderen zusammen (`merge_tag_into`); der Quelltag verschwindet. */
+    fun mergeTagInto(sourceId: Long, targetId: Long): Unit =
+        throw UnsupportedOperationException("mergeTagInto läuft hier nicht über den Kern")
+
+    /** Setzt die Farbe eines Tags (`set_tag_color`), übergeben als `#RRGGBB`. */
+    fun setTagColor(tagId: Long, colorHex: String): Unit =
+        throw UnsupportedOperationException("setTagColor läuft hier nicht über den Kern")
+
+    /** Puts the tags in this order (`Vault::reorder_tags`); ids not listed keep their place after them. */
+    fun reorderTags(ids: List<Long>): Unit =
+        throw UnsupportedOperationException("reorderTags läuft hier nicht über den Kern")
+
+    /**
+     * Puts `ids` as the children of `parentId` in this order (`Vault::reorder_categories`);
+     * `null` is the top level. The App only reorders siblings and never changes a parent.
+     */
+    fun reorderCategories(parentId: Long?, ids: List<Long>): Unit =
+        throw UnsupportedOperationException("reorderCategories läuft hier nicht über den Kern")
 
     /** Legt eine Kategorie an und gibt ihre Id zurück (`Vault::create_category`). */
     fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String): Long
@@ -283,14 +545,90 @@ interface OwnVault : AutoCloseable {
      */
     fun setCategoryRole(categoryId: Long, role: CategoryRole?): Unit =
         throw UnsupportedOperationException("setCategoryRole läuft hier nicht über den Kern")
+
+    /**
+     * Einnahmen/Ausgaben der laufenden Ansicht aus dem Kern (`selection_flow`), wie sie der
+     * Referenzclient für die Liste nutzt. `null` = kein Handle oder der Aufruf lief nicht über
+     * den Kern (Demo) — die Oberfläche darf dann weiter lokal zusammenzählen. Die Kernmethode
+     * kennt nur Konten und Zeitraum, nicht die lokale Suche; das entspricht iOS.
+     */
+    fun selectionFlow(accountIds: List<Long>, dateFrom: String?, dateTo: String?): FlowTotals? = null
+
+    /**
+     * `Booking.shown_cents` der Buchungen, deren Teile [categoryId] oder [tagId] eingrenzt (#3148):
+     * der Kern setzt den Wert nur in der kategorie-/tag-gefilterten Liste (`list_transactions`,
+     * `narrows_parts`), nicht im ungefilterten Snapshot. Liefert je Buchungs-Id den Betrag des
+     * tatsächlich passenden Teils. Default `emptyMap()`: ein Lesepfad, den Test-Fakes ohne Kern
+     * harmlos beantworten statt zu werfen.
+     */
+    fun splitShownCents(accountIds: List<Long>, categoryId: Long?, tagId: Long?): Map<Long, Long> = emptyMap()
+
+    /**
+     * Income vs. expenses for the last `count` periods over the core (`cashflow_by_period`),
+     * oldest first, empty periods included; `accountIds = null` means all accounts.
+     */
+    fun cashflowByPeriod(
+        granularity: CorePeriodGranularity,
+        count: Int,
+        accountIds: List<Long>?,
+        respectInTotal: Boolean = false,
+    ): List<CorePeriodCashflow>
+
+    /**
+     * Categories with their sums over the selected range (`list_categories_filtered_amount`);
+     * `checked`, `amountMinCents` and `amountMaxCents` are optional filters, `tagIds` and
+     * `untaggedOnly` filter by tags.
+     */
+    fun listCategoriesFilteredAmount(
+        dateFrom: String?,
+        dateTo: String?,
+        accountIds: List<Long>,
+        checked: Boolean?,
+        direction: CoreBookingDirection,
+        amountMinCents: Long?,
+        amountMaxCents: Long?,
+        tagIds: List<Long>,
+        untaggedOnly: Boolean,
+    ): List<CoreCategory>
+
+    /** Sets the monthly budget of a category (`set_category_budget`); `null` clears it. */
+    fun setCategoryBudget(categoryId: Long, budgetCents: Long?)
+
+    /**
+     * Monatsbudgets mit Verbrauch über den Kern (`list_category_budget_progress`), tresorweit —
+     * der Kern kennt keinen Konto-Scope. [month] ist 1..12 (wie `u32` im Kern, auf der JVM als
+     * `Int` übergeben wie `count` bei `cashflowByPeriod`).
+     */
+    fun listCategoryBudgetProgress(year: Int, month: Int): List<CoreCategoryBudgetProgress>
+
+    /**
+     * KPI-Anteile der genannten Buchungen über den Kern (`booking_kpi_shares`), je Währung
+     * getrennt und nach Kategorierolle klassifiziert; fehlende Ids lässt der Kern weg.
+     */
+    fun bookingKpiShares(ids: List<Long>): List<CoreKpiShare>
     // ---- Einstellungen (#1430) ----
     //
     // Die Einstellungen liegen im Tresor, nicht in der App: sonst überschreibt der nächste
     // Kern-Schreibzugriff sie, und ein Gerätewechsel verliert sie. Geheimnisse kommen aus der Liste
     // ohne Wert; nur [getSetting] gibt ihn her.
 
-    /** Alle bekannten Einstellungen mit Beschriftung, Gruppe und Kennzeichen „geheim" (`list_settings`). */
+    /** Alle bekannten Einstellungen mit Beschriftung, Gruppe und Kennzeichen „geheim“ (`list_settings`). */
     fun listSettings(): List<CoreSettingEntry>
+
+    /**
+     * Abrufprotokoll aus dem Tresor (`list_sync_log`; #238). Der Kern hat die Meldungen beim
+     * Schreiben bereinigt; eine zweite Maskierung in der App wäre abweichend vom Desktop.
+     */
+    fun listSyncLog(filter: CoreSyncLogFilter): List<CoreSyncLogEntry> = emptyList()
+
+    /** Das Abrufprotokoll leeren (`clear_sync_log`). */
+    fun clearSyncLog(): Unit = Unit
+
+    /** Ein abgeschlossenes Abrufereignis schreiben (`log_sync`). */
+    fun logSync(
+        connectionId: Long, source: CoreSyncLogSource, outcome: CoreSyncLogOutcome,
+        message: String, imported: Int,
+    ): Unit = Unit
 
     /** Eine Einstellung im Klartext — der einzige Weg an ein Geheimnis (`get_setting`). */
     fun getSetting(key: String): String?
@@ -409,6 +747,28 @@ class NativeVaultOpener {
             callWith("writeBackup", destPath, password)
         }
 
+        override fun seedStarterCategories(): Int =
+            count(callNoArgs("seedStarterCategories"), "seedStarterCategories")
+        @Suppress("UNCHECKED_CAST")
+        override fun suggestCategories(bookingIds: List<Long>): List<BookingCategorySuggestion> {
+            if (bookingIds.isEmpty()) return emptyList()
+            val rows = callWith("suggestCategories", bookingIds) as? List<CoreCategorySuggestion>
+                ?: throw IllegalStateException("suggestCategories did not return a list")
+            return rows.map { row ->
+                BookingCategorySuggestion(
+                    bookingId = row.bookingId.toString(),
+                    categoryId = row.categoryId.toString(),
+                    basis = when (row.basis) {
+                        CoreSuggestionBasis.IBAN -> CategorySuggestionBasis.Iban
+                        CoreSuggestionBasis.MERCHANT -> CategorySuggestionBasis.Merchant
+                        CoreSuggestionBasis.SIMILAR -> CategorySuggestionBasis.Similar
+                    },
+                    support = row.support.toInt(),
+                    considered = row.considered.toInt(),
+                )
+            }
+        }
+
         override fun restoreBackup(backupPath: String, password: String) {
             callWith("restoreBackup", backupPath, password)
         }
@@ -433,6 +793,64 @@ class NativeVaultOpener {
             val raw = callWith("createOfflineAccount", name, value, currency, openingCents)
             return (raw as? Number)?.toLong()
                 ?: throw IllegalStateException("createOfflineAccount did not return an id")
+        }
+
+        override fun renameAccount(accountId: Long, name: String) {
+            callWith("renameAccount", accountId, name)
+        }
+
+        override fun setAccountOwner(accountId: Long, owner: String) {
+            callWith("setAccountOwner", accountId, owner)
+        }
+
+        override fun setAccountIban(accountId: Long, iban: String) {
+            callWith("setAccountIban", accountId, iban)
+        }
+
+        override fun setAccountIncludeInTotal(accountId: Long, include: Boolean) {
+            callWith("setAccountIncludeInTotal", accountId, include)
+        }
+
+        override fun setAccountNote(accountId: Long, note: String) {
+            callWith("setAccountNote", accountId, note)
+        }
+
+        override fun setAccountColor(accountId: Long, colorHex: String?) {
+            callWith("setAccountColor", accountId, colorHex)
+        }
+
+        override fun setAccountArchived(accountId: Long, archived: Boolean) {
+            callWith("setAccountArchived", accountId, archived)
+        }
+
+        override fun setAccountKind(accountId: Long, kind: CoreAccountKind) {
+            callWith("setAccountKind", accountId, kind)
+        }
+
+        override fun setAccountOpeningBalance(accountId: Long, cents: Long?, date: String) {
+            callWith("setAccountOpeningBalance", accountId, cents, date)
+        }
+
+        override fun correctOfflineBalance(accountId: Long, targetCents: Long): Long? =
+            callWith("correctOfflineBalance", accountId, targetCents) as? Long
+
+        @Suppress("UNCHECKED_CAST")
+        override fun listOfflineAccountIds(): List<Long> =
+            (callNoArgs("listOfflineAccountIds") as? List<*>
+                ?: throw IllegalStateException("listOfflineAccountIds did not return a list"))
+                .map { raw ->
+                    (raw as? Number)?.toLong()
+                        ?: throw IllegalStateException("listOfflineAccountIds returned a non-number")
+                }
+
+        override fun saveManualBooking(accountId: Long, bookingId: Long?, setup: CoreManualBookingSetup): Long {
+            val raw = callWith("saveManualBooking", accountId, bookingId, setup)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("saveManualBooking did not return an id")
+        }
+
+        override fun deleteManualBooking(bookingId: Long) {
+            callWith("deleteManualBooking", bookingId)
         }
 
         @Suppress("UNCHECKED_CAST")
@@ -487,6 +905,9 @@ class NativeVaultOpener {
             // Manual loans: an account plus a Stand and the core's own status; no argument needed.
             val loans = callNoArgs("listManualLoans") as? List<CoreManualLoan>
                 ?: throw IllegalStateException("listManualLoans did not return a list")
+            // Nutzergruppen: der Kern liefert den flachen Baum samt „Ohne Gruppe“.
+            val userGroups = callNoArgs("listUserGroups") as? List<CoreUserGroup>
+                ?: throw IllegalStateException("listUserGroups did not return a list")
             return VaultSnapshotMapper.map(
                 groups = groups,
                 accounts = accounts,
@@ -501,7 +922,23 @@ class NativeVaultOpener {
                 standingOrders = standingOrders,
                 planned = planned,
                 loans = loans,
+                userGroups = userGroups,
             )
+        }
+
+        override fun splitShownCents(
+            accountIds: List<Long>,
+            categoryId: Long?,
+            tagId: Long?,
+        ): Map<Long, Long> {
+            val page = callWith(
+                "listTransactions",
+                VaultSnapshotMapper.splitBadgeFilter(accountIds, categoryId, tagId),
+            ) as? CorePage
+                ?: throw IllegalStateException("listTransactions did not return a page")
+            return page.transactions.mapNotNull { row ->
+                row.shownCents?.let { row.id to it }
+            }.toMap()
         }
 
         /**
@@ -536,6 +973,10 @@ class NativeVaultOpener {
         override fun applyRule(ruleId: Long, onlyUncategorized: Boolean): Int =
             count(callWith("applyRule", ruleId, onlyUncategorized), "applyRule")
 
+        override fun ruleSkippedMatches(ruleId: Long, onlyUncategorized: Boolean): CoreRuleSkips =
+            callWith("ruleSkippedMatches", ruleId, onlyUncategorized) as? CoreRuleSkips
+                ?: throw IllegalStateException("ruleSkippedMatches did not return a record")
+
         @Suppress("UNCHECKED_CAST")
         override fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking> =
             // `limit` is an `Int` on purpose: a `u32` parameter turns the JVM method into a mangled
@@ -548,6 +989,50 @@ class NativeVaultOpener {
             // leerer Filter: das Formular sucht selbst in der Liste, damit es nur einmal fragt
             callWith("listKnownRecipients", "") as? List<CoreKnownRecipient>
                 ?: throw IllegalStateException("listKnownRecipients did not return a list")
+
+        @Suppress("UNCHECKED_CAST")
+        override fun listUserGroups(): List<UserGroup> =
+            (callNoArgs("listUserGroups") as? List<CoreUserGroup>
+                ?: throw IllegalStateException("listUserGroups did not return a list"))
+                .map(VaultSnapshotMapper::userGroup)
+
+        override fun createUserGroupIn(name: String, sfSymbol: String, parentUuid: String?): String =
+            callWith("createUserGroupIn", name, sfSymbol, parentUuid) as? String
+                ?: throw IllegalStateException("createUserGroupIn did not return a uuid")
+
+        override fun updateUserGroup(uuid: String, name: String, sfSymbol: String, includeInTotal: Boolean) {
+            callWith("updateUserGroup", uuid, name, sfSymbol, includeInTotal)
+        }
+
+        override fun setUserGroupParent(uuid: String, parentUuid: String?) {
+            callWith("setUserGroupParent", uuid, parentUuid)
+        }
+
+        override fun deleteUserGroup(uuid: String) {
+            callWith("deleteUserGroup", uuid)
+        }
+
+        override fun mergeUserGroups(fromUuid: String, intoUuid: String) {
+            callWith("mergeUserGroups", fromUuid, intoUuid)
+        }
+
+        override fun moveAccountToGroup(accountId: Long, groupUuid: String?, index: Int?) {
+            // `Option<u32>` ist auf der JVM ein nullable `UInt` (boxed); `null` bleibt `null`.
+            val position: Any? = index?.let { it.toUInt() }
+            callWith("moveAccountToGroup", accountId, groupUuid, position)
+        }
+
+        override fun setUserGroupColor(uuid: String, colorHex: String?) {
+            callWith("setUserGroupColor", uuid, colorHex)
+        }
+
+        override fun reorderUserGroups(uuids: List<String>) {
+            callWith("reorderUserGroups", uuids)
+        }
+
+        override fun reorderAccountsInGroup(groupUuid: String?, accountIds: List<Long>) {
+            callWith("reorderAccountsInGroup", groupUuid, accountIds)
+        }
 
         /**
          * The core returns `u32`; on the JVM that is a mangled method with a plain `int` return, so
@@ -579,6 +1064,19 @@ class NativeVaultOpener {
             callWith("setTransactionChecked", bookingId, checked)
         }
 
+        override fun updateTransactionText(bookingId: Long, counterparty: String, purpose: String) {
+            callWith("updateTransactionText", bookingId, counterparty, purpose)
+        }
+
+        override fun setCheckedForIds(ids: List<Long>, checked: Boolean) {
+            callWith("setCheckedForIds", ids, checked)
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        override fun setCheckedForFilter(filter: CoreFilter, checked: Boolean): List<Long> =
+            callWith("setCheckedForFilter", filter, checked) as? List<Long>
+                ?: throw IllegalStateException("setCheckedForFilter did not return a list")
+
         override fun setBookingTags(bookingId: Long, tagIds: List<Long>) {
             callWith("setBookingTags", bookingId, tagIds)
         }
@@ -591,6 +1089,98 @@ class NativeVaultOpener {
         override fun listTransactionSplits(bookingId: Long): List<CoreSplit> =
             callWith("listTransactionSplits", bookingId) as? List<CoreSplit>
                 ?: throw IllegalStateException("listTransactionSplits did not return a list")
+
+        // Die Auswertung folgt der gewählten Auswahl, nicht dem Gesamtsaldo — der Interface-Default
+        // für `respectInTotal` ist `false`; hier wird er als 4. Binding-Parameter durchgerechnet.
+        override fun selectionFlow(
+            accountIds: List<Long>,
+            dateFrom: String?,
+            dateTo: String?,
+        ): FlowTotals? {
+            val flow = callWith("selectionFlow", accountIds, dateFrom, dateTo) as? CoreSelectionFlow
+                ?: throw IllegalStateException("selectionFlow did not return a flow")
+            // Der Kern liefert Konsum und Investition als positive Ausgabenbeträge,
+            // Einnahmen ebenfalls positiv (wie cashflow_by_period). Die Anzeige bildet
+            // den Saldo selbst als Einnahmen minus Ausgaben.
+            return FlowTotals(
+                incomeCents = flow.incomeCents,
+                expenseCents = flow.consumptionCents + flow.investedCents,
+            )
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        override fun cashflowByPeriod(
+            granularity: CorePeriodGranularity,
+            count: Int,
+            accountIds: List<Long>?,
+            respectInTotal: Boolean,
+        ): List<CorePeriodCashflow> =
+            callWith("cashflowByPeriod", granularity, count, accountIds, respectInTotal) as? List<CorePeriodCashflow>
+                ?: throw IllegalStateException("cashflowByPeriod did not return a list")
+
+        @Suppress("UNCHECKED_CAST")
+        override fun listCategoriesFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): List<CoreCategory> =
+            callWith(
+                "listCategoriesFilteredAmount",
+                dateFrom,
+                dateTo,
+                accountIds,
+                checked,
+                direction,
+                amountMinCents,
+                amountMaxCents,
+                tagIds,
+                untaggedOnly,
+            ) as? List<CoreCategory>
+                ?: throw IllegalStateException("listCategoriesFilteredAmount did not return a list")
+
+        override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) {
+            callWith("setCategoryBudget", categoryId, budgetCents)
+        }
+
+        override fun listCategoryBudgetProgress(year: Int, month: Int): List<CoreCategoryBudgetProgress> {
+            // `month` ist im Kern ein `u32`; die generierte Methode erwartet auf der JVM ein `Int`
+            // (wie `cashflowByPeriod`), ein boxed `UInt` lehnt Reflection ab.
+            val rows = callWith("listCategoryBudgetProgress", year, month) as? List<*>
+                ?: throw IllegalStateException("listCategoryBudgetProgress did not return a list")
+            return rows.map { raw ->
+                val row = raw as? CoreCategoryBudgetStatus
+                    ?: throw IllegalStateException("listCategoryBudgetProgress returned an unexpected row")
+                CoreCategoryBudgetProgress(
+                    categoryId = row.categoryId,
+                    name = row.name,
+                    budgetCents = row.budgetCents,
+                    spentCents = row.spentCents,
+                    percent = row.percent,
+                )
+            }
+        }
+
+        override fun bookingKpiShares(ids: List<Long>): List<CoreKpiShare> {
+            val rows = callWith("bookingKpiShares", ids) as? List<*>
+                ?: throw IllegalStateException("bookingKpiShares did not return a list")
+            return rows.map { raw ->
+                val row = raw as? CoreBookingKpiShare
+                    ?: throw IllegalStateException("bookingKpiShares returned an unexpected row")
+                CoreKpiShare(
+                    bookingId = row.bookingId,
+                    currency = row.currency,
+                    incomeCents = row.incomeCents,
+                    expenseCents = row.expenseCents,
+                )
+            }
+        }
+
         @Suppress("UNCHECKED_CAST")
         override fun listBankConnections(): List<CoreBankConnection> =
             callWith("listBankConnections") as? List<CoreBankConnection>
@@ -619,6 +1209,26 @@ class NativeVaultOpener {
 
         override fun deleteBankConnection(connectionId: Long) {
             callWith("deleteBankConnection", connectionId)
+        }
+
+        override fun updateBankConnection(connectionId: Long, displayName: String, loginName: String) {
+            callWith("updateBankConnection", connectionId, displayName, loginName)
+        }
+
+        override fun setConnectionPin(connectionId: Long, pin: String?) {
+            callWith("setConnectionPin", connectionId, pin)
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        override fun connectionStatus(connectionId: Long): ConnectionStatus {
+            val value = callWith("connectionStatus", connectionId) as? CoreConnectionStatus
+                ?: throw IllegalStateException("connectionStatus lieferte keinen Kern-Status")
+            return ConnectionStatus(
+                hasPin = value.hasPin,
+                hasSession = value.hasSession,
+                sessionSavedUnix = value.sessionSavedUnix,
+                consentValidUntil = value.consentValidUntil,
+            )
         }
 
         override fun fintsTanFunctions(connectionId: Long): List<TanMethod> {
@@ -650,10 +1260,120 @@ class NativeVaultOpener {
                     "EnableBanking, PayPal)",
             )
         }
+        override fun replaceSplitWithCategory(bookingId: Long, categoryId: Long?): Unit {
+            callWith("replaceSplitWithCategory", bookingId, categoryId)
+        }
+        override fun ignoreRecurring(seriesKey: String) {
+            callWith("ignoreRecurring", seriesKey)
+        }
+
+        override fun resetRecurring(seriesKey: String) {
+            callWith("resetRecurring", seriesKey)
+        }
+
+        override fun tagTotals(from: String?, to: String?, accountIds: List<Long>): List<CoreTagTotal> {
+            // Der Kern setzt `limit`/`offset`/`tag_ids` in tag_totals selbst zurück; die
+            // übrigen Felder sind der echte Filter (Zeitraum, Konten, Richtung, Scope).
+            val filter = uniffi.girocrab_core.BookingFilter(
+                accountIds = accountIds,
+                categoryId = null,
+                includeSubcategories = false,
+                uncategorizedOnly = false,
+                search = null,
+                dateFrom = from,
+                dateTo = to,
+                limit = 0u,
+                offset = 0u,
+                scope = uniffi.girocrab_core.BookingScope.ALL,
+                merchantKey = null,
+                direction = uniffi.girocrab_core.BookingDirection.ALL,
+                checked = null,
+                wholeDays = false,
+            )
+            val rows = callWith("tagTotals", filter) as? List<*>
+                ?: throw IllegalStateException("tagTotals lieferte keine Liste")
+            return rows.map { row ->
+                val r = row as? uniffi.girocrab_core.TagTotal
+                    ?: throw IllegalStateException("tagTotals: unbekannte Zeile")
+                // `booking_count` ist u32 und damit auf der JVM ein int (#3148).
+                CoreTagTotal(r.tagId, r.bookingCount.toInt(), r.sumCents)
+            }
+        }
+
+        override fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> {
+            val rows = callWith("listRecurring", accountIds) as? List<*>
+                ?: throw IllegalStateException("listRecurring lieferte keine Liste")
+            // Der Datensatz liegt typisiert auf dem Classpath. `occurrences` ist u32 und hat daher
+            // einen mutmaßlich umbenannten JVM-Getter — Reflection würde hier zuverlässig scheitern.
+            return rows.map { row ->
+                val r = row as? uniffi.girocrab_core.RecurringSeries
+                    ?: throw IllegalStateException("listRecurring: unbekannte Zeile")
+                CoreRecurringSeries(
+                    seriesKey = r.seriesKey,
+                    name = r.name,
+                    categoryName = r.categoryName,
+                    categorySymbol = r.categorySymbol,
+                    accountId = r.accountId,
+                    interval = r.interval.name,
+                    amountCents = r.amountCents,
+                    lastDate = r.lastDate,
+                    nextDue = r.nextDue,
+                    occurrences = r.occurrences.toLong(),
+                    source = r.source.name,
+                )
+            }
+        }
+
+        override fun merchantRecognition(): CoreMerchantRecognition {
+            val record = callWith("merchantRecognition")
+                ?: throw IllegalStateException("merchantRecognition lieferte keinen Datensatz")
+            fun field(obj: Any, name: String): Any? =
+                obj.javaClass.getMethod("get" + name.replaceFirstChar { it.uppercaseChar() }).invoke(obj)
+            val enabled = field(record, "enabled") as? Boolean
+                ?: throw IllegalStateException("merchantRecognition lieferte keinen Schalter")
+            val builtin = (field(record, "builtin") as? List<*>)?.map { row ->
+                val r = row ?: throw IllegalStateException("merchantRecognition: leerer Händler")
+                CoreBuiltinMerchant(
+                    key = field(r, "key") as? String ?: "",
+                    name = field(r, "name") as? String ?: "",
+                    enabled = field(r, "enabled") as? Boolean ?: false,
+                )
+            }.orEmpty()
+            val custom = (field(record, "custom") as? List<*>)?.mapNotNull { row ->
+                (row?.let { field(it, "name") } as? String)?.takeIf { it.isNotBlank() }
+            }.orEmpty()
+            return CoreMerchantRecognition(enabled, builtin, custom)
+        }
+
+        override fun setMerchantRecognitionEnabled(enabled: Boolean) {
+            callWith("setMerchantRecognitionEnabled", enabled)
+        }
+
+        override fun setBuiltinMerchantEnabled(key: String, enabled: Boolean) {
+            callWith("setBuiltinMerchantEnabled", key, enabled)
+        }
+
         @Suppress("UNCHECKED_CAST")
         override fun listSettings(): List<CoreSettingEntry> =
             callWith("listSettings") as? List<CoreSettingEntry>
                 ?: throw IllegalStateException("listSettings did not return a list")
+
+        @Suppress("UNCHECKED_CAST")
+        override fun listSyncLog(filter: CoreSyncLogFilter): List<CoreSyncLogEntry> =
+            callWith("listSyncLog", filter) as? List<CoreSyncLogEntry>
+                ?: throw IllegalStateException("listSyncLog did not return a list")
+
+        override fun clearSyncLog() {
+            callWith("clearSyncLog")
+        }
+
+        override fun logSync(
+            connectionId: Long, source: CoreSyncLogSource, outcome: CoreSyncLogOutcome,
+            message: String, imported: Int,
+        ) {
+            // Boxed UInt lehnt die Reflection ab; der Kern nimmt ein plain int (#3581 review).
+            callWith("logSync", connectionId, source, outcome, message, imported)
+        }
 
         override fun getSetting(key: String): String? = callWith("getSetting", key) as? String
 
@@ -671,6 +1391,26 @@ class NativeVaultOpener {
 
         override fun deleteTag(tagId: Long) {
             callWith("deleteTag", tagId)
+        }
+
+        override fun renameTag(tagId: Long, name: String) {
+            callWith("renameTag", tagId, name)
+        }
+
+        override fun mergeTagInto(sourceId: Long, targetId: Long) {
+            callWith("mergeTagInto", sourceId, targetId)
+        }
+
+        override fun setTagColor(tagId: Long, colorHex: String) {
+            callWith("setTagColor", tagId, colorHex)
+        }
+
+        override fun reorderTags(ids: List<Long>) {
+            callWith("reorderTags", ids)
+        }
+
+        override fun reorderCategories(parentId: Long?, ids: List<Long>) {
+            callWith("reorderCategories", parentId, ids)
         }
 
         override fun createCategory(
@@ -931,4 +1671,5 @@ private fun CoreSyncSummary.toApp(): SyncSummary = SyncSummary(
     warnings = warnings,
     hints = hints,
     historyIncomplete = historyIncomplete,
+    approvalSkipped = approvalSkipped,
 )

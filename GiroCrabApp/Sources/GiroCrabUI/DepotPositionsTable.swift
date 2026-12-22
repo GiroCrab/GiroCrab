@@ -23,6 +23,8 @@ struct DepotPositionsTable<RowMenu: View>: View {
     /// Securities without a bank figure get one from the cost price: the table says so. Sachwerte
     /// work from their purchase data and turn the note off.
     var notesCalculatedGain = true
+    let countInBand: Int?
+    let totalValueInBand: Int64?
     var selectedID: String?
     var onSelect: ((DepotPosition) -> Void)?
     var onOpen: ((DepotPosition) -> Void)?
@@ -84,7 +86,8 @@ struct DepotPositionsTable<RowMenu: View>: View {
 
     init(positions: [DepotPosition], totalCount: Int, sort: Binding<DepotSort>, wide: Bool, currency: String,
          onClassify: @escaping (ClassificationEditRequest) -> Void, copyAll: @escaping () -> Void,
-         notesCalculatedGain: Bool = true, selectedID: String? = nil, onSelect: ((DepotPosition) -> Void)? = nil, onOpen: ((DepotPosition) -> Void)? = nil,
+         notesCalculatedGain: Bool = true, countInBand: Int? = nil, totalValueInBand: Int64? = nil,
+         selectedID: String? = nil, onSelect: ((DepotPosition) -> Void)? = nil, onOpen: ((DepotPosition) -> Void)? = nil,
          @ViewBuilder rowMenu: @escaping (DepotPosition) -> RowMenu) {
         self.positions = positions
         self.totalCount = totalCount
@@ -94,6 +97,8 @@ struct DepotPositionsTable<RowMenu: View>: View {
         self.onClassify = onClassify
         self.copyAll = copyAll
         self.notesCalculatedGain = notesCalculatedGain
+        self.countInBand = countInBand
+        self.totalValueInBand = totalValueInBand
         self.selectedID = selectedID
         self.onSelect = onSelect
         self.onOpen = onOpen
@@ -219,6 +224,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
             HStack(spacing: 3) {
                 if !p.identifier.isEmpty { Text(p.identifier).sensitive() }
                 if !p.holding.isin.isEmpty { IsinCopyButton(isin: p.holding.isin) }
+                if let ticker = model.ticker(for: p.holding.isin) { Text("·"); Text(ticker).sensitive() }
                 if !p.identifier.isEmpty { Text("·") }
                 Text(p.asset.classification.compactTitle).sensitive(.labels)
                     .help(p.asset.classification.sourceDescription)
@@ -375,7 +381,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 .lineLimit(1)
                 #if os(macOS)
                 // a narrow window keeps the pencil at hand; on iPhone it is in the details
-                rowButtons(p)
+                rowButtons(p).frame(width: editW, alignment: .trailing)
                 #endif
                 disclosureButton(open: open) { toggle(p.id) }
             }
@@ -441,6 +447,13 @@ struct DepotPositionsTable<RowMenu: View>: View {
                         .compactMap { $0 }.joined(separator: " · "), tint: DepotFormat.tint(g.cents))
             }
             IdentifierDetailLine(isin: p.holding.isin, wkn: p.holding.wkn)
+            if let ticker = model.ticker(for: p.holding.isin) {
+                HStack {
+                    Text("Tickersymbol").foregroundStyle(Theme.secondary)
+                    Spacer(minLength: 12)
+                    Text(ticker).sensitive().foregroundStyle(Theme.text)
+                }
+            }
             #if os(iOS)
             IsinSearchButton(isin: p.holding.isin) { Label("ISIN bei DuckDuckGo suchen", systemImage: "magnifyingglass") }
                 .buttonStyle(.borderless)
@@ -451,7 +464,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 Button {
                     onClassify(ClassificationEditRequest(name: p.holding.name, classification: p.asset.classification))
                 } label: {
-                    Label("Klassifizierung bearbeiten", systemImage: "pencil")
+                    Label("Stammdaten bearbeiten", systemImage: "pencil")
                 }
                 .buttonStyle(.borderless)
                 .padding(.top, 2)
@@ -514,7 +527,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                     Divider()
                 }
                 if p.asset.classification.securityKey != nil {
-                    Button("Klassifizierung bearbeiten", systemImage: "pencil") {
+                    Button("Stammdaten bearbeiten", systemImage: "pencil") {
                         onClassify(ClassificationEditRequest(name: p.holding.name, classification: p.asset.classification))
                     }
                 }
@@ -538,8 +551,8 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 Image(systemName: "pencil").appFont(.caption).foregroundStyle(Theme.secondary).padding(4).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Klassifizierung bearbeiten")
-            .accessibilityLabel("Klassifizierung bearbeiten")
+            .help("Stammdaten bearbeiten")
+            .accessibilityLabel("Stammdaten bearbeiten")
         } else {
             Color.clear.frame(width: 1, height: 1)
         }
@@ -552,7 +565,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
             Button("Position löschen …", systemImage: "trash", role: .destructive) { ownPositionEdit.delete(p) }
         }
         if p.asset.classification.securityKey != nil {
-            Button("Klassifizierung bearbeiten", systemImage: "pencil") {
+            Button("Stammdaten bearbeiten", systemImage: "pencil") {
                 onClassify(ClassificationEditRequest(name: p.holding.name, classification: p.asset.classification))
             }
         }
@@ -564,6 +577,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
         }
         rowMenu(p)
         IsinCopyMenuItem(isin: p.holding.isin)
+        TickerCopyMenuItem(isin: p.holding.isin)
         if let activities, !p.identifier.isEmpty {
             Button("Aktivitäten anzeigen", systemImage: "list.bullet") { activities(p) }
         }
@@ -577,43 +591,52 @@ struct DepotPositionsTable<RowMenu: View>: View {
 
     // MARK: footer
 
+    @ViewBuilder
     private var footer: some View {
         let totals = DepotPosition.footerTotals(positions)
         // from the rows' own gains: merged positions and Sachwerte carry theirs
         let gain = DepotMetrics.unrealized(positions.map(\.gain))
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 10) {
-                Text(positions.count == totalCount ? String(localized: "\(totalCount) Positionen") : String(localized: "\(positions.count) von \(totalCount) Positionen"))
-                    .foregroundStyle(Theme.secondary)
-                Spacer()
-                if wide && tableFits {
-                    // the same column widths as the rows above, so every total sits under its column
-                    Text(totals.valueCents.map { Money.format($0, currency: currency) } ?? "–").sensitive(.amounts)
-                        .foregroundStyle(totals.valueCents == nil ? Theme.tertiary : Theme.text)
-                        .frame(width: valueW, alignment: .trailing)
-                    Text(totals.share.map { DepotFormat.percent($0 * 100, digits: 1) } ?? "–").sensitive(.amounts)
-                        .foregroundStyle(totals.share == nil ? Theme.tertiary : Theme.secondary)
-                        .frame(width: shareW, alignment: .trailing)
-                    // amount and percentage like the rows above; the percentage is the sum over the sum of costs
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(gain.map { Money.signed($0.amountCents, currency: currency) } ?? "–").sensitive(.amounts)
-                        if let pct = gain?.percent { Text(DepotFormat.percent(pct, signed: true)).sensitive(.amounts) }
+        let showsCount = positions.count != totalCount || countInBand != totalCount
+        let showsValue = positions.count != totalCount || totalValueInBand == nil || totals.valueCents != totalValueInBand
+        let value = Text(totals.valueCents.map { Money.format($0, currency: currency) } ?? "–").sensitive(.amounts)
+            .foregroundStyle(totals.valueCents == nil ? Theme.tertiary : Theme.text)
+        if showsCount || showsValue || (wide && tableFits) || (notesCalculatedGain && anyCalculatedGain) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 10) {
+                    if showsCount {
+                        Text(positions.count == totalCount ? String(localized: "\(totalCount) Positionen") : String(localized: "\(positions.count) von \(totalCount) Positionen"))
+                            .foregroundStyle(Theme.secondary)
                     }
-                    .foregroundStyle(gain.map { DepotFormat.tint($0.amountCents) } ?? Theme.tertiary)
-                    .frame(width: gainW, alignment: .trailing)
-                    Color.clear.frame(width: editW, height: 1)
-                } else {
-                    Text(totals.valueCents.map { Money.format($0, currency: currency) } ?? "–").sensitive(.amounts)
-                        .foregroundStyle(totals.valueCents == nil ? Theme.tertiary : Theme.text)
+                    Spacer()
+                    if wide && tableFits {
+                        // the same column widths as the rows above, so every total sits under its column
+                        Group {
+                            if showsValue { value } else { Color.clear.frame(height: 1) }
+                        }
+                        .frame(width: valueW, alignment: .trailing)
+                        Text(totals.share.map { DepotFormat.percent($0 * 100, digits: 1) } ?? "–").sensitive(.amounts)
+                            .foregroundStyle(totals.share == nil ? Theme.tertiary : Theme.secondary)
+                            .frame(width: shareW, alignment: .trailing)
+                        // amount and percentage like the rows above; the percentage is the sum over the sum of costs
+                        VStack(alignment: .trailing, spacing: 1) {
+                            Text(gain.map { Money.signed($0.amountCents, currency: currency) } ?? "–").sensitive(.amounts)
+                            if let pct = gain?.percent { Text(DepotFormat.percent(pct, signed: true)).sensitive(.amounts) }
+                        }
+                        .foregroundStyle(gain.map { DepotFormat.tint($0.amountCents) } ?? Theme.tertiary)
+                        .frame(width: gainW, alignment: .trailing)
+                        Color.clear.frame(width: editW, height: 1)
+                    } else if showsValue {
+                        value
+                    }
+                }
+                .appFont(.callout, weight: .semibold, monospacedDigit: true)
+                if notesCalculatedGain, anyCalculatedGain {
+                    Text("GuV teils aus dem Einstandskurs berechnet; Positionen ohne Einstandskurs sind nicht enthalten.")
+                        .appFont(.caption2).foregroundStyle(Theme.tertiary)
                 }
             }
-            .appFont(.callout, weight: .semibold, monospacedDigit: true)
-            if notesCalculatedGain, anyCalculatedGain {
-                Text("GuV teils aus dem Einstandskurs berechnet; Positionen ohne Einstandskurs sind nicht enthalten.")
-                    .appFont(.caption2).foregroundStyle(Theme.tertiary)
-            }
+            .padding(.horizontal, 14).padding(.vertical, 8)
         }
-        .padding(.horizontal, 14).padding(.vertical, 8)
     }
 }
 

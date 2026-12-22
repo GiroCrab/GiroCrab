@@ -246,17 +246,20 @@ fn db_checks_text(checks: &[MoneyMoneyDbAccountCheck], names: bool) -> String {
     s
 }
 
-pub fn progress_text(p: &MoneyMoneyDbImportProgress) -> String {
+/// The persistent status line gets counts only. A separate, temporary line can show the name.
+pub fn progress_text(p: &MoneyMoneyDbImportProgress, names: bool) -> String {
     if p.account_index == 0 {
         return "Datenbank wird gelesen …".into();
     }
     if p.account_name.is_empty() {
         return "Wird abgeschlossen …".into();
     }
-    format!(
-        "Konto {} von {}: {} ({} von {} Umsätzen)",
-        p.account_index, p.account_count, p.account_name, p.bookings_done, p.bookings_total
-    )
+    let mut line = format!("Konto {} von {}", p.account_index, p.account_count);
+    if names {
+        line.push_str(": ");
+        line.push_str(&p.account_name);
+    }
+    line + &format!(" ({} von {} Umsätzen)", p.bookings_done, p.bookings_total)
 }
 
 // ---- Amazon capture ------------------------------------------------------------------------------
@@ -1149,6 +1152,7 @@ mod tests {
             balance_cents: 0,
             balance_date: String::new(),
             sf_symbol: String::new(),
+            custom_symbol: false,
             sort_order: 0,
             transaction_count: 0,
             uncategorized_count: 0,
@@ -1435,13 +1439,34 @@ mod tests {
     }
 
     #[test]
+    fn import_progress_status_never_contains_an_account_name() {
+        let p = MoneyMoneyDbImportProgress {
+            account_index: 2,
+            account_count: 3,
+            account_name: "Musterkonto".into(),
+            bookings_done: 17,
+            bookings_total: 40,
+            ..Default::default()
+        };
+        assert_eq!(
+            progress_text(&p, false),
+            "Konto 2 von 3 (17 von 40 Umsätzen)"
+        );
+        assert_eq!(
+            progress_text(&p, true),
+            "Konto 2 von 3: Musterkonto (17 von 40 Umsätzen)"
+        );
+    }
+
+    #[test]
     fn progress_phases() {
         let mut p = MoneyMoneyDbImportProgress::default();
-        assert!(progress_text(&p).contains("gelesen"));
+        assert_eq!(progress_text(&p, false), "Datenbank wird gelesen …");
+        assert_eq!(progress_text(&p, true), progress_text(&p, false));
         p.account_index = 2;
         p.account_count = 3;
-        p.account_name = "Giro".into();
-        assert!(progress_text(&p).contains("Konto 2 von 3"));
+        assert_eq!(progress_text(&p, false), "Wird abgeschlossen …");
+        assert_eq!(progress_text(&p, true), progress_text(&p, false));
     }
 
     fn db_account(

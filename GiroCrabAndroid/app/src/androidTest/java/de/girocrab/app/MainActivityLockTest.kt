@@ -29,7 +29,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.LocalDate
 import kotlinx.coroutines.Job
+import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
+import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
+import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
+import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.Rule as CoreRule
 
 /**
@@ -204,7 +208,6 @@ private class LockVault(
         throw UnsupportedOperationException("Konto-Abruf läuft hier nicht über den Kern")
 
     override fun snapshot(): VaultSnapshot = snapshot
-
     private inner class Run : TransferRun {
         private fun next(): TransferStep =
             steps.getOrElse(index++) { throw IllegalStateException("der Test hat keinen Schritt mehr") }
@@ -246,8 +249,9 @@ private class LockVault(
     override fun previewRule(rule: CoreRule, limit: Int): List<uniffi.girocrab_core.Booking> = unused("previewRule")
     override fun knownRecipients(): List<CoreKnownRecipient> = emptyList()
     override fun listBankConnections(): List<uniffi.girocrab_core.BankConnection> = emptyList()
+    // setCategory liest den Split-Status im Kern (#3148); dieser Fake hat keine Teile.
     override fun listTransactionSplits(bookingId: Long): List<uniffi.girocrab_core.TransactionSplit> =
-        throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
+        emptyList()
     override fun setTransactionSplits(
         bookingId: Long,
         splits: List<uniffi.girocrab_core.TransactionSplitInput>,
@@ -258,11 +262,49 @@ private class LockVault(
     }
     override fun updateTransactionNote(bookingId: Long, note: String) = unused("updateTransactionNote")
     override fun setTransactionChecked(bookingId: Long, checked: Boolean) = unused("setTransactionChecked")
+    override fun updateTransactionText(bookingId: Long, counterparty: String, purpose: String) =
+        unused("updateTransactionText")
+    override fun setCheckedForIds(ids: List<Long>, checked: Boolean) = unused("setCheckedForIds")
+    override fun setCheckedForFilter(
+        filter: uniffi.girocrab_core.BookingFilter,
+        checked: Boolean,
+    ): List<Long> = unused("setCheckedForFilter")
     override fun setBookingTags(bookingId: Long, tagIds: List<Long>) = unused("setBookingTags")
     override fun createTag(name: String, colorHex: String) = unused("createTag")
     override fun deleteTag(tagId: Long) = unused("deleteTag")
     override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String): Long =
         unused("createCategory")
     override fun deleteCategory(categoryId: Long) = unused("deleteCategory")
+
+    // 3.4 (#3148): die Auswertung hat ihren eigenen Test (`AppViewModelWriteTest`).
+    override fun cashflowByPeriod(
+        granularity: CorePeriodGranularity,
+        count: Int,
+        accountIds: List<Long>?,
+        respectInTotal: Boolean,
+    ): List<CorePeriodCashflow> = unused("cashflowByPeriod")
+
+    override fun listCategoriesFilteredAmount(
+        dateFrom: String?,
+        dateTo: String?,
+        accountIds: List<Long>,
+        checked: Boolean?,
+        direction: CoreBookingDirection,
+        amountMinCents: Long?,
+        amountMaxCents: Long?,
+        tagIds: List<Long>,
+        untaggedOnly: Boolean,
+    ): List<CoreCategory> = unused("listCategoriesFilteredAmount")
+
+    override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = unused("setCategoryBudget")
+
+    // 3.4 (#3148): Budgetfortschritt und KPI-Shares haben ihren Test in AppViewModelWriteTest.
+    override fun listCategoryBudgetProgress(
+        year: Int,
+        month: Int,
+    ): List<de.girocrab.app.model.CoreCategoryBudgetProgress> = emptyList()
+
+    override fun bookingKpiShares(ids: List<Long>): List<de.girocrab.app.model.CoreKpiShare> = emptyList()
+
     override fun close() = Unit
 }

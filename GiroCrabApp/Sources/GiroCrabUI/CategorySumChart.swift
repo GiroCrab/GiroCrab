@@ -7,6 +7,7 @@ import GiroCrabCore
 /// in the period the Y scale is reversed, so its expenses point upwards (#1506). Expenses in
 /// `outflow`, income in `inflow`. Bars or a line, following the header's chart type.
 struct CategorySumChart: View {
+    @Environment(\.chartColors) private var chartColors
     let sums: [CategoryPeriodSum]
     @State private var selected: Date?
     @Environment(\.textScale) private var textScale
@@ -91,11 +92,11 @@ struct CategorySumChart: View {
                 ForEach(bars) { b in
                     if line {
                         LineMark(x: .value("Zeitraum", b.mid), y: .value("Summe", euros(b)))
-                            .foregroundStyle(Theme.accent.opacity(0.8))
+                            .foregroundStyle(chartColors?.ink ?? Theme.accent.opacity(0.8))
                             .lineStyle(StrokeStyle(lineWidth: 1.5))
                             .interpolationMethod(.monotone)
                         PointMark(x: .value("Zeitraum", b.mid), y: .value("Summe", euros(b)))
-                            .foregroundStyle(b.cents < 0 ? Theme.outflow : Theme.accent)
+                            .foregroundStyle(b.cents < 0 ? Theme.outflow : chartColors?.ink ?? Theme.accent)
                             .symbolSize(hit == b ? 36 : 10)
                     } else {
                         RectangleMark(xStart: .value("Zeitraum", b.start.addingTimeInterval(inset(b))),

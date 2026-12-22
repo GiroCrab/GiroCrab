@@ -26,6 +26,21 @@ extension AppModel {
         }
     }
 
+    #if os(macOS)
+    /// Only reveal a branch if the booking drag is still over it after the
+    /// delay. Never toggle it shut, select a row or assign a booking here.
+    func expandCategoryForBookingDrag(
+        _ id: Int64, hoveredPayload: () -> String?,
+        wait: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async {
+        guard !expandedCategories.contains(id) else { return }
+        do { try await wait(.milliseconds(500)) } catch { return }
+        guard !Task.isCancelled, hoveredPayload()?.hasPrefix(BookingDrag.prefix) == true,
+              categoryTree.node(id)?.children != nil else { return }
+        expandedCategories.insert(id)
+    }
+    #endif
+
     /// Toggles the „Kategorien“ section; with `recursive` (Option-click), expands or
     /// collapses every category branch inside it as well.
     func toggleCategoriesCollapsed(recursive: Bool = false) {
@@ -129,9 +144,7 @@ extension AppModel {
     /// Sum of the selected bookings over all accounts, one entry per currency (#878).
     /// Currencies are never added together; the entries are sorted by currency code.
     var selectionTotals: [SelectionTotal] {
-        Dictionary(grouping: selectedBookings, by: \.currency)
-            .map { SelectionTotal(currency: $0.key, cents: $0.value.reduce(Int64(0)) { $0 + $1.amountCents }) }
-            .sorted { $0.currency < $1.currency }
+        SelectionTotal.grouped(selectedBookings, shares: selectionShares)
     }
     /// The selected bookings in list order.
     var selectedBookings: [Booking] { visibleBookings.filter { selectedBookingIDs.contains($0.id) } }
@@ -346,6 +359,7 @@ extension AppModel {
         bookings = []
         listBalances = ListBalances()
         history = []
+        historyCreditSnapshot = nil
         categoryHistory = []
         categoryOtherCurrencies = []
     }
@@ -402,6 +416,7 @@ extension AppModel {
                 let held = self.heldReadRequest
                 let (from, to) = self.periodRange
                 let chart = self.historyRequest
+                let credit = self.historyCreditContext(for: chart.ids)
                 let categoryChart = self.categoryHistoryRequest
                 let sums = self.categorySumsRequest
                 let uncategorizedQuery = self.uncategorizedCountFilter(sums)
@@ -429,9 +444,7 @@ extension AppModel {
                     let uncategorized = Int(try vault.countTransactions(filter: uncategorizedQuery))
                     let pill = try Self.countUncategorizedPill(vault, pillQuery)
                     try Task.checkCancellation()
-                    let history = chart.aggregate
-                        ? try vault.balanceHistoryAggregate(accountIds: chart.ids, days: chart.days)
-                        : try vault.balanceHistory(accountIds: chart.ids, days: chart.days)
+                    let history = try vault.balanceHistoryWithVisa(accountIds: chart.ids, days: chart.days, aggregate: chart.aggregate)
                     let categoryHistory = try categoryChart.map {
                         try vault.categoryHistoryByUnit(categoryId: $0.id, accountIds: $0.accounts, dateFrom: $0.from, dateTo: $0.to, keyLength: $0.keyLength)
                     } ?? []
@@ -479,7 +492,7 @@ extension AppModel {
                 if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = loaded.pill }
                 self.categoryTree = Self.buildTree(loaded.categories)
                 if self.scopeCategoriesAwaitRefresh || categoriesChanged { self.loadScopeCategories() }
-                self.publishHistory(loaded.history, accounts: chart.ids, from: from, to: to)
+                self.publishHistory(loaded.history, accounts: chart.ids, from: from, to: to, credit: credit)
                 self.categoryHistory = loaded.categoryHistory
                 self.categoryOtherCurrencies = loaded.otherCurrencies
                 Perf.signposter.endInterval("publishSelection", publish)
@@ -515,7 +528,7 @@ extension AppModel {
         errorMessage = describe(error)
     }
 
-    /// Switches the booking filter ("Alle Buchungen" / "Alltag & Konsum" / "Sparpläne & Perks") as set by a
+    /// Switches the booking filter ("Alle Buchungen" / "Alltag & Konsum" / "Sparpläne & Investitionen") as set by a
     /// UI control: a chosen category would narrow the new filter to its bookings and often leave
     /// the list empty, so it ends and the filter shows all its bookings first.
     func selectScope(_ newScope: BookingScope) {

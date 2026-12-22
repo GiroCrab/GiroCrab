@@ -1037,6 +1037,240 @@ fn store_fetch_skips_archived_accounts() {
 }
 
 #[test]
+fn card_settlement_day_does_not_depend_on_insertion_order() {
+    let row = |day: &str, cents, text: &str| (day.to_string(), cents, text.to_string());
+    let mut rows = [
+        row("2026-10-28", -60_00, "Shop"),
+        row("2026-11-01", 60_00, "KARTENABRECHNUNG"),
+        row("2026-11-01", -12_00, "Cafe"),
+        row("2026-11-02", -8_00, "Bus"),
+    ];
+    for _ in 0..2 {
+        assert_eq!(open_card_balance(&rows[..3]), Some(-12_00));
+        assert_eq!(open_card_balance(&rows), Some(-20_00));
+        rows.swap(1, 2);
+    }
+
+    // A credit may also cover the entire day's spending.
+    let mut paid = [
+        row("2026-11-01", -50_00, "Shop"),
+        row("2026-11-01", 50_00, "KARTENABRECHNUNG"),
+    ];
+    assert_eq!(open_card_balance(&paid), Some(0));
+    paid.reverse();
+    assert_eq!(open_card_balance(&paid), Some(0));
+}
+
+#[test]
+fn card_settlement_day_keeps_refunds_and_closes_partial_history() {
+    let row = |day: &str, cents, text: &str| (day.to_string(), cents, text.to_string());
+    // The fetch starts mid-cycle. The missing 20 euros are not a credit.
+    let mut rows = [
+        row("2026-10-28", -40_00, "Shop"),
+        row("2026-11-01", 60_00, "KARTENABRECHNUNG"),
+        row("2026-11-01", -12_00, "Cafe"),
+        row("2026-11-01", 3_00, "Retoure"),
+        row("2026-12-01", 5_00, "KARTENABRECHNUNG"),
+        row("2026-12-01", -4_00, "Bus"),
+        row("2026-12-01", 8_00, "AUSGLEICH"),
+    ];
+    assert_eq!(open_card_balance(&rows[..2]), Some(0));
+    assert_eq!(open_card_balance(&rows[..4]), Some(-9_00));
+    // Both settlement credits together cover the previous balance and the new purchase.
+    assert_eq!(open_card_balance(&rows), Some(0));
+    rows[1..4].reverse();
+    rows[4..].rotate_left(1);
+    assert_eq!(open_card_balance(&rows[..4]), Some(-9_00));
+    assert_eq!(open_card_balance(&rows), Some(0));
+}
+
+#[test]
+fn card_settlement_day_keeps_pending_amounts_outside_the_bill() {
+    let dir = crate::test_support::TempDir::new("card-settlement");
+    let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![3; 32]).unwrap();
+    let db = v.db().unwrap();
+    db.execute("INSERT INTO account_groups(name) VALUES ('Cards')", [])
+        .unwrap();
+    let group = db.last_insert_rowid();
+    for reverse in [false, true] {
+        db.execute(
+            "INSERT INTO accounts(group_id, name, kind) VALUES (?1, 'Visa', 'credit_card')",
+            [group],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        let add = |key: &str, date: &str, cents: i64, currency: &str, text: &str| {
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, currency, purpose)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, key, date, cents, currency, text],
+            )
+            .unwrap();
+        };
+        let balance = |date: &str| card_open_balance_until(&db, id, Some(date)).unwrap();
+        let day = "2026-11-01";
+        add("pending-fx", day, -90_00, "USD", "Shop");
+        add("pending-future", "2026-11-03", -8_00, "EUR", "Bus");
+        assert_eq!(balance(day), None);
+        add("pending-hold", day, -5_00, "EUR", "Hotel");
+        assert_eq!(balance(day), Some(-5_00));
+        add("old", "2026-10-28", -40_00, "EUR", "Shop");
+        let mut posted = [("buy", -20_00, "Cafe"), ("pay", 60_00, "KARTENABRECHNUNG")];
+        if reverse {
+            posted.reverse();
+        }
+        for (key, cents, text) in posted {
+            add(key, day, cents, "EUR", text);
+        }
+        assert_eq!(balance(day), Some(-5_00));
+        // Counting the hold towards the bill would now make the day look fully paid.
+        add("refund", day, 5_00, "EUR", "Retoure");
+        assert_eq!(balance(day), Some(-20_00));
+        // A later bill settles the booked 15 euros, not the older hold. A pending
+        // credit counts towards the balance but cannot itself settle a purchase.
+        add("next", "2026-11-02", 15_00, "EUR", "AUSGLEICH");
+        assert_eq!(balance("2026-11-02"), Some(-5_00));
+        add("advanzia-hold-1", "2026-11-03", 2_00, "EUR", "AUSGLEICH");
+        assert_eq!(card_open_balance(&db, id).unwrap(), Some(-11_00));
+    }
+}
+
+#[test]
+fn card_settlement_day_groups_timestamped_rows_through_the_cutoff() {
+    let (v, _path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::FinTsGeneric, String::new(), "u".into())
+        .unwrap();
+    let today = crate::dates::today();
+    let day = |ago| crate::dates::iso(today - crate::dates::days(ago));
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind,
+                              balance_date, balance_cents, card_balance_derived, balance_derived)
+         VALUES (?1, (SELECT min(id) FROM account_groups), 'card', 'Visa', 'credit_card',
+                 ?2, -1700, 1, 0)",
+        params![conn, day(0)],
+    )
+    .unwrap();
+    let id = db.last_insert_rowid();
+    db.execute(
+        "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, purpose)
+         VALUES (?1, 'old', ?2, -6000, 'Shop'),
+                (?1, 'buy', ?3 || 'T09:00:00', -1200, 'Cafe'),
+                (?1, 'pay', ?3 || 'T18:00:00', 6000, 'KARTENABRECHNUNG'),
+                (?1, 'pending-hotel', ?3 || 'T21:00:00', -500, 'Hotel'),
+                (?1, 'future', ?4, -800, 'Bus')",
+        params![id, day(1), day(0), day(-1)],
+    )
+    .unwrap();
+    assert_eq!(
+        card_open_balance_until(&db, id, Some(&day(0))).unwrap(),
+        Some(-17_00)
+    );
+    assert_eq!(card_open_balance(&db, id).unwrap(), Some(-25_00));
+    drop(db);
+
+    // Today's amount already includes the timed rows. Only tomorrow's purchase is newer.
+    let page = v
+        .list_transactions(BookingFilter {
+            account_ids: vec![id],
+            with_balances: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(page.running_balances[0].balance_cents, -25_00);
+    let history = v.balance_history(vec![id], 2).unwrap();
+    assert_eq!(history[0].balance_cents, -60_00);
+    assert_eq!(history[1].balance_cents, -17_00);
+    let yesterday = v.wealth_snapshot_on(day(1), vec![id]).unwrap();
+    assert_eq!(yesterday.accounts[0].balance_cents, -60_00);
+}
+
+#[test]
+fn card_settlement_day_history_counts_a_hold_only_from_its_booking_day() {
+    let (v, _path) = demo_vault();
+    let conn = v
+        .add_bank_connection(ConnectorKind::FinTsGeneric, String::new(), "u".into())
+        .unwrap();
+    let today = crate::dates::today();
+    let day = |ago| crate::dates::iso(today - crate::dates::days(ago));
+    let id = {
+        let db = v.db().unwrap();
+        // The bank sent no balance. The open amount stored by the sync includes the hold.
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind,
+                                  balance_date, balance_cents, card_balance_derived, balance_derived)
+             VALUES (?1, (SELECT min(id) FROM account_groups), 'card', 'Visa', 'credit_card',
+                     ?2, -500, 1, 0)",
+            params![conn, day(0)],
+        )
+        .unwrap();
+        let id = db.last_insert_rowid();
+        for (ago, key, cents, purpose) in [
+            (3, "purchase", -60_00, "Shop"),
+            (2, "pending-hold", -5_00, "Hotel"),
+            (1, "settlement", 60_00, "KARTENABRECHNUNG"),
+            (-1, "advanzia-hold-future", -2_00, "Bus"),
+        ] {
+            db.execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, purpose)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, key, day(ago), cents, purpose],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            card_open_balance_until(&db, id, Some(&day(0))).unwrap(),
+            Some(-5_00)
+        );
+        id
+    };
+    let history = v.balance_history(vec![id], 4).unwrap();
+    let page = v
+        .list_transactions(BookingFilter {
+            account_ids: vec![id],
+            with_balances: true,
+            ..Default::default()
+        })
+        .unwrap();
+    // The list extends to tomorrow's hold. Walking it back must agree with today's balance.
+    let listed = |date: &str| {
+        page.day_balances
+            .iter()
+            .find(|p| p.date == date)
+            .unwrap()
+            .balance_cents
+    };
+    assert_eq!(listed(&day(-1)), -7_00);
+    for (ago, expected) in [(3, -60_00), (2, -65_00), (1, -5_00), (0, -5_00)] {
+        let date = day(ago);
+        let point = history.iter().find(|p| p.date == date).unwrap();
+        assert_eq!(point.balance_cents, expected, "history on {date}");
+        let snap = v.wealth_snapshot_on(date.clone(), vec![id]).unwrap();
+        assert_eq!(
+            snap.accounts[0].balance_cents, expected,
+            "snapshot on {date}"
+        );
+        if ago > 0 {
+            assert_eq!(listed(&date), expected, "transaction list on {date}");
+        }
+    }
+}
+
+#[test]
+fn card_settlement_day_can_close_a_cycle_with_large_intermediate_sums() {
+    let rows = [
+        ("2026-10-28".into(), -i64::MAX, "Shop".into()),
+        ("2026-10-29".into(), -10, "Cafe".into()),
+        ("2026-11-01".into(), i64::MAX, "KARTENABRECHNUNG".into()),
+        ("2026-11-01".into(), 10, "AUSGLEICH".into()),
+        ("2026-11-02".into(), -700, "Bus".into()),
+    ];
+    assert_eq!(open_card_balance(&rows[..2]), Some(i64::MIN));
+    assert_eq!(open_card_balance(&rows), Some(-700));
+}
+
+#[test]
 fn card_open_balance_since_settlement() {
     let r = |d: &str, a: i64, t: &str| (d.to_string(), a, t.to_string());
     let rows = vec![
@@ -1076,6 +1310,23 @@ fn card_open_balance_since_settlement() {
     ];
     assert_eq!(open_card_balance(&summed), Some(-700));
     assert_eq!(open_card_balance(&[]), None);
+}
+
+#[test]
+fn consors_card_settlement_ends_a_partially_fetched_cycle() {
+    // The fetch starts mid-cycle: the credit covers more than the visible purchases (#3270).
+    let row = |day: &str, cents, text: &str| (day.to_string(), cents, text.to_string());
+    let settlement = "Monatliche Abrechnung Hauptkreditkarte Ueberweisungsgutschrift";
+    let rows = [
+        row("2026-10-28", -40_00, "Shop"),
+        row("2026-11-01", 60_00, settlement),
+        row("2026-11-02", -12_00, "Cafe"),
+        row("2026-11-03", 5_00, "Retoure Ueberweisungsgutschrift"),
+    ];
+    assert_eq!(open_card_balance(&rows[..2]), Some(0));
+    assert_eq!(open_card_balance(&rows), Some(-7_00));
+    assert!(!is_card_settlement(-60_00, settlement));
+    assert!(!is_card_settlement(5_00, "Monatliche Abrechnung Telefon"));
 }
 
 fn demo_vault() -> (Arc<Vault>, std::path::PathBuf) {
@@ -1381,10 +1632,7 @@ fn card_holds_are_matched_per_account() {
     std::fs::remove_file(path).ok();
 }
 
-/// #2155: a card balance derived in the same sync follows the old holds the
-/// cleanup removes afterwards.
-#[test]
-fn a_derived_card_balance_drops_the_removed_legacy_holds() {
+fn card_balance_after_legacy_hold_cleanup(reported: bool) -> i64 {
     let (v, path) = demo_vault();
     let conn = v
         .add_bank_connection(ConnectorKind::FinTsGeneric, String::new(), "u".into())
@@ -1415,16 +1663,30 @@ fn a_derived_card_balance_drops_the_removed_legacy_holds() {
     let legacy = card("2026-11-05", "Vorgemerkt 1 MUSTERSTADT DEU", -4_50);
     let recent = card("2026-11-20", "Kreditkartenumsatz 2 MUSTERSTADT, DEU", -7_00);
     let prefix = Some(crate::connectors::fints::camt::HOLD_PREFIX.to_string());
-    // an older version stored the hold as a booking; the bank reported a zero balance
+    // An older version stored the hold as a booking.
     let first = FetchResult {
         accounts: vec![acc.clone()],
         transactions: vec![legacy],
         hold_prefix: prefix.clone(),
-        balances_reported: vec!["f:card".into()],
+        balances_reported: if reported {
+            vec!["f:card".into()]
+        } else {
+            vec![]
+        },
         ..Default::default()
     };
     store_fetch(&v, ConnectorKind::FinTsGeneric, conn, first).unwrap();
-    // now without a balance: derived, and the old hold is gone in the same sync
+    let stored = || -> (i64, i64) {
+        v.db().unwrap().query_row(
+            "SELECT a.balance_cents, (SELECT count(*) FROM transactions t
+                  WHERE t.account_id = a.id AND t.deleted_ms IS NULL AND t.purpose LIKE 'Vorgemerkt%')
+               FROM accounts a WHERE a.external_ref = 'f:card'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap()
+    };
+    assert_eq!(stored(), (if reported { 0 } else { -4_50 }, 1));
+    // Now without a balance: the old hold is gone in the same sync.
     let second = FetchResult {
         accounts: vec![acc],
         transactions: vec![recent],
@@ -1436,17 +1698,22 @@ fn a_derived_card_balance_drops_the_removed_legacy_holds() {
         ..Default::default()
     };
     store_fetch(&v, ConnectorKind::FinTsGeneric, conn, second).unwrap();
-    let balance: i64 = v
-        .db()
-        .unwrap()
-        .query_row(
-            "SELECT balance_cents FROM accounts WHERE external_ref = 'f:card'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(balance.abs(), 7_00);
+    let (balance, holds) = stored();
+    assert_eq!(holds, 0);
     std::fs::remove_file(path).ok();
+    balance
+}
+
+/// #2155: the derived balance follows the hold removed in this sync.
+#[test]
+fn a_derived_card_balance_drops_the_removed_legacy_holds() {
+    assert_eq!(card_balance_after_legacy_hold_cleanup(false), -7_00);
+}
+
+/// #3419: the purchase predates the bank's zero, even though it arrived later.
+#[test]
+fn a_reported_card_zero_survives_legacy_hold_cleanup() {
+    assert_eq!(card_balance_after_legacy_hold_cleanup(true), 0);
 }
 
 /// #2626: the amount the bank reports as available is stored per account with the fetch's
@@ -3949,6 +4216,7 @@ mod document_matching;
 mod easybank_listing;
 mod fetch_prompt;
 mod history;
+mod hold_takeover;
 mod import_takeover;
 mod payment_method;
 mod postbox;
@@ -3957,6 +4225,7 @@ mod scalable_activities;
 mod scalable_day_change;
 mod standing_order;
 mod statements_auto;
+mod sync_session_retry;
 mod transfer_cancel;
 mod uberspace_pages;
 
@@ -4391,6 +4660,56 @@ fn sync_moves_a_retired_fints_url_to_the_current_endpoint() {
         v.get_setting("fints.url.30060601".into()).unwrap(),
         Some("https://fints.apobank.de/FinTs30PinTanHttpGate".into())
     );
+}
+
+/// #1023: the address Miles & More card logins move off assigned their customer system IDs;
+/// every login of the bank code synchronises again, the rest of its state stays.
+#[test]
+fn moving_a_fints_address_forgets_the_system_ids_it_assigned() {
+    let (v, _path) = demo_vault();
+    let add = |login: &str| {
+        v.add_fints_connection(
+            "50070439".into(),
+            "https://fints.deutsche-bank.de/".into(),
+            "Miles & More".into(),
+            login.into(),
+            String::new(),
+        )
+        .unwrap()
+    };
+    let (a, b) = (add("karte1"), add("karte2"));
+    let state = r#"{"system_id":"SYS1","sec_func":"921","tan_method_name":"BestSign",
+        "tan_medium":"","versions":{},"tan_required":{}}"#;
+    let stored = |id: i64| -> serde_json::Value {
+        let db = v.db().unwrap();
+        let text: String = db
+            .query_row(
+                "SELECT state_json FROM bank_connections WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&text).unwrap()
+    };
+    for id in [a, b] {
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE bank_connections SET state_json = ?1 WHERE id = ?2",
+                rusqlite::params![state, id],
+            )
+            .unwrap();
+    }
+    let session = v.clone().begin_sync(a, "12345".into(), true).unwrap();
+    assert_eq!(
+        v.get_setting("fints.url.50070439".into()).unwrap(),
+        Some("https://fints.miles-and-more-kreditkarte.com/".into())
+    );
+    let running: serde_json::Value = session.clone_context().unwrap().state.decode().unwrap();
+    for st in [running, stored(a), stored(b)] {
+        assert_eq!(st["system_id"], "");
+        assert_eq!(st["sec_func"], "921");
+    }
 }
 
 #[test]

@@ -84,25 +84,78 @@ final class BookingDensityTests: XCTestCase {
     }
 
     #if os(macOS)
+    func testLedgerDoesNotRepeatTypeOrLosePurpose() {
+        let details = BookingInlineDetails.ledgerDetails
+        let plan = details("Sparplan", "sparplan")
+        XCTAssertEqual(plan.type, "Sparplan")
+        XCTAssertTrue(plan.purpose.isEmpty)
+        let card = details("Kartenzahlung", "Kartenzahlung girocard")
+        XCTAssertEqual(card.type, "Kartenzahlung girocard")
+        XCTAssertTrue(card.purpose.isEmpty)
+        let narrative = details("Lastschrift", "Lastschrift Rechnung 4711")
+        XCTAssertTrue(narrative.type.isEmpty)
+        XCTAssertEqual(narrative.purpose, "Lastschrift Rechnung 4711")
+        let distinct = details("Karte", "Kartenzahlung")
+        XCTAssertEqual(distinct.type, "Karte")
+        XCTAssertEqual(distinct.purpose, "Kartenzahlung")
+        XCTAssertEqual(details("", "Einkauf").purpose, "Einkauf")
+    }
+
+    func testLedgerColumnsAdaptToTheViewportAndScaledText() {
+        let normal = BookingLedgerColumns(width: 472, scale: 1)
+        XCTAssertFalse(normal.stacksCategory)
+        XCTAssertTrue(BookingLedgerColumns(width: 471, scale: 1).stacksCategory)
+        XCTAssertEqual(normal.detailInset, 20 + 4 + 36 + 12)
+        XCTAssertEqual(normal.standardCategoryWidth, normal.categoryWidth)
+        let large = BookingLedgerColumns(width: 460, scale: AppTextSize.larger.scale)
+        XCTAssertTrue(large.stacksCategory)
+        XCTAssertNil(large.standardCategoryWidth)
+
+        for size in AppTextSize.allCases {
+            let wide = BookingLedgerColumns(width: 850, scale: size.scale)
+            XCTAssertFalse(wide.stacksCategory)
+            XCTAssertEqual(wide.standardCategoryWidth, wide.categoryWidth)
+            XCTAssertEqual(wide.detailInset, (20 + 36) * size.scale + 16, accuracy: 0.01)
+        }
+    }
+
+    func testCompactDoesNotRepeatTypeFromVisiblePurposeOrTitle() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var booking = try XCTUnwrap(model.bookings.first)
+        booking.merchant.name = "Fiktive Gärtnerei"
+        booking.paymentMethod = "Karte"
+        XCTAssertTrue(BookingInlineDetails.compactShowsType(for: booking, purpose: "KARTE girocard"))
+        XCTAssertFalse(BookingInlineDetails.compactShowsType(for: booking, purpose: "Kartenzahlung"))
+        XCTAssertFalse(BookingInlineDetails.compactShowsType(for: booking, purpose: ""))
+        booking.merchant.name = ""
+        booking.paymentMethod = ""
+        booking.bookingText = "Lastschrift"
+        XCTAssertTrue(BookingInlineDetails.compactShowsType(for: booking, purpose: "Rechnung"))
+    }
+
     func testCompactDetailsStartAtTheCollapsedMerchantColumn() {
         for size in AppTextSize.allCases {
             let scale = size.scale
-            let merchantStart = 80 * scale + 8 + 26 * scale + 8
+            let merchantStart = (20 + 80 + 26) * scale + 3 * 8
             XCTAssertEqual(CompactBookingColumns.textInset(scale: scale), merchantStart, accuracy: 0.01)
         }
     }
 
     func testCompactColumnsGiveUpOptionalWidthsBeforeTheAmount() {
         let scale = AppTextSize.larger.scale
-        let narrow = CompactBookingColumns(width: 560, scale: scale, hasBalance: true)
-        XCTAssertFalse(narrow.showsBalance)
-        XCTAssertFalse(narrow.showsCategory)
-        XCTAssertEqual(narrow.merchantMinimum, 0)
+        let tiny = CompactBookingColumns(width: 520, scale: scale, hasBalance: true)
+        XCTAssertFalse(tiny.showsBalance)
+        XCTAssertFalse(tiny.showsCategory)
+        XCTAssertTrue(tiny.packsTrailingColumns)
 
-        let medium = CompactBookingColumns(width: 670, scale: scale, hasBalance: true)
-        XCTAssertTrue(medium.showsBalance)
-        XCTAssertFalse(medium.showsCategory)
-        XCTAssertGreaterThan(medium.merchantMinimum, 0)
+        for width in [560, 670, 700] {
+            let columns = CompactBookingColumns(width: CGFloat(width), scale: scale, hasBalance: true)
+            XCTAssertTrue(columns.showsCategory)
+            XCTAssertFalse(columns.packsTrailingColumns)
+            XCTAssertEqual(columns.categoryWidth, 24 * scale, accuracy: 0.01)
+            XCTAssertGreaterThanOrEqual(columns.merchantMinimum, 48 * scale)
+            XCTAssertEqual(columns.showsBalance, width == 700)
+        }
 
         let wide = CompactBookingColumns(width: 850, scale: scale, hasBalance: true)
         XCTAssertTrue(wide.showsBalance)
@@ -110,6 +163,106 @@ final class BookingDensityTests: XCTestCase {
         let withoutBalance = CompactBookingColumns(width: 850, scale: scale, hasBalance: false)
         XCTAssertFalse(withoutBalance.showsBalance)
         XCTAssertTrue(withoutBalance.showsCategory)
+    }
+
+    func testCompactCategoryChipsKeepOneHeightWithAndWithoutText() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var booking = try XCTUnwrap(model.bookings.first)
+        for size in AppTextSize.allCases {
+            for (name, symbol) in [("Wohnen", "house"), ("Lebensmittel und Getränke", "cart"), ("", "")] {
+                booking.categoryName = name
+                booking.categorySymbol = symbol
+                for iconOnly in [true, false] {
+                    let chip = BookingCategoryLabel(booking: booking, asTag: true, onSelection: iconOnly,
+                                                    iconOnly: iconOnly, compactScale: size.scale)
+                        .environment(model).appTextSize(size).fixedSize()
+                    let measured = NSHostingView(rootView: chip).fittingSize
+                    XCTAssertEqual(measured.height, 20 * size.scale, accuracy: 1)
+                    if iconOnly {
+                        XCTAssertEqual(measured.width, 24 * size.scale, accuracy: 1)
+                    } else {
+                        XCTAssertGreaterThan(measured.width, 24 * size.scale)
+                    }
+                }
+            }
+        }
+    }
+
+    func testCompactCategoryKeepsItsSlotBeforePurposeAndBalance() throws {
+        for size in AppTextSize.allCases {
+            let scale = size.scale
+            let columns = CompactBookingColumns(width: 1080, scale: scale, hasBalance: true)
+            XCTAssertTrue(columns.showsBalance)
+            XCTAssertEqual(columns.categoryWidth, 136 * scale, accuracy: 0.01)
+            let purpose = try XCTUnwrap(columns.purposeWidth(includesCategory: true))
+            XCTAssertGreaterThanOrEqual(purpose, 80 * scale)
+            let hidden = try XCTUnwrap(columns.purposeWidth(includesCategory: false))
+            XCTAssertGreaterThan(hidden, purpose)
+        }
+        let narrow = CompactBookingColumns(width: 650, scale: 1, hasBalance: true)
+        XCTAssertTrue(narrow.showsCategory)
+        XCTAssertNil(narrow.purposeWidth(includesCategory: true))
+        let unknown = CompactBookingColumns(width: .infinity, scale: 1, hasBalance: false)
+        XCTAssertNil(unknown.purposeWidth(includesCategory: true))
+    }
+
+    func testCompactLongCategoryUsesPurposeSpaceBeforeFallingBackToSymbol() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })
+        booking.categorySymbol = "house"
+        model.selectedBookingID = nil
+
+        // Compare the rendered row with only one field changed. This exercises the
+        // actual chip and its fallback, including padding, rather than a width estimate.
+        func pixels(_ category: String, _ purpose: String) throws -> Data {
+            booking.categoryName = category
+            booking.cleanPurpose = purpose
+            let row = BookingRow(booking: booking, hasRunningBalanceColumn: true)
+                .environment(model).environment(\.bookingDensity, .compact)
+                .environment(\.compactBookingWidth, 1080).appTextSize(.standard).frame(width: 1080)
+            let image = try XCTUnwrap(ImageRenderer(content: row).cgImage)
+            return try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        }
+
+        // At 1080 pt the category starts with 136 pt and shares 377 pt with the purpose.
+        let medium = "Wohnen, Energie und Versicherungen"
+        let long = String(repeating: "W", count: 30)
+        let oversized = long + long
+        let first = "Gartenarbeiten auf dem Grundstück"
+        let second = "Rechnung für die neue Heizung"
+        XCTAssertNotEqual(try pixels(medium, first), try pixels(medium + " A", first))
+        XCTAssertNotEqual(try pixels(medium, first), try pixels(medium, second))
+        XCTAssertNotEqual(try pixels(long, first), try pixels(long + " A", first))
+        XCTAssertEqual(try pixels(long, first), try pixels(long, second))
+        XCTAssertEqual(try pixels(oversized, first), try pixels(oversized + " A", first))
+    }
+
+    func testCompactMerchantRemainsReadableWithReceiptAtMinimumWindowWidth() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var booking = try XCTUnwrap(model.bookings.first { !$0.isPending && $0.splitCount == 0 })
+        booking.amountCents = -4_782
+        booking.shownCents = nil
+        booking.documentCount = 1
+        booking.note = ""
+        booking.tags = []
+        model.selectedBookingID = nil
+
+        // Crop after the signet. Changing only the last letter must change the name,
+        // even in the narrower account card in New Bookings with the inspector open.
+        func namePixels(_ name: String, width: CGFloat) throws -> Data {
+            booking.merchant.name = name
+            let row = BookingRow(booking: booking)
+                .environment(model).environment(\.bookingDensity, .compact)
+                .environment(\.compactBookingWidth, width).appTextSize(.larger).frame(width: width)
+            let image = try XCTUnwrap(ImageRenderer(content: row).cgImage)
+            let start = ViewLayout.streamRowInset + CompactBookingColumns.textInset(scale: AppTextSize.larger.scale)
+            let crop = try XCTUnwrap(image.cropping(to: CGRect(x: start, y: 0, width: 65, height: CGFloat(image.height))))
+            return try XCTUnwrap(NSBitmapImageRep(cgImage: crop).representation(using: .png, properties: [:]))
+        }
+
+        for width: CGFloat in [452, 484] {
+            XCTAssertNotEqual(try namePixels("REWE", width: width), try namePixels("REWX", width: width))
+        }
     }
 
     func testCompactBalanceFallbackLeavesTheBookedAmountVisible() throws {
@@ -122,9 +275,8 @@ final class BookingDensityTests: XCTestCase {
         booking.shownCents = nil
         booking.amountCents = 12_345
         model.selectedBookingID = booking.id
-        let balance = RunningBalance(cents: 23_456, currency: booking.currency)
-
-        func trailingPixels(width: CGFloat, showsBalance: Bool) throws -> Data {
+        func trailingPixels(width: CGFloat, showsBalance: Bool, cents: Int64 = 23_456) throws -> Data {
+            let balance = RunningBalance(cents: cents, currency: booking.currency)
             let row = BookingRow(booking: booking, balance: showsBalance ? balance : nil,
                                  hasRunningBalanceColumn: showsBalance)
                 .environment(model).listSettingsEnvironment().defaultAppStorage(defaults)
@@ -136,7 +288,9 @@ final class BookingDensityTests: XCTestCase {
 
         let narrowAmount = try trailingPixels(width: 560, showsBalance: false)
         XCTAssertEqual(try trailingPixels(width: 560, showsBalance: true), narrowAmount)
-        XCTAssertNotEqual(try trailingPixels(width: 850, showsBalance: true), try trailingPixels(width: 850, showsBalance: false))
+        let wide = try trailingPixels(width: 850, showsBalance: true)
+        XCTAssertNotEqual(wide, try trailingPixels(width: 850, showsBalance: false))
+        XCTAssertNotEqual(wide, try trailingPixels(width: 850, showsBalance: true, cents: 98_765))
         booking.amountCents = 0
         XCTAssertNotEqual(try trailingPixels(width: 560, showsBalance: true), narrowAmount)
     }
@@ -199,6 +353,8 @@ final class BookingDensityTests: XCTestCase {
         XCTAssertEqual(fields.first { $0.id == "note" }?.value, booking.note)
         XCTAssertNotNil(fields.first { $0.id == "valueDate" }, "Value date is useful even when equal to the booking date")
         XCTAssertNotNil(fields.first { $0.id == "type" })
+        let remaining = BookingInlineDetails.fields(for: booking, typeInSummary: true)
+        XCTAssertEqual(remaining.map(\.id), fields.filter { $0.id != "type" }.map(\.id))
         XCTAssertNil(fields.first { $0.id == "bookingText" })
         XCTAssertNil(fields.first { $0.id == "iban" })
         XCTAssertTrue(fields.allSatisfy { !$0.value.isEmpty })
@@ -289,11 +445,19 @@ final class BookingDensityTests: XCTestCase {
                     defaults.set(density.rawValue, forKey: BookingDensity.defaultsKey)
                     let row = BookingRow(booking: booking)
                         .environment(model).listSettingsEnvironment().defaultAppStorage(defaults)
+                        .environment(\.compactBookingWidth, density == .compact ? .infinity : width)
                         .appTextSize(size).frame(width: width)
                     let renderer = ImageRenderer(content: row)
                     let image = try XCTUnwrap(renderer.cgImage)
                     XCTAssertEqual(image.width, Int(width))
                     heights.append(image.height)
+                    if density != .compact {
+                        model.selectedBookingID = booking.id
+                        let selected = ImageRenderer(content: row)
+                        XCTAssertEqual(try XCTUnwrap(selected.cgImage).height, image.height,
+                                       "Selection must not move the following rows")
+                        model.selectedBookingID = nil
+                    }
                     if let directory = ProcessInfo.processInfo.environment["GIROCRAB_DENSITY_SHOTS"] {
                         let bitmap = NSBitmapImageRep(cgImage: image)
                         let url = URL(fileURLWithPath: directory).appendingPathComponent("row-\(density.rawValue)-\(Int(width))-\(size.rawValue).png")

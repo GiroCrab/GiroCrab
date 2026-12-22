@@ -128,7 +128,7 @@ impl Vault {
     }
 
     /// Re-evaluates automatic assignments previously made by the edited rule.
-    fn refresh_rule_categories(
+    pub(crate) fn refresh_rule_categories(
         conn: &Connection,
         rules: &[Rule],
         rule_id: i64,
@@ -468,6 +468,67 @@ impl Vault {
         }
         tx.commit()?;
         Ok(changed.len() as u32)
+    }
+
+    /// The bookings `rule_id` matches that `apply_rule` leaves alone, by reason (#2376), so the
+    /// editor can say why nothing changed. Call it when `apply_rule` changed nothing: after a
+    /// change, the bookings it just assigned count as "already applied". Tag-only rules have
+    /// no category to withhold, so they skip nothing.
+    pub fn rule_skipped_matches(
+        &self,
+        rule_id: i64,
+        only_uncategorized: bool,
+    ) -> Result<RuleSkips, CoreError> {
+        let db = self.db()?;
+        let rules = Self::load_rules(&db)?;
+        let mut skips = RuleSkips::default();
+        let Some(index) = rules
+            .iter()
+            .position(|rule| rule.id == rule_id && rule.enabled)
+        else {
+            return Ok(skips);
+        };
+        let category_id = rules[index].category_id;
+        if category_id == 0 {
+            return Ok(skips);
+        }
+        let set = RuleSet::new(vec![rules[index].clone()])?;
+        let higher_priority = RuleSet::new(
+            rules
+                .into_iter()
+                .take(index)
+                .filter(|rule| rule.enabled && rule.category_id != 0)
+                .collect(),
+        )?;
+        let mut stmt = db.prepare(&format!(
+            "SELECT {}, a.archived_unix IS NOT NULL AS skip_archived,
+                    t.category_id AS skip_category, t.rule_id AS skip_rule,
+                    EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id) AS skip_split
+             FROM transactions t JOIN accounts a ON a.id = t.account_id
+             WHERE {LIVE_BOOKINGS_SQL}",
+            RuleRow::COLUMNS
+        ))?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let input = RuleRow::borrowed_input(row)?;
+            if set.categorise(&input).is_none() {
+                continue;
+            }
+            let category: Option<i64> = row.get("skip_category")?;
+            let by_rule: Option<i64> = row.get("skip_rule")?;
+            if row.get::<_, bool>("skip_archived")? {
+                skips.archived_account += 1;
+            } else if row.get::<_, bool>("skip_split")? {
+                skips.split += 1;
+            } else if category == Some(category_id) && by_rule == Some(rule_id) {
+                skips.already_applied += 1;
+            } else if only_uncategorized && category.is_some() {
+                skips.already_categorized += 1;
+            } else if higher_priority.categorise(&input).is_some() {
+                skips.higher_priority += 1;
+            }
+        }
+        Ok(skips)
     }
 
     /// Runs all rules. `only_uncategorized = false` also re-evaluates
@@ -879,6 +940,81 @@ mod apply_rules_to_tests {
 #[cfg(test)]
 mod apply_rule_tests {
     use super::*;
+
+    /// "Keine Buchungen geändert" while the preview lists hits (#2376): the editor can name why.
+    /// Every hit is either changed by `apply_rule` or counted under one reason.
+    #[test]
+    fn names_why_a_matching_booking_is_left_alone() {
+        let dir = crate::test_support::TempDir::new("girocrab-rule-skips");
+        let vault = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        vault
+            .db()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO account_groups(name) VALUES ('G');
+             INSERT INTO accounts(group_id, external_ref, name) VALUES (1, 'A1', 'Konto');
+             INSERT INTO accounts(group_id, external_ref, name, archived_unix) VALUES (1, 'A2', 'Alt', 1700000000);
+             INSERT INTO categories(name) VALUES ('Neue Kategorie'), ('Bestehende Kategorie');
+             INSERT INTO rules(name, category_id, field, match_kind, pattern, priority, enabled)
+             VALUES ('Higher priority', 2, 'any', 'keyword', 'Priority', 10, 1),
+                    ('Selected', 1, 'any', 'keyword', 'Demo', 20, 1);
+             INSERT INTO transactions(account_id, external_id, booking_date, amount_cents,
+                                      counterparty, category_id, category_source, rule_id)
+             VALUES (2, 'archived', '2026-01-02', -100, 'Demo Archived', NULL, 'none', NULL),
+                    (1, 'split', '2026-01-02', -100, 'Demo Split', NULL, 'none', NULL),
+                    (1, 'same', '2026-01-02', -100, 'Demo Same', 1, 'rule', 2),
+                    (1, 'manual', '2026-01-02', -100, 'Demo Manual', 2, 'manual', NULL),
+                    (1, 'higher', '2026-01-02', -100, 'Demo Priority', NULL, 'none', NULL),
+                    (1, 'free', '2026-01-02', -100, 'Demo Free', NULL, 'none', NULL),
+                    (1, 'unmatched', '2026-01-02', -100, 'Other', NULL, 'none', NULL);
+             INSERT INTO transaction_splits(transaction_id, category_id, amount_cents, uuid, position)
+             VALUES (2, 2, -100, '00000000-0000-4000-8000-000000000001', 0);",
+            )
+            .unwrap();
+
+        // all six hits: two change (manual, free), four stay
+        let all = vault.rule_skipped_matches(2, false).unwrap();
+        assert_eq!(
+            all,
+            RuleSkips {
+                archived_account: 1,
+                split: 1,
+                already_applied: 1,
+                already_categorized: 0,
+                higher_priority: 1
+            }
+        );
+        // only uncategorised: the manual one stays, too
+        let uncategorized = vault.rule_skipped_matches(2, true).unwrap();
+        assert_eq!(
+            uncategorized,
+            RuleSkips {
+                already_categorized: 1,
+                ..all.clone()
+            }
+        );
+        assert_eq!(vault.apply_rule(2, true).unwrap(), 1);
+        assert_eq!(vault.apply_rule(2, false).unwrap(), 1);
+        // nothing left to change: the same four, and the two just applied count as applied
+        assert_eq!(vault.apply_rule(2, false).unwrap(), 0);
+        let after = vault.rule_skipped_matches(2, false).unwrap();
+        assert_eq!(
+            after,
+            RuleSkips {
+                already_applied: 3,
+                ..all
+            }
+        );
+        // an unknown or switched-off rule skips nothing
+        assert_eq!(
+            vault.rule_skipped_matches(99, false).unwrap(),
+            RuleSkips::default()
+        );
+    }
 
     #[test]
     fn applies_one_rule_with_scope_and_precedence() {

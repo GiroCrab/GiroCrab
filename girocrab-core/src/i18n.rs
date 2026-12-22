@@ -248,6 +248,12 @@ fn default_name_en(de: &str) -> Option<&'static str> {
 /// English text for a German source string; `None` = no translation.
 fn english(de: &str) -> Option<&'static str> {
     Some(match de {
+        "Die ISIN ist ungültig (Prüfziffer stimmt nicht)." => {
+            "The ISIN is invalid (check digit does not match)."
+        }
+        "Das Tickersymbol darf höchstens 20 Zeichen haben: Buchstaben, Ziffern und . - _ ^ =" => {
+            "The ticker symbol may have at most 20 characters: letters, digits and . - _ ^ ="
+        }
         "Bitte das bestehende Advanzia-Konto einmalig für diesen Zugang bestätigen." => {
             "Please confirm the existing Advanzia account once for this connection."
         }
@@ -375,6 +381,15 @@ fn english(de: &str) -> Option<&'static str> {
         "Ungültiges Datum: {0}" => "Invalid date: {0}",
         "Die Bank lieferte die Daueraufträge nicht vollständig (zu viele Seiten)." => {
             "The bank did not return the standing orders completely (too many pages)."
+        }
+        "{0}: Daueraufträge – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Daueraufträge bleiben unverändert." => {
+            "{0}: standing orders – The bank did not allow this request ({1}). The stored standing orders stay as they are."
+        }
+        "Die Bank lieferte die Terminüberweisungen nicht vollständig (zu viele Seiten)." => {
+            "The bank did not return the scheduled transfers completely (too many pages)."
+        }
+        "{0}: Terminüberweisungen – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Terminüberweisungen bleiben unverändert." => {
+            "{0}: scheduled transfers – The bank did not allow this request ({1}). The stored scheduled transfers stay as they are."
         }
         "{0} von {1} Aufträgen der Bank konnten nicht gelesen werden." => {
             "{0} of {1} orders from the bank could not be read."
@@ -866,6 +881,7 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Die Datei enthält keine Mandate." => "The file contains no mandates.",
         "{0}: Daueraufträge – {1}" => "{0}: standing orders – {1}",
+        "{0}: Terminüberweisungen – {1}" => "{0}: scheduled transfers – {1}",
         "Sammelüberweisungen sind nur für FinTS-Konten möglich." => {
             "Batch transfers are only possible for FinTS accounts."
         }
@@ -1035,6 +1051,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Kartenumsätze" => "card transactions",
         "Depotbestand" => "holdings",
         "Daueraufträge" => "standing orders",
+        "Terminüberweisungen" => "scheduled transfers",
         "Kontoauszüge" => "statements",
         "diesen Auftrag" => "this order",
         "Die TAN-Eingabe für {0} wurde übersprungen." => "The TAN for {0} was skipped.",
@@ -1516,6 +1533,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Mit echtem Konto getestet: Girokonto, Gemeinschaftskonto und Tagesgeld-Pocket (auch ohne eigene IBAN); Abruf ohne TAN, Zustimmung 180 Tage." => {
             "Tested with a real account: current account, joint account and savings Pocket (also without its own IBAN); syncs without a TAN, consent 180 days."
         }
+        "Bei PayPal über PSD2 können Aufladungen vom Bankkonto und Verwendungszwecke fehlen. Manche Gebühren sind im Zahlungsbetrag enthalten und werden nicht separat ausgewiesen." => {
+            "When using PayPal via PSD2, bank account top-ups and payment references may be missing. Some fees are included in the payment amount and are not listed separately."
+        }
         "Das ist eine Sandbox-Anwendung. Für echte Konten auf enablebanking.com eine Anwendung mit „Production“ registrieren." => {
             "This is a sandbox application. For real accounts, register an application with “Production” on enablebanking.com."
         }
@@ -1530,6 +1550,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Enable Banking kennt diese Kombination aus Application-ID und Schlüssel nicht. Bitte die .pem-Datei der Anwendung wählen." => {
             "Enable Banking doesn’t recognise this combination of application ID and key. Please choose the application’s .pem file."
+        }
+        "Enable Banking: Unerwartete Antwort auf die Umsatzabfrage." => {
+            "Enable Banking: Unexpected response to the transactions request."
         }
         "Automatischer PSD2-Abruf (Stunden)" => "Automatic PSD2 sync (hours)",
         "Solange GiroCrab läuft, werden PSD2-Bankzugänge (Enable Banking) alle N Stunden ohne TAN abgerufen, solange die Zustimmung gilt. Banken erlauben meist nur 4 Abrufe pro Tag. 0 = aus." => {
@@ -1770,6 +1793,12 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Go & Grow: Unvollständige Buchung in der Antwort. Es wurden keine Daten übernommen." => {
             "Go & Grow: Incomplete booking in the response. No data was taken over."
+        }
+        "Go & Grow: Die Konten in der Antwort lassen sich nicht eindeutig unterscheiden. Es wurden keine Daten übernommen." => {
+            "Go & Grow: The accounts in the response cannot be told apart. No data was taken over."
+        }
+        "Go & Grow: Die Umsätze ließen sich keinem der Konten zuordnen und wurden nicht übernommen. Die Kontostände sind aktuell." => {
+            "Go & Grow: The bookings could not be assigned to one of the accounts and were not taken over. The balances are up to date."
         }
         "Go & Grow (ehemals Bondora): Saldo und Umsätze. Die Schnittstelle liefert nur die letzten zehn Buchungen (Zinsen, Ein- und Auszahlungen); ältere lassen sich nur per Import übernehmen. Darum abrufen, bevor mehr als zehn neue Buchungen anfallen – bei täglichen Zinsen ohne weitere Buchungen also spätestens alle zehn Tage. Inoffiziell: nutzt die Schnittstelle der Web-App, Änderungen sind möglich." => {
             "Go & Grow (formerly Bondora): balance and bookings. The interface delivers only the latest ten bookings (interest, deposits and withdrawals); older ones can only be added by an import. Sync before more than ten new bookings accumulate – with daily interest and no other bookings, at least every ten days. Unofficial: uses the web app's interface, changes are possible."
@@ -2170,6 +2199,12 @@ fn english(de: &str) -> Option<&'static str> {
         }
         // ------------------------------------------------------------ importers/portal_import.rs
         "Keine Umsätze erkannt." => "No transactions found.",
+        "Kartenzuordnung nicht eindeutig. Keine Daten übernommen." => {
+            "The card could not be identified unambiguously. No data was imported."
+        }
+        "Kein eindeutiges aktives Konto für diese Karte. Bitte zuerst die Umsätze der Karte übernehmen." => {
+            "No unique active account for this card. Please import the card's transactions first."
+        }
         // ------------------------------------------------------------ vault/backup.rs
         "Falsches Passwort oder keine GiroCrab-Sicherung." => {
             "Wrong password or not a GiroCrab backup."
@@ -2311,8 +2346,41 @@ fn english(de: &str) -> Option<&'static str> {
         "An einem Tag ist nur ein Tilgungswechsel möglich." => {
             "Only one repayment change is possible on a day."
         }
+        "Die Zinsbindung muss an einem Ratentag enden." => {
+            "The fixed rate must end on a payment day."
+        }
+        "Ungültiger Beginn eines Anschlussvertrags." => "Invalid start of a follow-up contract.",
+        "Ein Anschlussvertrag nach einem variablen Zins braucht einen Beginn." => {
+            "A follow-up contract after a variable rate needs a start day."
+        }
+        "Ein Anschlussvertrag muss nach dem Beginn des vorherigen Vertrags und darf nicht vor dem Ende seiner Zinsbindung beginnen." => {
+            "A follow-up contract must start after the previous contract's start and not before its fixed rate ends."
+        }
+        "Die Zinsbindung eines Anschlussvertrags muss nach seinem Beginn enden." => {
+            "The fixed rate of a follow-up contract must end after its start."
+        }
+        "Ein Anschlussvertrag braucht eine Rate oder einen Tilgungssatz bis 30 %." => {
+            "A follow-up contract needs a payment or a repayment rate up to 30 %."
+        }
+        "Eine Aufstockung nach vollständiger Tilgung ist nicht möglich." => {
+            "An increase after the loan is fully repaid is not possible."
+        }
         "Die Zinsbindung darf nicht vor dem Start enden." => {
             "The fixed rate can't end before the start."
+        }
+        // ---------------------------------------------- savings.rs (#1785)
+        "Der Zinssatz muss zwischen 0 und 100 % liegen." => {
+            "The interest rate must be between 0 and 100 %."
+        }
+        "Ungültiges Startdatum." => "Invalid start date.",
+        "Zinskonto {0}" => "savings account {0}",
+        "Zinsen lassen sich nur für eigene Tagesgeldkonten ohne Bankanbindung einrichten." => {
+            "Interest can only be set up for your own savings accounts without a bank connection."
+        }
+        "Zinsgutschrift" => "Interest credit",
+        "Zinsen auf das Guthaben" => "Interest on the balance",
+        "Das Datum einer Zinsgutschrift lässt sich nicht ändern." => {
+            "The date of an interest credit can't be changed."
         }
         "Darlehen {0}" => "loan {0}",
         "Teilbuchung {0}" => "split part {0}",
@@ -2322,6 +2390,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Der Zinssatz eines manuellen Darlehens steht in dessen Einstellungen." => {
             "The interest rate of a manual loan is kept in its settings."
+        }
+        "Der Suchausdruck eines manuellen Darlehens steht in dessen Einstellungen." => {
+            "The search expression of a manual loan is kept in its settings."
         }
         "Der Tilgungssatz darf höchstens 30 % betragen und nicht negativ sein." => {
             "The repayment rate can be at most 30 % and can't be negative."
@@ -2445,6 +2516,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Diese Erstattungszuordnung ist nicht möglich." => {
             "This refund assignment is not possible."
+        }
+        "Mehrere Buchungen lassen sich nur gemeinsam zuordnen, wenn alle Ausgaben oder alle Eingänge in derselben Währung sind und keine aufgeteilt ist." => {
+            "Several bookings can only be assigned together if they are all expenses or all incomes in the same currency and none is split."
         }
         "Die Teilbuchung existiert nicht oder wurde mehrfach angegeben." => {
             "The split part does not exist or was specified more than once."
@@ -2576,6 +2650,50 @@ fn english(de: &str) -> Option<&'static str> {
         "Optional: Adresse eines eigenen Esplora- oder mempool-Servers (z. B. https://node.local/api) für alle Bitcoin-Wallets. Leer = mempool.space. http ist nur im eigenen Netz erlaubt." => {
             "Optional: address of your own Esplora or mempool server (e.g. https://node.local/api) for all Bitcoin wallets. Empty = mempool.space. http is only allowed on your own network."
         }
+        "Bitte mindestens eine Ethereum-Adresse (0x…) eintragen." => {
+            "Please enter at least one Ethereum address (0x…)."
+        }
+        "Das ist ein privater Schlüssel. Bitte nur öffentliche Ethereum-Adressen (0x gefolgt von 40 Zeichen) eintragen." => {
+            "This is a private key. Please enter only public Ethereum addresses (0x followed by 40 characters)."
+        }
+        "Das sind Wiederherstellungswörter. Bitte niemals eingeben, sondern nur öffentliche Ethereum-Adressen (0x…)." => {
+            "These are recovery words. Never enter them; enter only public Ethereum addresses (0x…)."
+        }
+        "Eine Ethereum-Adresse ist ungültig. Erwartet wird 0x gefolgt von 40 Zeichen (0–9, a–f), mehrere getrennt durch Komma oder Zeilenumbruch." => {
+            "An Ethereum address is invalid. Expected is 0x followed by 40 characters (0–9, a–f), several separated by comma or line break."
+        }
+        "Es sind höchstens 50 Ethereum-Adressen je Zugang möglich." => {
+            "At most 50 Ethereum addresses are possible per login."
+        }
+        "Die Adresse des Ethereum-Servers ist ungültig. Erwartet wird z. B. https://node.local:8545." => {
+            "The Ethereum server address is invalid. Expected is e.g. https://node.local:8545."
+        }
+        "Der Ethereum-Server hat unerwartet geantwortet." => {
+            "The Ethereum server sent an unexpected answer."
+        }
+        "Der Ethereum-Server hat die Anfrage abgelehnt" => {
+            "The Ethereum server refused the request"
+        }
+        "Der Ethereum-Server gehört nicht zum Ethereum-Mainnet. Bitte die Adresse des Servers prüfen." => {
+            "The Ethereum server is not on the Ethereum mainnet. Please check the server address."
+        }
+        "Der aktuelle Ethereum-Kurs ist nicht verfügbar." => {
+            "The current Ethereum price is not available."
+        }
+        "Ethereum-Adressen (nur lesen, Guthaben in ETH)" => {
+            "Ethereum addresses (read-only, balance in ETH)"
+        }
+        "Öffentliche Ethereum-Adressen (0x…, mehrere durch Komma getrennt)" => {
+            "Public Ethereum addresses (0x…, several separated by commas)"
+        }
+        "Nur lesen: Für jede öffentliche Adresse entsteht ein Depot mit dem ETH-Guthaben; damit lässt sich nichts ausgeben. Das Guthaben kommt von PublicNode oder einem eigenen Ethereum-Knoten (Einstellungen der Verbindung); dieser Server sieht die Adressen. Der Euro-Kurs kommt von der Kursquelle für Krypto-Bestände. Umsätze und Token (ERC-20) werden nicht abgerufen. Niemals den privaten Schlüssel oder die Wiederherstellungswörter eingeben." => {
+            "Read-only: each public address becomes a depot with its ETH balance; nothing can be spent with it. The balance comes from PublicNode or your own Ethereum node (connection settings); this server sees the addresses. The euro price comes from the price source for crypto holdings. Transactions and tokens (ERC-20) are not fetched. Never enter the private key or the recovery words."
+        }
+        "Ethereum" => "Ethereum",
+        "Eigener Ethereum-Server (JSON-RPC)" => "Own Ethereum server (JSON-RPC)",
+        "Optional: Adresse eines eigenen Ethereum-Knotens (z. B. http://node.local:8545) für alle Ethereum-Adressen. Leer = PublicNode. http ist nur im eigenen Netz erlaubt." => {
+            "Optional: address of your own Ethereum node (e.g. http://node.local:8545) for all Ethereum addresses. Empty = PublicNode. http is only allowed on your own network."
+        }
         "Bitcoin Core" => "Bitcoin Core",
         "comdirect Client-Secret" => "comdirect client secret",
         "Wird beim Freischalten des API-Zugangs einmalig angezeigt." => {
@@ -2587,6 +2705,12 @@ fn english(de: &str) -> Option<&'static str> {
             "Create a REST app on developer.paypal.com with “Transaction Search” enabled."
         }
         "Secret derselben REST-App." => "Secret of the same REST app.",
+        "PayPal hat „Transaction Search“ für diese App noch nicht freigegeben. Prüfe den Haken unter {0} und speichere; sonst später noch einmal abrufen." => {
+            "PayPal has not yet granted “Transaction Search” to this app. Check the box under {0} and save; otherwise fetch again later."
+        }
+        " Das alte Zugriffsrecht konnte nicht abgemeldet werden." => {
+            " The old access token could not be revoked."
+        }
         "PayPal API-Benutzername" => "PayPal API username",
         "Nur für den Abruf per API-Signatur (klassische NVP-API): PayPal › Kontoeinstellungen › API-Zugriff." => {
             "Only for fetching via API signature (classic NVP API): PayPal › Account settings › API access."
@@ -2681,8 +2805,6 @@ fn english(de: &str) -> Option<&'static str> {
         "PayPal" => "PayPal",
         "Enable Banking (PSD2)" => "Enable Banking (PSD2)",
         // ------------------------------------------------------------ merchants.rs (payment method labels, asset classes)
-        "Saveback" => "Saveback",
-        "Round up" => "Round up",
         "Sparplan" => "Savings plan",
         "Zinsen" => "Interest",
         "Dauerauftrag" => "Standing order",
@@ -2697,6 +2819,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Überweisung" => "Transfer",
         "Buchung" => "Transaction",
         "Ordner nicht gefunden: {0}" => "Folder not found: {0}",
+        "Nicht alle Dokumente konnten in den Ordner gesichert werden ({0} von {1}): {2}" => {
+            "Not all documents could be copied to the folder ({0} of {1}): {2}"
+        }
         "Ohne Konto" => "No account",
         "Bitte mindestens ein Datum angeben (z. B. 15.03.)." => {
             "Please enter at least one date (e.g. 15.03.)."

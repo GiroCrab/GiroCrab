@@ -7,7 +7,11 @@ struct BookingInlineDetails: View {
     let booking: Booking
     var showsCategoryDropdown = false
     var categoryInSummary = false
+    var typeInSummary = false
+    var merchantIndent: CGFloat = 0
+    var hasPurpose = false
     var onTextSingleClick: (() -> Void)?
+    @Environment(\.onSelectedBookingRow) private var onSelection
     @Environment(\.textScale) private var textScale
 
     struct Field: Identifiable {
@@ -17,7 +21,34 @@ struct BookingInlineDetails: View {
         let redaction: ReportRedaction
     }
 
-    static func fields(for booking: Booking, includesUncategorized: Bool = false, categoryInSummary: Bool = false) -> [Field] {
+    // A compact row keeps the full narrative below the title. Do not repeat its
+    // opening payment method or the fallback title as a separate detail.
+    static func compactShowsType(for booking: Booking, purpose: String) -> Bool {
+        let type = booking.paymentMethod.isEmpty ? booking.bookingText : booking.paymentMethod
+        let title = booking.merchant.name.isEmpty ? booking.bookingText : booking.merchant.name
+        return type.caseInsensitiveCompare(title) == .orderedSame || typePrefix(type, in: purpose) != nil
+    }
+
+    private static func typePrefix(_ type: String, in purpose: String) -> Range<String.Index>? {
+        guard !type.isEmpty, let prefix = purpose.range(of: type, options: [.anchored, .caseInsensitive]),
+              prefix.upperBound == purpose.endIndex || purpose[prefix.upperBound].isWhitespace else { return nil }
+        return prefix
+    }
+
+    // Keep a short payment qualifier in the type column. Longer narratives retain
+    // their full-width, selectable purpose line and need no repeated type.
+    static func ledgerDetails(type: String, purpose: String) -> (type: String, purpose: String) {
+        guard let prefix = typePrefix(type, in: purpose) else { return (type, purpose) }
+        let rest = purpose[prefix.upperBound...]
+        guard let first = rest.first else { return (type, "") }
+        if first == " ", !rest.dropFirst().contains(where: { $0.isWhitespace }), purpose.count < 25 {
+            return (purpose, "")
+        }
+        return ("", purpose)
+    }
+
+    static func fields(for booking: Booking, includesUncategorized: Bool = false, categoryInSummary: Bool = false,
+                       typeInSummary: Bool = false) -> [Field] {
         var result: [Field] = []
         func add(_ id: String, _ title: String, _ raw: String, hides: ReportRedaction = .personal) {
             let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -37,7 +68,7 @@ struct BookingInlineDetails: View {
         add("tags", String(localized: "Tags"), booking.tags.map(\.name).joined(separator: ", "))
         add("note", String(localized: "Notiz"), booking.note)
         let transactionType = booking.paymentMethod.isEmpty ? booking.bookingText : booking.paymentMethod
-        add("type", String(localized: "Umsatzart"), transactionType)
+        if !typeInSummary { add("type", String(localized: "Umsatzart"), transactionType) }
         if booking.bookingText != title,
            booking.bookingText.caseInsensitiveCompare(transactionType) != .orderedSame,
            booking.bookingText != booking.cleanPurpose {
@@ -106,20 +137,24 @@ struct BookingInlineDetails: View {
 
     var body: some View {
         #if os(macOS)
-        let layout = BookingDetailFlow(horizontalSpacing: 20 * textScale, verticalSpacing: 4 * textScale)
+        let layout = BookingDetailFlow(horizontalSpacing: 20 * textScale, verticalSpacing: 4 * textScale,
+                                       merchantIndent: merchantIndent, hasPurpose: hasPurpose)
         #else
         let layout = BookingDetailGrid(minimumColumnWidth: 240 * textScale, horizontalSpacing: 20 * textScale, verticalSpacing: 4 * textScale)
         #endif
         layout {
             #if os(macOS)
-            ForEach(Self.fields(for: booking, includesUncategorized: showsCategoryDropdown, categoryInSummary: categoryInSummary)) { field in
+            if merchantIndent > 0 { BookingDetailFlow.lineSample }
+            ForEach(Self.fields(for: booking, includesUncategorized: showsCategoryDropdown, categoryInSummary: categoryInSummary,
+                                typeInSummary: typeInSummary)) { field in
                 if field.id == "category", showsCategoryDropdown {
-                    BookingCategoryLabel(booking: booking, showsPath: true)
+                    BookingCategoryLabel(booking: booking, showsPath: true, onSelection: onSelection)
                         .bookingNoteOccupied()
                 } else if field.id == "counterparty" {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text("\(field.title):")
                             .appFont(.callout, weight: .bold)
+                            .fixedSize(horizontal: true, vertical: false)
                             .foregroundStyle(RowText.secondary)
                         BookingRowText(field.value, wraps: true, onSingleClick: onTextSingleClick)
                             .fixedSize(horizontal: false, vertical: true)
@@ -151,30 +186,101 @@ struct BookingInlineDetails: View {
 struct BookingDetailFlow: Layout {
     let horizontalSpacing: CGFloat
     let verticalSpacing: CGFloat
+    var merchantIndent: CGFloat = 0
+    var hasPurpose = false
 
-    private func arrangement(width: CGFloat?, subviews: Subviews) -> (frames: [CGRect], size: CGSize) {
-        let availableWidth = width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? .infinity
+    // Only the expanded compact row supplies this first child. Two baselines
+    // give us the actual line advance at the current app text size.
+    @MainActor static var lineSample: some View {
+        Text(verbatim: "M\nM").appFont(.callout).fixedSize().hidden().accessibilityHidden(true)
+    }
+
+    struct Arrangement {
         var frames: [CGRect] = []
-        var lineEnd: CGFloat = 0
-        var lineTop: CGFloat = 0
-        var lineHeight: CGFloat = 0
-        var usedWidth: CGFloat = 0
-        for subview in subviews {
-            let ideal = subview.sizeThatFits(.unspecified)
-            let size = ideal.width > availableWidth
-                ? subview.sizeThatFits(ProposedViewSize(width: availableWidth, height: nil)) : ideal
-            var x = lineEnd == 0 ? 0 : lineEnd + horizontalSpacing
-            if x > 0, x + size.width > availableWidth {
-                x = 0
-                lineTop += lineHeight + verticalSpacing
-                lineHeight = 0
-            }
-            frames.append(CGRect(origin: CGPoint(x: x, y: lineTop), size: size))
-            lineEnd = x + size.width
-            lineHeight = max(lineHeight, size.height)
-            usedWidth = max(usedWidth, lineEnd)
+        var size: CGSize = .zero
+        var lines = 0
+    }
+
+    private func arrangement(width: CGFloat?, subviews: Subviews) -> Arrangement {
+        let compact = merchantIndent > 0
+        let fields = subviews.dropFirst(compact ? 1 : 0)
+        let sample = compact ? subviews.first?.dimensions(in: .unspecified) : nil
+        let advance = sample.map { $0[.lastTextBaseline] - $0[.firstTextBaseline] } ?? 0
+        let ideal = fields.map { $0.sizeThatFits(.unspecified) }
+        return arrangement(width: width, ideal: ideal, lineAdvance: advance,
+                           sampleHeight: sample?.height ?? 0) { index, width in
+            fields[fields.startIndex + index].sizeThatFits(ProposedViewSize(width: width, height: nil))
         }
-        return (frames, CGSize(width: availableWidth.isFinite ? availableWidth : usedWidth, height: lineTop + lineHeight))
+    }
+
+    func arrangement(width: CGFloat?, ideal: [CGSize], lineAdvance: CGFloat, sampleHeight: CGFloat,
+                     measure: (Int, CGFloat) -> CGSize) -> Arrangement {
+        let available = width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? .infinity
+        func flow(indent: CGFloat, top: CGFloat) -> Arrangement {
+            let room = max(0, available - indent)
+            var result = Arrangement()
+            var end: CGFloat = 0
+            var y = top
+            var height: CGFloat = 0
+            var rows: [[Int]] = [[]]
+            // Fields sharing a row occupy as many lines as the tallest field.
+            func lines() -> Int {
+                guard lineAdvance > 0 else { return 1 }
+                return max(1, 2 + Int(((height - sampleHeight) / lineAdvance).rounded()))
+            }
+            for (index, natural) in ideal.enumerated() {
+                let size = natural.width > room ? measure(index, room) : natural
+                var x = end == 0 ? 0 : end + horizontalSpacing
+                if x > 0, x + size.width > room {
+                    result.lines += lines()
+                    x = 0
+                    y += height + verticalSpacing
+                    height = 0
+                    rows.append([])
+                }
+                result.frames.append(CGRect(origin: CGPoint(x: indent + x, y: y), size: size))
+                rows[rows.count - 1].append(index)
+                end = x + size.width
+                height = max(height, size.height)
+                result.size.width = max(result.size.width, indent + end)
+            }
+            if !ideal.isEmpty { result.lines += lines() }
+            // Align the second field of consecutive multi-field rows only when
+            // every following field still fits at its original measured width.
+            var start = 0
+            while start < rows.count {
+                guard rows[start].count >= 2 else { start += 1; continue }
+                var endRow = start + 1
+                var column = result.frames[rows[start][1]].minX
+                while available.isFinite, endRow < rows.count, rows[endRow].count >= 2 {
+                    let candidate = max(column, result.frames[rows[endRow][1]].minX)
+                    let fits = rows[start...endRow].allSatisfy { row in
+                        result.frames[row.last!].maxX + candidate - result.frames[row[1]].minX <= available
+                    }
+                    guard fits else { break }
+                    column = candidate
+                    endRow += 1
+                }
+                if endRow - start >= 2 {
+                    for row in rows[start..<endRow] {
+                        let shift = column - result.frames[row[1]].minX
+                        for index in row.dropFirst() { result.frames[index].origin.x += shift }
+                    }
+                    start = endRow
+                } else {
+                    start += 1
+                }
+            }
+            if available.isFinite { result.size.width = available }
+            result.size.height = y + height
+            return result
+        }
+
+        // Always start at the merchant, even after a previous pass used the date.
+        let normal = flow(indent: merchantIndent, top: 0)
+        guard merchantIndent > 0, normal.lines >= 4, available.isFinite else { return normal }
+        let wide = flow(indent: 0, top: hasPurpose ? verticalSpacing : 0)
+        return wide.lines < normal.lines ? wide : normal
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -183,7 +289,10 @@ struct BookingDetailFlow: Layout {
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let result = arrangement(width: bounds.width, subviews: subviews)
-        for (subview, frame) in zip(subviews, result.frames) {
+        if merchantIndent > 0 {
+            subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: .unspecified)
+        }
+        for (subview, frame) in zip(subviews.dropFirst(merchantIndent > 0 ? 1 : 0), result.frames) {
             subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
                           anchor: .topLeading, proposal: ProposedViewSize(frame.size))
         }

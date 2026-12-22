@@ -297,6 +297,79 @@ fn group_sums_skip_archived_accounts_and_excluded_subgroups() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// An order account (Bestellkonto) outside the totals sums its evidence value
+/// only in a group of nothing but order accounts: in a group with money
+/// accounts, and in the groups above, its negative balance would distort the
+/// money sum.
+#[test]
+fn order_account_counts_only_in_a_group_of_order_accounts() {
+    let dir = temp_dir("orders");
+    let v = open(&dir, "a.db");
+    let ids = seed(&v); // Giro 100, Depot 5000, Visa -50
+    let order = {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO accounts(group_id, external_ref, name, kind, balance_cents, include_in_total)
+             VALUES ((SELECT MIN(id) FROM account_groups), 'O1', 'Bestellungen', 'order', -30000, 0)",
+            [],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+    let privat = v
+        .create_user_group("Privat".into(), "folder".into())
+        .unwrap();
+    for id in [ids[0], order] {
+        v.move_account_to_group(id, Some(privat.clone()), None)
+            .unwrap();
+    }
+    let sum = |v: &Vault, name: &str| -> (i64, Vec<(String, i64)>) {
+        let g = v
+            .list_user_groups()
+            .unwrap()
+            .into_iter()
+            .find(|g| g.name == name)
+            .unwrap();
+        let by_currency = g
+            .balances
+            .into_iter()
+            .map(|c| (c.currency, c.cents))
+            .collect();
+        (g.balance_cents, by_currency)
+    };
+    // a group with a money account: only the Giro counts
+    assert_eq!(sum(&v, "Privat"), (100_00, vec![("EUR".into(), 100_00)]));
+
+    // a group of order accounts only shows their evidence value, but hands
+    // nothing up to the group above
+    let orders = v
+        .create_user_group("Bestellkonten".into(), "shippingbox".into())
+        .unwrap();
+    v.move_account_to_group(order, Some(orders.clone()), None)
+        .unwrap();
+    assert_eq!(sum(&v, "Bestellkonten").0, -300_00);
+    v.set_user_group_parent(orders.clone(), Some(privat.clone()))
+        .unwrap();
+    assert_eq!(sum(&v, "Bestellkonten").0, -300_00);
+    assert_eq!(sum(&v, "Privat"), (100_00, vec![("EUR".into(), 100_00)]));
+
+    // a parent whose subtree holds only order accounts shows their value too
+    let archiv = v
+        .create_user_group("Archiv".into(), "archivebox".into())
+        .unwrap();
+    v.set_user_group_parent(orders.clone(), Some(archiv.clone()))
+        .unwrap();
+    assert_eq!(sum(&v, "Archiv").0, -300_00);
+    assert_eq!(sum(&v, "Privat").0, 100_00);
+    v.set_user_group_parent(orders.clone(), Some(privat.clone()))
+        .unwrap();
+
+    // switched into the totals by the user, it is money everywhere
+    v.set_account_include_in_total(order, true).unwrap();
+    assert_eq!(sum(&v, "Privat").0, -200_00);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn new_bank_account_joins_its_siblings_group() {
     let dir = temp_dir("place");
@@ -641,6 +714,32 @@ fn account_symbol_reset_returns_to_kind_symbol_and_syncs() {
     tick();
     a.merge_other_vault(b.file_path(), key).unwrap();
     assert_eq!(giro(&a).sf_symbol, AccountKind::Checking.sf_symbol());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn only_a_symbol_the_user_picked_counts_as_own() {
+    // #3237: the app keeps such a symbol instead of showing the bank's logo
+    let dir = temp_dir("own-symbol");
+    let v = open(&dir, "a.db");
+    let ids = seed(&v);
+    let own = || {
+        v.list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.id == ids[0])
+            .unwrap()
+            .custom_symbol
+    };
+    assert!(!own(), "the symbol of the kind");
+    // a new kind leaves the stored symbol behind; nobody picked it
+    v.set_account_kind(ids[0], AccountKind::CreditCard).unwrap();
+    assert!(!own());
+    v.set_account_symbol(ids[0], "car".into()).unwrap();
+    assert!(own());
+    // "Standardsymbol"
+    v.reset_account_symbol(ids[0]).unwrap();
+    assert!(!own());
     let _ = std::fs::remove_dir_all(dir);
 }
 

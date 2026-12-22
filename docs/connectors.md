@@ -56,6 +56,7 @@ Die Tabellen unten werden aus dem Konnektor-Katalog erzeugt (`scripts/sync_docs.
 | [easybank (ehem. Barclays)](easybank-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht |
 | Edenred | Browser-Portal (inoffiziell) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht |
 | [EquatePlus](equateplus-connector.md) | Browser-Portal (inoffiziell) | – | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht |
+| [Ethereum-Adressen](ethereum-connector.md) | Offizielle API | – | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht |
 | FFB (FIL Fondsbank) | Direkt-API (inoffiziell) | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | 🧪 Test gesucht |
 | Finpension | Direkt-API (inoffiziell) | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht [#300](https://github.com/GiroCrab/GiroCrab/issues/300) [#1068](https://github.com/GiroCrab/GiroCrab/issues/1068) |
 | [flatex (flatexDEGIRO Bank)](flatex-connector.md) | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | – | ✅ Verifiziert |
@@ -124,6 +125,7 @@ Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-
 | [easybank (ehem. Barclays)](easybank-connector.md) | Direct API (unofficial) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted |
 | Edenred | Browser portal (unofficial) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted |
 | [EquatePlus](equateplus-connector.md) | Browser portal (unofficial) | – | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted |
+| [Ethereum-Adressen](ethereum-connector.md) | Official API | – | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted |
 | FFB (FIL Fondsbank) | Direct API (unofficial) | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | 🧪 Testing wanted |
 | Finpension | Direct API (unofficial) | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted [#300](https://github.com/GiroCrab/GiroCrab/issues/300) [#1068](https://github.com/GiroCrab/GiroCrab/issues/1068) |
 | [flatex (flatexDEGIRO Bank)](flatex-connector.md) | FinTS 3.0 | ✓ | ✓ | ✓ | – | – | – | – | ✅ Verified |

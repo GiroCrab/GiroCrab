@@ -14,8 +14,8 @@ struct NavigationToolbar: ToolbarContent {
         #if os(macOS)
         // its own capsule next to the arrows (Liquid Glass)
         if #available(macOS 26, *) { ToolbarSpacer(.fixed, placement: Self.placement) }
+        ToolbarItem(placement: Self.placement) { DiagramToolbarToggle() }
         #endif
-        ToolbarItem(placement: Self.placement) { HeaderToolbarToggle() }
     }
 
     private static var placement: ToolbarItemPlacement {
@@ -33,6 +33,8 @@ struct BackToolbarButton: View {
     var body: some View {
         Button { model.goBack() } label: { Label("Zurück", systemImage: "chevron.backward") }
             .disabled(!model.canGoBack)
+            // the iPhone's system back button is also called „Zurück“ (UI tests tell them apart by this)
+            .accessibilityIdentifier("navigation.back")
             .toolbarHelp(String(localized: "Zurück zur vorherigen Ansicht"))
     }
 }
@@ -43,24 +45,44 @@ struct ForwardToolbarButton: View {
     var body: some View {
         Button { model.goForward() } label: { Label("Vor", systemImage: "chevron.forward") }
             .disabled(!model.canGoForward)
+            .accessibilityIdentifier("navigation.forward")
             .toolbarHelp(String(localized: "Vor zur nächsten Ansicht"))
     }
 }
 
-/// On: the header in full; off: its one-line form. The same setting as Ansicht › Kopfbereich minimieren.
-struct HeaderToolbarToggle: View {
+/// The shared setting leaves the band and filters visible.
+struct DiagramToolbarToggle: View {
     @Environment(AppModel.self) private var model
-    @AppStorage(ViewLayout.compactHeaderKey) private var compactHeader = false
+    @AppStorage(ViewLayout.compactHeaderKey) private var diagramHidden = false
+
+    private var title: String {
+        diagramHidden ? String(localized: "Diagramm einblenden") : String(localized: "Diagramm ausblenden")
+    }
 
     var body: some View {
-        // animated like the chevron in the header
-        Toggle(isOn: Binding(get: { !compactHeader }, set: { shown in
-            withAnimation(Motion.animation(.easeInOut(duration: 0.25))) { compactHeader = !shown }
-        })) {
-            Label("Kopfbereich", systemImage: "rectangle.topthird.inset.filled")
+        #if os(macOS)
+        Toggle(isOn: Binding(get: { !diagramHidden }, set: setShown)) {
+            Label("Diagramm", systemImage: "chart.xyaxis.line")
         }
-        .disabled(!model.hasMinimizableHeader)
-        .toolbarHelp(compactHeader ? String(localized: "Kopfbereich einblenden") : String(localized: "Kopfbereich minimieren"))
+        .disabled(!model.hasDiagram)
+        .toolbarHelp(title)
+        #else
+        Button { setShown(diagramHidden) } label: {
+            Image(systemName: "chart.xyaxis.line")
+                .foregroundStyle(diagramHidden ? Theme.secondary : Theme.accent)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Diagramm")
+        .accessibilityHint(title)
+        .accessibilityAddTraits(diagramHidden ? [] : .isSelected)
+        .accessibilityIdentifier("header.diagram")
+        .disabled(!model.hasDiagram)
+        #endif
+    }
+
+    private func setShown(_ shown: Bool) {
+        withAnimation(Motion.animation(.easeInOut(duration: 0.25))) { diagramHidden = !shown }
     }
 }
 

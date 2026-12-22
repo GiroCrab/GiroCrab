@@ -384,6 +384,53 @@ final class RefundLinkTests: XCTestCase {
         XCTAssertTrue(unlinked.links.isEmpty)
     }
 
+    /// #3399: several selected expenses get one refund; one undo removes only what the group linked.
+    func testGroupLinksTheSelectionAndOneUndoKeepsAnEarlierLink() async throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 160, height: 100),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        let undo = try XCTUnwrap(model.windowUndoManager)
+        let groupedByEvent = undo.groupsByEvent
+        undo.groupsByEvent = false
+        defer { undo.removeAllActions(); undo.groupsByEvent = groupedByEvent }
+        undo.beginUndoGrouping()
+        await model.linkRefund(pair())
+        undo.endUndoGrouping()
+        // the window's manager groups by event; under XCTest the group is opened here, as above
+        undo.beginUndoGrouping()
+        let result = await model.linkRefundGroup([second, original], to: candidate(refund, cents: 10000, open: 4000))
+        undo.endUndoGrouping()
+        XCTAssertEqual(result?.linked, [second])
+        XCTAssertEqual(result?.skipped, [])
+        let linked = try await snapshot()
+        XCTAssertEqual(Set(linked.links.map(\.originalId)), [original, second])
+        XCTAssertEqual(linked.ownOpen, 0)
+        undo.undo()
+        await model.refundHistoryTask?.value
+        let undone = try await snapshot()
+        XCTAssertEqual(undone.links.map(\.originalId), [original])
+        undo.redo()
+        await model.refundHistoryTask?.value
+        let redone = try await snapshot()
+        XCTAssertEqual(redone.links.count, 2)
+        // a group with an income and an expense: the core names the reason, nothing is written
+        let mixed = await model.linkRefundGroup([refund, second], to: candidate(original, cents: -6000))
+        XCTAssertNil(mixed)
+        XCTAssertNotNil(model.errorMessage)
+    }
+
+    /// #3399: the sheet reads the group by id, so it shows a booking the list does not hold
+    /// (a sync moved it out of the period), in the order given.
+    func testGroupBookingsAreReadByIDInTheGivenOrder() async throws {
+        model.bookings = []
+        XCTAssertNil(model.booking(withID: second))
+        let read = try await model.refundGroupBookings([second, original, 999_999_999])
+        XCTAssertEqual(read?.map(\.id), [second, original])
+    }
+
     func testWindowRefundUndoRegistersRedoSynchronouslyAndRepeats() async throws {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 160, height: 100),

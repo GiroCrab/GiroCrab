@@ -28,10 +28,15 @@ Card {
     /// AssetValueChart footnote / excludedNote.
     property string chartFootnote: ""
     property string chartExcludedNote: ""
+    /// In place of the value chart (Depot › Sparpläne: what was paid in, #3019); null: the chart.
+    property Component accessory: null
     /// Kind-specific actions at the end of the footer.
     property alias actions: actionsRow.data
 
-    readonly property bool compact: AppModel.compactHeader
+    /// AssetHeaderCard(plain:) (#3070, Depot › Ausschüttungen): name, bank and value only; no chart,
+    /// period, documents or collapse button.
+    property bool plain: false
+    readonly property bool compact: AppModel.compactHeader && !plain
     /// Too narrow for name and value side by side (large text): one below the other.
     readonly property bool stacked: width > 0 && width < 460 * Theme.textScale
     readonly property string compactTitle: compact ? qsTr("Kopfbereich einblenden") : qsTr("Kopfbereich minimieren")
@@ -82,6 +87,7 @@ Card {
             }
             // Minimise the header: more room for the content (GitHub #358); the chart goes away with it.
             Item {
+                visible: !hc.plain
                 Layout.alignment: Qt.AlignTop
                 activeFocusOnTab: true
                 Keys.onSpacePressed: AppModel.compactHeader = !AppModel.compactHeader
@@ -102,18 +108,22 @@ Card {
         // iPhone width / large text: the value below the name, left-aligned
         ValueBlock { visible: hc.stacked; Layout.fillWidth: true }
         // the chart over the full width under name and value (735f8de)
-        AssetValueChart { visible: !hc.compact; Layout.fillWidth: true; content: hc.chartContent; currency: hc.currency
-                          footnote: hc.chartFootnote; excludedNote: hc.chartExcludedNote }
+        AssetValueChart { visible: !hc.compact && !hc.plain && hc.accessory === null; Layout.fillWidth: true; content: hc.chartContent; currency: hc.currency
+                          footnote: hc.chartFootnote; excludedNote: hc.chartExcludedNote
+                          periodControl: hc.periodForDepot ? "depot" : "general" }
+        Loader { active: hc.accessory !== null; visible: active && !hc.compact; Layout.fillWidth: true; sourceComponent: hc.accessory }
         // Period and documents stay at hand; the kind-specific actions follow, on a second line
         // if the card is too narrow for one (ViewThatFits).
         GridLayout {
+            visible: !hc.plain
             Layout.fillWidth: true
             columns: grid.width >= controlsRow.implicitWidth + actionsRow.implicitWidth + 32 ? 3 : 1
             columnSpacing: 12; rowSpacing: 6
             RowLayout {
                 id: controlsRow
                 spacing: 12
-                PeriodMenuButton { forDepot: hc.periodForDepot }
+                // with the chart shown, the period chips above it choose the period (AssetValueChart)
+                PeriodMenuButton { visible: hc.compact; forDepot: hc.periodForDepot }
                 IconButton { text: qsTr("Dokumente"); symbol: "doc.text"; symbolSize: 12; font.pixelSize: Theme.caption
                              onClicked: AppModel.openAccountDocuments(hc.account) }
             }

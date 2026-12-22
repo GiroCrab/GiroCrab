@@ -323,10 +323,10 @@ Sheet {
         destructive: false
         heading: qsTr("Abrufweg umstellen?")
         message: sheet.kind === "Comdirect"
-            ? qsTr("GiroCrab ruft comdirect danach per FinTS ab. Die Bankleitzahl kommt aus der IBAN Ihrer Konten. Beim ersten Abruf werden PIN und Freigabe in der App erneut abgefragt.")
+            ? qsTr("GiroCrab ruft comdirect danach per FinTS ab. Die Bankleitzahl kommt aus der IBAN Ihrer Konten. Beim ersten Abruf werden PIN und Freigabe in der App erneut abgefragt. Er holt auch ältere Umsätze und kann länger dauern. Für Umsätze, die mehr als 90 Tage zurückliegen, verlangt die Bank meist eine TAN.")
             : qsTr("GiroCrab ruft comdirect danach über die Schnittstelle der Bank ab. Dafür sind Client-ID und Client-Secret nötig.")
         actionTitle: qsTr("Umstellen")
-        onConfirmed: { const id = sheet.connection.id; sheet.close(); AppModel.switchComdirectAccess(id) }
+        onConfirmed: { const id = sheet.connection.id; if (AppModel.switchComdirectAccess(id)) sheet.close() }
     }
     // ConnectionsUI.swift › „Dokumente neu einsortieren?“
     property bool resorting: false
@@ -384,10 +384,12 @@ Sheet {
         width: sheet.availableWidth
         spacing: 12
         RowLayout {
+            Layout.fillWidth: true
             spacing: 10
             SymbolTile { symbol: sheet.connection ? sheet.connection.sf_symbol : ""; size: 34; tint: Theme.accent }
             ColumnLayout { spacing: 2; Layout.fillWidth: true
-                Text { text: sheet.connection ? sheet.connection.display_name : ""; font.pixelSize: Theme.body + 1; font.weight: Font.DemiBold; color: Theme.text; Sensitive {} }
+                Text { text: sheet.connection ? sheet.connection.display_name : ""; font.pixelSize: Theme.body + 1; font.weight: Font.DemiBold; color: Theme.text
+                       Layout.fillWidth: true; wrapMode: Text.Wrap; Sensitive {} }
                 Text { text: sheet.descriptor ? sheet.descriptor.protocol : ""; font.pixelSize: Theme.caption; color: Theme.secondary } }
         }
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
@@ -506,7 +508,7 @@ Sheet {
                     visible: sheet.kind === "Finpension"
                     Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
                            text: qsTr("Finpension hat keine Schnittstelle: Laden Sie in Ihrem Finpension-Konto den Export (CSV oder JSON) mit Positionen und Cash-Buchungen herunter und lesen Sie ihn hier ein. Säule 3a, Freizügigkeit und 1e werden gleich behandelt. Es gibt keine Anmeldung und keinen Netzwerkzugriff.") }
-                    Button { text: qsTr("Finpension-Export importieren …"); icon.name: SF.icon("doc.badge.plus"); highlighted: true
+                    Button { text: qsTr("Finpension-Export importieren …"); icon.name: SF.icon("doc.badge.plus"); icon.color: palette.buttonText; highlighted: true
                              onClicked: finpensionDialog.open() }
                 }
                 SettingsFormSection {
@@ -555,6 +557,7 @@ Sheet {
                     SettingsFormRow { label: qsTr("Abrufweg")
                                       value: sheet.kind === "Comdirect" ? qsTr("Schnittstelle der Bank") : qsTr("Online-Banking (FinTS)") }
                     Button { text: sheet.kind === "Comdirect" ? qsTr("Auf FinTS umstellen …") : qsTr("Auf die Schnittstelle der Bank umstellen …")
+                             enabled: AppModel.syncingConnectionID === null
                              onClicked: confirmSwitch.open() }
                 }
                 SettingsFormSection {

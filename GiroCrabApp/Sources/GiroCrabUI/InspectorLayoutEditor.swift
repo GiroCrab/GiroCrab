@@ -16,18 +16,16 @@ struct InspectorSectionCard: View {
         case .receipt:
             #if os(macOS)
             if standardLayout {
-                // Long purposes and wrapped names can exceed a normal receipt. Keep the controls
-                // below anchored and allow scrolling the complete receipt when needed; „Geprüft“
-                // and the actions stay below that area, never scrolled away.
+                // A fixed area keeps the cards below in place from booking to booking (#492). Long
+                // purposes and wrapped names scroll inside it; „Geprüft“ and the actions stay below
+                // that area, never scrolled away.
                 VStack(spacing: 0) {
                     ViewThatFits(in: .vertical) {
                         ReceiptCard(booking: booking, includesControls: false).fixedSize(horizontal: false, vertical: true)
                         ScrollView { ReceiptCard(booking: booking, includesControls: false) }.id(booking.id)
                     }
-                    .frame(height: 160 * textScale, alignment: .top)
+                    .frame(height: 300 * textScale, alignment: .top)
                     ReceiptControls(booking: booking)
-                        .flatSection(vertical: 0)
-                        .padding(.bottom, ViewLayout.sectionPadding)
                 }
             } else {
                 ReceiptCard(booking: booking)
@@ -64,11 +62,21 @@ struct InspectorSectionCard: View {
 /// a hint, „Zurücksetzen“ once something changed, and „Fertig“.
 struct InspectorLayoutBar: View {
     @Binding var editing: Bool
+    /// Same setting as Einstellungen › Allgemein › Detailgrad.
+    @Binding var detail: InspectorDetail
     let canReset: Bool
     let reset: () -> Void
 
     var controls: some View {
         HStack(spacing: 12) {
+            // switch without text: off = Einfach, on = Erweitert (same setting as Einstellungen › Allgemein)
+            Toggle("Detailgrad", isOn: Binding(get: { detail == .advanced }, set: { detail = $0 ? .advanced : .simple }))
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .controlSize(.mini)
+                .help(Text("Detailgrad: Einfach / Erweitert"))
+                .accessibilityLabel(Text("Detailgrad"))
+                .accessibilityValue(Text(detail.title))
             if editing {
                 Text("Ziehen zum Verschieben")
                     .appFont(.caption)
@@ -82,17 +90,19 @@ struct InspectorLayoutBar: View {
                     .appFont(.caption)
                     .help(Text("Standard-Reihenfolge wiederherstellen und alle Bereiche einblenden"))
             }
-            Button {
-                withAnimation(.snappy(duration: 0.2)) { editing.toggle() }
-            } label: {
-                if editing {
-                    Text("Fertig").appFont(.caption, weight: .semibold)
-                } else {
-                    Label("Anpassen", systemImage: "slider.horizontal.3").appFont(.caption)
+            if detail == .advanced {
+                Button {
+                    withAnimation(.snappy(duration: 0.2)) { editing.toggle() }
+                } label: {
+                    if editing {
+                        Text("Fertig").appFont(.caption, weight: .semibold)
+                    } else {
+                        Label("Anpassen", systemImage: "slider.horizontal.3").appFont(.caption)
+                    }
                 }
+                .buttonStyle(.borderless)
+                .help(editing ? Text("Bearbeitung der Seitenleiste beenden") : Text("Reihenfolge der Bereiche ändern und Bereiche ausblenden"))
             }
-            .buttonStyle(.borderless)
-            .help(editing ? Text("Bearbeitung der Seitenleiste beenden") : Text("Reihenfolge der Bereiche ändern und Bereiche ausblenden"))
         }
     }
 

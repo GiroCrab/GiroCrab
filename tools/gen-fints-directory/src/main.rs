@@ -48,14 +48,11 @@ const PINNED: &[(&str, &str, Option<&str>)] = &[
         None,
     ),
     ("50050201", "1822direkt (Frankfurter Sparkasse)", None),
-    // Verified logins: Volksbank Kassel Göttingen was tested on fints1, Miles & More card
-    // logins go through the bank's general address (docs/miles-and-more-connector.md).
+    // Verified login: Volksbank Kassel Göttingen was tested on fints1.
     ("52090000", "Volksbank Kassel Göttingen", Some(ATRUVIA_1)),
-    (
-        "50070439",
-        "Miles & More Kreditkarte (Deutsche Bank)",
-        Some("https://fints.deutsche-bank.de/"),
-    ),
+    // The dataset's address: at the bank's general one some card logins get no TAN
+    // methods (#1023, docs/miles-and-more-connector.md).
+    ("50070439", "Miles & More Kreditkarte (Deutsche Bank)", None),
 ];
 
 fn host(url: &str) -> Option<&str> {

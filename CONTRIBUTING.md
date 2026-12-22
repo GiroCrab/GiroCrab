@@ -108,6 +108,8 @@ automatically get a monogram, never a logo.
 15 fictional accounts, 79 invented bookings (including Amazon orders and credits) and demo depot positions
 there only with invented names and amounts.
 
+For a clean look without the demo banner (e.g. to try the app by hand), add `--hide-demo-banner` (or `GIROCRAB_HIDE_DEMO_BANNER=1`): `swift run GiroCrabMac --demo-seed --hide-demo-banner`. `--screenshot` always hides it.
+
 ## Mit KI-Unterstützung beitragen (In 4 Schritten zum PR) / Contributing with AI Agents
 
 Du kannst ein Issue auch mit Claude Code, Cursor oder Codex umsetzen; `CLAUDE.md` erklärt der KI die Architektur-, Privacy- und Performance-Regeln.

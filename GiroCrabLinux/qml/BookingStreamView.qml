@@ -321,6 +321,16 @@ Rectangle {
             DemoBanner { visible: AppModel.demoActive && !AppModel.screenshotMode; Layout.fillWidth: true }
             StreamHeaderCard { visible: !stream.emptyVault; flat: true; Layout.fillWidth: true }
         }
+        // StreamHeaderCard(part: .filters) (#3102): the filter row is an area of its own below the
+        // band, a soft accent tint whatever colour the band has, the same with the header minimised
+        Rectangle {
+            visible: !stream.emptyVault && !filterCard.isDepot
+            Layout.fillWidth: true
+            implicitHeight: filterCard.implicitHeight + 1
+            color: Theme.withAlpha(Theme.accent, 0.1)
+            StreamHeaderCard { id: filterCard; filterPart: true; flat: true; width: parent.width - 40; x: 20 }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
+        }
 
         ListView {
             id: list
@@ -398,13 +408,13 @@ Rectangle {
                     visible: stream.emptyVault
                     Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                 }
-                // BookingListView.swift: MerchantLogoTipView (#33), not in "Sparpläne & Perks"
+                // BookingListView.swift: MerchantLogoTipView (#33), not in "Sparpläne & Investitionen"
                 MerchantLogoTip {
                     id: logoTip
                     visible: MerchantLogos.tipEligible && !stream.emptyVault && AppModel.scope !== "Investments"
                     Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                 }
-                // Built only in "Sparpläne & Perks" (it is hidden everywhere else).
+                // Built only in "Sparpläne & Investitionen" (it is hidden everywhere else).
                 Loader {
                     id: investments
                     active: AppModel.scope === "Investments" && AppModel.dashboard !== null
@@ -412,8 +422,8 @@ Rectangle {
                     Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                     sourceComponent: Component { InvestmentDashboardView {} }
                 }
-                // cash flow and budgets continue the header band: one flat block from edge to edge,
-                // a line between them and below, then the list
+                // cash flow and budgets below the filter row, on the page like it (#3102): one flat
+                // block from edge to edge, a line between them and below, then the list
                 Rectangle {
                     id: band
                     // the conditions themselves: a child's `visible` is false while this band is hidden
@@ -424,7 +434,7 @@ Rectangle {
                     // right below the pinned header: no canvas gap between the two parts of the band
                     Layout.topMargin: logoTip.visible || investments.visible ? 0 : -4
                     implicitHeight: bandCards.implicitHeight + 1
-                    color: HeaderBand.color
+                    color: "transparent"
                     ColumnLayout {
                         id: bandCards
                         width: parent.width
@@ -435,7 +445,7 @@ Rectangle {
                             flat: true
                             Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                         }
-                        Rectangle { visible: band.showsCashflow && band.showsBudgets; Layout.fillWidth: true; implicitHeight: 1; color: HeaderBand.rule }
+                        Rectangle { visible: band.showsCashflow && band.showsBudgets; Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
                         BudgetProgressCard {
                             id: budgets
                             visible: band.showsBudgets
@@ -443,7 +453,7 @@ Rectangle {
                             Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                         }
                     }
-                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: HeaderBand.rule }
+                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
                 }
                 ColumnLayout {
                     visible: AppModel.dayGroups.length === 0 && !stream.emptyVault && !stream.isNewBookings && !AppModel.isLoadingSelection
@@ -1021,13 +1031,19 @@ Rectangle {
         }
         AppMenuItem {
             readonly property var b: stream.menuBooking
-            visible: b !== null && (b.amount_cents !== 0 || b.split_count > 0)
+            // on a row of a multiple selection: the whole selection, as the export entry (#3399)
+            readonly property bool group: b !== null && AppModel.isMultiSelection && !!AppModel.selectedBookingIDs[b.id]
+            visible: b !== null && (group || b.amount_cents !== 0 || b.split_count > 0)
             height: visible ? implicitHeight : 0
-            text: b && b.amount_cents > 0
+            text: group ? qsTr("Erstattung zuordnen (%1 Buchungen) …").arg(AppModel.selectedCount)
+                : b && b.amount_cents > 0
                 ? (["refund", "both"].includes(b.refund_marker) ? qsTr("Ursprüngliche Buchungen bearbeiten …") : qsTr("Ursprüngliche Buchung zuordnen …"))
                 : (b && ["original", "both"].includes(b.refund_marker) ? qsTr("Erstattungen bearbeiten …") : qsTr("Erstattung zuordnen …"))
             icon.name: SF.icon("arrow.uturn.backward")
-            onTriggered: AppModel.refundBookingID = b ? b.id : null
+            onTriggered: {
+                if (group) AppModel.refundGroupIDs = Object.keys(AppModel.selectedBookingIDs).map(Number)
+                else AppModel.refundBookingID = b ? b.id : null
+            }
         }
         // LoanAssignMenu(hidesWhenUnavailable: true): left out for loan bookings and unlinked inflows
         Instantiator {
@@ -1587,9 +1603,9 @@ Rectangle {
                     Text { text: modelData; font.pixelSize: Theme.callout + 1; color: Theme.text; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                 }
             }
-            Button { text: qsTr("Bank suchen und hinzufügen …"); icon.name: SF.icon("magnifyingglass"); highlighted: true
+            Button { text: qsTr("Bank suchen und hinzufügen …"); icon.name: SF.icon("magnifyingglass"); icon.color: palette.buttonText; highlighted: true
                      Layout.fillWidth: true; implicitHeight: 34; onClicked: AppModel.showAddBank = true }
-            Button { text: qsTr("Vorhandene Daten importieren …"); icon.name: SF.icon("square.and.arrow.down.on.square"); highlighted: true
+            Button { text: qsTr("Vorhandene Daten importieren …"); icon.name: SF.icon("square.and.arrow.down.on.square"); icon.color: palette.buttonText; highlighted: true
                      Layout.fillWidth: true; implicitHeight: 34; onClicked: AppModel.openMoneyMoneyImport() }
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
             RowLayout {

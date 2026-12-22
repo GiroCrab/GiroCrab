@@ -255,6 +255,10 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         "UPDATE OR IGNORE loan_conditions SET account_id = ?1 WHERE account_id = ?2",
         params![keep, dup],
     )?;
+    conn.execute(
+        "UPDATE OR IGNORE loan_match_rules SET account_id = ?1 WHERE account_id = ?2",
+        params![keep, dup],
+    )?;
     let keep_has_holdings: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM holdings WHERE account_id = ?1)",
         [keep],
@@ -721,6 +725,7 @@ impl Vault {
     /// IBAN and by booking (amount, date ±2 days, counterparty) instead of
     /// adding them a second time – the same path as after a database import.
     /// Open card holds are dropped: the new way reports them again (#1134).
+    /// Switching to FinTS marks the login for a full fetch (#3155).
     /// Returns the new connector key.
     pub fn switch_comdirect_access(&self, connection_id: i64) -> Result<String, CoreError> {
         let db = self.db()?;
@@ -796,6 +801,12 @@ impl Vault {
                 ],
             )?;
         }
+        // FinTS can deliver accounts the API did not (credit cards): unknown to
+        // the vault, they would start at the login's incremental date and never get
+        // their older bookings (#3155). A period the user asked for stays.
+        if from_api && crate::connectors::history::pending(&tx, connection_id)?.is_none() {
+            crate::connectors::history::request_default(&tx, connection_id)?;
+        }
         // A leftover of an earlier switch whose fetch never took it over
         // (before #537 was fixed): an account already carrying the marked
         // reference of one marked below. Its key is freed under a reference
@@ -823,6 +834,18 @@ impl Vault {
         }
         // Accounts: re-adoptable by IBAN (`adopt_account` takes over
         // `moneymoney-db:*` refs of the same login on the next fetch).
+        let marked: Vec<(String, String)> = tx
+            .prepare(
+                // includes soft-deleted rows: the update below marks them too
+                "SELECT external_ref, ?2 || external_ref FROM accounts
+                  WHERE connection_id = ?1 AND external_ref NOT LIKE 'moneymoney-db:%'
+                    AND external_ref NOT LIKE 'switch-stale-%'",
+            )?
+            .query_map(params![connection_id, SWITCH_MARK], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        crate::connectors::account_selection::forget_for_switch(&tx, connection_id, &marked)?;
         tx.execute(
             "UPDATE accounts SET external_ref = ?2 || external_ref
               WHERE connection_id = ?1 AND external_ref NOT LIKE 'moneymoney-db:%'
@@ -1355,8 +1378,8 @@ mod tests {
         );
     }
 
-    /// The kept account already has loan conditions: they stay as they are,
-    /// the duplicate's row is gone.
+    /// The kept account already has loan conditions and a search expression: they stay as
+    /// they are, the duplicate's rows are gone.
     #[test]
     fn dedup_keeps_existing_loan_conditions_of_the_kept_account() {
         let dir = crate::test_support::TempDir::new("girocrab-dedup-loan");
@@ -1392,6 +1415,11 @@ mod tests {
                     params![acc, cents, ms],
                 )
                 .unwrap();
+                db.execute(
+                    "INSERT INTO loan_match_rules(account_id, match_expr, updated_ms) VALUES (?1, ?2, ?3)",
+                    params![acc, format!("Bank {cents}"), ms],
+                )
+                .unwrap();
             }
             (ids[0], ids[1])
         };
@@ -1406,6 +1434,14 @@ mod tests {
             .unwrap();
         assert_eq!(rows, vec![(keep_acc, 70000, 9)]);
         assert!(!rows.iter().any(|r| r.0 == dup_acc));
+        let rules: Vec<(i64, String)> = db
+            .prepare("SELECT account_id, match_expr FROM loan_match_rules")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rules, vec![(keep_acc, "Bank 70000".to_string())]);
     }
 
     #[test]

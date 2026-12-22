@@ -306,7 +306,7 @@ struct TagsCard: View {
             }, owner: booking.id, removeAssigned: removeFromPalette)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .flatSection()
+        .inspectorGroup()
         .onAppear(perform: claimFocus)
         // Reused for the next selected booking (no `.id`: rebuilding the text field on every
         // selection was a large part of the inspector's update): leave the field, as a new card
@@ -316,6 +316,8 @@ struct TagsCard: View {
             claimFocus()
         }
         .onChange(of: model.pendingTagFocus) { _, _ in claimFocus() }
+        // a row of the simple inspector mounts this card only when it opens for the request
+        .onAppear { claimFocus() }
     }
 
     private var removeFromPalette: ((Int64) -> Void)? {
@@ -450,7 +452,7 @@ struct TagOverflowBadge: View {
     #endif
 
     var body: some View {
-        let badge = Text("+\(tags.count - 2)").appFont(.caption2).foregroundStyle(Theme.secondary)
+        let badge = Text("+\(tags.count - 2)").appFont(.caption2).foregroundStyle(RowText.symbol)
         #if os(macOS)
         badge
             .padding(.horizontal, 2)

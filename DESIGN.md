@@ -93,8 +93,8 @@ Dialoge) stehen in [`CLAUDE.md`](CLAUDE.md); diese Datei verweist darauf und wie
 Charakter **Operate**: ein ruhiges, dichtes Arbeitswerkzeug mit nativen Plattformmustern, ein blauer Akzent,
 Farbe nur dort, wo sie etwas bedeutet. Der Mac ist die Hauptplattform: drei Spalten
 (Seitenleiste, Buchungsliste, Inspektor), viel Information auf wenig Fläche, Bedienung auch per Tastatur.
-Die Hauptspalten (Übersicht, Kennzahlen, Buchungsliste, Inspektor) sind flach wie klassische Mac-Apps:
-Systemflächen, Trennlinien und klare Typografie statt Kacheln (#1666). Andere Ansichten (Vermögen, Depots,
+Die Hauptspalten (Übersicht, Kennzahlen, Buchungsliste) sind flach wie klassische Mac-Apps:
+Systemflächen, Trennlinien und klare Typografie statt Kacheln (#1666). Der Inspektor nutzt Gruppen wie die Systemeinstellungen (siehe „Inspector Groups“). Andere Ansichten (Vermögen, Depots,
 Konto-Ansichten, Einrichtung) nutzen noch Karten auf `canvas` (Schiefer-Grautöne, „Daylight“ / „Nightfall“).
 Auf dem iPhone dieselben Inhalte im Navigationsstapel, der Inspektor als Sheet.
 
@@ -111,8 +111,17 @@ für jede Variante. Ein neues Text-Token gehört in `Theme.textSpecs`, sonst pr�
 ### Primary
 
 Akzent: das App-Blau aus dem Asset-Katalog (`AccentColor`). Wählt jemand in den Systemeinstellungen einen
-anderen Akzent, gilt dieser. Auswahlflächen (`Theme.selection`) sind der Akzent mit geringer Deckkraft;
-ausgewählte Buchungszeilen auf dem Mac sind voll gefüllt (`SurfacePalette.rowSelection`, Text weiß).
+anderen Akzent, gilt dieser. `Theme.selection` zeigt diesen Akzent mit geringer Deckkraft.
+Auf dem Mac verwenden dauerhaft ausgewählte Zeilen wie in Buchungsliste, Hauptseitenleiste,
+„Geplant“ und Mandatsliste die gemeinsame `ListSelectionPalette` mit `ListSelectionFill`.
+Die Zeile liest die Palette aus `@Environment(\.listSelectionPalette)`. Damit folgt sie dem
+aktuellen Farbstil, dem Hell- oder Dunkelmodus und „Kontrast erhöhen“ unabhängig von der Zeilendichte.
+Bei „Akzent“ übernimmt die Auswahl das Kopfband, bei „Dezent“ wird dessen Farbe in Richtung
+der Schriftfarbe abgestuft. Ein schmaler Streifen links kennzeichnet die Auswahl zusätzlich.
+Die Schrift richtet sich nach der tatsächlichen Auswahlfläche. Das gilt auch für Summen,
+Symbole und hinterlegte Beschriftungen. Für einen neuen Farbstil werden Kontraste zentral an
+der Palette geprüft. Verwende für Statusfarben auf der Auswahl `readable(hex:)` und erhalte
+die Bedeutung zusätzlich durch Text oder Symbol.
 
 ### Neutral
 
@@ -120,18 +129,20 @@ Hauptspalten: Systemfarben `Theme.systemBackground` (Spaltenhintergrund), `Theme
 (Eingabe- und Diagrammflächen), `Theme.systemSeparator` (Trennlinien); sie folgen Hell/Dunkel und den
 Bedienungshilfen des Systems. Übrige Ansichten: `canvas` (Hintergrund), `card` (Karten), `sidebar`,
 `border` (1-pt-Haarlinie).
-Farbstil (Einstellungen › Allgemein, `AppSurfaceStyle`): Zeilen, Tagesband, Seitenleiste, Inspektor und
-Kopfbereich gibt es als „Neutral“ (Graphit/Papier) und „Akzent“ (Schieferblau, Standard; die Werte oben),
+Farbstil (Einstellungen › Allgemein, `AppSurfaceStyle`): Zeilen, Tagesband, Seitenleiste und
+Inspektor gibt es als „Neutral“ (Graphit/Papier) und „Akzent“ (Schieferblau, Standard; die Werte oben),
 Hex-Werte in `Theme.surfaces`, übernommen aus der Golden-Gate-Workbench (#1866): im Hellmodus für beide
 Stile dieselben ruhigen hellen Flächen, im Dunkelmodus Graphit bzw. Schieferblau. Alle Text-Tokens erreichen 4,5:1 auf beiden Stilen (`ThemeContrastTests`).
-Auf macOS teilen Seitenleiste, Standard-Kopfbereich und Inspektor die Grundfläche der Buchungszeilen.
+Auf macOS teilen Seitenleiste und Inspektor die Grundfläche der Buchungszeilen.
 Die Seitenleiste einschließlich Fußleiste ist deckend; die Symbolleiste verwendet dieselbe Fläche.
+Mac-Symbolleiste: 38 pt hoch; über der Seitenleiste nur ihr Schalter, Vor/Zurück und der Rest beginnen an der Hauptspalte (`MacToolbarGeometry`).
+Farbe und Kopfband-Stärke sind eine Auswahl (Einstellungen › Darstellung › Farbstil, `AppColorLook`): Schiefer oder Graphit, jeweils mit Akzent oder Dezent, Standard Schiefer · Akzent, mit Live-Vorschau
+([Optionen](docs/KOPFBAND_UI.md#darstellungsoptionen), [Werte und Kontrast](docs/BUCHUNGSLISTE_UI.md#kopfbereich-macos)).
 Beide Seitenleistendichten nutzen eine flache Liste ohne eingerückte, gerundete Listenfläche;
 dadurch entsteht kein andersfarbiger Rahmen um den Kontenbaum.
 Die zusätzliche native Glas-Randkontur der Seitenleiste wird auch im aktiven Fenster unterdrückt;
 der eigentliche Fensterrahmen und die Bedienung der Seitenleiste bleiben erhalten.
-Eine ausdrücklich gewählte Kopfbandfarbe bleibt erhalten. Kopfbereich, Cashflow, Monatsbudgets und
-Inspektor nutzen denselben seitlichen Innenabstand von 16 pt, ohne zusätzliche äußere Einrückung (#932).
+Kopfbereich, Cashflow, Monatsbudgets und Inspektor nutzen 16 pt seitlichen Innenabstand (#932).
 Text in drei Stufen: `text` → `secondary` (Beschriftungen) → `tertiary` (Metadaten, Symbole).
 Die Stufen müssen unterscheidbar bleiben.
 
@@ -170,7 +181,7 @@ Systemschrift (SF Pro), gesetzt über `.appFont`, damit sie der Schriftgröße f
 ## Layout
 
 - macOS: `NavigationSplitView` mit Seitenleiste, Buchungsliste (nach Tagen gruppiert) und Inspektor.
-  Der Inspektor ist eine Folge flacher Abschnitte mit Trennlinien; Reihenfolge und Sichtbarkeit sind einstellbar.
+  Der Inspektor ist eine Folge abgerundeter Gruppen auf leicht abgedunkelter Grundfläche; Reihenfolge und Sichtbarkeit sind einstellbar.
 - iOS: Navigationsstapel. Auf dem iPhone öffnet sich der Inspektor als Sheet (`.medium`, `.large`), bei Bedienungshilfen-Schriftgrößen in voller Höhe (`.large`).
 - Abstände der Hauptspalten: `ViewLayout.sectionInset` (12 pt) seitlich, `sectionPadding` (8 pt) oben und
   unten, `sectionSpacing` (4 pt) zwischen Elementen; `cardGap` (4 pt) zwischen den Blöcken der Buchungsliste.
@@ -200,11 +211,40 @@ Bewegung ist knapp und funktional (meist 0,15–0,25 s). Animationen laufen übe
 
 ## Components
 
+### Wiederkehrende UI-Muster
+
+Für vergleichbare Aufgaben sind bewährte Muster der Standard. Vertraute Begriffe, Symbole und Positionen
+helfen, dieselbe Funktion wiederzufinden. Entscheidend ist, welchen Zweck das Muster erfüllt. Wo Platz,
+Bedienung oder Plattformkonventionen eine andere Darstellung nahelegen, begründe die Abweichung kurz.
+
+In der [Buchungsliste](docs/BUCHUNGSLISTE_UI.md) auf dem Mac teilen sich Neu-Punkt und Prüfhaken einen
+festen Platz. So verschieben sich die übrigen Spalten beim Statuswechsel nicht. In
+[Belege & Postbox](docs/BELEGE_UND_POSTBOX_UI.md) sitzt der Punkt für ungelesene Dokumente direkt am
+Dokumentsymbol. Beim Lesen verschwindet der Punkt, ohne den Titel seitlich zu verschieben. Ein Prüfhaken
+würde hier eine inhaltliche Prüfung nahelegen.
+
+Wird eine Verbesserung am Muster akzeptiert, prüfe, welche anderen Ansichten davon profitieren und wie
+sich das Muster dort sinnvoll anpassen lässt.
+
+Bei einer dauerhaften Zeilenauswahl wie in Buchungsliste und Seitenleiste bleiben die Spalten an
+ihrem Platz. Prüfe Kontraste auch auf den Flächen innerhalb der Zeile. Auswahl, Tastaturfokus und
+fachliche Merkmale wie „Geprüft“ bleiben unterscheidbar.
+
 ### Flat Sections
 
 `.flatSection()` (`Formatting.swift`): kein Hintergrund, kein Rahmen, `sectionInset` / `sectionPadding` als
 Innenabstand. Abschnitte stehen untereinander und werden durch `Divider()` getrennt. Standard für Übersicht,
-Buchungsliste, Inspektor und Planung.
+Buchungsliste und Planung.
+
+### Inspector Groups
+
+`.inspectorGroup()` (`InspectorGroups.swift`): eine Gruppe mit 10 pt Radius, Systemfläche, Haarlinie und
+12 pt Innenabstand, 12 pt Abstand zur Spaltenkante (iOS 8 pt plus 4 pt Scroll-Inset), 6 pt Luft darüber und darunter. Auf
+macOS ist die Grundfläche des Inspektors um 3,5 % abgedunkelt, auf iOS ist sie `systemGroupedBackground` mit
+`secondarySystemGroupedBackground` als Gruppenfläche. Im Layout-Editor bleibt es `.flatSection()`. Label/Wert-Zeilen:
+`InspectorValueRow` mit `InspectorRowDivider`; lange Werte (Verwendungszweck) stehen unter dem Label.
+Die Kategorie ist eine solche Zeile mit Symbol; darunter Suchfeld und Trefferzeilen (Symbol, Name, Zweig, Haken), das
+Kachelraster erst hinter „Alle Kategorien“.
 
 ### Cards / Containers
 

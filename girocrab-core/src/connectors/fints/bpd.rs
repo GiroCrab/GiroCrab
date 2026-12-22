@@ -18,6 +18,7 @@ pub(crate) const IMPLEMENTED: &[(&str, &[u32])] = &[
     ("HKCUM", &[1]),
     ("HKIPZ", &[1]),
     ("HKCSE", &[1]),
+    ("HKCSB", &[1]),
     ("HKCCM", &[1]),
     ("HKCDB", &[1, 2]),
     ("HKCDE", &[1]),
@@ -291,7 +292,12 @@ impl FinTsConnector {
     /// `.09` whenever advertised, else `.03`; nothing advertised (or only formats we
     /// cannot produce) falls back to `.03`.
     pub(super) fn pain_version(&self, code: &str) -> Option<sepa::PainVersion> {
-        let formats = self.st.pain_formats.get(code);
+        // reading scheduled transfers advertises no formats of its own: the ones of HKCSE
+        let formats = self.st.pain_formats.get(code).or_else(|| {
+            (code == "HKCSB")
+                .then(|| self.st.pain_formats.get("HKCSE"))
+                .flatten()
+        });
         if code == "HKIPZ" {
             return sepa::PainVersion::pick(formats.map(Vec::as_slice).unwrap_or(&[]));
         }
@@ -592,6 +598,7 @@ impl FinTsConnector {
             ("HICCSS", "HKCCS"),
             ("HIIPZS", "HKIPZ"),
             ("HICSES", "HKCSE"),
+            ("HICSBS", "HKCSB"),
             ("HICCMS", "HKCCM"),
             ("HICUMS", "HKCUM"),
             ("HICDBS", "HKCDB"),
@@ -622,7 +629,8 @@ impl FinTsConnector {
                     let t = v.text();
                     let targets: &[&str] = if t.contains("pain.001.") {
                         &[
-                            "HKCCS", "HKCUM", "HKCSE", "HKCCM", "HKCDE", "HKCDN", "HKCDL", "HKCDB",
+                            "HKCCS", "HKCUM", "HKCSE", "HKCSB", "HKCCM", "HKCDE", "HKCDN", "HKCDL",
+                            "HKCDB",
                         ]
                     } else if t.contains("pain.008.") {
                         &["HKDSE", "HKDME", "HKDSC", "HKDMC", "HKBSE", "HKBME"]
@@ -666,6 +674,12 @@ impl FinTsConnector {
         }
         let upds: Vec<UpdAccount> = reply.all("HIUPD").map(parse_upd).collect();
         for a in upds {
+            // No number and no IBAN: not an account, but the orders not tied to one (FinTS
+            // 3.0 Formals E.3). The bank refuses every account order for it (#2997).
+            if a.account_number.is_empty() && a.iban.is_empty() {
+                crate::depot_debug::log("fints UPD entry without an account: skipped");
+                continue;
+            }
             if let Some(existing) = self
                 .upd
                 .iter_mut()

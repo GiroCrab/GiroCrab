@@ -731,7 +731,6 @@ pub(crate) const STARTER_TREE: Tree = &[
             ("ETF-Sparpläne", "chart.line.uptrend.xyaxis"),
             ("Krypto", "bitcoinsign.circle"),
             ("Aktien", "chart.bar.fill"),
-            ("Saveback & Round up", "gift.fill"),
         ],
     ),
     (
@@ -776,27 +775,45 @@ fn categories(conn: &Connection) -> CoreResult<std::collections::HashMap<&'stati
     Ok(map)
 }
 
+#[cfg(test)]
+pub(crate) fn seed_starter_on(conn: &Connection) -> CoreResult<()> {
+    let cats = categories(conn)?;
+    rules(conn, &cats)
+}
+
 /// Monthly budgets the starter tree comes with.
 const STARTER_BUDGETS: &[(&str, i64)] = &[("Supermarkt", 60000), ("Restaurants & Cafés", 15000)];
 
 /// Whether the live categories and rules are exactly the untouched starter seed
 /// (#1992): every live row is a starter row (`builtin_role` = name) without an
-/// edit stamp and with the seeded values, and nothing else is live. Anything
-/// uncertain (custom rows, edits, legacy rows without provenance) is `false`.
+/// edit stamp and with the seeded values, and nothing else is live. Also accepts
+/// pre-#3247 vaults that still carry the untouched legacy "Saveback & Round up"
+/// category and starter rule (enabled before step 75 or disabled by step 75 with
+/// `updated_ms = 0`). Anything uncertain (custom rows, edits, legacy rows
+/// without provenance) is `false`.
 pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
     // one key per row, fields joined by tabs; the last field is "untouched"
     let opt = |v: Option<i64>| v.map(|v| v.to_string()).unwrap_or_default();
-    let mut want = Vec::new();
-    for (i, (name, sym, color, kids)) in STARTER_TREE.iter().enumerate() {
-        let rows = std::iter::once((i, *name, "", *sym))
-            .chain(kids.iter().enumerate().map(|(j, k)| (j, k.0, *name, k.1)));
-        for (order, cat, parent, sym) in rows {
-            let budget = opt(STARTER_BUDGETS.iter().find(|b| b.0 == cat).map(|b| b.1));
-            want.push(format!(
-                "{cat}\t{parent}\t{sym}\t{color}\t{order}\t{budget}\t1"
-            ));
+    let want_cats = |with_legacy_saveback: bool| {
+        let mut want = Vec::new();
+        for (i, (name, sym, color, kids)) in STARTER_TREE.iter().enumerate() {
+            let rows = std::iter::once((i, *name, "", *sym))
+                .chain(kids.iter().enumerate().map(|(j, k)| (j, k.0, *name, k.1)));
+            for (order, cat, parent, sym) in rows {
+                let budget = opt(STARTER_BUDGETS.iter().find(|b| b.0 == cat).map(|b| b.1));
+                want.push(format!(
+                    "{cat}\t{parent}\t{sym}\t{color}\t{order}\t{budget}\t1"
+                ));
+            }
+            if with_legacy_saveback && *name == "Sparen & Investieren" {
+                let order = kids.len();
+                want.push(format!(
+                    "Saveback & Round up\tSparen & Investieren\tgift.fill\t{color}\t{order}\t\t1"
+                ));
+            }
         }
-    }
+        want
+    };
     let cats = "SELECT c.name || char(9) || IFNULL(p.name, '') || char(9) || c.sf_symbol
                 || char(9) || c.color_hex || char(9) || c.sort_order
                 || char(9) || IFNULL(c.budget_cents, '') || char(9)
@@ -805,27 +822,56 @@ pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
                     AND c.budget_ms = 0 AND c.order_ms = 0)
            FROM categories c LEFT JOIN categories p ON p.id = c.parent_id
           WHERE c.deleted_ms IS NULL";
-    if !same_keys(conn, cats, want)? {
+    let current_cats = same_keys(conn, cats, want_cats(false))?;
+    let legacy_cats = !current_cats && same_keys(conn, cats, want_cats(true))?;
+    if !current_cats && !legacy_cats {
         return Ok(false);
     }
-    let want = starter_rules()
-        .iter()
-        .enumerate()
-        .map(|(i, (name, cat, field, kind, pattern, min, max))| {
-            let (min, max, prio) = (opt(*min), opt(*max), (i + 1) * 10);
-            format!("{name}\t{cat}\t{field}\t{kind}\t{pattern}\t{min}\t{max}\t{prio}\t1")
-        })
-        .collect();
+    let want_rules = |rules: &[StarterRule], allow_disabled_first: bool| {
+        rules
+            .iter()
+            .enumerate()
+            .map(|(i, (name, cat, field, kind, pattern, min, max))| {
+                let (min, max, prio) = (opt(*min), opt(*max), (i + 1) * 10);
+                let enabled = if allow_disabled_first && i == 0 {
+                    "0"
+                } else {
+                    "1"
+                };
+                format!(
+                    "{name}\t{cat}\t{field}\t{kind}\t{pattern}\t{min}\t{max}\t{prio}\t{enabled}\t1"
+                )
+            })
+            .collect()
+    };
     let rules = "SELECT r.name || char(9) || IFNULL(c.name, '') || char(9) || r.field
                 || char(9) || r.match_kind || char(9) || r.pattern
                 || char(9) || IFNULL(r.min_amount_cents, '') || char(9) || IFNULL(r.max_amount_cents, '')
-                || char(9) || r.priority || char(9)
-                || (r.enabled = 1 AND r.case_sensitive = 0 AND r.account_id IS NULL
+                || char(9) || r.priority || char(9) || r.enabled || char(9)
+                || (r.case_sensitive = 0 AND r.account_id IS NULL
                     AND r.updated_ms = 0 AND r.tag_uuids = '' AND r.merged_into IS NULL
                     AND c.builtin_role IS c.name AND c.deleted_ms IS NULL)
            FROM rules r LEFT JOIN categories c ON c.id = r.category_id
           WHERE r.deleted_ms IS NULL";
-    same_keys(conn, rules, want)
+    if current_cats {
+        return same_keys(conn, rules, want_rules(starter_rules(), false));
+    }
+    // Pre-#3247 vaults carry the legacy "Saveback & Round up" category and starter rule
+    // (enabled before step 75, disabled by step 75 with updated_ms = 0); keep treating
+    // them as untouched so DB import still replaces the starter tree.
+    let mut legacy = Vec::with_capacity(starter_rules().len() + 1);
+    legacy.push((
+        "Saveback & Round up",
+        "Saveback & Round up",
+        "any",
+        "keyword",
+        "Saveback|Round up",
+        None,
+        None,
+    ));
+    legacy.extend_from_slice(starter_rules());
+    Ok(same_keys(conn, rules, want_rules(&legacy, true))?
+        || same_keys(conn, rules, want_rules(&legacy, false))?)
 }
 
 /// Whether `sql` yields exactly the keys in `want` (in any order).
@@ -855,15 +901,6 @@ type StarterRule = (
 /// The starter rules, in priority order.
 fn starter_rules() -> &'static [StarterRule] {
     &[
-        (
-            "Saveback & Round up",
-            "Saveback & Round up",
-            "any",
-            "keyword",
-            "Saveback|Round up",
-            None,
-            None,
-        ),
         (
             "Gehalt",
             "Gehalt",
@@ -2801,6 +2838,26 @@ impl Vault {
         let (everyday, _) =
             crate::user_groups::find_or_create(&tx, crate::i18n::tr("Alltag"), "person", None)?;
         crate::user_groups::assign(&tx, cash, Some(&everyday), 0)?;
+        // Offline savings account with automatic interest (#1785): the terms are seeded
+        // here, the credit that fell due is booked after the commit like on a real start.
+        let savings =
+            crate::offline::create_in(&tx, "Notgroschen", AccountKind::Savings, "EUR", 1_000_000)?;
+        tx.execute(
+            "INSERT INTO savings_terms(account_id, rate_ppm, interval, start_date, active, updated_ms)
+             VALUES (?1, 27500, 'monthly', ?2, 1, 0)",
+            params![
+                savings,
+                crate::dates::iso(today - crate::dates::days(70))
+            ],
+        )?;
+        let (savings_group, _) = crate::user_groups::find_or_create(
+            &tx,
+            crate::i18n::tr("Sparen & Vorsorge"),
+            "chart.pie",
+            None,
+        )?;
+        crate::user_groups::assign(&tx, savings, Some(&savings_group), 0)?;
+        crate::opening_balance::refresh(&tx, savings)?;
         Vault::apply_rules_inner(&tx, true)?;
         demo_documents(&tx, today)?;
         demo_tags(&tx)?;
@@ -2812,7 +2869,10 @@ impl Vault {
             [],
         )?;
         tx.commit()?;
-        Ok(n)
+        drop(db);
+        // The started account books its due credit like every later app start would.
+        let credits = self.book_savings_interest(None)?;
+        Ok(n + credits)
     }
 }
 
@@ -4198,7 +4258,7 @@ mod tests {
     }
 
     #[test]
-    fn demo_seed_has_fifteen_accounts_and_all_seeded_bookings() {
+    fn demo_seed_has_sixteen_accounts_and_all_seeded_bookings() {
         let dir_dir = crate::test_support::TempDir::new("girocrab-test");
         let dir = dir_dir.join("v.db");
         let v = Vault::open(dir.to_string_lossy().to_string(), vec![7u8; 32]).unwrap();
@@ -4211,24 +4271,37 @@ mod tests {
             })
             .unwrap();
         assert_eq!(all.total_count, seeded);
-        assert_eq!(v.account_count().unwrap(), 15);
+        assert_eq!(v.account_count().unwrap(), 16);
         // #679: the offline cash account takes manual bookings and keeps its computed balance
-        let cash = v
-            .list_accounts()
-            .unwrap()
-            .into_iter()
-            .find(|a| a.name == "Bargeld")
-            .unwrap();
+        let accounts = v.list_accounts().unwrap();
+        let cash = accounts.iter().find(|a| a.name == "Bargeld").unwrap();
         assert_eq!(
             cash.balance_cents,
             120_00 + 15_00 - 24_50 + 80_00 - 12_40 - 3_80
         );
-        assert_eq!(v.list_offline_account_ids().unwrap(), vec![cash.id]);
+        // #1785: the offline savings account books its due interest like a real start
+        let savings = accounts.iter().find(|a| a.name == "Notgroschen").unwrap();
+        assert_eq!(
+            v.list_offline_account_ids().unwrap(),
+            vec![cash.id, savings.id]
+        );
+        let savings_info = v.list_savings_accounts().unwrap();
+        assert_eq!(savings_info.len(), 1);
+        assert_eq!(savings_info[0].account_id, savings.id);
+        assert_eq!(savings_info[0].setup.rate_ppm, 27_500);
+        assert_eq!(
+            savings_info[0].setup.interval,
+            crate::savings::SavingsInterval::Monthly
+        );
+        assert!(savings_info[0].status.credited_count >= 1);
+        assert_eq!(
+            savings.balance_cents,
+            1_000_000 + savings_info[0].status.credited_cents
+        );
         let car = v.list_manual_loans().unwrap();
         assert_eq!(car.len(), 1);
         assert_eq!(car[0].status.payment_count, 2);
         assert!(car[0].status.remaining_cents < 9_400_00 - 2 * 250_00);
-        let accounts = v.list_accounts().unwrap();
         let loan = accounts
             .iter()
             .find(|a| a.name == "Immobilien-Darlehen")

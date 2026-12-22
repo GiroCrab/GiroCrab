@@ -158,8 +158,11 @@ struct AccountsSectionHeader: View {
 /// Header of a user group: chevron, symbol, name, sum.
 struct UserGroupHeader: View {
     @Environment(AppModel.self) private var model
-    /// Selected header: hierarchical styles so macOS can draw them light on the
-    /// accent-coloured selection (fixed theme colours stay dark there).
+    @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
+    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var visaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
+    @AppStorage(ViewLayout.advanziaUsedCreditKey) private var advanziaUsedCredit = ""
+    private var showVisaUsedCredit: Bool { _ = advanziaUsedCredit; return visaUsedCredit }
+    @Environment(\.selectedSidebarPalette) private var selection
     private var selected: Bool { model.sidebarRowSelection(for: .userGroup(group.uuid)).isSelected }
     let group: UserGroup
     var open: Bool = true
@@ -188,13 +191,12 @@ struct UserGroupHeader: View {
                 DisclosureChevron(open: open)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(SidebarInk.secondary)
             .accessibilityLabel(open ? "Gruppe einklappen" : "Gruppe ausklappen")
             Image(systemName: group.sfSymbol)
                 .appFont(.body, weight: .semibold)
-                // the group's colour, like an account's icon (white when selected)
                 .foregroundStyle(selected || group.colorHex.isEmpty
-                                 ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.readable(hex: group.colorHex)))
+                                 ? AnyShapeStyle(SidebarInk.secondary) : AnyShapeStyle(Color.readable(hex: group.colorHex)))
                 .modifier(SidebarIconColumn())
             #if os(macOS)
             SidebarValueRow {
@@ -209,16 +211,17 @@ struct UserGroupHeader: View {
             #endif
         }
         .appFont(.body, weight: .semibold) // as big as the account names
-        .foregroundStyle(.secondary)
+        .foregroundStyle(SidebarInk.secondary)
     }
 
     @ViewBuilder private var groupTitle: some View {
-        Text(group.name).lineLimit(2).fixedSize(horizontal: false, vertical: true).sensitive(.labels)
-            .foregroundStyle(.primary)
+        Text(group.name).lineLimit(density.nameLineLimit).fixedSize(horizontal: false, vertical: true)
+            .sensitive(.labels)
+            .foregroundStyle(SidebarInk.primary)
         if !group.inTotal {
             Image(systemName: "eye.slash")
                 .appFont(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(SidebarInk.secondary)
                 .help("Nicht in der Gesamtsumme")
                 .accessibilityLabel("Nicht in der Gesamtsumme")
         }
@@ -226,16 +229,15 @@ struct UserGroupHeader: View {
 
     private var groupTotals: some View {
         // One amount per currency, EUR last, stacked under the first one (#1844).
-        let totals = group.balances.isEmpty
-            ? [CurrencyAmount(currency: "EUR", cents: group.balanceCents)] : group.balances
+        let totals = model.displayUserGroupBalances(group, enabled: showVisaUsedCredit)
         return VStack(alignment: .trailing, spacing: 1) {
             ForEach(totals, id: \.currency) { total in
                 Text(Money.format(groupSumCents(total.cents), currency: total.currency))
                     .sensitive(.amounts)
                     .appFont(.footnote, weight: .semibold, monospacedDigit: true)
                     .fixedSize()
-                    .foregroundStyle(selected ? AnyShapeStyle(.primary) : groupSumColor(total.cents))
-                    .opacity(group.inTotal ? 1 : 0.6)
+                    .foregroundStyle(selected ? AnyShapeStyle(SidebarInk.primary) : groupSumColor(total.cents))
+                    .opacity(group.inTotal || selection != nil ? 1 : 0.6)
             }
         }
     }

@@ -4770,3 +4770,170 @@ mod stats_netting {
         );
     }
 }
+
+/// Several bookings assigned to one counterpart at once (#3399).
+mod group {
+    use super::*;
+
+    fn dated(f: &Fixture, external: &str, amount: i64, date: &str) -> i64 {
+        let id = f.add(external, amount);
+        raw(
+            &f.v,
+            &format!("UPDATE transactions SET booking_date='{date}' WHERE id={id}"),
+        );
+        id
+    }
+
+    /// `(refund, original, allocated)` of every link of `id`, in allocation order.
+    fn allocations(v: &Vault, id: i64) -> Vec<(i64, i64, i64)> {
+        v.refund_links(id)
+            .unwrap()
+            .iter()
+            .map(|l| (l.refund_id, l.original_id, l.allocated_cents))
+            .collect()
+    }
+
+    fn candidate_ids(v: &Vault, group: Vec<i64>, query: &str) -> Vec<i64> {
+        let mut ids: Vec<_> = v
+            .refund_group_candidates(group, query.into(), 50)
+            .unwrap()
+            .iter()
+            .map(|c| c.transaction_id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    #[test]
+    fn one_refund_pays_back_every_selected_expense_oldest_first() {
+        // the report: 80 € back for 47,82 € and 15 €, both linked by one action
+        let f = Fixture::new();
+        let tim = dated(&f, "tim", -1500, "2026-12-17");
+        let rewe = dated(&f, "rewe", -4782, "2026-12-16");
+        let refund = dated(&f, "atm", 8000, "2026-12-11");
+        let done =
+            f.v.link_refunds(vec![tim, rewe], refund, String::new())
+                .unwrap();
+        assert_eq!(done.linked, [rewe, tim]);
+        assert!(done.skipped.is_empty());
+        assert_eq!(
+            allocations(&f.v, refund),
+            [(refund, rewe, 4782), (refund, tim, 1500)]
+        );
+        assert_eq!(f.v.refund_links(tim).unwrap()[0].refund_open_cents, 1718);
+    }
+
+    #[test]
+    fn a_refund_that_runs_out_skips_the_newer_bookings() {
+        let f = Fixture::new();
+        let a = dated(&f, "a", -4000, "2026-01-01");
+        let b = dated(&f, "b", -2000, "2026-01-02");
+        let c = dated(&f, "c", -500, "2026-01-03");
+        let refund = dated(&f, "refund", 5000, "2026-01-04");
+        let done =
+            f.v.link_refunds(vec![c, b, a], refund, String::new())
+                .unwrap();
+        assert_eq!(done.linked, [a, b]);
+        assert_eq!(done.skipped, [c]);
+        assert_eq!(
+            allocations(&f.v, refund),
+            [(refund, a, 4000), (refund, b, 1000)]
+        );
+    }
+
+    #[test]
+    fn existing_links_stay_out_of_the_result() {
+        let f = Fixture::new();
+        let a = dated(&f, "a", -1000, "2026-01-01");
+        let b = dated(&f, "b", -1000, "2026-01-02");
+        let paid = dated(&f, "paid", -1000, "2026-01-03");
+        let refund = dated(&f, "refund", 3000, "2026-01-04");
+        let other = dated(&f, "other", 1000, "2026-01-05");
+        f.link(refund, "", a, "");
+        f.link(other, "", paid, "");
+        let done =
+            f.v.link_refunds(vec![a, b, paid], refund, String::new())
+                .unwrap();
+        // `a` was linked before: an undo of this call must not remove it
+        assert_eq!(done.linked, [b]);
+        // fully paid back by another refund
+        assert_eq!(done.skipped, [paid]);
+        assert_eq!(
+            allocations(&f.v, refund),
+            [(refund, a, 1000), (refund, b, 1000)]
+        );
+    }
+
+    #[test]
+    fn several_refunds_pay_back_one_part_of_an_expense() {
+        let f = Fixture::new();
+        let first = dated(&f, "first", 1000, "2026-01-02");
+        let second = dated(&f, "second", 500, "2026-01-03");
+        let expense = dated(&f, "expense", -1500, "2026-01-01");
+        let parts = f.split(expense, &[-1200, -300]);
+        let done =
+            f.v.link_refunds(vec![second, first], expense, parts[0].clone())
+                .unwrap();
+        assert_eq!(done.linked, [first, second]);
+        assert_eq!(
+            allocations(&f.v, expense),
+            [(first, expense, 1000), (second, expense, 200)]
+        );
+    }
+
+    #[test]
+    fn a_group_needs_one_sign_one_currency_and_no_split() {
+        let f = Fixture::new();
+        let a = f.add("a", -1000);
+        let b = f.add("b", -500);
+        let income = f.add("income", 700);
+        let split = f.add("split", -900);
+        f.split(split, &[-400, -500]);
+        let dollars = f.add("dollars", -300);
+        raw(
+            &f.v,
+            &format!("UPDATE transactions SET currency='USD' WHERE id={dollars}"),
+        );
+        let refund = f.add("refund", 2000);
+        for group in [vec![a, income], vec![a, split], vec![a, dollars], vec![]] {
+            assert!(
+                f.v.refund_group_candidates(group.clone(), String::new(), 50)
+                    .is_err()
+            );
+            assert!(f.v.link_refunds(group, refund, String::new()).is_err());
+        }
+        // the counterpart has the other sign and the group's currency
+        assert!(f.v.link_refunds(vec![a], b, String::new()).is_err());
+        assert!(
+            f.v.link_refunds(vec![dollars], refund, String::new())
+                .is_err()
+        );
+        assert!(f.v.refund_links(refund).unwrap().is_empty());
+    }
+
+    #[test]
+    fn group_candidates_leave_out_counterparts_linked_to_every_member() {
+        let f = Fixture::new();
+        let a = f.add("a", -100);
+        let b = f.add("b", -100);
+        let c = f.add("c", -5000);
+        let both = f.add("both", 300);
+        f.link(both, "", a, "");
+        f.link(both, "", b, "");
+        let open = f.add("open", 400);
+        let dollars = f.add("dollars", 400);
+        raw(
+            &f.v,
+            &format!("UPDATE transactions SET currency='USD' WHERE id={dollars}"),
+        );
+        // linked to a and b only: still offered for c
+        let mut expected = vec![both, open];
+        expected.sort_unstable();
+        assert_eq!(candidate_ids(&f.v, vec![a, b, c], ""), expected);
+        assert_eq!(candidate_ids(&f.v, vec![a, b, c], "open"), [open]);
+        // room again on a and b, but `both` is linked to each of them already
+        f.change(a, -1000, None);
+        f.change(b, -1000, None);
+        assert_eq!(candidate_ids(&f.v, vec![a, b], ""), [open]);
+    }
+}

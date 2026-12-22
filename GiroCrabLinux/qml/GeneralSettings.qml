@@ -149,6 +149,13 @@ ScrollView {
             }
             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
                    text: qsTr("Zeigt den Kontostand nach jeder Buchung und am Ende jedes Tages, zum Abgleich mit dem Kontoauszug. Bei mehreren Konten die Summe der Euro-Konten ohne Depots und Darlehen. Innerhalb eines Tages kann die Reihenfolge von der Bank abweichen, der Tagessaldo stimmt immer. Auch im Menü Ansicht umschaltbar.") }
+            CheckBox {
+                text: qsTr("Amazon Visa: Verbraucht statt Kontostand anzeigen")
+                checked: AppModel.uiDefaults.amazonVisaUsedCredit
+                onToggled: AppModel.uiDefaults.amazonVisaUsedCredit = checked
+            }
+            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
+                   text: qsTr("Zeigt in der Seitenleiste, im Kontokopf, in aktuellen Summen und im heutigen Saldoverlauf den verbrauchten Betrag einschließlich Vormerkungen. Gebuchte Salden, frühere Saldenverläufe und Auswertungen bleiben unverändert.") }
             // SettingsView.swift › ViewLayout.lastFetchKey (#815)
             CheckBox {
                 text: qsTr("Letzten Abruf anzeigen")

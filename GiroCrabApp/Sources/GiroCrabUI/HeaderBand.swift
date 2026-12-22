@@ -3,40 +3,34 @@ import SwiftUI
 import AppKit
 #endif
 
-/// Colour of the booking list's header band on the Mac (title, balance chart, figures;
-/// the filter row, cash flow and budgets below are not on it): the colour style's band by default (`AppSurfaceStyle`, light in light
-/// mode, dark in dark mode), or a colour the user picks with the palette button in the chart row.
-/// A dark band gets light text and a white chart; a light band keeps the normal colours. Design page: `docs/BUCHUNGSLISTE_UI.md`.
+/// Shared band behind headings, charts and figures; the filter row, cash flow and budgets below the booking
+/// list's band are not on it. A dark band gets light text and a white chart. Design page: `docs/BUCHUNGSLISTE_UI.md`.
 enum HeaderBand {
-    static let defaultsKey = "list.headerBandColor"
+    static let darkCardVeil = 0.07
+    static let controlInk = ThemeShade(light: "#1E3A8A", dark: "#D6E4FF")
 
-    /// Suggestions in the picker; "" is the colour style's band.
-    static let presets: [(name: LocalizedStringKey, hex: String)] = [
-        ("Standard", ""),
-        ("Schieferblau", "#52627A"),
-        ("Anthrazit", "#3F4651"),
-        ("Petrol", "#2F6670"),
-        ("Tannengrün", "#3E6152"),
-        ("Aubergine", "#5B4A6B"),
-        ("Hellgrau", "#DDE1E6"),
-    ]
-
-    /// White text reads on the band (WCAG relative luminance below 0.18 ≈ contrast ≥ 4.5 with white).
-    /// The style's band ("") is dark exactly in dark mode.
-    static func isDark(hex: String, scheme: ColorScheme) -> Bool {
-        hex.isEmpty ? scheme == .dark : ReadableColor.luminance(hex: hex) < 0.18
-    }
-
-    /// The band's fill: the chosen colour, moved just enough that all band text reaches 4.5:1
-    /// (`ReadableColor.bandFill`).
-    static func color(hex: String, style: AppSurfaceStyle) -> Color {
-        hex.isEmpty ? Theme.surfaces(style).headerBandFill
-            : Color(hex: ReadableColor.bandFill(hex: hex, darkBand: isDark(hex: hex, scheme: .light)))
+    static func appearance(surfaceScheme: HeaderBandScheme, style: HeaderBandEmphasis, scheme: ColorScheme,
+                           contrast: ColorSchemeContrast) -> (fill: String, tone: HeaderBandTone) {
+        let shades = switch (surfaceScheme, style) {
+        case (.slate, .accent): ThemeShade(light: "#365686", dark: "#34639F", darkHighContrast: "#395387")
+        case (.graphite, .accent): ThemeShade(light: "#494641", dark: "#626262", darkHighContrast: "#505050")
+        case (.slate, .subdued): ThemeShade(light: "#E4EEFC", dark: "#172746")
+        case (.graphite, .subdued): ThemeShade(light: "#F3EFEA", dark: "#252321")
+        }
+        let increased = contrast == .increased
+        let source = scheme == .light ? shades.light : (increased ? shades.darkHighContrast ?? shades.dark : shades.dark)
+        let tone: HeaderBandTone = switch (scheme, style) {
+        case (.dark, .accent): .darkAccent
+        case (.light, .subdued): .light
+        default: .dark
+        }
+        let fill = ReadableColor.bandFill(hex: source, tone: tone, minContrast: increased ? 5.5 : 4.5)
+        return (fill, tone)
     }
 
     /// What a chart is drawn on: the band's fill on the band, the card elsewhere.
-    static func chartSurface(tone: HeaderBandTone?, hex: String, style: AppSurfaceStyle) -> Color {
-        tone == nil ? Theme.card : color(hex: hex, style: style)
+    static func chartSurface(fill: Color?) -> Color {
+        fill ?? Theme.card
     }
 }
 
@@ -49,7 +43,27 @@ enum HeaderBand {
 }
 #endif
 
-enum HeaderBandTone: Sendable { case dark, light }
+enum HeaderBandTone: Sendable {
+    case dark, light, darkAccent
+
+    var isDark: Bool { self != .light }
+
+    func ink(for shade: ThemeShade) -> String {
+        if self == .darkAccent {
+            // Light inks keep their meaning on the brighter accent band and its translucent cards.
+            switch shade {
+            case Theme.secondarySpec: return "#F3F6FB"
+            case Theme.tertiarySpec, Theme.loanSpec: return "#EEF3FC"
+            case Theme.inflowSpec: return "#D7F9E8"
+            case Theme.negativeSpec: return "#FFECEC"
+            case Theme.warningSpec: return "#FFF4CB"
+            case HeaderBand.controlInk: return "#EAF1FF"
+            default: break
+            }
+        }
+        return isDark ? shade.darkHighContrast ?? shade.dark : shade.lightHighContrast ?? shade.light
+    }
+}
 
 /// Text colours that reach 4.5:1 on the header band and are the plain theme colours elsewhere:
 /// on the band the theme's increased-contrast variants (`ReadableColor.bandTexts`, which
@@ -58,18 +72,25 @@ struct BandText: ShapeStyle {
     let spec: ThemeShade
     /// On the band this colour instead (a status colour that cannot reach 4.5:1 there).
     var bandSpec: ThemeShade? = nil
+    var offBandColor: Color? = nil
 
+    static let text = BandText(spec: Theme.textSpec)
+    static let negative = BandText(spec: Theme.negativeSpec)
+    static let loan = BandText(spec: Theme.loanSpec)
+    static let warning = BandText(spec: Theme.warningSpec)
+    static let control = BandText(spec: HeaderBand.controlInk, offBandColor: Theme.accent)
     static let secondary = BandText(spec: Theme.secondarySpec)
     static let tertiary = BandText(spec: Theme.tertiarySpec)
     static let inflow = BandText(spec: Theme.inflowSpec)
 
+    static func amount(_ cents: Int64) -> BandText {
+        if cents == 0 { return .text }
+        return cents < 0 ? .negative : .inflow
+    }
+
     func resolve(in environment: EnvironmentValues) -> Color {
-        let band = bandSpec ?? spec
-        switch environment.headerBandTone {
-        case .dark: return Color(hex: band.darkHighContrast ?? band.dark)
-        case .light: return Color(hex: band.lightHighContrast ?? band.light)
-        case nil: return spec.color
-        }
+        guard let tone = environment.headerBandTone else { return offBandColor ?? spec.color }
+        return Color(hex: tone.ink(for: bandSpec ?? spec))
     }
 }
 
@@ -77,26 +98,28 @@ struct BandText: ShapeStyle {
 /// and the white chart (`onHeaderBand`). `bleed` widens the background past the content's padding,
 /// so the band under the scrolling cards lines up with the pinned header above them.
 struct HeaderBandStyle: ViewModifier {
-    @AppStorage(HeaderBand.defaultsKey) private var hex = ""
     @Environment(\.colorScheme) private var outside
-    @Environment(\.surfaceStyle) private var style
-    /// A minimised header leaves no coloured area behind.
-    @AppStorage(ViewLayout.compactHeaderKey) private var off = false
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.surfaceScheme) private var surfaceScheme
+    @Environment(\.headerStyle) private var style
     @State private var frameID = UUID()
     var horizontalBleed: CGFloat = 0
     var topBleed: CGFloat = 0
 
     func body(content: Content) -> some View {
-        let dark = !off && HeaderBand.isDark(hex: hex, scheme: outside)
+        let (fill, bandTone) = HeaderBand.appearance(surfaceScheme: surfaceScheme, style: style, scheme: outside,
+                                                     contrast: contrast)
+        let dark = bandTone.isDark
         content
-            .environment(\.colorScheme, off ? outside : dark ? .dark : .light)
-            .environment(\.headerBandTone, off ? nil : dark ? .dark : .light)
+            .environment(\.colorScheme, dark ? .dark : .light)
+            .environment(\.headerBandTone, bandTone)
             .environment(\.onHeaderBand, dark)
-            .environment(\.schemeOutsideHeaderBand, off ? nil : outside)
-            .background((off ? Color.clear : HeaderBand.color(hex: hex, style: style))
+            .environment(\.schemeOutsideHeaderBand, outside)
+            .environment(\.headerBandFill, Color(hex: fill))
+            .background(Color(hex: fill)
                 .padding(.horizontal, -horizontalBleed).padding(.top, -topBleed))
             #if os(macOS)
-            .onGeometryChange(for: CGRect.self) { [off] in off ? .zero : $0.frame(in: .global) } action: {
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
                 HeaderBandFrames.frames[frameID] = $0 == .zero ? nil : $0
             }
             .onDisappear { HeaderBandFrames.frames[frameID] = nil }
@@ -107,79 +130,6 @@ struct HeaderBandStyle: ViewModifier {
 extension View {
     func headerBand(horizontalBleed: CGFloat = 0, topBleed: CGFloat = 0) -> some View {
         modifier(HeaderBandStyle(horizontalBleed: horizontalBleed, topBleed: topBleed))
-    }
-}
-
-/// Palette button at the end of the chart row: opens the band colour picker.
-struct HeaderBandColorButton: View {
-    @State private var showsPicker = false
-
-    var body: some View {
-        Button { showsPicker = true } label: {
-            // in colour, so it stands out on any band colour
-            Image(systemName: "paintpalette.fill")
-                .symbolRenderingMode(.multicolor)
-                .appFont(.callout)
-        }
-        .buttonStyle(.borderless)
-        .help("Farbe des Kopfbereichs")
-        .accessibilityLabel("Farbe des Kopfbereichs")
-        .capturablePopover(isPresented: $showsPicker, arrowEdge: .bottom) {
-            // keeps the app's scheme while the band's flips (`schemeOutsideHeaderBand`), so the
-            // colour well stays tied to the colour panel
-            HeaderBandColorPicker()
-        }
-    }
-}
-
-private struct HeaderBandColorPicker: View {
-    @AppStorage(HeaderBand.defaultsKey) private var hex = ""
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.surfaceStyle) private var style
-    /// The colour well's own colour. Only it writes the setting; it is never fed back from the
-    /// rounded `#RRGGBB`, which would move the colour panel while the user drags.
-    @State private var picked: Color = .clear
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Farbe des Kopfbereichs").appFont(.headline)
-            HStack(spacing: 8) {
-                ForEach(HeaderBand.presets, id: \.hex) { preset in
-                    Button {
-                        hex = preset.hex
-                        picked = HeaderBand.color(hex: preset.hex, style: style)
-                    } label: {
-                        Circle()
-                            .fill(HeaderBand.color(hex: preset.hex, style: style))
-                            .frame(width: 22, height: 22)
-                            .overlay(Circle().strokeBorder(Theme.border))
-                            .overlay {
-                                if preset.hex == hex {
-                                    Image(systemName: "checkmark")
-                                        .appFont(.caption2, weight: .bold)
-                                        .foregroundStyle(HeaderBand.isDark(hex: preset.hex, scheme: scheme) ? .white : Theme.text)
-                                }
-                            }
-                    }
-                    .buttonStyle(.plain)
-                    .help(preset.name)
-                    .accessibilityLabel(preset.name)
-                }
-            }
-            ColorPicker("Eigene Farbe", selection: $picked, supportsOpacity: false)
-                .appFont(.callout)
-                .onChange(of: picked) { _, color in
-                    // opening the popover or a preset sets `picked` too: only the user's own pick is stored
-                    guard color != HeaderBand.color(hex: hex, style: style), let h = color.hexRGB else { return }
-                    hex = h
-                }
-            Text("Bei hellen Farben wird die Schrift dunkel.")
-                .appFont(.caption)
-                .foregroundStyle(Theme.secondary)
-        }
-        .padding(14)
-        .frame(width: 260, alignment: .leading)
-        .onAppear { picked = HeaderBand.color(hex: hex, style: style) }
     }
 }
 
@@ -196,6 +146,7 @@ struct OffBandCard: ViewModifier {
                 .environment(\.colorScheme, outside)
                 .environment(\.onHeaderBand, false)
                 .environment(\.headerBandTone, nil)
+                .environment(\.headerBandFill, nil)
         } else {
             content
         }
@@ -212,9 +163,9 @@ struct BandCardSurface: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         switch tone {
-        case .dark:
+        case .dark, .darkAccent:
             content
-                .background(shape.fill(Color.white.opacity(0.07)))
+                .background(shape.fill(Color.white.opacity(HeaderBand.darkCardVeil)))
                 .overlay(shape.strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
         case .light:
             content

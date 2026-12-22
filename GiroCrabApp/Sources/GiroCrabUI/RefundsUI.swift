@@ -7,7 +7,12 @@ struct RefundLinkMenu: View {
     let booking: Booking
 
     var body: some View {
-        if booking.splitCount > 0 || booking.amountCents != 0 {
+        // on a row of a multiple selection: the whole selection, as the category and tag entries (#3399)
+        if model.isMultiSelection && model.selectedBookingIDs.contains(booking.id) {
+            Button("Erstattung zuordnen (\(model.selectedBookings.count) Buchungen) …", systemImage: "arrow.uturn.backward") {
+                model.openRefundGroup()
+            }
+        } else if booking.splitCount > 0 || booking.amountCents != 0 {
             Button("Erstattung zuordnen …", systemImage: "arrow.uturn.backward") { model.openRefundPicker(for: booking) }
         }
     }
@@ -50,7 +55,7 @@ struct RefundLinksCard: View {
                 }
             }
         }
-        .flatSection()
+        .inspectorGroup()
         .task(id: key) {
             let requested = key
             do {
@@ -86,7 +91,7 @@ struct RefundLinksCard: View {
 }
 
 /// Booking identity and allocation hierarchy: `docs/ERSTATTUNGEN_UI.md`.
-private struct RefundBookingLine: View {
+struct RefundBookingLine: View {
     let name: String
     let date: String
     let account: String
@@ -200,7 +205,7 @@ struct RefundLinkMarker: View {
                     }
                 }
             }
-            .foregroundStyle(RowText.secondary)
+            .foregroundStyle(RowText.symbol)
             .help("Mit einer Erstattung verknüpft")
         }
     }

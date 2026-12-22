@@ -40,6 +40,7 @@ pub mod dpop;
 pub mod easybank;
 pub mod enable_banking;
 pub mod equateplus;
+pub mod ethereum;
 pub mod ffb;
 pub mod fin4u;
 pub mod finpension;
@@ -74,6 +75,7 @@ pub(crate) mod account_selection;
 pub use account_selection::ConnectionAccountChoice;
 pub(crate) mod capabilities_export;
 mod catalog;
+mod depot_split;
 pub(crate) mod history;
 mod html;
 pub(crate) mod http;
@@ -91,6 +93,16 @@ pub use sync_session::*;
 pub use transfer_session::*;
 pub use types::*;
 
+/// Only retry the status check. After a successful poll, a connector may
+/// consume a one-time token, activate a session or start a second approval.
+/// If the outcome of that step is unknown, the login must start over.
+fn after_approval_error(error: CoreError) -> CoreError {
+    match error {
+        CoreError::Network { .. } => CoreError::SessionClosed,
+        other => other,
+    }
+}
+
 /// The `User-Agent` GiroCrab sends, except to portals that only serve
 /// browsers: those get [`BROWSER_UA`].
 pub(crate) const USER_AGENT: &str = concat!(
@@ -101,7 +113,13 @@ pub(crate) const USER_AGENT: &str = concat!(
 
 pub(crate) const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
 
-/// Client builder with [`USER_AGENT`], a 15 s connection timeout and a separate
+/// Connection timeout for the shared HTTP clients. A mobile network — a train, a lift,
+/// a crowded cell — can take longer than 15 s to open the TCP connection; the failure then
+/// reads `tcp connect error: deadline has elapsed` and the caller never learns whether the
+/// bank would have answered. The overall request timeout still caps the whole exchange.
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Client builder with [`USER_AGENT`], the [`CONNECT_TIMEOUT`] and a separate
 /// timeout for the whole request.
 ///
 /// Use the returned builder for HTTP options such as headers, cookies and
@@ -113,7 +131,7 @@ pub(crate) fn client_builder(timeout: Duration) -> reqwest::ClientBuilder {
     http::configure_reqwest(
         reqwest::Client::builder()
             .user_agent(USER_AGENT)
-            .connect_timeout(Duration::from_secs(15))
+            .connect_timeout(CONNECT_TIMEOUT)
             .timeout(timeout),
     )
 }

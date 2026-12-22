@@ -110,6 +110,10 @@ ApplicationWindow {
         }
         AppMenu {
             title: qsTr("&Darstellung")
+            // NavigationMenuItems (#3102): the views shown before; Strg+[ / Strg+] as at the Mac, Alt+← / Alt+→ as in Linux apps
+            Action { text: qsTr("Zurück"); shortcut: "Ctrl+["; enabled: Navigation.canGoBack; onTriggered: Navigation.goBack() }
+            Action { text: qsTr("Vor"); shortcut: "Ctrl+]"; enabled: Navigation.canGoForward; onTriggered: Navigation.goForward() }
+            AppMenuSeparator {}
             Action { text: AppModel.showInspector ? qsTr("Informationen ausblenden") : qsTr("Informationen einblenden")
                      shortcut: "Ctrl+Alt+I"; enabled: AppModel.isUnlocked; onTriggered: AppModel.showInspector = !AppModel.showInspector }
             Action { text: qsTr("Auswertungen anzeigen"); checkable: true; checked: AppModel.showStatistics; onToggled: AppModel.showStatistics = checked }
@@ -242,7 +246,8 @@ ApplicationWindow {
             // AccountPresentation.menuTitle: booking scopes, the depot tabs (#564) or nothing for Sachwerte
             Action { text: DepotState.menuTitle(0, qsTr("Alle Buchungen")); shortcut: "Ctrl+1"; onTriggered: DepotState.applyScopeShortcut(0, "All") }
             Action { text: DepotState.menuTitle(1, qsTr("Alltag && Konsum")); shortcut: "Ctrl+2"; onTriggered: DepotState.applyScopeShortcut(1, "Everyday") }
-            Action { text: DepotState.menuTitle(2, qsTr("Sparpläne && Perks")); shortcut: "Ctrl+3"; onTriggered: DepotState.applyScopeShortcut(2, "Investments") }
+            Action { text: DepotState.menuTitle(2, qsTr("Sparpläne && Investitionen")); shortcut: "Ctrl+3"; onTriggered: DepotState.applyScopeShortcut(2, "Investments") }
+            Action { text: DepotState.menuTitle(3, "–"); enabled: DepotState.presentation === "securities"; shortcut: "Ctrl+4"; onTriggered: DepotState.applyScopeShortcut(3, "") }
             // MARK: manual loans – LoanAssignMenu(model:booking: model.selectedBooking)
             AppMenuSeparator {}
             LoanAssignMenu { booking: AppModel.selectedBooking }
@@ -367,6 +372,16 @@ ApplicationWindow {
     }
 
     // MainToolbar (macOS): scope picker in the centre, then transfer, sync, inspector, search.
+    /// `.toolbarHelp`: the tooltip of a toolbar button also while it is disabled (the wrapper sees the hover).
+    component ToolbarHelp: Item {
+        property string help
+        default property alias button: helpBox.data
+        implicitWidth: helpBox.children.length ? helpBox.children[0].implicitWidth : 0
+        implicitHeight: helpBox.children.length ? helpBox.children[0].implicitHeight : 0
+        Item { id: helpBox; anchors.fill: parent }
+        HoverHandler { id: helpHover }
+        ToolTip.visible: helpHover.hovered && help !== ""; ToolTip.delay: 600; ToolTip.text: help
+    }
     component MainToolbar: ToolBar {
         visible: AppModel.isUnlocked
         // the search field is an id inside this component: Main.focusSearch() reaches it here
@@ -376,6 +391,18 @@ ApplicationWindow {
             anchors.fill: parent
             anchors.leftMargin: window.sidebarWidth + 8; anchors.rightMargin: 10
             spacing: 6
+            // NavigationToolbar (#3102): ‹ › and the header switch at the leading edge; fixed, not in „Kopfleiste anpassen“
+            ToolbarHelp { help: qsTr("Zurück zur vorherigen Ansicht")
+                IconButton { anchors.fill: parent; symbol: "chevron.backward"; enabled: Navigation.canGoBack; onClicked: Navigation.goBack()
+                             Accessible.name: qsTr("Zurück"); ToolTip.text: "" } }
+            ToolbarHelp { help: qsTr("Vor zur nächsten Ansicht")
+                IconButton { anchors.fill: parent; symbol: "chevron.forward"; enabled: Navigation.canGoForward; onClicked: Navigation.goForward()
+                             Accessible.name: qsTr("Vor"); ToolTip.text: "" } }
+            // on: the header in full; off: its one-line form (Darstellung › Kopfbereich minimieren)
+            ToolbarHelp { Layout.leftMargin: 6; help: AppModel.compactHeader ? qsTr("Kopfbereich einblenden") : qsTr("Kopfbereich minimieren")
+                IconButton { anchors.fill: parent; symbol: "rectangle.topthird.inset.filled"; enabled: Navigation.hasMinimizableHeader
+                             checkable: true; checked: !AppModel.compactHeader; onToggled: AppModel.compactHeader = !checked
+                             Accessible.name: qsTr("Kopfbereich"); ToolTip.text: "" } }
             Item { Layout.fillWidth: true }
             // Same toolbar item, other content: the booking filter makes no sense in the wealth view.
             Segmented {
@@ -402,7 +429,7 @@ ApplicationWindow {
                 current: DepotState.depotTab
                 onActivated: id => DepotState.depotTab = id
                 HoverHandler { id: depotTabHover }
-                ToolTip.text: qsTr("Positionen oder Wertpapieraktivitäten (Strg+1, Strg+2)"); ToolTip.visible: depotTabHover.hovered; ToolTip.delay: 600
+                ToolTip.text: qsTr("Positionen, Wertpapieraktivitäten, Ausschüttungen oder Sparpläne (Strg+1, Strg+2, Strg+3, Strg+4)"); ToolTip.visible: depotTabHover.hovered; ToolTip.delay: 600
             }
             Segmented {
                 visible: AppModel.sidebarSelection !== "wealth" && AppModel.sidebarSelection !== "documents" && DepotState.presentation === "bookings"
@@ -610,6 +637,7 @@ ApplicationWindow {
     Loader { active: AppModel.showCategorizer; sourceComponent: Component { CategorizerSheet {} } }
     Loader { active: AppModel.splitBookingID !== null; sourceComponent: Component { SplitSheet {} } }
     Loader { active: AppModel.isUnlocked && AppModel.refundBookingID !== null; sourceComponent: Component { RefundSheet {} } }
+    Loader { active: AppModel.isUnlocked && AppModel.refundGroupIDs !== null; sourceComponent: Component { RefundGroupSheet {} } }
     Loader { active: AppModel.newCategoryRequest !== null; sourceComponent: Component { NewCategoryDialog {} } }
     Loader { active: AppModel.coverageAccountIds !== null; sourceComponent: Component { DepotHistoryCoverageSheet {} } }
     Loader { active: AppModel.budgetCategoryID !== null; sourceComponent: Component { BudgetEditorSheet {} } }
@@ -674,6 +702,8 @@ ApplicationWindow {
     // Offline accounts (OfflineAccountsUI.swift › offlineAccountSheets)
     Loader { active: OfflineAccounts.bookingRequest !== null; sourceComponent: Component { ManualBookingSheet {} } }
     OfflineAccountSheets {}
+    // Tagesgeldzinsen (SavingsInterestUI.swift › savingsInterestSheets)
+    SavingsInterestSheet {}
     // BookingDeletion.swift › BookingDeletionAlert (#2502)
     ConfirmDialog {
         visible: BookingDeletion.pending.length > 0

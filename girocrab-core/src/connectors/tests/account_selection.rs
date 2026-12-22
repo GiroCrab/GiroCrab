@@ -456,3 +456,201 @@ fn renamed_deleted_equateplus_account_keeps_its_reopen_request() {
     assert_ne!(fresh.id, old);
     assert_eq!(count(&v), 2);
 }
+
+/// The entry without an account that a FinTS bank lists (#2997) was stored with an empty
+/// reference. The next fetch removes it, also from the account selection.
+#[test]
+fn a_stored_fints_entry_without_an_account_goes_with_the_next_fetch() {
+    let (_d, v) = open("girocrab-accsel-accountless");
+    let kind = ConnectorKind::FinTsGeneric;
+    let id = login(&v, kind.as_str(), "Bank");
+    let giro = acc(
+        "DE89370400440532013000",
+        "DE89370400440532013000",
+        "0532013000",
+    );
+    let refs = || -> Vec<String> {
+        let choices = v.connection_account_choices(id).unwrap();
+        choices.into_iter().map(|c| c.account_ref).collect()
+    };
+    store_fetch(&v, kind, id, fetch(vec![giro.clone(), acc("", "", "")])).unwrap();
+    assert_eq!((count(&v), refs().len()), (2, 2));
+
+    // a sync of the other account alone leaves it
+    let mut single = fetch(vec![giro.clone()]);
+    single.keep_only(&giro.external_ref);
+    store_fetch(&v, kind, id, single).unwrap();
+    assert_eq!((count(&v), refs().len()), (2, 2));
+
+    store_fetch(&v, kind, id, fetch(vec![giro.clone()])).unwrap();
+    assert_eq!(count(&v), 1);
+    assert_eq!(refs(), [giro.external_ref]);
+}
+
+#[test]
+fn a_fints_entry_without_an_account_stays_while_it_holds_a_booking() {
+    let (_d, v) = open("girocrab-accsel-accountless-used");
+    let kind = ConnectorKind::FinTsGeneric;
+    let id = login(&v, kind.as_str(), "Bank");
+    let giro = acc(
+        "DE89370400440532013000",
+        "DE89370400440532013000",
+        "0532013000",
+    );
+    let mut first = fetch(vec![giro.clone(), acc("", "", "")]);
+    first.transactions.push(RemoteTransaction {
+        external_id: "b1".into(),
+        booking_date: "2026-11-10".into(),
+        currency: "EUR".into(),
+        ..Default::default()
+    });
+    store_fetch(&v, kind, id, first).unwrap();
+
+    store_fetch(&v, kind, id, fetch(vec![giro])).unwrap();
+    assert_eq!(count(&v), 2);
+}
+
+/// comdirect's API: giro (IBAN) and depot (no IBAN, number without sub-account).
+fn comdirect_login(v: &std::sync::Arc<Vault>, depot_number: &str) -> i64 {
+    let c = login(v, "comdirect", "comdirect");
+    let depot = RemoteAccount {
+        kind: AccountKind::Brokerage,
+        name: "Depot".into(),
+        ..acc("DEP-REST", "", depot_number)
+    };
+    let mut api = fetch(vec![acc("GIRO-REST", "DE10200411550123456789", ""), depot]);
+    api.accounts_complete = true;
+    store_fetch(v, ConnectorKind::Comdirect, c, api).unwrap();
+    c
+}
+
+/// The first FinTS fetch after „Abrufweg umstellen“: other references, the
+/// depot number with comdirect's sub-account `00`.
+fn first_fints_fetch(v: &Vault, c: i64) {
+    let depot = RemoteAccount {
+        kind: AccountKind::Brokerage,
+        name: "Depot".into(),
+        ..acc("123456700-Depot", "", "123456700")
+    };
+    let mut fints = fetch(vec![acc("0123456789", "DE10200411550123456789", ""), depot]);
+    fints.accounts_complete = true;
+    store_fetch(v, ConnectorKind::FinTsGeneric, c, fints).unwrap();
+}
+
+fn choices_of(v: &Vault, c: i64) -> Vec<(String, bool)> {
+    let mut rows: Vec<_> = v
+        .connection_account_choices(c)
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.account_ref, c.enabled))
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// #3285: after the switch every account is listed once, before and after
+/// the first fetch on the new way; the old API entries are gone.
+#[test]
+fn switching_comdirect_lists_every_account_once() {
+    let (_d, v) = open("girocrab-accsel-switch");
+    let c = comdirect_login(&v, "1234567");
+    // the user saved the selection once: entries under the API references
+    v.clone()
+        .set_connection_account_choices(c, vec!["GIRO-REST".into(), "DEP-REST".into()])
+        .unwrap();
+    v.switch_comdirect_access(c).unwrap();
+    assert_eq!(choices_of(&v, c).len(), 2);
+    first_fints_fetch(&v, c);
+    assert_eq!(count(&v), 2);
+    assert_eq!(
+        choices_of(&v, c),
+        [
+            ("0123456789".into(), true),
+            ("123456700-Depot".into(), true)
+        ]
+    );
+}
+
+/// #3285: a depot switched off before the switch is taken over and stays
+/// off; it used to come back as a second, active depot.
+#[test]
+fn switching_comdirect_keeps_a_switched_off_depot() {
+    let (_d, v) = open("girocrab-accsel-switch-off");
+    let c = comdirect_login(&v, "1234567");
+    v.clone()
+        .set_connection_account_choices(c, vec!["GIRO-REST".into()])
+        .unwrap();
+    assert!(archived_of(&v, "Depot"));
+    v.switch_comdirect_access(c).unwrap();
+    first_fints_fetch(&v, c);
+    assert_eq!(count(&v), 2);
+    assert!(archived_of(&v, "Depot"));
+    assert_eq!(
+        choices_of(&v, c),
+        [
+            ("0123456789".into(), true),
+            ("123456700-Depot".into(), false)
+        ]
+    );
+}
+
+/// A switched-off depot with another number is a closed one: a new depot
+/// never lands in it (#1461).
+#[test]
+fn switching_comdirect_adds_a_new_depot_next_to_a_closed_one() {
+    let (_d, v) = open("girocrab-accsel-switch-closed");
+    let c = comdirect_login(&v, "7654321");
+    v.clone()
+        .set_connection_account_choices(c, vec!["GIRO-REST".into()])
+        .unwrap();
+    v.switch_comdirect_access(c).unwrap();
+    first_fints_fetch(&v, c);
+    assert_eq!(count(&v), 3);
+}
+
+/// #3285 (review): two depots, the switched-off one fetched first. Each
+/// is taken over by its number; the active depot used to take the other's
+/// reference and the real one came back as a third depot.
+#[test]
+fn switching_comdirect_takes_over_two_depots_by_number() {
+    let (_d, v) = open("girocrab-accsel-switch-two");
+    let c = login(&v, "comdirect", "comdirect");
+    let depot = |r: &str, name: &str, number: &str| RemoteAccount {
+        kind: AccountKind::Brokerage,
+        name: name.into(),
+        ..acc(r, "", number)
+    };
+    let mut api = fetch(vec![
+        acc("GIRO-REST", "DE10200411550123456789", ""),
+        depot("DEP-A", "Depot A", "1111111"),
+        depot("DEP-B", "Depot B", "2222222"),
+    ]);
+    api.accounts_complete = true;
+    store_fetch(&v, ConnectorKind::Comdirect, c, api).unwrap();
+    v.clone()
+        .set_connection_account_choices(c, vec!["GIRO-REST".into(), "DEP-A".into()])
+        .unwrap();
+    v.switch_comdirect_access(c).unwrap();
+    let mut fints = fetch(vec![
+        acc("0123456789", "DE10200411550123456789", ""),
+        depot("222222200-Depot", "Depot B", "222222200"),
+        depot("111111100-Depot", "Depot A", "111111100"),
+    ]);
+    fints.accounts_complete = true;
+    store_fetch(&v, ConnectorKind::FinTsGeneric, c, fints).unwrap();
+    assert_eq!(count(&v), 3);
+    let db = v.db().unwrap();
+    let ref_of = |name: &str| -> String {
+        db.query_row(
+            "SELECT external_ref FROM accounts WHERE name = ?1",
+            [name],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(ref_of("Depot A"), "111111100-Depot");
+    assert_eq!(ref_of("Depot B"), "222222200-Depot");
+    drop(db);
+    assert!(archived_of(&v, "Depot B"));
+    assert!(!archived_of(&v, "Depot A"));
+}

@@ -84,7 +84,11 @@ fn with_pinned_vault(v: &Vault, identity: &str, write: impl FnOnce() -> R) -> R 
     write()
 }
 
-fn pin_refund_target(v: &Arc<Vault>) -> String {
+/// Tests that pin a vault (`REFUND_TARGET` is global) run one at a time.
+#[cfg(test)]
+pub(crate) static PIN_SERIAL: Mutex<()> = Mutex::new(());
+
+pub(crate) fn pin_refund_target(v: &Arc<Vault>) -> String {
     let mut target = REFUND_TARGET.lock().unwrap();
     if let Some((token, current)) = &*target
         && current
@@ -364,6 +368,29 @@ fn dismiss_possible_duplicate(v: &Vault, a: &Value) -> R {
         v.dismiss_possible_duplicate(bank, imported)
             .map_err(|e| e.to_string())?;
         ok(())
+    })
+}
+
+/// Automatic interest (#1785, SavingsInterest.qml): `vault_identity` binds the write to the vault on
+/// screen, an account id of another vault never gets terms or a credit.
+fn update_savings_setup(v: &Vault, a: &Value) -> R {
+    let identity: String = arg(a, "vault_identity")?;
+    let account: i64 = arg(a, "account_id")?;
+    let setup = arg(a, "setup")?;
+    with_pinned_vault(v, &identity, || {
+        v.update_savings_setup(account, setup)
+            .map_err(|e| e.to_string())?;
+        ok(())
+    })
+}
+
+/// Books the due interest credits of `account_id` (null: every savings account); returns their number.
+fn book_savings_interest(v: &Vault, a: &Value) -> R {
+    let identity: String = arg(a, "vault_identity")?;
+    let account: Option<i64> = arg(a, "account_id")?;
+    with_pinned_vault(v, &identity, || {
+        ok(v.book_savings_interest(account)
+            .map_err(|e| e.to_string())?)
     })
 }
 
@@ -988,6 +1015,9 @@ fn call(method: &str, a: &Value) -> R {
         // Konten › „Mögliche Doppel …“ (#1497, #2576)
         "merge_possible_duplicate" => merge_possible_duplicate(&*vault()?, a),
         "dismiss_possible_duplicate" => dismiss_possible_duplicate(&*vault()?, a),
+        // automatic interest of offline savings accounts (#1785)
+        "update_savings_setup" => update_savings_setup(&*vault()?, a),
+        "book_savings_interest" => book_savings_interest(&*vault()?, a),
         // catalog / directory (free functions of the core)
         "bank_catalog" => ok(girocrab_core::bank_catalog()),
         "fints_presets" => ok(girocrab_core::connectors::fints_presets::fints_presets()),
@@ -1751,11 +1781,26 @@ fn session_step(method: &str, a: &Value) -> R {
             }
             ok(crate::sessions::with_image_url(step))
         }
-        Err(e) => {
-            crate::sessions::remove(id);
-            Err(core_error_json(&e))
-        }
+        Err(e) => session_error(method, id, &s, &e),
     }
+}
+
+fn session_error(
+    method: &str,
+    id: u64,
+    session: &crate::sessions::Session,
+    error: &girocrab_core::CoreError,
+) -> R {
+    // Only a login poll keeps the bank dialog open on Network (#3308). The same poll
+    // can already have entered the fetch and consumed the session, so check afterwards.
+    if method == "session_poll"
+        && matches!(error, girocrab_core::CoreError::Network { .. })
+        && matches!(session, crate::sessions::Session::Sync(s) if !s.is_fetching())
+    {
+        return Ok(json!({ "RetryPoll": true }));
+    }
+    crate::sessions::remove(id);
+    Err(core_error_json(error))
 }
 
 /// Errors keep their CoreError variant (`{"kind": "Bank", "code": …}`) so the model
@@ -2136,7 +2181,8 @@ fn dispatch_vault(v: &Vault, method: &str, a: &Value) -> Option<R> {
         })()),
         "refund_sheet" => Some(crate::refunds::sheet(v, a)),
         "refund_card" => Some(crate::refunds::card(v, a)),
-        "seed_refund_demo" | "edit_refund" => Some((|| {
+        "refund_group_sheet" => Some(crate::refunds::group_sheet(v, a)),
+        "seed_refund_demo" | "edit_refund" | "edit_refund_group" => Some((|| {
             let identity: String = arg(a, "vault_identity")?;
             let refund_target = REFUND_TARGET.lock().unwrap();
             let active = VAULT.lock().unwrap();
@@ -2155,10 +2201,10 @@ fn dispatch_vault(v: &Vault, method: &str, a: &Value) -> Option<R> {
             {
                 return Err(crate::i18n::tr("Tresor ist gesperrt"));
             }
-            if method == "seed_refund_demo" {
-                crate::refunds::seed(v, a)
-            } else {
-                crate::refunds::edit(v, a)
+            match method {
+                "seed_refund_demo" => crate::refunds::seed(v, a),
+                "edit_refund_group" => crate::refunds::edit_group(v, a),
+                _ => crate::refunds::edit(v, a),
             }
         })()),
         // Regeln und Tags als Datei (RuleTagExchangeUI.swift, #1057); the file is read and
@@ -2307,6 +2353,8 @@ vault_methods! {
     update_bank_connection(connection_id, display_name, login_name)
     set_connection_pin(connection_id, pin) connection_status(connection_id)
     export_connection_capabilities(connection_id)
+    // Ausschüttungen (DistributionsView.qml, #3070): sums by month and security, read only
+    distribution_summary(account_ids, from, to)
     // whether „Aktualisieren“ can fetch the selected account on its own (#3116)
     account_has_scoped_sync(account_id, connection_id)
     clear_connection_session(connection_id) set_connection_session(connection_id, cookies)
@@ -2328,6 +2376,7 @@ vault_methods! {
     fints_product_id_mode() set_fints_product_id_mode(mode) fints_product_id_source()
     list_holdings(account_id) balance_history(account_ids, days)
     balance_history_aggregate(account_ids, days)
+    balance_history_with_visa(account_ids, days, aggregate)
     // ConnectionEditSheet › „Dokumente neu einsortieren …“ (AppModel+Documents.swift)
     resort_portal_documents(connection_id)
     // DepotPositionsTable › „Einstandskurs bearbeiten …“ (#1987)
@@ -2341,6 +2390,8 @@ vault_methods! {
     rename_account(account_id, name)
     // --- depot / loans / dashboard ---
     set_account_initial_balance(account_id, cents) investment_dashboard(months)
+    // Depot › Sparpläne (#3019): the plans of one depot over a window of months
+    depot_savings_plans(account_id, months, end_offset_months)
     // --- Vermögen (WealthView) ---
     list_security_transactions(account_id)
     list_tangible_account_ids() list_all_asset_items()
@@ -2418,6 +2469,8 @@ vault_methods! {
     apply_rules(only_uncategorized)
     // „Speichern & anwenden“ with the scope the user chose (RuleEditorView.swift)
     apply_rule(rule_id, only_uncategorized)
+    // why „Speichern & anwenden“ changed nothing although the rule matches (#2376)
+    rule_skipped_matches(rule_id, only_uncategorized)
     update_category(id, name, parent_id, sf_symbol, color_hex) delete_category(id)
     // sidebar drag & drop of categories, „Nach oben“ / „Nach unten“ (#977)
     reorder_categories(parent_id, ids)
@@ -2463,6 +2516,8 @@ vault_methods! {
     correct_offline_balance(account_id, target_cents)
     // Offline-Darlehen mit manueller Tilgung (#1981)
     create_offline_loan(name, currency, original_cents, remaining_cents)
+    // Tagesgeldzinsen (#1785)
+    list_savings_accounts()
     mirror_offline_loan_payment(booking_id, account_id, principal_cents)
     // --- Geplante Zahlungen (AppModel+Planned, PlannedPaymentsView) ---
     list_planned_payments(from, to, account_ids) planned_payment_totals(from, to, account_ids)
@@ -2480,8 +2535,10 @@ vault_methods! {
     // --- Tags (AppModel+Tags, TagsUI) ---
     list_tags() create_tag(name, color_hex)
     add_tag_to_bookings(booking_ids, tag_id) remove_tag_from_bookings(booking_ids, tag_id)
+    add_tag_named_to_bookings(booking_ids, name, color_hex)
     rename_tag(id, name) set_tag_color(id, color_hex) reorder_tags(ids) delete_tag(id)
     merge_tag_into(source, target) set_booking_tags(booking_id, tag_ids)
+    set_part_tags(booking_id, part_uuid, tag_ids)
     // --- Tag-Filter und Auswertung (AppModel+Tags, TagFilterUI, TagManagerView, #778) ---
     tag_totals(filter) tag_account_counts(tag_id)
     // --- Regeln vergeben Tags (AppModel+Tags, RuleEditorView, #580) ---
@@ -2509,7 +2566,7 @@ mod tests {
     use super::*;
 
     /// The tests share the process-wide vault slots.
-    static SERIAL: Mutex<()> = Mutex::new(());
+    use super::PIN_SERIAL as SERIAL;
 
     #[test]
     fn refund_mutation_rejects_replaced_vault_and_superseded_pin() {
@@ -2526,6 +2583,21 @@ mod tests {
         let new = vault().unwrap();
         assert!(dispatch_vault(&new, "edit_refund", &args).unwrap().is_err());
         assert!(dispatch_vault(&old, "edit_refund", &args).unwrap().is_err());
+        // the group link of a multiple selection (#3399) is bound the same way
+        let mut group = json!({"action":"link", "vault_identity":args["vault_identity"],
+            "transaction_ids":[fixture["original"]], "counterpart_id":fixture["refund"],
+            "counterpart_part":fixture["part"]});
+        assert!(
+            dispatch_vault(&old, "edit_refund_group", &group)
+                .unwrap()
+                .is_err()
+        );
+        group["vault_identity"] = json!(pin_refund_target(&new));
+        assert!(
+            dispatch_vault(&old, "edit_refund_group", &group)
+                .unwrap()
+                .is_err()
+        );
         args["vault_identity"] = json!(pin_refund_target(&new));
         assert!(dispatch_vault(&old, "edit_refund", &args).unwrap().is_err());
         args.as_object_mut().unwrap().remove("vault_identity");
@@ -2848,6 +2920,28 @@ mod tests {
         assert!(step.get("NeedsChallenge").is_some(), "{step}");
         assert_eq!(step["order_approval"], json!(true), "{step}");
         crate::sessions::remove(id);
+    }
+
+    #[test]
+    fn only_a_network_error_on_a_login_poll_keeps_the_session() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let connections = call_ok("list_bank_connections", json!({}));
+        let id = call_ok(
+            "begin_sync",
+            json!({ "connection_id": connections[0]["id"], "secret": "", "demo": true }),
+        )
+        .as_u64()
+        .unwrap();
+        let session = crate::sessions::get(id).unwrap();
+        let network = girocrab_core::CoreError::Network {
+            message: "offline".into(),
+        };
+        let retry = session_error("session_poll", id, &session, &network).unwrap();
+        assert_eq!(retry, json!({ "RetryPoll": true }));
+        assert!(crate::sessions::get(id).is_ok());
+        assert!(session_error("session_submit", id, &session, &network).is_err());
+        assert!(crate::sessions::get(id).is_err());
     }
 
     /// Automatischer Abruf (#546, AutoSync.qml): `begin_quiet_sync` registers a SyncSession in
@@ -3317,6 +3411,44 @@ mod tests {
         ))
         .unwrap();
         assert!(r.get("err").is_some(), "{r}");
+    }
+
+    /// Ausschüttungen (#3070, DistributionsView.qml): the demo depots' payments come back by
+    /// currency, euro first, and a year is cut to its bounds.
+    #[test]
+    fn distribution_summary_of_the_demo_depots() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let accounts = call_ok("list_accounts", json!({}));
+        let ids: Vec<i64> = accounts
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_i64().unwrap())
+            .collect();
+        let all = call_ok(
+            "distribution_summary",
+            json!({ "account_ids": ids, "from": "", "to": "" }),
+        );
+        let all = all.as_array().unwrap();
+        assert!(!all.is_empty(), "the demo has distributions");
+        assert_eq!(all[0]["currency"], json!("EUR"));
+        assert!(all[0]["amounts"]["net_cents"].as_i64().unwrap() > 0);
+        let year = call_ok(
+            "distribution_summary",
+            json!({ "account_ids": ids, "from": "2025-01-01", "to": "2025-12-31" }),
+        );
+        for c in year.as_array().unwrap() {
+            for m in c["months"].as_array().unwrap() {
+                assert!(m["month"].as_str().unwrap().starts_with("2025-"), "{m}");
+            }
+        }
+        let bad: Value = serde_json::from_str(&call_json(
+            "distribution_summary",
+            &json!({ "account_ids": ids, "from": "2025-13-01", "to": "" }).to_string(),
+        ))
+        .unwrap();
+        assert!(bad.get("err").is_some(), "{bad}");
     }
 
     /// „Aktualisieren“ (#3116, AppModel.qml › requestSelectedAccountSync): an account with a
@@ -4393,6 +4525,65 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// „Regel gespeichert – keine Buchungen geändert“ names why (#2376): a second apply of the
+    /// same rule leaves its hits alone because they already carry its category.
+    #[test]
+    fn rule_skipped_matches_names_why_nothing_changed() {
+        let path = std::env::temp_dir().join(format!(
+            "girocrab-rule-skips-{}.girocrab",
+            std::process::id()
+        ));
+        let v = Vault::open(path.display().to_string(), vec![9; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let call = |m: &str, a: Value| {
+            dispatch_vault(&v, m, &a)
+                .unwrap()
+                .unwrap_or_else(|e| panic!("{m}: {e}"))
+        };
+        let cats = call("list_categories", json!({}));
+        let category = cats
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["depth"] == json!(1))
+            .expect("demo category")["id"]
+            .clone();
+        let rule = json!({ "id": 0, "name": "Konzert", "category_id": category, "field": "Purpose",
+            "match_kind": "Keyword", "pattern": "Konzertticket", "case_sensitive": false,
+            "min_amount_cents": null, "max_amount_cents": null, "account_ids": [], "priority": 0,
+            "enabled": true, "match_count": 0, "tag_ids": [] });
+        let rule_id = call("save_rule", json!({ "rule": rule }));
+        let apply = || {
+            call(
+                "apply_rule",
+                json!({ "rule_id": rule_id, "only_uncategorized": false }),
+            )
+        };
+        assert!(apply().as_u64().unwrap() >= 1);
+        assert_eq!(apply(), json!(0), "a second run changes nothing");
+        let skips = call(
+            "rule_skipped_matches",
+            json!({ "rule_id": rule_id, "only_uncategorized": false }),
+        );
+        assert!(skips["already_applied"].as_u64().unwrap() >= 1, "{skips}");
+        for other in [
+            "archived_account",
+            "split",
+            "already_categorized",
+            "higher_priority",
+        ] {
+            assert_eq!(skips[other], json!(0), "{other}: {skips}");
+        }
+        // an unknown rule skips nothing
+        let none = call(
+            "rule_skipped_matches",
+            json!({ "rule_id": 999_999, "only_uncategorized": false }),
+        );
+        assert_eq!(none["already_applied"], json!(0));
+        drop(v);
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// `reorder_categories` (#977) with the JSON the sidebar sends: new order among the
     /// siblings, a move under another category, and the refusal to go below itself.
     #[test]
@@ -4816,6 +5007,43 @@ mod tests {
             call("delete_bookings", json!({ "booking_ids": ids })),
             json!(0)
         );
+        drop(v);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Tagesgeldzinsen (#1785, SavingsInterest.qml): the demo account's terms, a change of them and
+    /// the idempotent booking; without the vault's pin nothing is written.
+    #[test]
+    fn savings_interest_calls() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let path =
+            std::env::temp_dir().join(format!("girocrab-savings-{}.girocrab", std::process::id()));
+        let v = Vault::open(path.display().to_string(), vec![7; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let list = || {
+            dispatch_vault(&v, "list_savings_accounts", &json!({}))
+                .unwrap()
+                .unwrap()
+        };
+        let before = list();
+        assert_eq!(before[0]["setup"]["interval"], json!("Monthly"));
+        assert!(before[0]["status"]["credited_cents"].as_i64().unwrap() > 0);
+        let id = before[0]["account_id"].clone();
+        let setup = json!({ "rate_ppm": 35_000, "interval": "Quarterly",
+                            "start_date": before[0]["setup"]["start_date"] });
+
+        let stale = json!({ "vault_identity": "x", "account_id": id, "setup": setup });
+        assert!(super::update_savings_setup(&v, &stale).is_err());
+        assert!(super::book_savings_interest(&v, &stale).is_err());
+        assert_eq!(list(), before);
+
+        let identity = super::pin_refund_target(&v);
+        let args = json!({ "vault_identity": identity, "account_id": id, "setup": setup });
+        super::update_savings_setup(&v, &args).unwrap();
+        assert_eq!(list()[0]["setup"], setup);
+        super::book_savings_interest(&v, &args).unwrap();
+        let all = json!({ "vault_identity": identity, "account_id": null });
+        assert_eq!(super::book_savings_interest(&v, &all).unwrap(), json!(0));
         drop(v);
         let _ = std::fs::remove_file(&path);
     }
@@ -6120,7 +6348,16 @@ mod tests {
             "add_tag_to_bookings",
             json!({ "booking_ids": [booking], "tag_id": tag["id"] }),
         );
-        assert_eq!(changed, json!([booking]));
+        assert_eq!(changed["changed"], json!([booking]));
+        assert_eq!(changed["skipped_split"], json!([]));
+        let named = call(
+            "add_tag_named_to_bookings",
+            json!({ "booking_ids": [booking], "name": "testlauf", "color_hex": "" }),
+        );
+        assert_eq!(
+            (named["tag_id"].clone(), named["changed"].clone()),
+            (tag["id"].clone(), json!([]))
+        );
         let listed = call("list_tags", json!({}));
         let row = listed
             .as_array()

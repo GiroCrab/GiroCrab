@@ -1,20 +1,19 @@
 //! MCP adapter for GiroCrab's local analysis interface (#136, PoC part 3).
 //!
 //! An MCP client starts `girocrab-mcp` and speaks JSON-RPC 2.0 over stdio, one
-//! message per line. Each tool call becomes one request on the socket the app
+//! message per line. Each tool call becomes one request on the socket or pipe the app
 //! serves (`docs/local-api.md`). This program never opens the vault: it only
-//! forwards, and whatever the socket refuses (locked, turned off, wrong key)
+//! forwards, and whatever the app refuses (locked, turned off, wrong key)
 //! comes back as a tool error the assistant can explain to the user.
 //!
-//! Read-only, except `set_category` and `set_tags`, which the app answers only
-//! while the user allows edits (else `read_only`).
+//! Read-only, except `set_category`, `set_tags`, `set_splits` and `create_rule`,
+//! which the app answers only while the user allows each kind of edit (else `read_only`).
 //!
 //! Only the subset of MCP a tool server needs: `initialize`, `ping`,
 //! `tools/list`, `tools/call`; notifications are accepted and ignored.
 
 use serde_json::{Map, Value, json};
-use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::os::unix::net::UnixStream;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -30,8 +29,8 @@ const STRUCTURED_FROM: &str = "2025-06-18";
 /// core's by a test.
 pub const API_VERSION: u32 = 1;
 /// `busy` or no answer (app at its connection limit, closing): tries after
-/// the first. Asking again is harmless: `busy` comes before the request is
-/// read, and the two edits are idempotent (a repeat reads `unchanged`).
+/// the first. A busy server hasn't read the request. After a lost reply,
+/// retry only reads and, on Unix, the two idempotent edits.
 const RETRIES: u32 = 3;
 const RETRY_WAIT: Duration = Duration::from_millis(250);
 /// One request on the socket, also while the app paces requests.
@@ -48,7 +47,7 @@ pub struct Config {
 pub fn no_token() -> String {
     format!(
         "No access key configured. Create one in GiroCrab ({SETTINGS}) and set \
-         GIROCRAB_API_TOKEN (or --token-file) in this program's configuration."
+         GIROCRAB_API_TOKEN in this program's configuration."
     )
 }
 
@@ -66,8 +65,11 @@ struct Tool {
 enum Access {
     Read,
     /// Changes bookings (category, tags): destructive, since `set_category` can
-    /// replace a category the user set by hand; the same call again changes nothing.
+    /// replace a category the user set by hand; the same call again leaves the same state.
     Edit,
+    /// Replaces or removes splits: destructive and not safely idempotent across retries
+    /// (omitted `category_id` inherits the booking's category only while unsplit).
+    EditNonIdempotent,
     /// Adds something (a rule): not destructive, but every call adds another one.
     Create,
 }
@@ -160,6 +162,22 @@ const TOOLS: &[Tool] = &[
             unchanged, split (the tags belong to its parts) or not_found.",
         schema: set_tags_schema,
         access: Access::Edit,
+    },
+    Tool {
+        name: "set_splits",
+        method: "set_splits",
+        description: "Replaces the split parts of one booking (id from list_transactions), \
+            or removes the split when parts is empty (leaving the booking uncategorized; call \
+            set_category afterwards if needed). Only works while the user allows changing \
+            splits in GiroCrab (allows_split_edits). Part amounts must be non-zero and add up \
+            to the booking's amount_cents (at least two parts when non-empty). Pass a part's \
+            uuid from list_transactions to keep its identity (and part tags/links); omit \
+            category_id on a part to inherit the booking's category before splitting, or pass \
+            null for uncategorized; omit note on a retained part to preserve its existing note, \
+            or pass null to clear it. Bookings with a manually set category require \
+            overwrite_manual: true. Returns the updated booking in list_transactions format.",
+        schema: set_splits_schema,
+        access: Access::EditNonIdempotent,
     },
     Tool {
         name: "list_rules",
@@ -278,6 +296,51 @@ fn set_tags_schema() -> Value {
             "remove": names("Tag names to remove; unknown names are ignored")
         },
         "required": ["transaction_ids"],
+        "additionalProperties": false
+    })
+}
+
+fn set_splits_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "transaction_id": {
+                "type": "integer",
+                "description": "Id of one booking on a shared account (from list_transactions)"
+            },
+            "parts": {
+                "type": "array",
+                "description": "Replacement parts (at least two, summing to the booking's amount_cents); empty array removes the split",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "uuid": {
+                            "type": ["string", "null"],
+                            "description": "Existing part uuid to retain; omit or null for a new part"
+                        },
+                        "amount_cents": {
+                            "type": "integer",
+                            "description": "Signed part amount in cents (non-zero; negative = outflow)"
+                        },
+                        "category_id": {
+                            "type": ["integer", "null"],
+                            "description": "Category from list_categories; omit to inherit the booking's category before splitting, null for uncategorized"
+                        },
+                        "note": {
+                            "type": ["string", "null"],
+                            "description": "Optional note for this part; omit on a retained uuid to preserve its existing note, pass null to clear"
+                        }
+                    },
+                    "required": ["amount_cents"],
+                    "additionalProperties": false
+                }
+            },
+            "overwrite_manual": {
+                "type": "boolean",
+                "description": "Also replace a whole-booking category the user set by hand (default false)"
+            }
+        },
+        "required": ["transaction_id", "parts"],
         "additionalProperties": false
     })
 }
@@ -422,13 +485,17 @@ fn api_error(code: &str, message: &str) -> ToolError {
 
 /// Why one exchange brought no answer.
 enum NoAnswer {
+    /// No pipe instance was available. Nothing was sent, so a retry is safe.
+    #[cfg(windows)]
+    Busy,
     /// Closed or reset before an answer line: worth another try.
     Retry,
     /// Told to the user as it is (cannot connect, timeout, unreadable answer).
     Fail(ToolError),
 }
 
-fn connect_error(socket: &Path, e: std::io::Error) -> ToolError {
+#[cfg(unix)]
+fn connect_error(socket: &Path, e: io::Error) -> ToolError {
     let socket = socket.display();
     let (problem, text) = match e.kind() {
         ErrorKind::NotFound | ErrorKind::ConnectionRefused => (
@@ -461,19 +528,75 @@ fn connect_error(socket: &Path, e: std::io::Error) -> ToolError {
 /// One request on a fresh connection: the protocol keeps no state on a
 /// connection, and the app closes idle ones anyway. The answer is read even
 /// when the write failed, because the app answers `busy` without reading.
+#[cfg(unix)]
 fn exchange(socket: &Path, line: &str) -> Result<Value, NoAnswer> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
     let stream =
         UnixStream::connect(socket).map_err(|e| NoAnswer::Fail(connect_error(socket, e)))?;
     // Fails (EINVAL on macOS) only on a connection the app already closed:
     // the read below then returns at once.
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    let _ = writeln!(&stream, "{line}");
+    let _ = (&stream).write_all(line.as_bytes());
     let mut answer = String::new();
+    parse_answer(BufReader::new(&stream).read_line(&mut answer), &answer)
+}
+
+#[cfg(windows)]
+fn exchange(socket: &Path, line: &str) -> Result<Value, NoAnswer> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let fail = |_| NoAnswer::Fail(ToolError::other("Cannot open or verify the local pipe."));
+    if socket.as_os_str() != girocrab_pipe::name().map_err(fail)?.as_str() {
+        return Err(NoAnswer::Fail(ToolError::other(
+            "Only the local GiroCrab pipe for this user is allowed.",
+        )));
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(fail)?;
+    runtime.block_on(async {
+        // connect() verifies the server's SID before returning a writable pipe.
+        let mut pipe = girocrab_pipe::connect().map_err(|e| match e.kind() {
+            ErrorKind::WouldBlock => NoAnswer::Busy,
+            ErrorKind::NotFound => NoAnswer::Fail(ToolError::new(
+                Problem::Unreachable,
+                format!("GiroCrab is not reachable. Unlock it and check {SETTINGS}."),
+            )),
+            _ => fail(e),
+        })?;
+        let mut answer = String::new();
+        let read = tokio::time::timeout(IO_TIMEOUT, async {
+            // A busy server can answer before reading the request.
+            let _ = pipe.write_all(line.as_bytes()).await;
+            BufReader::new(pipe).read_line(&mut answer).await
+        })
+        .await
+        .unwrap_or_else(|_| Err(ErrorKind::TimedOut.into()));
+        parse_answer(read, &answer)
+    })
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn rejects_a_different_pipe_before_connecting() {
+    let mut adapter = Adapter::new(Config {
+        socket: PathBuf::from(r"\\.\pipe\unexpected"),
+        token: Ok("gcapi_test".into()),
+    });
+    let err = adapter.check().unwrap_err();
+    assert_eq!(err.problem, Problem::Other);
+    assert!(err.message.contains("Only the local GiroCrab pipe"));
+}
+
+fn parse_answer(read: io::Result<usize>, answer: &str) -> Result<Value, NoAnswer> {
     let fail = |text: String| NoAnswer::Fail(ToolError::other(text));
-    match BufReader::new(&stream).read_line(&mut answer) {
+    match read {
         Ok(n) if n > 0 => {
-            serde_json::from_str(&answer).map_err(|e| fail(format!("{UNREADABLE}: {e}")))
+            serde_json::from_str(answer).map_err(|e| fail(format!("{UNREADABLE}: {e}")))
         }
         Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
             Err(fail(format!(
@@ -604,8 +727,10 @@ impl Adapter {
         method: &str,
         params: Value,
     ) -> Result<Value, ToolError> {
-        let line = json!({ "v": API_VERSION, "token": token, "method": method, "params": params })
-            .to_string();
+        let mut line =
+            json!({ "v": API_VERSION, "token": token, "method": method, "params": params })
+                .to_string();
+        line.push('\n');
         let mut retries = RETRIES;
         loop {
             let refused = match exchange(&self.config.socket, &line) {
@@ -625,13 +750,22 @@ impl Adapter {
                     }
                 },
                 Ok(_) => return Err(ToolError::other(format!("{UNREADABLE}."))),
+                #[cfg(windows)]
+                Err(NoAnswer::Busy) => api_error("busy", ""),
                 Err(NoAnswer::Fail(e)) => return Err(e),
                 // The app may have stored it before the connection closed: sending a
-                // create again could add it twice (`busy` comes before reading, so it may).
+                // non-idempotent write again can duplicate or alter state (`busy` comes
+                // before reading, so it may still retry).
                 Err(NoAnswer::Retry) if creates(method) => {
                     return Err(ToolError::other(
                         "GiroCrab closed the connection without an answer; the rule may have \
                          been created. Check list_rules before trying again.",
+                    ));
+                }
+                Err(NoAnswer::Retry) if cannot_replay_edit(method) => {
+                    return Err(ToolError::other(
+                        "GiroCrab closed the connection without an answer; the booking may \
+                         already have been changed. Check list_transactions before trying again.",
                     ));
                 }
                 Err(NoAnswer::Retry) => {
@@ -654,6 +788,16 @@ fn creates(method: &str) -> bool {
         .any(|t| t.method == method && t.access == Access::Create)
 }
 
+/// After a dropped pipe, only reads can be replayed. Keep the existing Unix
+/// policy for idempotent edits.
+fn cannot_replay_edit(method: &str) -> bool {
+    TOOLS.iter().any(|t| {
+        t.method == method
+            && (t.access == Access::EditNonIdempotent
+                || (cfg!(windows) && t.access == Access::Edit))
+    })
+}
+
 fn tool_result(text: String, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
@@ -671,11 +815,12 @@ fn initialize(params: &Value) -> (Value, &'static str) {
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "girocrab-mcp", "title": "GiroCrab", "version": env!("CARGO_PKG_VERSION") },
         "instructions": "Access to the accounts, bookings, categories, tags and totals the \
-            user shares in GiroCrab. Reading only, except set_category and set_tags, which \
-            work only while the user allows edits; nothing else can be changed, and nothing \
-            can be paid. Keep categories the user set by hand (category_source manual) unless \
-            asked to change them. Amounts are in cents. If a tool reports that GiroCrab is \
-            locked or not reachable, ask the user to unlock or start GiroCrab."
+            user shares in GiroCrab. Reading only, except set_category, set_tags, set_splits and \
+            create_rule, which work only while the user allows each kind of change; nothing else \
+            can be changed, and nothing can be paid. Keep categories the user set by hand \
+            (category_source manual) unless asked to change them. Amounts are in cents. If a tool \
+            reports that GiroCrab is locked or not reachable, ask the user to unlock or start \
+            GiroCrab."
     });
     (result, version)
 }
@@ -692,6 +837,8 @@ fn tools_list() -> Value {
                     Access::Read => json!({ "readOnlyHint": true, "openWorldHint": false }),
                     Access::Edit => json!({ "readOnlyHint": false, "destructiveHint": true,
                                             "idempotentHint": true, "openWorldHint": false }),
+                    Access::EditNonIdempotent => json!({ "readOnlyHint": false, "destructiveHint": true,
+                                                         "idempotentHint": false, "openWorldHint": false }),
                     Access::Create => json!({ "readOnlyHint": false, "destructiveHint": false,
                                               "idempotentHint": false, "openWorldHint": false }),
                 }

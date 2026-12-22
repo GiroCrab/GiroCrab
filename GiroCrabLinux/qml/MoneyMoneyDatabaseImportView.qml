@@ -413,7 +413,8 @@ ColumnLayout {
             create_connections: createConnections,
             import_groups: importGroups,
             import_transfer_templates: importTemplates && preview.transfer_template_count > 0,
-            import_statements: importStatements && preview.statements_found > 0,
+            // The core counts missing and already archived PDFs for the selected accounts (#3278).
+            import_statements: importStatements && preview.statement_count > 0,
             statements_dir: statementsPath === "" ? null : statementsPath,
             bank_choices: preview.banks.map(b => ({ mm_bank_id: b.mm_id, connection: chosenOption(b) }))
         }
@@ -680,7 +681,6 @@ ColumnLayout {
                     // `Statements` folder – or, for a backup, wherever the user saved them.
                     FormRow {
                         visible: v.preview !== null && v.preview.statement_count > 0
-                        enabled: v.preview !== null && v.preview.statements_found > 0
                         label: v.preview ? qsTr("Kontoauszüge und Dokumente (%1, %2)").arg(v.preview.statements_found).arg(Fmt.byteCount(v.preview.statements_bytes)) : ""
                         detail: !v.preview || v.preview.statements_found >= v.preview.statement_count ? ""
                             : v.preview.statements_dir === null
@@ -842,7 +842,7 @@ ColumnLayout {
                     CountRow { readonly property int total: doneCol.r ? doneCol.r.documents_imported + doneCol.r.documents_existing + doneCol.documentsSkipped : 0
                                label: qsTr("Kontoauszüge und Dokumente"); n: total
                                value: qsTr("%1 von %2").arg(Fmt.count(total - doneCol.documentsSkipped)).arg(Fmt.count(total))
-                               detail: doneCol.documentsSkipped === 0 ? qsTr("Alle PDFs der Datenbank gefunden")
+                               detail: doneCol.documentsSkipped === 0 ? qsTr("Alle PDFs der übernommenen Konten gefunden")
                                                                       : qsTr("%1 nicht übernommen, Gründe unten").arg(Fmt.count(doneCol.documentsSkipped)) }
                     CountRow { label: qsTr("Depotpositionen"); n: doneCol.r ? doneCol.r.holdings_imported : 0 }
                     CountRow { label: qsTr("Überweisungsvorlagen"); n: doneCol.r ? doneCol.r.transfer_templates_created : 0

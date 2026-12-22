@@ -77,5 +77,5 @@ fn checksum_search_reports_every_pdf_it_reads() {
         digest: "00".into(),
     };
     assert_eq!(sf.find(&doc), None);
-    assert_eq!(*seen.0.lock().unwrap(), [(0, 3), (1, 3), (2, 3)]);
+    assert_eq!(*seen.0.lock().unwrap(), [(0, 3), (1, 3), (2, 3), (3, 3)]);
 }

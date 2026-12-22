@@ -70,24 +70,11 @@ enum DepotFormat {
 /// Toolbar switch (macOS) / header switch (iOS) of the depot view.
 struct DepotTabPicker: View {
     @Environment(AppModel.self) private var model
-    #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    #endif
-
     var body: some View {
         #if os(iOS)
-        if sizeClass == .compact {
-            // iPhone: the four full titles are wider than the screen; the bar scrolls sideways instead of
-            // shortening a title, so every tab keeps its name
-            // It runs to the screen edges, so the next tab shows at the edge and the bar reads as scrollable;
-            // it opens at the end that holds the chosen tab.
-            ScrollView(.horizontal, showsIndicators: false) { picker.fixedSize() }
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                .contentMargins(.horizontal, 20, for: .scrollContent)
-                .padding(.horizontal, -20)
-                .defaultScrollAnchor(model.depotTab == .positions || model.depotTab == .activities ? .leading : .trailing)
-        } else {
-            picker
+        @Bindable var model = model
+        MobileScopePicker(title: "Ansicht", values: DepotTab.allCases, selection: $model.depotTab) {
+            Text($0.title)
         }
         #else
         picker.fixedSize()
@@ -414,6 +401,8 @@ extension DepotDetailView {
             title: account.name,
             valueCents: value.cents,
             valueLabel: value.source == .positionSum ? String(localized: "Summe der Positionen") : String(localized: "Depotwert"),
+            bandExtra: showsDistributions || model.depotTab == .plans
+                ? data.flatMap { DepotKPIs.gainLine($0.assets, currency: currency) } : nil,
             periodForDepot: true,
             valueHelp: "Depotwert laut Bank. Das Guthaben des Verrechnungskontos ist nicht enthalten.",
             // the distributions tab has its own period and figures: name, bank and value only
@@ -582,7 +571,7 @@ extension DepotDetailView {
 
     // MARK: activities
 
-    /// The savings plans of this depot over the period, in the same grid as "Sparpläne & Perks", beside how
+    /// The savings plans of this depot over the period, in the same grid as "Sparpläne & Investitionen", beside how
     /// the monthly rate splits over the plans. The grid shows as many months of the period as fit (12, 9 or
     /// 6; iPhone 4), the newest first; the arrows page through the rest of the period.
     @ViewBuilder

@@ -25,12 +25,18 @@ use crate::search_expr::SearchExpr;
 use crate::vault::{LIVE_BOOKINGS_SQL, Vault, sql_int_list};
 
 mod account_plan;
+#[cfg(test)]
+mod follow_up_tests;
+mod history;
+#[cfg(test)]
+mod link_tests;
 mod plan;
 #[cfg(test)]
 mod plan_tests;
+pub use history::LoanPaymentMonth;
 pub use plan::{
-    LoanExtraPayment, LoanRepaymentChange, LoanSchedule, LoanScheduleInput, LoanSchedulePeriod,
-    loan_schedule_for,
+    LoanExtraPayment, LoanFollowUp, LoanRepaymentChange, LoanSchedule, LoanScheduleInput,
+    LoanSchedulePeriod, loan_schedule_for,
 };
 
 pub(crate) const LOAN_SCHEMA: &str = "
@@ -498,8 +504,8 @@ pub(crate) fn unlink_mismatched_currency_links(conn: &Connection) -> CoreResult<
     Ok(removed)
 }
 
-/// Links unlinked bookings to the first manual loan (by id) whose expression
-/// matches, then refreshes every manual loan's balance. Called after every
+/// Links unlinked bookings by the loans' search expressions (see `link_by_rules`),
+/// then refreshes every manual loan's balance. Called after every
 /// import (via `apply_rules_inner`) and after loan edits.
 pub(crate) fn apply_loan_rules(conn: &Connection) -> CoreResult<u32> {
     if !has_table(conn, "main", "loan_terms")? {
@@ -524,34 +530,56 @@ pub(crate) fn apply_loan_rules_for(conn: &Connection, transaction_id: i64) -> Co
     Ok(())
 }
 
-/// Links the unlinked candidates (`only`: just that booking) to the first loan whose search
-/// expression matches them; the loans it linked to.
+/// Links the unlinked candidates (`only`: just that booking) to the loan whose search expression
+/// matches them (#3376: also bank and offline loans); the loans it linked to. A booking several
+/// manual loans match goes to the first (by id), as before. One that also matches a bank or
+/// offline loan stays open for the user to link by hand.
 fn link_by_rules(conn: &Connection, only: Option<i64>) -> CoreResult<Vec<i64>> {
-    let loans: Vec<(i64, SearchExpr, String)> = {
-        let mut st = conn.prepare(
-            "SELECT l.account_id, l.match_expr, a.currency FROM loan_terms l JOIN accounts a ON a.id = l.account_id
-              WHERE l.match_expr != '' AND a.kind = 'loan' AND a.archived_unix IS NULL AND a.deleted_ms IS NULL
-              ORDER BY l.account_id",
-        )?;
-        let rows: Vec<(i64, String, String)> = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+    let loans: Vec<(i64, SearchExpr, String, bool)> = {
+        let active = "a.kind = 'loan' AND a.archived_unix IS NULL AND a.deleted_ms IS NULL";
+        let mut sql = format!(
+            "SELECT l.account_id, l.match_expr, a.currency, 1 FROM loan_terms l JOIN accounts a ON a.id = l.account_id
+              WHERE l.match_expr != '' AND {active}"
+        );
+        if has_table(conn, "main", "loan_match_rules")? {
+            sql += &format!(
+                " UNION ALL
+                 SELECT r.account_id, r.match_expr, a.currency, 0 FROM loan_match_rules r JOIN accounts a ON a.id = r.account_id
+                  WHERE r.match_expr != '' AND {active}
+                    AND r.account_id NOT IN (SELECT account_id FROM loan_terms)"
+            );
+        }
+        sql += " ORDER BY 1";
+        let mut st = conn.prepare(&sql)?;
+        let rows: Vec<(i64, String, String, bool)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<Result<_, _>>()?;
         // A stored expression that no longer parses links nothing.
         rows.into_iter()
-            .filter_map(|(id, e, curr)| compile_expr(&e).ok().flatten().map(|x| (id, x, curr)))
+            .filter_map(|(id, e, curr, manual)| {
+                compile_expr(&e)
+                    .ok()
+                    .flatten()
+                    .map(|x| (id, x, curr, manual))
+            })
             .collect()
     };
     let mut linked = Vec::new();
     if !loans.is_empty() {
         for (c, excluded_from, currency) in candidates(conn, true, only)? {
-            let Some((loan, _, _)) = loans
+            let hits: Vec<_> = loans
                 .iter()
-                .filter(|(id, _, curr)| {
-                    Some(*id) != excluded_from && same_currency(&currency, curr)
+                .filter(|(id, e, curr, _)| {
+                    Some(*id) != excluded_from
+                        && same_currency(&currency, curr)
+                        && c.matches_expr(e)
                 })
-                .find(|(_, e, _)| c.matches_expr(e))
-            else {
-                continue;
+                .collect();
+            let loan = match hits.as_slice() {
+                [] => continue,
+                [(id, ..)] => id,
+                [(id, ..), ..] if hits.iter().all(|h| h.3) => id,
+                _ => continue,
             };
             conn.execute(
                 "INSERT OR REPLACE INTO loan_links(transaction_id, part_uuid, loan_account_id, source) VALUES (?1, '', ?2, 'rule')",
@@ -563,10 +591,11 @@ fn link_by_rules(conn: &Connection, only: Option<i64>) -> CoreResult<Vec<i64>> {
     Ok(linked)
 }
 
-/// Takes over loan conditions (`loan_conditions`), manual loans and their hand-made links from an attached vault
+/// Takes over loan conditions (`loan_conditions`), search expressions (`loan_match_rules`), manual loans and their hand-made links from an attached vault
 /// (`other`). Rule links are re-derived afterwards.
 pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> CoreResult<()> {
     conditions::merge_attached(conn, acc_map)?;
+    match_rule::merge_attached(conn, acc_map)?;
     if !has_table(conn, "other", "loan_terms")? || !has_table(conn, "other", "loan_links")? {
         return Ok(());
     }
@@ -619,8 +648,15 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
         })?
         .collect::<Result<_, _>>()?;
     for (oacc, ext, fp, part_uuid, oloan, source, other_ms) in rows {
-        let (Some(acc), Some(loan)) = (acc_map.get(&oacc), acc_map.get(&oloan)) else {
+        let (Some(acc), Some(&mapped)) = (acc_map.get(&oacc), acc_map.get(&oloan)) else {
             continue;
+        };
+        // a bank or offline loan folded here as a twin: the payment belongs to the bank's
+        // account, like the terms do (#3376); a manual loan keeps its own links
+        let loan = if load_setup(conn, mapped)?.is_some() {
+            mapped
+        } else {
+            crate::sync_merge::twins::folded_into(conn, mapped)?.unwrap_or(mapped)
         };
         // the booking's key first; the fingerprint only when exactly one
         // booking carries it (a pair the merge has not renamed yet)
@@ -670,14 +706,15 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
             let currency_ok = if source == "excluded" {
                 true
             } else {
-                let tx_currency: String = conn.query_row(
-                    "SELECT COALESCE(NULLIF(t.currency, ''), a.currency)
+                let (tx_currency, kind): (String, String) = conn.query_row(
+                    "SELECT COALESCE(NULLIF(t.currency, ''), a.currency), a.kind
                        FROM transactions t JOIN accounts a ON a.id = t.account_id
                       WHERE t.id = ?1",
                     [tx],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )?;
-                same_currency(&tx_currency, &loan_currency)
+                // a loan account pays no loan
+                kind != "loan" && same_currency(&tx_currency, &loan_currency)
             };
             if currency_ok {
                 let local: Option<(String, i64)> = conn
@@ -987,7 +1024,7 @@ impl Vault {
         })
     }
 
-    /// All bookings (and split parts, #2345) currently linked to a manual loan (exclusions left out).
+    /// All bookings (and split parts, #2345) currently linked to a loan account (exclusions left out).
     pub fn list_loan_links(&self) -> Result<Vec<LoanLink>, CoreError> {
         let db = self.db()?;
         let mut st = db.prepare(&format!(
@@ -1013,8 +1050,10 @@ impl Vault {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Links a booking to a manual loan by hand, or (`None`) unlinks it; an
-    /// unlinked booking is not linked again by that loan's expression.
+    /// Links a booking to a loan account by hand, or (`None`) unlinks it; an
+    /// unlinked booking is not linked again by that loan's expression. Only a
+    /// manual loan's balance follows its links: the balance of a bank or offline
+    /// loan stays as it is (#3376).
     pub fn set_booking_loan(
         &self,
         transaction_id: i64,
@@ -1023,7 +1062,7 @@ impl Vault {
         self.set_entry_loan(transaction_id, "", loan_account_id)
     }
 
-    /// Links one part of a split booking to a manual loan by hand, or (`None`)
+    /// Links one part of a split booking to a loan account by hand, or (`None`)
     /// unlinks that part (#2345).
     pub fn set_split_part_loan(
         &self,
@@ -1096,7 +1135,7 @@ impl Vault {
             .optional()?;
         match loan_account_id {
             Some(loan) => {
-                require_setup(&tx, loan)?;
+                conditions::require_loan(&tx, loan)?;
                 let loan_currency: String =
                     tx.query_row("SELECT currency FROM accounts WHERE id = ?1", [loan], |r| {
                         r.get(0)
@@ -1125,7 +1164,9 @@ impl Vault {
                          updated_ms = MAX(loan_links.updated_ms + 1, excluded.updated_ms)",
                     params![transaction_id, part_uuid, loan, now],
                 )?;
-                refresh(&tx, loan)?;
+                if is_manual_loan(&tx, loan)? {
+                    refresh(&tx, loan)?;
+                }
             }
             None => {
                 if let Some((_, src)) = &previous
@@ -1188,6 +1229,7 @@ pub(crate) fn link_map(conn: &Connection) -> CoreResult<HashMap<i64, Vec<(String
 }
 
 pub(crate) mod conditions;
+pub(crate) mod match_rule;
 pub use conditions::LoanConditions;
 
 #[cfg(test)]

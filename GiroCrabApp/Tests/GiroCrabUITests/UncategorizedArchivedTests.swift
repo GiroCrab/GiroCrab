@@ -3,7 +3,7 @@ import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
 
-/// „Ohne Kategorie“ leaves out archived accounts while the sidebar hides them (#2317).
+/// „Ohne Kategorie“ and „Alle Konten“ leave out archived accounts while the sidebar hides them (#2317, #3378).
 @MainActor
 final class UncategorizedArchivedTests: XCTestCase {
     private var model: AppModel!
@@ -119,6 +119,93 @@ final class UncategorizedArchivedTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(model.uncategorizedCount, want, line: line)
+    }
+
+    /// The booking list of „Alle Konten“ follows the sidebar's archive switch like „Ohne Kategorie“ (#3378).
+    func testHiddenArchivedAccountIsLeftOutOfAllAccountsList() throws {
+        let archived = try archiveOneAccount()
+        let vault = try XCTUnwrap(model.vault)
+        model.showArchivedAccounts = true
+        model.sidebarSelection = .allAccounts
+        XCTAssertTrue(model.bookings.contains { $0.accountId == archived })
+        XCTAssertFalse(model.currentFilter.excludeArchivedAccounts)
+
+        model.showArchivedAccounts = false
+        XCTAssertTrue(model.currentFilter.excludeArchivedAccounts)
+        XCTAssertFalse(model.bookings.contains { $0.accountId == archived })
+        let page = try vault.listTransactions(filter: model.currentFilter)
+        XCTAssertFalse(page.transactions.contains { $0.accountId == archived })
+        XCTAssertEqual(model.bookingCountLabel, Int(page.totalCount))
+
+        model.showArchivedAccounts = true
+        XCTAssertTrue(model.bookings.contains { $0.accountId == archived })
+    }
+
+    func testHidingEveryAccountEmptiesTheListAndShowingThemRestoresIt() throws {
+        let vault = try XCTUnwrap(model.vault)
+        model.showArchivedAccounts = true
+        model.sidebarSelection = .allAccounts
+        for account in model.allAccounts where !account.isArchived {
+            try vault.setAccountArchived(accountId: account.id, archived: true)
+        }
+        model.reloadAccounts()
+        model.reloadBookings()
+        let shown = model.bookingCountLabel
+        XCTAssertGreaterThan(shown, 0)
+
+        model.showArchivedAccounts = false
+        XCTAssertTrue(model.bookings.isEmpty)
+        XCTAssertEqual(model.bookingCountLabel, 0)
+        XCTAssertEqual(try vault.countTransactions(filter: model.currentFilter), 0)
+        XCTAssertEqual(model.uncategorizedCount, 0)
+
+        model.showArchivedAccounts = true
+        XCTAssertEqual(model.bookingCountLabel, shown)
+    }
+
+    func testExportCanSelectAnArchivedAccountWithoutShowingItInTheList() async throws {
+        let archived = try archiveOneAccount()
+        model.showArchivedAccounts = false
+        model.sidebarSelection = .allAccounts
+        let exported = try await model.loadExportPage(
+            accountIDs: [archived], period: .all, bookingIDs: nil, options: nil, withKpi: false)
+        let rows = try XCTUnwrap(exported?.bookings)
+        XCTAssertFalse(rows.isEmpty)
+        XCTAssertTrue(rows.allSatisfy { $0.accountId == archived })
+        XCTAssertFalse(model.bookings.contains { $0.accountId == archived })
+
+        // An active loan can match instalments owned by the hidden account (#2317).
+        let active = model.allAccounts.filter { !$0.isArchived }.map(\.id)
+        let activeOnly = try await model.loadExportPage(
+            accountIDs: active, period: .all, bookingIDs: nil, options: nil, withKpi: false)
+        let visible = try XCTUnwrap(activeOnly?.bookings)
+        XCTAssertFalse(visible.isEmpty)
+        XCTAssertFalse(visible.contains { $0.accountId == archived })
+    }
+
+    func testMixedExportDoesNotIncludeAnotherArchivedAccountsInstalments() async throws {
+        let checking = try archiveOneAccount()
+        let card = try XCTUnwrap(model.allAccounts.first { $0.name == "Visa Gold Kreditkarte" })
+        let loan = try XCTUnwrap(model.allAccounts.first { $0.name == "Immobilien-Darlehen" })
+        try XCTUnwrap(model.vault).setAccountArchived(accountId: card.id, archived: true)
+        model.reloadAccounts()
+        model.showArchivedAccounts = false
+        model.sidebarSelection = .allAccounts
+
+        let export = try await model.loadExportPage(
+            accountIDs: [card.id, loan.id], period: .all, bookingIDs: nil, options: nil, withKpi: false)
+        let rows = try XCTUnwrap(export?.bookings)
+        XCTAssertTrue(rows.contains { $0.accountId == card.id })
+        XCTAssertFalse(rows.contains { $0.accountId == checking })
+    }
+
+    func testChosenAccountsStayInAllAccountsWhileArchivedAreHidden() throws {
+        let archived = try archiveOneAccount()
+        model.showArchivedAccounts = false
+        model.sidebarSelection = .allAccounts
+        model.categoryAccountFilter = [archived]
+        XCTAssertEqual(model.currentFilter.accountIds, [archived])
+        XCTAssertFalse(model.currentFilter.excludeArchivedAccounts)
     }
 
     func testShownArchivedAccountsStayInUncategorized() throws {

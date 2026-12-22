@@ -13,8 +13,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
+import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
+import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
+import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.Rule as CoreRule
+import uniffi.girocrab_core.RuleSkips as CoreRuleSkips
 
 /**
  * The rule editor goes through the core (#1880): `save_rule` → `apply_rule` → reload, `delete_rule`
@@ -34,6 +39,7 @@ class AppViewModelRuleTest {
         private val previewFails: Boolean = false,
         private val failApplyOnCall: Int? = null,
         private val snapshotFails: Boolean = false,
+        private val skips: CoreRuleSkips = CoreRuleSkips(0u, 0u, 0u, 0u, 0u),
     ) : OwnVault {
         val calls = mutableListOf<String>()
         var reloads = 0
@@ -113,6 +119,8 @@ class AppViewModelRuleTest {
             return appliedCount
         }
 
+        override fun ruleSkippedMatches(ruleId: Long, onlyUncategorized: Boolean): CoreRuleSkips = skips
+
         override fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking> {
             record("previewRule(${rule.pattern}, $limit)")
             if (previewFails) throw IllegalStateException("RegEx nicht fertig")
@@ -126,11 +134,47 @@ class AppViewModelRuleTest {
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = notWired()
         override fun updateTransactionNote(bookingId: Long, note: String) = notWired()
         override fun setTransactionChecked(bookingId: Long, checked: Boolean) = notWired()
+        override fun updateTransactionText(bookingId: Long, counterparty: String, purpose: String) = notWired()
+        override fun setCheckedForIds(ids: List<Long>, checked: Boolean) = notWired()
+        override fun setCheckedForFilter(
+            filter: uniffi.girocrab_core.BookingFilter,
+            checked: Boolean,
+        ): List<Long> = notWired()
         override fun setBookingTags(bookingId: Long, tagIds: List<Long>) = notWired()
         override fun createTag(name: String, colorHex: String) = notWired()
         override fun deleteTag(tagId: Long) = notWired()
         override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String): Long = notWired()
         override fun deleteCategory(categoryId: Long) = notWired()
+
+        // 3.4 (#3148): die Auswertung hat ihren eigenen Test (`AppViewModelWriteTest`).
+        override fun cashflowByPeriod(
+            granularity: CorePeriodGranularity,
+            count: Int,
+            accountIds: List<Long>?,
+            respectInTotal: Boolean,
+        ): List<CorePeriodCashflow> = notWired()
+
+        override fun listCategoriesFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): List<CoreCategory> = notWired()
+
+        override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = notWired()
+
+        // 3.4 (#3148): Budgetfortschritt und KPI-Shares haben ihren Test in AppViewModelWriteTest.
+        override fun listCategoryBudgetProgress(
+            year: Int,
+            month: Int,
+        ): List<de.girocrab.app.model.CoreCategoryBudgetProgress> = emptyList()
+
+        override fun bookingKpiShares(ids: List<Long>): List<de.girocrab.app.model.CoreKpiShare> = emptyList()
 
         private fun notWired(): Nothing = throw UnsupportedOperationException("not part of this test")
     }
@@ -188,6 +232,32 @@ class AppViewModelRuleTest {
             vault.calls,
         )
         assertEquals("the core's count reaches the editor", 4, vm.state.value.ruleApplied)
+    }
+
+    @Test
+    fun anApplyThatChangedNothingNamesWhyTheHitsWereSkipped() {
+        val vm = AppViewModel()
+        val vault = RuleVault(appliedCount = 0, skips = CoreRuleSkips(0u, 3u, 0u, 0u, 12u))
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.applyRuleToUncategorized(rule(id = "9"))
+        await(vm)
+
+        assertEquals(0, vm.state.value.ruleApplied)
+        assertEquals("3 gesplittet, 12 durch eine Regel mit höherer Priorität", vm.state.value.ruleSkipped)
+    }
+
+    @Test
+    fun anApplyThatChangedSomethingDoesNotAskWhyAndKeepsNoReason() {
+        val vm = AppViewModel()
+        val vault = RuleVault(appliedCount = 2, skips = CoreRuleSkips(0u, 3u, 0u, 0u, 0u))
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.applyRuleToUncategorized(rule(id = "9"))
+        await(vm)
+
+        assertEquals(2, vm.state.value.ruleApplied)
+        assertNull(vm.state.value.ruleSkipped)
     }
 
     @Test

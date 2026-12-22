@@ -2136,7 +2136,10 @@ impl ScalableConnector {
                     }
                 ));
                 self.step = Step::Idle;
-                self.after_login().await
+                // The device code is spent. The next step can start a separate MFA request.
+                self.after_login()
+                    .await
+                    .map_err(super::after_approval_error)
             }
             Err(e) => match e.error.as_str() {
                 "authorization_pending" => Ok(Phase::Pending(challenge)),
@@ -2180,20 +2183,13 @@ impl ScalableConnector {
             log("no person id in token; skipping 2FA check");
             return Ok(Phase::Ready);
         }
-        let state = match self
+        let state = self
             .graphql(
                 "Is2faOnLoginEnabled",
                 Q_2FA_STATE,
                 json!({"input": {"userId": user_id}}),
             )
-            .await
-        {
-            Ok(v) => v,
-            Err(e) => {
-                log(&format!("2FA state query failed, continuing: {e}"));
-                return Ok(Phase::Ready);
-            }
-        };
+            .await?;
         let s = &state["is2faOnLoginEnabled"];
         let enabled = s["enabled"].as_bool().unwrap_or(false);
         let approved = s["hasApprovedSession"].as_bool().unwrap_or(false);
@@ -2718,7 +2714,7 @@ impl BankConnector for ScalableConnector {
         match self.step {
             Step::DeviceWait { .. } => self.poll_device().await,
             Step::MfaWait { .. } => self.poll_mfa().await,
-            Step::Idle => Ok(Phase::Ready),
+            Step::Idle => Err(CoreError::SessionClosed),
         }
     }
 
@@ -3300,6 +3296,31 @@ mod tests {
         assert!(pending.is_empty());
         assert_eq!(sec_candidates.len(), 1);
         assert!(out.transactions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn poll_without_a_pending_approval_cannot_complete_login() {
+        // State after the device code was consumed but no MFA session was established.
+        let mut c = ScalableConnector::new();
+        c.session.access_token = SecretString::new("at".into());
+        c.session.person_id = "p".into();
+        assert!(matches!(
+            c.respond(&ConnectContext::default(), ChallengeResponse::Poll)
+                .await,
+            Err(CoreError::SessionClosed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn failed_second_factor_query_cannot_complete_login() {
+        let mut c = ScalableConnector::new();
+        c.session.access_token = SecretString::new("at".into());
+        c.session.person_id = "p".into();
+        // No DPoP key: the GraphQL call fails before any network access.
+        assert!(matches!(
+            c.after_login().await,
+            Err(CoreError::SessionClosed)
+        ));
     }
 
     #[tokio::test]

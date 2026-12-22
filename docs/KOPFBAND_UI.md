@@ -1,0 +1,69 @@
+# Kopfband
+
+Jede Hauptansicht und jede Sicht hat ein gemeinsames Kopfband (`ViewBand.swift`). Es zeigt ihren Namen und ihre wichtigste Zahl.
+
+## Inhalt
+
+- links der Name der Ansicht,
+- rechts eine Hauptzahl mit Beschriftung und höchstens eine Zusatzzeile,
+- auf dem Mac eine mit der Schrift skalierende Mindesthöhe (`ViewLayout.bandHeight`). Auf iPhone und iPad wächst das Band bei großen Bedienungshilfenschriften und stellt die Zahl dann unter den Titel.
+
+Diagramme, Filter, Umschalter, Knöpfe und Kennzahlenreihen gehören nicht ins Band. Die Sicht-Umschalter bleiben in der Symbolleiste beziehungsweise in der Ansicht. Beträge und Stückzahlen sind `.sensitive(.amounts)`.
+
+| Ansicht | Hauptzahl | Zusatzzeile |
+| --- | --- | --- |
+| Alle Konten, Gruppen | Saldo mit Beschriftung des Kopfbereichs | Gesamt aller Konten |
+| Konto | Saldo | Bank, IBAN, Inhaber, Notiz; bei Karten mit Limit der Verfügungsrahmen |
+| Konten-Filter | Summe der gewählten Konten, nur Hauptwährung | – |
+| Kategorie | Summe im Zeitraum | – |
+| Neue Umsätze | Anzahl | Eingänge · Ausgänge (Euro, erst wenn alle geladen sind) |
+| Ohne Kategorie | Anzahl | – |
+| Sparpläne & Investitionen | monatlich investiert | aktive Sparpläne |
+| Depot, Sachwerte-Konto | Wert | unrealisierter Gewinn bzw. Anzahl Positionen |
+| Vermögen – Alles, Cash, Wertpapiere, Sachwerte | Nettovermögen bzw. Wert des Reiters | Werte · Schulden, unrealisierter Gewinn bzw. Positionen |
+| Vermögen – Ausschüttungen | Netto im gewählten Jahr bzw. über alle Jahre | – |
+| Geplant | abgehend im Zeitraum | eingehend |
+| Lastschriften | aktive Mandate | inaktive |
+| Abos & Verträge | Ausgaben im gewählten Takt (Euro) | Einnahmen |
+| Belege & Postbox | Anzahl Dokumente | – |
+
+Beträge verschiedener Währungen werden nicht summiert (#569). Weitere Währungen stehen in der Zeile unter dem Band.
+
+## Darunter
+
+Unter dem Band folgen gegebenenfalls Sicht-Umschalter, zuletzt abgerufene Daten oder ergänzende Angaben, das Diagramm, die Filter und der Inhalt. Auf iPhone und iPad stehen die Sicht-Umschalter der Buchungen und des Depots wie bisher über dem Band. Die Filter bleiben beim Ausblenden des Diagramms verfügbar. Die Kennzahlenreihe der Buchungsliste gehört zum Inhalt und scrollt mit ihm.
+
+In Vermögen stehen die Inhaber und die Häkchen für Verbindlichkeiten und Direktbesitz in der Filterzeile. Die Zusammensetzung steht über den Filtern. Hinweise zum Stichtag und zu ausgeblendeten Immobilien folgen darunter.
+
+## Diagrammhöhe
+
+Die Standardhöhe für Verlaufs- und Kopfdiagramme beträgt bis zu 140 pt auf dem Mac, 130 pt bei regulärer Breite auf dem iPad und 92 pt bei kompakter Breite (`ChartArea`). Bei geringer Fensterhöhe verkleinert sich das Diagramm. Reicht die Höhe auch für das kleinste Diagramm (44 pt) nicht mehr, bleibt das Diagramm auf dem Mac weg, damit Band, Diagramm und Filter nie mehr als die halbe Fensterhöhe belegen (`ChartArea.fits`). In Vermögen teilen sich Band, Diagramm und Filter die obere Hälfte der verfügbaren Höhe. Die Sicht-Umschalter haben ihr eigenes Höhenbudget. Umfangreiche Legenden bleiben im begrenzten Diagrammbereich scrollbar.
+
+Linie und Fläche tragen die Farbe des gewählten Farbstils, der Diagrammbereich liegt auf einem eigenen getönten Feld (`ChartColors`, `chartArea()`); bei „Dezent“ zurückhaltender. Kategorien in Balken und Torte behalten ihre Farben.
+
+## Darstellungsoptionen
+
+Es gibt eine einzige Auswahl: Einstellungen › Darstellung › „Farbstil“ (`AppColorLook`), gleich auf Mac, iPhone und iPad. Sie bündelt die Farbe und die Stärke des Kopfbands:
+
+| Auswahl | Farbe | Kopfband |
+| --- | --- | --- |
+| **Schiefer · Akzent** (Standard) | bläulich | deutlich abgehoben: kräftige Farbe, helle Schrift |
+| Schiefer · Dezent | bläulich | kaum abgehoben, im hellen Erscheinungsbild dunkle Schrift |
+| Graphit · Akzent | grau | deutlich abgehoben |
+| Graphit · Dezent | grau | kaum abgehoben |
+
+Die Farbe (Schiefer oder Graphit) färbt Buchungsliste, Seitenleiste, Infobereich und Kopfband gemeinsam (`AppSurfaceStyle`: Schiefer = `tinted`, Graphit = `neutral`; `HeaderBandScheme` leitet sich daraus ab). Akzent/Dezent steht in `HeaderBandEmphasis` (Schlüssel `headerStyle`). Es gibt keine eigene Kopfband-Farbe mehr; weitere Farben wären ein neuer Fall in `AppColorLook`.
+
+Die Auswahl (`ColorLookChooser`) zeigt im Normalzustand nur den gewählten Farbstil als große Vorschau in der Breite einer Rasterkachel, rechtsbündig unter dem Knopf, mit dem Namen („Schiefer · Akzent“, Häkchen) darunter wie unter den Kacheln (VoiceOver: Beschriftung „Vorschau des Farbstils“, Wert ist der Name); beim Ausklappen springt nichts, denn der gewählte Stil steht im Raster in der letzten Spalte der ersten Zeile. „Andere Farbstile“ (Knopf mit Zustand „Eingeklappt“/„Ausgeklappt“ für VoiceOver) blendet die Farbstile als Kacheln in einem Raster (`LazyVGrid`) ein, solange die Zeile für mindestens zwei Spalten reicht (Mac, iPad; Mindestbreite 250 pt, wächst mit der Schriftgröße). Weitere Farbstile brechen in neue Zeilen um und scrollen nie seitwärts (`ColorLookChooser.columns/rows`, Test `testColourLookGridWrapsAndFallsBackToTheList`). Jede Kachel (`ColorLookPreview`) zeigt in den echten Farben (`HeaderBand.appearance`, `Theme.surfaces`) die Seitenleiste mit Auswahl, das Kopfband mit Kontoname und Betrag, ein Tagesband und zwei Buchungen mit Beträgen, in Hell/Dunkel und bei erhöhtem Kontrast. Ein Klick auf eine Kachel wählt nur den Stil, das Raster bleibt offen und seine Reihenfolge ändert sich dabei nicht, damit man Stile bequem durchprobieren kann; eingeklappt wird nur über den Knopf „Andere Farbstile“. Der Zustand wird nicht gespeichert, die Einstellungen öffnen immer eingeklappt. Die gewählte Kachel hat einen kräftigen Rahmen und ein Häkchen; jede Kachel ist ein Auswahlknopf (Tastatur, VoiceOver: Name und „Ausgewählt“). Auf dem iPhone und bei zu wenig Breite bleibt die Liste mit der einen Vorschau darunter (ohne Ausklappen). Der Farbstil steuert die Flächen von Buchungszeilen, Tagesbändern, Seitenleiste und Infobereich, die Auswahlfarbe sowie die Kopfbandfarbe (der Infobereich fehlt in der Vorschau, er hat auf dem Mac dieselbe Fläche wie die Zeilen); die Flächen unterscheiden sich nur im dunklen Erscheinungsbild, in Hell sind beide Farben gleich (`Theme.surfaces`).
+
+Migration (`HeaderBandOptions.migrate`, einmalig, wiederholbar ohne Wirkung): Wer Neutral gespeichert und noch keinen Bandstil gewählt hat, bekommt Dezent (wie bisher). Eine gespeicherte frühere Kopfband-Farbe (`surfaceScheme`) wandert in die Farbe: Graphit wird Neutral, Schiefer wird Schiefer; der alte Schlüssel entfällt. Ein gespeicherter Bandstil bleibt. Wer zuvor Liste und Kopfband verschieden eingestellt hatte, sieht danach beides in einer Farbe. Dezent hebt sich messbar ab (Test `testSubduedBandStillSetsItselfApart`, mindestens 1,04:1 zu den Flächen ringsum, Füllwerte unverändert).
+
+## Diagramm ein- und ausblenden
+
+„Diagramm“ in der Symbolleiste (`chart.xyaxis.line`) steuert die Anzeige in allen Ansichten (`ViewLayout.compactHeaderKey`). Auf dem Mac gibt es denselben Schalter auch unter Ansicht › „Diagramm anzeigen“. Ohne Diagramm ist der Schalter ausgegraut (`AppModel.hasDiagram`). Ein zuvor am Diagramm eingeklapptes Diagramm bleibt nach dem Update ausgeblendet.
+
+Ändert der Zeitraum nur das Diagramm, verschwindet seine Auswahl mit ihm. Ändert er Hauptzahl, Liste oder Kennzahlen, bleibt sie sichtbar.
+
+## Prüfen
+
+Die wichtigsten Demo-Ansichten öffnen auf dem Mac mit `GIROCRAB_NO_KEYCHAIN=1 swift run GiroCrabMac --demo-seed --view <alle|neu|vermoegen|geplant|lastschriften|abos|belege>`. Für iPhone und iPad sind die Navigations-UI-Tests in `docs/ui-screens.tsv` aufgeführt.

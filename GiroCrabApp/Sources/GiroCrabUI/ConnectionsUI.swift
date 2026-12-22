@@ -218,6 +218,9 @@ struct ConnectionEditSheet: View {
     /// Browser-login connections: join "Alle Konten abrufen" with their sign-in window.
     @State private var portalInSyncAll = false
     @State private var initialPortalInSyncAll = false
+    /// Logins without a sign-in window: join "Alle Konten abrufen" (on unless switched off).
+    @State private var inSyncAll = true
+    @State private var initialInSyncAll = true
     /// The values as loaded: "Speichern" is only available once something differs.
     @State private var initialValues: [String: String] = [:]
     @State private var initialTanMedium = ""
@@ -250,6 +253,7 @@ struct ConnectionEditSheet: View {
         case .comdirect: return ["comdirect.client_id", "comdirect.client_secret"]
         case .kontist: return ["kontist.client_id", "kontist.client_secret"]
         case .bitcoin: return ["bitcoin.esplora_url"]
+        case .ethereum: return ["ethereum.rpc_url"]
         case .payPal: return ["paypal.client_id", "paypal.client_secret", "paypal.environment"]
         case .tradeRepublic: return []
         case .americanExpress, .amazonVisa, .advanzia, .edenred: return []
@@ -467,7 +471,9 @@ struct ConnectionEditSheet: View {
                 }
                 if isPortal {
                     Section {
-                        Text("Melden Sie sich im Browser-Fenster mit Ihrem normalen Benutzernamen, Passwort und 2FA an. GiroCrab liest die Umsätze direkt aus dem Portal – es sind keine API-Schlüssel nötig. Die Sitzung bleibt für spätere Abrufe erhalten.")
+                        Text(connection.connector == .amazonVisa
+                             ? "Melden Sie sich im Browser-Fenster mit Ihrer E-Mail, Ihrem Zugangscode und 2FA an. GiroCrab liest die Umsätze direkt aus dem Portal – es sind keine API-Schlüssel nötig. Die Sitzung bleibt für spätere Abrufe erhalten."
+                             : "Melden Sie sich im Browser-Fenster mit Ihrem normalen Benutzernamen, Passwort und 2FA an. GiroCrab liest die Umsätze direkt aus dem Portal – es sind keine API-Schlüssel nötig. Die Sitzung bleibt für spätere Abrufe erhalten.")
                             .appFont(.caption).foregroundStyle(Theme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Button {
@@ -487,14 +493,20 @@ struct ConnectionEditSheet: View {
                         if savesPortalLogin {
                             Toggle("Anmeldedaten im Tresor speichern", isOn: $storePortalLogin)
                             if storePortalLogin {
-                                if connection.connector == .americanExpress {
-                                    TextField("Benutzername", text: $portalUser)
+                                if connection.connector == .americanExpress || connection.connector == .amazonVisa {
+                                    TextField(connection.connector == .amazonVisa ? "E-Mail" : "Benutzername", text: $portalUser)
                                         .autocorrectionDisabled()
                                         .textContentType(.username)
                                         .sensitive()
                                 }
-                                SecureField(status?.hasPin == true ? "Gespeichertes Passwort (leer = unverändert)" : "Passwort", text: $pin)
-                                    .textContentType(.password)
+                                if connection.connector == .amazonVisa {
+                                    SecureField(status?.hasPin == true ? "Gespeicherter Zugangscode (leer = unverändert)" : "Zugangscode", text: $pin)
+                                        .textContentType(.password)
+                                        .sensitive()
+                                } else {
+                                    SecureField(status?.hasPin == true ? "Gespeichertes Passwort (leer = unverändert)" : "Passwort", text: $pin)
+                                        .textContentType(.password)
+                                }
                                 Text("GiroCrab trägt beide verschlüsselt gespeichert ins Anmeldeformular ein. „Anmelden“ und den Bestätigungscode bestätigen Sie selbst.")
                                     .appFont(.caption).foregroundStyle(Theme.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -547,6 +559,7 @@ struct ConnectionEditSheet: View {
                         Button(connection.connector == .comdirect ? "Auf FinTS umstellen …" : "Auf die Schnittstelle der Bank umstellen …") {
                             confirmSwitch = true
                         }
+                        .disabled(model.syncingConnectionID != nil)
                     } header: {
                         Text("Abrufweg").appSectionHeader()
                     } footer: {
@@ -625,6 +638,9 @@ struct ConnectionEditSheet: View {
                             if !AutoSync.scheduleOptions.contains(syncSchedule) {
                                 Text(AutoSync.label(syncSchedule)).tag(syncSchedule)
                             }
+                        }
+                        if syncSchedule != AutoSync.never, model.offersSyncAllExclusion(connection) {
+                            Toggle("Bei „Alle Konten abrufen“ einbeziehen", isOn: $inSyncAll)
                         }
                         if let hint = model.autoSyncHint(connection) {
                             Text(hint)
@@ -740,13 +756,12 @@ struct ConnectionEditSheet: View {
         .confirmRemoveConnection($confirmRemove) { dismiss() }
         .confirmationDialog("Abrufweg umstellen?", isPresented: $confirmSwitch, titleVisibility: .visible) {
             Button("Umstellen") {
-                model.switchComdirectAccess(connection.id)
-                dismiss()
+                if model.switchComdirectAccess(connection.id) { dismiss() }
             }
             Button("Abbrechen", role: .cancel) {}
         } message: {
             Text(connection.connector == .comdirect
-                ? "GiroCrab ruft comdirect danach per FinTS ab. Die Bankleitzahl kommt aus der IBAN Ihrer Konten. Beim ersten Abruf werden PIN und Freigabe in der App erneut abgefragt."
+                ? "GiroCrab ruft comdirect danach per FinTS ab. Die Bankleitzahl kommt aus der IBAN Ihrer Konten. Beim ersten Abruf werden PIN und Freigabe in der App erneut abgefragt. Er holt auch ältere Umsätze und kann länger dauern. Für Umsätze, die mehr als 90 Tage zurückliegen, verlangt die Bank meist eine TAN."
                 : "GiroCrab ruft comdirect danach über die Schnittstelle der Bank ab. Dafür sind Client-ID und Client-Secret nötig.")
         }
         .confirmationDialog("Dokumente neu einsortieren?", isPresented: $confirmResort, titleVisibility: .visible) {
@@ -803,6 +818,7 @@ struct ConnectionEditSheet: View {
         case .payPal: return "PayPal REST-App"
         case .kontist: return "Kontist OAuth2-Client"
         case .bitcoin: return "Bitcoin-Server (Esplora)"
+        case .ethereum: return "Ethereum-Server (JSON-RPC)"
         case .bunq: return "bunq API"
         case .bitpanda: return "Bitpanda Public API"
         case .ibkr: return "Interactive Brokers Flex Web Service"
@@ -911,6 +927,7 @@ struct ConnectionEditSheet: View {
         if connection.connector == .sharinbox, rightsFetch != initialRightsFetch { return true }
         if syncSchedule != initialSyncSchedule { return true }
         if portalInSyncAll != initialPortalInSyncAll { return true }
+        if inSyncAll != initialInSyncAll { return true }
         if fullHistory != initialFullHistory { return true }
         // Amex portal login (user name, password, save switch) and Advanzia (password, release method)
         // are not in `values`.
@@ -940,6 +957,10 @@ struct ConnectionEditSheet: View {
         if portalInSyncAll != initialPortalInSyncAll {
             guard model.setSyncAllIncludesPortal(connection.id, portalInSyncAll) else { return false }
             initialPortalInSyncAll = portalInSyncAll
+        }
+        if inSyncAll != initialInSyncAll {
+            guard model.setSyncAllIncludes(connection.id, inSyncAll) else { return false }
+            initialInSyncAll = inSyncAll
         }
         guard syncSchedule != initialSyncSchedule else { return true }
         guard model.setSyncSchedule(connection.id, syncSchedule) else { return false }
@@ -1008,6 +1029,8 @@ struct ConnectionEditSheet: View {
         initialSyncSchedule = syncSchedule
         portalInSyncAll = model.syncAllIncludesPortal(connection.id)
         initialPortalInSyncAll = portalInSyncAll
+        inSyncAll = model.syncAllIncludes(connection.id)
+        initialInSyncAll = inSyncAll
         fullHistory = model.pendingFullHistory(connection.id)
         initialFullHistory = fullHistory
         if isFinTs {
@@ -1017,7 +1040,7 @@ struct ConnectionEditSheet: View {
         }
         if savesPortalLogin {
             let storedUser = model.revealSetting(AppModel.portalLoginKey(connection.id))
-            portalUser = connection.connector == .amazonVisa ? login : storedUser
+            portalUser = connection.connector == .amazonVisa ? (AppModel.amazonVisaPortalEmail(storedUser) ?? "") : storedUser
             storePortalLogin = !AppDefaults.store.bool(forKey: AppModel.portalLoginAutofillDisabledKey(connection.id))
                 && (status?.hasPin == true || !storedUser.isEmpty)
             initialPortalUser = portalUser
@@ -1059,12 +1082,41 @@ struct ConnectionEditSheet: View {
         }
     }
 
+    /// A blank field preserves an existing vault secret, but cannot create one.
+    static func portalPasswordReady(store: Bool, entered: String, hasSaved: Bool) -> Bool {
+        !store || (entered.isEmpty ? hasSaved : !entered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
     /// Stores or clears the portal password without disturbing an existing alert.
     private func savePortalPin(_ value: String?) -> Bool {
         model.setConnectionPin(connection.id, value)
     }
 
+    /// Legacy Amazon Visa credentials can be incomplete. An unrelated edit
+    /// must neither validate nor rewrite them (including the opt-out flag).
+    static func shouldSavePortalCredentials(amazonVisa: Bool, store: Bool, initialStore: Bool,
+                                            user: String, initialUser: String, entered: String) -> Bool {
+        !amazonVisa || store != initialStore || !entered.isEmpty
+            || user.trimmingCharacters(in: .whitespacesAndNewlines) != initialUser
+    }
+
     private func save() -> Bool {
+        let saveCredentials = savesPortalLogin && Self.shouldSavePortalCredentials(
+            amazonVisa: connection.connector == .amazonVisa, store: storePortalLogin,
+            initialStore: initialStorePortalLogin, user: portalUser, initialUser: initialPortalUser, entered: pin)
+        let portalEmail = AppModel.amazonVisaPortalEmail(portalUser)
+        if saveCredentials, connection.connector == .amazonVisa, storePortalLogin, portalEmail == nil {
+            model.errorMessage = String(localized: "Bitte die E-Mail für die Anmeldung eingeben.")
+            return false
+        }
+        if saveCredentials, !Self.portalPasswordReady(
+            store: storePortalLogin, entered: pin, hasSaved: model.connectionStatus(connection.id)?.hasPin == true
+        ) {
+            model.errorMessage = connection.connector == .amazonVisa
+                ? String(localized: "Bitte den zu speichernden Zugangscode eingeben.")
+                : String(localized: "Bitte das zu speichernde Passwort eingeben.")
+            return false
+        }
         guard saveTanChoiceIfChanged(), saveSyncScheduleIfChanged(), saveFullHistoryIfChanged() else { return false }
         if documentsSupported, documentsFetch != initialDocumentsFetch {
             model.setDocumentsFetch(connection.id, documentsFetch)
@@ -1083,28 +1135,28 @@ struct ConnectionEditSheet: View {
                 model.setConnectionPin(connection.id, pin)
             }
         }
-        if savesPortalLogin {
+        if saveCredentials {
             let key = AppModel.portalLoginKey(connection.id)
             let user = connection.connector == .amazonVisa
-                ? l : portalUser.trimmingCharacters(in: .whitespaces)
+                ? (portalEmail ?? "") : portalUser.trimmingCharacters(in: .whitespaces)
             let disabledKey = AppModel.portalLoginAutofillDisabledKey(connection.id)
             if !storePortalLogin {
-                if savePortalPin(nil) {
-                    model.saveSetting(key, "")
-                    AppDefaults.store.removeObject(forKey: disabledKey)
-                } else {
-                    // The old vault password may still exist: suppress autofill even
-                    // though the username secret must remain until the clear succeeds.
+                guard savePortalPin(nil), model.setPortalLoginUser(connection.id, "") else {
+                    // Keep the draft and disable autofill until clearing succeeds.
                     AppDefaults.store.set(true, forKey: disabledKey)
+                    return false
                 }
+                AppDefaults.store.removeObject(forKey: disabledKey)
             } else {
-                let passwordReady = pin.isEmpty || savePortalPin(pin)
-                if passwordReady {
-                    AppDefaults.store.removeObject(forKey: disabledKey)
-                    if user != model.revealSetting(key) { model.saveSetting(key, user) }
-                } else {
+                guard pin.isEmpty || savePortalPin(pin) else {
                     AppDefaults.store.set(true, forKey: disabledKey)
+                    return false
                 }
+                if user != model.revealSetting(key), !model.setPortalLoginUser(connection.id, user) {
+                    AppDefaults.store.set(true, forKey: disabledKey)
+                    return false
+                }
+                AppDefaults.store.removeObject(forKey: disabledKey)
             }
         }
         saveSettings(keys + advancedKeys + postboxKeys)
@@ -1127,7 +1179,7 @@ struct ConnectionEditSheet: View {
         // the sheet can stay open (Speichern): what was saved is the new "unchanged"
         initialValues = values
         initialTanMedium = tanMedium.trimmingCharacters(in: .whitespaces)
-        if connection.connector == .amazonVisa { portalUser = l }
+        if connection.connector == .amazonVisa { portalUser = storePortalLogin ? (portalEmail ?? "") : "" }
         initialPortalUser = portalUser.trimmingCharacters(in: .whitespaces)
         initialStorePortalLogin = storePortalLogin
         return true

@@ -194,6 +194,8 @@ QtObject {
     /// The selection `history` was loaded for (publishHistory): until its load has published, a
     /// newly selected account still sees the points of the selection before it.
     property string historySelection: ""
+    // Issuer metadata of the request that produced the published history.
+    property var historyCreditSnapshot: null
     /// AppModel.swift › categoryHistory: monthly sums of the selected category incl.
     /// subcategories (chart above its bookings, #502).
     property var categoryHistory: []
@@ -291,7 +293,14 @@ QtObject {
     property string sidebarAccountSearch: ""
     property var expandedCategories: ({})
     property bool showArchivedAccounts: String(sidebarDefaults.value("showArchived", true)) !== "false"
-    onShowArchivedAccountsChanged: sidebarDefaults.setValue("showArchived", showArchivedAccounts)
+    onShowArchivedAccountsChanged: {
+        sidebarDefaults.setValue("showArchived", showArchivedAccounts)
+        if (!isUnlocked || !hasArchivedAccounts) return
+        // „Ohne Kategorie“ and „Alle Konten“ list only the shown accounts (#2317, #3378): there the list
+        // and badge reload, elsewhere just the sidebar sums with the badge
+        if (sidebarSelection === "all" || showsCategoryAccountFilter) reloadAfterFilterChange()
+        else reloadCategories()
+    }
     property bool showInspector: defaults.showInspector
     onShowInspectorChanged: defaults.showInspector = showInspector
     property bool showStatistics: defaults.showStatistics
@@ -423,7 +432,8 @@ QtObject {
         const a = p.split(":")
         switch (a[0]) {
         case "all": return qsTr("Gesamter Zeitraum")
-        case "days": return qsTr("%1 Tage").arg(a[1])
+        // the chart chips' "3J" (ChartPeriodChips): whole years by name
+        case "days": return Number(a[1]) >= 730 && Number(a[1]) % 365 === 0 ? qsTr("%1 Jahre").arg(Number(a[1]) / 365) : qsTr("%1 Tage").arg(a[1])
         case "months12": return qsTr("12 Monate")
         case "sinceSalary": return qsTr("Seit letztem Gehalt")
         case "month": return new Date(Number(a[1]), Number(a[2]) - 1, 1).toLocaleDateString(Fmt.locale, "MMMM yyyy")
@@ -436,7 +446,7 @@ QtObject {
     readonly property var scopes: [
         { id: "All", title: qsTr("Alle Buchungen"), shortTitle: qsTr("Alle") },
         { id: "Everyday", title: qsTr("Alltag & Konsum"), shortTitle: qsTr("Alltag") },
-        { id: "Investments", title: qsTr("Sparpläne & Perks"), shortTitle: qsTr("Sparpläne") }]
+        { id: "Investments", title: qsTr("Sparpläne & Investitionen"), shortTitle: qsTr("Sparpläne") }]
     readonly property var statusFilters: [
         { id: "all", title: qsTr("Alle") }, { id: "new", title: qsTr("Neu") }, { id: "checked", title: qsTr("Geprüft") }]
     readonly property var directions: [
@@ -517,6 +527,7 @@ QtObject {
             scrollOnSelect = false
             selectedBookingID = pick ? pick.id : null
             scrollOnSelect = true
+            SavingsInterest.bookDue()
         } catch (e) {
             failure = e.message
             vaultState = "failed"
@@ -594,6 +605,7 @@ QtObject {
             selectionFlow = null; salaryCycle = null
             vaultState = "open"
             refreshAssetPrices(false)
+            SavingsInterest.bookDue()
         }, err => {
             vaultLoaded = false
             failure = parseCoreError(err).message
@@ -612,6 +624,7 @@ QtObject {
         revealTimer.request++
         cancelLoad("revealBooking")
         refundBookingID = null
+        refundGroupIDs = null
         refundEditing = false
         // held ids belong to the previous vault (#2710): their sheets close, their reads go
         splitBookingID = null; customRecurringBookingID = null
@@ -674,7 +687,7 @@ QtObject {
         demoActive = false
         netRefundsInStats = false
         groups = []; userGroups = []; accountsByID = ({}); accountMarkers = ({}); bookings = []; categories = []; categoryTree = []; uncategorizedFilteredCount = null
-        connections = []; page = null; ListBalances.clear(); merchantStats = null; merchantAccountStats = null; streamItems = []; streamModel.clear(); dayGroups = []; history = []
+        connections = []; page = null; ListBalances.clear(); merchantStats = null; merchantAccountStats = null; streamItems = []; streamModel.clear(); dayGroups = []; history = []; historyCreditSnapshot = null
         rules = []; settings = []; dashboard = null; budgets = []; recurring = []; recurringMonth = null; recurringHidden = []
         selectedBookingID = null; stickyBookingID = null; freshBookings = ({}); goneBookingIDs = ({}); salaryCycle = null
         splitBookingID = null; customRecurringBookingID = null
@@ -785,6 +798,7 @@ QtObject {
     }
     function rebuildAccountIndex() {
         reloadLoans()
+        SavingsInterest.reload()
         const byID = {}, markers = {}, count = {}
         const accounts = allAccounts
         const base = a => a.name.replace(" (MoneyMoney)", "")
@@ -821,15 +835,28 @@ QtObject {
     }
     /// uncategorizedCountFilter (#357): the query behind the filtered „Ohne Kategorie“ badge; null while
     /// no filter narrows the sums (the accounts' own counts apply). Not tied to the period.
+    /// While the sidebar hides archived accounts it counts like the list, without them (#2317, #3378).
     function uncategorizedCountCall() {
         const f = categorySumFilter()
-        if (!f.accounts.length && f.checked === null && f.direction === "All" && f.amountMin === null && f.amountMax === null) return null
-        const accounts = f.accounts.length ? f.accounts : allAccounts.filter(a => a.kind !== "Loan").map(a => a.id)
+        const shown = shownAccountScope(f.accounts, showArchivedAccounts, allAccounts)
+        if (!f.accounts.length && !shown.exclude && f.checked === null && f.direction === "All" && f.amountMin === null && f.amountMax === null) return null
+        const accounts = f.accounts.length ? f.accounts : (shown.exclude ? shown.ids : allAccounts.map(a => a.id))
+            .filter(id => !accountsByID[id] || accountsByID[id].kind !== "Loan")
         return ["count_transactions", { filter: {
             account_ids: accounts, category_id: null, include_subcategories: true, uncategorized_only: true,
             search: null, date_from: null, date_to: null, limit: 1, offset: 0, scope: "All",
             merchant_key: null, direction: f.direction, checked: f.checked, whole_days: false,
-            amount_min_cents: f.amountMin, amount_max_cents: f.amountMax } }]
+            amount_min_cents: f.amountMin, amount_max_cents: f.amountMax, exclude_archived_accounts: shown.exclude } }]
+    }
+    /// AppModel+Loading.swift › shownAccountScope: the accounts „Alle Konten“ and „Ohne Kategorie“ list
+    /// and count, `{ ids, exclude }`. The chosen ones; with none chosen, while the sidebar hides archived
+    /// accounts (switched off, no longer fetched), only the active ones, and the core also leaves out
+    /// archived bookings matched through an active loan (`exclude_archived_accounts`). Empty = all
+    /// accounts, as before, also when every account is archived.
+    function shownAccountScope(chosen, showArchived, accounts) {
+        if (chosen.length || showArchived || !accounts.some(a => a.archived_unix !== null)) return { ids: chosen, exclude: false }
+        const active = accounts.filter(a => a.archived_unix === null).map(a => a.id)
+        return { ids: active, exclude: active.length > 0 }
     }
     /// `count`: the filtered „Ohne Kategorie“ badge, null = the accounts' own counts.
     function applyCategories(list, count) {
@@ -1105,16 +1132,17 @@ QtObject {
         reloadCategoryHistory()
         loadOffMain("history", () => {
             const req = historyRequest()
-            return { calls: [[req.aggregate ? "balance_history_aggregate" : "balance_history", { account_ids: req.ids, days: req.days }]],
+            return { calls: [["balance_history_with_visa", { account_ids: req.ids, days: req.days, aggregate: req.aggregate }]],
                      ctx: { range: periodRange(), request: req } }
         }, (r, ctx) => publishHistory(r[0], ctx.range, ctx.request), () => {})
     }
     /// AppModel+Loading.swift › publishHistory: the chart's points change together with their
     /// currency and the selection they belong to, both taken from the request that loaded them.
-    function publishHistory(points, range, request) {
-        history = trimHistory(points, range)
+    function publishHistory(response, range, request) {
+        history = trimHistory(response.points, range)
         historyCurrency = request.currency
         historySelection = request.selection
+        historyCreditSnapshot = Fmt.sameUsedCreditHistorySnapshot(request.credit, historyRequest().credit) ? { context: request.credit, core: response } : null
     }
     /// AppModel+Loading.swift › categoryHistoryRequest: null unless a category is selected.
     function categoryHistoryCall() {
@@ -1187,7 +1215,9 @@ QtObject {
         const days = Math.max(2, Math.round((today - start) / 86400000) + 1)
         // sumCurrency(forAccounts:): the core returns one account's series in its own currency, a sum in EUR
         const one = ids.length === 1 ? accountsByID[ids[0]] : null
-        return { ids: ids, days: days, aggregate: aggregate, currency: one ? (one.currency || "EUR") : "EUR", selection: sel }
+        const currency = one ? (one.currency || "EUR") : "EUR"
+        return { ids: ids, days: days, aggregate: aggregate, currency: currency, selection: sel,
+                 credit: Fmt.usedCreditHistorySnapshot(ids, currency, Fmt.iso(today), allAccounts) }
     }
     /// Accounts counted in a bank or kind group's header total and expense pie: active accounts
     /// included in totals, plus active Order accounts (whose `in_total` defaults to false).
@@ -1356,7 +1386,7 @@ QtObject {
             if (parts.categories) calls.push(categoriesCall(r))
             const uncategorized = parts.categories ? uncategorizedCountCall() : null
             if (uncategorized) calls.push(uncategorized)
-            calls.push([h.aggregate ? "balance_history_aggregate" : "balance_history", { account_ids: h.ids, days: h.days }])
+            calls.push(["balance_history_with_visa", { account_ids: h.ids, days: h.days, aggregate: h.aggregate }])
             const categoryChart = categoryHistoryCall()
             if (categoryChart) calls.push(categoryChart)
             const held = heldBookingIDs()
@@ -1406,6 +1436,7 @@ QtObject {
         ListBalances.clear()
         history = []
         historySelection = ""
+        historyCreditSnapshot = null
         categoryHistory = []
     }
     function endSelectionLoad() {
@@ -1604,9 +1635,12 @@ QtObject {
             return ListFilters.applyTo({ account_ids: chosen, category_id: null, include_subcategories: true, uncategorized_only: false,
                      search: null, date_from: null, date_to: null, limit: listLimit, offset: 0, scope: "All",
                      merchant_key: null, direction: "All", checked: false, whole_days: true })
+        // „Alle Konten“ and „Ohne Kategorie“ follow the sidebar's archive switch (#2317, #3378)
+        const shown = sel === "all" || sel === "uncategorized" ? shownAccountScope(chosen, showArchivedAccounts, allAccounts) : null
         return ListFilters.applyTo(TagFilter.applyTo({   // + the tag filter (#228) and the amount range (#357)
             // AppModel+Loading.swift › currentFilter: the account menu (#406, #357)
-            account_ids: showsAccountFilter && chosen.length ? chosen : selectionAccountIDs(),
+            account_ids: shown ? shown.ids : showsAccountFilter && chosen.length ? chosen : selectionAccountIDs(),
+            exclude_archived_accounts: shown ? shown.exclude : false,
             category_id: sel.startsWith("category:") ? Number(sel.slice(9)) : null,
             include_subcategories: true,
             uncategorized_only: sel === "uncategorized",
@@ -1643,6 +1677,27 @@ QtObject {
             active = active.concat(members.filter(a => a.archived_unix === null))
         })
         return { active: active, eligible: eligible }
+    }
+    // Match the Core's own-sum rule, skipping independently excluded subgroups.
+    function userGroupBalanceAccounts(uuid) {
+        let skipBelow = null, accounts = []
+        const tree = userGroupSubtree(uuid)
+        const ownSum = tree.length > 0 && !tree[0].in_total
+        tree.forEach((g, n) => {
+            if (skipBelow !== null) { if (g.depth > skipBelow) return; skipBelow = null }
+            if (n > 0 && !g.include_in_total) { skipBelow = g.depth; return }
+            accounts = accounts.concat(g.accounts.filter(a => ownSum ? a.include_in_total && a.archived_unix === null : a.in_total))
+        })
+        return accounts
+    }
+    function displayUserGroupBalances(g) {
+        const totals = g.balances && g.balances.length ? g.balances : [{ currency: "EUR", cents: g.balance_cents }]
+        if (!uiDefaults.amazonVisaUsedCredit) return totals
+        const accounts = userGroupBalanceAccounts(g.uuid)
+        return totals.map(b => ({ currency: b.currency, cents: Fmt.adjustUsedCredit(b.cents, b.currency, accounts, true) }))
+    }
+    function displaySectionBalance(g) {
+        return Fmt.adjustUsedCredit(g.balance_cents, "EUR", g.accounts.filter(a => a.in_total), uiDefaults.amazonVisaUsedCredit)
     }
     function isUserGroupVisible(g) {
         let parent = g.parent_uuid
@@ -1812,18 +1867,15 @@ QtObject {
         return d === "" ? a.name : a.name + " · " + d
     }
     /// Combo box entries: "Alle Konten", then each section title and its accounts (`label(a)`).
-    /// `withoutAccount` ("Belege & Postbox", documentsAccountSections): archived accounts are left
-    /// out (#2015), except the one currently selected (`documentsAccountFilter`).
-    /// `sections` defaults to `accountMenuSections` („Belege & Postbox“ passes the ones of a bank login, #1042).
+    /// `withoutAccount`: „Ohne Konto“ as the second entry.
+    /// `sections` defaults to `accountMenuSections` („Belege & Postbox“ passes documentsAccountSections).
     function accountMenuOptions(label, withoutAccount, sections) {
         const out = [{ id: null, title: qsTr("Alle Konten") }]
         if (withoutAccount) out.push({ id: documentsWithoutAccount, title: qsTr("Ohne Konto") })
         for (const s of (sections || accountMenuSections)) {
-            const accounts = withoutAccount ? s.accounts.filter(a => a.id === documentsAccountFilter || a.archived_unix === null) : s.accounts
-            if (!accounts.length) continue
-
+            if (!s.accounts.length) continue
             out.push({ id: undefined, title: s.title, header: true })
-            for (const a of accounts) out.push({ id: a.id, title: label(a) })
+            for (const a of s.accounts) out.push({ id: a.id, title: label(a) })
         }
         return out
     }
@@ -1833,12 +1885,17 @@ QtObject {
         collapsedBankGroups = c
     }
     /// AllAccountsTotal.totals: accounts in the total, per currency; other currencies first, euro last.
-    readonly property var allAccountsTotals: {
+    readonly property var allAccountsTotals: accountTotals(false)
+    readonly property var displayAllAccountsTotals: accountTotals(uiDefaults.amazonVisaUsedCredit)
+    function accountTotals(showUsedCredit) {
         const sums = {}
         for (const a of allAccounts) if (a.in_total) {
             const code = a.currency ? a.currency.toUpperCase() : "EUR"
             sums[code] = (sums[code] || 0) + a.balance_cents
         }
+        const counted = allAccounts.filter(a => a.in_total)
+        for (const c of Object.keys(sums))
+            sums[c] = Fmt.adjustUsedCredit(sums[c], c, counted, showUsedCredit)
         // Linux: other currencies that sum to 0 are left out (several of them pushed the euro
         // total out of the narrow row); the euro total always stays.
         return Object.keys(sums).filter(c => c === "EUR" || sums[c] !== 0)
@@ -1977,6 +2034,26 @@ QtObject {
     readonly property var headerBalance: {
         const hb = headerBalanceUnsplit, split = headerTotalSplit
         return hb && split ? { label: hb.label, cents: split.cents } : hb
+    }
+    // These display properties are separate from the booked headerBalance and Core history.
+    readonly property var displayHeaderAccounts: sidebarSelection.startsWith("userGroup:")
+        ? userGroupBalanceAccounts(sidebarSelection.slice(10)) : (headerTotalAccounts || [])
+    readonly property var displayHeaderTotalSplit: {
+        const split = headerTotalSplit
+        if (!split || !uiDefaults.amazonVisaUsedCredit) return split
+        const accounts = displayHeaderAccounts
+        return { currency: split.currency, cents: Fmt.adjustUsedCredit(split.cents, split.currency, accounts, true),
+                 others: split.others.map(b => ({ currency: b.currency, cents: Fmt.adjustUsedCredit(b.cents, b.currency, accounts, true) })) }
+    }
+    readonly property var displayHeaderBalance: {
+        const hb = headerBalance
+        if (!hb || !uiDefaults.amazonVisaUsedCredit) return hb
+        const split = displayHeaderTotalSplit
+        return { label: hb.label, cents: split ? split.cents : Fmt.adjustUsedCredit(hb.cents, "EUR", displayHeaderAccounts, true) }
+    }
+    readonly property var displayHistory: {
+        if (!uiDefaults.amazonVisaUsedCredit || historySelection !== sidebarSelection || !historyCreditSnapshot) return history
+        return Fmt.displayUsedCreditHistory(history, historyCreditSnapshot.context, historyRequest().credit, true, historyCreditSnapshot.core)
     }
     readonly property var headerBalanceUnsplit: {
         const sel = sidebarSelection
@@ -2374,7 +2451,7 @@ QtObject {
     }
     readonly property bool isMultiSelection: Object.keys(selectedBookingIDs).length > 1
     readonly property var flowLabels: ({ Consumption: qsTr("Konsum"), Income: qsTr("Einnahme"), Investment: qsTr("Investment"),
-                                         Perk: qsTr("Perk"), Transfer: qsTr("Umbuchung"), Loan: qsTr("Darlehen") })
+                                         Transfer: qsTr("Umbuchung"), Loan: qsTr("Darlehen") })
     readonly property var intervalLabels: ({ Monthly: qsTr("Monatlich"), Quarterly: qsTr("Vierteljährlich"), HalfYearly: qsTr("Halbjährlich"),
                                              Yearly: qsTr("Jährlich"), Custom: qsTr("Individuell") })
 
@@ -2598,7 +2675,12 @@ QtObject {
         run(() => core("delete_bank_connection", { connection_id: id })); reloadAll()
     }
     /// comdirect: switch the login between FinTS and comdirect's own API (keeps accounts, categories, notes).
-    function switchComdirectAccess(id) { run(() => core("switch_comdirect_access", { connection_id: id })); reloadAll() }
+    function switchComdirectAccess(id) {
+        // a fetch still running the old way could clear the full fetch the switch asks for (#3252)
+        if (syncingConnectionID !== null) { errorMessage = qsTr("Während eines Abrufs lässt sich der Abrufweg nicht umstellen."); return false }
+        run(() => core("switch_comdirect_access", { connection_id: id })); reloadAll()
+        return true
+    }
     function updateConnection(id, name, login) { run(() => core("update_bank_connection", { connection_id: id, display_name: name, login_name: login })); reloadAccounts() }
     /// False when the vault did not take it (`errorMessage` says why).
     function setConnectionPin(id, pin) { return run(() => { core("set_connection_pin", { connection_id: id, pin: pin }); return true }) === true }
@@ -2616,7 +2698,7 @@ QtObject {
     property var syncingConnectionID: null
     /// The bank dialog in progress (session handle of src/sessions.rs).
     property var activeSession: null
-    /// { connection, challenge, waiting, busy, error, canSkipOrder, polling }
+    /// { connection, challenge, waiting, busy, error, canSkipOrder, polling, expiresAt, retryUntil, retrying }
     /// canSkipOrder: the TAN is for one order of the fetch, not the login: „TAN auslassen“
     /// leaves that order out and the rest is stored (#1827, step.fetching).
     /// polling: a poll of this question is in flight (fetch only): core may move on to the
@@ -2952,20 +3034,24 @@ QtObject {
             else next()
             return
         }
-        if (step.NeedsChallenge) {
-            const c = step.NeedsChallenge.challenge
-            activeChallenge = { connection: connection, challenge: c, waiting: false, busy: false, error: "",
-                                canSkipOrder: step.fetching === true, polling: sessionPollsInFlight > 0 }
-            if (c.kind === "DecoupledPush" || c.kind === "Progress") schedulePoll(connection, c.poll_interval_seconds)
-        } else if (step.StillWaiting) {
-            const c = step.StillWaiting.challenge
-            activeChallenge = activeChallenge === null
-                ? { connection: connection, challenge: c, waiting: true, busy: false, error: "",
-                    canSkipOrder: step.fetching === true, polling: sessionPollsInFlight > 0 }
-                // progress steps bring a new text
-                : Object.assign({}, activeChallenge, { challenge: c, waiting: true, busy: false,
-                                                       canSkipOrder: step.fetching === true, polling: sessionPollsInFlight > 0 })
-            schedulePoll(connection, c.poll_interval_seconds)
+        if (step.NeedsChallenge || step.StillWaiting) {
+            const c = (step.NeedsChallenge || step.StillWaiting).challenge
+            const waiting = !!step.StillWaiting
+            const previous = activeChallenge && activeChallenge.challenge
+            // StillWaiting can update the message or move on to a new approval (#2660).
+            const same = waiting && previous && previous.kind === c.kind && previous.title === c.title
+                         && previous.method_name === c.method_name
+            let expiresAt = null, retryUntil = null
+            if (!step.fetching && c.kind === "DecoupledPush") {
+                if (same && activeChallenge.expiresAt != null) expiresAt = activeChallenge.expiresAt
+                else if (c.expires_in_seconds != null) expiresAt = Date.now() + c.expires_in_seconds * 1000
+                // Without a bank deadline, limit only network retries to ten minutes from the first prompt.
+                retryUntil = expiresAt != null ? expiresAt : same ? activeChallenge.retryUntil : Date.now() + 600000
+            }
+            activeChallenge = { connection: connection, challenge: c, waiting: waiting, busy: false, error: "",
+                                canSkipOrder: step.fetching === true, polling: sessionPollsInFlight > 0,
+                                expiresAt: expiresAt, retryUntil: retryUntil, retrying: false }
+            if (waiting || c.kind === "DecoupledPush" || c.kind === "Progress") schedulePoll(connection, c.poll_interval_seconds)
         } else if (step.Finished) {
             const s = step.Finished.summary
             // what the bank would not give is no success (#1627)
@@ -3088,13 +3174,31 @@ QtObject {
     function schedulePoll(connection, interval) {
         pollTimer.stop()
         pollTimer.connection = connection
-        pollTimer.interval = Math.max(interval || 1, 1) * 1000
+        let delay = Math.max(interval || 1, 1) * 1000
+        if (activeTransfer === null && activeChallenge && !activeChallenge.canSkipOrder) {
+            // A device login can request a longer interval via slow_down (Scalable).
+            const deadline = activeChallenge.retrying ? activeChallenge.retryUntil : activeChallenge.expiresAt
+            if (deadline != null) delay = Math.min(delay, Math.max(0, deadline - Date.now()))
+        }
+        pollTimer.interval = delay
         pollTimer.start()
     }
     function pollSession(connection) {
         if (activeTransfer !== null) { pollTransfer(connection); return }
-        const id = activeSession
+        const id = activeSession, ch = activeChallenge
         if (id === null) return
+        const stop = () => {
+            // Unlike a failed step, a timeout in the client still owns the open bank dialog.
+            activeChallenge = Object.assign({}, ch, { busy: true, retrying: false })
+            const closed = () => {
+                if (activeSession === id) finishSync(ch.expiresAt != null
+                    ? qsTr("Die Freigabe ist abgelaufen. Bitte den Abruf neu starten.")
+                    : qsTr("Verbindung unterbrochen. Bitte den Abruf neu starten."), connection)
+            }
+            coreAsync("session_cancel", { session: id }, closed, closed)
+        }
+        const deadline = ch && (ch.retrying ? ch.retryUntil : ch.expiresAt)
+        if (deadline != null && Date.now() >= deadline) return stop()
         if (activeChallenge && activeChallenge.canSkipOrder) activeChallenge = Object.assign({}, activeChallenge, { polling: true })
         sessionPollsInFlight++
         coreAsync("session_poll", { session: id }, step => {
@@ -3102,6 +3206,13 @@ QtObject {
             if (activeSession !== id) { settleForeignPoll(); return }   // skipped / cancelled meanwhile
             // a TAN or skip answered meanwhile owns the sheet, unless the sync ended with Finished
             if (activeChallenge && activeChallenge.busy && !step.Finished) return
+            if (step.RetryPoll) {
+                if (!ch || activeChallenge !== ch) return
+                if (ch.retryUntil == null || Date.now() >= ch.retryUntil) return stop()
+                activeChallenge = Object.assign({}, ch, { retrying: true })
+                schedulePoll(connection, ch.challenge.poll_interval_seconds)
+                return
+            }
             handleStep(step, connection)
         }, err => {
             sessionPollsInFlight--
@@ -3126,7 +3237,7 @@ QtObject {
         const id = activeSession, ch = activeChallenge
         if (id === null || !ch) return
         pollTimer.stop()   // as skipOrder: no new poll while the TAN is on its way
-        activeChallenge = Object.assign({}, ch, { busy: true, error: "" })
+        activeChallenge = Object.assign({}, ch, { busy: true, error: "", retrying: false })
         coreAsync("session_submit", { session: id, code: code }, step => { if (activeSession === id) handleStep(step, ch.connection) },
                   err => { if (activeSession === id) finishSync(err, ch.connection) })
     }
@@ -3498,6 +3609,8 @@ QtObject {
     // MARK: - Vermögen (WealthView.swift) and Sachwerte (AppModel+Assets.swift)
     /// WealthScope: segmented control of the wealth view, in the toolbar instead of the booking scope.
     property string wealthScope: "all"
+    /// `wealthShowsDistributions` (#3070): Vermögen › Wertpapiere shows „Ausschüttungen“ instead of „Bestand“.
+    property bool wealthShowsDistributions: false
     readonly property var wealthScopes: [
         { id: "all", title: qsTr("Alles") }, { id: "cash", title: qsTr("Cash") },
         { id: "securities", title: qsTr("Wertpapiere") }, { id: "tangibles", title: qsTr("Sachwerte") }
@@ -3826,16 +3939,15 @@ QtObject {
     }
     /// The account menu of „Belege & Postbox“, narrowed to the chosen bank login (#1042): its own
     /// accounts and imported ones of the same bank, as the list counts them (#2714, #2816).
+    /// Archived accounts only with documents or when selected (#2015, #2714).
     readonly property var documentsAccountSections: {
         const cid = documentsConnectionFilter
-        if (cid === null || cid === documentsWithoutAccount) return accountMenuSections
         void documentsVersion
         if (!isUnlocked) return []
-        const ofConnection = documentsConnectionAccountIDs(cid)
-        // an archived one only with documents or when selected (AppModel+Documents.swift, #2015)
+        const ofConnection = cid === null || cid === documentsWithoutAccount ? null : documentsConnectionAccountIDs(cid)
         const withDocuments = {}
         for (const id of coreOrNull("document_account_ids", {}) || []) withDocuments[id] = true
-        const shown = a => ofConnection[a.id] && (a.archived_unix === null || a.id === documentsAccountFilter || withDocuments[a.id])
+        const shown = a => (ofConnection === null || ofConnection[a.id]) && (a.archived_unix === null || a.id === documentsAccountFilter || withDocuments[a.id])
         return accountMenuSections.map(s => ({ id: s.id, title: s.title, accounts: s.accounts.filter(shown) }))
                                   .filter(s => s.accounts.length > 0)
     }
@@ -4192,6 +4304,7 @@ QtObject {
         property string chartColorPalette: "girocrab"
         property bool showBudgets: true
         property bool compactHeader: false
+        property bool amazonVisaUsedCredit: false
     }
     readonly property bool hasUserGroups: userGroups.some(g => !g.is_ungrouped)
     readonly property bool hasArchivedAccounts: allAccounts.some(a => a.archived_unix !== null)
@@ -4497,6 +4610,8 @@ QtObject {
     readonly property var splitShares: [7, 19, 50]
     /// The booking whose RefundSheet is open; the sheet reads it from the core (`refund_sheet`).
     property var refundBookingID: null
+    /// The bookings of a multiple selection whose RefundGroupSheet is open (#3399).
+    property var refundGroupIDs: null
     property int refundLinksRevision: 0
     property bool refundEditing: false
 
@@ -4528,6 +4643,38 @@ QtObject {
                 if (vaultGeneration === generation) changeRefundLink(inversePair, inverse, undoToken)
             }, phase, branch)
             // without the setting documentation only (#714): sums stay, only the list markers change
+            refundLinksRevision++
+            if (netRefundsInStats) reloadStatistics()
+            else reloadBookings()
+        }, failed) } catch (e) { failed(e.message) }
+    }
+    /// RefundGroupSheet (#3399): `link` assigns the selection to one counterpart in one core
+    /// step; the undo step it registers unlinks exactly the pairs it created, its redo restores
+    /// them. `done(result)` gets the core's answer (`linked`, `skipped`).
+    function changeRefundGroup(request, action, done) {
+        if (refundEditing || !isUnlocked || !vaultLoaded) return
+        const phase = UndoManager.phase, branch = UndoManager.branch, generation = vaultGeneration
+        const identity = run(() => core("refund_vault_identity"))
+        if (identity === undefined) return
+        refundEditing = true
+        UndoManager.busy = true
+        const failed = message => {
+            if (generation !== vaultGeneration) return
+            refundEditing = false; UndoManager.busy = false
+            errorMessage = message
+            refundLinksRevision++
+        }
+        try { coreAsync("edit_refund_group", Object.assign({}, request, { action: action, vault_identity: identity }), result => {
+            if (generation !== vaultGeneration) return
+            refundEditing = false; UndoManager.busy = false
+            // a pair that failed stops the run: the pairs done before it stay undoable
+            if (result.error) errorMessage = result.error
+            if (done) done(result)
+            if (!result.pairs.length) return
+            const inverse = action === "unlink" ? "restore" : "unlink"
+            UndoManager.register(action === "unlink" ? qsTr("Verknüpfung aufheben") : qsTr("Erstattung zuordnen"), () => {
+                if (vaultGeneration === generation) changeRefundGroup({ pairs: result.pairs }, inverse)
+            }, phase, branch)
             refundLinksRevision++
             if (netRefundsInStats) reloadStatistics()
             else reloadBookings()
@@ -4799,11 +4946,30 @@ QtObject {
             errorTitle = qsTr("Regel gespeichert, Anwenden fehlgeschlagen")
             errorMessage = applyError.message
         } else if (changed === 0) {
-            toast = qsTr("Regel gespeichert – keine Buchungen geändert")
+            const why = ruleSkipSummary(id, onlyUncategorized)
+            toast = why ? qsTr("Regel gespeichert – keine Buchungen geändert. Übersprungen: %1.").arg(why)
+                        : qsTr("Regel gespeichert – keine Buchungen geändert")
         } else {
             toast = qsTr("Regel gespeichert – geänderte Buchungen: %1").arg(changed)
         }
         return id
+    }
+    /// Why a rule that changed nothing left its hits alone (#2376), as "3 gesplittet, 1 schon
+    /// kategorisiert"; "" when it skipped none (or the question failed: the plain message stands).
+    function ruleSkipSummary(id, onlyUncategorized) {
+        let s
+        try {
+            s = core("rule_skipped_matches", { rule_id: id, only_uncategorized: onlyUncategorized })
+        } catch (e) {
+            return ""
+        }
+        const parts = []
+        if (s.archived_account > 0) parts.push(qsTr("%1 in archivierten Konten").arg(s.archived_account))
+        if (s.split > 0) parts.push(qsTr("%1 gesplittet").arg(s.split))
+        if (s.already_applied > 0) parts.push(qsTr("%1 schon durch diese Regel zugeordnet").arg(s.already_applied))
+        if (s.already_categorized > 0) parts.push(qsTr("%1 schon kategorisiert").arg(s.already_categorized))
+        if (s.higher_priority > 0) parts.push(qsTr("%1 durch eine Regel mit höherer Priorität").arg(s.higher_priority))
+        return parts.join(", ")
     }
     function deleteRule(id) {
         run(() => core("delete_rule", { rule_id: id }))
@@ -4970,7 +5136,8 @@ QtObject {
                        show_current_balance: !!options.show_current_balance,
                        show_daily_balance: !!options.show_daily_balance, first_line_only: !!options.first_line_only,
                        direction: enums[options.direction] || "All", newest_first: !!options.newest_first,
-                       logo: enums[options.logo] || "Off", statement_style: !!options.statement_style },
+                       logo: enums[options.logo] || "Off", statement_style: !!options.statement_style,
+                       hide_period_balances: !!options.hide_period_balances },
             paper: { width_mm: 210, height_mm: 297 },
             format: Fmt.reportFormat(),
             title: title, period_label: periodLabel, filter_notes: notes,
@@ -6091,6 +6258,7 @@ QtObject {
         case "vermoegen": case "vermögen": case "wealth": sidebarSelection = "wealth"; break
         case "vermoegen-cash": sidebarSelection = "wealth"; wealthScope = "cash"; break
         case "vermoegen-wertpapiere": sidebarSelection = "wealth"; wealthScope = "securities"; break
+        case "vermoegen-ausschuettungen": sidebarSelection = "wealth"; wealthScope = "securities"; wealthShowsDistributions = true; break
         case "vermoegen-sachwerte": sidebarSelection = "wealth"; wealthScope = "tangibles"; break
         case "geplant": case "planned": sidebarSelection = "planned"; break
         case "lastschriften": case "debits": sidebarSelection = "directDebits"; break
@@ -6101,8 +6269,9 @@ QtObject {
         if (account) {
             sidebarSelection = "account:" + account.id
             selectedBookingID = null
-            // --depot-tab activities: a securities depot on its activities tab (#564)
-            if (launchValue("--depot-tab") === "activities") DepotState.depotTab = "activities"
+            // --depot-tab activities|distributions|plans: a securities depot on that tab (#564, #3070, #3019)
+            const tab = launchValue("--depot-tab")
+            if (DepotState.depotTabs.some(t => t.id === tab)) DepotState.depotTab = tab
         }
         switch (launchValue("--demo-filter")) {
         case "income": directionFilter = "Income"; break
@@ -6119,6 +6288,8 @@ QtObject {
         const item = p && account && isTangible(account.id) ? assetItems(account.id).find(i => i.setup.name.toLowerCase().includes(p)) : null
         if (item) selectAssetItem(item.id)
         if (optionDemoSync) Qt.callLater(requestSyncAll)
+        // the start view of the launch arguments is where ‹ › begin (#3102)
+        Qt.callLater(Navigation.reset)
     }
     /// `--demo-sheet` / `--demo-settings`: presented once, shortly after the vault is open.
     property bool demoDialogsPresented: false
@@ -6158,7 +6329,7 @@ QtObject {
     function presentDemoSheet(name) {
         const top = categories.find(c => c.depth === 0)
         switch (name) {
-        case "refund": case "refund-reverse": case "refund-before": case "refund-linked": {
+        case "refund": case "refund-reverse": case "refund-before": case "refund-linked": case "refund-group": {
             // fictional bookings only ever go into the demo vault
             if (!demoActive) break
             const vaultIdentity = core("refund_vault_identity")
@@ -6167,6 +6338,13 @@ QtObject {
                 sidebarSelection = "account:" + r[0].account
                 reloadBookings()
                 if (name === "refund" || name === "refund-reverse") refundBookingID = name === "refund" ? r[0].refund : r[0].original
+                if (name === "refund-group") {
+                    // two orders of the multiple selection, assigned together (#3399)
+                    const ids = {}
+                    for (const id of r[0].others.slice(1, 3)) ids[id] = true
+                    selectedBookingIDs = ids; selectedBookingID = r[0].others[2]
+                    refundGroupIDs = r[0].others.slice(1, 3)
+                }
             }, undefined, true)
             break
         }
@@ -6248,6 +6426,11 @@ QtObject {
             showMoneyMoneyImport = true
             break
         case "recurring": showRecurringSheet = true; break
+        case "savings": {
+            const a = allAccounts.find(a => SavingsInterest.canConfigure(a))
+            if (a) SavingsInterest.openEditor(a.id)
+            break
+        }
         case "categories": openCategoryManager(); break
         case "duplicates": Duplicates.open(); break
         case "rules": openRuleEditor(null); break

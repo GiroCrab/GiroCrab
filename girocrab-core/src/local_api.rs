@@ -2,7 +2,7 @@
 //!
 //! A versioned JSON request/response layer over the open vault: accounts,
 //! categories, bookings (keyset-paged) and period summaries. The app serves it
-//! on a local socket while the vault is unlocked ([`server`]); every socket
+//! over a local socket or Windows pipe while the vault is unlocked ([`server`]); every external
 //! request carries the access token the user created in the app.
 //!
 //! - Opt-in: off until the user stores an enabled [`ShareScope`]; the scope is
@@ -70,6 +70,10 @@ pub struct ShareScope {
     /// Clients may set the category and tags of bookings on shared accounts
     /// (`set_category`, `set_tags`). Off = strictly read-only.
     pub allow_edits: bool,
+    /// Clients may replace or remove splits of bookings on shared accounts
+    /// (`set_splits`, #2770, #2886). Off by default.
+    #[uniffi(default)]
+    pub allow_split_edits: bool,
     /// Clients may add rules limited to shared accounts (`create_rule`, #3101).
     #[uniffi(default)]
     pub allow_rule_edits: bool,
@@ -88,6 +92,7 @@ impl Default for ShareScope {
             share_purpose: true,
             share_notes: false,
             allow_edits: false,
+            allow_split_edits: false,
             allow_rule_edits: false,
             token_sha256: String::new(),
         }
@@ -107,6 +112,8 @@ pub struct ApiInfo {
     pub shares_notes: bool,
     /// `set_category` and `set_tags` are allowed.
     pub allows_edits: bool,
+    /// `set_splits` is allowed (#2770, #2886).
+    pub allows_split_edits: bool,
     /// `create_rule` is allowed.
     pub allows_rule_edits: bool,
     /// Newest successful bank sync of a shared account (Unix seconds), single-account
@@ -124,6 +131,12 @@ pub struct ApiAccount {
     pub currency: String,
     pub balance_cents: i64,
     pub balance_date: String,
+    /// Card limit from the provider, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credit_limit_cents: Option<i64>,
+    /// Remaining credit reported by the provider. No derived fallback.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_credit_cents: Option<i64>,
     pub archived: bool,
     /// Last successful sync of the account (Unix seconds): the later of its bank
     /// connection's sync and its own single-account fetch (#1716).
@@ -170,7 +183,7 @@ pub struct ApiTransaction {
     pub tags: Vec<String>,
     /// Recognised merchant ("" = none).
     pub merchant: String,
-    /// `consumption`, `income`, `investment`, `perk`, `transfer`, `loan`; `split` for a
+    /// `consumption`, `income`, `investment`, `transfer`, `loan`; `split` for a
     /// split booking, whose parts each carry their own (#1662).
     pub flow: String,
     pub payment_method: String,
@@ -195,6 +208,8 @@ pub struct ApiTransaction {
 /// One part of a split booking: it counts by its own category and flow (#1662).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ApiPart {
+    /// Stable identifier of the part (pass back in `set_splits` to keep its identity, #2770).
+    pub uuid: String,
     /// Negative = outflow; the parts add up to the booking's `amount_cents`.
     pub amount_cents: i64,
     pub category_id: Option<i64>,
@@ -203,6 +218,9 @@ pub struct ApiPart {
     pub flow: String,
     /// Names of the part's own tags (#2773); the booking's `tags` are those of all parts.
     pub tags: Vec<String>,
+    /// Part note (#2770): shared only with `share_notes`, omitted when empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -279,6 +297,136 @@ struct SummaryParams {
     account_ids: Vec<i64>,
     date_from: String,
     date_to: String,
+}
+
+/// Every v1 local API method, parsed once so `access()` and dispatch stay exhaustive (#2886).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApiMethod {
+    Info,
+    Accounts,
+    Categories,
+    Tags,
+    Rules,
+    Transactions,
+    Summary,
+    SetCategory,
+    SetTags,
+    SetSplits,
+    CreateRule,
+}
+
+/// Which `ShareScope::allow_*` write area a write method requires (#2886 Decision 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteArea {
+    CategoriesAndTags,
+    Splits,
+    Rules,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MethodAccess {
+    Read,
+    Write(WriteArea),
+}
+
+impl ApiMethod {
+    #[cfg(test)]
+    const ALL: &[Self] = &[
+        Self::Info,
+        Self::Accounts,
+        Self::Categories,
+        Self::Tags,
+        Self::Rules,
+        Self::Transactions,
+        Self::Summary,
+        Self::SetCategory,
+        Self::SetTags,
+        Self::SetSplits,
+        Self::CreateRule,
+    ];
+
+    #[cfg(test)]
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Accounts => "accounts",
+            Self::Categories => "categories",
+            Self::Tags => "tags",
+            Self::Rules => "rules",
+            Self::Transactions => "transactions",
+            Self::Summary => "summary",
+            Self::SetCategory => "set_category",
+            Self::SetTags => "set_tags",
+            Self::SetSplits => "set_splits",
+            Self::CreateRule => "create_rule",
+        }
+    }
+
+    fn parse(name: &str) -> ApiResult<Self> {
+        match name {
+            "info" => Ok(Self::Info),
+            "accounts" => Ok(Self::Accounts),
+            "categories" => Ok(Self::Categories),
+            "tags" => Ok(Self::Tags),
+            "rules" => Ok(Self::Rules),
+            "transactions" => Ok(Self::Transactions),
+            "summary" => Ok(Self::Summary),
+            "set_category" => Ok(Self::SetCategory),
+            "set_tags" => Ok(Self::SetTags),
+            "set_splits" => Ok(Self::SetSplits),
+            "create_rule" => Ok(Self::CreateRule),
+            other => Err(ApiError::new(
+                ApiErrorCode::UnknownMethod,
+                format!("unknown method: {other}"),
+            )),
+        }
+    }
+
+    fn access(self) -> MethodAccess {
+        match self {
+            Self::Info
+            | Self::Accounts
+            | Self::Categories
+            | Self::Tags
+            | Self::Rules
+            | Self::Transactions
+            | Self::Summary => MethodAccess::Read,
+            Self::SetCategory | Self::SetTags => MethodAccess::Write(WriteArea::CategoriesAndTags),
+            Self::SetSplits => MethodAccess::Write(WriteArea::Splits),
+            Self::CreateRule => MethodAccess::Write(WriteArea::Rules),
+        }
+    }
+}
+
+impl MethodAccess {
+    fn check(self, scope: &ShareScope) -> ApiResult<()> {
+        let Self::Write(area) = self else {
+            return Ok(());
+        };
+        let (allowed, what) = match area {
+            WriteArea::CategoriesAndTags => (scope.allow_edits, "changing categories and tags"),
+            WriteArea::Splits => (scope.allow_split_edits, "changing splits"),
+            WriteArea::Rules => (scope.allow_rule_edits, "creating rules"),
+        };
+        if !allowed {
+            return Err(ApiError::new(
+                ApiErrorCode::ReadOnly,
+                format!("{what} is turned off in GiroCrab (Settings › Analysis)"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+impl WriteArea {
+    fn scope_field(self) -> &'static str {
+        match self {
+            Self::CategoriesAndTags => "allow_edits",
+            Self::Splits => "allow_split_edits",
+            Self::Rules => "allow_rule_edits",
+        }
+    }
 }
 
 /// Error codes of the response (`error.code`).
@@ -436,10 +584,9 @@ impl Vault {
         response(self.local_api_dispatch(request, false).map(|(v, _)| v))
     }
 
-    /// The same for a request from the socket: it must carry the current token.
-    /// Only the Unix-socket server calls it (`server` is `cfg(unix)`). The flag
+    /// External requests over a socket or pipe must carry the current token. The flag
     /// tells whether the request changed bookings (the app then reloads).
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(crate) fn local_api_socket_request(&self, request: &str) -> (String, bool) {
         match self.local_api_dispatch(request, true) {
             Ok((value, changed)) => (response(Ok(value)), changed),
@@ -481,50 +628,38 @@ impl Vault {
             }
             serde_json::from_value(v).map_err(|e| ApiError::invalid(e.to_string()))
         }
-        let writes = matches!(req.method.as_str(), "set_category" | "set_tags");
-        if writes && !scope.allow_edits {
-            return Err(ApiError::new(
-                ApiErrorCode::ReadOnly,
-                "changing categories and tags is turned off in GiroCrab \
-                 (Settings › Analysis)",
-            ));
-        }
-        if req.method == "create_rule" && !scope.allow_rule_edits {
-            return Err(ApiError::new(
-                ApiErrorCode::ReadOnly,
-                "creating rules is turned off in GiroCrab (Settings › Analysis)",
-            ));
-        }
-        let value = match req.method.as_str() {
-            "info" => to_value(self.api_info(&scope)?),
-            "accounts" => to_value(self.shared_accounts(&scope)?),
-            "categories" => to_value(self.api_categories()?),
-            "tags" => to_value(self.api_tags(&scope)?),
-            "rules" => to_value(self.api_rules(&scope)?),
+        let method = ApiMethod::parse(&req.method)?;
+        method.access().check(&scope)?;
+        let value = match method {
+            ApiMethod::Info => to_value(self.api_info(&scope)?),
+            ApiMethod::Accounts => to_value(self.shared_accounts(&scope)?),
+            ApiMethod::Categories => to_value(self.api_categories()?),
+            ApiMethod::Tags => to_value(self.api_tags(&scope)?),
+            ApiMethod::Rules => to_value(self.api_rules(&scope)?),
             // a new rule changes the app's rule list even when it categorised nothing
-            "create_rule" => {
+            ApiMethod::CreateRule => {
                 return Ok((
                     to_value(self.api_create_rule(&scope, params(req.params)?)?),
                     true,
                 ));
             }
-            "transactions" => to_value(self.api_transactions(&scope, params(req.params)?)?),
-            "summary" => to_value(self.api_summary(&scope, params(req.params)?)?),
-            "set_category" => {
+            ApiMethod::Transactions => {
+                to_value(self.api_transactions(&scope, params(req.params)?)?)
+            }
+            ApiMethod::Summary => to_value(self.api_summary(&scope, params(req.params)?)?),
+            ApiMethod::SetCategory => {
                 let edit = self.api_set_category(&scope, params(req.params)?)?;
                 let changed = edit.changed_any();
                 return Ok((to_value(edit), changed));
             }
-            "set_tags" => {
+            ApiMethod::SetTags => {
                 let edit = self.api_set_tags(&scope, params(req.params)?)?;
                 let changed = edit.changed_any();
                 return Ok((to_value(edit), changed));
             }
-            other => {
-                return Err(ApiError::new(
-                    ApiErrorCode::UnknownMethod,
-                    format!("unknown method: {other}"),
-                ));
+            ApiMethod::SetSplits => {
+                let (tx, changed) = self.api_set_splits(&scope, params(req.params)?)?;
+                return Ok((to_value(tx), changed));
             }
         };
         Ok((value, false))
@@ -550,6 +685,8 @@ impl Vault {
                 currency: a.currency,
                 balance_cents: a.balance_cents,
                 balance_date: a.balance_date,
+                credit_limit_cents: a.credit_limit_cents,
+                available_credit_cents: a.available_credit_cents,
                 archived: a.archived_unix.is_some(),
                 last_sync_unix: a
                     .connection_id
@@ -578,6 +715,7 @@ impl Vault {
             shares_purpose: scope.share_purpose,
             shares_notes: scope.share_notes,
             allows_edits: scope.allow_edits,
+            allows_split_edits: scope.allow_split_edits,
             allows_rule_edits: scope.allow_rule_edits,
             last_sync_unix: last_sync,
         })
@@ -886,7 +1024,6 @@ fn flow_str(flow: FlowKind) -> &'static str {
         FlowKind::Consumption => "consumption",
         FlowKind::Income => "income",
         FlowKind::Investment => "investment",
-        FlowKind::Perk => "perk",
         FlowKind::Transfer => "transfer",
         FlowKind::Loan => "loan",
     }
@@ -1028,11 +1165,13 @@ fn api_transaction(
             .parts
             .iter()
             .map(|p| ApiPart {
+                uuid: p.uuid.clone(),
                 amount_cents: p.amount_cents,
                 category_id: p.category_id,
                 category_path: p.category_path.clone(),
                 flow: flow_str(part_flow(&p.uuid)).into(),
                 tags: p.tags.iter().map(|g| g.name.clone()).collect(),
+                note: shared_text(scope, scope.share_notes, &p.note).filter(|n| !n.is_empty()),
             })
             .collect(),
     }
@@ -1040,7 +1179,7 @@ fn api_transaction(
 
 mod edit;
 mod rules;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod server;
 
 #[cfg(test)]
@@ -1090,5 +1229,121 @@ mod newest_sync_tests {
     fn fetch_without_live_connection_counts() {
         assert_eq!(newest(&[5]), Some(300));
         assert_eq!(newest(&[6]), None);
+    }
+}
+
+#[cfg(test)]
+mod permission_guardrail_tests {
+    use super::*;
+    use crate::test_support::TempDir;
+
+    /// #2886 Decision 2 core guardrail: every `ApiMethod::Write` owns a dedicated `WriteArea`
+    /// (except the legacy `SetCategory`/`SetTags` pair) and returns `ReadOnly` when every *other*
+    /// `ShareScope::allow_*` toggle is on. Catches core-only write methods without an MCP tool.
+    #[test]
+    fn every_core_write_method_has_an_isolated_toggle() {
+        let default_json = serde_json::to_value(ShareScope::default()).unwrap();
+        let allow_keys: Vec<String> = default_json
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| k.starts_with("allow_"))
+            .map(|(k, v)| {
+                assert_eq!(v, false, "ShareScope::default().{k} must be false (#2886)");
+                k.clone()
+            })
+            .collect();
+
+        let mut owners: HashMap<&'static str, Vec<ApiMethod>> = HashMap::new();
+        for &m in ApiMethod::ALL {
+            assert_eq!(ApiMethod::parse(m.as_str()).unwrap(), m);
+            if let MethodAccess::Write(area) = m.access() {
+                let field = area.scope_field();
+                assert!(allow_keys.iter().any(|k| k == field), "missing {field}");
+                owners.entry(field).or_default().push(m);
+            }
+        }
+        for (field, methods) in &owners {
+            let legacy_pair = *field == "allow_edits"
+                && methods.len() == 2
+                && methods.contains(&ApiMethod::SetCategory)
+                && methods.contains(&ApiMethod::SetTags);
+            assert!(
+                methods.len() == 1 || legacy_pair,
+                "toggle {field:?} is shared by {methods:?}; each write area needs its own toggle (#2886)"
+            );
+        }
+
+        let dir = TempDir::new("local-api-perm-guardrail");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        let base = ShareScope {
+            enabled: true,
+            ..Default::default()
+        };
+        for (field, methods) in &owners {
+            let mut val = serde_json::to_value(&base).unwrap();
+            let obj = val.as_object_mut().unwrap();
+            for key in &allow_keys {
+                obj.insert(key.clone(), json!(key != field));
+            }
+            let isolated: ShareScope = serde_json::from_value(val).unwrap();
+            v.set_local_api_scope(isolated).unwrap();
+            // `info` must report each `allows_*` field from its matching `ShareScope::allow_*`.
+            let (info, _) = v
+                .local_api_dispatch(r#"{"v":1,"method":"info"}"#, false)
+                .unwrap();
+            for key in &allow_keys {
+                let info_key = format!("allows_{}", key.strip_prefix("allow_").unwrap());
+                assert_eq!(
+                    info[&info_key],
+                    key != field,
+                    "ApiInfo.{info_key} did not reflect ShareScope.{key}"
+                );
+            }
+            for &m in methods {
+                let req = json!({ "v": 1, "method": m.as_str(), "params": {} }).to_string();
+                let err = v.local_api_dispatch(&req, false).unwrap_err();
+                assert_eq!(
+                    err.code,
+                    ApiErrorCode::ReadOnly,
+                    "{:?} must fail with ReadOnly when {field} is off",
+                    m
+                );
+            }
+        }
+
+        // `info` must also reflect every `share_*` read toggle on `ShareScope`.
+        let share_keys: Vec<String> = default_json
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|k| k.starts_with("share_"))
+            .cloned()
+            .collect();
+        assert!(!share_keys.is_empty());
+        for only_on in &share_keys {
+            let mut val = serde_json::to_value(&base).unwrap();
+            let obj = val.as_object_mut().unwrap();
+            for key in &share_keys {
+                obj.insert(key.clone(), json!(key == only_on));
+            }
+            let scope: ShareScope = serde_json::from_value(val).unwrap();
+            v.set_local_api_scope(scope).unwrap();
+            let (info, _) = v
+                .local_api_dispatch(r#"{"v":1,"method":"info"}"#, false)
+                .unwrap();
+            for key in &share_keys {
+                let info_key = format!("shares_{}", key.strip_prefix("share_").unwrap());
+                assert_eq!(
+                    info[&info_key],
+                    key == only_on,
+                    "ApiInfo.{info_key} did not reflect ShareScope.{key}"
+                );
+            }
+        }
     }
 }

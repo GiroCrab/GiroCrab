@@ -3,7 +3,7 @@
 //! specification (as mirrored in hbci4java): header, KTI, SEPA descriptor,
 //! pain.001 (binary), order id, schedule (first date, M/W, interval, execution
 //! day, [v2: time,] last date), suspension, "may change", "may skip", "may
-//! delete".
+//! delete" (the three flags are optional: empty means the bank does not forbid it).
 
 use super::syntax::{Segment, SegmentBuilder};
 use super::{FinTsConnector, SepaAccount, sepa};
@@ -31,7 +31,9 @@ fn parse_hicdb(seg: &Segment, account_ref: &str) -> Option<RemoteStandingOrder> 
     };
     let xml = crate::text::decode_xml_bytes(seg.binary(3)?);
     let pay = pain_payment(&xml)?;
-    let flag = |e: usize| seg.get(e, 0) == "J";
+    // Optional elements: some banks (seen at the Berliner Sparkasse) leave all three empty.
+    // Only an explicit "N" forbids; the order job still checks BPD, UPD and the bank's reply.
+    let not_forbidden = |e: usize| seg.get(e, 0) != "N";
     Some(RemoteStandingOrder {
         account_ref: account_ref.to_string(),
         order_id: seg.get(4, 0).to_string(),
@@ -44,13 +46,13 @@ fn parse_hicdb(seg: &Segment, account_ref: &str) -> Option<RemoteStandingOrder> 
         time_unit,
         interval,
         exec_day,
-        can_change: flag(7),
-        can_delete: flag(9),
+        can_change: not_forbidden(7),
+        can_delete: not_forbidden(9),
     })
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct PainPayment {
+pub(super) struct PainPayment {
     pub name: String,
     pub iban: String,
     pub cents: i64,
@@ -59,7 +61,7 @@ struct PainPayment {
 
 /// First payment of a pain.001: creditor name, IBAN, amount, purpose. A
 /// small tag scanner (namespace prefixes ignored): the file is only read.
-fn pain_payment(xml: &str) -> Option<PainPayment> {
+pub(super) fn pain_payment(xml: &str) -> Option<PainPayment> {
     let tx = tag_start(xml, "CdtTrfTxInf", 0)?;
     let amount = tag_text(xml, "InstdAmt", tx)?;
     let cents = crate::money::decimal(&amount, '.').and_then(crate::money::cents)?;
@@ -105,6 +107,27 @@ fn unescape(s: &str) -> String {
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
         .replace("&amp;", "&")
+}
+
+/// The bank answered 9040 ("Fehlende Berechtigung") for the HKCDB segment itself (#3310): it does
+/// not let this dialog read standing orders. A refused login never gets this far (the dialog init
+/// fails first), so nothing is wrong with the PIN and the next fetch may be allowed again.
+/// Only when that is all the reply says (with the message-level 9050 "teilweise fehlerhaft"):
+/// any other error in it stays a warning. `BankReply::check` joins the codes with " / ".
+pub(super) fn refused_for_this_dialog(e: &CoreError) -> bool {
+    refused_job(e, "HKCDB")
+}
+
+/// [`refused_for_this_dialog`] for any job (HKCSB reads scheduled transfers the same way).
+pub(super) fn refused_job(e: &CoreError, job: &str) -> bool {
+    let CoreError::Bank { message, .. } = e else {
+        return false;
+    };
+    let refusal = format!("9040 [{job} #");
+    message.contains(&refusal)
+        && message
+            .split(" / ")
+            .all(|part| part.starts_with(&refusal) || part.starts_with("9050 [Nachricht]"))
 }
 
 impl FinTsConnector {
@@ -159,6 +182,33 @@ mod tests {
     use super::*;
     use crate::connectors::fints::syntax::parse_response;
 
+    fn bank_err(message: &str) -> CoreError {
+        CoreError::Bank {
+            code: "9050".into(),
+            message: message.into(),
+        }
+    }
+
+    #[test]
+    fn a_hkcdb_refusal_alone_is_recognised() {
+        assert!(refused_for_this_dialog(&bank_err(
+            "9050 [Nachricht] Teilweise liegen Fehler vor. / 9040 [HKCDB #3] Fehlende Berechtigung (missing-permission)"
+        )));
+    }
+
+    #[test]
+    fn another_error_in_the_same_reply_keeps_it_a_warning() {
+        // a second error would vanish into the hint
+        assert!(!refused_for_this_dialog(&bank_err(
+            "9050 [Nachricht] Teilweise liegen Fehler vor. / 9040 [HKCDB #3] Fehlende Berechtigung / 9010 [HKCDB #3] Verarbeitung nicht möglich"
+        )));
+        // 9040 on another segment is no refusal of the standing orders
+        assert!(!refused_for_this_dialog(&bank_err(
+            "9040 [HKKAZ #3] Fehlende Berechtigung"
+        )));
+        assert!(!refused_for_this_dialog(&CoreError::SessionClosed));
+    }
+
     const PAIN: &str = r#"<?xml version="1.0" encoding="UTF-8"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.03"><CstmrCdtTrfInitn><GrpHdr><MsgId>X</MsgId></GrpHdr><PmtInf><Dbtr><Nm>Ich</Nm></Dbtr><DbtrAcct><Id><IBAN>DE02120300000000202051</IBAN></Id></DbtrAcct><CdtTrfTxInf><Amt><InstdAmt Ccy="EUR">850.00</InstdAmt></Amt><Cdtr><Nm>Hausverwaltung &amp; Co</Nm></Cdtr><CdtrAcct><Id><IBAN>DE89370400440532013000</IBAN></Id></CdtrAcct><RmtInf><Ustrd>Miete Dezember</Ustrd></RmtInf></CdtTrfTxInf></PmtInf></CstmrCdtTrfInitn></Document>"#;
 
     #[test]
@@ -173,13 +223,18 @@ mod tests {
     }
 
     fn hicdb_v(version: u32, details: &str) -> Segment {
+        hicdb_flags(version, details, "J+N+J")
+    }
+
+    /// `flags`: the elements "may change + may skip + may delete" as the bank sends them.
+    fn hicdb_flags(version: u32, details: &str, flags: &str) -> Segment {
         let mut raw = format!(
             "HICDB:5:{version}:3+DE02120300000000202051:BYLADEM1001:::280:12030000+urn?:iso?:std?:iso?:20022?:tech?:xsd?:pain.001.001.03+@{}@",
             PAIN.len()
         )
         .into_bytes();
         raw.extend_from_slice(PAIN.as_bytes());
-        raw.extend_from_slice(format!("+AB12CD+{details}++J+N+J'").as_bytes());
+        raw.extend_from_slice(format!("+AB12CD+{details}++{flags}'").as_bytes());
         parse_response(&raw).unwrap().remove(0)
     }
 
@@ -215,6 +270,21 @@ mod tests {
         // v2 without a last date but with a time: open-ended, the time is no end date.
         let o = parse_hicdb(&hicdb_v(2, "20260105:M:3:31:120000"), "acc").unwrap();
         assert_eq!(o.last_date, None);
+    }
+
+    #[test]
+    fn empty_flags_do_not_forbid_changing_or_deleting() {
+        // v2 as the Berliner Sparkasse sends it: the three flag elements are empty
+        let o = parse_hicdb(&hicdb_flags(2, "20260105:M:1:1:120000", "++"), "acc").unwrap();
+        assert!(o.can_change && o.can_delete);
+    }
+
+    #[test]
+    fn an_explicit_n_still_forbids() {
+        let o = parse_hicdb(&hicdb_flags(1, "20260105:M:1:1", "N+J+N"), "acc").unwrap();
+        assert!(!o.can_change && !o.can_delete);
+        let o = parse_hicdb(&hicdb_flags(1, "20260105:M:1:1", "J+J+N"), "acc").unwrap();
+        assert!(o.can_change && !o.can_delete);
     }
 
     #[test]

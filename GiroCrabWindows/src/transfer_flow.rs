@@ -221,6 +221,7 @@ fn wait_and_poll<S: TransferStepper, U: TransferUi>(
     if !ui.wait_push(
         c,
         Duration::from_secs(c.poll_interval_seconds.clamp(1, 30) as u64),
+        false,
     ) {
         session.cancel();
         return Err(CANCELLED_TRANSFER.into());
@@ -432,7 +433,8 @@ mod tests {
         fn ask_code(&self, _: &Challenge) -> Option<Zeroizing<String>> {
             self.code.map(|c| Zeroizing::new(c.to_string()))
         }
-        fn wait_push(&self, _: &Challenge, _: Duration) -> bool {
+        fn wait_push(&self, _: &Challenge, _: Duration, retrying: bool) -> bool {
+            assert!(!retrying);
             true
         }
         fn open_url(&self, _: &str) -> Result<(), String> {
@@ -477,6 +479,22 @@ mod tests {
             reason: None,
             notice: Some("Hinweis der Bank".into()),
         }
+    }
+
+    #[test]
+    fn transfer_push_never_shows_a_sync_retry() {
+        let s = Fake::new(vec![
+            TransferStep::NeedsChallenge {
+                challenge: challenge(ChallengeKind::DecoupledPush),
+            },
+            done(),
+        ]);
+        let ui = FakeUi {
+            code: None,
+            payee_ok: false,
+        };
+        drive_transfer(&s, &ui).unwrap();
+        assert_eq!(*s.calls.borrow(), ["start", "poll"]);
     }
 
     #[test]

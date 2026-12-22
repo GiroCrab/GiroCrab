@@ -12,39 +12,46 @@ weiß und hellgrau, und zwischen den Tagen gibt es keinen Abstand. Links stehen 
 
 ## Kopfbereich (macOS)
 
-Der feste Kopf über der Liste (Titel, Kontostand, Saldo-Diagramm, Kennzahlen; `StreamHeaderCard`) liegt auf einem
-farbigen Band (`HeaderBand.swift`, `.headerBand()`). Die Filterzeile darunter ist ein eigener Bereich: eine dezente Tönung in der
-Akzentfarbe (`Theme.accent`, 10 %), unabhängig von der Bandfarbe und bei ein- wie ausgeblendetem Kopfbereich gleich.
-Die Karten Cashflow und Monatsbudgets liegen auf dem neutralen Seitengrund. Trennlinien setzen die Bereiche ab. Die Buchungsliste schließt direkt an die Analysen an. Sind die Analysen ausgeblendet, beginnt die Liste direkt unter der Kopfleiste. Kopfbereich und Analysen haben denselben seitlichen Innenabstand von 16 pt.
+Über der Liste steht das Kopfband (`KOPFBAND_UI.md`) mit Name, Hauptzahl und höchstens einer Zusatzzeile. Darunter folgen das Diagramm
+und die Filterzeile (`StreamHeaderCard`). Die Filterzeile trägt eine dezente Tönung in der Akzentfarbe (`Theme.accent`, 10 %)
+und bleibt beim Ausblenden des Diagramms sichtbar. Die Kennzahlenreihe gehört zum Inhalt und scrollt mit der Liste.
+Die Karten Cashflow und Monatsbudgets liegen auf dem neutralen Seitengrund. Trennlinien setzen die Bereiche ab. Die Buchungsliste
+schließt ohne Leerband direkt an die Analysen an. Sind die Analysen ausgeblendet, beginnt die Liste direkt unter der Kopfleiste.
+Kopfbereich und Analysen haben denselben seitlichen Innenabstand von 16 pt.
 Der Scrollbalken behält oben und unten einen kleinen Abstand, damit seine Enden vollständig sichtbar sind (#932).
 
 | Element | Verhalten |
 | --- | --- |
-| Farbe | Der Standard folgt dem Farbstil und verwendet auf macOS dieselbe Grundfläche wie Seitenleiste, Buchungszeilen und Inspektor. Das Paletten-Symbol rechts in der Diagramm-Zeile öffnet die Auswahl: Schieferblau, Anthrazit, Petrol, Tannengrün, Aubergine, Hellgrau oder eine eigene Farbe (Einstellung `list.headerBandColor`, leer = Standard). |
-| Schrift | Dunkles Band (relative Leuchtdichte < 0,18): Inhalt in den dunklen Theme-Farben, weiße Schrift. Helles Band: normale Farben, dunkle Schrift. Neben-, Dritt- und grüner Text nehmen auf dem Band die kontrastreichen Theme-Varianten (`BandText`, Umgebung `headerBandTone`); außerhalb des Bands die normalen Farben. |
-| Kontrast | Jede Bandfarbe wird in der Helligkeit (Farbton und Sättigung bleiben) gerade so weit verschoben, dass Text, Neben-, Dritt- und grüner Text mindestens 4,5:1 erreichen (`ReadableColor.bandFill`, Tests in `ReadableColorTests`). Budgetbeträge in Gelb oder Rot erscheinen auf dem Band in der Textfarbe, den Status zeigt der Balken. |
-| Saldo-Diagramm | Auf dunklem Band Linie, Fläche und Balken weiß (`EnvironmentValues.onHeaderBand`), negative Balken rot. Das Wertekästchen ist dunkelgrau (`Theme.bandBarHover`). Auf hellem Band das normale blaue Diagramm. Auf beiden behält der hervorgehobene Balken (unter dem Mauszeiger, sonst der des obersten Tags der Liste) seine Farbe; dabei blendet ein Schleier in der Bandfarbe die übrigen ab (`HeaderBand.chartSurface`), die Diagrammfläche selbst bleibt unsichtbar. Der Wertverlauf der Depot- und Sachwerte-Ansicht liegt auf demselben Band und ist dort ebenso weiß (`DepotValueChart`); die Vermögensansicht hat kein Band. |
-| Dialoge | Sheets und Popovers aus dem Band (Monatsbudget, Betrag, Tags, Farbauswahl …) kehren zur Darstellung außerhalb des Bands zurück (`schemeOutsideHeaderBand` in `ReportDialogContent`). |
-| Menüs | Ausklapp- und Kontextmenüs, die über dem Band geöffnet werden, übernehmen die Darstellung ihres Fensters (`MenuAppearanceFollowsWindow`, Bandfläche aus `HeaderBandFrames`); andere Menüs der App und die Menüleiste bleiben unberührt. |
-| Demo-Hinweis | Liegt als deckende Karte in der normalen Darstellung auf dem Band (`OffBandCard`). |
+| Farbe | Einstellungen › Darstellung › „Farbstil“ (Schiefer oder Graphit): **Schiefer** färbt das Kopfband bläulich, **Graphit** grau. Buchungszeilen, Tagesband, Seitenleiste, Inspektor und Tabellen folgen weiter dem Farbstil (Neutral oder Akzent). |
+| Stärke | **Akzent** (Standard) hebt das Kopfband mit weißer Schrift und weißem Diagramm ab. Die Ausgangstöne Hell/Dunkel sind für Schiefer `#365686` / `#34639F` und für Graphit `#494641` / `#626262`. Mit „Kontrast erhöhen“ verwendet Akzent in Dunkel `#395387` bzw. `#505050`. **Dezent** verwendet für Schiefer `#E4EEFC` in Hell und `#172746` in Dunkel. Bei Graphit gelten `#F3EFEA` und `#252321`. |
+| Schrift | Neben-, Dritt- und grüner Text verwenden auf dem Band die kontrastreichen Theme-Varianten (`BandText`, Umgebung `headerBandTone`). Im dunklen Erscheinungsbild verwendet Akzent hellere Schrift- und Statusfarben, damit das Band selbst heller sein kann. Auf einem hellen Band erscheint dunkle Schrift. |
+| Kontrast | Jede Bandfarbe wird in der Helligkeit (Farbton und Sättigung bleiben) gerade so weit verschoben, dass Text, Neben-, Dritt- und grüner Text mindestens 4,5:1 erreichen. Mit „Kontrast erhöhen“ verwendet die Berechnung 5,5:1 für die Band-Textfarben (`ReadableColor.bandFill`, Tests in `ReadableColorTests`). Budgetbeträge in Gelb oder Rot erscheinen auf dem Band in der Textfarbe, den Status zeigt der Balken. |
+| Saldo-Diagramm | macOS: liegt unter dem Band auf dem neutralen Grund, mit der gewohnten blauen Linie bzw. den Balken; der hervorgehobene Balken (unter dem Mauszeiger, sonst der des obersten Tags der Liste) behält seine Farbe, die übrigen werden abgeblendet. |
+| Dialoge | Sheets und Popovers aus dem Band (Monatsbudget, Betrag, Tags …) kehren zur Darstellung außerhalb des Bands zurück (`schemeOutsideHeaderBand` in `ReportDialogContent`). |
+| Menüs (macOS) | Ausklapp- und Kontextmenüs, die über dem Band geöffnet werden, übernehmen die Darstellung ihres Fensters (`MenuAppearanceFollowsWindow`, Bandfläche aus `HeaderBandFrames`); andere Menüs der App und die Menüleiste bleiben unberührt. |
+| Demo-Hinweis | macOS: Karte direkt unter dem Band. |
+
+Voreinstellung ist Schiefer · Akzent; Auswahl und Migration alter Installationen: `docs/KOPFBAND_UI.md`.
 
 ## Tagesüberschrift (`DayHeader`)
 
 | Element | Inhalt |
 | --- | --- |
-| Band | `Theme.dayBand`, oben und unten eine Trennlinie |
+| Band | Hellblau wie die Filterzeile (`Theme.accent` mit 10 % Deckkraft), oben und unten eine Trennlinie |
 | Links | „Heute, …“ / „Gestern, …“ / Wochentag und Datum, halbfett in `Theme.secondary` |
 | Rechts | „Saldo …“: Kontostand am Ende des Tages (nur mit Ansicht › Saldo anzeigen und einer Kontoauswahl, #577) |
-| Markierter Tag | Der Tag, auf den der Marker im Saldo-Diagramm zeigt: Akzentfarbe statt Grau (#593) |
+| Markierter Tag | Der Tag, auf den der Marker im Saldo-Diagramm zeigt: Punkt und Akzentfarbe statt Grau (#593) |
 
 ## Buchungszeile (`BookingRow`)
+
+Die Kategorie der Buchung steht in der Zeile, solange **Einstellungen › Darstellung › Kategorie in Buchungen anzeigen** an ist und das Konto sie nicht über sein Menü ausblendet (`ViewLayout.showsCategoryChip`). Ausgeschaltet steht sie weiter in den Details der Buchung und im Inspektor.
 
 | Element | Anzeige auf dem Mac |
 | --- | --- |
 | Buchungsdatum | Im Tageskopf. In Ansichten ohne datierten Tageskopf steht das Datum in der Buchungszeile, etwa in „Kompakt“ oder „Neue Umsätze“. |
-| Betrag | Rechtsbündig. Die Spalte reserviert 136 pt bei Standardschrift, mit `textScale` skaliert. Sehr lange Beträge erweitern die Spalte der einzelnen Zeile. |
-| Kategorie | In Standard und Großzügig rechts oberhalb der Symbole. Der vollständige Kategoriename bleibt sichtbar und der Klick öffnet die Kategorieauswahl. Kompakt zeigt die Kategorie links neben den Symbolen, wenn der vollständige Name hineinpasst. |
-| Symbole | Feste Plätze für Vormerkung, Notiz und Geprüft-Status in allen drei Dichten. Beleg, Wiederkehr, Aufteilung und Erstattung stehen beim Händler. |
+| Betrag | Rechtsbündig. Die Spalte reserviert bei Standardschrift 136 pt und wächst mit der Schriftgröße. Sehr lange Beträge erweitern die Spalte der einzelnen Zeile. Passt in Kompakt selbst das Kategoriesymbol nicht mehr, belegen Betrag, Notiz und Vormerkung nur ihre tatsächliche Breite. So bleibt mehr Platz für den Händlernamen. |
+| Kategorie | In Standard und Großzügig unter dem Händler. Bei Aufteilungen steht „Aufgeteilt“ mit der Anzahl der Teile im Kategoriefeld. In Kompakt folgen Symbol und Kategoriename einzeilig auf den Händler. Lange Kategorienamen nutzen den Platz des Verwendungszwecks. Dieser wird zuerst gekürzt und entfällt, wenn weniger als 80 pt bei Standardschrift bleiben. Passt der Kategoriename auch dann nicht, bleibt das Symbol. Der Chip mit Symbol bleibt gleich hoch. Erst wenn auch dafür der Platz fehlt, entfällt er. |
+| Symbole | Der Prüfstatus steht ganz links, in Kompakt vor dem Datum. Neu-Punkt und Prüfhaken teilen sich einen Platz. Notiz und Vormerkung stehen beim Betrag. Bei ausgeblendeter Kategoriespalte steht das Aufteilungssymbol beim Händler. |
 | Verwendungszweck | Im Textbereich. Standard kürzt ihn bei Platzmangel. Großzügig zeigt die Details unter der Zusammenfassung. |
 
 ### Aufgeklappte Details
@@ -52,23 +59,40 @@ Der Scrollbalken behält oben und unten einen kleinen Abstand, damit seine Enden
 Auf dem Mac stehen die Detailfelder in ihrer Reihenfolge nebeneinander und nutzen die verfügbare Breite.
 Passt das nächste Feld nicht mehr daneben, beginnt es in einer neuen Zeile. Ein Wert kann umbrechen,
 wenn sein Feld breiter als die gesamte Zeile ist. In der aufgeklappten Kompaktzeile steht der Verwendungszweck
-unter dem Händlernamen und die Kategorie im Zeilenkopf. Bei wenig Platz öffnet das Kategoriesymbol die Auswahl. Amazon-Gutschriften zeigen den Block
+unter dem Händlernamen und die Kategorie im Zeilenkopf. Eine bereits im Titel oder am Anfang des Verwendungszwecks sichtbare Umsatzart entfällt im Detailbereich. Bei wenig Platz öffnet das Kategoriesymbol die Auswahl. Entfällt auch das Symbol aus Platzgründen, bleibt die Kategorie in den aufgeklappten Details bedienbar. Amazon-Gutschriften zeigen den Block
 „Erstattung zu“ in der Buchungsliste, wenn die zugehörige Bestellung Artikeldaten enthält.
+
+Die Detailfelder beginnen in Kompakt ebenfalls unter dem Händlernamen. Brauchen sie dort mindestens vier
+sichtbare Zeilen und sparen sie unter dem Datum mindestens eine ganze Zeile, beginnt der gesamte Block
+bündig mit der ersten Datumsziffer. Ein etwas größerer Abstand trennt ihn vom Verwendungszweck.
+Umbrüche innerhalb eines Feldes zählen mit. Kopfzeile und Verwendungszweck bleiben an ihrer Position
+und zählen nicht mit. Bei jeder Größenänderung ist die Breite unter dem Händlernamen der Ausgangspunkt.
+
+In Kompakt scrollen ↑ und ↓ nur so weit, bis die Auswahl sichtbar ist. Ist die aufgeklappte Buchung höher als der sichtbare Bereich, bleibt ihr Titel oben.
 
 ### Zeilenfarben
 
 | Fall | Hintergrund |
 | --- | --- |
-| Gerade Zeile | `Theme.row` (fast weiß / dunkles Blau) |
+| Gerade Zeile | `Theme.row` (weiß / dunkles Blau) |
 | Ungerade Zeile | `Theme.rowAlternate` (hellgrau / etwas helleres Blau); gezählt wird über die ganze Liste |
-| Vorgemerkt (noch nicht gebucht) | Breite Schrägstreifen (`PendingHatch`, `Theme.pendingStripe`) über der Zeilenfarbe, dazu Uhr-Symbol, gestricheltes Signet und gestrichelter Betragsrahmen |
-| Ausgewählt | `Theme.selection` darüber |
+| Vorgemerkt (noch nicht gebucht) | Schrägstreifen (`PendingHatch`, `Theme.pendingStripe`) über der Zeilenfarbe, in allen drei Dichten mit 35 % Deckkraft. Uhr, gestricheltes Signet und Betragsrahmen bleiben sichtbar. |
+| Ausgewählt | Mac: deckende Fläche und 4 pt breite Markierung links wie in der Seitenleiste (`ListSelectionFill`). iOS: `Theme.selection` darüber. |
+
+Auf dem Mac verwendet „Akzent“ die auf Kontrast geprüfte Farbe des Kopfbands. Bei „Dezent“ werden
+14 % der zugehörigen Schriftfarbe beigemischt. So ergibt „Schiefer · Dezent“ in Hell `#C9D3E0` mit
+Anthrazit, in Dunkel `#36445F` mit heller Schrift. Der Name und die Summe bei „Alle Konten“ verwenden
+dieselbe Vordergrundfarbe. Negative Beträge behalten ihr Vorzeichen.
+
+Kategorie- und Symbolfarben werden in der Helligkeit an die Auswahl angepasst. Tags erhalten eine
+eigene deckende Fläche, Bildlogos behalten ihre Farben. `RowTextTests` prüft die Farbpaare für
+alle vier Farbstile in Hell und Dunkel sowie mit „Kontrast erhöhen“.
 
 ### Saldo
 
 Der Saldo steht einmal pro Tag in der Tagesüberschrift. Den Zwischensaldo nach einer einzelnen Buchung nennt der Tooltip
 des Betrags („Saldo nach dieser Buchung: …“). Die Dichte Kompakt hat keine Tagesüberschriften und zeigt den Zwischensaldo
-deshalb weiter neben dem Betrag. Bei schmaler Buchungsspalte liest man den Zwischensaldo im Tooltip des Betrags.
+deshalb auch nach dem Aufklappen neben dem Betrag. Bei schmaler Buchungsspalte liest man den Zwischensaldo im Tooltip des Betrags.
 Die Kompaktzeile bekommt dafür keine zusätzliche Zeile. iOS hat keine Tooltips und zeigt den Saldo in allen Dichten unter dem Betrag.
 
 ## Problem melden (Redaktion)

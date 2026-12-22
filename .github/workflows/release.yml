@@ -54,7 +54,7 @@ jobs:
           fi
           if [[ "$TAG_NAME" == *-* ]]; then echo "prerelease=true" >> "$GITHUB_OUTPUT"; else echo "prerelease=false" >> "$GITHUB_OUTPUT"; fi
       - name: Create draft release (no binary)
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           draft: true
           prerelease: ${{ steps.kind.outputs.prerelease == 'true' }}
@@ -82,6 +82,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: GiroCrabWindows
+          # read-only: a tag ref's cache is never reused by other refs
+          save-if: false
       - name: Stamp tag version into GiroCrabWindows (Cargo.toml + Cargo.lock)
         shell: bash
         env:
@@ -153,7 +155,7 @@ jobs:
         env:
           GIROCRAB_FINTS_PRODUCT_ID: ${{ github.repository == 'GiroCrab/GiroCrab' && secrets.GIROCRAB_FINTS_PRODUCT_ID || '' }}
         run: ./GiroCrabAndroid/scripts/build-rust-android.sh
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           gradle-version: '8.10.2'
       - name: Build Android Alpha APK
@@ -239,9 +241,18 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: GiroCrabLinux
+          # read-only: a tag ref's cache is never reused by other refs
+          save-if: false
           # Cargo fingerprints contain the value of rerun-if-env-changed inputs.
           cache-targets: false
           key: debian-${{ matrix.arch }}
+      - name: Stamp tag version into GiroCrabLinux (Cargo.toml + Cargo.lock + metainfo)
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        # a rebuilt tag from before #3192 has no stamp script: build it as it was released
+        run: |
+          if [ -f scripts/set-linux-version.sh ]; then scripts/set-linux-version.sh "${INPUT_TAG:-$REF_NAME}"; fi
       - name: Build .deb
         working-directory: GiroCrabLinux
         env:
@@ -250,6 +261,7 @@ jobs:
           GIROCRAB_FINTS_PRODUCT_ID: ${{ github.repository == 'GiroCrab/GiroCrab' && secrets.GIROCRAB_FINTS_PRODUCT_ID || '' }}
         run: |
           TARGET_TAG="${INPUT_TAG:-$REF_NAME}"
+          export GIROCRAB_VERSION="${TARGET_TAG#v}"
           DEB_VERSION="${TARGET_TAG#v}" ./packaging/build-deb.sh
       - name: Verify FinTS product registration in .deb
         if: github.repository == 'GiroCrab/GiroCrab'
@@ -299,6 +311,13 @@ jobs:
         with:
           path: .flatpak-builder
           key: flatpak-builder-release-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
+      - name: Stamp tag version into GiroCrabLinux (Cargo.toml + Cargo.lock + metainfo)
+        env:
+          TARGET_TAG: ${{ inputs.tag || github.ref_name }}
+        # a rebuilt tag from before #3192 has no stamp script: build it as it was released
+        run: |
+          if [ -f scripts/set-linux-version.sh ]; then scripts/set-linux-version.sh "$TARGET_TAG"; fi
+          echo "GIROCRAB_VERSION=${TARGET_TAG#v}" >> "$GITHUB_ENV"
       - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
         env:
           GIROCRAB_FINTS_PRODUCT_ID: ${{ github.repository == 'GiroCrab/GiroCrab' && secrets.GIROCRAB_FINTS_PRODUCT_ID || '' }}
@@ -363,7 +382,7 @@ jobs:
           persist-credentials: false
       # Prebuilt binary instead of `cargo install`, like cargo-audit in ci.yml.
       - name: Install cargo-cyclonedx
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: cargo-cyclonedx
       - name: Generate SBOMs

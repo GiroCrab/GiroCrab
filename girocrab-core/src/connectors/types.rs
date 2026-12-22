@@ -625,6 +625,8 @@ pub struct FetchResult {
     pub holdings: Vec<RemoteHolding>,
     /// Explicitly fetched complete inventories, including empty depots.
     pub holdings_fetched: Vec<String>,
+    /// Bank entries delivered as a cash account and a depot (#2997).
+    pub depot_splits: Vec<super::depot_split::DepotSplit>,
     /// Accounts (external refs) whose balance could not be read this time: the
     /// reported `balance_cents` is a placeholder and the stored balance stays.
     pub balances_unknown: Vec<String>,
@@ -644,6 +646,11 @@ pub struct FetchResult {
     /// Accounts (external refs) whose standing orders were fetched completely,
     /// including the ones that have none.
     pub standing_orders_fetched: Vec<String>,
+    /// Scheduled transfers (Terminüberweisungen, HKCSB) the bank reported; they are matched with
+    /// the stored ones of each account in `scheduled_transfers_fetched`.
+    pub scheduled_transfers: Vec<RemoteScheduledTransfer>,
+    /// Accounts (external refs) whose scheduled transfers were fetched completely.
+    pub scheduled_transfers_fetched: Vec<String>,
     /// Updated connector state to persist.
     pub state: Option<SecretJson>,
     /// Keep stored balances and add newly imported bookings to them
@@ -727,6 +734,8 @@ impl FetchResult {
         self.transactions.retain(|t| keep(&t.account_ref));
         self.holdings.retain(|h| keep(&h.account_ref));
         self.holdings_fetched.retain(|r| keep(r));
+        self.depot_splits
+            .retain(|s| keep(&s.cash) || keep(&s.depot));
         self.balances_unknown.retain(|r| keep(r));
         self.balances_reported.retain(|r| keep(r));
         self.holds_incomplete.retain(|r| keep(r));
@@ -735,6 +744,8 @@ impl FetchResult {
         self.security_transactions.retain(|t| keep(&t.account_ref));
         self.standing_orders.retain(|o| keep(&o.account_ref));
         self.standing_orders_fetched.retain(|r| keep(r));
+        self.scheduled_transfers.retain(|o| keep(&o.account_ref));
+        self.scheduled_transfers_fetched.retain(|r| keep(r));
         self.statements_fetched.retain(|r| keep(r));
         self.documents.retain(|d| keep(&d.account_ref));
         self.withdrawn.retain(|(r, _)| keep(r));
@@ -754,7 +765,15 @@ impl FetchResult {
             .iter()
             .find(|(old, _)| old == account_ref)
             .map(|(_, new)| new.clone());
-        self.retain_accounts(|r| r == account_ref || renamed.as_deref() == Some(r));
+        // one entry at the bank: its depot half is fetched with the cash half
+        let depot = self
+            .depot_splits
+            .iter()
+            .find(|s| s.cash == account_ref)
+            .map(|s| s.depot.clone());
+        self.retain_accounts(|r| {
+            r == account_ref || renamed.as_deref() == Some(r) || depot.as_deref() == Some(r)
+        });
         self.accounts_complete = false;
         self.account_inventory = None;
         self.single_account = true;
@@ -905,6 +924,25 @@ pub struct RemoteStandingOrder {
     pub interval: u32,
     /// Day of the month (1–31, 31 = last day) or weekday (1 = Monday … 7).
     pub exec_day: u32,
+    pub can_change: bool,
+    pub can_delete: bool,
+}
+
+/// A scheduled transfer (Terminüberweisung) held by the bank, read with HKCSB.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemoteScheduledTransfer {
+    pub account_ref: String,
+    /// The bank's order id; may be empty (then the content identifies it).
+    pub order_id: String,
+    /// The EndToEndId of the order's pain.001; empty when the bank sends none (or `NOTPROVIDED`).
+    pub end_to_end_id: String,
+    pub recipient_name: String,
+    pub recipient_iban: String,
+    /// Positive = outgoing amount.
+    pub amount_cents: i64,
+    pub purpose: String,
+    /// `YYYY-MM-DD`.
+    pub execution_date: String,
     pub can_change: bool,
     pub can_delete: bool,
 }

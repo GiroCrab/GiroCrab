@@ -1,6 +1,6 @@
 # 0009 – Bank data fixtures for regression tests
 
-**Status** · Proposed\
+**Status** · Accepted\
 **Date** · 2026-12-12\
 **Discussion** · [#2750](https://github.com/GiroCrab/GiroCrab/discussions/2750), [#2860](https://github.com/GiroCrab/GiroCrab/discussions/2860), #3042
 
@@ -102,11 +102,31 @@ order of the work is kept in #3042.
 | Categories, roles, flows, transfers, salary | bank data fixtures | now |
 | Recurring payments, savings plans, analyses (budgets, net worth history) | derived results as part of the golden file | extension, when a case needs it |
 | Securities transactions and holdings | `security_transactions` in the fixture format, holdings in the golden file | extension, when a case needs it |
-| File import → vault | an import file as a second kind of input to the same runner (importers write through `store_fetch` too) | extension, when a case needs it |
+| File import → vault | an import file as a second kind of input to the same runner (the portal and Amazon importers write through `store_fetch`; the database and export file imports do not) | extension, when a case needs it |
 
 Cases that depend on today's date or on a vault prepared by the user (own
 rules, manual marks) need a fixed clock or a starting state in `case.json`;
 these are extensions of the same kind.
+
+## Relation to ADR 0001
+
+- **The patterns ADR 0001 asks for live here.** Its Confirmation requires at
+  least one anonymised booking pattern per bank and per heuristic the
+  connector feeds. A new connector brings its first pattern with its pull
+  request. Standard cases come on top; they do not replace the pattern of a
+  bank.
+- **Mapping tests stay with the connector.** ADR 0001 also asks for fixtures
+  that test a connector's mapping. Bank data fixtures start behind the mapping
+  and do not test it (see the table above).
+- **Direct debits.** ADR 0001 leaves out direct debit *orders* (payment
+  orders). The standard case `standard/buchung/lastschrift` is about incoming
+  direct debits that the bank books and delivers as bookings in a fetch.
+- **File importers.** ADR 0001 leaves them to an ADR of their own. The portal
+  and Amazon importers write through `store_fetch`, so a later extension of the
+  runner can replay an import file for them (table above). The database and
+  export file imports (`moneymoney_db.rs`, `moneymoney_import.rs`) do not use
+  `store_fetch`; replaying them means running their own import path. Such an
+  extension follows that ADR once it exists.
 
 ## Not covered
 

@@ -17,14 +17,19 @@ enum ViewLayout {
     static let budgetsKey = "showBudgets"
     /// Balance after each booking and at the end of each day in the list (#577).
     static let runningBalanceKey = "showRunningBalance"
-    /// Header card reduced to title, balance and the filter row: no balance
-    /// chart, KPIs or loan progress, more room for the bookings (GitHub #358).
+    /// Hide the header diagram and its chart controls on Mac, iPhone and iPad (toolbar „Diagramm“).
     static let compactHeaderKey = "compactHeader"
+    /// Height of the header band (`ViewBand`) at standard text size.
+    static let bandHeight: CGFloat = 84
     /// Cashflow / monthly budget cards folded to a one-line header (GitHub #603).
     static let cashflowCollapsedKey = "cashflowCollapsed"
     static let budgetsCollapsedKey = "budgetsCollapsed"
     /// „Abgerufen vor …“ under the balance of a single account; off by default (#815).
     static let lastFetchKey = "showLastFetch"
+    // Display-only preference for individual Amazon Visa accounts.
+    static let amazonVisaUsedCreditKey = "amazonVisaUsedCredit"
+    static let amazonVisaUsedCreditDefault = false
+    static let advanziaUsedCreditKey = "advanziaUsedCreditAccountIDs"
     static let headerBankNameKey = "booking.header.showBankName"
     static let headerAccountIdentifierKey = "booking.header.showAccountIdentifier"
     static let headerAccountHolderKey = "booking.header.showAccountHolder"
@@ -81,7 +86,15 @@ enum ViewLayout {
         (statistics, budgets, statistics || budgets)
     }
 
-    /// The header shows in full until minimised (Ansicht › Kopfbereich minimieren).
+    /// The Mac had a fold button on the chart itself; „Diagramm“ replaced it, so a folded chart
+    /// stays hidden after the update.
+    static func migrateDiagramSwitch(_ defaults: UserDefaults = AppDefaults.store) {
+        guard defaults.object(forKey: headerChartCollapsedKey) != nil else { return }
+        if defaults.bool(forKey: headerChartCollapsedKey) { defaults.set(true, forKey: compactHeaderKey) }
+        defaults.removeObject(forKey: headerChartCollapsedKey)
+    }
+
+    /// The header diagram is visible until switched off.
     static func compactHeader(_ defaults: UserDefaults = AppDefaults.store) -> Bool {
         defaults.bool(forKey: compactHeaderKey)
     }
@@ -92,5 +105,14 @@ enum ViewLayout {
     /// Parses the stored value: account ids, comma-separated.
     static func hiddenCategoryChipAccounts(raw: String) -> Set<Int64> {
         Set(raw.split(separator: ",").compactMap { Int64($0) })
+    }
+
+    /// Einstellungen › Darstellung › Kategorie in Buchungen anzeigen: off hides the category chip
+    /// in every booking row; the booking's details still show the category.
+    static let categoryChipsKey = "showCategoryChips"
+
+    /// A booking row shows its category chip unless the setting is off or its account hides it.
+    static func showsCategoryChip(enabled: Bool, hiddenAccounts: Set<Int64>, accountID: Int64) -> Bool {
+        enabled && !hiddenAccounts.contains(accountID)
     }
 }

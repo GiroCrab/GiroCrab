@@ -66,6 +66,7 @@ struct GeneralSettings: View {
     @Environment(AppModel.self) private var model
     @State private var showHelp = false
     @AppStorage(NaturalSearch.defaultsKey) private var naturalSearch = false
+    @AppStorage(InspectorDetail.defaultsKey) private var inspectorDetail: InspectorDetail = .advanced
 
     var body: some View {
         @Bindable var model = model
@@ -87,6 +88,11 @@ struct GeneralSettings: View {
                 SettingsInfoRow("Als geprüft markieren", help: Text(model.autoReviewDelay.helpText)) {
                     Picker("Als geprüft markieren", selection: $model.autoReviewDelay) {
                         ForEach(AutoReviewDelay.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+                SettingsInfoRow("Detailgrad", help: Text("Einfach zeigt im Inspektor Kopf, Aktionen und eine Zeile je Angabe. Erweitert zeigt alle Abschnitte und lässt sich mit „Anpassen“ ordnen. Der Schalter im Kopf des Inspektors ändert dieselbe Einstellung.")) {
+                    Picker("Detailgrad", selection: $inspectorDetail) {
+                        ForEach(InspectorDetail.allCases) { Text($0.title).tag($0) }
                     }
                 }
                 if NaturalSearch.isAvailable {
@@ -130,19 +136,35 @@ struct GeneralSettings: View {
 }
 
 struct AppearanceSettings: View {
+    @Environment(AppModel.self) private var model
     @AppStorage(ViewLayout.statisticsKey) private var showStatistics = true
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
     @AppStorage(ViewLayout.runningBalanceKey) private var showRunningBalance = false
     @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = false
+    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var showVisaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
     @AppStorage(NegativeAmountStyle.defaultsKey) private var negativeAmountStyle: NegativeAmountStyle = .neutral
     @AppStorage(AppTextSize.defaultsKey) private var textSize: AppTextSize = .standard
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
     @AppStorage(PrivacyMode.scopeKey) private var privacyScope = PrivacyMode.defaultScope
     @AppStorage(AppAppearance.defaultsKey) private var appearance: AppAppearance = .system
     @AppStorage(AppSurfaceStyle.defaultsKey) private var surfaceStyle: AppSurfaceStyle = .tinted
+    @AppStorage(HeaderBandEmphasis.defaultsKey) private var headerStyle: HeaderBandEmphasis = .defaultValue
     @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
     @AppStorage(BookingDensity.defaultsKey) private var bookingDensity: BookingDensity = .standard
     @AppStorage(SidebarDensity.defaultsKey) private var sidebarDensity: SidebarDensity = .defaultValue
+    @AppStorage(ViewLayout.categoryChipsKey) private var showCategoryChips = true
+
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    private var stackSurfaceStyle: Bool { sizeClass == .compact }
+    #else
+    private let stackSurfaceStyle = false
+    #endif
+
+    private var colorLook: Binding<AppColorLook> {
+        Binding(get: { AppColorLook(surface: surfaceStyle, emphasis: headerStyle) },
+                set: { surfaceStyle = $0.surface; headerStyle = $0.emphasis })
+    }
 
     var body: some View {
         Form {
@@ -150,11 +172,7 @@ struct AppearanceSettings: View {
                 Picker("Erscheinungsbild", selection: $appearance) {
                     ForEach(AppAppearance.allCases) { Text($0.title).tag($0) }
                 }
-                SettingsInfoRow("Farbstil", help: Text("Ändert die Farbe von Buchungsliste, Seitenleiste und Infobereich. Eigene Farben im Kopfbereich bleiben erhalten.")) {
-                    Picker("Farbstil", selection: $surfaceStyle) {
-                        ForEach(AppSurfaceStyle.allCases) { Text($0.title).appFont(.body).tag($0) }
-                    }
-                }
+                ColorLookChooser(look: colorLook, startsExpanded: model.demoSettingsSheet == "open", help: Text("Färbt Kopfband, Seitenleiste, Zeilen und die Auswahl. Schiefer ist bläulich, Graphit grau; der Unterschied ist nur im dunklen Erscheinungsbild sichtbar. Akzent hebt das Kopfband deutlich ab, Dezent kaum."), stackControl: stackSurfaceStyle)
                 SettingsInfoRow("Transparenz reduzieren", help: Text("Schaltet durchscheinende Hintergründe aus. Die Bedienungshilfe des Systems hat Vorrang.")) {
                     Toggle("Transparenz reduzieren", isOn: $reduceTransparency)
                         .appFont(.body)
@@ -173,6 +191,10 @@ struct AppearanceSettings: View {
                     Picker("Buchungsdichte", selection: $bookingDensity) {
                         ForEach(BookingDensity.allCases) { Text($0.title).appFont(.body).tag($0) }
                     }
+                }
+                SettingsInfoRow("Kategorie in Buchungen anzeigen", help: Text("Zeigt die Kategorie in jeder Buchungszeile. Ausgeschaltet steht sie nur noch in den Details der Buchung. Im Menü eines Kontos lässt sie sich auch nur für dieses Konto ausblenden.")) {
+                    Toggle("Kategorie in Buchungen anzeigen", isOn: $showCategoryChips)
+                        .appFont(.body)
                 }
                 SettingsInfoRow("Seitenleiste", help: Text("Kompakt zeigt Konten meist einzeilig. Großzügig ergänzt Bank und bei mehreren Kontoinhabern deren Initialen. Der Saldo bleibt in beiden Ansichten sichtbar.")) {
                     Picker("Seitenleiste", selection: $sidebarDensity) {
@@ -194,6 +216,9 @@ struct AppearanceSettings: View {
                     Toggle("Saldo in der Buchungsliste anzeigen", isOn: $showRunningBalance)
                 }
                 Toggle("Letzten Abruf anzeigen", isOn: $showLastFetch)
+                SettingsInfoRow("Amazon Visa: Verbraucht statt Kontostand anzeigen", help: Text("Zeigt in der Seitenleiste, im Kontokopf, in aktuellen Summen und im heutigen Saldoverlauf den verbrauchten Betrag einschließlich Vormerkungen. Gebuchte Salden, frühere Saldenverläufe und Auswertungen bleiben unverändert.")) {
+                    Toggle("Amazon Visa: Verbraucht statt Kontostand anzeigen", isOn: $showVisaUsedCredit)
+                }
             } header: { Text("Übersicht").appSectionHeader() }
             BalanceChartSettingsSection()
             LogoSettingsSection()
@@ -245,15 +270,17 @@ struct SettingsInfoRow<Control: View>: View {
     private let title: LocalizedStringKey
     private let help: Text
     private let control: Control
+    private let stackControl: Bool
 
-    init(_ title: LocalizedStringKey, help: Text, @ViewBuilder control: () -> Control) {
+    init(_ title: LocalizedStringKey, help: Text, stackControl: Bool = false, @ViewBuilder control: () -> Control) {
         self.title = title
         self.help = help
+        self.stackControl = stackControl
         self.control = control()
     }
 
     var body: some View {
-        if typeSize.isAccessibilitySize {
+        if stackControl || typeSize.isAccessibilitySize {
             stackedRow
         } else {
             ViewThatFits(in: .horizontal) {

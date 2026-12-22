@@ -14,6 +14,8 @@ QtObject {
     property var tags: []
     /// Booking whose tag field (inspector) should take the focus once shown.
     property var pendingTagFocus: null
+    /// Part (uuid) whose tag field keeps the focus across the edit that rebuilds it (#2773).
+    property string pendingPartFocus: ""
 
     /// Colours a new tag gets in turn (the user can change it later).
     readonly property var palette: ["#2E86DE", "#27AE60", "#E67E22", "#8E44AD", "#C0392B", "#16A085", "#D4AC0D", "#7F8C8D"]
@@ -30,9 +32,11 @@ QtObject {
     property Connections vaultWatch: Connections {
         target: AppModel
         // (UndoManager drops the undo steps itself)
-        function onVaultStateChanged() { tm.reload() }
-        function onDemoActiveChanged() { tm.reload() }
-        function onVaultReplaced() { tm.reload() }
+        function onVaultStateChanged() { tm.pendingPartFocus = ""; tm.reload() }
+        function onDemoActiveChanged() { tm.pendingPartFocus = ""; tm.reload() }
+        function onVaultReplaced() { tm.pendingPartFocus = ""; tm.reload() }
+        // the focus request belongs to the booking whose part was edited
+        function onSelectedBookingIDChanged() { tm.pendingPartFocus = "" }
     }
 
     // MARK: names (same rules as the core)
@@ -91,8 +95,11 @@ QtObject {
     }
     /// Adds the tag named `name` (created if new) to `bookings`.
     function addTagNamed(name, bookings) {
-        const t = tagNamed(name)
-        if (t) changeTag(t.id, bookings.map(b => b.id), true)
+        const trimmed = cleanTagName(name)
+        if (trimmed === "" || !AppModel.isUnlocked || !bookings.length) return
+        // the core creates a new tag only when one of the bookings can carry it (#2773)
+        applyTagChange("add_tag_named_to_bookings", { booking_ids: bookings.map(b => b.id), name: trimmed,
+                                                      color_hex: palette[tags.length % palette.length] }, true)
     }
     function addTag(tagID, bookingIDs) { changeTag(tagID, bookingIDs, true) }
     function removeTag(tagID, bookingIDs) { changeTag(tagID, bookingIDs, false) }
@@ -113,46 +120,78 @@ QtObject {
     /// What the row menu and the "Tags" submenu act on: the multiple selection when the row is part of it.
     function targets(b) { return BookingDetails.categorizeTargets(b) }
 
-    /// One small transaction; the rows show the change at once, the counts follow from `reload`.
-    /// Undoable (UndoManager) for exactly the bookings that changed; undo and redo keep the
-    /// name of the original step (`historyName`).
     function changeTag(tagID, bookingIDs, adding, historyName) {
         if (!AppModel.isUnlocked || !bookingIDs.length) return
+        applyTagChange(adding ? "add_tag_to_bookings" : "remove_tag_from_bookings", { booking_ids: bookingIDs, tag_id: tagID }, adding, historyName)
+    }
+    /// One small transaction (core call `method`); the list is read again like after any other
+    /// edit of a booking, the counts follow from `reload`. The core leaves split bookings out and
+    /// names them (#2773), the toast says so. Undoable (UndoManager) for exactly the bookings that
+    /// changed; undo and redo keep the name of the original step (`historyName`).
+    function applyTagChange(method, args, adding, historyName) {
         // through `run()`: the inspector's booking is read again with the new tags (#2710)
-        const changed = AppModel.run(() => AppModel.core(adding ? "add_tag_to_bookings" : "remove_tag_from_bookings", { booking_ids: bookingIDs, tag_id: tagID }))
-        if (changed === undefined) {
+        const res = AppModel.run(() => AppModel.core(method, args))
+        if (res === undefined) {
             AppModel.reloadBookings(); reload()
             return
         }
+        if (res.skipped_split.length) AppModel.toast = splitSkippedNotice(res.skipped_split.length, args.booking_ids.length)
+        const changed = res.changed, tagID = res.tag_id
         if (!changed.length) return
-        showTag(tagID, changed, adding)
-        if (TagFilter.isActive && AppModel.sidebarSelection !== "newBookings") {
-            if (AppModel.selectedBookingID !== null && changed.indexOf(AppModel.selectedBookingID) >= 0) {
-                const cur = AppModel.bookingByID(AppModel.selectedBookingID)
-                if (cur) AppModel.keepSticky(cur)
-            }
-            AppModel.reloadBookings()
+        // the selected booking stays in the inspector when the tag filter drops it from the list
+        if (TagFilter.isActive && AppModel.sidebarSelection !== "newBookings"
+                && AppModel.selectedBookingID !== null && changed.indexOf(AppModel.selectedBookingID) >= 0) {
+            const cur = AppModel.bookingByID(AppModel.selectedBookingID)
+            if (cur) AppModel.keepSticky(cur)
         }
+        // the rows come from BookingListModel (#2143), which shows a change only with a new list
+        AppModel.reloadBookings()
         reload()
         const name = historyName || (adding ? qsTr("Tag hinzufügen") : qsTr("Tag entfernen"))
         UndoManager.register(name, () => tm.changeTag(tagID, changed, !adding, name))
     }
-    /// Optimistic update of the loaded rows (the inspector's booking was read again in `run()`).
-    function showTag(tagID, ids, adding) {
-        const t = tags.find(x => x.id === tagID)
-        if (!t) { AppModel.reloadBookings(); return }
-        const tag = { id: t.id, name: t.name, color_hex: t.color_hex }
-        const set = {}
-        for (const id of ids) set[id] = true
-        function patched(b) {
-            const c = Object.assign({}, b)
-            c.tags = (b.tags || []).filter(x => x.id !== tagID)
-            if (adding) { c.tags.push(tag); c.tags.sort((a, b2) => rank(a) - rank(b2)) }
-            return c
-        }
-        AppModel.bookings = AppModel.bookings.map(b => set[b.id] ? patched(b) : b)
-        AppModel.rebuildStream()
+    // MARK: split bookings (#2773): a split booking carries its tags on its parts
+    /// The toast when a change for whole bookings left `skipped` of `total` split bookings out.
+    function splitSkippedNotice(skipped, total) {
+        if (total === 1) return qsTr("Die Buchung ist aufgeteilt, ihre Teile haben eigene Tags. Ändern Sie sie in der Detailansicht an den Teilen.")
+        if (skipped === 1) return qsTr("1 aufgeteilte Buchung übersprungen: Ihre Teile haben eigene Tags.")
+        return qsTr("%1 aufgeteilte Buchungen übersprungen: Ihre Teile haben eigene Tags.").arg(skipped)
     }
+    function partTagIDs(part) { return (part.tags || []).map(t => t.id) }
+    /// Adds the tag named `name` (created if new) to part `part` of booking `b`.
+    /// Typed into the part's field (PartTags), which keeps the focus while the edit rebuilds it.
+    function addPartTagNamed(name, b, part) {
+        const t = tagNamed(name)
+        const ids = partTagIDs(part)
+        if (!t || ids.indexOf(t.id) >= 0) return
+        pendingPartFocus = part.uuid
+        setPartTags(b.id, part.uuid, ids.concat([t.id]), ids)
+    }
+    function removePartTag(tagID, b, part) {
+        const ids = partTagIDs(part)
+        if (ids.indexOf(tagID) >= 0) setPartTags(b.id, part.uuid, ids.filter(x => x !== tagID), ids)
+    }
+    /// Gives part `partUUID` of booking `bookingID` the tags `tagIDs` (it had `before`).
+    /// Undoable like `changeTag`.
+    function setPartTags(bookingID, partUUID, tagIDs, before, historyName) {
+        if (!AppModel.isUnlocked) return
+        // through `run()`: the inspector's booking is read again with the new tags (#2710)
+        const done = AppModel.run(() => { AppModel.core("set_part_tags", { booking_id: bookingID, part_uuid: partUUID, tag_ids: tagIDs }); return true })
+        // under a tag filter the edited booking may leave the list: it stays selected
+        if (done && TagFilter.isActive && AppModel.sidebarSelection !== "newBookings" && AppModel.selectedBookingID === bookingID) {
+            const cur = AppModel.bookingByID(bookingID)
+            if (cur) AppModel.keepSticky(cur)
+        }
+        // the row shows the tags of all parts: the list is read again, as after every other
+        // edit of a booking. The part's field keeps the focus until the new list is there
+        // (PartTags); a failed load runs the callback with the next list.
+        AppModel.reloadBookings(() => { pendingPartFocus = "" })
+        reload()
+        if (!done) return
+        const name = historyName || (tagIDs.length > before.length ? qsTr("Tag hinzufügen") : qsTr("Tag entfernen"))
+        UndoManager.register(name, () => tm.setPartTags(bookingID, partUUID, before, tagIDs, name))
+    }
+
     /// Position in the tag list (the core's order), unknown tags last.
     function rank(t) {
         const i = tags.findIndex(x => x.id === t.id)

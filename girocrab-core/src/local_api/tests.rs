@@ -135,6 +135,41 @@ fn accounts_are_an_allow_list_without_numbers_by_default() {
 }
 
 #[test]
+fn shared_accounts_return_bank_credit_values_without_a_derived_fallback() {
+    let (_d, v) = demo();
+    let shared = account_id(&v, "Musterbank Girokonto");
+    let hidden = account_id(&v, "Tagesgeld Plus");
+    {
+        let db = v.db().unwrap();
+        // 2100-01-01: later than the demo connection's sync (seeded at "now"), so the account's
+        // own fetch time is what `last_sync_unix` reports whatever day the test runs
+        db.execute(
+            "UPDATE accounts SET kind='credit_card', credit_limit_cents=750000,
+                    available_credit_cents=536987, last_fetch_unix=4102444800 WHERE id IN (?1,?2)",
+            [shared, hidden],
+        )
+        .unwrap();
+    }
+    share(&v, &[shared], |_| {});
+    let accounts = ok(&v, "accounts", Value::Null);
+    assert_eq!(accounts.as_array().unwrap().len(), 1);
+    assert_eq!(accounts[0]["id"], shared);
+    assert_eq!(accounts[0]["credit_limit_cents"], 750000);
+    assert_eq!(accounts[0]["available_credit_cents"], 536987);
+    assert_eq!(accounts[0]["last_sync_unix"], 4102444800i64);
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET available_credit_cents=NULL WHERE id=?1",
+            [shared],
+        )
+        .unwrap();
+    let accounts = ok(&v, "accounts", Value::Null);
+    assert_eq!(accounts[0]["credit_limit_cents"], 750000);
+    assert!(accounts[0].get("available_credit_cents").is_none());
+}
+
+#[test]
 fn bookings_stay_in_shared_accounts_and_hide_ibans_and_notes() {
     let (_d, v) = demo();
     let giro = account_id(&v, "Musterbank Girokonto");
@@ -940,11 +975,12 @@ fn split_booking_lists_its_parts_with_their_flows() {
             .unwrap()
     };
     // each part took the booking's tags when it was split (#2773)
+    let splits = v.list_transaction_splits(b.id).unwrap();
     let tags: Vec<&str> = b.tags.iter().map(|g| g.name.as_str()).collect();
     let expected = json!([
-        { "amount_cents": half, "category_id": food,
+        { "uuid": splits[0].uuid, "amount_cents": half, "category_id": food,
           "category_path": paths[&food].1, "flow": "consumption", "tags": tags },
-        { "amount_cents": b.amount_cents - half, "category_id": lent,
+        { "uuid": splits[1].uuid, "amount_cents": b.amount_cents - half, "category_id": lent,
           "category_path": "Ausgelegt", "flow": "transfer", "tags": tags },
     ]);
     // right after the write the class cache is empty: the parts are classified here

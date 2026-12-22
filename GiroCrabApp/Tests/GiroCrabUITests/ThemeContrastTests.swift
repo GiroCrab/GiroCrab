@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import GiroCrabUI
 
@@ -38,15 +39,99 @@ final class ThemeContrastTests: XCTestCase {
         }
     }
 
-    /// The style's header band is light in light mode and dark in dark mode; its text reaches AA.
-    func testStyleHeaderBandKeepsBandTextReadable() {
-        for style in AppSurfaceStyle.allCases {
-            let band = Theme.surfaces(style).headerBand
-            for (hex, dark) in [(band.light, false), (band.dark, true)] {
-                XCTAssertEqual(HeaderBand.isDark(hex: hex, scheme: .light), dark, "\(style) \(hex)")
-                let fill = ReadableColor.bandFill(hex: hex, darkBand: dark)
-                for text in ReadableColor.bandTexts(darkBand: dark) {
-                    XCTAssertGreaterThanOrEqual(ReadableColor.contrast(text, fill), minimum, "\(style) \(text) on \(fill)")
+    private func migrated(_ values: [String: String]) throws -> (surface: String?, style: String?, scheme: String?) {
+        let suite = testDefaultsSuite("BandMigration")
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for (key, value) in values { defaults.set(value, forKey: key) }
+        HeaderBandOptions.migrate(defaults)
+        HeaderBandOptions.migrate(defaults) // idempotent
+        return (defaults.string(forKey: AppSurfaceStyle.defaultsKey), defaults.string(forKey: HeaderBandEmphasis.defaultsKey),
+                defaults.string(forKey: HeaderBandScheme.legacyDefaultsKey))
+    }
+
+    /// One colour choice: Graphit = Neutral surfaces, Schiefer = tinted; the default is Schiefer + Akzent.
+    func testColourLookCoversEveryCombinationAndDefaultsToSlateAccent() {
+        XCTAssertEqual(AppColorLook.defaultValue, AppColorLook(surface: .tinted, emphasis: .accent))
+        XCTAssertEqual(Set(AppColorLook.allCases.map(\.title)).count, 4)
+        for look in AppColorLook.allCases {
+            XCTAssertEqual(AppColorLook(surface: look.surface, emphasis: look.emphasis), look)
+            XCTAssertEqual(HeaderBandScheme(surfaceStyle: look.surface), look.surface == .neutral ? .graphite : .slate)
+        }
+    }
+
+    func testNeutralInstallsWithoutBandStyleBecomeGraphiteSubdued() throws {
+        let result = try migrated([AppSurfaceStyle.defaultsKey: "neutral"])
+        XCTAssertEqual(result.surface, "neutral")
+        XCTAssertEqual(result.style, "subdued")
+        XCTAssertEqual(try migrated([:]).style, nil, "no stored choice keeps the default")
+        XCTAssertEqual(try migrated([AppSurfaceStyle.defaultsKey: "tinted"]).style, nil)
+    }
+
+    func testSavedBandChoicesMoveIntoTheColourLookOnce() throws {
+        let graphite = try migrated([AppSurfaceStyle.defaultsKey: "tinted", HeaderBandScheme.legacyDefaultsKey: "graphite",
+                                     HeaderBandEmphasis.defaultsKey: "accent"])
+        XCTAssertEqual(graphite.surface, "neutral")
+        XCTAssertEqual(graphite.style, "accent", "a stored band style stays")
+        XCTAssertNil(graphite.scheme)
+        let slate = try migrated([AppSurfaceStyle.defaultsKey: "neutral", HeaderBandScheme.legacyDefaultsKey: "slate"])
+        XCTAssertEqual(slate.surface, "tinted")
+        XCTAssertEqual(slate.style, "subdued", "the old Neutral default for the band style is kept")
+        // Tinted + legacy graphite without a stored band style: the second launch must not turn it into Dezent.
+        let suite = testDefaultsSuite("BandMigrationTwice")
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("tinted", forKey: AppSurfaceStyle.defaultsKey)
+        defaults.set("graphite", forKey: HeaderBandScheme.legacyDefaultsKey)
+        HeaderBandOptions.migrate(defaults)
+        let first = (defaults.string(forKey: AppSurfaceStyle.defaultsKey), defaults.string(forKey: HeaderBandEmphasis.defaultsKey))
+        HeaderBandOptions.migrate(defaults)
+        let second = (defaults.string(forKey: AppSurfaceStyle.defaultsKey), defaults.string(forKey: HeaderBandEmphasis.defaultsKey))
+        XCTAssertEqual(first.0, "neutral")
+        XCTAssertEqual(first.1, "accent")
+        XCTAssertTrue(first == second, "the migration gives the same result when it runs again")
+    }
+
+    /// The tiles show every colour look once, each with its own name for VoiceOver.
+    func testEveryColourLookIsOneTileWithAName() {
+        XCTAssertEqual(AppColorLook.allCases.count, 4)
+        XCTAssertEqual(Set(AppColorLook.allCases.map(\.id)).count, 4)
+        XCTAssertFalse(AppColorLook.allCases.contains { $0.title.isEmpty })
+    }
+
+    /// More looks wrap into further rows of the grid instead of scrolling; too narrow a row falls back to the list.
+    func testColourLookGridWrapsAndFallsBackToTheList() {
+        XCTAssertEqual(ColorLookChooser.columns(width: 200), 1, "too narrow for tiles")
+        XCTAssertEqual(ColorLookChooser.columns(width: 560), 2)
+        XCTAssertEqual(ColorLookChooser.columns(width: 800), 3)
+        XCTAssertEqual(ColorLookChooser.columns(width: 560, scale: 1.3), 1, "bigger text needs wider tiles")
+        XCTAssertEqual(ColorLookChooser.rows(count: 4, columns: 2), 2)
+        XCTAssertEqual(ColorLookChooser.rows(count: 5, columns: 2), 3, "a fifth look starts a new row")
+        XCTAssertEqual(ColorLookChooser.rows(count: 5, columns: 3), 2)
+    }
+
+    /// The chosen look sits in the last column of the first row of the unfolded grid, where the folded preview is.
+    func testChosenLookKeepsItsCellWhenUnfolded() {
+        for chosen in AppColorLook.allCases {
+            for columns in [2, 3] {
+                let order = ColorLookChooser.ordered(AppColorLook.allCases, chosen: chosen, columns: columns)
+                XCTAssertEqual(order.firstIndex(of: chosen), ColorLookChooser.leadingCells(count: 4, columns: columns))
+                XCTAssertEqual(Set(order), Set(AppColorLook.allCases))
+                XCTAssertEqual(order.count, 4)
+            }
+        }
+        XCTAssertEqual(ColorLookChooser.leadingCells(count: 4, columns: 2), 1, "right column in two columns")
+        XCTAssertEqual(ColorLookChooser.leadingCells(count: 1, columns: 3), 0)
+    }
+
+    /// Subdued is meant to be faint (weakest today: Graphit dark on the Neutral row, 1.042:1), but it must still come off the surfaces around it.
+    func testSubduedBandStillSetsItselfApart() {
+        for scheme in HeaderBandScheme.allCases {
+            for (appearance, surfaces) in [(ColorScheme.light, [Theme.canvasSpec.light, "#FFFFFF"]),
+                                           (.dark, [Theme.canvasSpec.dark] + AppSurfaceStyle.allCases.map { Theme.surfaces($0).row.dark })] {
+                let band = HeaderBand.appearance(surfaceScheme: scheme, style: .subdued, scheme: appearance, contrast: .standard)
+                for surface in surfaces {
+                    XCTAssertGreaterThanOrEqual(ReadableColor.contrast(band.fill, surface), 1.04, "\(scheme) \(appearance) on \(surface)")
                 }
             }
         }

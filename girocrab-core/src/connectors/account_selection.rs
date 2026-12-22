@@ -1,5 +1,5 @@
 //! Per-login account selection, shared by all connector imports. No ledger migration.
-use super::FetchResult;
+use super::{FetchResult, RemoteAccount};
 use crate::{
     error::{CoreError, CoreResult},
     models::ConnectorKind,
@@ -102,6 +102,22 @@ pub(super) fn rename_refs(db: &Connection, id: i64, refs: &[(String, String)]) -
     save(db, id, &choices)
 }
 
+/// „Abrufweg umstellen“ (#3285): the other way reports every account under a
+/// reference of its own, so the stored entries name accounts it never delivers
+/// and the list would show each account twice. They go; a switched-off account
+/// stays archived, which the list shows, and the next fetch offers the rest
+/// again. `marked`: (old, marked reference) of the switched accounts, so a
+/// deleted account's reopen choice follows it.
+pub(crate) fn forget_for_switch(
+    db: &Connection,
+    id: i64,
+    marked: &[(String, String)],
+) -> CoreResult<()> {
+    rename_refs(db, id, marked)?;
+    db.execute("DELETE FROM settings WHERE key = ?1", [key(db, id)?])?;
+    Ok(())
+}
+
 fn reopen_key(db: &Connection, id: i64, reference: &str) -> CoreResult<String> {
     Ok(format!("{}:reopen:{reference}", key(db, id)?))
 }
@@ -160,6 +176,53 @@ fn normalized(value: &str) -> String {
         .filter(|c| c.is_ascii_alphanumeric())
         .flat_map(char::to_uppercase)
         .collect()
+}
+
+/// FinTS banks may list an entry without an account (#2997). Earlier versions stored it as
+/// an account with an empty reference, which no fetch delivers any more: it goes, also from
+/// the selection, unless it holds something.
+pub(super) fn drop_accountless_entry(
+    db: &Connection,
+    kind: ConnectorKind,
+    id: i64,
+    data: &FetchResult,
+) -> CoreResult<()> {
+    let fints = matches!(
+        kind,
+        ConnectorKind::FinTsGeneric
+            | ConnectorKind::VolksbankKasselGoettingen
+            | ConnectorKind::Direkt1822
+    );
+    // a sync of one account leaves the others alone (`FetchResult::keep_only`); without
+    // another account the login would be left with none
+    if !fints || data.single_account || !data.accounts.iter().any(|a| !a.external_ref.is_empty()) {
+        return Ok(());
+    }
+    let stored: Option<(i64, bool)> = db
+        .query_row(
+            "SELECT a.id, a.note <> ''
+                 OR EXISTS (SELECT 1 FROM transactions t WHERE t.account_id = a.id AND t.deleted_ms IS NULL)
+                 OR EXISTS (SELECT 1 FROM holdings h WHERE h.account_id = a.id)
+                 OR EXISTS (SELECT 1 FROM booking_documents d WHERE d.account_id = a.id)
+                 OR EXISTS (SELECT 1 FROM document_links l WHERE l.account_id = a.id AND l.deleted_ms IS NULL)
+               FROM accounts a
+              WHERE a.connection_id = ?1 AND a.external_ref = '' AND a.deleted_ms IS NULL",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match stored {
+        Some((_, true)) => return Ok(()),
+        Some((account, false)) => crate::sync_merge::soft_delete_account(db, account)?,
+        None => {}
+    }
+    let mut choices = load(db, id)?;
+    let before = choices.len();
+    choices.retain(|c| !c.account_ref.is_empty());
+    if choices.len() != before {
+        save(db, id, &choices)?;
+    }
+    Ok(())
 }
 
 pub(super) fn prepare(
@@ -315,6 +378,26 @@ pub(super) fn prepare(
         .map(|c| c.account_ref.clone())
         .collect();
     Ok((blocked, pending))
+}
+
+/// Whether the login has a choice for this account, held back ones included.
+pub(super) fn has_choice(db: &Connection, id: i64, reference: &str) -> CoreResult<bool> {
+    Ok(load(db, id)?.iter().any(|c| c.account_ref == reference))
+}
+
+/// Takes over an account without asking the user, also when another login has it.
+pub(super) fn accept(db: &Connection, id: i64, account: &RemoteAccount) -> CoreResult<()> {
+    let mut choices = load(db, id)?;
+    choices.push(ConnectionAccountChoice {
+        account_ref: account.external_ref.clone(),
+        name: account.name.clone(),
+        number: account.account_number.clone(),
+        owner: account.owner.clone(),
+        enabled: true,
+        pending: false,
+        existing_connection: String::new(),
+    });
+    save(db, id, &choices)
 }
 
 /// External refs of a connection whose fetched data is not stored: switched

@@ -3,6 +3,8 @@
 //! bookings of the selected account and bank sync (FinTS PIN/TAN dialog, PSD2 browser redirect).
 
 mod amount_filter;
+mod analysis_server;
+mod analysis_ui;
 mod analytics;
 mod announcements;
 mod assets_loans;
@@ -899,29 +901,7 @@ fn render_booking_rows(win: &MainWindow) {
         (days, insp, idx)
     });
     win.set_days(ModelRc::new(VecModel::from(days)));
-    // Marks only ever cover bookings in the visible list: an account, filter or search change
-    // drops the rest, so the count, the sums and the batch actions use the same selection.
-    win.set_marked_count(with_state(|st| {
-        let visible: std::collections::HashSet<i64> = st
-            .shown
-            .iter()
-            .filter_map(|&i| st.rows.get(i))
-            .map(|r| r.id)
-            .collect();
-        prune_marked(&mut st.marked, &visible);
-        st.marked.len()
-    }) as i32);
-    // Sums of the ticked bookings from the cached rows (#878): no new `list_transactions`.
-    let summary = with_state(|st| {
-        daily::selection_summary(st.rows.iter().filter(|r| st.marked.contains(&r.id)))
-    });
-    let texts = daily::selection_texts(&summary, privacy, money);
-    win.set_selection_summary_visible(summary.count >= 2);
-    win.set_selection_count_text(texts.count.into());
-    win.set_selection_income(texts.income.into());
-    win.set_selection_expense(texts.expense.into());
-    win.set_selection_balance(texts.balance.into());
-    win.set_selection_extra(texts.extra.into());
+    render_selection_summary(win, privacy);
     match inspector {
         Some((i, row, logo, recurring, parts)) => {
             // The note box keeps unsaved typing while the same booking stays selected.
@@ -963,6 +943,32 @@ fn render_booking_rows(win: &MainWindow) {
         }
         None => clear_inspector(win),
     }
+}
+
+fn render_selection_summary(win: &MainWindow, privacy: bool) {
+    // Marks only ever cover bookings in the visible list: an account, filter or search change
+    // drops the rest, so the count, the sums and the batch actions use the same selection.
+    win.set_marked_count(with_state(|st| {
+        let visible: std::collections::HashSet<i64> = st
+            .shown
+            .iter()
+            .filter_map(|&i| st.rows.get(i))
+            .map(|r| r.id)
+            .collect();
+        prune_marked(&mut st.marked, &visible);
+        st.marked.len()
+    }) as i32);
+    // Sums of the ticked bookings from the cached rows (#878): no new `list_transactions`.
+    let summary = with_state(|st| {
+        daily::selection_summary(st.rows.iter().filter(|r| st.marked.contains(&r.id)))
+    });
+    let texts = daily::selection_texts(&summary, privacy, money);
+    win.set_selection_summary_visible(summary.count >= 2);
+    win.set_selection_count_text(texts.count.into());
+    win.set_selection_income(texts.income.into());
+    win.set_selection_expense(texts.expense.into());
+    win.set_selection_balance(texts.balance.into());
+    win.set_selection_extra(texts.extra.into());
 }
 
 /// Hiding the inspector alone keeps the last booking's amounts and part notes in Slint.
@@ -1434,13 +1440,14 @@ impl sync_flow::Ui for DialogBridge {
         }
     }
 
-    fn wait_push(&self, c: &Challenge, interval: Duration) -> bool {
+    fn wait_push(&self, c: &Challenge, interval: Duration, retrying: bool) -> bool {
         let title = if c.title.is_empty() {
             "Freigabe in der Bank-App".to_string()
         } else {
             c.title.clone()
         };
-        self.show("push", title, challenge_text(c), None);
+        let mode = if retrying { "push-retry" } else { "push" };
+        self.show(mode, title, challenge_text(c), None);
         // #949: the order's push approval shows the comparison as well; login push stays without
         if let Some(cmp) = tan_comparison_ui::current() {
             self.show_comparison(cmp);
@@ -1492,20 +1499,17 @@ struct CoreStepper {
 }
 
 impl sync_flow::Stepper for CoreStepper {
-    fn start(&self) -> Result<SyncStep, String> {
-        self.rt
-            .block_on(self.session.start())
-            .map_err(|e| e.to_string())
+    fn start(&self) -> Result<SyncStep, girocrab_core::CoreError> {
+        self.rt.block_on(self.session.start())
     }
-    fn submit_code(&self, code: String) -> Result<SyncStep, String> {
-        self.rt
-            .block_on(self.session.submit_code(code))
-            .map_err(|e| e.to_string())
+    fn submit_code(&self, code: String) -> Result<SyncStep, girocrab_core::CoreError> {
+        self.rt.block_on(self.session.submit_code(code))
     }
-    fn poll(&self) -> Result<SyncStep, String> {
-        self.rt
-            .block_on(self.session.poll())
-            .map_err(|e| e.to_string())
+    fn poll(&self) -> Result<SyncStep, girocrab_core::CoreError> {
+        self.rt.block_on(self.session.poll())
+    }
+    fn is_fetching(&self) -> bool {
+        self.session.is_fetching()
     }
     fn cancel(&self) {
         self.rt.block_on(self.session.cancel());
@@ -1575,6 +1579,8 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
                 rt: tokio_runtime()?,
             })
         });
+        // Do not leave an approval or retry visible during the next connection's sync.
+        ui.hide();
         match result {
             Ok(s) => {
                 done += 1;
@@ -1698,6 +1704,7 @@ fn search_rows(query: &str) -> (Vec<BankHit>, Vec<Option<BankSearchResult>>) {
         hits.push(BankHit {
             name: "Demo-Bank (Musterbank)".into(),
             detail: "Fiktive Konten und Umsätze, kein Netzwerk".into(),
+            note: Default::default(),
         });
         raw.push(None);
     }
@@ -1712,6 +1719,7 @@ fn search_rows(query: &str) -> (Vec<BankHit>, Vec<Option<BankSearchResult>>) {
             hits.push(BankHit {
                 name: r.name.clone().into(),
                 detail: format!("{blz}{}", mode_label(r.mode)).into(),
+                note: r.tested.as_str().into(),
             });
             raw.push(Some(r));
         }
@@ -2767,6 +2775,10 @@ fn main() -> Result<(), slint::PlatformError> {
         let pending_transfer = pending_transfer.clone();
         move |demo: bool| {
             let Some(win) = weak.upgrade() else { return };
+            // End access before opening (and possibly seeding) a different vault.
+            analysis_server::stop();
+            analysis_ui::clear_clipboard();
+            analysis_ui::clear(&win);
             policy::apply(VERSION);
             match open_vault(demo) {
                 Ok(v) => {
@@ -2802,7 +2814,19 @@ fn main() -> Result<(), slint::PlatformError> {
                         apply_transfer_prefill(&win, &p);
                     }
                 }
-                Err(e) => win.set_message(e.into()),
+                Err(e) => {
+                    // The next unlock must still target the vault we kept.
+                    vault_key::set_demo(*demo_active.lock().unwrap());
+                    win.set_message(e.into());
+                }
+            }
+            // A failed switch leaves the old session active. Recheck its grants
+            // just as on a successful unlock, never those of the attempted target.
+            if win.get_unlocked()
+                && !win.get_demo_active()
+                && let Some(v) = vault.lock().unwrap().clone().filter(is_current)
+            {
+                analysis_server::resume(&win, v);
             }
         }
     };
@@ -3091,12 +3115,15 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(win) = weak.upgrade() else {
                 return;
             };
-            // The named result of the last database import leaves the dialog for good, also
-            // while the vault is locked: switching privacy off again must not bring names back.
             if privacy_on(&win) {
                 category_edit::cancel(&win);
-                win.global::<SettingsImportState>()
-                    .set_db_info_named(slint::SharedString::new());
+                analysis_ui::clear_clipboard();
+                analysis_ui::clear(&win);
+                settings_import_ui::clear_import_names(&win);
+            } else if win.global::<SettingsImportState>().get_open()
+                && win.global::<SettingsImportState>().get_tab() == 6
+            {
+                analysis_ui::load(&win);
             }
             let Some(v) = vault.lock().unwrap().clone() else {
                 return;
@@ -3239,6 +3266,9 @@ fn main() -> Result<(), slint::PlatformError> {
             category_edit::cancel(&win);
             win.set_category_busy(false);
             SESSION.store(0, Ordering::SeqCst);
+            analysis_server::stop();
+            analysis_ui::clear_clipboard();
+            analysis_ui::clear(&win);
             win.set_busy(false);
             refunds_ui::reset(&win);
             ADD_GENERATION.fetch_add(1, Ordering::SeqCst);
@@ -3567,7 +3597,11 @@ fn main() -> Result<(), slint::PlatformError> {
     if demo_mode {
         open(true);
     }
-    win.run()
+    let result = win.run();
+    analysis_server::stop();
+    analysis_ui::clear_clipboard();
+    analysis_ui::clear(&win);
+    result
 }
 
 /// Drops marks of bookings that are no longer visible (account, filter or search changed).
@@ -3609,7 +3643,8 @@ fn wire_batch_actions(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>>) {
                     st.marked.insert(id as i64);
                 }
             });
-            render_booking_rows(&win);
+            // Slint updates the row in place. Replacing the list would drop keyboard focus.
+            render_selection_summary(&win, privacy_on(&win));
         });
     }
     {
@@ -3710,19 +3745,35 @@ fn wire_batch_actions(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>>) {
                 return;
             };
             let res = if add {
-                v.add_tag_to_bookings(ids.clone(), tag.id)
+                v.add_tag_to_bookings(ids, tag.id)
             } else {
-                v.remove_tag_from_bookings(ids.clone(), tag.id)
+                v.remove_tag_from_bookings(ids, tag.id)
             };
             match res {
-                Ok(_) => with_state(|st| {
-                    for r in st.rows.iter_mut().filter(|r| ids.contains(&r.id)) {
-                        r.tags.retain(|t| t.id != tag.id);
-                        if add {
-                            r.tags.push(tag.clone());
-                        }
+                // only the bookings that changed: a split one carries its tags on its parts
+                Ok(change) => {
+                    let skipped = match change.skipped_split.len() {
+                        0 => String::new(),
+                        1 => "1 aufgeteilte Buchung übersprungen".to_string(),
+                        n => format!("{n} aufgeteilte Buchungen übersprungen"),
+                    };
+                    if !skipped.is_empty() {
+                        let text = format!("{skipped}: Ihre Teile haben eigene Tags.");
+                        win.set_sync_status(text.into());
                     }
-                }),
+                    with_state(|st| {
+                        for r in st
+                            .rows
+                            .iter_mut()
+                            .filter(|r| change.changed.contains(&r.id))
+                        {
+                            r.tags.retain(|t| t.id != tag.id);
+                            if add {
+                                r.tags.push(tag.clone());
+                            }
+                        }
+                    })
+                }
                 Err(e) => {
                     win.set_sync_status(e.to_string().into());
                     return;
@@ -4038,6 +4089,28 @@ mod tests {
         assert!(err.contains("Zeitüberschreitung"), "unerwartet: {err}");
         assert_eq!(cause, Some("timeout still_running=true"));
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn bank_picker_keeps_the_paypal_note_with_the_psd2_option() {
+        let (rows, raw) = search_rows("PayPal");
+        let row = |mode| {
+            let index = raw
+                .iter()
+                .position(|r| r.as_ref().is_some_and(|bank| bank.mode == mode))
+                .unwrap();
+            &rows[index]
+        };
+        assert!(row(BankAccessMode::Psd2).note.contains("Aufladungen"));
+        assert!(row(BankAccessMode::OwnApi).note.is_empty());
+    }
+
+    #[test]
+    fn bank_picker_uses_directory_notes_and_leaves_the_demo_without_one() {
+        let (rows, _) = search_rows("C24");
+        assert!(rows.iter().any(|r| r.note.contains("Pocket")));
+        let (demo, _) = search_rows("");
+        assert!(demo[0].note.is_empty());
     }
 
     #[test]

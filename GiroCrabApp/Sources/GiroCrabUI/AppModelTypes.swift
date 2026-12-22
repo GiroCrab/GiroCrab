@@ -436,7 +436,7 @@ extension BookingScope {
         switch self {
         case .all: return String(localized: "Alle Buchungen")
         case .everyday: return String(localized: "Alltag & Konsum")
-        case .investments: return String(localized: "Sparpläne & Perks")
+        case .investments: return String(localized: "Sparpläne & Investitionen")
         }
     }
     /// Short labels for narrow (compact) screens.
@@ -571,6 +571,17 @@ struct StreamSlots {
     var booking: [Booking.ID: StreamSlot] = [:]
 }
 
+@MainActor
+protocol SyncSessionDriving: AnyObject {
+    func poll() async throws -> SyncStep
+    func isFetching() -> Bool
+    func submitCode(code: String) async throws -> SyncStep
+    func skip() async throws -> SyncStep
+    func cancel() async
+}
+
+extension SyncSession: SyncSessionDriving {}
+
 struct ActiveChallenge: Identifiable {
     let id = UUID()
     let connection: BankConnection
@@ -584,6 +595,20 @@ struct ActiveChallenge: Identifiable {
     /// A poll of this question is in flight (fetch only): core may move on to the next order,
     /// so "TAN auslassen" would hit that one and not the one on screen (#1826 review).
     var polling = false
+    /// One clock for the same login approval, including all retries and StillWaiting replies.
+    var pollDeadline: ContinuousClock.Instant?
+    var retrying = false
+    /// With no bank TTL, cap network retries from the first prompt, never healthy polling.
+    var retryLimit = ContinuousClock.now + .seconds(600)
+    var effectivePollDeadline: ContinuousClock.Instant? {
+        pollDeadline ?? (retrying ? retryLimit : nil)
+    }
+    /// Device logins can request a longer interval via slow_down (Scalable).
+    func nextPoll(at now: ContinuousClock.Instant) -> ContinuousClock.Instant {
+        let wake = now + .seconds(Int(max(1, challenge.pollIntervalSeconds)))
+        return min(wake, effectivePollDeadline ?? wake)
+    }
+    static var retryNotice: String { String(localized: "Verbindung gestört – neuer Versuch läuft …") }
     /// The TAN of a transfer order that was sent (not its login SCA, not a sync's challenge):
     /// only then does the sheet show the order comparison (#949).
     var orderApproval = false
@@ -1061,6 +1086,31 @@ enum TagRenameIntent: Equatable {
 struct SelectionTotal: Equatable {
     let currency: String
     let cents: Int64
+    struct Flow: Equatable {
+        var income: Int64 = 0
+        var expense: Int64 = 0
+    }
+    /// Missing or incomplete core data must not look like a zero or a partial total.
+    let flow: Flow?
+
+    static func grouped(_ rows: [Booking], shares: [Int64: BookingKpiShare]) -> [Self] {
+        let groups = Dictionary(grouping: rows) { $0.currency.isEmpty ? "EUR" : $0.currency.uppercased() }
+        return groups.map { currency, bookings in
+            var sum: Int64 = 0
+            var flow: Flow? = Flow()
+            for booking in bookings {
+                // Transfers affect the balance too. Only the core classifies income and expenses.
+                sum += booking.amountCents
+                guard let share = shares[booking.id], share.currency == currency else {
+                    flow = nil
+                    continue
+                }
+                flow?.income += share.incomeCents
+                flow?.expense += share.expenseCents
+            }
+            return Self(currency: currency, cents: sum, flow: flow)
+        }.sorted { $0.currency < $1.currency }
+    }
 }
 
 /// Period of a full fetch (#1043) as the setting `sync.days_back` stores it: `max` or days.
@@ -1145,4 +1195,11 @@ extension Vault {
             amountMinCents: filter.amount.minCents, amountMaxCents: filter.amount.maxCents,
             tagIds: filter.tagIDs, untaggedOnly: filter.untaggedOnly)
     }
+}
+
+/// The one figure of the booking list's header band (`docs/KOPFBAND_UI.md`).
+struct BandFigure: Equatable {
+    var value: String
+    var caption: String
+    var extra: String?
 }

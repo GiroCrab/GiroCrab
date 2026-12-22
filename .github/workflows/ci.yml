@@ -52,7 +52,9 @@ jobs:
       windows-app: ${{ steps.f.outputs.windows_app }}
       windows-pkg: ${{ steps.f.outputs.windows_pkg }}
       linux: ${{ steps.f.outputs.linux }}
+      deb: ${{ steps.f.outputs.deb }}
       flatpak: ${{ steps.f.outputs.flatpak }}
+      deps: ${{ steps.f.outputs.deps }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,31 +89,45 @@ jobs:
             if [ "$all" = true ] || eval "$2"; then echo "$1=true"; else echo "$1=false"; fi
           }
           ci='^\.github/workflows/ci\.yml$'
+          # PRs and the merge queue pay only for what a change can break; main and manual runs
+          # keep the full set (the .deb and the Flatpak are packaging checks, not code checks)
+          full_run() { [ "$EVENT" != "pull_request" ] && [ "$EVENT" != "merge_group" ]; }
           # a new compiler can break any build, lint or test that compiles Rust
           toolchain='^rust-toolchain\.toml$'
           workspace='^(Cargo\.(toml|lock)|build-xcframework\.sh|rust-toolchain\.toml)$'
           {
             # Rust core, MCP adapter, helper crates, workspace manifests, CI itself
-            flag rust "core_touched || touched '^(girocrab-mcp/|uniffi-bindgen/|tools/)|$workspace|$ci'"
+            flag rust "core_touched || touched '^(girocrab-mcp/|girocrab-pipe/|uniffi-bindgen/|tools/)|$workspace|$ci'"
             # Swift app, the core behind it (bindings), CI itself
             flag swift "core_touched || touched '^GiroCrabApp/|$workspace|$ci'"
             # macOS-only branches of the core (peer credentials of the local socket in sys.rs, MCP socket path)
             flag macos_local_api "touched '^(girocrab-core/src/(local_api|sys\.rs)|girocrab-mcp/)|$toolchain|$ci'"
-            # Core tests on Windows: only the core itself can break them
-            flag windows_core "core_touched || touched '^Cargo\.(toml|lock)$|$toolchain|$ci'"
+            # Windows core and the MCP adapter share the named pipe transport
+            flag windows_core "core_touched || touched '^(girocrab-mcp/|girocrab-pipe/|Cargo\.(toml|lock)$)|$toolchain|$ci'"
             # Windows front end (also builds the core)
             flag windows_app "core_touched || touched '^(GiroCrabWindows/|Cargo\.(toml|lock))|$toolchain|$ci'"
             # Windows release build + installer (2-10 min): on main/manual runs or when packaging scripts change
             flag windows_pkg "([ \"$EVENT\" != \"pull_request\" ] && [ \"$EVENT\" != \"merge_group\" ] && touched '^GiroCrabWindows/|$toolchain') || touched '^scripts/package-windows\.ps1$|$ci'"
             # Linux port (Qt, Debian): its sources, the core and the shared string catalog
             flag linux "core_touched || touched '^GiroCrabLinux/|Localizable\.xcstrings$|$toolchain|$ci'"
-            # Flatpak: packaging and dependencies; core sources are built by the Debian job
-            flag flatpak "touched '^(GiroCrabLinux/|girocrab-core/Cargo\.toml$)|$ci'"
+            # .deb (6 min of the Debian job): on PRs only when its inputs change (build script,
+            # desktop file, metainfo, lockfile); main and manual runs always
+            flag deb "(full_run && { core_touched || touched '^GiroCrabLinux/|Localizable\.xcstrings$|$toolchain|$ci'; }) || touched '^(GiroCrabLinux/(packaging/(build-deb\.sh|de\.girocrab\.GiroCrab\.)|Cargo\.(toml|lock)|build\.rs))|$toolchain|$ci'"
+            # Flatpak (25 min): on PRs only packaging, dependencies and the C++ glue (a different
+            # Qt than Debian); main and manual runs on every Linux change. Core sources are built
+            # by the Debian job.
+            flag flatpak "(full_run && touched '^(GiroCrabLinux/|girocrab-core/Cargo\.toml$)|$ci') || touched '^(GiroCrabLinux/(packaging/(flatpak/|de\.girocrab\.GiroCrab\.)|cpp/|Cargo\.(toml|lock)|build\.rs)|girocrab-core/Cargo\.toml$)|$ci'"
+            # Advisories, licenses and lockfile consistency (cargo audit / deny): on PRs only a lockfile,
+            # a manifest or the policy files can change the result; main keeps checking every push
+            flag deps "full_run || touched '(^|/)Cargo\.(toml|lock)$|^(deny\.toml|\.cargo/audit\.toml)$|$ci'"
           } >> "$GITHUB_OUTPUT"
 
   # Known vulnerabilities / unmaintained crates in Cargo.lock (RustSec). Warnings fail the job;
   # accepted exceptions live in `.cargo/audit.toml` with a reason.
   audit:
+    needs: changes
+    # No `needs.changes` result on the weekly run (the job is skipped there): run anyway.
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || needs.changes.outputs.deps == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -120,7 +136,7 @@ jobs:
           persist-credentials: false
       # Prebuilt binary instead of `cargo install` (compiling it took 2.5-3 min on every run).
       - name: Install cargo-audit
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: cargo-audit
       - name: cargo audit
@@ -131,6 +147,8 @@ jobs:
   # and Windows front ends are separate workspaces with their own lockfiles (cxx-qt, Slint):
   # they get the same policy, cargo-deny finds the root `deny.toml` in the manifest's parent.
   deny:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || needs.changes.outputs.deps == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -138,7 +156,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install cargo-deny
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: cargo-deny
       - name: cargo deny (core workspace)
@@ -205,6 +223,8 @@ jobs:
         run: scripts/lint-ios-compat.sh
       - name: No third-party software brands in user-visible texts
         run: scripts/lint-brand-names.sh
+      - name: Linux version (Cargo.toml, Cargo.lock, metainfo) follows the workspace version
+        run: scripts/lint-linux-version.sh
       - name: Sheets and popovers captured by the bug report (redacted)
         run: scripts/lint-report-dialogs.sh
       - name: Legacy crypto stays within its connector scope
@@ -213,6 +233,8 @@ jobs:
         run: scripts/lint-webview-security.sh
       - name: Swift tests with UserDefaults.standard marked serial, unique suite names
         run: scripts/lint-test-defaults.sh
+      - name: Bank data fixtures hold no real IBANs, credentials or raw files (#3042)
+        run: scripts/lint-bankdata-fixtures.sh
       - name: String catalogs sorted (scripts/xcstrings.py format)
         run: scripts/xcstrings.py check
       # A Mac PR that renames or drops a catalog key the Linux UI still uses leaves Linux
@@ -220,7 +242,7 @@ jobs:
       - name: Linux UI texts have English (Localizable.xcstrings or i18n/en-linux.json)
         run: python3 -I GiroCrabLinux/scripts/i18n-report.py
       - name: Test String-Catalog-Merge-Driver
-        run: python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_site_shots.py scripts/test_ui_screens.py scripts/test_ui_shots.py scripts/test_coderabbit_flow.py scripts/test_lint_connectors.py scripts/test_lint_crypto_scope.py scripts/test_lint_transfer_integrity.py scripts/test_third_party_notices.py scripts/test_update_notice_versions.py
+        run: python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_site_shots.py scripts/test_ui_screens.py scripts/test_ui_shots.py scripts/test_coderabbit_flow.py scripts/test_lint_connectors.py scripts/test_lint_crypto_scope.py scripts/test_lint_bankdata_fixtures.py scripts/test_lint_transfer_integrity.py scripts/test_third_party_notices.py scripts/test_update_notice_versions.py
       - name: Test AI provenance classifier and Fix-Proof (incl. a real red -> green run)
         run: python3 -m unittest tools/test_export_ai_provenance.py tools/test_check_security_checklist.py tools/test_fix_proof.py
       - name: Test FNZ portal browser scripts
@@ -233,8 +255,16 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-depot-value-history.mjs
       - name: Test the bank-login filter of the Linux documents list (#2816)
         run: node --test GiroCrabLinux/scripts/test-documents-filter.mjs
+      - name: Test the statement fetch in the Linux documents view (#3137)
+        run: node --test GiroCrabLinux/scripts/test-document-statements.mjs
+      - name: Test the archive switch of the Linux booking list (#3378)
+        run: node --test GiroCrabLinux/scripts/test-archived-scope.mjs
       - name: Test the possible duplicates of the Linux app (#1497)
         run: node --test GiroCrabLinux/scripts/test-duplicates.mjs
+      - name: Test the tags of split bookings in the Linux app (#2773)
+        run: node --test GiroCrabLinux/scripts/test-part-tags.mjs
+      - name: Test that a tag change reads the Linux booking list again
+        run: node --test GiroCrabLinux/scripts/test-tag-rows.mjs
       - name: Test the crypto holdings of the Linux app (#1836)
         run: node --test GiroCrabLinux/scripts/test-crypto.mjs
       - name: Test the category editor of the Linux app (#2596)
@@ -247,12 +277,22 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-header-band.mjs
       - name: Test the header layout of the Linux booking list (#2876)
         run: node --test GiroCrabLinux/scripts/test-header-layout.mjs
+      - name: Test the distributions figures of the Linux app (#3070)
+        run: node --test GiroCrabLinux/scripts/test-distributions.mjs
+      - name: Test the period chips above the Linux value charts (#2908)
+        run: node --test GiroCrabLinux/scripts/test-chart-period-chips.mjs
       - name: Test the multiple selection in documents of the Linux app (#1968)
         run: node --test GiroCrabLinux/scripts/test-documents-selection.mjs
       - name: Test the credit line in the account header of the Linux app (#1143)
         run: node --test GiroCrabLinux/scripts/test-credit-line.mjs
       - name: Test the Postfach downloads of the Linux app (#2379)
         run: node --test GiroCrabLinux/scripts/test-postbox-downloads.mjs
+      - name: Test the statement downloads of the Linux card portals (#1925)
+        run: node --test GiroCrabLinux/scripts/test-portal-statements.mjs
+      - name: Test the back/forward history of the Linux app (#3102)
+        run: node --test GiroCrabLinux/scripts/test-navigation-history.mjs
+      - name: Test the savings plans tab of the Linux depot (#3019)
+        run: node --test GiroCrabLinux/scripts/test-depot-plans.mjs
       - name: Test the ISIN search of the Linux depot (#3096)
         run: node --test GiroCrabLinux/scripts/test-isin-search.mjs
       - name: Test the new category of the Linux categorizer (#3053)
@@ -279,14 +319,24 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-print-source.mjs
       - name: Test the TAN method of a FinTS login in the Linux app (#2047)
         run: node --test GiroCrabLinux/scripts/test-tan-choice.mjs
+      - name: Test retries while the Linux app waits for bank approval (#3309)
+        run: node --test GiroCrabLinux/scripts/test-sync-poll.mjs
+      - name: Test cost price and previous day in the Linux depot table (#3096)
+        run: node --test GiroCrabLinux/scripts/test-depot-day-change.mjs
       - name: Test the sorting of depot activities in the Linux app (#3096)
         run: node --test GiroCrabLinux/scripts/test-activity-sort.mjs
+      - name: Test the depot CSV export of the Linux app (#3096)
+        run: node --test GiroCrabLinux/scripts/test-depot-csv.mjs
+      - name: Balance chart with fewer points than before
+        run: node --test GiroCrabLinux/scripts/test-balance-chart-count.mjs
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
       - name: Free functions are exported to UniFFI only from ffi.rs
         run: scripts/lint-ffi-exports.sh
       - name: Every schema step is described in schema.rs and docs/ARCHITECTURE.md
         run: scripts/lint-schema-docs.sh
+      - name: Every local API write toggle is wired in ApiInfo, macOS, Linux and docs (#2886)
+        run: scripts/lint-local-api-permissions.sh
       # Payment-path integrity (CODEOWNERS, bypass patterns, PR checklist) runs in
       # pr-checklist.yml: it must rerun when the PR description is edited.
       - name: Install lychee (offline Markdown link checker)
@@ -321,7 +371,7 @@ jobs:
           scripts/lint-no-obfuscation.sh --compiled --features serde
       - name: Install cargo-nextest
         if: needs.changes.outputs.rust == 'true'
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2
         with:
           tool: nextest
       # Tests run with their own TMPDIR and must leave it empty: leaked test vaults filled the
@@ -339,9 +389,8 @@ jobs:
             exit 1
           fi
 
-  # Windows MVP: the core must build and pass its tests on MSVC (Unix-only code such as the
-  # local API socket is gated with cfg(unix)). SQLCipher links a vendored OpenSSL, so a cold
-  # build is slow; the cache of main keeps PR runs short.
+  # Test the core and the MCP adapter over a real Windows named pipe on MSVC.
+  # SQLCipher links a vendored OpenSSL, so the cache of main keeps PR runs short.
   windows-core:
     needs: changes
     if: github.event_name != 'schedule' && needs.changes.outputs.windows-core == 'true'
@@ -355,7 +404,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --manifest-path girocrab-core/Cargo.toml
+      - run: cargo test -p girocrab-core -p girocrab-pipe -p girocrab-mcp
 
   # GiroCrabWindows: Slint front end on the core (own workspace). Also checked on Linux to keep
   # the cross-platform fallback (no Credential Manager) building.
@@ -427,8 +476,8 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            GiroCrabApp/GiroCrabCore.xcframework
-            GiroCrabApp/Sources/GiroCrabCore
+            generated/GiroCrabCorePackage
+            generated/.stamp
           # rust-toolchain.toml: a new compiler builds the framework anew
           key: xcf-macos-${{ runner.arch }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build-xcframework.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
       - if: needs.changes.outputs.swift == 'true' && (steps.xcf-cache.outputs.cache-hit != 'true' || needs.changes.outputs.rust == 'true')
@@ -556,9 +605,11 @@ jobs:
           export XDG_DATA_HOME="$RUNNER_TEMP/data" XDG_CONFIG_HOME="$RUNNER_TEMP/config"
           cargo test
       - name: Build .deb
+        if: needs.changes.outputs.deb == 'true'
         working-directory: GiroCrabLinux
         run: ./packaging/build-deb.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: needs.changes.outputs.deb == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: girocrab-debian13-${{ matrix.arch }}
           path: GiroCrabLinux/target/debian/*.deb

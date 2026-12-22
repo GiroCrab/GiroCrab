@@ -24,12 +24,15 @@ import de.girocrab.app.ui.theme.GiroColors
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Autorenew
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EventRepeat
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FiberNew
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Money
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.RequestQuote
@@ -76,6 +79,8 @@ import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.Booking
 import de.girocrab.app.model.Holding
 import de.girocrab.app.model.ConnectorKind
+import de.girocrab.app.model.Scope
+import de.girocrab.app.model.manualBookingAccounts
 import de.girocrab.app.model.primaryCurrency
 import java.text.NumberFormat
 import java.util.Currency
@@ -83,18 +88,6 @@ import java.time.LocalDate
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
-
-/** Sidebar destinations shown as scope cards (mirrors SidebarView). */
-enum class ScopeCardKind(val title: String, val icon: ImageVector) {
-    AllAccounts("Alle Konten", Icons.Default.AccountBalance),
-    NetWorth("Vermögen", Icons.Default.TrendingUp),
-    Depot("Depot / Wertpapiere", Icons.Default.ShowChart),
-    Unread("Neu / Ungelesen", Icons.Default.FiberNew),
-    Contracts("Verträge & Abos", Icons.Default.Autorenew),
-    Planned("Geplante Zahlungen", Icons.Default.EventRepeat),
-    DirectDebits("Lastschriften", Icons.Default.Payments),
-    Documents("Dokumente", Icons.Default.Description),
-}
 
 /** Counters not derivable from the base snapshot; supplied by the caller (defaults = no badge). */
 data class AccountsBadges(
@@ -117,21 +110,27 @@ fun formatMoney(cents: Long, currency: String = "EUR", masked: Boolean = false):
 fun accountKindLabel(k: AccountKind) = when (k) {
     AccountKind.Giro -> "Girokonto"
     AccountKind.Savings -> "Sparkonto"
+    AccountKind.TimeDeposit -> "Festgeld"
+    AccountKind.BuildingSavings -> "Bausparen"
     AccountKind.CreditCard -> "Kreditkarte"
     AccountKind.Depot -> "Depot"
     AccountKind.Loan -> "Kredit"
     AccountKind.Wallet -> "Wallet"
     AccountKind.Cash -> "Bargeld"
+    AccountKind.Order -> "Bestellkonto"
 }
 
 fun accountKindIcon(k: AccountKind): ImageVector = when (k) {
     AccountKind.Giro -> Icons.Default.AccountBalance
     AccountKind.Savings -> Icons.Default.Savings
+    AccountKind.TimeDeposit -> Icons.Default.Savings
+    AccountKind.BuildingSavings -> Icons.Default.Savings
     AccountKind.CreditCard -> Icons.Default.CreditCard
     AccountKind.Depot -> Icons.Default.ShowChart
     AccountKind.Loan -> Icons.Default.RequestQuote
     AccountKind.Wallet -> Icons.Default.Wallet
     AccountKind.Cash -> Icons.Default.Money
+    AccountKind.Order -> Icons.Default.Wallet
 }
 
 /** Pure composition of the net worth figures, kept out of the UI for testability. */
@@ -153,9 +152,9 @@ data class WealthBreakdown(
 
 fun wealthBreakdown(s: AppUiState): WealthBreakdown {
     val d = s.data
-    // `includeInTotal` is the core's own flag: an account excluded there must not appear in any
-    // overall sum, however visible it is in the list.
-    val visible = d.accounts.filterNot { it.hidden || !it.includeInTotal }
+    // `effectiveInTotal` ist der wirksame Wert aus Gruppe/Archiv und eigenem Schalter.
+    // Der eigene Schalter bleibt in `includeInTotal` und wird nur im Bearbeitungs-Sheet benutzt.
+    val visible = d.accounts.filterNot { it.hidden || !it.effectiveInTotal }
     // No conversion anywhere in the vault: a total across currencies would have no unit.
     val currency = d.primaryCurrency()
     val counted = visible.filter { it.currency.ifBlank { "EUR" } == currency }
@@ -177,7 +176,10 @@ fun wealthBreakdown(s: AppUiState): WealthBreakdown {
     val cards = sumOf(AccountKind.CreditCard)
     val loanAccounts = sumOf(AccountKind.Loan)
     return WealthBreakdown(
-        cash = sumOf(AccountKind.Giro, AccountKind.Savings, AccountKind.Wallet, AccountKind.Cash),
+        cash = sumOf(
+            AccountKind.Giro, AccountKind.Savings, AccountKind.TimeDeposit,
+            AccountKind.BuildingSavings, AccountKind.Wallet, AccountKind.Cash, AccountKind.Order,
+        ),
         depot = if (depotFromHoldings > 0) depotFromHoldings else depotAccounts,
         tangibles = d.assets
             .filter { it.accountId.isBlank() || it.accountId in countedIds }
@@ -193,44 +195,95 @@ fun wealthBreakdown(s: AppUiState): WealthBreakdown {
 fun AccountsAndWealthScreen(
     state: AppUiState,
     badges: AccountsBadges = AccountsBadges(),
-    onSelectScope: (ScopeCardKind) -> Unit = {},
     onSelectGroup: (String) -> Unit = {},
     onSelectAccount: (String) -> Unit = {},
     onSync: (Account) -> Unit = {},
-    /** #81/#813: persists a manual booking on an offline / cash account (amount signed, cents). */
-    onAddManualBooking: (Booking) -> Unit = {},
+    onEditAccount: (Account) -> Unit = {},
+    onNewManualBooking: (String?) -> Unit = {},
+    onOpenWealth: () -> Unit = {},
+    onOpenGroups: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val masked = state.privacyMode
-    var showWealth by rememberSaveable { mutableStateOf(false) }
     val wealth = remember(state.data) { wealthBreakdown(state) }
     val collapsed = remember { mutableStateOf(setOf<String>()) }
-    var showDepot by rememberSaveable { mutableStateOf(false) }
-    var manualDialog by rememberSaveable { mutableStateOf(false) }
-    val cashAccounts = state.data.accounts.filter { it.kind == AccountKind.Cash || it.kind == AccountKind.Wallet }
+    val offlineAccounts = remember(state.data.accounts, state.offlineAccountIds) {
+        manualBookingAccounts(state.data, state.offlineAccountIds)
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item { ScopeGrid(state, badges, wealth, masked) { kind ->
-            if (kind == ScopeCardKind.NetWorth) showWealth = !showWealth
-            if (kind == ScopeCardKind.Depot) showDepot = !showDepot
-            onSelectScope(kind)
-        } }
-        if (showWealth) item { WealthOverview(wealth, masked) }
-        if (showDepot) item { DepotSection(state.data.holdings, masked) }
+        // iOS SidebarView: „Vermögen“ ist ein eigenes Ziel oben, die Konten stehen darunter unter
+        // ihrem Abschnitt. Von den früheren acht gleichrangigen Karten bleiben nur Ziele, die es
+        // auf Android gibt — die übrigen waren ohne Funktion.
+        item {
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onOpenWealth).padding(horizontal = 4.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.TrendingUp, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.size(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Vermögen", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        formatMoney(wealth.net, wealth.currency, masked),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
 
-        if (cashAccounts.isNotEmpty()) item {
-            Button(onClick = { manualDialog = true }, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.Add, contentDescription = null)
-                Spacer(Modifier.size(8.dp))
-                Text("+ Manuelle Buchung / Saldokorrektur")
+        item {
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onOpenGroups).padding(horizontal = 4.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.size(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Kontogruppen", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        "Gruppen anlegen, umbenennen und Konten zuordnen",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
         item { SectionTitle("Konten") }
+        // 4.5b: Ohne Offline-Konten gibt es keinen Einstieg — kein Dialog, der am Kern scheitert.
+        if (offlineAccounts.isNotEmpty()) {
+            item {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = {
+                            val selected = (state.scope as? Scope.OneAccount)?.accountId
+                            onNewManualBooking(selected?.takeIf { id -> offlineAccounts.any { it.id == id } })
+                        })
+                        .padding(horizontal = 4.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.size(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Neue Buchung", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (masked) "••••" else "Für ein Offline-Konto erfassen",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
         val visibleAccounts = state.data.accounts.filterNot { it.hidden }
         val groups = state.data.groups
         items(groups, key = { it.id }) { g ->
@@ -246,11 +299,9 @@ fun AccountsAndWealthScreen(
                         collapsed.value = if (g.id in collapsed.value) collapsed.value - g.id else collapsed.value + g.id
                     },
                     onSelectGroup = { onSelectGroup(g.id) },
-                    onSelectAccount = { id ->
-                        if (state.data.accounts.firstOrNull { it.id == id }?.kind == AccountKind.Depot) showDepot = true
-                        onSelectAccount(id)
-                    },
+                    onSelectAccount = onSelectAccount,
                     onSync = onSync,
+                    onEditAccount = onEditAccount,
                 )
             }
         }
@@ -258,13 +309,8 @@ fun AccountsAndWealthScreen(
         val orphans = visibleAccounts.filter { a -> groups.none { it.id == a.groupId } }
         if (orphans.isNotEmpty()) {
             items(orphans, key = { "orphan-${it.id}" }) { a ->
-                AccountRow(a, null, badges, masked, { onSelectAccount(a.id) }, { onSync(a) })
+                AccountRow(a, null, badges, masked, { onSelectAccount(a.id) }, { onSync(a) }, { onEditAccount(a) })
             }
-        }
-    }
-    if (manualDialog) {
-        ManualBookingDialog(cashAccounts, onDismiss = { manualDialog = false }) {
-            onAddManualBooking(it); manualDialog = false
         }
     }
 }
@@ -272,62 +318,6 @@ fun AccountsAndWealthScreen(
 @Composable
 private fun SectionTitle(text: String) {
     Text(text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-}
-
-@Composable
-private fun ScopeGrid(
-    state: AppUiState,
-    badges: AccountsBadges,
-    wealth: WealthBreakdown,
-    masked: Boolean,
-    onClick: (ScopeCardKind) -> Unit,
-) {
-    val visible = state.data.accounts.filterNot { it.hidden }
-    val total = visible.sumOf { it.balanceCents }
-    val depotCount = state.data.holdings.size
-    fun info(k: ScopeCardKind): Pair<String, Int> = when (k) {
-        ScopeCardKind.AllAccounts -> formatMoney(total, masked = masked) to 0
-        ScopeCardKind.NetWorth -> formatMoney(wealth.net, wealth.currency, masked) to 0
-        ScopeCardKind.Depot ->
-            (if (depotCount > 0) "$depotCount Positionen" else formatMoney(wealth.depot, wealth.currency, masked)) to 0
-        ScopeCardKind.Unread -> (if (badges.unreadBookings > 0) "${badges.unreadBookings} neu" else "Alles gelesen") to badges.unreadBookings
-        ScopeCardKind.Contracts -> "${badges.contracts} aktiv" to 0
-        ScopeCardKind.Planned -> "${state.data.standingOrders.size + badges.plannedPayments} Zahlungen" to 0
-        ScopeCardKind.DirectDebits -> "${state.data.mandates.size.coerceAtLeast(badges.directDebits)} Mandate" to 0
-        ScopeCardKind.Documents -> (if (badges.documents > 0) "${badges.documents} Belege" else "Keine Belege") to badges.documents
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ScopeCardKind.entries.chunked(2).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                row.forEach { k ->
-                    val (sub, badge) = info(k)
-                    ScopeCard(k, sub, badge, Modifier.weight(1f)) { onClick(k) }
-                }
-                if (row.size == 1) Spacer(Modifier.weight(1f))
-            }
-        }
-    }
-}
-
-@Composable
-private fun ScopeCard(kind: ScopeCardKind, subtitle: String, badge: Int, modifier: Modifier, onClick: () -> Unit) {
-    Card(
-        modifier = modifier.clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-    ) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            BadgedBox(badge = { if (badge > 0) Badge { Text(if (badge > 99) "99+" else badge.toString()) } }) {
-                Icon(kind.icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            }
-            Spacer(Modifier.size(12.dp))
-            Column {
-                Text(kind.title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-    }
 }
 
 @Composable
@@ -341,6 +331,7 @@ private fun AccountGroupSection(
     onSelectGroup: () -> Unit,
     onSelectAccount: (String) -> Unit,
     onSync: (Account) -> Unit,
+    onEditAccount: (Account) -> Unit,
 ) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(1.dp)) {
@@ -361,7 +352,7 @@ private fun AccountGroupSection(
             AnimatedVisibility(open) {
                 Column {
                     accounts.forEach { a ->
-                        AccountRow(a, group, badges, masked, { onSelectAccount(a.id) }, { onSync(a) })
+                        AccountRow(a, group, badges, masked, { onSelectAccount(a.id) }, { onSync(a) }, { onEditAccount(a) })
                     }
                 }
             }
@@ -377,8 +368,10 @@ private fun AccountRow(
     masked: Boolean,
     onClick: () -> Unit,
     onSync: () -> Unit,
+    onEdit: () -> Unit,
 ) {
-    val tint = Color(group?.colorHex ?: 0xFF607D8B)
+    // Die Konto-Marke trägt die gespeicherte Kontofarbe; die Gruppe behält ihre eigene Farbe.
+    val tint = Color(account.colorHex)
     val unread = badges.unreadByAccount[account.id] ?: 0
     val docs = badges.documentsByAccount[account.id] ?: 0
     // Subtitle `Kind · Bank · Holder` (#587); holder falls back to the group name.
@@ -419,6 +412,7 @@ private fun AccountRow(
         if (canSync) {
             IconButton(onClick = onSync) { Icon(Icons.Default.Sync, contentDescription = "Abrufen") }
         }
+        IconButton(onClick = onEdit) { Icon(Icons.Default.Edit, contentDescription = "Konto bearbeiten") }
     }
 }
 
@@ -653,62 +647,4 @@ private fun DepotMetric(label: String, value: String, color: Color) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = color)
     }
-}
-
-// ---- Manual booking / balance correction on offline accounts (#81 / #813) ------------------
-
-/** Parses "12,50" / "12.50" / "-3" into cents; null when invalid. */
-private fun parseSignedCents(text: String): Long? =
-    text.trim().replace(',', '.').toBigDecimalOrNull()?.movePointRight(2)?.toLong()
-
-@Composable
-private fun ManualBookingDialog(accounts: List<Account>, onDismiss: () -> Unit, onSave: (Booking) -> Unit) {
-    var accountId by remember { mutableStateOf(accounts.first().id) }
-    var correction by remember { mutableStateOf(false) }
-    var expense by remember { mutableStateOf(true) }
-    var amount by remember { mutableStateOf("") }
-    var counterparty by remember { mutableStateOf("") }
-    var purpose by remember { mutableStateOf("") }
-    val account = accounts.first { it.id == accountId }
-    val entered = parseSignedCents(amount)
-    // Correction: the entered figure is the new balance; the booking is the difference.
-    val cents = entered?.let { e ->
-        if (correction) e - account.balanceCents else if (expense) -kotlin.math.abs(e) else kotlin.math.abs(e)
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Manuelle Buchung / Saldokorrektur") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (accounts.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    accounts.forEach { a ->
-                        FilterChip(selected = a.id == accountId, onClick = { accountId = a.id }, label = { Text(a.name) })
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = !correction && expense, onClick = { correction = false; expense = true }, label = { Text("Ausgabe") })
-                    FilterChip(selected = !correction && !expense, onClick = { correction = false; expense = false }, label = { Text("Einnahme") })
-                    FilterChip(selected = correction, onClick = { correction = true }, label = { Text("Saldokorrektur") })
-                }
-                OutlinedTextField(amount, { amount = it },
-                    label = { Text(if (correction) "Neuer Saldo (€)" else "Betrag (€)") }, singleLine = true)
-                if (correction && cents != null) Text("Buchung: ${formatMoney(cents, account.currency)}",
-                    style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(counterparty, { counterparty = it }, label = { Text("Empfänger / Quelle") }, singleLine = true)
-                OutlinedTextField(purpose, { purpose = it }, label = { Text("Verwendungszweck") })
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = cents != null && cents != 0L, onClick = {
-                val today = LocalDate.now()
-                onSave(Booking(
-                    id = UUID.randomUUID().toString(), accountId = accountId, bookingDate = today,
-                    amountCents = cents ?: return@TextButton,
-                    counterparty = counterparty.ifBlank { if (correction) "Saldokorrektur" else "Barzahlung" },
-                    purpose = purpose, currency = account.currency,
-                ))
-            }) { Text("Speichern") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
-    )
 }

@@ -1,6 +1,6 @@
 ; Inno Setup script for the GiroCrab Windows installer.
 ; Built by scripts/package-windows.ps1:
-;   iscc /DAppVersion=0.7.5 /DSourceDir=<dir with girocrab.exe, notices, readme> /DOutputDir=<dir> girocrab.iss
+;   iscc /DAppVersion=0.7.5 /DSourceDir=<dir with both executables, notices, readme and license> /DOutputDir=<dir> girocrab.iss
 #ifndef AppVersion
   #error AppVersion is not defined (pass /DAppVersion=x.y.z)
 #endif
@@ -49,6 +49,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
 Source: "{#SourceDir}\girocrab.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\girocrab-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\README-Windows.txt"; DestDir: "{app}"; Flags: ignoreversion isreadme
 Source: "{#SourceDir}\VERSION.txt"; DestDir: "{app}"; Flags: ignoreversion

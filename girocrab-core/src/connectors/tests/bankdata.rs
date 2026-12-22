@@ -1,6 +1,7 @@
 //! Bank data fixtures (ADR 0009): standard cases and anonymised booking patterns
-//! of real banks, replayed through `store_fetch` into an empty vault and compared with a
-//! golden file. One folder per case under `tests/bankdata/` (`<bank>/<case>/`
+//! of real banks, replayed through `store_fetch` into a new vault (starter
+//! categories and rules) and compared with a golden file. One folder per case
+//! under `tests/bankdata/` (`<bank>/<case>/`
 //! or `standard/<area>/<case>/`):
 //! `case.json` (connector and the fetches in order) and `expected.json`.
 //!
@@ -24,7 +25,25 @@ struct Case {
     /// What the case shows and where it comes from (issue, bank, access path).
     #[allow(dead_code)]
     description: String,
+    /// Accounts already in the vault before the first fetch, on the case's
+    /// connection, e.g. from an import (#3304).
+    #[serde(default)]
+    start_accounts: Vec<StartAccount>,
     fetches: Vec<Fetch>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct StartAccount {
+    /// As stored, e.g. `moneymoney-db:1` for an account of the database import.
+    external_ref: String,
+    name: String,
+    /// `AccountKind::as_str`, e.g. "brokerage".
+    kind: String,
+    iban: String,
+    account_number: String,
+    currency: String,
+    balance_cents: i64,
 }
 
 #[derive(Deserialize, Default)]
@@ -188,6 +207,7 @@ fn run(case: Case) -> Expected {
     let conn = v
         .add_bank_connection(kind, String::new(), "login".into())
         .unwrap();
+    start(&v, conn, case.start_accounts);
     let after_fetch = case
         .fetches
         .into_iter()
@@ -197,6 +217,39 @@ fn run(case: Case) -> Expected {
         })
         .collect();
     Expected { after_fetch }
+}
+
+/// Stores the case's starting accounts on `conn`, before the first fetch.
+fn start(v: &Vault, conn: i64, accounts: Vec<StartAccount>) {
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO account_groups(name) VALUES ('Konten')",
+        [],
+    )
+    .unwrap();
+    for a in accounts {
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind, iban,
+                                  account_number, currency, balance_cents)
+             VALUES (?1, (SELECT id FROM account_groups WHERE name = 'Konten'), ?2, ?3, ?4,
+                     ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                conn,
+                a.external_ref,
+                a.name,
+                AccountKind::from_str(&a.kind).as_str(),
+                a.iban,
+                a.account_number,
+                if a.currency.is_empty() {
+                    "EUR".into()
+                } else {
+                    a.currency
+                },
+                a.balance_cents,
+            ],
+        )
+        .unwrap();
+    }
 }
 
 fn state(v: &Vault) -> State {

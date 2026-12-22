@@ -31,7 +31,7 @@ gleich anfühlen:
 4. **Positionen | Aktivitäten | Sparpläne** (nur Wertpapierdepots; ⌘1, ⌘2, ⌘3): eine sortierbare Positionstabelle
    (`DepotPositionsTable`), die Aktivitätenliste (`DepotActivitiesView`) bzw. die Sparpläne (`plansTab`: aus den
    Sparplan-Käufen der Aktivitäten erkannt (Text „Sparplan“ oder der englische Ereigniscode `savings_plan`), im Raster
-   von „Sparpläne & Perks“; `Vault.depot_savings_plans`). Es zählen nur Ausführungen in der Währung des Depots, es wird
+   von „Sparpläne & Investitionen“; `Vault.depot_savings_plans`). Es zählen nur Ausführungen in der Währung des Depots, es wird
    nichts umgerechnet; das Raster zeigt die Beträge in dieser Währung.
    Der Reiter hat einen eigenen Kopf (`DepotPlansChart` in `DepotPlansHeader.swift`) statt Wertverlauf und Kennzahlen:
    Name, Bank/Status und Depotwert wie sonst, darunter „… eingezahlt“ im Zeitraum, eine gedämpfte Zeile mit monatlicher
@@ -47,14 +47,16 @@ gleich anfühlen:
    Liste mit Rate und Anteil je aktivem Plan, gleiche Farben wie im Kopf) passen (12, 9 oder 6; schmal steht die Karte
    darunter, auf dem iPhone 4 Monate), zuerst die neuesten. Hat der Zeitraum mehr Monate, blättern Pfeile darin
    (`DepotPlans.page`), und die Zeile darüber nennt die gezeigten Monate und den Zeitraum („Juli 26 – Dez. 26 von
-   Jan. 25 – Dez. 26“); ein neuer Zeitraum beginnt wieder bei den neuesten. Anders als „Sparpläne & Perks“
-   (kontoübergreifend aus den Buchungen der Geldkonten, mit Perks) zeigt der Reiter nur dieses Depot, aus seinen
+   Jan. 25 – Dez. 26“); ein neuer Zeitraum beginnt wieder bei den neuesten. Anders als „Sparpläne & Investitionen“
+   (kontoübergreifend aus den Buchungen der Geldkonten) zeigt der Reiter nur dieses Depot, aus seinen
    Wertpapier-Aktivitäten. Eine Position mit Wertverlauf hat einen
    Diagramm-Knopf, der den Tageswert der Position zeigt (`PositionHistorySheet`); Positionen, die nicht mehr im
    Bestand sind, aber einen Verlauf haben, stehen eingeklappt unter „Verkaufte Positionen“.
-   Im Einzeldepot ist der Stift einer Wertpapierzeile ein Menü: „Klassifizierung bearbeiten“ und „Einstandskurs
+   Im Einzeldepot ist der Stift einer Wertpapierzeile ein Menü: „Stammdaten bearbeiten“ und „Einstandskurs
    bearbeiten …“ (auch im Kontextmenü, #1987). Der Dialog (`PurchasePriceSheet`) setzt den Einstandskurs pro Stück in
    Kontowährung, bei Anleihen in Prozent des Nennwerts; ein leeres Feld entfernt ihn. Ein Abruf ohne Einstandskurs (FinTS) behält ihn (#1812), ein Kurs der Bank hat Vorrang.
+   „Stammdaten bearbeiten“ (`AssetClassificationSheet`) hat für Wertpapiere mit ISIN das Feld „Tickersymbol“; das
+   Symbol steht in der Positionsliste hinter der ISIN, „Tickersymbol kopieren“ im Kontextmenü (`TickerCopyMenuItem`).
    Ein Crypto-Bestand (#1836, `CryptoHoldingsUI.swift`, angelegt über Ablage › „Neuer Crypto-Bestand …“) ist ein Depot
    ohne Bank: über der Tabelle stehen „Position hinzufügen …“ und „Kurse aktualisieren“, der Stift und das Kontextmenü
    jeder Zeile bieten „Position bearbeiten …“ und „Position löschen …“ (statt „Einstandskurs bearbeiten …“: der
@@ -71,13 +73,8 @@ gleich anfühlen:
 Der Seitenrahmen (`AssetAccountFrame`) gibt die Slots vor (Kopf, Kennzahlen, Analyse, Inhalt) und entscheidet
 anhand der verfügbaren Breite zwischen breitem und kompaktem Layout – nicht anhand der Plattform.
 
-**Farbgebung (macOS, wie die Buchungsliste, `docs/BUCHUNGSLISTE_UI.md` › Kopfbereich):** Kopf, Kennzahlen und
-Zusammensetzung von Depot und Sachwerte-Konto liegen auf dem farbigen Kopfband (`.headerBand()`, Farbstil bzw. die
-Farbe aus dem Paletten-Symbol rechts in der Fußzeile des Kopfs; dieselbe Einstellung wie in der Buchungsliste). Der
-Kopf liegt flach auf dem Band; Kennzahlen und Zusammensetzung sind ein leichter Schleier im Ton des Bands
-(`bandCardSurface`), keine deckenden Karten. Texte auf dem Band nehmen die kontrastreichen Band-Farben (`BandText`),
-der Wertverlauf ist auf dunklem Band weiß. Darunter folgt der graue Fenstergrund (`Theme.systemBackground`) mit der
-Tabelle. Tabellenzeilen (Positionen, verkaufte Positionen, Aktivitäten, Depotliste in `Vermögen › Wertpapiere`)
+**Kopf (macOS):** Name, Wert und eine Zusatzzeile stehen auf dem Kopfband (`docs/KOPFBAND_UI.md`). Untertitel, Hinweise, Wertverlauf,
+Zeitraum, Kennzahlen und Zusammensetzung liegen darunter auf dem neutralen Seitengrund. Ohne Wertverlauf wandert die Zeitraumwahl in die Fußzeile des Kopfs. Der Farbstil (Schiefer oder Graphit, jeweils Akzent oder Dezent) unter Einstellungen › Darstellung färbt das Band. Darunter folgt der graue Fenstergrund (`Theme.systemBackground`) mit der Tabelle. Tabellenzeilen (Positionen, verkaufte Positionen, Aktivitäten, Depotliste in `Vermögen › Wertpapiere`)
 wechseln zwischen `Theme.row` und `Theme.rowAlternate`; Spaltenkopf und Summenzeile liegen im Tagesband
 (`Theme.dayBand`). iPhone/iPad: kein Kopfband, die Zeilenfarben gelten.
 
@@ -191,6 +188,19 @@ Regel für plattformübergreifende Änderungen: iOS-Anpassungen dürfen auf macO
 Funktionen verstecken noch Touch-Abstände einführen. Entscheidungen laufen über die **verfügbare Breite**
 (`wide`-Schwellen mal `textScale`), nur Interaktionen (Hover vs. Tippen, Menü vs. Segment) über `#if os(...)`.
 
+## Depot-Ordner: Diagramm im Kopfbereich (`DepotGroupChart`)
+
+Enthält ein Ordner, eine Bank oder eine eigene Gruppe nur Wertpapierdepots, zeigt der Kopfbereich den
+Wertverlauf der Depots (`Vault.depotValueHistory`), nicht den aus Buchungen zurückgerechneten Saldo (der ist
+bei Depots ohne Buchungen flach: ein Balken, ein Punkt). Der Zeitraum des Menüs schneidet die Punkte zu wie in
+der Depotansicht (`depotPeriodRange`).
+
+- **Linie:** die Treppenlinie von `DepotValueChart` (Teilsummen gestrichelt).
+- **Balken:** je Tag gilt der letzte bekannte Wert bis zur nächsten Bewertung (`DepotGroupChart.dailyValues`);
+  ein Balken ist der Durchschnitt seiner Tage, die Balkenbreite wählt das Menü daneben.
+- **Kein Kreis:** Depots haben keine Ausgaben zum Aufteilen; Knopfleiste und Rechtsklick-Menü bieten nur Linie
+  und Balken. Eine gespeicherte Einstellung „Kreis“ zeigt hier die Linie und bleibt für die anderen Ansichten.
+
 ## Datenlage (`DepotHistoryCoverageSheet`)
 
 Sheet „Datenlage …“ (nur macOS, ein Diagnosewerkzeug für den Desktop; `.capturableSheet`), erreichbar über die Aktionszeile des Depotkopfs (`DepotDetailView`) und über den
@@ -203,6 +213,19 @@ die Ansicht rechnet nichts nach. Depot- und Positionsnamen sind `.sensitive()`. 
 `model.vaultOffMain` (`DepotHistoryCoverageModel`). Bei einem Krypto-Depot mit Lücken bietet der Depotabschnitt „Fehlende Kurse nachladen“ (lädt die echten Tageskurse der Lücken nach; der Depotwert dieser Tage ist
 Tageskurs × heutige Menge, ein Näherungswert, `Vault::backfill_crypto_history`); die Tage erscheinen als eigene Zeile „Berechnet“. Prüfen: `--demo-seed --select "Krypto-Depot" --demo-sheet datenlage` bzw.
 `--view vermoegen-wertpapiere --demo-sheet datenlage-vermoegen`.
+
+## Depot-Ordner (`DepotFolderOverview`)
+
+Ein Ordner, eine Bank oder eine eigene Gruppe, die nur Wertpapierdepots enthält, hat kaum Buchungen.
+Statt der leeren Buchungsliste zeigt die Ansicht dort:
+
+- **Eine Karte je Depot:** Name, Bank, aktueller Wert mit Stand-Datum und die Wertänderung im
+  gewählten Zeitraum (erste bis letzte Bewertung darin, `DepotValueHistory.change`). Ein Klick öffnet das Depot.
+- **Die Positionen aller Depots** in einer Tabelle (`WealthSecuritiesTable`, dieselbe wie unter Vermögen):
+  ein Wertpapier in mehreren Depots ist eine Zeile.
+
+Vorhandene Buchungen stehen weiter darunter; „Keine Buchungen“ erscheint dort nicht. Gemischte Ordner
+(Giro- und Depotkonten) bleiben unverändert.
 
 ## Regeln für Änderungen
 

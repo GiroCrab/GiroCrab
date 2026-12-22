@@ -3,11 +3,7 @@ package de.girocrab.app.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.net.Uri
-import android.provider.OpenableColumns
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CircleShape
@@ -29,10 +25,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -51,10 +47,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -132,12 +130,29 @@ fun BookingDetailSheet(
     state: AppUiState,
     vm: AppViewModel,
     onDismiss: () -> Unit,
+    onEditManualBooking: ((Booking) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val ctx = LocalContext.current
     val masked = state.privacyMode
     val account = state.data.accounts.firstOrNull { it.id == booking.accountId }
     val sepa = remember(booking.purpose) { parseSepaFields(booking.purpose) }
+    // #3148: eine Kategorie auf einer Splitbuchung entfernt die Teile. Erst nachfragen.
+    var pendingSplitCategory by remember(booking.id) { mutableStateOf<PendingSplitCategory?>(null) }
+    // 4.5a: Gegenpartei/Verwendungszweck korrigieren (iOS `TextEditButton`).
+    var textEditing by remember(booking.id) { mutableStateOf(false) }
+    var draftCounterparty by remember(booking.id) { mutableStateOf(booking.counterparty) }
+    var draftPurpose by remember(booking.id) { mutableStateOf(booking.purpose) }
+    // 4.5b: Bearbeiten/Löschen nur für Offline-Konten, nicht archiviert (iOS `isManuallyEditable`).
+    var confirmDelete by remember(booking.id) { mutableStateOf(false) }
+    val manuallyEditable = vm.isManuallyEditable(booking)
+    val chooseCategory: (String?) -> Unit = { id ->
+        // Die Sheet-Buchung ist der Ursprungsstand; nach dem Speichern einer Aufteilung steht
+        // der aktuelle Stand im ViewModel (#3471 review).
+        val current = state.data.bookings.firstOrNull { it.id == booking.id } ?: booking
+        if (current.splits.isEmpty()) vm.setCategory(booking.id, id)
+        else pendingSplitCategory = PendingSplitCategory(id)
+    }
 
     // #2211: the core says whether and why a booking is a transfer. The sheet renders that
     // cause and only resolves the account *name* for display — it no longer decides anything.
@@ -186,14 +201,14 @@ fun BookingDetailSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        if (masked) "•" else booking.counterparty.trim().take(1).uppercase().ifBlank { "?" },
+                        if (masked) "•" else bookingInitial(booking),
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
             Column {
                 Text(
-                    if (masked) "••••••" else booking.counterparty.ifBlank { "Unbekannt" },
+                    if (masked) "••••••" else bookingDetailTitle(booking),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -212,7 +227,7 @@ fun BookingDetailSheet(
             }
             }
 
-            // Geprüft + Wiederkehrend (#253)
+            // Geprüft
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = booking.checked,
@@ -221,8 +236,40 @@ fun BookingDetailSheet(
                     leadingIcon = { Icon(Icons.Filled.Check, null, Modifier.size(16.dp)) },
                 )
             }
-            RecurringSection(booking.id)
-
+            if (manuallyEditable) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onEditManualBooking?.invoke(booking) },
+                        enabled = onEditManualBooking != null,
+                    ) {
+                        Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Buchung bearbeiten")
+                    }
+                    OutlinedButton(onClick = { confirmDelete = true }) {
+                        Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Löschen")
+                    }
+                }
+                if (confirmDelete) {
+                    AlertDialog(
+                        onDismissRequest = { confirmDelete = false },
+                        title = { Text("Buchung löschen?") },
+                        text = { Text("Die Buchung wird gelöscht; der Kontosaldo wird neu berechnet.") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                confirmDelete = false
+                                vm.deleteManualBooking(booking.id)
+                                onDismiss()
+                            }) { Text("Löschen") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmDelete = false }) { Text("Abbrechen") }
+                        },
+                    )
+                }
+            }
             transferCause?.let { cause ->
                 TransferBanner(
                     cause = cause,
@@ -263,6 +310,9 @@ fun BookingDetailSheet(
                     DetailRow("Buchungsdatum", booking.bookingDate.format(LongDate))
                     DetailRow("Valuta", booking.valueDate.format(LongDate))
                     DetailRow("Buchungsart", if (booking.amountCents >= 0) "Gutschrift" else "Lastschrift / Zahlung")
+                    if (booking.counterparty.isNotBlank() && booking.counterparty != bookingDetailTitle(booking)) {
+                        DetailRow("Gegenpartei", booking.counterparty, masked)
+                    }
                     (sepa.endToEnd ?: booking.reference)?.let { DetailRow("End-to-End-Referenz", it, masked) }
                     sepa.mandate?.let { DetailRow("Mandatsreferenz", it, masked) }
                     sepa.creditorId?.let { DetailRow("Gläubiger-ID", it, masked) }
@@ -270,22 +320,52 @@ fun BookingDetailSheet(
             }
 
             Column {
-                Text("Verwendungszweck", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Verwendungszweck",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    IconButton(onClick = {
+                        draftCounterparty = booking.counterparty
+                        draftPurpose = booking.purpose
+                        textEditing = true
+                    }) {
+                        Icon(Icons.Filled.Edit, contentDescription = "Text bearbeiten")
+                    }
+                }
                 Text(
                     if (masked) "••••••••••••" else sepa.purpose.ifBlank { "–" },
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
 
+            // iOS `RawDataCard` (BookingDetailView.swift): der Buchungstext ist eine zusätzliche
+            // lesende Zeile, nie ein eigenes Eingabefeld — korrigiert werden Gegenpartei und Zweck.
+            if (booking.bookingText.isNotBlank()) {
+                Column {
+                    Text(
+                        "Buchungstext",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        if (masked) "••••••••••••" else booking.bookingText,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+
             HorizontalDivider()
 
-            CategorySuggestion(booking, state) { vm.setCategory(booking.id, it) }
+            CategorySuggestion(booking, state, chooseCategory)
 
             CategorySelector(
                 categories = state.data.categories,
                 selectedId = booking.categoryId,
                 byRule = booking.categoryByRule,
-                onSelect = { vm.setCategory(booking.id, it) },
+                onSelect = chooseCategory,
             )
 
             TagSection(
@@ -295,73 +375,97 @@ fun BookingDetailSheet(
             )
 
             NoteField(booking = booking, onSave = { vm.setNote(booking.id, it) })
+            pendingSplitCategory?.let { pending ->
+                AlertDialog(
+                    onDismissRequest = { pendingSplitCategory = null },
+                    title = { Text("Aufteilung entfernen?") },
+                    text = {
+                        Text(
+                            "Diese Buchung ist aufgeteilt. Eine Kategorie zu setzen löscht alle " +
+                                "Teile und speichert die Kategorie für die ganze Buchung.",
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            vm.setCategory(booking.id, pending.id)
+                            pendingSplitCategory = null
+                        }) { Text("Kategorie setzen") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pendingSplitCategory = null }) { Text("Abbrechen") }
+                    },
+                )
+            }
 
-            DocumentSection(bookingId = booking.id)
+            if (textEditing) {
+                AlertDialog(
+                    onDismissRequest = { textEditing = false },
+                    title = { Text("Text bearbeiten") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Gegenpartei",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = if (masked) "••••••" else draftCounterparty,
+                                onValueChange = { if (!masked) draftCounterparty = it },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                "Verwendungszweck",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = if (masked) "••••••" else draftPurpose,
+                                onValueChange = { if (!masked) draftPurpose = it },
+                                minLines = 3,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            vm.updateTransactionText(booking.id, draftCounterparty, draftPurpose)
+                            textEditing = false
+                        }) { Text("Speichern") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { textEditing = false }) { Text("Abbrechen") }
+                    },
+                )
+            }
 
             HorizontalDivider()
 
-            SplitEditor(
-                booking = booking,
-                categories = state.data.categories,
-                masked = masked,
-                onSave = { vm.setSplits(booking.id, it) },
-            )
+            // Nach dem Ersetzen einer Aufteilung müssen die gemerkten Entwurfszeilen weg;
+            // sonst speichert ein weiterer Tap gelöschte UUIDs (#3471 review).
+            key(booking.splits.size) {
+                SplitEditor(
+                    booking = booking,
+                    categories = state.data.categories,
+                    masked = masked,
+                    onSave = { vm.setSplits(booking.id, it) },
+                )
+            }
 
             Spacer(Modifier.size(16.dp))
         }
     }
 }
 
-/** #253: recurrence marker (UI state only; interval + "auf 12 Monate umlegen"). */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun RecurringSection(bookingId: String) {
-    var interval by rememberSaveable(bookingId) { mutableStateOf<String?>(null) }
-    var spread by rememberSaveable(bookingId) { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        SectionLabel("Wiederkehrend")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Monatlich", "Vierteljährlich", "Jährlich").forEach { l ->
-                FilterChip(
-                    selected = interval == l,
-                    onClick = { interval = if (interval == l) null else l; if (interval == null) spread = false },
-                    label = { Text(l) },
-                )
-            }
-        }
-        if (interval != null) {
-            FilterChip(
-                selected = spread,
-                onClick = { spread = !spread },
-                label = { Text("Auf 12 Monate umlegen") },
-            )
-        }
-    }
-}
-
-/** #832: suggest a category from earlier bookings of the same merchant / similar text. */
+/** #664/#832: category suggestion from core history (`suggest_categories`), 1-tap apply. */
 @Composable
 private fun CategorySuggestion(booking: Booking, state: AppUiState, onApply: (String) -> Unit) {
-    if (booking.categoryId != null) return
-    val all = state.data.bookings
-    val cp = booking.counterparty.trim().lowercase()
-    val sameMerchant = if (cp.isEmpty()) emptyList() else
-        all.filter { it.id != booking.id && it.categoryId != null && it.counterparty.trim().lowercase() == cp }
-    val (pool, reason) = if (sameMerchant.isNotEmpty()) {
-        sameMerchant to "Wie ${sameMerchant.size} frühere Buchungen dieses Händlers"
-    } else {
-        val words = booking.purpose.lowercase().split(Regex("\\W+")).filter { it.length >= 4 }.toSet()
-        val similar = if (words.isEmpty()) emptyList() else all.filter { o ->
-            o.id != booking.id && o.categoryId != null &&
-                o.purpose.lowercase().split(Regex("\\W+")).any { it in words }
-        }
-        similar to "Wie ${similar.size} Buchungen mit ähnlichem Text"
-    }
-    val best = pool.groupingBy { it.categoryId!! }.eachCount().maxByOrNull { it.value }?.key ?: return
-    val name = state.data.categories.firstOrNull { it.id == best }?.name ?: return
+    if (booking.categoryId != null || booking.splits.isNotEmpty()) return
+    val suggestion = state.categorySuggestions[booking.id] ?: return
+    val name = state.data.categories.firstOrNull { it.id == suggestion.categoryId }?.name ?: return
     Column {
-        AssistChip(onClick = { onApply(best) }, label = { Text("⟲ Vorschlag übernehmen: $name") })
-        Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        AssistChip(onClick = { onApply(suggestion.categoryId) }, label = { Text("⟲ Vorschlag übernehmen: $name") })
+        Text(suggestion.reasonText(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -408,6 +512,8 @@ private fun DetailRow(label: String, value: String, masked: Boolean = false) {
 private fun SectionLabel(text: String) {
     Text(text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
 }
+
+private data class PendingSplitCategory(val id: String?)
 
 @Composable
 private fun CategorySelector(
@@ -505,66 +611,6 @@ private fun NoteField(booking: Booking, onSave: (String) -> Unit) {
             minLines = 2,
             placeholder = { Text("Notiz hinzufügen …") },
         )
-    }
-}
-
-@Composable
-private fun DocumentSection(bookingId: String) {
-    val ctx = LocalContext.current
-    val docs = remember(bookingId) { mutableStateListOf<Pair<Uri, String>>() }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            runCatching {
-                ctx.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            val name = ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (i >= 0 && c.moveToFirst()) c.getString(i) else null
-            } ?: uri.lastPathSegment ?: "Beleg"
-            docs.add(uri to name)
-        }
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        SectionLabel("Belege")
-        docs.forEach { (uri, name) ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(
-                    onClick = {
-                        val i = android.content.Intent(android.content.Intent.ACTION_VIEW)
-                            .setData(uri)
-                            .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        runCatching { ctx.startActivity(i) }
-                    },
-                    modifier = Modifier.weight(1f),
-                ) { Icon(Icons.Filled.AttachFile, null); Spacer(Modifier.size(6.dp)); Text(name, maxLines = 1) }
-                IconButton(onClick = { docs.remove(uri to name) }) {
-                    Icon(Icons.Filled.Delete, contentDescription = "Beleg entfernen")
-                }
-            }
-        }
-        OutlinedButton(onClick = { picker.launch(arrayOf("application/pdf", "image/*")) }) {
-            Icon(Icons.Filled.Add, null)
-            Spacer(Modifier.size(6.dp))
-            Text("Beleg hinzufügen")
-        }
-        var link by remember { mutableStateOf("") }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = link,
-                onValueChange = { link = it },
-                singleLine = true,
-                label = { Text("Link (z. B. paperless-ngx)") },
-                modifier = Modifier.weight(1f),
-            )
-            IconButton(
-                enabled = link.startsWith("http"),
-                onClick = {
-                    val u = Uri.parse(link.trim())
-                    docs.add(u to (u.host ?: "Link"))
-                    link = ""
-                },
-            ) { Icon(Icons.Filled.Add, contentDescription = "Link hinzufügen") }
-        }
     }
 }
 

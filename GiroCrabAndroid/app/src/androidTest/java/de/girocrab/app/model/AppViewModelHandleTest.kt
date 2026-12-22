@@ -18,6 +18,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
+import uniffi.girocrab_core.Category as CoreCategory
+import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
+import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 
 /**
  * The vault handle now lives for the unlocked session (#1880), the way the Apple client keeps it.
@@ -102,12 +106,49 @@ class AppViewModelHandleTest {
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = notWired("setTransactionCategory")
         override fun updateTransactionNote(bookingId: Long, note: String) = notWired("updateTransactionNote")
         override fun setTransactionChecked(bookingId: Long, checked: Boolean) = notWired("setTransactionChecked")
+        override fun updateTransactionText(bookingId: Long, counterparty: String, purpose: String) =
+            notWired("updateTransactionText")
+        override fun setCheckedForIds(ids: List<Long>, checked: Boolean) = notWired("setCheckedForIds")
+        override fun setCheckedForFilter(
+            filter: uniffi.girocrab_core.BookingFilter,
+            checked: Boolean,
+        ): List<Long> = notWired("setCheckedForFilter")
         override fun setBookingTags(bookingId: Long, tagIds: List<Long>) = notWired("setBookingTags")
         override fun createTag(name: String, colorHex: String) = notWired("createTag")
         override fun deleteTag(tagId: Long) = notWired("deleteTag")
         override fun createCategory(name: String, parentId: Long?, sfSymbol: String, colorHex: String): Long =
             notWired("createCategory")
         override fun deleteCategory(categoryId: Long) = notWired("deleteCategory")
+
+        // 3.4 (#3148): die Auswertung hat ihren eigenen Test (`AppViewModelWriteTest`).
+        override fun cashflowByPeriod(
+            granularity: CorePeriodGranularity,
+            count: Int,
+            accountIds: List<Long>?,
+            respectInTotal: Boolean,
+        ): List<CorePeriodCashflow> = notWired("cashflowByPeriod")
+
+        override fun listCategoriesFilteredAmount(
+            dateFrom: String?,
+            dateTo: String?,
+            accountIds: List<Long>,
+            checked: Boolean?,
+            direction: CoreBookingDirection,
+            amountMinCents: Long?,
+            amountMaxCents: Long?,
+            tagIds: List<Long>,
+            untaggedOnly: Boolean,
+        ): List<CoreCategory> = notWired("listCategoriesFilteredAmount")
+
+        override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = notWired("setCategoryBudget")
+
+        // 3.4 (#3148): Budgetfortschritt und KPI-Shares haben ihren Test in AppViewModelWriteTest.
+        override fun listCategoryBudgetProgress(
+            year: Int,
+            month: Int,
+        ): List<de.girocrab.app.model.CoreCategoryBudgetProgress> = emptyList()
+
+        override fun bookingKpiShares(ids: List<Long>): List<de.girocrab.app.model.CoreKpiShare> = emptyList()
 
         private fun notWired(member: String): Nothing = throw UnsupportedOperationException(member)
     }

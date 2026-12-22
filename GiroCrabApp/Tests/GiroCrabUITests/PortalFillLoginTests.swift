@@ -7,7 +7,8 @@ import WebKit
 /// Real WebKit, local HTML with a fictional host as base URL, ephemeral storage, no network.
 @MainActor
 final class PortalFillLoginTests: XCTestCase {
-    private func fill(existingUser: String, user: String = "fiktiv") async throws -> (Bool, String, String) {
+    private func withBrowser<T>(html: String, path: String = "/login",
+                                action: @MainActor (PortalBrowser) async throws -> T) async throws -> T {
         _ = NSApplication.shared
         let browser = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(["portal.example"]),
             captureTraffic: false, websiteDataStore: .nonPersistent())
@@ -23,26 +24,30 @@ final class PortalFillLoginTests: XCTestCase {
             window.contentView = nil
             window.close()
         }
-        let html = """
-        <html><body><script>window.fixtureReady=true;</script>
-        <form><input id="user" name="username" value="\(existingUser)"><input id="pw" type="password"></form>
-        </body></html>
-        """
-        browser.webView.loadHTMLString(html, baseURL: URL(string: "https://portal.example/login")!)
+        browser.webView.loadHTMLString("<html><body><script>window.fixtureReady=true;</script>" + html + "</body></html>",
+                                       baseURL: URL(string: "https://portal.example" + path)!)
         var loaded = false
         for _ in 0..<200 {
             if (try? await browser.webView.evaluateJavaScript("window.fixtureReady") as? Bool) == true,
-               !browser.webView.isLoading { loaded = true; break }
+               !browser.webView.isLoading, browser.currentURL?.path == path { loaded = true; break }
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertTrue(loaded)
-        if !presetPassword.isEmpty {
-            _ = try await browser.webView.evaluateJavaScript("document.getElementById('pw').value = '\(presetPassword)'")
+        return try await action(browser)
+    }
+
+    private func fill(existingUser: String, user: String = "fiktiv") async throws -> (Bool, String, String) {
+        try await withBrowser(html: """
+        <form><input id="user" name="username" value="\(existingUser)"><input id="pw" type="password"></form>
+        """) { browser in
+            if !presetPassword.isEmpty {
+                _ = try await browser.webView.evaluateJavaScript("document.getElementById('pw').value = '\(presetPassword)'")
+            }
+            let result = await browser.fillLogin(user: user, password: "fiktiv-pw", onlyHost: onlyHost)
+            let u = try await browser.webView.evaluateJavaScript("document.getElementById('user').value") as? String ?? ""
+            let p = try await browser.webView.evaluateJavaScript("document.getElementById('pw').value") as? String ?? ""
+            return (result, u, p)
         }
-        let result = await browser.fillLogin(user: user, password: "fiktiv-pw", onlyHost: onlyHost)
-        let u = try await browser.webView.evaluateJavaScript("document.getElementById('user').value") as? String ?? ""
-        let p = try await browser.webView.evaluateJavaScript("document.getElementById('pw').value") as? String ?? ""
-        return (result, u, p)
     }
 
     private var onlyHost: String?
@@ -95,6 +100,125 @@ final class PortalFillLoginTests: XCTestCase {
         XCTAssertTrue(ok)
         XCTAssertEqual(user, "fiktiv")
         XCTAssertEqual(pw, "selbst-getippt")
+    }
+
+    func testPasswordAppearingAfterUsernameIsFilledOnNextPoll() async throws {
+        try await withBrowser(html: """
+        <form><input id="user" autocomplete="username"><input id="pw" type="password" hidden></form>
+        """) { browser in
+            let first = await browser.fillLogin(user: "fiktiv", password: "fiktiv-pw", usernameFirst: true)
+            XCTAssertFalse(first)
+            let user = try await browser.webView.evaluateJavaScript("document.getElementById('user').value") as? String
+            XCTAssertEqual(user, "fiktiv")
+            _ = try await browser.webView.evaluateJavaScript("document.getElementById('pw').hidden = false")
+            let second = await browser.fillLogin(user: "fiktiv", password: "fiktiv-pw", usernameFirst: true)
+            XCTAssertTrue(second)
+            let password = try await browser.webView.evaluateJavaScript("document.getElementById('pw').value") as? String
+            XCTAssertEqual(password, "fiktiv-pw")
+        }
+    }
+
+    func testLoginFormAfterSessionExpiryOnSameURL() async throws {
+        try await withBrowser(html: "<main>Übersicht</main>", path: "/transactions") { browser in
+            XCTAssertFalse(browser.onLoginPage)
+            var attempt = PortalWebSheet.StoredLoginAttempt()
+            attempt.finished = true
+            let before = await browser.hasLoginForm()
+            XCTAssertEqual(before, false)
+            XCTAssertFalse(attempt.shouldFill(loginPage: before == true, settled: before != nil))
+            _ = try await browser.webView.evaluateJavaScript("""
+            document.body.innerHTML = '<form><input name="username"><input id="pw" type="password" hidden></form>';
+            """)
+            let wrongHost = await browser.hasLoginForm(onlyHost: "other.example")
+            XCTAssertEqual(wrongHost, false)
+            let rejected = await browser.fillLogin(user: "fiktiv", password: "fiktiv-pw",
+                                                   onlyHost: "other.example", requireLoginForm: true)
+            XCTAssertFalse(rejected)
+            let after = await browser.hasLoginForm(onlyHost: "portal.example")
+            XCTAssertEqual(after, true)
+            XCTAssertTrue(attempt.shouldFill(loginPage: after == true, settled: after != nil))
+            attempt.finished = await browser.fillLogin(user: "fiktiv", password: "fiktiv-pw",
+                                                       usernameFirst: true, requireLoginForm: true)
+            XCTAssertFalse(attempt.finished)
+            _ = try await browser.webView.evaluateJavaScript("document.getElementById('pw').hidden = false")
+            XCTAssertTrue(attempt.shouldFill(loginPage: true, settled: true))
+            attempt.finished = await browser.fillLogin(user: "fiktiv", password: "fiktiv-pw",
+                                                       usernameFirst: true, requireLoginForm: true)
+            XCTAssertTrue(attempt.finished)
+            XCTAssertFalse(attempt.shouldFill(loginPage: true, settled: true))
+            let password = try await browser.webView.evaluateJavaScript("document.getElementById('pw').value") as? String
+            XCTAssertEqual(password, "fiktiv-pw")
+        }
+    }
+
+    private func segmentedCode(email: String = "max@example.com", label: String = "Zugangscode",
+                               attribute: String = "", preset: String = "") -> String {
+        "<h2>Hallo \(email)</h2><button>Bearbeiten</button><form onsubmit='window.submitted=true; return false'>"
+            + "<label>\(label)</label><input type='tel' maxlength='1' value='\(preset)' \(attribute)>"
+            + String(repeating: "<input type='tel' maxlength='1' \(attribute)>", count: 3)
+            + "<a href='#forgot'>Zugangscode vergessen?</a><button type='submit'>Login</button></form>"
+    }
+
+    private func fillSegmentedCode(html: String, path: String = "/login",
+                                   entry: String = "https://portal.example/login") async throws -> (Bool, [String], Bool) {
+        try await withBrowser(html: html, path: path) { browser in
+            let filled = await browser.fillLogin(user: "max@example.com", password: "0123",
+                usernameFirst: true, codeEntryURL: URL(string: entry))
+            let values = try await browser.webView.evaluateJavaScript(
+                "Array.from(document.querySelectorAll('input[type=tel]')).map(i => i.value)") as? [String] ?? []
+            let submitted = try await browser.webView.evaluateJavaScript("window.submitted === true") as? Bool ?? false
+            return (filled, values, submitted)
+        }
+    }
+
+    func testAmazonVisaSegmentedAccessCodeFillsWithoutSubmitting() async throws {
+        let (filled, digits, submitted) = try await fillSegmentedCode(html: segmentedCode())
+        XCTAssertTrue(filled)
+        XCTAssertEqual(digits, ["0", "1", "2", "3"])
+        XCTAssertFalse(submitted)
+    }
+
+    func testSegmentedAccessCodeAcceptsCaseInsensitiveEmail() async throws {
+        for email in ["MAX@example.com", "max@EXAMPLE.COM", "Max@Example.COM"] {
+            let (filled, digits, submitted) = try await fillSegmentedCode(html: segmentedCode(email: email))
+            XCTAssertTrue(filled)
+            XCTAssertEqual(digits, ["0", "1", "2", "3"])
+            XCTAssertFalse(submitted)
+        }
+    }
+
+    func testSegmentedAccessCodeNeverFillsUnverifiedAccountOr2FA() async throws {
+        for html in [segmentedCode(email: "other@example.com"),
+                     segmentedCode(email: "max@other.example"),
+                     segmentedCode(email: "max+other@example.com"),
+                     segmentedCode(label: "Einmalcode"),
+                     segmentedCode(label: "Code"),
+                     segmentedCode(attribute: "autocomplete='one-time-code'"),
+                     segmentedCode(email: "not-an-email"),
+                     segmentedCode() + "<p>SMS-Code</p>"] {
+            let (_, digits, submitted) = try await fillSegmentedCode(html: html)
+            XCTAssertEqual(digits, ["", "", "", ""])
+            XCTAssertFalse(submitted)
+        }
+        let (_, wrongPath, _) = try await fillSegmentedCode(html: segmentedCode(), path: "/transactions")
+        XCTAssertEqual(wrongPath, ["", "", "", ""])
+        let (_, wrongHost, _) = try await fillSegmentedCode(html: segmentedCode(), entry: "https://other.example/login")
+        XCTAssertEqual(wrongHost, ["", "", "", ""])
+        let (_, partial, _) = try await fillSegmentedCode(html: segmentedCode(preset: "9"))
+        XCTAssertEqual(partial, ["9", "", "", ""])
+    }
+
+    func testDOMOnlyLoginDoesNotFillPasswordChangeForm() async throws {
+        try await withBrowser(html: """
+        <form><input name="username"><input id="pw" type="password" autocomplete="new-password"></form>
+        """, path: "/settings") { browser in
+            let detected = await browser.hasLoginForm()
+            XCTAssertEqual(detected, false)
+            let filled = await browser.fillLogin(user: "fiktiv", password: "fiktiv-pw", requireLoginForm: true)
+            XCTAssertFalse(filled)
+            let password = try await browser.webView.evaluateJavaScript("document.getElementById('pw').value") as? String
+            XCTAssertEqual(password, "")
+        }
     }
 }
 #endif

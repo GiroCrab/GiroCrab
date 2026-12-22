@@ -7,6 +7,12 @@ name: Nightly
 # Windows (#1778) is the exception: updates.rs reads the GitHub releases API, so each night gets a VERSIONED
 # pre-release vX.Y.Z-nightly.YYYYMMDD with the installer attached, never a rolling tag. X.Y.Z = last stable/beta
 # tag + 1 patch: newer than that baseline for the updater, older than the next beta/stable of X.Y.Z.
+# The Android alpha APK built from main is attached to that same pre-release as
+# GiroCrab-Android-nightly.apk (debug-signed, manual download only — no Android updater reads it).
+# Builds and publishing are separate jobs: `publish` creates the release once the Windows build
+# succeeded, so the Windows assets of a tag come from one commit and its guard compares against that
+# commit. The APK is attached only when its own build succeeded: the Windows nightly is the updater's
+# channel, an Android failure (NDK, sdkmanager, Gradle) must not withhold it from users.
 
 on:
   workflow_dispatch:
@@ -26,16 +32,49 @@ permissions:
   contents: read
 
 jobs:
+  version:
+    # One tag and one commit for the whole run: computed once, so a run crossing midnight cannot
+    # stamp one product with today's date and the other with tomorrow's, and every build job
+    # checks out the commit the tag will point at.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      sha: ${{ steps.ver.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Nightly version from the last release tag
+        id: ver
+        shell: bash
+        run: |
+          LAST="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-nightly.*' HEAD)" \
+            || { echo "error: no previous v* tag" >&2; exit 1; }
+          [[ "${LAST#v}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] \
+            || { echo "error: unexpected tag $LAST" >&2; exit 1; }
+          # Next patch: updates.rs ranks X.Y.Z-nightly below X.Y.Z and X.Y.Z-beta.N; the Android
+          # APK carries the same tag as its versionName.
+          NEXT="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+          echo "tag=v${NEXT}-nightly.$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   macos:
+    needs: version
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ needs.version.outputs.sha }}
           persist-credentials: false
       - run: rustup toolchain install  # version: rust-toolchain.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # read-only: keeps the 10 GB quota for the caches PRs use
+          save-if: false
       - name: Build app bundle (ad-hoc signed)
         run: ./package-macos-app.sh
       - name: Launch smoke test
@@ -52,72 +91,301 @@ jobs:
           retention-days: 14
 
   windows:
-    # One pre-release per UTC day; a re-run on the same day replaces its assets.
+    needs: version
     runs-on: windows-latest
     timeout-minutes: 60
-    # Same-day runs share a tag: publish one after the other so all assets come from one build.
-    concurrency:
-      group: nightly-windows-release
-      cancel-in-progress: false
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
-          fetch-depth: 0
+          ref: ${{ needs.version.outputs.sha }}
           persist-credentials: false
-      - name: Nightly version from the last release tag
-        id: ver
-        shell: bash
-        run: |
-          LAST="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-nightly.*' HEAD)" \
-            || { echo "error: no previous v* tag" >&2; exit 1; }
-          [[ "${LAST#v}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] \
-            || { echo "error: unexpected tag $LAST" >&2; exit 1; }
-          # Next patch: updates.rs ranks X.Y.Z-nightly below X.Y.Z and X.Y.Z-beta.N.
-          NEXT="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
-          echo "tag=v${NEXT}-nightly.$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
-      - run: scripts/set-windows-version.sh "${{ steps.ver.outputs.tag }}"
+      - run: scripts/set-windows-version.sh "${{ needs.version.outputs.tag }}"
         shell: bash
       - run: rustup toolchain install  # version: rust-toolchain.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: GiroCrabWindows
+          # read-only: keeps the 10 GB quota for the caches PRs use
+          save-if: false
       - run: cargo build --release --locked --manifest-path GiroCrabWindows/Cargo.toml
       - name: Package installer
         shell: pwsh
         env:
-          TAG_NAME: ${{ steps.ver.outputs.tag }}
+          TAG_NAME: ${{ needs.version.outputs.tag }}
         run: ./scripts/package-windows.ps1 -Version "$env:TAG_NAME"
+      - name: Upload nightly packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: girocrab-windows-nightly
+          path: |
+            dist/girocrab-windows-x86_64.zip
+            dist/girocrab-windows-x86_64-setup.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  android:
+    # Same build as android.yml's `android-apk`, with the nightly tag as versionName. CI has no
+    # release keystore, so the APK is debug-signed (alpha, see #2349) and only offered for manual
+    # download.
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # Pinned so a runner-image update cannot change what the APK is built with (same as android.yml).
+      NDK_VERSION: '27.2.12479018'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: versionCode is the commit count (strictly increasing).
+          ref: ${{ needs.version.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # versionName is the nightly tag, so the installed build names its night; versionCode grows
+      # with the commit count like in android.yml.
+      - name: Stamp APK version
+        env:
+          GIROCRAB_VERSION: ${{ needs.version.outputs.tag }}
+        run: |
+          TAG="${GIROCRAB_VERSION:-$(git describe --tags --match 'v*' --abbrev=0 2>/dev/null || true)}"
+          NAME="${TAG#v}"
+          CODE="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
+          [ -n "$NAME" ] || NAME="0.1.0"
+          {
+            echo "GIROCRAB_ANDROID_VERSION_NAME=$NAME"
+            echo "GIROCRAB_ANDROID_VERSION_CODE=$CODE"
+          } >> "$GITHUB_ENV"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      # ubuntu-latest ships the Android SDK; skip setup-android (its sdkmanager step failed) and just accept licenses.
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+
+      - name: Set up Rust
+        run: rustup toolchain install && rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android  # version: rust-toolchain.toml
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: |
+            . -> target/android
+            . -> target/host
+
+      - name: Install Android NDK
+        run: |
+          if [ ! -d "$ANDROID_HOME/ndk/$NDK_VERSION" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" >/dev/null
+          fi
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Build native library and Kotlin bindings
+        env:
+          GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.FINTS_PRODUCT_ID }}
+        run: ./GiroCrabAndroid/scripts/build-rust-android.sh
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build Debug APK
+        working-directory: GiroCrabAndroid
+        run: gradle assembleDebug --console=plain --stacktrace
+
+      - name: Verify native libraries in APK
+        working-directory: GiroCrabAndroid
+        run: |
+          apk=$(ls app/build/outputs/apk/debug/*.apk | head -1)
+          count=$(unzip -l "$apk" | grep -c 'lib/.*/libgirocrab_core.so' || true)
+          unzip -l "$apk" | grep 'lib/.*/libgirocrab_core.so' || true
+          echo "native libraries in APK: $count"
+          test "$count" -eq 3
+
+      # Without the embedded registration the APK cannot reach a bank. A missing secret (fork) is
+      # reported in the log instead of failing the night.
+      - name: Verify FinTS product registration in APK
+        env:
+          GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.FINTS_PRODUCT_ID }}
+        run: |
+          if [ -z "${GIROCRAB_FINTS_PRODUCT_ID:-}" ]; then
+            echo "::notice::FINTS_PRODUCT_ID ist nicht gesetzt (Fork?): Build ohne eingebettete Registrierung."
+            exit 0
+          fi
+          apk=$(ls GiroCrabAndroid/app/build/outputs/apk/debug/*.apk | head -1)
+          scripts/fints-registrierung.sh check-apk "$apk"
+
+      - name: Upload nightly APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: girocrab-android-nightly
+          path: GiroCrabAndroid/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    # The only job that writes. It still waits for both builds (needs) but gated only on the Windows
+    # build: that release is the Windows updater's channel (#1778), so a failed Android build (NDK,
+    # sdkmanager, Gradle) must not withhold it. The APK joins the same release when its build
+    # succeeded; if Windows fails, nothing is published (the APK then stays a workflow artifact).
+    # The shared `version` job keeps every asset of a tag on one commit, and a same-day re-run is
+    # checked against that commit.
+    needs: [version, windows, android]
+    if: ${{ always() && needs.windows.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # One pre-release per UTC day; a re-run on the same day replaces its assets.
+    concurrency:
+      group: nightly-release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - name: Download Windows packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: girocrab-windows-nightly
+          path: dist
+      # Only when that build succeeded: an absent artifact would fail this step with if-no-files-found
+      # semantics of download-artifact and with it the whole Windows publication.
+      - name: Download Android APK
+        if: needs.android.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: girocrab-android-nightly
+          path: dist
       - name: Publish versioned nightly pre-release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ steps.ver.outputs.tag }}
+          TAG_NAME: ${{ needs.version.outputs.tag }}
+          BUILT_SHA: ${{ needs.version.outputs.sha }}
           REPO: ${{ github.repository }}
         run: |
-          FILES=(dist/girocrab-windows-x86_64.zip dist/girocrab-windows-x86_64-setup.exe dist/SHA256SUMS.txt)
+          set -euo pipefail
+          FILES=(dist/girocrab-windows-x86_64.zip dist/girocrab-windows-x86_64-setup.exe \
+                 dist/SHA256SUMS.txt)
+          # The artifact carries the Gradle file name; the asset name is what users look for. Without
+          # an APK (Android build failed) the Windows packages are published alone, and the release
+          # notes say so instead of promising an Android build that does not exist.
+          apks=()
+          while IFS= read -r -d '' f; do apks+=("$f"); done < <(find dist -maxdepth 1 -name '*.apk' -print0)
+          if [ "${#apks[@]}" -gt 1 ]; then
+            echo "::error::mehr als eine APK im Artefakt: ${apks[*]}" >&2
+            exit 1
+          fi
+          APK_INCLUDED=0
+          if [ "${#apks[@]}" -eq 1 ]; then
+            mv "${apks[0]}" dist/GiroCrab-Android-nightly.apk
+            (cd dist && sha256sum GiroCrab-Android-nightly.apk > SHA256SUMS-android.txt)
+            FILES+=(dist/GiroCrab-Android-nightly.apk dist/SHA256SUMS-android.txt)
+            APK_INCLUDED=1
+          fi
+          # Title and notes are derived from a single flag: whether the release carries the APK.
+          # `1` = APK present (built in this run or kept from an earlier same-day run), `0` = none.
+          release_title() {
+            if [ "$1" = "1" ]; then
+              echo "Nightly ${TAG_NAME#*-nightly.} (Windows, Android)"
+            else
+              echo "Nightly ${TAG_NAME#*-nightly.} (Windows)"
+            fi
+          }
+          release_notes() {
+            local android
+            if [ "$1" = "1" ]; then
+              android="Android: GiroCrab-Android-nightly.apk, debug-signiert — ersetzt kein Update einer installierten Version und wird von keiner Release-APK aktualisiert: vorher den Tresor als Sicherung exportieren und die App deinstallieren. Prüfsumme: SHA256SUMS-android.txt."
+            else
+              android="Android: kein APK in diesem Lauf — der Android-Build ist fehlgeschlagen (siehe Actions-Lauf); die Windows-Pakete sind davon unberührt."
+            fi
+            printf 'Nightly aus main vom %s (Alpha, kein Ersatz für ein Release).\n\nWindows: girocrab-windows-x86_64.zip und girocrab-windows-x86_64-setup.exe, nicht signiert (SmartScreen-Warnung). Prüfsummen: SHA256SUMS.txt.\n%s' \
+              "${TAG_NAME#*-nightly.}" "$android"
+          }
           # Same-day re-run after main moved on: the tag still points at the earlier commit. Never attach
           # these packages to it, whether or not its release still exists (gh release create reuses an
-          # existing tag and ignores --target). No tag yet, or a draft without one, gives an empty result.
-          TAGGED="$(gh api "repos/$REPO/commits/$TAG_NAME" --jq .sha 2>/dev/null || true)"
-          HEAD_SHA="$(git rev-parse HEAD)"
-          if [ -n "$TAGGED" ] && [ "$TAGGED" != "$HEAD_SHA" ]; then
-            echo "::warning::$TAG_NAME zeigt auf ${TAGGED:0:12}, HEAD ist ${HEAD_SHA:0:12}: Assets bleiben unverändert, der nächste Lauf veröffentlicht neu."
-            exit 0
-          fi
+          # existing tag and ignores --target). Matched against the commit the builds checked out, not
+          # against HEAD of a later checkout.
+          # Existence is decided by the HTTP status, not by an exit code or by "empty output":
+          # `gh api … --jq .sha || true` on a missing tag captures the error JSON body ({"message":…
+          # "status":"422"}), because --jq is not applied to error responses — TAGGED is non-empty and
+          # a guard built on it skips every single run. Only a 422 whose body says exactly
+          # "No commit found for SHA: <tag>" means "no tag yet" — /commits/{ref} answers an unknown
+          # ref with 422, not 404. Every other answer aborts: any other status (404, 5xx, auth,
+          # network) and a 422 for validation or a secondary rate limit, which would otherwise
+          # create a release on an existing tag of an earlier commit.
+          resp="$(gh api -i "repos/$REPO/commits/$TAG_NAME" 2>/dev/null || true)"
+          # First response line is the status line ("HTTP/2.0 200 OK"): its second field is the code.
+          status=""
+          read -r _ status _ <<<"${resp%%$'\n'*}" || true
+          TAGGED=""
+          case "$status" in
+            200)
+              TAGGED="$(gh api "repos/$REPO/commits/$TAG_NAME" --jq .sha 2>/dev/null)" || {
+                echo "::error::Tag-Commit von $TAG_NAME ließ sich nicht lesen: nichts veröffentlicht." >&2
+                exit 1
+              }
+              if [ "$TAGGED" != "$BUILT_SHA" ]; then
+                echo "::warning::$TAG_NAME zeigt auf ${TAGGED:0:12}, gebaut wurde ${BUILT_SHA:0:12}: Assets bleiben unverändert, der nächste Lauf veröffentlicht neu."
+                exit 0
+              fi
+              ;;
+            422)
+              # Only "no tag yet" when the API says exactly that: an unknown ref comes back as
+              # 422 with "No commit found for SHA: <tag>". Any other 422 (validation, secondary
+              # rate limit) aborts; so does every other status, 404 included — the endpoint does
+              # not answer an unknown ref with 404.
+              if ! printf '%s\n' "$resp" | grep -Eq "No commit found for SHA: $TAG_NAME\b"; then
+                echo "::error::Antwort für $TAG_NAME (HTTP $status) heißt nicht eindeutig „kein solcher Tag“: nichts veröffentlicht." >&2
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::Tag-Status von $TAG_NAME nicht abrufbar (HTTP ${status:-?}): nichts veröffentlicht." >&2
+              exit 1
+              ;;
+          esac
           if gh release view "$TAG_NAME" --repo "$REPO" >/dev/null 2>&1; then
+            # A release without a confirmed tag commit would be replaced on a guess: refuse instead.
+            [ -n "$TAGGED" ] || {
+              echo "::error::$TAG_NAME hat ein Release, aber der Tag-Commit ist nicht bestätigt: nichts ersetzt." >&2
+              exit 1
+            }
             # --clobber deletes each asset before uploading its replacement: keep the release unpublished
             # meanwhile, so a failed upload cannot leave a published release without its installer.
             # A hand-pushed tag left a draft (release.yml): publish it only after all uploads succeeded.
+            # Without an APK this run uploads only the Windows files; an APK from an earlier same-day
+            # run stays untouched (same tag and — proven by the guard above — same commit). Whether
+            # the final release carries an APK is therefore asked before any write: a failed lookup
+            # aborts with the release untouched instead of reading an empty answer as "no APK".
+            # Title and notes are then rewritten from the final asset set, so a release that kept its
+            # APK still says so (and one that gained one no longer advertises "(Windows)" only).
+            HAS_APK="$APK_INCLUDED"
+            if [ "$APK_INCLUDED" = "0" ]; then
+              assets="$(gh release view "$TAG_NAME" --repo "$REPO" --json assets --jq '.assets[].name' 2>/dev/null)" || {
+                echo "::error::Asset-Liste von $TAG_NAME ließ sich nicht lesen: nichts veröffentlicht." >&2
+                exit 1
+              }
+              if printf '%s\n' "$assets" | grep -qx 'GiroCrab-Android-nightly.apk'; then
+                HAS_APK=1
+              fi
+            fi
             gh release edit "$TAG_NAME" --draft=true --repo "$REPO"
             gh release upload "$TAG_NAME" "${FILES[@]}" --clobber --repo "$REPO"
-            gh release edit "$TAG_NAME" --draft=false --prerelease --latest=false --repo "$REPO"
+            gh release edit "$TAG_NAME" --draft=false --prerelease --latest=false --repo "$REPO" \
+              --title "$(release_title "$HAS_APK")" --notes "$(release_notes "$HAS_APK")"
           else
-            gh release create "$TAG_NAME" "${FILES[@]}" --target "$(git rev-parse HEAD)" --prerelease --latest=false \
-              --title "Nightly ${TAG_NAME#*-nightly.} (Windows)" \
-              --notes "Windows-Nightly aus main (Alpha, nicht signiert). Prüfsummen: SHA256SUMS.txt." --repo "$REPO"
+            gh release create "$TAG_NAME" "${FILES[@]}" --target "$BUILT_SHA" --prerelease --latest=false \
+              --title "$(release_title "$APK_INCLUDED")" \
+              --notes "$(release_notes "$APK_INCLUDED")" \
+              --repo "$REPO"
           fi
 
   sync-docs-website:

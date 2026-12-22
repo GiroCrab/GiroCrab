@@ -15,6 +15,15 @@ CREATE TABLE IF NOT EXISTS bank_balance_observations (
     currency TEXT NOT NULL
 );";
 
+/// A card zero is a bank balance only while the stored value still matches
+/// the observation (#3419). Imports and local calculations can also write zero.
+pub(crate) const REPORTED_CARD_ZERO: &str = "EXISTS (
+    SELECT 1 FROM bank_balance_observations b
+     WHERE b.account_id = a.id AND a.kind = 'credit_card' AND a.balance_cents = 0
+       AND a.connection_id IS NOT NULL AND a.external_ref NOT LIKE 'moneymoney-db:%'
+       AND a.balance_derived = 0 AND a.card_balance_derived = 0
+       AND (a.balance_date, a.balance_cents, a.currency) = (b.balance_date, b.balance_cents, b.currency))";
+
 pub(crate) fn record(conn: &Connection, id: i64, ms: i64) -> CoreResult<()> {
     conn.execute(
         "INSERT INTO bank_balance_observations(account_id, fetched_ms, balance_date, balance_cents, currency)
@@ -27,11 +36,27 @@ pub(crate) fn record(conn: &Connection, id: i64, ms: i64) -> CoreResult<()> {
     Ok(())
 }
 
+/// Whether the current stored balance is backed by a matching bank observation,
+/// rather than a locally derived balance or a later import.
+pub(crate) fn matches_stored(conn: &Connection, id: i64) -> CoreResult<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM bank_balance_observations b
+           JOIN accounts a ON a.id = b.account_id
+           WHERE a.id = ?1 AND a.balance_derived = 0 AND a.card_balance_derived = 0
+             AND (a.balance_date, a.balance_cents, a.currency) =
+                 (b.balance_date, b.balance_cents, b.currency))",
+        [id],
+        |r| r.get(0),
+    )?)
+}
+
 pub(crate) fn merge_attached(conn: &Connection, ids: &HashMap<i64, i64>) -> CoreResult<u32> {
     let mut read = conn.prepare(
         "SELECT b.account_id, b.fetched_ms, b.balance_date, b.balance_cents, b.currency
          FROM other.bank_balance_observations b JOIN other.accounts a ON a.id = b.account_id
          WHERE a.deleted_ms IS NULL AND a.connection_id IS NOT NULL AND a.balance_derived = 0
+           AND (a.kind <> 'credit_card' OR (a.card_balance_derived = 0
+                AND (a.balance_cents <> 0 OR a.external_ref NOT LIKE 'moneymoney-db:%')))
            AND (a.balance_date, a.balance_cents, a.currency) = (b.balance_date, b.balance_cents, b.currency)",
     )?;
     let mut rows = read.query([])?;
@@ -67,4 +92,44 @@ pub(crate) fn merge_attached(conn: &Connection, ids: &HashMap<i64, i64>) -> Core
         }
     }
     Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derived_card_observation_cannot_become_bank_backed_on_merge() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "ATTACH DATABASE ':memory:' AS other;
+             CREATE TABLE accounts(id INTEGER PRIMARY KEY, deleted_ms INTEGER, connection_id INTEGER,
+                 balance_derived INTEGER, card_balance_derived INTEGER, kind TEXT, external_ref TEXT,
+                 balance_date TEXT, balance_cents INTEGER, currency TEXT, available_credit_cents INTEGER);
+             CREATE TABLE other.accounts AS SELECT * FROM accounts;
+             CREATE TABLE other.bank_balance_observations(account_id INTEGER PRIMARY KEY,
+                fetched_ms INTEGER, balance_date TEXT, balance_cents INTEGER, currency TEXT);
+             INSERT INTO accounts VALUES (1, NULL, 1, 0, 1, 'credit_card', 'card',
+                '2025-04-03', -2000, 'EUR', NULL);
+             INSERT INTO other.accounts SELECT * FROM accounts;
+             INSERT INTO other.bank_balance_observations VALUES (1, 10, '2025-04-03', -2000, 'EUR');",
+        ).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        let ids = HashMap::from([(1, 1)]);
+        assert_eq!(merge_attached(&db, &ids).unwrap(), 0);
+        let derived = || {
+            db.query_row(
+                "SELECT card_balance_derived FROM accounts WHERE id = 1",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+        };
+        assert!(derived());
+        // A genuine observation still wins, even with the same numerical value.
+        db.execute("UPDATE other.accounts SET card_balance_derived = 0", [])
+            .unwrap();
+        assert_eq!(merge_attached(&db, &ids).unwrap(), 1);
+        assert!(!derived());
+    }
 }

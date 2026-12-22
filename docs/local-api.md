@@ -2,13 +2,60 @@
 
 Für Entwicklung, Bündelung und lokale Tests siehe [local-api-entwicklung.md](local-api-entwicklung.md).
 
-GiroCrab kann ausgewählte Konten, Buchungen, Kategorien und Summen für Programme auf demselben Mac
+GiroCrab kann ausgewählte Konten, Buchungen, Kategorien und Summen für Programme auf demselben Rechner
 lesbar machen, etwa für eigene Auswertungen oder einen KI-Assistenten. Die Schnittstelle ist
-standardmäßig aus und lesend: keine Zahlungen, keine Zugangsdaten. Ändern lassen sich nur Kategorien
-und Tags von Buchungen, und anlegen lassen sich nur Regeln für geteilte Konten, beides nur, wenn es
-eigens erlaubt ist (siehe „Änderungen“).
+standardmäßig aus und nach dem Einschalten zunächst nur lesend. Zahlungen und der Abruf von
+Bankzugangsdaten sind ausgeschlossen. Für geteilte Konten können Sie Änderungen an Kategorien und
+Tags, Änderungen an Aufteilungen und das Anlegen von Regeln getrennt erlauben (siehe „Änderungen“).
+
+Programme wie KI-Assistenten können geteilte Daten an einen Cloud-Dienst übertragen. Teilen Sie nur,
+was dort verarbeitet werden darf.
 
 ## Einschalten
+
+### Windows
+
+Starten Sie GiroCrab und den MCP-Client unter demselben Windows-Benutzerkonto. Der Client startet
+`girocrab-mcp.exe` selbst. [Installer und portable ZIP](windows.md#installation) liefern das Programm
+im selben Ordner wie `girocrab.exe` mit.
+
+1. Öffnen Sie im eigenen, entsperrten Tresor **Import, Export & Einstellungen › Analyse** und aktivieren
+   Sie **Lokalen Zugriff für externe Programme erlauben**.
+2. Wählen Sie unter **Konten** und **Zusätzliche Felder** aus, was der Client abrufen darf.
+   Datum, Beträge und Salden gehören zu jedem freigegebenen Konto. Prüfen Sie die vorausgewählten
+   Felder für Empfänger, Auftraggeber, Verwendungszweck und Buchungstext. Kategorien und Tag-Namen sind
+   auch ohne freigegebenes Konto sichtbar. Für eine reine Auswertung lassen Sie alle Schalter unter
+   **Änderungen für freigegebene Konten erlauben** aus.
+3. Wählen Sie **Schlüssel erzeugen**, dann **MCP-Konfiguration kopieren**. Fügen Sie den Eintrag im
+   MCP-Client ein. Er enthält den absoluten Programmpfad und den Schlüssel im Klartext als
+   `GIROCRAB_API_TOKEN`. Halten Sie die Konfiguration geheim. GiroCrab versucht, die Kopie nach
+   60 Sekunden aus der Zwischenablage zu löschen.
+4. **Verbindung testen** prüft die lokale Schnittstelle und den neuen Schlüssel. Testen Sie auch
+   die Einrichtung im Client mit `get_info` und `list_accounts`.
+
+GiroCrab speichert nur den Hash des Schlüssels. Nach Verlassen des Reiters prüft die App nur noch
+die Erreichbarkeit. Wenn Sie die Konfiguration erneut kopieren, ersetzen Sie den Platzhalter
+`gcapi_…` durch Ihren Schlüssel.
+
+Sobald Sie **Widerrufen** oder **Schlüssel ersetzen** bestätigen oder den Zugriff ausschalten,
+verliert der Schlüssel für alle Clients seine Gültigkeit. Beim erneuten Einschalten müssen Sie Konten
+und Schreibrechte neu freigeben und einen neuen Schlüssel erzeugen. Der Privatmodus blendet die
+Freigaben nur aus.
+
+### Linux
+
+Aktivieren Sie den Zugriff unter **Einstellungen › Analyse**, wählen Sie Konten und Felder und
+erzeugen Sie einen Zugangsschlüssel. Übernehmen Sie den Eintrag unter **Für KI-Assistenten**,
+sofern vorhanden. Fehlt der Adapter, bauen Sie ihn im Quellverzeichnis mit
+`cargo build --release --locked -p girocrab-mcp` und tragen Sie den absoluten Pfad zu
+`target/release/girocrab-mcp` im Client ein.
+
+Unter Linux hat der Adapter keinen Standardpfad für den Socket. Geben Sie den unter **Socket**
+angezeigten absoluten Pfad über `GIROCRAB_API_SOCKET` oder `--socket` an. Er liegt unter
+`$XDG_RUNTIME_DIR/girocrab/girocrab.sock`, bei Flatpak unter
+`$XDG_RUNTIME_DIR/app/de.girocrab.GiroCrab/local-api/girocrab.sock`.
+
+### macOS
 
 Einstellungen › Analyse:
 
@@ -19,34 +66,35 @@ Einstellungen › Analyse:
    IBANs/Kontonummern und Notizen mitgehen. IBANs/Kontonummern und Notizen sind standardmäßig aus;
    dann werden IBANs und Ziffernfolgen ab sechs Stellen auch in Texten und Kontonamen unkenntlich
    gemacht.
-4. Optional unter „Änderungen“: „Kategorien und Tags ändern erlauben“ und „Regeln anlegen erlauben“
-   (beide standardmäßig aus).
+4. Optional unter „Änderungen“: „Kategorien und Tags ändern erlauben“, „Aufteilungen ändern erlauben“ und „Regeln anlegen erlauben“
+   (alle drei standardmäßig aus).
 5. „Zugangsschlüssel erzeugen“ und den Schlüssel im Programm eintragen. Er wird nur einmal angezeigt;
    gespeichert wird nur sein Hash. „Zugriff widerrufen“, ein neuer Schlüssel oder das Ausschalten des Zugriffs sperren den alten sofort; zum erneuten Einschalten braucht es einen neuen Schlüssel.
-
-Programme wie KI-Assistenten können geteilte Daten an einen Cloud-Dienst übertragen. Teilen Sie nur,
-was dort verarbeitet werden darf.
 
 ## Wann der Zugriff besteht
 
 Nur solange GiroCrab läuft, der eigene Tresor entsperrt ist und angezeigt wird (nie mit den
 Demo-Daten, nicht solange noch der Sperrbildschirm zu sehen ist), die Schnittstelle eingeschaltet ist und
-ein Zugangsschlüssel existiert. Nur auf dem Mac. Beim Sperren, beim
-Wechsel zur Demo und beim Beenden wird der Socket geschlossen und seine Datei entfernt (bleibt sie nach
+ein Zugangsschlüssel existiert. Beim Sperren, beim Wechsel zur Demo und beim Beenden schließt GiroCrab
+die Schnittstelle. Auf dem Mac wird die Socket-Datei entfernt (bleibt sie nach
 einem Absturz liegen, erkennt der nächste Start sie über `girocrab.sock.lock` als verwaist und ersetzt sie).
 
 ## Verbindung
 
-- Unix-Domain-Socket, kein Netzwerkport:
+- **Windows:** lokale Named Pipe `\\.\pipe\girocrab-<SID>` ohne Netzwerkport. Nur das eigene
+  Windows-Konto erhält Zugriff. Vor dem Senden des Schlüssels prüft der Adapter, ob der Server
+  unter demselben Konto läuft. Auch andere Programme dieses Kontos können diese Prüfung bestehen.
+- **macOS:** Unix-Domain-Socket, kein Netzwerkport:
   `~/Library/Application Support/GiroCrab/local-api/girocrab.sock`
   (Ordner `0700`, Socket `0600`; Verbindungen anderer Benutzer werden sofort geschlossen).
-- Eine JSON-Anfrage pro Zeile, eine JSON-Antwort pro Zeile; mehrere Anfragen pro Verbindung. Eine
-  letzte Anfrage ohne Zeilenende wird noch beantwortet, bevor die Verbindung endet.
+- Eine JSON-Anfrage pro Zeile, eine JSON-Antwort pro Zeile. Mehrere Anfragen pro Verbindung sind
+  möglich. Am Unix-Socket wird auch eine letzte Anfrage ohne Zeilenende beantwortet.
 - Höchstens 4 Verbindungen, 64 KiB pro Anfrage; eine Anfrage muss innerhalb von 10 Sekunden vollständig
   ankommen, Verbindungen ohne Anfrage enden nach einer Minute.
 - Anfragen werden nacheinander beantwortet; die nächste beginnt erst nach einer Pause so lang wie die
   vorige (höchstens 0,25 s): Die App bleibt bedienbar, auch wenn ein Programm ständig abfragt.
-- `girocrab.sock.lock` neben dem Socket legt fest, welche GiroCrab-Instanz ihn bereitstellt.
+- Pro Windows-Konto kann nur eine GiroCrab-Instanz die Pipe bereitstellen. Auf dem Mac legt
+  `girocrab.sock.lock` neben dem Socket fest, welche Instanz ihn bereitstellt.
 
 ```
 → {"v":1,"token":"gcapi_…","method":"transactions","params":{"date_from":"2026-01-01","limit":50}}
@@ -64,7 +112,7 @@ Schlüsselprüfung beantwortet.
 
 | Methode | Parameter | Ergebnis |
 |---|---|---|
-| `info` | – | Version, Anzahl geteilter Konten, geteilte Felder, `allows_edits`, `allows_rule_edits`, letzter Abruf |
+| `info` | – | Version, Anzahl geteilter Konten, geteilte Felder, `allows_edits`, `allows_split_edits`, `allows_rule_edits`, letzter Abruf |
 | `accounts` | – | geteilte Konten mit Saldo, Art, Währung, letztem Abruf |
 | `categories` | – | Kategorienbaum (`id`, `parent_id`, `name`, `path`, `depth`, `role`, `effective_role`) |
 | `tags` | – | Tags (`id`, `name`, `booking_count`: nur Buchungen geteilter Konten) |
@@ -72,8 +120,15 @@ Schlüsselprüfung beantwortet.
 | `summary` | `date_from`, `date_to` (höchstens drei Jahre), `account_ids` | Einnahmen/Ausgaben je Währung, Netto-Summen je Kategorie |
 | `set_category` | `transaction_ids` (1–500), `category_id` (`null` entfernt sie), `overwrite_manual` | je Buchung `status`, vorherige Kategorie und Quelle |
 | `set_tags` | `transaction_ids` (1–500), `add`, `remove` (Tag-Namen) | angelegte Tags, je Buchung `status` |
+| `set_splits` | `transaction_id`, `parts` (Liste aus `amount_cents`, optional `uuid`, `category_id`, `note`; `[]` hebt die Aufteilung auf), `overwrite_manual` | die geänderte Buchung im Format von `transactions` |
 | `rules` | – | Regeln, die ein geteiltes Konto erreichen, in der Reihenfolge, in der sie greifen (siehe „Regeln“) |
 | `create_rule` | `name`, `pattern`, `account_ids` (Pflicht), `category_id`, `field`, `match_kind`, `case_sensitive`, `min_amount_cents`, `max_amount_cents`, `tags`, `apply` | `id` der neuen Regel, bei `apply` auch `changed_transactions` |
+
+Geteilte Konten können zusätzlich `credit_limit_cents` (Kreditlimit) und
+`available_credit_cents` (von der Bank gemeldeter verfügbarer Kreditrahmen) enthalten.
+Fehlende Werte werden weggelassen. `last_sync_unix` und `balance_date` helfen beim Einordnen des Datenstands.
+Die Kreditrahmenwerte werden unabhängig von der Anzeigeoption geliefert. `balance_cents` ist weiterhin der Kontosaldo;
+der verfügbare Rahmen wird für diese Ausgabe nicht aus Limit und Saldo berechnet.
 
 Daten im Format `YYYY-MM-DD`, Beträge in Cent (`amount_cents`, negativ = Ausgang). Buchungs-IDs bleiben
 für die Lebensdauer einer Buchung gleich. Die Suche steht nur zur Verfügung, wenn Empfänger,
@@ -83,9 +138,10 @@ auch die der Teile einer Splitbuchung).
 Jede Buchung nennt `category_source`: `none`, `rule` (von einer Regel gesetzt, die sie wieder ändern
 kann) oder `manual` (vom Nutzer gesetzt), dazu ihre `tags` als Namen.
 
-Jede Buchung nennt ihre Art in `flow`: `consumption`, `income`, `investment`, `perk`, `transfer` oder
+Jede Buchung nennt ihre Art in `flow`: `consumption`, `income`, `investment`, `transfer` oder
 `loan`. Eine aufgeteilte Buchung hat keine eigene Art, sie nennt `split` und listet in `parts` jeden Teil
-mit `amount_cents`, `category_id`, `category_path`, seiner eigenen `flow` und seinen `tags`, so wie
+mit `uuid`, `amount_cents`, `category_id`, `category_path`, seiner eigenen `flow`, seinen `tags` und
+optional seiner `note` (nur mit geteilten Notizen, sonst oder wenn leer weggelassen), so wie
 `summary` und die App ihn zählen. Die Teile ergeben zusammen den Betrag der Buchung; die `tags` der
 Buchung sind die all ihrer Teile. `parts` enthält immer alle Teile, auch wenn
 ein Kategoriefilter nur zu einem davon passt; andere Buchungen haben kein `parts`.
@@ -101,10 +157,10 @@ Betrag.
 
 ## Änderungen
 
-Nur mit „Kategorien und Tags ändern erlauben“, sonst antworten `set_category` und `set_tags` mit
-`read_only`. Beide wirken nur auf Buchungen geteilter Konten; jede andere ID (unbekannt, gelöscht, nicht
-geteilt) meldet `not_found`. Alle Änderungen einer Anfrage laufen in einer Transaktion und gehen wie
-Änderungen in der App per iCloud an die anderen Geräte.
+Nur mit dem jeweiligen Schalter unter „Änderungen“, sonst antworten `set_category` und `set_tags` (Schalter „Kategorien und Tags ändern erlauben“) bzw. `set_splits` (Schalter „Aufteilungen ändern erlauben“) mit `read_only`. Alle wirken nur auf Buchungen geteilter Konten; unbekannte, gelöschte oder
+nicht geteilte Buchungen melden bei `set_category`/`set_tags` `not_found` und bei `set_splits`
+`not_shared`. Alle Änderungen einer Anfrage laufen in einer Transaktion und gehen wie Änderungen in der
+App bei aktiviertem iCloud-Abgleich an die anderen Geräte.
 
 - `set_category`: Eine so gesetzte Kategorie gilt als vom Nutzer gesetzt (`manual`), Regeln ändern sie
   nicht mehr (nur „Speichern & anwenden › Alle Buchungen“ einer Regel kann sie ersetzen). Das gilt auch,
@@ -115,6 +171,19 @@ geteilt) meldet `not_found`. Alle Änderungen einer Anfrage laufen in einer Tran
   noch nicht gibt, wird angelegt (`created_tags`); unbekannte Namen in `remove` werden übergangen. Derselbe
   Tag in `add` und `remove` ist ein Fehler (`invalid_params`). Aufgeteilte Buchungen melden `split` (die
   Tags gehören zu den Teilen). Sonst `changed` oder `unchanged`.
+- `set_splits` (#2770, #2886): Nur mit „Aufteilungen ändern erlauben“ (`allow_split_edits`), sonst
+  `read_only`. Ersetzt alle Teile einer Buchung (`parts` mit mindestens zwei Teilbeträgen ungleich 0,
+  deren Summe dem Buchungsbetrag entspricht) oder hebt die Aufteilung auf (`"parts": []`, lässt die
+  Buchung ohne Kategorie; bei Bedarf anschließend `set_category` aufrufen). Eine von Hand gesetzte
+  Kategorie einer ungeteilten Buchung (`category_source: "manual"`) wird nur mit
+  `"overwrite_manual": true` durch eine Aufteilung ersetzt. Ein Teil mit vorhandener `uuid` behält seine
+  Kennung (und seine Tags/Verknüpfungen); wird `note` bei einem beibehaltenen Teil weggelassen (oder in
+  seiner maskierten Form zurückgeschickt), bleibt die gespeicherte Notiz unverändert erhalten
+  (`"note": null` oder `""` löscht sie). Ein Teil ohne `category_id` übernimmt die Kategorie, die die
+  Buchung vor dem Aufteilen hatte (`"category_id": null` lässt den Teil ohne Kategorie). Neue Teile erben
+  die gemeinsamen Tags der Buchung; `note` höchstens 2000 Zeichen. Ungültige Summen, unbekannte
+  Kategorien oder UUIDs sowie vorgemerkte oder einem Darlehen zugeordnete Buchungen ergeben
+  `invalid_params`. Antwort ist die geänderte Buchung im Format von `transactions`.
 
 Nach einer Änderung lädt GiroCrab die Anzeige neu.
 
@@ -157,23 +226,32 @@ nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `coun
 
 Für KI-Assistenten und andere MCP-Clients gibt es einen kleinen Adapter, den der Client selbst startet
 und über stdio anspricht (JSON-RPC 2.0, eine Nachricht pro Zeile). Er leitet jeden Tool-Aufruf als
-Anfrage an den Socket weiter; den Tresor öffnet er nie und er hängt nicht vom Core ab.
+Anfrage an die lokale Schnittstelle weiter. Er öffnet den Tresor nie und hängt nicht vom Core ab.
 
-Der Adapter liegt der App bei: `GiroCrab.app/Contents/Helpers/girocrab-mcp` (signiert und notarisiert
+Unter [Windows](#windows) verwendet der Adapter die feste Pipe und ausschließlich
+`GIROCRAB_API_TOKEN`. Entfernen Sie `--socket`, `GIROCRAB_API_SOCKET` und `--token-file` aus
+übernommenen Konfigurationen. Mit diesen Optionen startet der Adapter unter Windows nicht.
+
+Auf dem Mac liegt der Adapter der App bei: `GiroCrab.app/Contents/Helpers/girocrab-mcp` (signiert und notarisiert
 mit der App). Einstellungen › Analyse › „Für KI-Assistenten“ zeigt den fertigen Eintrag für die
 MCP-Konfiguration mit diesem Pfad, direkt nach dem Erzeugen eines Schlüssels auch mit dem Schlüssel, und
 kopiert ihn auf Knopfdruck (mit Schlüssel wird die Zwischenablage nach 60 Sekunden geleert).
 „Verbindung testen“ startet das Hilfsprogramm so, wie es der Client tut, und meldet, ob Socket und
 Schlüssel passen. In Entwickler-Builds: `cargo build --release -p girocrab-mcp` (→ `target/release/`).
 
-Eintrag in der Konfiguration des MCP-Clients (Form je nach Client):
+Beispiel für **Linux** (Form je nach Client). Ersetzen Sie beide Pfade und den Schlüssel.
+Auf dem Mac genügt beim Standard-Socket der Schlüssel in `env`. Unter [Windows](#windows)
+verwenden Sie den kopierten Eintrag ohne Socket.
 
 ```json
 {
   "mcpServers": {
     "girocrab": {
       "command": "/Pfad/zu/girocrab-mcp",
-      "env": { "GIROCRAB_API_TOKEN": "gcapi_…" }
+      "env": {
+        "GIROCRAB_API_SOCKET": "/run/user/1000/girocrab/girocrab.sock",
+        "GIROCRAB_API_TOKEN": "gcapi_…"
+      }
     }
   }
 }
@@ -183,8 +261,8 @@ Verbindung von der Kommandozeile prüfen: `girocrab-mcp --check` (mit `--json` a
 `problem` und `message`; Exit-Codes und Namen nennt `girocrab-mcp --help`).
 
 Den Schlüssel nie als Argument übergeben (die Befehlszeile ist für andere Programme sichtbar):
-`GIROCRAB_API_TOKEN` im Client-Eintrag oder `--token-file <Datei>` (Datei nur für Sie lesbar). Der
-Socket-Pfad lässt sich mit `--socket` oder `GIROCRAB_API_SOCKET` ändern.
+`GIROCRAB_API_TOKEN` im Client-Eintrag verwenden. Nur unter Unix sind auch `--token-file <Datei>`
+(Datei nur für Sie lesbar) sowie `--socket` oder `GIROCRAB_API_SOCKET` für den Socket-Pfad möglich.
 
 | Tool | Methode | Hinweis |
 |---|---|---|
@@ -196,12 +274,14 @@ Socket-Pfad lässt sich mit `--socket` oder `GIROCRAB_API_SOCKET` ändern.
 | `list_tags` | `tags` | Ergebnis als `items` in `structuredContent` |
 | `set_category` | `set_category` | nur mit erlaubten Änderungen |
 | `set_tags` | `set_tags` | nur mit erlaubten Änderungen |
+| `set_splits` | `set_splits` | nur mit erlaubten Aufteilungsänderungen |
 | `list_rules` | `rules` | Ergebnis als `items` in `structuredContent` |
 | `create_rule` | `create_rule` | nur mit erlaubtem Anlegen von Regeln |
 
-Alle Tools außer `set_category`, `set_tags` und `create_rule` sind als nur lesend markiert
+Alle Tools außer `set_category`, `set_tags`, `set_splits` und `create_rule` sind als nur lesend markiert
 (`readOnlyHint`); `set_category` und `set_tags` tragen `destructiveHint: true` (eine Kategorie kann
-ersetzt werden) und `idempotentHint: true`, `create_rule` `destructiveHint: false` und
+ersetzt werden) und `idempotentHint: true`, `set_splits` trägt `destructiveHint: true` und
+`idempotentHint: false` (wird nach einer Verbindung ohne Antwort nicht erneut geschickt), `create_rule` `destructiveHint: false` und
 `idempotentHint: false` (jeder Aufruf legt eine weitere Regel an). Beschreibungen und Eingabeschemas liefert
 `tools/list`. Ist GiroCrab gesperrt, ausgeschaltet oder nicht gestartet, sind alle Verbindungen belegt
 (`busy`) oder passt bzw. fehlt der Schlüssel, liefert der Tool-Aufruf einen lesbaren Fehler (`isError`),

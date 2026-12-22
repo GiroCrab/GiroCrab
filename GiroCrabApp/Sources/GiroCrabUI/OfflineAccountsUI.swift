@@ -106,30 +106,51 @@ extension AppModel {
     }
 
     /// "Neues Offline-Konto …": the account belongs in the own vault, not the demo (#487).
+    /// The write runs off the main thread in the pinned vault: a backdated
+    /// savings setup books its due credits before it returns.
+    @discardableResult
     func createOfflineAccount(name: String, note: String, openingCents: Int64,
                               kind: AccountKind = .cash, currency: String = OfflineAccountOptions.defaultCurrency,
-                              originalLoanCents: Int64? = nil) {
-        runInOwnVault { [self] in
-            guard let vault else { return }
-            do {
-                let id: Int64
-                if let originalLoanCents {
-                    id = try vault.createOfflineLoan(name: name, currency: currency,
-                                                    originalCents: originalLoanCents, remainingCents: openingCents)
+                              originalLoanCents: Int64? = nil, savingsSetup: SavingsSetup? = nil,
+                              in pin: VaultPin) async -> Bool {
+        let id: Int64
+        do {
+            id = try await pin.run { vault in
+                if let savingsSetup {
+                    return try vault.createSavingsAccount(name: name, currency: currency,
+                                                          openingCents: openingCents, setup: savingsSetup)
+                } else if let originalLoanCents {
+                    return try vault.createOfflineLoan(name: name, currency: currency,
+                                                       originalCents: originalLoanCents, remainingCents: openingCents)
                 } else {
-                    id = try vault.createOfflineAccount(name: name, kind: kind, currency: currency, openingCents: openingCents)
+                    return try vault.createOfflineAccount(name: name, kind: kind, currency: currency, openingCents: openingCents)
                 }
-                offlineStore.accountIDs.insert(id)
-                // one reload for the account and its note
-                if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    runCore { try vault.setAccountNote(accountId: id, note: note) }
-                }
-                reloadAccounts()
-                sidebarSelection = .account(id)
+            }
+        } catch {
+            guard isCurrent(pin) else { return false }
+            errorMessage = describe(error)
+            return false
+        }
+        guard isCurrent(pin) else {
+            toast = String(localized: "Das Konto wurde im zuvor geöffneten Tresor angelegt.")
+            return true
+        }
+        offlineStore.accountIDs.insert(id)
+        // one reload for the account and its note
+        var noteError: String?
+        if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            do {
+                try await pin.run { try $0.setAccountNote(accountId: id, note: note) }
             } catch {
-                errorMessage = describe(error)
+                if isCurrent(pin) { noteError = describe(error) }
             }
         }
+        guard isCurrent(pin) else { return true }
+        reloadAccounts()
+        reloadSavings()
+        sidebarSelection = .account(id)
+        if let noteError { errorMessage = noteError }
+        return true
     }
 
     /// One-time copy of `booking` into `account`.
@@ -214,6 +235,7 @@ struct OfflineAccountMenuItems: View {
         if model.isOffline(account.id), !account.isArchived {
             Button("Neue Buchung …", systemImage: "plus") { model.openManualBooking(accountId: account.id) }
             Button("Saldo korrigieren …", systemImage: "equal.circle") { model.openBalanceCorrection(account.id) }
+            SavingsAccountMenuItems(account: account)
         }
     }
 }
@@ -412,6 +434,13 @@ struct OfflineAccountSheet: View {
     @State private var kind: AccountKind = .cash
     @State private var currency = OfflineAccountOptions.defaultCurrency
     @State private var customCurrency = ""
+    @State private var interestEnabled = false
+    @State private var interestRateText = ""
+    @State private var interestInterval: SavingsInterval = .monthly
+    @State private var interestStart = Date()
+    /// The vault the sheet was opened for; a later switch must not receive the account.
+    @State private var pin: VaultPin?
+    @State private var busy = false
 
     /// An empty field is a starting balance of 0; a typo is not.
     private var openingCents: Int64? {
@@ -430,6 +459,17 @@ struct OfflineAccountSheet: View {
 
     private var canCreateAccount: Bool {
         openingCents != nil && chosenCurrency != nil && (kind != .loan || originalLoanCents != nil)
+            && (kind != .savings || !interestEnabled || savingsSetup != nil)
+    }
+
+    /// Automatic interest as the user entered it; `nil` while it is off or not usable.
+    private var savingsSetup: SavingsSetup? {
+        guard kind == .savings, interestEnabled else { return nil }
+        let trimmed = interestRateText.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, let ppm = PercentText.ppm(trimmed), (0...1_000_000).contains(ppm) else {
+            return nil
+        }
+        return SavingsSetup(ratePpm: ppm, interval: interestInterval, startDate: DateText.iso(interestStart))
     }
 
     private var chosenCurrency: String? {
@@ -469,6 +509,20 @@ struct OfflineAccountSheet: View {
                         .multilineTextAlignment(.trailing)
                         .sensitive(.amounts)
                 }
+                if kind == .savings {
+                    Toggle("Zinsen automatisch gutschreiben", isOn: $interestEnabled)
+                    if interestEnabled {
+                        TextField("Zinssatz p. a. in %", text: $interestRateText, prompt: Text("z. B. 3,5"))
+                            .multilineTextAlignment(.trailing)
+                            .sensitive(.amounts)
+                        Picker("Gutschrift", selection: $interestInterval) {
+                            Text("Monatlich").tag(SavingsInterval.monthly)
+                            Text("Vierteljährlich").tag(SavingsInterval.quarterly)
+                            Text("Jährlich").tag(SavingsInterval.yearly)
+                        }
+                        DatePicker("Zinsen ab", selection: $interestStart, displayedComponents: .date)
+                    }
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Konto-Notiz")
                     TextEditor(text: $note)
@@ -480,22 +534,36 @@ struct OfflineAccountSheet: View {
             }
             HStack {
                 Spacer()
-                Button("Abbrechen", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Anlegen") {
-                    if let cents = openingCents, let code = chosenCurrency {
-                        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        model.createOfflineAccount(name: trimmed.isEmpty ? OfflineAccountOptions.title(kind) : name,
-                                                   note: note, openingCents: cents, kind: kind, currency: code,
-                                                   originalLoanCents: originalLoanCents)
-                        dismiss()
-                    }
-                }
-                .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
-                .disabled(!canCreateAccount)
+                Button("Abbrechen", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(busy)
+                Button("Anlegen", action: create)
+                    .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                    .disabled(busy || pin == nil || !canCreateAccount)
             }
         }
+        .disabled(busy)
         .padding(22)
         .macFrame(width: 440)
+        .interactiveDismissDisabled(busy)
+        .onAppear { if pin == nil { pin = model.pinVault() } }
+    }
+
+    private func create() {
+        guard let pin, !busy, canCreateAccount, let cents = openingCents, let code = chosenCurrency else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let accountName = trimmed.isEmpty ? OfflineAccountOptions.title(kind) : name
+        let settings = savingsSetup
+        let originalLoan = originalLoanCents
+        let noteText = note
+        busy = true
+        Task { @MainActor in
+            let created = await model.createOfflineAccount(
+                name: accountName, note: noteText, openingCents: cents, kind: kind, currency: code,
+                originalLoanCents: originalLoan, savingsSetup: settings, in: pin)
+            busy = false
+            if created { dismiss() }
+        }
     }
 }
 

@@ -2147,6 +2147,14 @@ impl StatementFiles {
                         map.entry(sha256_hex(&bytes)).or_insert(f);
                     }
                 }
+                // the reports above come before each read: say that the last one is done too
+                if let Some(o) = &self.observer {
+                    o.progress(MoneyMoneyDbImportProgress {
+                        documents_done: total,
+                        documents_total: total,
+                        ..Default::default()
+                    });
+                }
                 self.by_digest = Some(map);
             }
             hit = self
@@ -3084,6 +3092,46 @@ fn find_connection(
         .map(|(id, _)| id))
 }
 
+/// #2817: the restored login kept its portal key, so the deleted row hid the
+/// fresh import from normal adoption. Only the sole active card on that
+/// login can take the released key, and only if its identifiers agree.
+pub(crate) fn adopt_reimported_portal_card(
+    conn: &Connection,
+    connection_id: i64,
+    retired: i64,
+    external_ref: &str,
+    currency: &str,
+    retired_after: i64,
+) -> CoreResult<Option<i64>> {
+    // Both numbers came from the import. Matching only the last four digits
+    // could hide a different prefix on a partially masked card.
+    let candidate: Option<i64> = conn.query_row(
+        "SELECT a.id
+           FROM accounts a JOIN accounts old ON old.connection_id = a.connection_id
+           JOIN bank_connections c ON c.id = a.connection_id
+          WHERE old.id = ?1 AND old.deleted_ms <= c.created_ms AND old.kind = 'credit_card'
+            AND upper(old.currency) = upper(?3)
+            AND a.id = (SELECT min(id) FROM accounts WHERE connection_id = ?2
+                         AND kind = 'credit_card' AND upper(currency) = upper(?3)
+                         AND deleted_ms IS NULL AND archived_unix IS NULL HAVING count(*) = 1)
+            AND a.external_ref LIKE 'moneymoney-db:%' AND a.external_ref NOT LIKE ?4 || '%'
+            AND (IFNULL(a.account_number, '') = '' OR IFNULL(old.account_number, '') = ''
+                 OR a.account_number = old.account_number)
+            AND (a.iban_ms > 0 OR old.iban_ms > 0 OR IFNULL(a.iban, '') = '' OR IFNULL(old.iban, '') = ''
+                 OR upper(replace(a.iban, ' ', '')) = upper(replace(old.iban, ' ', '')))",
+        params![retired, connection_id, currency, crate::vault::connections::SWITCH_MARK],
+        |r| r.get(0),
+    ).optional()?;
+    let Some(id) = candidate else {
+        return Ok(None);
+    };
+    conn.execute(
+        "UPDATE accounts SET external_ref = ?1, created_ms = max(created_ms, ?2) WHERE id = ?3",
+        params![external_ref, retired_after, id],
+    )?;
+    Ok(Some(id))
+}
+
 /// [`adopt_account_checked`] without the ambiguity flag (tests only).
 #[cfg(test)]
 pub(crate) fn adopt_account(
@@ -3221,12 +3269,17 @@ pub(crate) fn adopt_account_checked(
             // one wallet per currency: the currency tells them apart
             || bitpanda_fiat;
         // only accounts in the fetched currency ("" = any) are candidates, by card
-        // number or not: a card in another currency is never taken over
+        // number or not: a card in another currency is never taken over. A depot
+        // with an IBAN stays a candidate for its depot number: the import may
+        // store the cash account's IBAN on it (#3304); without a number match
+        // it is never guessed (`fits` below)
         let currency = currency.trim().to_uppercase();
+        let depot_by_number = kind == AccountKind::Brokerage;
         let mut rows: Vec<_> = rows
             .into_iter()
             .filter(|(_, _, has_iban, cur)| {
-                (widen || !has_iban) && (currency.is_empty() || cur.is_empty() || *cur == currency)
+                (widen || depot_by_number || !has_iban)
+                    && (currency.is_empty() || cur.is_empty() || *cur == currency)
             })
             .collect();
         if scalable && rows.len() != 1 {
@@ -3249,16 +3302,17 @@ pub(crate) fn adopt_account_checked(
         // the other way reports a marked account under another reference
         // (FinTS `<number>-Depot`, REST its depot id): the only live one of
         // its kind and currency is it, deleted leftovers and archived ones
-        // (the switch marks those too) don't count
+        // (the switch marks those too) don't count; a depot goes by its
+        // number first, a switched-off one included
         let marked = {
             let mut st = conn.prepare(
-                "SELECT id FROM accounts WHERE connection_id = ?1 AND kind = ?2
+                "SELECT id, IFNULL(account_number, '') FROM accounts WHERE connection_id = ?1 AND kind = ?2
                    AND external_ref LIKE ?4 || '%' AND deleted_ms IS NULL
                    AND archived_unix IS NULL
                    AND (replace(IFNULL(iban, ''), ' ', '') = '' OR iban_ms > 0)
                    AND (?3 = '' OR upper(IFNULL(currency, '')) IN ('', ?3)) LIMIT 2",
             )?;
-            let ids: Vec<i64> = st
+            let live: Vec<(i64, String)> = st
                 .query_map(
                     params![
                         connection_id,
@@ -3266,10 +3320,28 @@ pub(crate) fn adopt_account_checked(
                         currency,
                         crate::vault::connections::SWITCH_MARK
                     ],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )?
                 .collect::<Result<_, _>>()?;
-            (ids.len() == 1).then(|| ids[0])
+            // a depot by its number first, also a switched-off one: with two
+            // depots the only live one may be the other's (#3285)
+            let by_number = if depot {
+                marked_depot_by_number(conn, connection_id, &currency, account_number)?
+            } else {
+                None
+            };
+            // the only live one, unless its number names another fetched depot
+            let names_other = |number: &str| {
+                depot
+                    && fetched_cards
+                        .iter()
+                        .any(|f| *f != account_number && depot_names(number, f))
+            };
+            match (by_number, live.as_slice()) {
+                (Some(id), _) => Some(id),
+                (None, [(only, number)]) if !names_other(number) => Some(*only),
+                _ => None,
+            }
         };
         // goes through the update below like any other match: the marker
         // is replaced, so no second account of this fetch finds it again
@@ -3284,13 +3356,39 @@ pub(crate) fn adopt_account_checked(
                     account_number,
                 )
             } else if depot {
-                let mut hits = rows
-                    .iter()
-                    .filter(|(_, number, _, _)| same_depot_number(number, account_number));
-                match (hits.next(), hits.next()) {
-                    (None, _) => CardMatch::None,
-                    (Some((id, _, _, _)), None) => CardMatch::One(*id),
-                    _ => CardMatch::Tie,
+                // depots without an IBAN first; one with an IBAN (#3304) only when
+                // none of those has the number, and only when another account that
+                // is no depot carries the same IBAN (the import copied it onto the
+                // depot; that account may already be taken over by this fetch). A
+                // cash account imported as a depot carries the same digits (#2283)
+                // and its IBAN alone: it stays for the IBAN lookup.
+                let mut copied = conn.prepare(
+                    "SELECT EXISTS(SELECT 1 FROM accounts d JOIN accounts c
+                        ON upper(replace(c.iban, ' ', '')) = upper(replace(d.iban, ' ', ''))
+                      WHERE d.id = ?1 AND c.id <> d.id AND c.kind <> ?2
+                        AND c.deleted_ms IS NULL)",
+                )?;
+                let mut iban_copied = Vec::new();
+                for (id, _, has_iban, _) in &rows {
+                    if *has_iban && copied.query_row(params![id, kind.as_str()], |r| r.get(0))? {
+                        iban_copied.push(*id);
+                    }
+                }
+                let by = |with_iban: bool| {
+                    let mut hits = rows.iter().filter(|(id, number, has_iban, _)| {
+                        *has_iban == with_iban
+                            && (!with_iban || iban_copied.contains(id))
+                            && same_depot_number(number, account_number)
+                    });
+                    match (hits.next(), hits.next()) {
+                        (None, _) => CardMatch::None,
+                        (Some((id, _, _, _)), None) => CardMatch::One(*id),
+                        _ => CardMatch::Tie,
+                    }
+                };
+                match by(false) {
+                    CardMatch::None => by(true),
+                    found => found,
                 }
             } else {
                 CardMatch::None
@@ -3324,7 +3422,9 @@ pub(crate) fn adopt_account_checked(
             // by its number: no guess, a visible twin beats history on the wrong
             // depot (#2112). One imported and one fetched still pass, whatever
             // their numbers.
-            if depot && by_number.is_none() && (fetched_cards.len() > 1 || rows.len() > 1) {
+            // (a depot with an IBAN counts only by its number, as before #3304)
+            let guessable = rows.iter().filter(|r| widen || !r.2).count();
+            if depot && by_number.is_none() && (fetched_cards.len() > 1 || guessable > 1) {
                 return Ok(None);
             }
             // else the only one of its kind (also a replacement card with a new
@@ -3370,27 +3470,29 @@ pub(crate) fn adopt_account_checked(
         // login, a direct connector instead of PSD2) takes its accounts over
         // instead of adding a second set (#2283). An IBAN the user typed in (#2607)
         // binds only an account of the fetched kind: it may be another account's.
+        // A depot and its cash account can share one IBAN (the import stores it
+        // on both): the fetched kind decides between them (#3304).
         let currency = currency.trim().to_uppercase();
         let mut st = conn.prepare(
             // includes soft-deleted rows
             "SELECT id, CASE WHEN connection_id = ?1 THEN 0 WHEN connection_id IS NULL THEN 1 ELSE 2 END,
-                    upper(IFNULL(currency, '')) <> ?3
+                    upper(IFNULL(currency, '')) <> ?3, kind <> ?4
              FROM accounts WHERE (connection_id IS NULL OR connection_id = ?1
                     OR connection_id IN (SELECT id FROM bank_connections
                          WHERE id <> ?1 AND last_sync_unix IS NULL AND deleted_ms IS NULL))
                AND external_ref LIKE 'moneymoney-db:%' AND upper(replace(iban, ' ', '')) = ?2
                AND (?3 = '' OR upper(IFNULL(currency, '')) IN ('', ?3))
                AND (iban_ms = 0 OR kind = ?4)
-             ORDER BY 2, 3, id",
+             ORDER BY 2, 3, 4, id",
         )?;
-        let hits: Vec<(i64, i64, bool)> = st
+        let hits: Vec<(i64, i64, bool, bool)> = st
             .query_map(params![connection_id, iban, currency, kind.as_str()], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?
             .collect::<Result<_, _>>()?;
         // two imported accounts equally near to this fetch: no guess (#2283)
         match hits.as_slice() {
-            [best, next, ..] if (best.1, best.2) == (next.1, next.2) => None,
+            [best, next, ..] if (best.1, best.2, best.3) == (next.1, next.2, next.3) => None,
             [best, ..] => Some(best.0),
             [] => None,
         }
@@ -3568,6 +3670,50 @@ fn same_card_number(a: &str, b: &str) -> bool {
         (tail.len() == 4).then_some(tail)
     };
     last_four(a).is_some_and(|x| last_four(b) == Some(x))
+}
+
+/// The only depot „Abrufweg umstellen“ marked, switched on or off (#3285),
+/// whose number names the fetched one ([`depot_names`]). Without a number
+/// match none: a new depot must not land in a closed one (#1461). A
+/// switched-off depot taken over stays archived.
+fn marked_depot_by_number(
+    conn: &Connection,
+    connection_id: i64,
+    currency: &str,
+    account_number: &str,
+) -> CoreResult<Option<i64>> {
+    let mut st = conn.prepare(
+        "SELECT id, IFNULL(account_number, '') FROM accounts
+          WHERE connection_id = ?1 AND kind = 'brokerage' AND external_ref LIKE ?3 || '%'
+            AND deleted_ms IS NULL
+            AND (replace(IFNULL(iban, ''), ' ', '') = '' OR iban_ms > 0)
+            AND (?2 = '' OR upper(IFNULL(currency, '')) IN ('', ?2))",
+    )?;
+    let rows: Vec<(i64, String)> = st
+        .query_map(
+            params![
+                connection_id,
+                currency,
+                crate::vault::connections::SWITCH_MARK
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
+        .collect::<Result<_, _>>()?;
+    let mut hits = rows
+        .iter()
+        .filter(|(_, number)| depot_names(number, account_number));
+    Ok(match (hits.next(), hits.next()) {
+        (Some((id, _)), None) => Some(*id),
+        _ => None,
+    })
+}
+
+/// Whether a stored depot number names a fetched one, also with comdirect's
+/// sub-account `00` on one side (REST `1234567`, FinTS `123456700`).
+fn depot_names(stored: &str, fetched: &str) -> bool {
+    same_depot_number(stored, fetched)
+        || same_depot_number(&format!("{stored}00"), fetched)
+        || same_depot_number(stored, &format!("{fetched}00"))
 }
 
 /// Whether two depot numbers name the same depot: by their digits without

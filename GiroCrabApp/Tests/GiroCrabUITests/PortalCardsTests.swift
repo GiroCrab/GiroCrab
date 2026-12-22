@@ -68,6 +68,31 @@ final class PortalCardsTests: XCTestCase {
         XCTAssertTrue(AppModel.portalLoginKey(7).hasPrefix("pin."))
     }
 
+    func testPortalPasswordCannotBeMarkedSavedWithoutASecret() {
+        XCTAssertFalse(ConnectionEditSheet.portalPasswordReady(store: true, entered: "", hasSaved: false))
+        XCTAssertFalse(ConnectionEditSheet.portalPasswordReady(store: true, entered: "   ", hasSaved: false))
+        XCTAssertTrue(ConnectionEditSheet.portalPasswordReady(store: true, entered: "new-password", hasSaved: false))
+        XCTAssertTrue(ConnectionEditSheet.portalPasswordReady(store: true, entered: "", hasSaved: true))
+        XCTAssertFalse(ConnectionEditSheet.portalPasswordReady(store: true, entered: "   ", hasSaved: true))
+        XCTAssertFalse(ConnectionEditSheet.portalPasswordReady(store: true, entered: "\t\n", hasSaved: true))
+        XCTAssertTrue(ConnectionEditSheet.portalPasswordReady(store: false, entered: "", hasSaved: false))
+    }
+
+    func testAmazonVisaUnrelatedEditsLeaveLegacyCredentialsUntouched() {
+        func shouldSave(store: Bool = true, initialStore: Bool = true,
+                        email: String = "", initialEmail: String = "", code: String = "") -> Bool {
+            ConnectionEditSheet.shouldSavePortalCredentials(amazonVisa: true, store: store,
+                initialStore: initialStore, user: email, initialUser: initialEmail, entered: code)
+        }
+        XCTAssertFalse(shouldSave()) // Legacy stored code, no valid email.
+        XCTAssertFalse(shouldSave(store: false, initialStore: false))
+        XCTAssertFalse(shouldSave(email: "max@example.com", initialEmail: "max@example.com"))
+        XCTAssertTrue(shouldSave(email: "max@example.com"))
+        XCTAssertTrue(shouldSave(code: "0123"))
+        XCTAssertTrue(shouldSave(store: false))
+        XCTAssertTrue(shouldSave(initialStore: false))
+    }
+
     func testPortalsSupportStoredLogin() {
         XCTAssertTrue(AppModel.supportsStoredPortalLogin(.americanExpress))
         XCTAssertTrue(AppModel.supportsStoredPortalLogin(.amazonVisa))

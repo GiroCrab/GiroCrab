@@ -2740,6 +2740,162 @@ fn two_imported_accounts_with_one_iban_are_not_guessed() {
     );
 }
 
+/// A bank whose depot and depot cash account share one IBAN (the import
+/// stores it on both): a depot, a cash account, both on the import's FinTS login.
+fn depot_with_cash_account(v: &Vault) -> (i64, i64, i64) {
+    let conn = v
+        .add_fints_connection(
+            "10020030".into(),
+            "https://fints.example".into(),
+            "Testbank".into(),
+            "login".into(),
+            String::new(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+        [],
+    )
+    .unwrap();
+    let mut ids = Vec::new();
+    for (n, name, kind, number) in [
+        (1, "Depot", "brokerage", "200000001"),
+        (2, "Depotkonto", "checking", "0200000001"),
+    ] {
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind, account_number, iban, currency)
+             VALUES (?1, (SELECT id FROM account_groups LIMIT 1), ?2, ?3, ?4, ?5, 'DE00000000004000000001', 'EUR')",
+            params![conn, format!("moneymoney-db:{n}"), name, kind, number],
+        )
+        .unwrap();
+        ids.push(db.last_insert_rowid());
+    }
+    (conn, ids[0], ids[1])
+}
+
+/// MoneyMoney import of a depot and its cash account, which carry the same
+/// IBAN, then the first FinTS fetch: the fetched cash account is taken over
+/// by the imported cash account, not left as a twin because the imported
+/// depot has the same IBAN.
+#[test]
+fn a_fetched_cash_account_takes_the_imported_one_when_the_depot_shares_its_iban() {
+    let v = vault();
+    let (conn, _depot, cash) = depot_with_cash_account(&v);
+    let db = v.db().unwrap();
+    assert_eq!(
+        adopt_account(
+            &db,
+            conn,
+            "DE00000000004000000001",
+            "DE00000000004000000001",
+            "0200000001",
+            "EUR",
+            AccountKind::Checking,
+            &[]
+        )
+        .unwrap(),
+        Some(cash)
+    );
+}
+
+/// The same import: the fetched depot comes without an IBAN and is taken
+/// over by the imported depot by its number, although that one carries the
+/// IBAN of the cash account.
+#[test]
+fn a_fetched_depot_without_iban_takes_the_imported_depot_that_carries_one() {
+    let v = vault();
+    let (conn, depot, _cash) = depot_with_cash_account(&v);
+    let db = v.db().unwrap();
+    assert_eq!(
+        adopt_account(
+            &db,
+            conn,
+            "200000001-Depot",
+            "",
+            "200000001",
+            "EUR",
+            AccountKind::Brokerage,
+            &["200000001"]
+        )
+        .unwrap(),
+        Some(depot)
+    );
+}
+
+/// The imported depot carries an IBAN and another number than the fetched
+/// depot: it is not taken over by guess, only by its number.
+#[test]
+fn a_fetched_depot_never_guesses_an_imported_depot_with_iban() {
+    let v = vault();
+    let (conn, _depot, _cash) = depot_with_cash_account(&v);
+    let db = v.db().unwrap();
+    assert_eq!(
+        adopt_account(
+            &db,
+            conn,
+            "300000001-Depot",
+            "",
+            "300000001",
+            "EUR",
+            AccountKind::Brokerage,
+            &["300000001"]
+        )
+        .unwrap(),
+        None
+    );
+}
+
+/// #2283 layout: the cash account imported as a depot, with the IBAN and the
+/// same digits as the depot. The fetched depot takes the imported depot
+/// without an IBAN, not neither of them.
+#[test]
+fn a_fetched_depot_prefers_the_imported_depot_without_iban_by_number() {
+    let v = vault();
+    let conn = v
+        .add_fints_connection(
+            "10020030".into(),
+            "https://fints.example".into(),
+            "Testbank".into(),
+            "login".into(),
+            String::new(),
+        )
+        .unwrap();
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
+        [],
+    )
+    .unwrap();
+    let mut ids = Vec::new();
+    for (n, number, iban) in [
+        (1, "200000001", ""),
+        (2, "0200000001", "DE00000000004000000001"),
+    ] {
+        db.execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind, account_number, iban, currency)
+             VALUES (?1, (SELECT id FROM account_groups LIMIT 1), ?2, 'Depot', 'brokerage', ?3, ?4, 'EUR')",
+            params![conn, format!("moneymoney-db:{n}"), number, iban],
+        )
+        .unwrap();
+        ids.push(db.last_insert_rowid());
+    }
+    assert_eq!(
+        adopt_account(
+            &db,
+            conn,
+            "200000001-Depot",
+            "",
+            "200000001",
+            "EUR",
+            AccountKind::Brokerage,
+            &["200000001"]
+        )
+        .unwrap(),
+        Some(ids[0])
+    );
+}
+
 /// An imported account parked on a PSD2 connection that never synced is
 /// taken over by a direct connector with the same IBAN; once the PSD2
 /// connection synced, its accounts stay where they are.
@@ -3753,6 +3909,211 @@ INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, curre
         .unwrap(),
         None
     );
+}
+
+fn amazon_visa_capture_body() -> &'static str {
+    // The portal has the imported subscription plus one more purchase, but no IBAN.
+    r#"{"elements":[
+        {"id":"T1","date":"2024-02-29","description":"Streaming AG","amounts":[{"currency":"EUR","totalAmount":-19.99}]},
+        {"id":"T2","date":"2024-03-01","description":"Shop","amounts":[{"currency":"EUR","totalAmount":-5.50}]}
+    ],"cards":[{"currentBalance":-25.49}]}"#
+}
+
+fn sync_amazon_visa(v: &Arc<Vault>, login: i64) {
+    v.clone()
+        .import_portal_capture(login, vec![amazon_visa_capture_body().into()], "[]".into())
+        .unwrap();
+}
+
+/// #2817: deleting the only card also deletes the login. Importing the same
+/// database restores that login, so the portal reports the same account key.
+fn reimported_amazon_visa() -> (Arc<Vault>, i64, i64) {
+    let v = vault();
+    let path = fake_db_with(
+        false,
+        "UPDATE banks SET name = 'Openbank', bankcode = '50034200', username = 'card-login' WHERE rowid = 2;
+         UPDATE accounts SET bank_key = 2, bankcode = '50034200', bic = 'OPENDEFF',
+            iban = 'DE12 5003 4200 0000 0000 01', account = '', name = 'Amazon Visa' WHERE rowid = 2;",
+    );
+    let import = || {
+        import_with(&v, &path, |o| {
+            o.create_connections = true;
+            o.accounts.retain(|a| a.mm_id == 2);
+        });
+        let card = account_by_name(&v, "Amazon Visa");
+        assert_eq!(card.connector, Some(ConnectorKind::AmazonVisa));
+        assert_eq!(bookings(&v, card.id).len(), 1);
+        (card.connection_id.unwrap(), card.id)
+    };
+    let (login, first) = import();
+    sync_amazon_visa(&v, login);
+    assert_eq!(v.list_accounts().unwrap().len(), 1);
+    assert_eq!(bookings(&v, first).len(), 2);
+    v.set_account_archived(first, true).unwrap();
+    v.delete_account(first).unwrap();
+    assert!(v.list_bank_connections().unwrap().is_empty());
+    let (restored, card) = import();
+    assert_eq!(restored, login);
+    assert_ne!(card, first);
+    (v, login, card)
+}
+
+#[test]
+fn amazon_visa_portal_adopts_the_reimported_card_after_deletion() {
+    let (v, login, card) = reimported_amazon_visa();
+    sync_amazon_visa(&v, login);
+    let accounts = v.list_accounts().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].id, card);
+    assert_eq!(accounts[0].balance_cents, -2549);
+    let txs = bookings(&v, card);
+    assert_eq!(txs.len(), 2);
+    assert_eq!((txs[0].amount_cents, txs[1].amount_cents), (-550, -1999));
+}
+
+#[test]
+fn amex_portal_adopts_the_reimported_card_after_deletion() {
+    let v = vault();
+    let path = fake_db_with(
+        false,
+        "UPDATE banks SET name = 'American Express', bankcode = '', username = 'amex-login' WHERE rowid = 2;
+         UPDATE accounts SET bank_key = 2, bankcode = '', account = 'xxxx-31003',
+            name = 'Amex Aktiv', refresh = 3 WHERE rowid = 2;",
+    );
+    let import = || {
+        import_with(&v, &path, |o| {
+            o.create_connections = true;
+            o.accounts.retain(|a| a.mm_id == 2);
+        });
+        let card = account_by_name(&v, "Amex Aktiv");
+        assert_eq!(card.connector, Some(ConnectorKind::AmericanExpress));
+        assert_eq!(bookings(&v, card.id).len(), 1);
+        (card.connection_id.unwrap(), card.id)
+    };
+    // The single-card capture carries neither a card key nor a number.
+    let sync = |login| {
+        let body = r#"{"summary":{"total_balance":{"amount":"32,33"}},"transactions":[{"post_date":"2026-11-01","billing_amount":"12,34","description":"Shop","reference_number":"R1"}]}"#;
+        v.clone()
+            .import_portal_capture(login, vec![body.into()], "[]".into())
+            .unwrap();
+    };
+    let (login, first) = import();
+    sync(login);
+    assert_eq!(v.list_accounts().unwrap().len(), 1);
+    assert_eq!(bookings(&v, first).len(), 2);
+    v.set_account_archived(first, true).unwrap();
+    v.delete_account(first).unwrap();
+    assert!(v.list_bank_connections().unwrap().is_empty());
+    let (restored, card) = import();
+    assert_eq!(restored, login);
+    assert_ne!(card, first);
+    sync(restored);
+    let accounts = v.list_accounts().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].id, card);
+    assert_eq!(bookings(&v, card).len(), 2);
+}
+
+#[test]
+fn amazon_visa_portal_does_not_adopt_for_a_key_without_a_card_number() {
+    let (v, login, card) = reimported_amazon_visa();
+    let body = r#"{"elements":[{"id":"other","date":"2024-03-01","description":"Other","amounts":[{"currency":"EUR","totalAmount":-5.50}]}]}"#;
+    v.clone()
+        .import_portal_capture_cards(
+            login,
+            vec![body.into()],
+            vec!["other-card".into()],
+            vec![],
+            "[]".into(),
+        )
+        .unwrap();
+    assert_eq!(bookings(&v, card).len(), 1);
+}
+
+#[test]
+fn amazon_visa_portal_skips_mismatched_or_switched_cards() {
+    for change in [
+        "UPDATE accounts SET iban = 'DE12 5003 4200 0000 0000 02' WHERE id = ?1",
+        "UPDATE accounts SET account_number = CASE WHEN id = ?1 THEN 'xxxx-12345' ELSE 'xxxx-98765' END",
+        "UPDATE accounts SET account_number = CASE WHEN id = ?1 THEN '5232 xxxx 1234' ELSE '4254 xxxx 1234' END",
+        "UPDATE accounts SET currency = 'USD' WHERE id = ?1",
+        "UPDATE accounts SET external_ref = 'moneymoney-db:switch:other' WHERE id = ?1",
+    ] {
+        let (v, login, card) = reimported_amazon_visa();
+        v.db().unwrap().execute(change, [card]).unwrap();
+        sync_amazon_visa(&v, login);
+        assert_eq!(bookings(&v, card).len(), 1, "{change}");
+    }
+}
+
+#[test]
+fn amazon_visa_portal_does_not_guess_between_two_imported_cards() {
+    let (v, login, card) = reimported_amazon_visa();
+    let other = v.db().unwrap().query_row(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, currency, kind, name)
+         SELECT connection_id, group_id, 'moneymoney-db:other', currency, kind, 'Other' FROM accounts WHERE id = ?1
+         RETURNING id",
+        [card],
+        |r| r.get::<_, i64>(0),
+    ).unwrap();
+    // Without a card key, the import must fail closed instead of guessing an
+    // existing account or creating a third account for an unidentified card.
+    let account_snapshot = || {
+        v.list_accounts()
+            .unwrap()
+            .into_iter()
+            .map(|a| {
+                (
+                    a.id,
+                    a.connection_id,
+                    a.balance_cents,
+                    a.balance_date,
+                    a.credit_limit_cents,
+                    a.available_credit_cents,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = account_snapshot();
+    assert_eq!(before.len(), 2);
+    for body in [
+        amazon_visa_capture_body(),
+        r#"{"currentBalance":0,"availableAmount":1000,"currentAmountAuthorized":0,"limit":1000}"#,
+        r#"{"elements":[{"id":"H1","date":"2024-03-01","description":"Shop","amounts":[{"currency":"EUR","totalAmount":-5.50}],"transactionStatusCode":"AUTHORIZED"}]}"#,
+    ] {
+        let result = crate::i18n::with_language(crate::i18n::Lang::De, || {
+            v.clone()
+                .import_portal_capture(login, vec![body.into()], "[]".into())
+        });
+        let Err(CoreError::InvalidInput { message }) = result else {
+            panic!("ambiguous card import must be rejected");
+        };
+        assert_eq!(
+            message,
+            "Kartenzuordnung nicht eindeutig. Keine Daten übernommen."
+        );
+        assert_eq!(account_snapshot(), before);
+        assert_eq!(bookings(&v, card).len(), 1);
+        assert!(bookings(&v, other).is_empty());
+    }
+}
+
+#[test]
+fn amazon_visa_portal_leaves_another_logins_import_alone() {
+    let (v, login, card) = reimported_amazon_visa();
+    let other = v
+        .add_bank_connection(ConnectorKind::AmazonVisa, String::new(), "other".into())
+        .unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET connection_id = ?1 WHERE id = ?2",
+            params![other, card],
+        )
+        .unwrap();
+    sync_amazon_visa(&v, login);
+    assert_eq!(account_by_id(&v, card).connection_id, Some(other));
+    assert_eq!(bookings(&v, card).len(), 1);
 }
 
 #[test]

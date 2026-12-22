@@ -56,6 +56,8 @@ public struct GiroCrabScenes: Scene {
                 // open main window takes it instead of a new one being made for it.
                 .onOpenURL { model.openLink($0) }
                 .handlesExternalEvents(preferring: [PaymentLink.scheme], allowing: ["*"])
+                // inside `appTextSize`: the height rule reads the text scale
+                .modifier(ChartHeightFromWindow())
                 #if os(macOS)
                 .appTextSize(textSize.effective)
                 .modifier(MenuBarBridge(model: model))
@@ -180,6 +182,7 @@ public struct GiroCrabRootView: View {
 
     @AppStorage(AppAppearance.defaultsKey) private var appearance: AppAppearance = .system
     @AppStorage(AppSurfaceStyle.defaultsKey) private var surfaceStyle: AppSurfaceStyle = .tinted
+    @AppStorage(HeaderBandEmphasis.defaultsKey) private var headerStyle: HeaderBandEmphasis = .defaultValue
     @AppStorage(ViewLayout.reduceTransparencyKey) private var reduceTransparency = false
 
     public init() {}
@@ -257,6 +260,10 @@ public struct GiroCrabRootView: View {
             vaultOpen: model.vaultState == .open, appearance: appearance.colorScheme
         ))
         .environment(\.surfaceStyle, surfaceStyle.effective)
+        // `--surface-style` also decides the band, over a saved choice
+        .environment(\.surfaceScheme, HeaderBandScheme(surfaceStyle: surfaceStyle.effective))
+        .environment(\.headerStyle, LaunchOptions.current.surfaceStyle == nil
+                     ? headerStyle : HeaderBandEmphasis(surfaceStyle: surfaceStyle.effective))
         .environment(\.appReduceTransparency, reduceTransparency)
         .animation(.easeOut(duration: 0.35), value: splashHold)
         .task {
@@ -513,6 +520,8 @@ struct MainSplitView: View {
     @AppStorage(ViewLayout.inspectorKey) private var showInspector = true
     #if os(macOS)
     @State private var columns: NavigationSplitViewVisibility = .all
+    /// Per window: two main windows can have different sidebar states.
+    @State private var toolbarGeometry = MacToolbarGeometry()
     @State private var inspectorWidth: CGFloat = InspectorWidth.standard
     @State private var inspectorDragStart: CGFloat?
     /// Booking column while the inspector splitter is dragged: it keeps its width (cut off at the
@@ -524,12 +533,13 @@ struct MainSplitView: View {
     @State private var splitterCursorPushed = false
     @Environment(\.openSettings) private var openSettings
     #else
-    /// The sidebar opens on request (toolbar button): next to the detail column
-    /// the booking column needs the width.
-    /// `--demo-sheet sidebar|icon-color…` (screenshot inventory) start with it open: the popover hangs on a row of it.
-    @State private var columns: NavigationSplitViewVisibility =
-        LaunchOptions.current.demoSheetName.map { $0 == "sidebar" || $0.hasPrefix("icon-color") } == true ? .all : .detailOnly
-    @Environment(\.horizontalSizeClass) private var hSize
+    @State private var showsAccounts = LaunchOptions.current.demoSheetName.map {
+        $0 == "sidebar" || $0.hasPrefix("icon-color")
+    } ?? false
+    @State private var lastDestination: [MobileArea: SidebarItem] = [:]
+    /// iPad landscape: the sidebar can be hidden with the system toggle; visible by default. The choice
+    /// survives a rotation and a resize within the session.
+    @State private var columns: NavigationSplitViewVisibility = .all
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var span = WindowSpan()
@@ -609,14 +619,18 @@ struct MainSplitView: View {
         .toolbarBackground(Theme.surfaces(surfaceStyle).row.color, for: .windowToolbar)
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
         .toolbar(removing: .sidebarToggle)
+        .toolbar {
+            ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: max(38, 38 * textScale)).accessibilityHidden(true) }
+        }
         .background {
-            MacTitlebarAccessory(showsToolbar: ToolbarLayoutStore.shared.layout.toolbarShown) {
-                MacWindowToolbar(columns: $columns)
+            MacTitlebarAccessory(showsToolbar: ToolbarLayoutStore.shared.layout.toolbarShown,
+                                 height: max(38, 38 * textScale), geometry: toolbarGeometry) {
+                MacWindowToolbar(columns: $columns, geometry: toolbarGeometry)
             }
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
         }
-        .sidebarDividerToTop(minimumSidebarWidth: sidebarMinimumWidth)
+        .sidebarDividerToTop(minimumSidebarWidth: sidebarMinimumWidth, geometry: toolbarGeometry)
     }
 
     /// Draggable grip between the booking column and the inspector; the system
@@ -676,16 +690,13 @@ struct MainSplitView: View {
         }
     }
     #else
-    /// iOS/iPadOS: the booking column is the main area at every width, the
-    /// booking detail sits next to it when the window is wide enough and opens
-    /// as a sheet otherwise. The width decides, not the size class: a
-    /// three-column split shows only its (empty) detail column in a regular
-    /// but narrow window such as an unfolded iPhone Duo held upright, and the
-    /// system `.inspector` shows neither column nor sheet there.
     @Environment(\.reportRedaction) private var reportRedaction
 
     /// The booking column is wide enough for ‹ › in its toolbar (iPad).
     @State private var navigationFits = false
+
+    /// The detail column is on screen (iPad, wide window): it follows `columnHasContent` with a short delay on closing.
+    @State private var detailColumnOpen = false
 
     /// An iPhone inspector title reflects the current detail type. Booking titles use
     /// the merchant or the same booking text as the list row.
@@ -700,44 +711,49 @@ struct MainSplitView: View {
         return name.isEmpty ? String(localized: "Buchung") : name
     }
 
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    /// Use the shape of the window, including when it occupies only part of the display.
+    /// A compact landscape window still needs the main view to fit next to its sidebar.
+    private var usesSplitSidebar: Bool { isPad && span.full > span.height && span.full >= 700 }
+
+    /// The sidebar column is on screen (split layout, not hidden by the user).
+    private var sidebarColumnShown: Bool { usesSplitSidebar && columns != .detailOnly }
+
     private var splitView: some View {
         HStack(spacing: 0) {
-            NavigationSplitView(columnVisibility: $columns) {
-                sidebar
-            } detail: {
-                bookingColumn
-                    .onGeometryChange(for: Bool.self) { $0.size.width >= 520 * textScale } action: { navigationFits = $0 }
-                    .toolbar {
-                        // ‹ › and the header switch need a wide column: in a narrower one they would push
-                        // „Abrufen“ and „Mehr“ into an overflow menu. iPhone keeps the system back button.
-                        if UIDevice.current.userInterfaceIdiom == .pad, navigationFits {
-                            NavigationToolbar()
-                        }
-                        // Only where the column has room: in a narrower window the
-                        // detail is a sheet anyway and the switch would do nothing.
-                        if inspectorFits {
-                            ToolbarItem(placement: .primaryAction) { inspectorToggle }
-                        }
-                    }
-            }
-            .navigationSplitViewStyle(.balanced)
-            if inspectorShown {
-                Divider().ignoresSafeArea()
-                InspectorView()
-                    .frame(width: inspectorWidth)
-                    .frame(minHeight: 0, maxHeight: .infinity)
-                    .background(Theme.systemBackground.ignoresSafeArea())
+            if usesSplitSidebar {
+                NavigationSplitView(columnVisibility: $columns) {
+                    sidebar
+                        .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 360)
+                } detail: {
+                    mobileBookingColumn
+                }
+                .navigationSplitViewStyle(.balanced)
+                mobileInspectorColumn
+            } else {
+                mobileTabs
             }
         }
-        .onGeometryChange(for: WindowSpan.self) {
-            WindowSpan(width: $0.size.width, leading: $0.safeAreaInsets.leading, trailing: $0.safeAreaInsets.trailing)
-        } action: { span = $0 }
+        .background {
+            Color.clear
+                .onGeometryChange(for: WindowSpan.self) {
+                    WindowSpan(width: $0.size.width, height: $0.size.height,
+                               leading: $0.safeAreaInsets.leading, trailing: $0.safeAreaInsets.trailing)
+                } action: { span = $0 }
+                .ignoresSafeArea(.keyboard)
+        }
+        .task(id: isPad && columnHasContent) { await followContent() }
         .capturableSheet(isPresented: Binding(
-            get: { !inspectorShown && model.showBookingSheet && hasDetailSelection },
+            get: { showsAccounts && !usesSplitSidebar },
+            set: { showsAccounts = $0 }
+        )) { accountsSheet }
+        .capturableSheet(isPresented: Binding(
+            get: { !usesInspectorColumn && model.showBookingSheet && hasDetailSelection },
             // Only a dismissal by the user ends it: when the window gets wide
             // enough the sheet gives way to the column and returns with the
             // same booking once the window is narrow again.
-            set: { if !$0, !inspectorShown { model.showBookingSheet = false } }
+            set: { if !$0, !usesInspectorColumn { model.showBookingSheet = false } }
         )) {
             // The booking title can contain the merchant. Generic detail titles
             // can stay visible in the bug report.
@@ -761,33 +777,180 @@ struct MainSplitView: View {
         .onChange(of: model.showsBookingInspector) { _, shows in
             if !shows { model.showBookingSheet = false }
         }
-        // Unfolding or widening the window (compact → regular) would otherwise
-        // bring the sidebar back as an overlay on top of the booking column.
-        .onChange(of: hSize) { _, new in
-            if new == .regular { columns = .detailOnly }
+        .onChange(of: usesSplitSidebar) { _, fixed in
+            if fixed { showsAccounts = false }
         }
-        // Turning an iPad upright keeps a sidebar that was open as a column of its own,
-        // which leaves the booking column too little room next to the detail column.
-        .onChange(of: span.full < 1000) { _, narrow in
-            if narrow { columns = .detailOnly }
+        .onChange(of: model.sidebarSelection, initial: true) { old, item in
+            guard let item else { return }
+            if old != item { showsAccounts = false }
+            lastDestination[MobileArea(MainColumn(item))] = item
         }
-        // In such a window the open sidebar takes its width from the main column (the
-        // documents view no longer fits beside it), so choosing an entry closes it again,
-        // as the push to the detail does on an iPhone.
-        .background(SidebarSelectionWatcher {
-            if span.full < 1000 { columns = .detailOnly }
-        })
+        .onChange(of: model.vaultRevision) { _, _ in lastDestination.removeAll() }
+        // Settings and other sheets belong to the root: the sidebar sheet gives way to them.
+        .onChange(of: model.showSettings) { _, shown in
+            if shown { showsAccounts = false }
+        }
+        .onChange(of: model.showAddBank) { _, shown in if shown { showsAccounts = false } }
+        .onChange(of: model.offlineStore.showNewAccount) { _, shown in if shown { showsAccounts = false } }
+        .onChange(of: model.cryptoStore.showNewAccount) { _, shown in if shown { showsAccounts = false } }
     }
 
-    /// Room for the booking column (about a phone's width) next to the detail
-    /// column. The current view must also support the inspector.
+    private var mobileTabs: some View {
+        TabView(selection: Binding(
+            get: { MobileArea(model.mainColumn) },
+            set: selectArea
+        )) {
+            Tab("Umsätze", systemImage: "list.bullet.rectangle", value: MobileArea.bookings) {
+                mobileTabContent(.bookings)
+            }
+            Tab("Vermögen", systemImage: "chart.pie", value: MobileArea.wealth) {
+                mobileTabContent(.wealth)
+            }
+            Tab("Zahlungen", systemImage: "arrow.left.arrow.right", value: MobileArea.payments) {
+                mobileTabContent(.payments)
+            }
+            Tab("Belege", systemImage: "doc.on.doc", value: MobileArea.documents) {
+                mobileTabContent(.documents)
+            }
+        }
+        .tabViewStyle(.tabBarOnly)
+    }
+
+    private func selectArea(_ area: MobileArea) {
+        guard area != MobileArea(model.mainColumn) else { return }
+        let previous = lastDestination[area]
+        model.interactiveSidebarSelection = previous.flatMap {
+            model.exists(ViewLocation(item: $0)) ? $0 : nil
+        } ?? area.initialDestination
+    }
+
+    @ViewBuilder
+    private func mobileTabContent(_ area: MobileArea) -> some View {
+        // AppModel owns one live main column. Keep inactive tabs from creating copies
+        // of its lists and starting duplicate loads.
+        if area == MobileArea(model.mainColumn) {
+            NavigationStack {
+                if area == .bookings {
+                    mobileBookingColumn
+                } else {
+                    mobileBookingColumn
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var mobileInspectorColumn: some View {
+        if inspectorShown {
+            Divider().ignoresSafeArea()
+            InspectorView()
+                .frame(width: inspectorWidth)
+                .frame(minHeight: 0, maxHeight: .infinity)
+                .background(Theme.systemBackground.ignoresSafeArea())
+                .transition(.move(edge: .trailing))
+        }
+    }
+
+    private var mobileBookingColumn: some View {
+        HStack(spacing: 0) {
+            bookingColumn
+                .onGeometryChange(for: Bool.self) { $0.size.width >= 520 * textScale } action: { navigationFits = $0 }
+            // In a tab, the detail pane shares the content, leaving the full top bar for navigation.
+            if !usesSplitSidebar { mobileInspectorColumn }
+        }
+        .toolbar {
+            if !usesSplitSidebar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showsAccounts = true
+                    } label: {
+                        Label("Konten und Kategorien", systemImage: "sidebar.leading")
+                    }
+                    .accessibilityIdentifier("navigation.accounts")
+                }
+            }
+            if !usesSplitSidebar && MobileArea(model.mainColumn) == .payments {
+                ToolbarItem(placement: .topBarLeading) { paymentDestinationMenu }
+            }
+            // On smaller windows, reserve the trailing toolbar for search and actions.
+            if model.mainColumn == .bookings || model.mainColumn == .wealth {
+                ToolbarItem(placement: .topBarLeading) { DiagramToolbarToggle() }
+            }
+            if isPad && usesSplitSidebar && navigationFits { NavigationToolbar() }
+            if inspectorFits {
+                ToolbarItem(placement: .primaryAction) { inspectorToggle }
+            }
+        }
+    }
+
+    /// Konten, Kategorien, Zahlungsansichten and Belege: the sidebar as a sheet over every tab.
+    private var accountsSheet: some View {
+        NavigationStack {
+            sidebar
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Fertig") { showsAccounts = false }
+                            .accessibilityIdentifier("navigation.accounts.done")
+                    }
+                }
+        }
+        .environment(\.sidebarPicked) { showsAccounts = false }
+        .preferredColorScheme(colorScheme)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var paymentDestinationMenu: some View {
+        Menu {
+            Picker("Zahlungsansicht", selection: Binding(
+                get: { model.sidebarSelection ?? .planned },
+                set: { model.interactiveSidebarSelection = $0 }
+            )) {
+                Label("Geplant", systemImage: "calendar.badge.clock").tag(SidebarItem.planned)
+                Label("Lastschriften", systemImage: "arrow.down.left.arrow.up.right.square").tag(SidebarItem.directDebits)
+                Label("Abos & Verträge", systemImage: "repeat.circle").tag(SidebarItem.subscriptions)
+            }
+        } label: {
+            Label("Zahlungsansicht", systemImage: "list.bullet")
+        }
+        .accessibilityIdentifier("navigation.payments")
+    }
+
+    /// Reserve room for the fixed sidebar before deciding whether a detail pane fits.
     private var inspectorFits: Bool {
-        model.showsBookingInspector && span.full >= 760 * textScale
+        let available = span.full - (sidebarColumnShown ? 340 : 0)
+        return model.showsBookingInspector && available >= 760 * textScale
     }
 
     /// The detail column is on screen: there is room for it and the user has not
     /// hidden it. Hidden, the detail opens as a sheet like in a narrow window (#1746).
-    private var inspectorShown: Bool { showInspector && inspectorFits }
+    private var usesInspectorColumn: Bool { showInspector && inspectorFits }
+
+    private var inspectorShown: Bool { usesInspectorColumn && (!isPad || detailColumnOpen) }
+
+    /// The detail column has something to show: a selection, or the loan card of a loan account.
+    /// Without either the booking column gets the room.
+    private var columnHasContent: Bool {
+        if hasDetailSelection || (model.mainColumn == .bookings && model.isMultiSelection) { return true }
+        if model.mainColumn == .bookings, case .account(let id) = model.shownSelection {
+            return model.account(for: id)?.kind == .loan
+        }
+        return false
+    }
+
+    /// Opens with the first content at once; closes only when the selection stays empty for a moment,
+    /// so arrow-key navigation, which briefly has no selection while the list reloads, does not make
+    /// the column open and close again.
+    private func followContent() async {
+        if columnHasContent {
+            if !detailColumnOpen { withAnimation(Motion.animation(.snappy(duration: 0.25))) { detailColumnOpen = true } }
+        } else if detailColumnOpen {
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+            withAnimation(Motion.animation(.snappy(duration: 0.25))) { detailColumnOpen = false }
+        }
+    }
 
     /// Hides or shows the detail column; the choice is kept like on the Mac
     /// (`ViewLayout.inspectorKey`, the same switch as „Informationen ausblenden“ there).
@@ -820,20 +983,32 @@ struct MainSplitView: View {
         return min(max(span.width * 0.4, 320 * textScale), 440 * textScale)
     }
 
-    /// Reports a new sidebar selection without making the split view read it: a body that
-    /// depends on the selection re-lays out every column on each change (`AppModel.mainColumn`).
-    private struct SidebarSelectionWatcher: View {
-        @Environment(AppModel.self) private var model
-        let changed: () -> Void
+    private enum MobileArea: Hashable {
+        case bookings, wealth, payments, documents
 
-        var body: some View {
-            Color.clear.onChange(of: model.sidebarSelection) { changed() }
+        init(_ column: MainColumn) {
+            switch column {
+            case .bookings: self = .bookings
+            case .wealth: self = .wealth
+            case .planned, .directDebits, .subscriptions: self = .payments
+            case .documents: self = .documents
+            }
+        }
+
+        var initialDestination: SidebarItem {
+            switch self {
+            case .bookings: .allAccounts
+            case .wealth: .wealth
+            case .payments: .planned
+            case .documents: .documents
+            }
         }
     }
 
-    /// Width inside the safe area plus the horizontal insets around it.
+    /// The window span, measured independently of the keyboard.
     private struct WindowSpan: Equatable {
         var width: CGFloat = 0
+        var height: CGFloat = 0
         var leading: CGFloat = 0
         var trailing: CGFloat = 0
         var full: CGFloat { width + leading + trailing }
@@ -854,6 +1029,7 @@ struct MainSplitView: View {
         .accountGroupDialogs($model.groupDialog)
         .newCategoryDialog()
         .manualLoanSheets(model)
+        .savingsInterestSheets(model)
         .openingBalanceSheet(model)
         .offlineAccountSheets(model)
         .bookingDeletionAlert(model)
@@ -978,6 +1154,9 @@ struct MainSplitView: View {
             if let booking = model.refundPickerBooking {
                 RefundPickerSheet(booking: booking).environment(model).id("\(model.vaultRevision)|\(booking.id)")
             }
+        }
+        .capturableSheet(isPresented: Binding(get: { model.refundGroupIDs != nil }, set: { if !$0 { model.refundGroupIDs = nil } })) {
+            if let ids = model.refundGroupIDs { RefundGroupSheet(ids: ids).environment(model).id(model.vaultRevision) }
         }
         .capturableSheet(item: $model.payeeCheck) { _ in
             PayeeCheckSheet()

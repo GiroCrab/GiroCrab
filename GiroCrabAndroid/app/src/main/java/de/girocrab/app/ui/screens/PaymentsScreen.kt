@@ -16,6 +16,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Science
@@ -31,6 +34,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -61,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.Account
+import de.girocrab.app.security.CoreRecurringSeries
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.Booking
@@ -115,14 +120,6 @@ data class PlannedPayment(
     val kindText: String,
 )
 
-/** A recurring contract detected from bookings (same counterparty, ≥3 months, stable amount). */
-data class RecurringContract(
-    val counterparty: String,
-    val accountId: String,
-    val amountCents: Long,
-    val next: LocalDate,
-)
-
 /**
  * The upcoming standing-order runs as the core computed them: each date comes from
  * list_planned_payments; the app does not recompute the recurrence.
@@ -160,29 +157,72 @@ fun nextStandingOrderRuns(runs: List<StandingOrderRun>, today: LocalDate): Map<S
         .groupBy { it.orderId }
         .mapValues { (_, list) -> list.minOf { it.date } }
 
-/** Detects monthly recurring expenses: ≥3 distinct months, amounts within 10 % of each other. */
-fun detectRecurring(bookings: List<Booking>, today: LocalDate): List<RecurringContract> =
-    bookings.filter { it.amountCents < 0 && it.counterparty.isNotBlank() }
-        .groupBy { it.accountId to it.counterparty.trim().lowercase(Locale.ROOT) }
-        .mapNotNull { (_, list) ->
-            val months = list.map { it.bookingDate.withDayOfMonth(1) }.distinct().sorted()
-            if (months.size < 3) return@mapNotNull null
-            val amounts = list.map { abs(it.amountCents) }
-            val min = amounts.min(); val max = amounts.max()
-            if (max > min * 11 / 10) return@mapNotNull null
-            val last = list.maxBy { it.bookingDate }
-            var next = last.bookingDate.plusMonths(1)
-            while (next < today) next = next.plusMonths(1)
-            RecurringContract(last.counterparty, last.accountId, -amounts.average().toLong(), next)
-        }
-
-fun recurringToPlanned(r: List<RecurringContract>, today: LocalDate, horizon: PlannedHorizon): List<PlannedPayment> {
+/**
+ * The core's recurring series become planned payments: `next_due` and the interval come from
+ * `list_recurring`. No amount/date guessing in Kotlin (#3440).
+ */
+fun recurringToPlanned(series: List<CoreRecurringSeries>, today: LocalDate, horizon: PlannedHorizon): List<PlannedPayment> {
     val end = today.plusDays(horizon.days)
-    return r.flatMap { c ->
-        generateSequence(c.next) { it.plusMonths(1) }.takeWhile { it <= end }.take(14).map {
-            PlannedPayment("rc-${c.counterparty}-$it", c.accountId, c.counterparty, "", c.amountCents, it, "Vertrag · monatlich")
+    fun next(date: LocalDate, interval: String): LocalDate? = when (interval) {
+        "MONTHLY" -> date.plusMonths(1)
+        "QUARTERLY" -> date.plusMonths(3)
+        "HALF_YEARLY" -> date.plusMonths(6)
+        "YEARLY" -> date.plusYears(1)
+        else -> null // CUSTOM has several dates per year; only the next core date is certain.
+    }
+    return series.flatMap { s ->
+        val first = runCatching { LocalDate.parse(s.nextDue) }.getOrNull()
+            ?: return@flatMap emptyList()
+        // Der Kern behält überfällige Serien eine Weile: historische Termine sind keine
+        // künftigen Zahlungen und dürfen das Limit nicht aufbrauchen.
+        generateSequence(first) { next(it, s.interval) }.dropWhile { it < today }
+            .takeWhile { it <= end }.take(14).map { date ->
+            PlannedPayment(
+                id = "rc-${s.seriesKey}-$date",
+                accountId = s.accountId.toString(),
+                counterparty = s.name,
+                purpose = "",
+                amountCents = s.amountCents,
+                date = date,
+                kindText = "Vertrag · ${intervalLabel(s.interval)}",
+            )
         }.toList()
     }
+}
+
+/** Lesbares Intervall, statt eines UniFFI-Enum-Namens in der Oberfläche. */
+/**
+ * Eine Serie ist nur dann derselbe Zahlungsauftrag wie ein Dauerauftrag, wenn Konto, Name,
+ * Betrag und Rhythmus übereinstimmen. Einnahmen sind immer eigenständig; ein gleicher Name
+ * allein ist keine Dublette (#3459 review).
+ */
+fun coveredByStandingOrder(series: CoreRecurringSeries, orders: List<StandingOrder>): Boolean {
+    // Einnahmen (Vorzeichen > 0) werden nie durch einen Dauerauftrag abgedeckt.
+    if (series.amountCents >= 0) return false
+    val amount = abs(series.amountCents)
+    if (amount == 0L) return false
+    val months = when (series.interval) {
+        "MONTHLY" -> 1
+        "QUARTERLY" -> 3
+        "HALF_YEARLY" -> 6
+        "YEARLY" -> 12
+        else -> return false // CUSTOM hat mehrere Termine pro Jahr: kein sicherer Vergleich.
+    }
+    return orders.any { o ->
+        o.accountId == series.accountId.toString() &&
+            o.recipient.equals(series.name, ignoreCase = true) &&
+            abs(abs(o.amountCents) - amount) * 10 <= amount &&
+            o.unit == "M" && o.every == months
+    }
+}
+
+fun intervalLabel(interval: String): String = when (interval) {
+    "MONTHLY" -> "monatlich"
+    "QUARTERLY" -> "vierteljährlich"
+    "HALF_YEARLY" -> "halbjährlich"
+    "YEARLY" -> "jährlich"
+    "CUSTOM" -> "individuell"
+    else -> interval.lowercase()
 }
 
 /** ISO 13616 mod-97 check. */
@@ -370,8 +410,10 @@ private fun DirectDebitMandate.einziehbar(): Boolean = active && !(oneOff && las
 fun DirectDebitMandate.collectableFrom(accountId: String?): Boolean = this.accountId == accountId && einziehbar()
 
 /**
- * Minimal pain.008.001.02 skeleton for a collection (preview/export). One payment block per scheme
- * and sequence type: SEPA does not allow CORE and B2B collections in the same `PmtInf`.
+ * Minimal pain.008.001.02 skeleton for a collection. Kept as a tested helper for the future
+ * core-backed submit path; it is deliberately **not** wired to any UI action — a local XML file
+ * has no way to reach a bank (#3441). One payment block per scheme and sequence type: SEPA does
+ * not allow CORE and B2B collections in the same `PmtInf`.
  */
 fun buildPain008(
     creditorName: String, creditorIban: String, creditorId: String,
@@ -416,8 +458,10 @@ private val dateFmt = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).with
 // Screen
 // ---------------------------------------------------------------------------
 
-private val MODES = listOf("Überweisung", "Fixkosten & Abos", "Daueraufträge")
-private val TABS = listOf("Geplante Zahlungen", "Daueraufträge", "Lastschriften")
+private const val TARGET_PLANNED = "planned"
+private const val TARGET_DIRECT_DEBITS = "direct"
+private const val TARGET_SUBSCRIPTIONS = "subscriptions"
+private const val TARGET_STANDING_ORDERS = "standing"
 
 /**
  * Payments screen. [onScanQr] starts the platform scanner and delivers the raw EPC text through the callback
@@ -434,16 +478,22 @@ fun PaymentsScreen(
     onDismissTransfer: () -> Unit = {},
     onScanQr: (((String) -> Unit) -> Unit)? = null,
     onPasteClipboard: () -> String? = { null },
+    onIgnoreRecurring: (String) -> Unit = {},
+    onResetRecurring: (String) -> Unit = {},
     modifier: Modifier = Modifier,
     today: LocalDate = LocalDate.now(),
 ) {
-    var tab by rememberSaveable { mutableStateOf(1) }
-    var mode by rememberSaveable { mutableStateOf(0) }
+    var target by rememberSaveable { mutableStateOf<String?>(null) }
+    if (target != null) BackHandler { target = null }
     var showTransfer by rememberSaveable { mutableStateOf(false) }
     var prefill by remember { mutableStateOf<EpcPayload?>(null) }
     // The draft outlives the sheet (#2311 review): a refused start or a declined instant transfer
     // closes it, and the user has to retype a 27-character IBAN otherwise. Cleared on success.
     var retained by remember { mutableStateOf<SepaTransferDraft?>(null) }
+    var pasteProblem by remember { mutableStateOf<String?>(null) }
+    // Zählt erfolgreiche Einfüge-Vorgänge: ein zweiter identischer Einfüge-Inhalt ändert
+    // `prefill` nicht, muss die Formularfelder aber trotzdem neu befüllen.
+    var pasteRevision by remember { mutableStateOf(0) }
     val masked = state.privacyMode
 
     LaunchedEffect(state.transferDone) {
@@ -453,43 +503,82 @@ fun PaymentsScreen(
     Scaffold(
         modifier = modifier,
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { prefill = null; showTransfer = true },
-                icon = { Icon(Icons.Default.Add, null) },
-                text = { Text("Überweisung") },
-            )
+            if (target == null) {
+                ExtendedFloatingActionButton(
+                    onClick = { prefill = null; showTransfer = true },
+                    icon = { Icon(Icons.Default.Add, null) },
+                    text = { Text("Überweisung") },
+                )
+            }
         },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             if (state.demoActive) DemoHintBanner()
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                MODES.forEachIndexed { i, t ->
-                    SegmentedButton(
-                        selected = mode == i,
-                        onClick = { mode = i },
-                        shape = SegmentedButtonDefaults.itemShape(i, MODES.size),
-                        icon = {},
-                    ) { Text(t, maxLines = 1, style = MaterialTheme.typography.labelMedium) }
+            if (target == null) {
+                Text(
+                    "Zahlungen", style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+                listOf(
+                    Triple(TARGET_PLANNED, "Geplante Zahlungen", "Daueraufträge und wiederkehrende Zahlungen aus dem Kern"),
+                    Triple(TARGET_DIRECT_DEBITS, "Lastschriften", "Mandate aus dem Tresor"),
+                    Triple(TARGET_SUBSCRIPTIONS, "Abos & Verträge", "Wiederkehrende Zahlungen mit Rhythmus und nächstem Termin"),
+                    Triple(TARGET_STANDING_ORDERS, "Daueraufträge", "Von der Bank beauftragte wiederkehrende Überweisungen"),
+                ).forEach { (key, title, detail) ->
+                    Card(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                            .clickable { target = key },
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(title, style = MaterialTheme.typography.titleMedium)
+                                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Icon(Icons.Default.ChevronRight, null)
+                        }
+                    }
                 }
-            }
-            when (mode) {
-                0 -> TransferHome(
+                TransferHome(
                     onNew = { prefill = null; showTransfer = true },
                     onQuickFill = {
-                        if (onScanQr != null) onScanQr { raw -> parsePaymentInput(raw)?.let { prefill = it; showTransfer = true } }
-                        else onPasteClipboard()?.let { raw -> parsePaymentInput(raw)?.let { prefill = it; showTransfer = true } }
+                        if (onScanQr != null) {
+                            onScanQr { raw -> parsePaymentInput(raw)?.let { prefill = it; showTransfer = true } }
+                        } else {
+                            val parsed = onPasteClipboard()?.let { raw -> parsePaymentInput(raw) }
+                            if (parsed != null) {
+                                prefill = parsed
+                                pasteRevision++
+                                showTransfer = true
+                            } else {
+                                pasteProblem = "In der Zwischenablage wurden keine Zahlungsdaten erkannt."
+                            }
+                        }
                     },
                 )
-                1 -> FixedCostsTab(state, today, masked)
-                else -> {
-                    TabRow(selectedTabIndex = tab) {
-                        TABS.forEachIndexed { i, t -> Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t, maxLines = 1) }) }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { target = null }) {
+                        Icon(Icons.Default.ArrowBack, "Zurück zur Übersicht")
                     }
-                    when (tab) {
-                        0 -> PlannedTab(state, today, masked)
-                        1 -> StandingOrdersTab(state, today, masked)
-                        else -> DirectDebitsTab(state, today, masked)
-                    }
+                    Text(
+                        when (target) {
+                            TARGET_PLANNED -> "Geplante Zahlungen"
+                            TARGET_DIRECT_DEBITS -> "Lastschriften"
+                            TARGET_STANDING_ORDERS -> "Daueraufträge"
+                            else -> "Abos & Verträge"
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                }
+                when (target) {
+                    TARGET_PLANNED -> PlannedTab(state, today, masked)
+                    TARGET_DIRECT_DEBITS -> DirectDebitsTab(state, today, masked)
+                    TARGET_STANDING_ORDERS -> StandingOrdersTab(state, today, masked)
+                    else -> SubscriptionsTab(state, masked, onIgnoreRecurring, onResetRecurring)
                 }
             }
         }
@@ -499,12 +588,21 @@ fun PaymentsScreen(
         TransferSheet(
             state = state,
             prefill = prefill,
+            revision = pasteRevision,
             initial = retained,
             today = today,
             onDismiss = { showTransfer = false },
             onSubmit = { draft, pin -> retained = draft; onSubmitTransfer(draft, pin); showTransfer = false },
             onScanQr = onScanQr?.let { scan -> { scan { raw -> parsePaymentInput(raw)?.let { prefill = it } } } },
-            onPaste = { onPasteClipboard()?.let { raw -> parsePaymentInput(raw)?.let { prefill = it } } },
+            onPaste = {
+                val parsed = onPasteClipboard()?.let { raw -> parsePaymentInput(raw) }
+                if (parsed != null) {
+                    prefill = parsed
+                    pasteRevision++
+                } else {
+                    pasteProblem = "In der Zwischenablage wurden keine Zahlungsdaten erkannt."
+                }
+            },
         )
     }
 
@@ -517,6 +615,15 @@ fun PaymentsScreen(
         onCancel = onCancelTransfer,
         onDismiss = onDismissTransfer,
     )
+
+    pasteProblem?.let { message ->
+        AlertDialog(
+            onDismissRequest = { pasteProblem = null },
+            title = { Text("Zwischenablage") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { pasteProblem = null }) { Text("OK") } },
+        )
+    }
 }
 
 /** Demo hint: nothing is sent to a bank while the demo vault is active. */
@@ -546,11 +653,13 @@ private fun PlannedTab(state: AppUiState, today: LocalDate, masked: Boolean) {
     var withContracts by rememberSaveable { mutableStateOf(true) }
     val accounts = state.data.accounts
 
-    val planned = remember(state.data, horizon, accountFilter, withContracts, today) {
+    val planned = remember(state.data, state.recurring, horizon, accountFilter, withContracts, today) {
         val so = expandStandingOrders(state.data.standingOrders, state.data.standingOrderRuns, today, horizon)
         val rc = if (withContracts) {
-            val covered = state.data.standingOrders.map { it.recipient.lowercase(Locale.ROOT) }.toSet()
-            recurringToPlanned(detectRecurring(state.data.bookings, today).filter { it.counterparty.lowercase(Locale.ROOT) !in covered }, today, horizon)
+            recurringToPlanned(
+                state.recurring.filterNot { coveredByStandingOrder(it, state.data.standingOrders) },
+                today, horizon,
+            )
         } else emptyList()
         (so + rc).filter { accountFilter == null || it.accountId == accountFilter }.sortedBy { it.date }
     }
@@ -558,7 +667,7 @@ private fun PlannedTab(state: AppUiState, today: LocalDate, masked: Boolean) {
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            Text("Zahlungen, die bei der Bank bereits beauftragt, aber noch nicht gebucht sind – plus erkannte Verträge.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Zahlungen, die bei der Bank bereits beauftragt, aber noch nicht gebucht sind – plus wiederkehrende Zahlungen aus dem Kern.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -677,33 +786,27 @@ private fun StandingOrdersTab(state: AppUiState, today: LocalDate, masked: Boole
 
 @Composable
 private fun DirectDebitsTab(state: AppUiState, today: LocalDate, masked: Boolean) {
-    var oneOff by rememberSaveable { mutableStateOf(setOf<String>()) }
-    var selected by remember { mutableStateOf(setOf<String>()) }
-    var pain by remember { mutableStateOf<String?>(null) }
-    var showCollect by remember { mutableStateOf(false) }
     val mandates = state.data.mandates
-    val collectableIds = mandates.filter { it.einziehbar() }.map { it.id }.toSet()
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("SEPA-Mandate", style = MaterialTheme.typography.titleMedium)
-                // Privacy mode locks the collection: the dialog shows debtors and references unmasked.
-                OutlinedButton(onClick = { showCollect = true }, enabled = mandates.isNotEmpty() && !masked) { Text("Einzug (pain.008)") }
-            }
+            Text("SEPA-Mandate", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Die Mandate kommen aus dem Tresor. Einzüge lassen sich in dieser Version noch nicht " +
+                    "aus der App auslösen — es gibt hier keinen wirkungslosen XML-Export.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         if (mandates.isEmpty()) item { Text("Keine Lastschriftmandate vorhanden.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         items(mandates, key = { it.id }) { m ->
-            val seq = sequenceTypeFor(m, oneOff)
+            // Der Kern nennt die nächste Sequenz; eine lokale Umschaltung gäbe nur vor, etwas zu ändern.
+            val seq = sequenceTypeFor(m, emptySet())
             Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(if (masked) "••••••" else m.debtorName, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)
-                        FilterChip(
-                            selected = seq == SequenceType.OOFF,
-                            onClick = { oneOff = if (m.id in oneOff) oneOff - m.id else oneOff + m.id },
-                            label = { Text(seq.code) },
-                        )
+                        Text(seq.code, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
                     Text(if (masked) "••••" else formatIban(m.debtorIban), style = MaterialTheme.typography.bodySmall)
                     Text(
@@ -723,91 +826,6 @@ private fun DirectDebitsTab(state: AppUiState, today: LocalDate, masked: Boolean
         }
     }
 
-    if (showCollect) {
-        CollectionDialog(
-            mandates = mandates, selected = selected.filter { it in collectableIds }.toSet(), onSelected = { selected = it },
-            seqOf = { sequenceTypeFor(it, oneOff) },
-            accounts = state.data.accounts,
-            today = today,
-            onDismiss = { showCollect = false },
-            onBuild = { pain = it; showCollect = false },
-        )
-    }
-    pain?.let { xml ->
-        AlertDialog(
-            onDismissRequest = { pain = null },
-            confirmButton = { TextButton(onClick = { pain = null }) { Text("Schließen") } },
-            title = { Text("pain.008 Vorschau") },
-            text = { Text(xml, style = MaterialTheme.typography.bodySmall, modifier = Modifier.verticalScroll(rememberScrollState())) },
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun CollectionDialog(
-    mandates: List<DirectDebitMandate>,
-    selected: Set<String>,
-    onSelected: (Set<String>) -> Unit,
-    seqOf: (DirectDebitMandate) -> SequenceType,
-    accounts: List<Account>,
-    today: LocalDate,
-    onDismiss: () -> Unit,
-    onBuild: (String) -> Unit,
-) {
-    var name by rememberSaveable { mutableStateOf("") }
-    var creditorId by rememberSaveable { mutableStateOf("") }
-    var accountId by rememberSaveable { mutableStateOf(accounts.firstOrNull { it.kind == AccountKind.Giro }?.id) }
-    var amounts by remember { mutableStateOf(mapOf<String, String>()) }
-    val acc = accounts.firstOrNull { it.id == accountId }
-    val chosen = mandates.filter { it.id in selected && it.collectableFrom(accountId) }
-    val items = chosen.mapNotNull { m -> parseCents(amounts[m.id].orEmpty())?.let { Triple(m, it, seqOf(m)) } }
-    // Every chosen mandate needs a valid amount: otherwise it would drop out of the file unnoticed,
-    // and the file's count and sum would no longer match the selection.
-    val valid = name.isNotBlank() && creditorId.isNotBlank() && acc?.iban?.let(::isValidIban) == true &&
-        items.isNotEmpty() && items.size == chosen.size
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Lastschrifteinzug") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("Name des Gläubigers") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(creditorId, { creditorId = it.uppercase(Locale.ROOT) }, label = { Text("Gläubiger-ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                AccountDropdown(accounts, accountId, allowAll = false, onSelect = { accountId = it })
-                mandates.forEach { m ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        androidx.compose.material3.Checkbox(m.id in selected, { c -> onSelected(if (c) selected + m.id else selected - m.id) }, enabled = m.collectableFrom(accountId))
-                        Column(Modifier.weight(1f)) {
-                            Text(m.debtorName, maxLines = 1)
-                            Text(
-                                when {
-                                    m.collectableFrom(accountId) -> "${seqOf(m).code} · ${m.reference}"
-                                    !m.active -> "inaktiv"
-                                    m.einziehbar() -> "anderes Konto"
-                                    else -> "bereits eingezogen"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        }
-                        OutlinedTextField(
-                            amounts[m.id].orEmpty(), { amounts = amounts + (m.id to it) }, label = { Text("€") }, singleLine = true,
-                            enabled = m.collectableFrom(accountId) && m.id in selected, keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            isError = m.collectableFrom(accountId) && m.id in selected &&
-                                amounts[m.id].orEmpty().isNotBlank() && parseCents(amounts[m.id].orEmpty()) == null,
-                            modifier = Modifier.width(100.dp),
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = valid, onClick = {
-                onBuild(buildPain008(name, acc!!.iban!!, creditorId, items, today.plusDays(5)))
-            }) { Text("Erzeugen") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
-    )
 }
 
 // ---------------------------------------------------------------------------
@@ -838,6 +856,7 @@ private fun AccountDropdown(accounts: List<Account>, selectedId: String?, allowA
 private fun TransferSheet(
     state: AppUiState,
     prefill: EpcPayload?,
+    revision: Int,
     initial: SepaTransferDraft?,
     today: LocalDate,
     onDismiss: () -> Unit,
@@ -850,15 +869,17 @@ private fun TransferSheet(
     // nur an `state.data`, bliebe sie beim Öffnen des Formulars leer, wenn der Tresor noch liest.
     val known = remember(state.data, state.knownRecipients, state.vaultState) { knownRecipients(state) }
     var accountId by remember(initial) { mutableStateOf(initial?.accountId ?: payable.firstOrNull()?.id) }
-    var recipient by remember(prefill, initial) { mutableStateOf(prefill?.name ?: initial?.recipient.orEmpty()) }
-    var iban by remember(prefill, initial) {
+    // `revision` im Schlüssel: derselbe eingefügte Inhalt erneut eingefügt (nach Bearbeitung)
+    // muss die Felder neu setzen, obwohl `prefill` gleich bleibt.
+    var recipient by remember(prefill, initial, revision) { mutableStateOf(prefill?.name ?: initial?.recipient.orEmpty()) }
+    var iban by remember(prefill, initial, revision) {
         mutableStateOf(prefill?.iban?.let(::formatIban) ?: initial?.iban?.let(::formatIban).orEmpty())
     }
-    var amount by remember(prefill, initial) {
+    var amount by remember(prefill, initial, revision) {
         val cents = prefill?.amountCents ?: initial?.amountCents
         mutableStateOf(cents?.let { "%d,%02d".format(it / 100, it % 100) }.orEmpty())
     }
-    var purpose by remember(prefill, initial) { mutableStateOf(prefill?.purpose ?: initial?.purpose.orEmpty()) }
+    var purpose by remember(prefill, initial, revision) { mutableStateOf(prefill?.purpose ?: initial?.purpose.orEmpty()) }
     var instant by remember(initial) { mutableStateOf(initial?.instant == true) }
     var date by remember(initial) { mutableStateOf(initial?.executionDate) }
     var pickDate by remember { mutableStateOf(false) }
@@ -887,7 +908,7 @@ private fun TransferSheet(
                 OutlinedButton(onClick = { onScanQr?.invoke() ?: onPaste() }) {
                     Icon(Icons.Default.QrCodeScanner, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("GiroCode / Rechnung einlesen")
+                    Text("GiroCode / Rechnung einfügen")
                 }
             }
             Text("Von Konto", style = MaterialTheme.typography.labelMedium)
@@ -913,7 +934,7 @@ private fun TransferSheet(
                 supportingText = {
                     when {
                         iban.isBlank() -> {}
-                        ibanOk -> Text("✓ IBAN-Prüfsumme gültig (#571)")
+                        ibanOk -> Text("✓ IBAN-Prüfsumme gültig")
                         else -> Text("✗ IBAN-Prüfsumme ungültig – bitte Tippfehler prüfen")
                     }
                 },
@@ -1257,53 +1278,79 @@ private fun TransferHome(onNew: () -> Unit, onQuickFill: () -> Unit) {
     Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("SEPA-Überweisung", style = MaterialTheme.typography.titleMedium)
         Text(
-            "Die IBAN wird live per Prüfsumme (#571) kontrolliert. Der Name wird mit deinen bisherigen Zahlungen an diese IBAN verglichen — das ist dein Verlauf, keine Prüfung durch die Bank; die passiert erst bei der Freigabe (Verification of Payee).",
+            "Die IBAN wird live per Prüfsumme kontrolliert. Der Name wird mit deinen bisherigen Zahlungen an diese IBAN verglichen — das ist dein Verlauf, keine Prüfung durch die Bank; die passiert erst bei der Freigabe (Verification of Payee).",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         OutlinedButton(onClick = onQuickFill, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Default.QrCodeScanner, null, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("GiroCode / Rechnung einlesen")
+            Text("GiroCode / Rechnung einfügen")
         }
         Button(onClick = onNew, modifier = Modifier.fillMaxWidth()) { Text("Neue Überweisung") }
     }
 }
 
 @Composable
-private fun FixedCostsTab(state: AppUiState, today: LocalDate, masked: Boolean) {
-    val contracts = remember(state.data, today) { detectRecurring(state.data.bookings, today).sortedBy { it.next } }
-    val monthly = contracts.sumOf { abs(it.amountCents) }
-    val endOfMonth = today.withDayOfMonth(today.lengthOfMonth())
-    val upcoming = contracts.filter { it.next <= endOfMonth }
-    val dayFmt = remember { DateTimeFormatter.ofPattern("dd.MM.") }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+private fun SubscriptionsTab(
+    state: AppUiState,
+    masked: Boolean,
+    onIgnore: (String) -> Unit,
+    onReset: (String) -> Unit,
+) {
+    val series = state.recurring.sortedBy { it.nextDue }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         item {
-            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Fixkosten pro Monat", style = MaterialTheme.typography.labelMedium)
-                    Text(formatMoney(-monthly, masked = masked), style = MaterialTheme.typography.headlineSmall)
-                    Text("${contracts.size} erkannte Verträge & Abos", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+            Text(
+                "Wiederkehrende Zahlungen, die der Kern aus den Buchungen erkennt oder die du selbst markiert hast. Betrag und nächster Termin kommen aus dem Tresor.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        state.recurringError?.let { error ->
+            item { Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        }
+        if (series.isEmpty() && state.recurringError == null) {
+            item {
+                Text(
+                    "Keine wiederkehrenden Zahlungen gefunden. Markiere eine Buchung im Buchungsdetail als wiederkehrend.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
             }
         }
-        item { Text("Noch bis Monatsende (Prognose, #550)", style = MaterialTheme.typography.titleSmall) }
-        if (upcoming.isEmpty()) item { Text("Keine weiteren Abbuchungen in diesem Monat.", style = MaterialTheme.typography.bodySmall) }
-        items(upcoming) { c ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("${c.next.format(dayFmt)}  ${c.counterparty}", style = MaterialTheme.typography.bodyMedium)
-                Text(formatMoney(c.amountCents, masked = masked), style = MaterialTheme.typography.bodyMedium)
-            }
-        }
-        item { Text("Erkannte Verträge", style = MaterialTheme.typography.titleSmall) }
-        if (contracts.isEmpty()) item { Text("Noch keine wiederkehrenden Zahlungen erkannt.", style = MaterialTheme.typography.bodySmall) }
-        items(contracts) { c ->
-            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                Row(Modifier.padding(12.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column {
-                        Text(c.counterparty, style = MaterialTheme.typography.bodyLarge)
-                        Text("monatlich · nächste ${c.next.format(dateFmt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        items(series, key = { it.seriesKey }) { r ->
+            val account = state.data.accounts.firstOrNull { it.id == r.accountId.toString() }
+            val accountName = account?.name.orEmpty()
+            val currency = account?.currency ?: "EUR"
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(if (masked) "••••••" else r.name, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)
+                        Text(formatMoney(r.amountCents, currency, masked), fontWeight = FontWeight.SemiBold)
                     }
-                    Text(formatMoney(c.amountCents, masked = masked), style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        listOfNotNull(
+                            intervalLabel(r.interval),
+                            r.categoryName.takeIf { it.isNotBlank() },
+                            accountName.takeIf { it.isNotBlank() && !masked },
+                        ).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "Zuletzt ${r.lastDate.takeIf { it.isNotBlank() } ?: "–"} · nächste ${r.nextDue.takeIf { it.isNotBlank() } ?: "–"} · ${r.occurrences} Buchungen",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { onIgnore(r.seriesKey) }) { Text("Nicht wiederkehrend") }
+                        if (r.source == "MANUAL") {
+                            TextButton(onClick = { onReset(r.seriesKey) }) { Text("Automatisch erkennen") }
+                        }
+                    }
                 }
             }
         }

@@ -250,30 +250,7 @@ impl Vault {
         splits: Vec<TransactionSplitInput>,
     ) -> Result<(), CoreError> {
         let mut db = self.db()?;
-        let amount = split_booking_amount(&db, transaction_id)?;
-        validate_splits(amount, &splits)?;
-        // a 0-€ booking exists only through its parts: removing them all would leave an empty
-        // booking that no editor can save again (CodeRabbit #1851)
-        if amount == 0 && splits.is_empty() {
-            return Err(CoreError::invalid(tr(
-                "Eine Splitbuchung braucht mindestens zwei Teilbeträge ungleich 0.",
-            )));
-        }
-        if !splits.is_empty() {
-            check_splittable(&db, transaction_id)?;
-        }
-        let tx = db.transaction()?;
-        store_splits(&tx, transaction_id, &splits)?;
-        if !splits.is_empty() {
-            // the parts carry the categories now: the booking keeps no category and no loan
-            // link of its own (#1662); only this booking changed, not every split booking
-            enforce_split_rules_for(&tx, transaction_id)?;
-        } else {
-            // a loan link the split took away comes back
-            crate::loans::apply_loan_rules_for(&tx, transaction_id)?;
-        }
-        tx.commit()?;
-        Ok(())
+        set_transaction_splits_on(&mut db, transaction_id, &splits)
     }
 
     /// Removes the split of a booking and gives it `category_id` (or none), in one step: a
@@ -790,6 +767,39 @@ fn check_split_amounts(
     if sum != amount {
         return Err(SplitAmountError::WrongTotal(sum));
     }
+    Ok(())
+}
+
+/// Replaces the splits of `transaction_id` on an open vault connection, running all
+/// split validations and post-split rules in one transaction.
+pub(crate) fn set_transaction_splits_on(
+    db: &mut rusqlite::Connection,
+    transaction_id: i64,
+    splits: &[TransactionSplitInput],
+) -> Result<(), CoreError> {
+    let amount = split_booking_amount(db, transaction_id)?;
+    validate_splits(amount, splits)?;
+    // a 0-€ booking exists only through its parts: removing them all would leave an empty
+    // booking that no editor can save again (CodeRabbit #1851)
+    if amount == 0 && splits.is_empty() {
+        return Err(CoreError::invalid(tr(
+            "Eine Splitbuchung braucht mindestens zwei Teilbeträge ungleich 0.",
+        )));
+    }
+    if !splits.is_empty() {
+        check_splittable(db, transaction_id)?;
+    }
+    let tx = db.transaction()?;
+    store_splits(&tx, transaction_id, splits)?;
+    if !splits.is_empty() {
+        // the parts carry the categories now: the booking keeps no category and no loan
+        // link of its own (#1662); only this booking changed, not every split booking
+        enforce_split_rules_for(&tx, transaction_id)?;
+    } else {
+        // a loan link the split took away comes back
+        crate::loans::apply_loan_rules_for(&tx, transaction_id)?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
