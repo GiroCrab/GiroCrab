@@ -88,7 +88,16 @@ alle Depots des Tresors. Ein Abruf ersetzt Positionen, diese Tabelle fasst er ni
 `source = user`; `exchange` und `currency` bleiben dabei leer. Ein entferntes Symbol steht als leerer `symbol` in der Zeile,
 damit das Entfernen die anderen Geräte erreicht. Beim Abgleich gewinnt je ISIN die neuere Änderung (`changed_ms`); bei gleicher Zeitmarke entscheiden Symbol, Quelle, Börse
 und Währung (der größere Wert), ein Entfernen verliert also den Gleichstand.
-Pflege: „Stammdaten bearbeiten“; kein Netzzugriff. Sachwerte und direkt gehaltene Coins haben kein Symbol.
+Pflege: „Stammdaten bearbeiten“. Sachwerte und direkt gehaltene Coins haben kein Symbol.
+
+„Ermitteln“ (`security_symbols/lookup.rs`, nur auf Klick): OpenFIGI nennt die Börsenplätze zur ISIN, Ticker plus
+Börsen-Suffix ergibt das Symbol, und der Chart bei Yahoo Finance muss die Währung der Position bestätigen (höchstens zwei
+Anfragen). Sonst fragt die App die Yahoo-Suche (höchstens drei weitere Anfragen); dort zählt nur ein Treffer, dessen Name
+zum Namen der Position passt. Weiterleitungen und Wiederholungen sind abgeschaltet. Verlangt wird die Währung der
+angeklickten Position (Handelswährung, sonst Kontowährung); ist keine bekannt, wird nichts angefragt. Der Treffer ist ein
+Vorschlag im Feld, bei belegtem Feld erst nach Rückfrage. Erst „Speichern“ schreibt ihn (`source = auto` mit Börse und
+Währung); ein inzwischen von Hand eingetragenes anderes Symbol bleibt. Gesendet werden die ISIN und die gefundenen
+Ticker, nie Namen, Beträge oder Bestände.
 
 ## Wertverlauf eines Depots (`depot_observations` → `depot_values`, Schritt 28)
 
