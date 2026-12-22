@@ -2199,6 +2199,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         // ------------------------------------------------------------ importers/portal_import.rs
         "Keine Umsätze erkannt." => "No transactions found.",
+        "Die Datei gehört zu einem anderen Konto (IBAN endet auf {0}). Es wurde nichts importiert." => {
+            "The file belongs to another account (IBAN ends in {0}). Nothing was imported."
+        }
         "Kartenzuordnung nicht eindeutig. Keine Daten übernommen." => {
             "The card could not be identified unambiguously. No data was imported."
         }
