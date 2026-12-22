@@ -2098,6 +2098,16 @@ class AppViewModel(
      * Freigabe liegen; die nächste Verdichtung räumt sie dann ab.
      */
     private fun trimPreviewFilesLocked() {
+        // Freigaben verfallen auch ohne Hintergrund-/Vordergrundwechsel (etwa in einer
+        // durchgehenden Sitzung). Abgelaufene zuerst lösen, sonst blieben ihre Dateien für immer
+        // als „in Nutzung“ geschützt und überschritten die 8-Dateien-/1-Stunden-Grenze.
+        val now = System.currentTimeMillis()
+        val active = previewLeasesAfterForeground(previewInUse, now)
+        if (active.size != previewInUse.size) {
+            previewInUse.clear()
+            previewInUse.putAll(active)
+            persistPreviewLeasesLocked()
+        }
         val victims = previewEvictionVictims(previewFiles, previewInUse.keys, MAX_RETAINED_PREVIEWS)
         for (victim in victims) {
             previewFiles.remove(victim)

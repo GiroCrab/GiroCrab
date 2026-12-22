@@ -328,6 +328,11 @@ fun GiroCrabRoot(
         tab = popped.first
         tabHistory = popped.second
     }
+    // „Belege & Postbox“ ist eine Unterseite von „Mehr“: System-Back führt zurück zu den
+    // Einstellungen, statt die Activity zu schließen (gleiche Wirkung wie der „Zurück“-Knopf).
+    BackHandler(enabled = !locked && !lockPreview && tab == MainTab.More && showDocuments) {
+        showDocuments = false
+    }
     // The content stays composed under the lock overlay now, so FLAG_SECURE has to cover the
     // locked window as well — otherwise the recents thumbnail shows real bookings.
     LaunchedEffect(state.privacyMode, locked) { setSecure(state.privacyMode || locked) }

@@ -120,7 +120,10 @@ fun DocumentsScreen(
         }
     }
     LaunchedEffect(connectionId, state.documentsLoading, relevantAccountIds) {
-        if (accountId != null && !state.documentsLoading && accountId !in relevantAccountIds) {
+        if (
+            accountId != null && !state.documentsLoading &&
+            relevantAccountIds.isNotEmpty() && accountId !in relevantAccountIds
+        ) {
             accountId = null
         }
     }
@@ -267,6 +270,7 @@ fun DocumentsScreen(
                                     allAccounts.forEach { account ->
                                         val target = account.id.toLongOrNull() ?: return@forEach
                                         DropdownMenuItem(
+                                            enabled = !masked,
                                             text = { Text(if (masked) "••••••" else account.name) },
                                             onClick = {
                                                 accountMenuOpen = false
