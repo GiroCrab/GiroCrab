@@ -9,7 +9,7 @@
 
 You can tell how GiroCrab counts a booking from its category and amount.
 Each category has one of four financial roles, which subcategories inherit unless
-they have their own. GiroCrab can assign categories automatically and show you why.
+they have their own. Rules can assign categories automatically, and GiroCrab shows you why.
 If you correct the category, the new role determines how the booking counts.
 
 ## Context
@@ -102,7 +102,7 @@ a category or changing the rules.
 ### Relationships and booking properties
 
 **Salary.** The salary flag identifies payments for the pay cycle. Automatic detection
-and manual overrides remain available. The built-in `Gehalt` category uses `Income`.
+and manual overrides remain available. The starter category `Gehalt` uses `Income`.
 
 **Loans.** A link identifies the debt a payment affects. A user can count a car
 instalment as consumption, investment or neutral without changing the outstanding
@@ -177,10 +177,10 @@ For example, `Gehalt` under `Einnahmen` received `Salary`, while `Gehalt` under
 | Existing state | Treatment |
 | --- | --- |
 | `Consumption`, `Income`, `Investment`, `Neutral` | Preserve stored roles and inheritance |
-| Stored `Salary` | Convert to `Income`. First mark inflows recognized as salary only through their category |
+| Stored `Salary` | Mark inflows recognized as salary only through their category, then convert to `Income` |
 | Stored `Loan` | Convert to `Consumption`, preserve loan links and list past inflows once for review |
 | Linked refunds in different categories | Keep links and categories, point out the difference in the inspector |
-| No role chosen, default `Consumption`, has bookings and all of them count as investment today | Set `Investment` once, before roles take precedence |
+| No role chosen, default `Consumption`, has bookings and all of them count as investment today | Set `Investment` once as an automatic role (zero stamp), before roles take precedence |
 | Imported securities recognized by name | Resolve roles during import or migration, preserving user choices |
 
 These principles apply to every step:
