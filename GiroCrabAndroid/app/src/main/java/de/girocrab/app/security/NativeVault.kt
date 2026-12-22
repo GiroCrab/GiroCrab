@@ -1,6 +1,8 @@
 package de.girocrab.app.security
 
+import de.girocrab.app.model.BookingCategorySuggestion
 import de.girocrab.app.model.BookingsPaging
+import de.girocrab.app.model.CategorySuggestionBasis
 import de.girocrab.app.model.DocumentFilter
 import de.girocrab.app.model.DocumentInfo
 import de.girocrab.app.model.FlowTotals
@@ -39,6 +41,8 @@ import uniffi.girocrab_core.BookingPage as CorePage
 import uniffi.girocrab_core.BookingDirection as CoreBookingDirection
 import uniffi.girocrab_core.Category as CoreCategory
 import uniffi.girocrab_core.CategoryBudgetStatus as CoreCategoryBudgetStatus
+import uniffi.girocrab_core.CategorySuggestion as CoreCategorySuggestion
+import uniffi.girocrab_core.SuggestionBasis as CoreSuggestionBasis
 import uniffi.girocrab_core.BookingKpiShare as CoreBookingKpiShare
 import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
 import uniffi.girocrab_core.SelectionFlow as CoreSelectionFlow
@@ -129,6 +133,8 @@ interface OwnVault : AutoCloseable {
      * No-Op, sobald Kategorien existieren oder je existiert haben.
      */
     fun seedStarterCategories(): Int = 0
+    /** Kategorie-Vorschläge aus der Buchungshistorie (`suggest_categories`, #664). */
+    fun suggestCategories(bookingIds: List<Long>): List<BookingCategorySuggestion> = emptyList()
 
     /** Persists an app setting inside the vault (e.g. `fints.product_id`). */
     fun setSetting(key: String, value: String)
@@ -794,6 +800,25 @@ class NativeVaultOpener {
 
         override fun seedStarterCategories(): Int =
             count(callNoArgs("seedStarterCategories"), "seedStarterCategories")
+        @Suppress("UNCHECKED_CAST")
+        override fun suggestCategories(bookingIds: List<Long>): List<BookingCategorySuggestion> {
+            if (bookingIds.isEmpty()) return emptyList()
+            val rows = callWith("suggestCategories", bookingIds) as? List<CoreCategorySuggestion>
+                ?: throw IllegalStateException("suggestCategories did not return a list")
+            return rows.map { row ->
+                BookingCategorySuggestion(
+                    bookingId = row.bookingId.toString(),
+                    categoryId = row.categoryId.toString(),
+                    basis = when (row.basis) {
+                        CoreSuggestionBasis.IBAN -> CategorySuggestionBasis.Iban
+                        CoreSuggestionBasis.MERCHANT -> CategorySuggestionBasis.Merchant
+                        CoreSuggestionBasis.SIMILAR -> CategorySuggestionBasis.Similar
+                    },
+                    support = row.support.toInt(),
+                    considered = row.considered.toInt(),
+                )
+            }
+        }
 
         override fun restoreBackup(backupPath: String, password: String) {
             callWith("restoreBackup", backupPath, password)

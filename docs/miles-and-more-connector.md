@@ -109,7 +109,6 @@ Behaviours 1–5 were found at the bank's general address (2026-11-15). At the c
 | Pending approval: success code required, timeout is an error | `approval_pending`, `request` in `fints/dialog.rs` |
 | `9210` without a TAN medium: message telling the user what to enter | `open_dialog` in `fints/dialog.rs` |
 | `SO:` prefix tried once if the plain medium name is rejected | `open_dialog`, `has_so_prefix` in `fints/dialog.rs` |
-| No `3920` but `3075`: two-step function from `HITANS`, with a TAN medium those that take its name | `learn_bpd`, `hitans_functions` in `fints/bpd.rs` |
 | TAN medium editable on an existing connection | `ConnectionsUI.swift` |
 | Directory row, search words | `data/fints_directory.tsv`, `bank_directory.rs` |
 | Logins with the general address: move to the card address, synchronise again | `RETIRED_URLS` in `fints_directory.rs`, `forget_system_ids` in `fints/mod.rs`, `begin_sync` in `persist.rs` |
@@ -170,3 +169,6 @@ in the live test: every booking group returned was parsed (63 of 63 and 162 of 1
 - 2026-12-19 – FinTS address (#1023): the card address instead of the bank's general one.
   Live with the login from 2026-12-18: `3920` in the synchronisation, bookings older than
   90 days after BestSign approval. Logins with the general address move to it.
+- 2026-12-20 – The two-step function from `HITANS` without `3920` (2026-12-18) is removed
+  again: at the card address the bank sends `3920`, and `HITANS` lists the bank's methods,
+  not the ones it allows the user.

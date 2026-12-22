@@ -77,7 +77,11 @@ and `migrate` runs the missing ones in a single transaction.
 | 70 | stored documents get what a merge between devices needs (#2124): `booking_documents.uuid` (existing rows derive the same one in every copy of a vault), `content_sha256`, `updated_ms`, `seen_ms`; table `document_tombstones` keeps identity, file hash and `source_url` of a deleted document; merged by `documents::merge`. |
 | 71 | `savings_terms`: nominal rate, interval and start date of the automatic interest credits of an offline savings account (#1785); newest edit wins on merge, switching it off stays as a tombstone |
 | 72 | `loan_match_rules`: search expression of a bank or offline loan account (rule syntax; a manual loan keeps its own in `loan_terms`), stamped by `updated_ms`; on merge the newer stamp wins per account, a folded twin hands its row to the bank account (#3376) |
-| 73+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 73 | repair (#3575): a Vorabpauschale of Trade Republic stored as a dividend (its value the charge plus the same charge as tax) becomes the tax line a fresh import writes, worth the charge; one without a charge is deleted. `changed_ms` is stamped, so the merge carries the repair |
+| 74 | scheduled transfers the bank reports (HKCSB): `planned_transfers.bank_order_id` (the bank's order id, `''` = not numbered yet), `can_change` and `can_delete`; a vault merge takes them over only where the row has no order id yet |
+| 75 | disables the untouched legacy "Saveback & Round up" starter rule (`enabled = 0`, keeping `updated_ms = 0` and `deleted_ms IS NULL` for sync safety; only when category name and `builtin_role` are still `"Saveback & Round up"`) and, once all schema steps finish, re-evaluates only bookings placed by that rule (`category_source = 'rule'`, non-archived accounts, preserving existing `category_ms` values without advancing them) (#3247). |
+| 76 | `security_symbols`: ticker symbol per ISIN, apart from the holdings so that it survives every fetch and counts for all depots; newest change wins on merge, removing it stays as an empty symbol (`docs/DEPOT_DATENMODELL.md`) |
+| 77+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 

@@ -31,7 +31,7 @@ gleich anfühlen:
 4. **Positionen | Aktivitäten | Sparpläne** (nur Wertpapierdepots; ⌘1, ⌘2, ⌘3): eine sortierbare Positionstabelle
    (`DepotPositionsTable`), die Aktivitätenliste (`DepotActivitiesView`) bzw. die Sparpläne (`plansTab`: aus den
    Sparplan-Käufen der Aktivitäten erkannt (Text „Sparplan“ oder der englische Ereigniscode `savings_plan`), im Raster
-   von „Sparpläne & Perks“; `Vault.depot_savings_plans`). Es zählen nur Ausführungen in der Währung des Depots, es wird
+   von „Sparpläne & Investitionen“; `Vault.depot_savings_plans`). Es zählen nur Ausführungen in der Währung des Depots, es wird
    nichts umgerechnet; das Raster zeigt die Beträge in dieser Währung.
    Der Reiter hat einen eigenen Kopf (`DepotPlansChart` in `DepotPlansHeader.swift`) statt Wertverlauf und Kennzahlen:
    Name, Bank/Status und Depotwert wie sonst, darunter „… eingezahlt“ im Zeitraum, eine gedämpfte Zeile mit monatlicher
@@ -47,14 +47,16 @@ gleich anfühlen:
    Liste mit Rate und Anteil je aktivem Plan, gleiche Farben wie im Kopf) passen (12, 9 oder 6; schmal steht die Karte
    darunter, auf dem iPhone 4 Monate), zuerst die neuesten. Hat der Zeitraum mehr Monate, blättern Pfeile darin
    (`DepotPlans.page`), und die Zeile darüber nennt die gezeigten Monate und den Zeitraum („Juli 26 – Dez. 26 von
-   Jan. 25 – Dez. 26“); ein neuer Zeitraum beginnt wieder bei den neuesten. Anders als „Sparpläne & Perks“
-   (kontoübergreifend aus den Buchungen der Geldkonten, mit Perks) zeigt der Reiter nur dieses Depot, aus seinen
+   Jan. 25 – Dez. 26“); ein neuer Zeitraum beginnt wieder bei den neuesten. Anders als „Sparpläne & Investitionen“
+   (kontoübergreifend aus den Buchungen der Geldkonten) zeigt der Reiter nur dieses Depot, aus seinen
    Wertpapier-Aktivitäten. Eine Position mit Wertverlauf hat einen
    Diagramm-Knopf, der den Tageswert der Position zeigt (`PositionHistorySheet`); Positionen, die nicht mehr im
    Bestand sind, aber einen Verlauf haben, stehen eingeklappt unter „Verkaufte Positionen“.
-   Im Einzeldepot ist der Stift einer Wertpapierzeile ein Menü: „Klassifizierung bearbeiten“ und „Einstandskurs
+   Im Einzeldepot ist der Stift einer Wertpapierzeile ein Menü: „Stammdaten bearbeiten“ und „Einstandskurs
    bearbeiten …“ (auch im Kontextmenü, #1987). Der Dialog (`PurchasePriceSheet`) setzt den Einstandskurs pro Stück in
    Kontowährung, bei Anleihen in Prozent des Nennwerts; ein leeres Feld entfernt ihn. Ein Abruf ohne Einstandskurs (FinTS) behält ihn (#1812), ein Kurs der Bank hat Vorrang.
+   „Stammdaten bearbeiten“ (`AssetClassificationSheet`) hat für Wertpapiere mit ISIN das Feld „Tickersymbol“; das
+   Symbol steht in der Positionsliste hinter der ISIN, „Tickersymbol kopieren“ im Kontextmenü (`TickerCopyMenuItem`).
    Ein Crypto-Bestand (#1836, `CryptoHoldingsUI.swift`, angelegt über Ablage › „Neuer Crypto-Bestand …“) ist ein Depot
    ohne Bank: über der Tabelle stehen „Position hinzufügen …“ und „Kurse aktualisieren“, der Stift und das Kontextmenü
    jeder Zeile bieten „Position bearbeiten …“ und „Position löschen …“ (statt „Einstandskurs bearbeiten …“: der

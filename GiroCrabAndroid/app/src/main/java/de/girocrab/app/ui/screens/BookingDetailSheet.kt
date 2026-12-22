@@ -472,28 +472,15 @@ fun BookingDetailSheet(
     }
 }
 
-/** #832: suggest a category from earlier bookings with a similar purpose text. */
+/** #664/#832: category suggestion from core history (`suggest_categories`), 1-tap apply. */
 @Composable
 fun CategorySuggestion(booking: Booking, state: AppUiState, onApply: (String) -> Unit) {
-    if (booking.categoryId != null) return
-    val all = state.data.bookings
-    // Die lokale Händler-Zählung ist durch die Kern-Historie ersetzt (4.8a); hier bleibt nur
-    // die Ähnlichkeit im Verwendungszweck.
-    val words = booking.purpose.lowercase().split(Regex("\\W+")).filter { it.length >= 4 }.toSet()
-    val similar = if (words.isEmpty()) emptyList() else all.filter { o ->
-        o.id != booking.id && o.categoryId != null &&
-            o.purpose.lowercase().split(Regex("\\W+")).any { it in words }
-    }
-    if (similar.isEmpty()) return
-    val best = similar.groupingBy { it.categoryId!! }.eachCount().maxByOrNull { it.value }?.key ?: return
-    val name = state.data.categories.firstOrNull { it.id == best }?.name ?: return
+    if (booking.categoryId != null || booking.splits.isNotEmpty()) return
+    val suggestion = state.categorySuggestions[booking.id] ?: return
+    val name = state.data.categories.firstOrNull { it.id == suggestion.categoryId }?.name ?: return
     Column {
-        AssistChip(onClick = { onApply(best) }, label = { Text("⟲ Vorschlag übernehmen: $name") })
-        Text(
-            "Wie ${similar.size} Buchungen mit ähnlichem Text",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        AssistChip(onClick = { onApply(suggestion.categoryId) }, label = { Text("⟲ Vorschlag übernehmen: $name") })
+        Text(suggestion.reasonText(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
