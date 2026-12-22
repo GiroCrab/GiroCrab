@@ -237,7 +237,9 @@ fun GiroCrabRoot(
     val visible by vm.visibleBookings.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<Booking?>(null) }
     // 4.8a: Händler-Historie der offenen Buchung kommt aus dem Kern; beim Schließen die Karte leeren.
-    LaunchedEffect(detail?.id, detail?.merchantKey, state.vaultState) {
+    // `analyticsEpoch` steigt bei Tresorübernahme und nach jedem Bank-Schreibzugriff: eine automatisch
+    // synchronisierte Buchung lädt die Historie damit neu, statt bis zum nächsten Öffnen alt zu bleiben.
+    LaunchedEffect(detail?.id, detail?.merchantKey, state.vaultState, state.analyticsEpoch) {
         val booking = detail
         if (booking == null) vm.clearMerchantHistory() else vm.loadMerchantHistory(booking)
     }

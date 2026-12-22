@@ -368,7 +368,8 @@ fun BookingDetailSheet(
                         state = historyState,
                         booking = booking,
                         masked = masked,
-                        currency = booking.currency,
+                        accountCurrency = state.data.accounts.firstOrNull { it.id == booking.accountId }?.currency
+                            ?: booking.currency,
                     )
                 }
 
@@ -506,7 +507,7 @@ fun CategorySuggestion(booking: Booking, state: AppUiState, onApply: (String) ->
 fun MerchantHistoryCard(
     history: MerchantHistory,
     masked: Boolean,
-    currency: String = "EUR",
+    accountCurrency: String = "EUR",
     merchantDomain: String = "",
 ) {
     val all = history.all
@@ -526,10 +527,11 @@ fun MerchantHistoryCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            HistoryRows("Alle Konten", all, masked, currency)
+            // `history.all` rechnet der Kern in EUR; `history.account` in der Kontowährung.
+            HistoryRows("Alle Konten", all, masked, "EUR")
             if (showOwn) {
                 HorizontalDivider()
-                HistoryRows("Dieses Konto", own, masked, currency)
+                HistoryRows("Dieses Konto", own, masked, accountCurrency)
             }
         }
     }
@@ -551,14 +553,14 @@ private fun MerchantHistorySection(
     state: MerchantHistoryState,
     booking: Booking,
     masked: Boolean,
-    currency: String,
+    accountCurrency: String,
 ) {
     val history = state.history
     when {
         history != null -> MerchantHistoryCard(
             history = history,
             masked = masked,
-            currency = currency,
+            accountCurrency = accountCurrency,
             merchantDomain = booking.merchantDomain,
         )
         state.error != null -> Card(

@@ -3293,16 +3293,22 @@ class AppViewModel(
             outcome.fold(
                 onSuccess = { lists ->
                     ownSnapshot = lists.snapshot
-                    _state.update {
-                        if (it.vaultState == VaultState.Own) {
-                            // Nach jedem Write ist die Auswertung alt (# CodeRabbit #3189 review):
-                            // `analyticsEpoch` stößt den Screen-Effekt zum Neuladen an.
-                            it.copy(
-                                data = lists.snapshot, bankConnections = lists.connections,
-                                analyticsEpoch = it.analyticsEpoch + 1,
-                            )
-                        } else {
-                            it
+                    synchronized(recipientLock) {
+                        // Eine laufende Händler-Historie gehört zu den alten Daten; der Effekt lädt
+                        // sie über `analyticsEpoch` neu, sobald eine Buchung offen ist.
+                        ++merchantHistoryGen
+                        _state.update {
+                            if (it.vaultState == VaultState.Own) {
+                                // Nach jedem Write ist die Auswertung alt (# CodeRabbit #3189 review):
+                                // `analyticsEpoch` stößt den Screen-Effekt zum Neuladen an.
+                                it.copy(
+                                    data = lists.snapshot, bankConnections = lists.connections,
+                                    analyticsEpoch = it.analyticsEpoch + 1,
+                                    merchantHistory = null,
+                                )
+                            } else {
+                                it
+                            }
                         }
                     }
                     reloadFlowTotals()
