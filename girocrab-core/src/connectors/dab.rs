@@ -13,6 +13,7 @@ use serde::Deserialize;
 use std::{collections::HashSet, sync::Arc};
 
 // Part 1 provides storage but no browser UI. Part 2 enables this on macOS.
+// Shared vaults can still contain DAB data, but new browser captures require this flag.
 pub(crate) const AVAILABLE: bool = false;
 
 pub(crate) fn unavailable() -> CoreError {
@@ -306,10 +307,58 @@ pub(super) fn adopt_exact(
     Ok(Some(*id))
 }
 
+pub(super) fn live_incarnation(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+    incarnation: i64,
+) -> CoreResult<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM bank_connections
+          WHERE id = ?1 AND connector = 'dab' AND deleted_ms IS NULL AND created_ms = ?2)",
+        rusqlite::params![connection_id, incarnation],
+        |r| r.get(0),
+    )?)
+}
+
 #[uniffi::export]
 impl Vault {
     /// Pin the incarnation of the live login before starting a browser batch.
     pub fn dab_sync_incarnation(&self, connection_id: i64) -> CoreResult<i64> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.dab_sync_incarnation_inner(connection_id)
+    }
+
+    /// Called only after a full bank inventory was captured successfully.
+    /// Every active known account must be covered by the successful captures.
+    pub fn complete_dab_account_sync(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+        captured_refs: Vec<String>,
+    ) -> CoreResult<()> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.complete_dab_account_sync_inner(connection_id, incarnation, captured_refs)
+    }
+
+    pub fn import_dab_snapshot(
+        self: Arc<Self>,
+        connection_id: i64,
+        incarnation: i64,
+        snapshot_json: String,
+    ) -> CoreResult<SyncSummary> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
+        self.import_dab_snapshot_inner(connection_id, incarnation, snapshot_json)
+    }
+}
+
+impl Vault {
+    fn dab_sync_incarnation_inner(&self, connection_id: i64) -> CoreResult<i64> {
         use rusqlite::OptionalExtension;
         crate::banking_gate::check_connector("dab")?;
         let db = self.db()?;
@@ -323,17 +372,34 @@ impl Vault {
         .ok_or_else(invalid)
     }
 
-    /// Called only after the browser confirms all requested account captures.
+    /// Called only after a full bank inventory was captured successfully.
+    /// Every active known account must be covered by the successful captures.
+    /// Selected imports must not call this method.
     /// A deleted and re-added login has a new creation stamp, even if it
     /// reuses its numeric ID.
-    pub fn complete_dab_account_sync(
+    fn complete_dab_account_sync_inner(
         &self,
         connection_id: i64,
         incarnation: i64,
+        captured_refs: Vec<String>,
     ) -> CoreResult<()> {
         crate::banking_gate::check_connector("dab")?;
         let db = self.db()?;
-        if db.execute(
+        let tx = db.unchecked_transaction()?;
+        if captured_refs.is_empty() || !live_incarnation(&tx, connection_id, incarnation)? {
+            return Err(invalid());
+        }
+        let known = tx
+            .prepare(
+                "SELECT external_ref FROM accounts WHERE connection_id = ?1
+              AND deleted_ms IS NULL AND archived_unix IS NULL AND access_revoked = 0",
+            )?
+            .query_map([connection_id], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        if known.is_empty() || !known.iter().all(|r| captured_refs.contains(r)) {
+            return Err(invalid());
+        }
+        if tx.execute(
             "UPDATE bank_connections SET last_sync_unix = strftime('%s','now')
              WHERE id = ?1 AND connector = 'dab' AND deleted_ms IS NULL AND created_ms = ?2",
             rusqlite::params![connection_id, incarnation],
@@ -341,12 +407,14 @@ impl Vault {
         {
             return Err(invalid());
         }
+        tx.commit()?;
         Ok(())
     }
 
-    pub fn import_dab_snapshot(
+    fn import_dab_snapshot_inner(
         self: Arc<Self>,
         connection_id: i64,
+        incarnation: i64,
         snapshot_json: String,
     ) -> CoreResult<SyncSummary> {
         let result = (|| {
@@ -354,12 +422,7 @@ impl Vault {
                 return Err(invalid());
             }
             crate::banking_gate::check_connector("dab")?;
-            super::store_fetch(
-                &self,
-                ConnectorKind::Dab,
-                connection_id,
-                snapshot(&snapshot_json)?,
-            )
+            super::store_dab_fetch(&self, connection_id, incarnation, snapshot(&snapshot_json)?)
         })();
         let (outcome, message, imported) = match &result {
             Ok(summary) if summary.accounts_updated == 0 => (
@@ -450,6 +513,22 @@ mod tests {
             .is_err()
         );
         assert!(v.list_bank_connections().unwrap().is_empty());
+        // A shared vault may already contain DAB even on an unsupported client.
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        assert!(v.dab_sync_incarnation(id).is_err());
+        let cash = json!({"product":"cash","currency":"EUR","number":"1234567890","opening":"0,00",
+            "balance":"0,00","date":"03.02.2026","rows":[]});
+        assert!(
+            v.clone()
+                .import_dab_snapshot(id, token, cash.to_string())
+                .is_err()
+        );
+        assert!(
+            v.complete_dab_account_sync(id, token, vec!["cash:1234567890".into()])
+                .is_err()
+        );
+        assert!(v.list_accounts().unwrap().is_empty());
     }
     fn test_login(v: &Vault) -> i64 {
         let db = v.db().unwrap();
@@ -523,7 +602,13 @@ mod tests {
             ]});
             let first = snapshot(&d.to_string()).unwrap();
             assert!(first.single_account);
-            super::super::store_fetch(&v, ConnectorKind::Dab, connection, first).unwrap();
+            super::super::store_dab_fetch(
+                &v,
+                connection,
+                v.dab_sync_incarnation_inner(connection).unwrap(),
+                first,
+            )
+            .unwrap();
             {
                 let db = v.db().unwrap();
                 let old: (Option<i64>, i64) = db.query_row(
@@ -544,10 +629,10 @@ mod tests {
                 assert!(last_fetch.is_some_and(|t| t > 1));
             }
             d["number"] = json!("9876543210");
-            super::super::store_fetch(
+            super::super::store_dab_fetch(
                 &v,
-                ConnectorKind::Dab,
                 connection,
+                v.dab_sync_incarnation_inner(connection).unwrap(),
                 snapshot(&d.to_string()).unwrap(),
             )
             .unwrap();
@@ -562,9 +647,21 @@ mod tests {
                 .unwrap();
             assert_eq!((count, stale), (2, 1));
             drop(db);
-            let incarnation = v.dab_sync_incarnation(connection).unwrap();
-            v.complete_dab_account_sync(connection, incarnation)
-                .unwrap();
+            let incarnation = v.dab_sync_incarnation_inner(connection).unwrap();
+            assert!(
+                v.complete_dab_account_sync_inner(
+                    connection,
+                    incarnation,
+                    vec!["depot:1234567890".into()]
+                )
+                .is_err()
+            );
+            v.complete_dab_account_sync_inner(
+                connection,
+                incarnation,
+                vec!["depot:1234567890".into(), "depot:9876543210".into()],
+            )
+            .unwrap();
             let fresh: i64 = v
                 .db()
                 .unwrap()
@@ -598,14 +695,26 @@ mod tests {
         let mut d = json!({"product":"depot","number":"1234567890","opening":"","balance":"100,00 EUR","date":"","rows":[
             ["Demo","TEST01","10","Aktie","","12,00","120,00","EUR","14,00","EUR","100,00","+10,00","+11,11%"]
         ]});
-        v.clone().import_dab_snapshot(id, d.to_string()).unwrap();
+        v.clone()
+            .import_dab_snapshot_inner(id, v.dab_sync_incarnation_inner(id).unwrap(), d.to_string())
+            .unwrap();
         let account = v.list_accounts().unwrap()[0].id;
         assert_eq!(v.list_holdings(account).unwrap().len(), 1);
         d["rows"] = json!([]);
-        assert!(v.clone().import_dab_snapshot(id, d.to_string()).is_err());
+        assert!(
+            v.clone()
+                .import_dab_snapshot_inner(
+                    id,
+                    v.dab_sync_incarnation_inner(id).unwrap(),
+                    d.to_string()
+                )
+                .is_err()
+        );
         assert_eq!(v.list_holdings(account).unwrap().len(), 1);
         d["balance"] = json!("0,00 EUR");
-        v.clone().import_dab_snapshot(id, d.to_string()).unwrap();
+        v.clone()
+            .import_dab_snapshot_inner(id, v.dab_sync_incarnation_inner(id).unwrap(), d.to_string())
+            .unwrap();
         assert!(v.list_holdings(account).unwrap().is_empty());
     }
 
@@ -614,7 +723,7 @@ mod tests {
         let dir = crate::test_support::TempDir::new("dab_incarnation");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
         let id = test_login(&v);
-        let old = v.dab_sync_incarnation(id).unwrap();
+        let old = v.dab_sync_incarnation_inner(id).unwrap();
         {
             let db = v.db().unwrap();
             db.execute(
@@ -623,12 +732,37 @@ mod tests {
             )
             .unwrap();
         }
-        assert!(v.dab_sync_incarnation(id).is_err());
+        assert!(v.dab_sync_incarnation_inner(id).is_err());
         crate::sync_merge::revive_connection(&v.db().unwrap(), id).unwrap();
-        let current = v.dab_sync_incarnation(id).unwrap();
+        let current = v.dab_sync_incarnation_inner(id).unwrap();
         assert_ne!(old, current);
-        assert!(v.complete_dab_account_sync(id, old).is_err());
-        v.complete_dab_account_sync(id, current).unwrap();
+        let cash = json!({"product":"cash","currency":"EUR","number":"1234567890","opening":"0,00",
+            "balance":"0,00","date":"03.02.2026","rows":[]});
+        let refs = vec!["cash:1234567890".into()];
+        assert!(
+            v.clone()
+                .import_dab_snapshot_inner(id, old, cash.to_string())
+                .is_err()
+        );
+        assert!(v.list_accounts().unwrap().is_empty());
+        assert!(
+            v.complete_dab_account_sync_inner(id, old, refs.clone())
+                .is_err()
+        );
+        v.clone()
+            .import_dab_snapshot_inner(id, current, cash.to_string())
+            .unwrap();
+        v.complete_dab_account_sync_inner(id, current, refs)
+            .unwrap();
+        let mut old_cash = cash;
+        old_cash["opening"] = json!("99,99");
+        old_cash["balance"] = json!("99,99");
+        assert!(
+            v.clone()
+                .import_dab_snapshot_inner(id, old, old_cash.to_string())
+                .is_err()
+        );
+        assert_eq!(v.list_accounts().unwrap()[0].balance_cents, 0);
     }
 
     #[test]
@@ -637,12 +771,17 @@ mod tests {
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
         let id = test_login(&v);
         let mut c = json!({"product":"cash","currency":"CHF","number":"000000001234","opening":"0,00","balance":"12,34","date":"03.02.2026","rows":[["01.02.2026","12,34","","01.02.2026","","Ertrag"]]});
-        v.clone().import_dab_snapshot(id, c.to_string()).unwrap();
+        v.clone()
+            .import_dab_snapshot_inner(id, v.dab_sync_incarnation_inner(id).unwrap(), c.to_string())
+            .unwrap();
         c["date"] = json!("04.04.2026");
         c["rows"] = json!([]);
         assert!(snapshot(&c.to_string()).is_err());
         c["opening"] = json!("12,34");
-        let summary = v.clone().import_dab_snapshot(id, c.to_string()).unwrap();
+        let summary = v
+            .clone()
+            .import_dab_snapshot_inner(id, v.dab_sync_incarnation_inner(id).unwrap(), c.to_string())
+            .unwrap();
         assert_eq!(summary.transactions_imported, 0);
         let state:(i64,String,i64)=v.db().unwrap().query_row("SELECT a.balance_cents,a.balance_date,COUNT(t.id) FROM accounts a LEFT JOIN transactions t ON t.account_id=a.id AND t.deleted_ms IS NULL WHERE a.connection_id=?1 GROUP BY a.id",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(state, (1234, "2026-04-04".into(), 1));
@@ -656,15 +795,24 @@ mod tests {
                 [account],
             )
             .unwrap();
-        v.clone().import_dab_snapshot(id, c.to_string()).unwrap();
+        v.clone()
+            .import_dab_snapshot_inner(id, v.dab_sync_incarnation_inner(id).unwrap(), c.to_string())
+            .unwrap();
         c["date"] = json!("01.04.2026");
         let stale = snapshot(&c.to_string()).unwrap();
-        assert!(super::super::store_fetch(&v, ConnectorKind::Dab, id, stale).is_err());
+        assert!(
+            super::super::store_dab_fetch(&v, id, v.dab_sync_incarnation_inner(id).unwrap(), stale)
+                .is_err()
+        );
         v.set_account_archived(account, true).unwrap();
         c["date"] = json!("05.04.2026");
         assert_eq!(
             v.clone()
-                .import_dab_snapshot(id, c.to_string())
+                .import_dab_snapshot_inner(
+                    id,
+                    v.dab_sync_incarnation_inner(id).unwrap(),
+                    c.to_string()
+                )
                 .unwrap()
                 .accounts_updated,
             0
@@ -679,7 +827,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(date, "2026-04-04");
-        assert!(v.clone().import_dab_snapshot(id, "{}".into()).is_err());
+        assert!(
+            v.clone()
+                .import_dab_snapshot_inner(
+                    id,
+                    v.dab_sync_incarnation_inner(id).unwrap(),
+                    "{}".into()
+                )
+                .is_err()
+        );
         let log = v.list_sync_log(Default::default()).unwrap();
         assert_eq!(log[0].outcome, SyncLogOutcome::Error);
         assert_eq!(log[1].outcome, SyncLogOutcome::Partial);
@@ -703,7 +859,11 @@ mod tests {
             for expected in [1, 0] {
                 assert_eq!(
                     v.clone()
-                        .import_dab_snapshot(id, c.to_string())
+                        .import_dab_snapshot_inner(
+                            id,
+                            v.dab_sync_incarnation_inner(id).unwrap(),
+                            c.to_string()
+                        )
                         .unwrap()
                         .transactions_imported,
                     expected
@@ -732,13 +892,34 @@ mod tests {
         ]);
         let c = json!({"product":"cash","currency":"EUR","number":"000000005678","opening":"20,00","balance":"10,00","date":"03.02.2026","rows":[t,t]});
         for expected in [2, 0] {
-            v.clone().import_dab_snapshot(id, d.to_string()).unwrap();
-            let summary = v.clone().import_dab_snapshot(id, c.to_string()).unwrap();
+            v.clone()
+                .import_dab_snapshot_inner(
+                    id,
+                    v.dab_sync_incarnation_inner(id).unwrap(),
+                    d.to_string(),
+                )
+                .unwrap();
+            let summary = v
+                .clone()
+                .import_dab_snapshot_inner(
+                    id,
+                    v.dab_sync_incarnation_inner(id).unwrap(),
+                    c.to_string(),
+                )
+                .unwrap();
             assert_eq!(summary.transactions_imported, expected);
         }
         let mut old = c.clone();
         old["date"] = json!("01.01.2026");
-        assert!(v.clone().import_dab_snapshot(id, old.to_string()).is_err());
+        assert!(
+            v.clone()
+                .import_dab_snapshot_inner(
+                    id,
+                    v.dab_sync_incarnation_inner(id).unwrap(),
+                    old.to_string()
+                )
+                .is_err()
+        );
         let accounts = v.list_accounts().unwrap();
         assert_eq!(accounts.len(), 2);
         let depot = accounts
@@ -752,7 +933,15 @@ mod tests {
         assert_eq!(h[0].native_price_cents, Some(1400));
         let mut bad = d.clone();
         bad["balance"] = json!("99,99 EUR");
-        assert!(v.clone().import_dab_snapshot(id, bad.to_string()).is_err());
+        assert!(
+            v.clone()
+                .import_dab_snapshot_inner(
+                    id,
+                    v.dab_sync_incarnation_inner(id).unwrap(),
+                    bad.to_string()
+                )
+                .is_err()
+        );
         assert_eq!(v.list_holdings(depot.id).unwrap().len(), 1);
 
         // Distinct product numbers under one login, even with equal last four digits.
@@ -764,18 +953,38 @@ mod tests {
         let mut c2 = c.clone();
         c2["number"] = json!("000000015678");
         for expected in [2, 0] {
-            v.clone().import_dab_snapshot(id, d2.to_string()).unwrap();
+            v.clone()
+                .import_dab_snapshot_inner(
+                    id,
+                    v.dab_sync_incarnation_inner(id).unwrap(),
+                    d2.to_string(),
+                )
+                .unwrap();
             assert_eq!(
                 v.clone()
-                    .import_dab_snapshot(id, c2.to_string())
+                    .import_dab_snapshot_inner(
+                        id,
+                        v.dab_sync_incarnation_inner(id).unwrap(),
+                        c2.to_string()
+                    )
                     .unwrap()
                     .transactions_imported,
                 expected
             );
-            v.clone().import_dab_snapshot(id, d.to_string()).unwrap();
+            v.clone()
+                .import_dab_snapshot_inner(
+                    id,
+                    v.dab_sync_incarnation_inner(id).unwrap(),
+                    d.to_string(),
+                )
+                .unwrap();
             assert_eq!(
                 v.clone()
-                    .import_dab_snapshot(id, c.to_string())
+                    .import_dab_snapshot_inner(
+                        id,
+                        v.dab_sync_incarnation_inner(id).unwrap(),
+                        c.to_string()
+                    )
                     .unwrap()
                     .transactions_imported,
                 0
