@@ -121,6 +121,12 @@ fun formatImportSampleTitle(sample: CoreFileImportSample, privacyMode: Boolean):
         .ifEmpty { "Ohne Beschreibung" }
 }
 
+/** Fehlertext im Import-Dialog; im Privatsphäre-Modus ohne Kernmeldung, die Kontonamen enthalten kann. */
+fun formatImportError(message: String, privacyMode: Boolean): String {
+    if (privacyMode) return "Import nicht möglich. Details sind im Privatsphäre-Modus ausgeblendet."
+    return message
+}
+
 /** Kurze Ergebnis-Meldung für den Hinweis nach erfolgreichem Datei-Import. */
 fun formatFileImportNotice(result: CoreFileImportResult): String {
     val parts = mutableListOf<String>()
@@ -203,7 +209,7 @@ fun FileImportSheet(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = message,
+                        text = formatImportError(message, privacyMode),
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(12.dp),

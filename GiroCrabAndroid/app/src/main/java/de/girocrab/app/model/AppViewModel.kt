@@ -1113,11 +1113,17 @@ class AppViewModel(
         _fileImport.value = FileImportUiState(open = true, loading = true)
 
         val job = viewModelScope.launch {
+            // Bleiben auch dann erhalten, wenn schon die erste Vorschau scheitert: Mehrkonten-
+            // Dateien melden dann „Zielkonto wählen", und die Auswahl braucht Dateiname und Bytes.
+            var loadedName: String? = null
+            var loadedBytes: ByteArray? = null
             try {
                 val staged = withContext(ioDispatcher) {
                     val name = restoreDisplayName(app, uri).ifBlank { "Importdatei" }
                     val bytes = readBoundedBytes(app, uri, MAX_FILE_IMPORT_BYTES)
                     validateFileImportSize(bytes.size.toLong())?.let { throw IllegalArgumentException(it) }
+                    loadedName = name
+                    loadedBytes = bytes
                     val initialPreview = vault.previewFileImport(bytes, name, null)
                     val initialTarget = resolveInitialImportTarget(
                         initialPreview.suggestedAccountId,
@@ -1144,7 +1150,17 @@ class AppViewModel(
                 throw e
             } catch (e: Exception) {
                 if (!isCurrent(vault) || !_fileImport.value.open) return@launch
-                _fileImport.update { it.copy(loading = false, error = errorText("Datei-Vorschau", e)) }
+                // Die Bytes bleiben, damit die Zielkontowahl trotz Vorschaufehler möglich ist.
+                pendingFileImportBytes = loadedBytes
+                _fileImport.update {
+                    it.copy(
+                        fileName = loadedName ?: it.fileName,
+                        targetAccountId = null,
+                        preview = null,
+                        loading = false,
+                        error = errorText("Datei-Vorschau", e),
+                    )
+                }
             }
         }
         fileImportJob = job
@@ -1160,7 +1176,10 @@ class AppViewModel(
         val vault = ownVault ?: return
 
         fileImportJob?.cancel()
-        _fileImport.update { it.copy(targetAccountId = accountId, loading = true, error = null) }
+        // Eine alte Vorschau gehört zum alten Ziel und darf nach einem Fehler nicht stehen bleiben.
+        _fileImport.update {
+            it.copy(targetAccountId = accountId, preview = null, loading = true, error = null)
+        }
         val fileName = current.fileName
 
         fileImportJob = viewModelScope.launch {
@@ -1196,18 +1215,29 @@ class AppViewModel(
 
         return viewModelScope.launch {
             writeLock.withLock {
+                var committed = false
                 try {
-                    val (result, snapshot) = withContext(ioDispatcher) {
-                        val res = vault.importFileData(
+                    // Erst der Import, dann der Snapshot: hat der Kern geschrieben, darf ein
+                    // fehlendes Neuladen nicht als „Import fehlgeschlagen“ erscheinen (#3651 review).
+                    val result = withContext(ioDispatcher) {
+                        vault.importFileData(
                             bytes,
                             fileName,
                             targetAccountId,
                             preserveCategories,
                             preserveNotes,
-                        )
-                        res to vault.snapshot()
+                        ).also { committed = true }
                     }
                     if (!isCurrent(vault)) return@withLock
+                    val snapshot = try {
+                        withContext(ioDispatcher) { vault.snapshot() }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (!isCurrent(vault)) return@withLock
+                        fileImportStale(e)
+                        return@withLock
+                    }
                     ownSnapshot = snapshot
                     val notice = formatFileImportNotice(result)
                     _state.update {
@@ -1215,6 +1245,7 @@ class AppViewModel(
                     }
                     pruneSelection()
                     reloadOfflineAccountIds(vault)
+                    loadKnownRecipients(vault)
                     if (_state.value.analyticsCashflow.isNotEmpty() && _state.value.vaultState == VaultState.Own) {
                         reloadAnalytics(_state.value.analyticsMonths)
                     }
@@ -1227,9 +1258,23 @@ class AppViewModel(
                     throw e
                 } catch (e: Exception) {
                     if (!isCurrent(vault)) return@withLock
-                    _fileImport.update { it.copy(importing = false, error = errorText("Import", e)) }
+                    if (committed) fileImportStale(e)
+                    else _fileImport.update { it.copy(importing = false, error = errorText("Import", e)) }
                 }
             }
+        }
+    }
+
+    /**
+     * Der Kern hat den Import bereits übernommen und nur das Neuladen scheitert. Ein zweiter
+     * Versuch würde die Buchungen erneut anlegen (bei `targetAccountId == null` sogar ein neues
+     * Archivkonto); der Import wird deshalb geschlossen und die Liste als veraltet gemeldet.
+     */
+    private fun fileImportStale(e: Exception) {
+        pendingFileImportBytes = null
+        _fileImport.value = FileImportUiState()
+        _state.update {
+            if (it.vaultState == VaultState.Own) it.copy(error = staleText("Import", e)) else it
         }
     }
 

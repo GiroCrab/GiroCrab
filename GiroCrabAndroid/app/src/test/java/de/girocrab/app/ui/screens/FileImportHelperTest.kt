@@ -6,8 +6,10 @@ import de.girocrab.app.model.ConnectorKind
 import de.girocrab.app.security.CoreFileImportResult
 import de.girocrab.app.security.CoreFileImportSample
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FileImportHelperTest {
@@ -107,6 +109,16 @@ class FileImportHelperTest {
             "8 Buchungen importiert, 2 Duplikate (1 ergänzt), neues Archivkonto angelegt.",
             formatFileImportNotice(withEnrichedAndNew),
         )
+    }
+
+    @Test
+    fun errorTextHidesCoreMessageInPrivacyMode() {
+        val core = "Datei enthält Buchungen mehrerer Konten (Girokonto, Reise). Bitte Zielkonto wählen."
+        assertEquals(core, formatImportError(core, privacyMode = false))
+        val masked = formatImportError(core, privacyMode = true)
+        assertFalse(masked.contains("Girokonto"))
+        assertFalse(masked.contains("Reise"))
+        assertTrue(masked.isNotBlank())
     }
 
     @Test

@@ -277,6 +277,7 @@ fun GiroCrabRoot(
     val scaffoldStateHolder = rememberSaveableStateHolder()
     val accountEditStateHolder = rememberSaveableStateHolder()
     val manualBookingStateHolder = rememberSaveableStateHolder()
+    val fileImportStateHolder = rememberSaveableStateHolder()
     var tab by rememberSaveable { mutableStateOf(MainTab.Bookings) }
     var tabHistory by rememberSaveable(
         stateSaver = listSaver(
@@ -692,16 +693,18 @@ fun GiroCrabRoot(
         }
         if (showSyncLog) SyncLogSheet(state = state, vm = vm, onDismiss = { showSyncLog = false })
         if (fileImport.open) {
-            FileImportSheet(
-                importState = fileImport,
-                accounts = state.data.accounts,
-                privacyMode = state.privacyMode,
-                onSelectTarget = vm::selectFileImportTarget,
-                onConfirmImport = { preserveCategories, preserveNotes ->
-                    vm.runFileImport(preserveCategories, preserveNotes)
-                },
-                onDismiss = vm::dismissFileImport,
-            )
+            fileImportStateHolder.SaveableStateProvider("file-import") {
+                FileImportSheet(
+                    importState = fileImport,
+                    accounts = state.data.accounts,
+                    privacyMode = state.privacyMode,
+                    onSelectTarget = vm::selectFileImportTarget,
+                    onConfirmImport = { preserveCategories, preserveNotes ->
+                        vm.runFileImport(preserveCategories, preserveNotes)
+                    },
+                    onDismiss = vm::dismissFileImport,
+                )
+            }
         }
         if (showGroups) {
             AccountGroupsSheet(
