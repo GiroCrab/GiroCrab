@@ -6,15 +6,21 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
@@ -97,11 +103,8 @@ fun AccountEditSheet(
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
+                .statusBarsPadding().navigationBarsPadding().padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text("Konto bearbeiten", style = MaterialTheme.typography.titleLarge)
@@ -143,9 +146,9 @@ fun AccountEditSheet(
                 visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("In Gesamtsummen einbeziehen", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 Switch(checked = includeInTotal, onCheckedChange = { includeInTotal = it })
-                Text("In Gesamtsummen einbeziehen", style = MaterialTheme.typography.bodyMedium)
             }
             OutlinedTextField(
                 value = note,
@@ -194,6 +197,10 @@ fun AccountEditSheet(
                 TextButton(
                     enabled = !privacyMode && correctionCents != null,
                     onClick = { confirmCorrection = true },
+                    contentPadding = PaddingValues(
+                        horizontal = 0.dp,
+                        vertical = ButtonDefaults.TextButtonContentPadding.calculateTopPadding(),
+                    ),
                 ) { Text("Korrekturbuchung anlegen") }
             }
 
@@ -224,7 +231,13 @@ fun AccountEditSheet(
                     }
                 }
             }
-            TextButton(onClick = { color = null }) { Text("Standardfarbe") }
+            TextButton(
+                onClick = { color = null },
+                contentPadding = PaddingValues(
+                    horizontal = 0.dp,
+                    vertical = ButtonDefaults.TextButtonContentPadding.calculateTopPadding(),
+                ),
+            ) { Text("Standardfarbe") }
 
             ExposedDropdownMenuBox(expanded = kindMenuOpen, onExpandedChange = { kindMenuOpen = it }) {
                 OutlinedTextField(
@@ -245,14 +258,14 @@ fun AccountEditSheet(
                 }
             }
 
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Das Konto wurde aufgelöst", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 Switch(
                     checked = archived,
                     onCheckedChange = { checked ->
                         if (checked && !account.archived) confirmArchive = true else archived = checked
                     },
                 )
-                Text("Das Konto wurde aufgelöst", style = MaterialTheme.typography.bodyMedium)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = onDismiss) { Text("Abbrechen") }

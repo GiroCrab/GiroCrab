@@ -20,6 +20,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.filled.Delete
@@ -37,6 +39,7 @@ import de.girocrab.app.ui.screens.AddBankDialog
 import de.girocrab.app.ui.screens.connector
 import de.girocrab.app.ui.screens.AnalyticsScreen
 import de.girocrab.app.ui.screens.BookingDetailSheet
+import de.girocrab.app.ui.screens.FileImportSheet
 import de.girocrab.app.ui.screens.ManualBookingRequest
 import de.girocrab.app.ui.screens.ManualBookingSheet
 import de.girocrab.app.ui.screens.ImportPasswordDialog
@@ -136,7 +139,13 @@ enum class MainTab(val label: String, val icon: ImageVector) {
 
 /** FragmentActivity (not ComponentActivity) because BiometricPrompt requires it. */
 class MainActivity : FragmentActivity() {
-    private val vm: AppViewModel by viewModels()
+    private val vm: AppViewModel by viewModels {
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                AppViewModel(hasLocalVault = VaultUnlocker.hasLocalVault(applicationContext.filesDir)) as T
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -156,6 +165,19 @@ class MainActivity : FragmentActivity() {
                     onRestoreBackup = {
                         if (vm.prepareBackupRestore()) {
                             launchBackupPicker { restoreLauncher.launch(arrayOf("*/*")) }
+                        }
+                    },
+                    onImportFile = {
+                        launchFileImportPicker {
+                            fileImportLauncher.launch(
+                                arrayOf(
+                                    "text/*",
+                                    "application/xml",
+                                    "text/csv",
+                                    "text/comma-separated-values",
+                                    "*/*",
+                                ),
+                            )
                         }
                     },
                     backupBusy = backup.busy,
@@ -191,11 +213,23 @@ class MainActivity : FragmentActivity() {
         vm.stageBackupRestore(uri, applicationContext)
     }
 
+    private val fileImportLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        vm.stageFileImport(uri, applicationContext)
+    }
+
     private fun launchBackupPicker(launch: () -> Unit) {
         try {
             launch()
         } catch (_: ActivityNotFoundException) {
             vm.backupPickerUnavailable()
+        }
+    }
+
+    private fun launchFileImportPicker(launch: () -> Unit) {
+        try {
+            launch()
+        } catch (_: ActivityNotFoundException) {
+            vm.fileImportPickerUnavailable()
         }
     }
 
@@ -234,6 +268,7 @@ fun GiroCrabRoot(
     onLanguage: (String) -> Unit = {},
     onExportBackup: (String) -> Unit = {},
     onRestoreBackup: () -> Unit = {},
+    onImportFile: () -> Unit = {},
     backupBusy: Boolean = false,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -242,9 +277,12 @@ fun GiroCrabRoot(
     // Vorschau öffnet; so räumt er Reste früherer Prozesse beim Start und Sperren ab.
     val appContext = LocalContext.current.applicationContext
     LaunchedEffect(Unit) { vm.attachCacheDir(appContext.cacheDir) }
+    val fileImport by vm.fileImport.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<Booking?>(null) }
     // 4.8a: Händler-Historie der offenen Buchung kommt aus dem Kern; beim Schließen die Karte leeren.
-    LaunchedEffect(detail?.id, detail?.merchantKey, state.vaultState) {
+    // `analyticsEpoch` steigt bei Tresorübernahme und nach jedem Bank-Schreibzugriff: eine automatisch
+    // synchronisierte Buchung lädt die Historie damit neu, statt bis zum nächsten Öffnen alt zu bleiben.
+    LaunchedEffect(detail?.id, detail?.merchantKey, state.vaultState, state.analyticsEpoch) {
         val booking = detail
         if (booking == null) vm.clearMerchantHistory() else vm.loadMerchantHistory(booking)
     }
@@ -261,6 +299,7 @@ fun GiroCrabRoot(
     val scaffoldStateHolder = rememberSaveableStateHolder()
     val accountEditStateHolder = rememberSaveableStateHolder()
     val manualBookingStateHolder = rememberSaveableStateHolder()
+    val fileImportStateHolder = rememberSaveableStateHolder()
     var tab by rememberSaveable { mutableStateOf(MainTab.Bookings) }
     var tabHistory by rememberSaveable(
         stateSaver = listSaver(
@@ -582,6 +621,7 @@ fun GiroCrabRoot(
                                 navigateTo(MainTab.Portfolio)
                             },
                             onOpenGroups = { showGroups = true },
+                            onImportFile = onImportFile,
                           )
                         }
                         MainTab.Analytics -> AnalyticsScreen(state, vm, onShowBookings = { navigateTo(MainTab.Bookings) })
@@ -645,6 +685,7 @@ fun GiroCrabRoot(
                             onCommitFintsProductId = vm::commitFintsProductId,
                             onExportBackup = onExportBackup,
                             onRestoreBackup = onRestoreBackup,
+                            onImportFile = onImportFile,
                             onStartQuietSync = vm::startQuietSyncAll,
                             onOpenSyncLog = { showSyncLog = true },
                             onSaveSetting = vm::setVaultSetting,
@@ -749,6 +790,20 @@ fun GiroCrabRoot(
             }
         }
         if (showSyncLog) SyncLogSheet(state = state, vm = vm, onDismiss = { showSyncLog = false })
+        if (fileImport.open) {
+            fileImportStateHolder.SaveableStateProvider("file-import") {
+                FileImportSheet(
+                    importState = fileImport,
+                    accounts = state.data.accounts,
+                    privacyMode = state.privacyMode,
+                    onSelectTarget = vm::selectFileImportTarget,
+                    onConfirmImport = { preserveCategories, preserveNotes ->
+                        vm.runFileImport(preserveCategories, preserveNotes)
+                    },
+                    onDismiss = vm::dismissFileImport,
+                )
+            }
+        }
         if (showGroups) {
             AccountGroupsSheet(
                 state = state,
@@ -940,10 +995,8 @@ fun GiroCrabRoot(
                 },
             )
         }
-        }
-        // Wie die anderen Dialoge: hinter dem Lockoverlay darf der Schlüssel nicht erreichbar
-        // sein (CodeRabbit #3465). Der pending key bleibt erhalten und erscheint nach dem Unlock.
-        if (!locked) {
+        // Schlüssel-Wiederherstellung gehört auf den Lock-Screen: bei lokalem Tresor startet
+        // die App im Locked-Zustand, sonst sieht man nach KeyInvalidated keinen Dialog.
         if (showRestoreKey) {
             RestoreKeyDialog(
                 onDismiss = { showRestoreKey = false },
@@ -966,6 +1019,10 @@ fun GiroCrabRoot(
                 },
             )
         }
+        }
+        // Wie die anderen Dialoge: hinter dem Lockoverlay darf der Schlüssel nicht erreichbar
+        // sein (CodeRabbit #3465). Der pending key bleibt erhalten und erscheint nach dem Unlock.
+        if (!locked) {
             state.recoveryKey?.let { key ->
                 RecoveryKeyDialog(
                     key = key,

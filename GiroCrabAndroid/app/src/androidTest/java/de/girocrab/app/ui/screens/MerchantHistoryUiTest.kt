@@ -91,7 +91,7 @@ class MerchantHistoryUiTest {
                     MerchantHistoryCard(
                         history = history(),
                         masked = false,
-                        currency = "EUR",
+                        accountCurrency = "EUR",
                         merchantDomain = "rewe.de",
                     )
                     CategorySuggestion(open, state, onApply = {})
@@ -120,7 +120,7 @@ class MerchantHistoryUiTest {
                 MerchantHistoryCard(
                     history = history(),
                     masked = true,
-                    currency = "EUR",
+                    accountCurrency = "EUR",
                     merchantDomain = "rewe.de",
                 )
             }

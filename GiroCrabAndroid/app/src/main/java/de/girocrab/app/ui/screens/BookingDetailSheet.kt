@@ -368,7 +368,8 @@ fun BookingDetailSheet(
                         state = historyState,
                         booking = booking,
                         masked = masked,
-                        currency = booking.currency,
+                        accountCurrency = state.data.accounts.firstOrNull { it.id == booking.accountId }?.currency
+                            ?: booking.currency,
                     )
                 }
 
@@ -493,16 +494,16 @@ fun CategorySuggestion(booking: Booking, state: AppUiState, onApply: (String) ->
 fun MerchantHistoryCard(
     history: MerchantHistory,
     masked: Boolean,
-    currency: String = "EUR",
+    accountCurrency: String = "EUR",
     merchantDomain: String = "",
 ) {
     val all = history.all
     val own = history.account
-    // iOS zeigt die Kontohistorie nur, wenn sie weniger Buchungen hat als alle Konten. Der Kern
-    // zählt in `all` aber nur EUR-Buchungen, `own` in der Kontowährung: bei fremder Währung ist
-    // es eine eigene, nicht verschachtelte Menge und darf trotz gleicher/kleinerer Zahl stehen.
+    // `history.all` rechnet der Kern in EUR; `history.account` in der Kontowährung.
+    // Bei fremder Kontowährung ist `own` eine eigene, nicht verschachtelte Menge und darf
+    // trotz gleicher/kleinerer Zahl stehen.
     val showOwn = own.count > 0 &&
-        (own.count < all.count || !currency.equals("EUR", ignoreCase = true))
+        (own.count < all.count || !accountCurrency.equals("EUR", ignoreCase = true))
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Händler-Historie", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -516,11 +517,11 @@ fun MerchantHistoryCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            // `history.all` enthält laut Kern nur EUR-Buchungen — unabhängig von der Kontowährung formatiert.
+            // `history.all` rechnet der Kern in EUR; `history.account` in der Kontowährung.
             HistoryRows("Alle Konten", all, masked, "EUR")
             if (showOwn) {
                 HorizontalDivider()
-                HistoryRows("Dieses Konto", own, masked, currency)
+                HistoryRows("Dieses Konto", own, masked, accountCurrency)
             }
         }
     }
@@ -542,14 +543,14 @@ private fun MerchantHistorySection(
     state: MerchantHistoryState,
     booking: Booking,
     masked: Boolean,
-    currency: String,
+    accountCurrency: String,
 ) {
     val history = state.history
     when {
         history != null -> MerchantHistoryCard(
             history = history,
             masked = masked,
-            currency = currency,
+            accountCurrency = accountCurrency,
             merchantDomain = booking.merchantDomain,
         )
         state.error != null -> Card(
