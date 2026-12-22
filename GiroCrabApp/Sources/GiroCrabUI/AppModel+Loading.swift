@@ -20,6 +20,7 @@ extension AppModel {
         let all = Perf.signposter.beginInterval("reloadAll")
         defer { Perf.signposter.endInterval("reloadAll", all) }
         reloadAccounts()
+        reloadSecuritySymbols()
         refreshSidebarCounts()
         refreshSalaryCycle()
         refreshRecurring()
@@ -46,6 +47,7 @@ extension AppModel {
         assetClassificationVersion += 1
         merchantSettingsRevision += 1
         reloadAccounts()
+        reloadSecuritySymbols()
         refreshSidebarCounts()
         mirrorDocumentsIfEnabled()
         reloadRules()
@@ -1808,7 +1810,7 @@ extension AppModel {
         return (active, true)
     }
 
-    /// Everyday spending this month (never includes ETF plans / perks).
+    /// Everyday spending this month (never includes ETF plans or other investments).
     /// The tiles have no figures for the shown selection: it is loading, or its load failed
     /// (`selectionFlow` may still hold the previous selection's).
     var selectionFiguresMissing: Bool { isLoadingSelection || page == nil }

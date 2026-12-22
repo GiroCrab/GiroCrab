@@ -3,6 +3,8 @@
 //! bookings of the selected account and bank sync (FinTS PIN/TAN dialog, PSD2 browser redirect).
 
 mod amount_filter;
+mod analysis_server;
+mod analysis_ui;
 mod analytics;
 mod announcements;
 mod assets_loans;
@@ -2773,6 +2775,10 @@ fn main() -> Result<(), slint::PlatformError> {
         let pending_transfer = pending_transfer.clone();
         move |demo: bool| {
             let Some(win) = weak.upgrade() else { return };
+            // End access before opening (and possibly seeding) a different vault.
+            analysis_server::stop();
+            analysis_ui::clear_clipboard();
+            analysis_ui::clear(&win);
             policy::apply(VERSION);
             match open_vault(demo) {
                 Ok(v) => {
@@ -2808,7 +2814,19 @@ fn main() -> Result<(), slint::PlatformError> {
                         apply_transfer_prefill(&win, &p);
                     }
                 }
-                Err(e) => win.set_message(e.into()),
+                Err(e) => {
+                    // The next unlock must still target the vault we kept.
+                    vault_key::set_demo(*demo_active.lock().unwrap());
+                    win.set_message(e.into());
+                }
+            }
+            // A failed switch leaves the old session active. Recheck its grants
+            // just as on a successful unlock, never those of the attempted target.
+            if win.get_unlocked()
+                && !win.get_demo_active()
+                && let Some(v) = vault.lock().unwrap().clone().filter(is_current)
+            {
+                analysis_server::resume(&win, v);
             }
         }
     };
@@ -3099,7 +3117,13 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             if privacy_on(&win) {
                 category_edit::cancel(&win);
+                analysis_ui::clear_clipboard();
+                analysis_ui::clear(&win);
                 settings_import_ui::clear_import_names(&win);
+            } else if win.global::<SettingsImportState>().get_open()
+                && win.global::<SettingsImportState>().get_tab() == 6
+            {
+                analysis_ui::load(&win);
             }
             let Some(v) = vault.lock().unwrap().clone() else {
                 return;
@@ -3242,6 +3266,9 @@ fn main() -> Result<(), slint::PlatformError> {
             category_edit::cancel(&win);
             win.set_category_busy(false);
             SESSION.store(0, Ordering::SeqCst);
+            analysis_server::stop();
+            analysis_ui::clear_clipboard();
+            analysis_ui::clear(&win);
             win.set_busy(false);
             refunds_ui::reset(&win);
             ADD_GENERATION.fetch_add(1, Ordering::SeqCst);
@@ -3570,7 +3597,11 @@ fn main() -> Result<(), slint::PlatformError> {
     if demo_mode {
         open(true);
     }
-    win.run()
+    let result = win.run();
+    analysis_server::stop();
+    analysis_ui::clear_clipboard();
+    analysis_ui::clear(&win);
+    result
 }
 
 /// Drops marks of bookings that are no longer visible (account, filter or search changed).

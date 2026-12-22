@@ -3075,6 +3075,225 @@ class AppViewModelWriteTest {
         assertTrue("kein Kernaufruf: ${vault.calls}", vault.calls.isEmpty())
     }
 
+    /** Auswahl per Long-Press/Toggle: hinzufügen und entfernen fragen den Kern neu. */
+    @Test
+    fun selectionToggleAddsAndRemoves() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            kpiShares = listOf(CoreKpiShare(7L, "EUR", incomeCents = 0L, expenseCents = 1_00L))
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking("7"), booking("9"))), vault)
+
+        vm.toggleBookingSelection("7")
+        runBlocking { vm.selectionKpiLoad?.join() }
+        assertEquals(setOf("7"), vm.state.value.selectedBookingIds)
+        assertTrue(vm.state.value.selectionActive)
+        assertFalse("einzelne Auswahl ist noch keine Mehrfachauswahl", vm.state.value.isMultiSelection)
+
+        vm.toggleBookingSelection("9")
+        runBlocking { vm.selectionKpiLoad?.join() }
+        assertEquals(setOf("7", "9"), vm.state.value.selectedBookingIds)
+        assertTrue(vm.state.value.isMultiSelection)
+        assertEquals(listOf("bookingKpiShares(7)", "bookingKpiShares(7,9)"), vault.kpiCalls)
+
+        vm.toggleBookingSelection("7")
+        runBlocking { vm.selectionKpiLoad?.join() }
+        assertEquals(setOf("9"), vm.state.value.selectedBookingIds)
+        assertEquals("bookingKpiShares(9)", vault.kpiCalls.last())
+    }
+
+    /** `selectBooking` ersetzt die Auswahl; `clearSelection` leert sie ohne Kernaufruf. */
+    @Test
+    fun selectBookingReplacesTheSelectionAndClearEmptiesIt() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            kpiShares = listOf(
+                CoreKpiShare(7L, "EUR", incomeCents = 0L, expenseCents = 1_00L),
+                CoreKpiShare(9L, "EUR", incomeCents = 2_00L, expenseCents = 0L),
+            )
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking("7"), booking("9"))), vault)
+
+        vm.selectBooking("7")
+        runBlocking { vm.selectionKpiLoad?.join() }
+        vm.selectBooking("9")
+        runBlocking { vm.selectionKpiLoad?.join() }
+        assertEquals(setOf("9"), vm.state.value.selectedBookingIds)
+        assertEquals(listOf("bookingKpiShares(7)", "bookingKpiShares(9)"), vault.kpiCalls)
+
+        vm.clearSelection()
+        assertTrue(vm.state.value.selectedBookingIds.isEmpty())
+        assertNull(vm.state.value.selectionKpi)
+        assertEquals("Leeren fragt den Kern nicht", 2, vault.kpiCalls.size)
+    }
+
+    /** Numerische Ids werden sortiert an den Kern gegeben; Demo-Ids nie. */
+    @Test
+    fun selectionKpiUsesSortedNumericIdsAndIgnoresDemoIds() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            kpiShares = listOf(
+                CoreKpiShare(2L, "EUR", incomeCents = 0L, expenseCents = 1_00L),
+                CoreKpiShare(9L, "EUR", incomeCents = 7_00L, expenseCents = 0L),
+            )
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking("2"), booking("9"))), vault)
+
+        vm.toggleBookingSelection("9")
+        runBlocking { vm.selectionKpiLoad?.join() }
+        vm.toggleBookingSelection("2")
+        runBlocking { vm.selectionKpiLoad?.join() }
+        assertEquals(listOf("bookingKpiShares(9)", "bookingKpiShares(2,9)"), vault.kpiCalls)
+
+        val demoVault = RecordingVault()
+        val demoVm = AppViewModel()
+        demoVm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking("b_tr_1"))), demoVault)
+        demoVm.selectBooking("b_tr_1")
+        assertEquals(setOf("b_tr_1"), demoVm.state.value.selectedBookingIds)
+        assertTrue("Demo-Id crasht nicht und fragt den Kern nicht", demoVault.kpiCalls.isEmpty())
+        assertNull(demoVm.state.value.selectionKpi)
+
+        demoVm.toggleBookingSelection("2")
+        assertTrue("gemischte Auswahl mit Nicht-Kern-Id fragt den Kern nicht", demoVault.kpiCalls.isEmpty())
+    }
+
+    /** Filter-, Such-, Scope- und Moduswechsel leeren Auswahl und KPI. */
+    @Test
+    fun selectionClearsOnFilterSearchScopeLockAndDemo() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            kpiShares = listOf(CoreKpiShare(7L, "EUR", incomeCents = 0L, expenseCents = 1_00L))
+        }
+        val account = Account(
+            id = "1", groupId = "g", bankName = "Bank", name = "Giro",
+            iban = null, kind = AccountKind.Giro, balanceCents = 0,
+        )
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account), bookings = listOf(booking("7"))), vault)
+
+        fun reselect() {
+            vm.toggleBookingSelection("7")
+            runBlocking { vm.selectionKpiLoad?.join() }
+            assertEquals(setOf("7"), vm.state.value.selectedBookingIds)
+        }
+        fun assertCleared() {
+            assertTrue(vm.state.value.selectedBookingIds.isEmpty())
+            assertNull(vm.state.value.selectionKpi)
+            assertFalse(vm.state.value.selectionActive)
+        }
+
+        reselect()
+        vm.setSearch("kiosk")
+        assertCleared()
+
+        reselect()
+        vm.setFilter(BookingFilter(from = LocalDate.parse("2026-01-01")))
+        assertCleared()
+
+        reselect()
+        vm.resetFilter()
+        assertCleared()
+
+        reselect()
+        vm.selectAccount("1")
+        assertCleared()
+
+        reselect()
+        vm.selectGroup("g")
+        assertCleared()
+
+        reselect()
+        vm.selectAll()
+        assertCleared()
+
+        reselect()
+        vm.lock()
+        assertCleared()
+
+        val demoVm = AppViewModel(core = DemoCore(VaultSnapshot(bookings = listOf(booking("7")))))
+        val demoVault = RecordingVault()
+        demoVm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking("7"))), demoVault)
+        demoVm.toggleBookingSelection("7")
+        runBlocking { demoVm.selectionKpiLoad?.join() }
+        demoVm.showDemo()
+        runBlocking { demoVm.demoLoad?.join() }
+        assertEquals(VaultState.Demo, demoVm.state.value.vaultState)
+        assertTrue(demoVm.state.value.selectedBookingIds.isEmpty())
+        assertNull(demoVm.state.value.selectionKpi)
+    }
+
+    /** Eine späte KPI-Antwort nach dem Sperren darf den leeren Zustand nicht wieder füllen. */
+    @Test
+    fun theLateSelectionKpiResultIsDiscardedAfterLock() {
+        val vm = AppViewModel()
+        val vault = RecordingVault().apply {
+            kpiShares = listOf(CoreKpiShare(7L, "EUR", incomeCents = 0L, expenseCents = 1_00L))
+            kpiGate = CountDownLatch(1)
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking("7"))), vault)
+
+        vm.toggleBookingSelection("7")
+        assertTrue("die KPI-Abfrage läuft", vault.kpiEntered.await(5, TimeUnit.SECONDS))
+        vm.lock()
+        vault.kpiGate!!.countDown()
+        runBlocking { vm.selectionKpiLoad?.join() }
+
+        assertTrue(vm.state.value.selectedBookingIds.isEmpty())
+        assertNull(vm.state.value.selectionKpi)
+    }
+
+    /** Nach einem Reload/Edit fallen verschwundene Ids aus Auswahl und Shares. */
+    @Test
+    fun reloadPrunesVanishedSelectionIdsAndShares() {
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = {
+            VaultSnapshot(bookings = listOf(booking("9")))
+        }).apply {
+            kpiShares = listOf(
+                CoreKpiShare(7L, "EUR", incomeCents = 0L, expenseCents = 1_00L),
+                CoreKpiShare(9L, "EUR", incomeCents = 2_00L, expenseCents = 0L),
+            )
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(booking("7"), booking("9"))), vault)
+        vm.toggleBookingSelection("7")
+        runBlocking { vm.selectionKpiLoad?.join() }
+        vm.toggleBookingSelection("9")
+        runBlocking { vm.selectionKpiLoad?.join() }
+        assertEquals(setOf("7", "9"), vm.state.value.selectedBookingIds)
+
+        vm.toggleBookingChecked("7")
+        await(vm)
+        runBlocking { vm.selectionKpiLoad?.join() }
+
+        assertEquals(setOf("9"), vm.state.value.selectedBookingIds)
+        assertEquals("bookingKpiShares(9)", vault.kpiCalls.last())
+        assertEquals(setOf(9L), vm.state.value.selectionKpi!!.shares.keys)
+    }
+
+    /** Eine Splitbuchung wird mit genau einer Id angefragt; der Kern liefert alle Teile im Share. */
+    @Test
+    fun splitBookingIsRequestedWithOneId() {
+        val vm = AppViewModel()
+        val splitBooking = booking(
+            id = "7",
+            splits = listOf(
+                SplitPart(categoryId = "5", amountCents = -4_00, note = "A"),
+                SplitPart(categoryId = "6", amountCents = -8_34, note = "B"),
+            ),
+        )
+        val vault = RecordingVault().apply {
+            kpiShares = listOf(CoreKpiShare(7L, "EUR", incomeCents = 0L, expenseCents = 12_34L))
+        }
+        vm.adoptOwnVault(VaultSnapshot(bookings = listOf(splitBooking)), vault)
+
+        vm.toggleBookingSelection("7")
+        runBlocking { vm.selectionKpiLoad?.join() }
+
+        assertEquals(listOf("bookingKpiShares(7)"), vault.kpiCalls)
+        val kpi = vm.state.value.selectionKpi!!
+        assertTrue(kpi.complete)
+        assertEquals(12_34L, kpi.shares.getValue(7L).expenseCents)
+    }
+
     /** Kern-Stummel für Demo-Tests: liefert nur den Demosnapshot (# CodeRabbit #3189 review). */
     private class DemoCore(private val snapshot: VaultSnapshot) : CoreBridge {
         override val nativeAvailable: Boolean get() = false

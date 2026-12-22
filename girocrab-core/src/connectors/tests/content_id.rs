@@ -1363,6 +1363,62 @@ fn copy_stays_when_the_adopted_moneymoney_row_was_deleted() {
     assert_eq!(live(&v), [(copy, String::new())]);
 }
 
+/// The adopted row of [`adopted`] with the end-to-end reference an older import
+/// stored: the first word of the bank's (#3571); `bank` names the whole one.
+fn adopted_with_cut_e2e() -> (Arc<Vault>, i64, RemoteTransaction) {
+    let (v, conn, mut bank) = adopted("2026-11-05", "Abschlag Strom Vertr. 4711 November");
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET end_to_end_id = '123/456/78901'
+              WHERE external_id = 'camt:REF0001'",
+            [],
+        )
+        .unwrap();
+    bank.end_to_end_id = "123/456/78901 EINKG2025".into();
+    (v, conn, bank)
+}
+
+#[test]
+fn adopted_moneymoney_row_with_a_cut_end_to_end_reference_stays_one() {
+    let (v, conn, bank) = adopted_with_cut_e2e();
+    for _ in 0..2 {
+        let s = store_fetch(
+            &v,
+            ConnectorKind::Comdirect,
+            conn,
+            fetch(vec![bank.clone()]),
+        )
+        .unwrap();
+        assert_eq!(s.transactions_imported, 0);
+        assert_eq!(live(&v), [("camt:REF0001".into(), "Notiz".into())]);
+    }
+}
+
+#[test]
+fn copy_beside_a_cut_end_to_end_reference_goes_with_the_next_fetch() {
+    let (v, conn, bank) = adopted_with_cut_e2e();
+    let copy = stored_copy(&v, &bank, "");
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET end_to_end_id = ?1 WHERE external_id = ?2",
+            rusqlite::params![bank.end_to_end_id, copy],
+        )
+        .unwrap();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    assert_eq!(live(&v), [("camt:REF0001".into(), "Notiz".into())]);
+}
+
+#[test]
+fn another_first_word_of_the_end_to_end_reference_is_another_payment() {
+    let (v, conn, mut bank) = adopted_with_cut_e2e();
+    bank.end_to_end_id = "123/456/78902 EINKG2025".into();
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    assert_eq!(s.transactions_imported, 1);
+    assert_eq!(live(&v).len(), 2);
+}
+
 #[test]
 fn reference_moving_to_another_card_keeps_both_fees() {
     let (v, conn) = setup();
@@ -2622,4 +2678,98 @@ fn camt_booking_reusing_a_deleted_row_id_has_no_replaced_names() {
         store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![delivery])).unwrap();
     }
     assert_eq!(names_of(&v, -1_299), ["Landesbank Hessen-Thueringen"]);
+}
+
+/// Two MoneyMoney rows of one payee, amount and day that differ in text, and the two
+/// camt bookings of them: the end-to-end references pair them (#3571).
+#[test]
+fn equal_payments_of_one_day_adopt_their_moneymoney_rows_by_end_to_end_reference() {
+    let (v, conn) = setup();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![])).unwrap();
+    for (n, month, e2e) in [(1, "Januar", "E-1"), (2, "Februar", "E-2")] {
+        v.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                                          amount_cents, counterparty, purpose, note,
+                                          import_fp, end_to_end_id)
+                 SELECT id, ?1, '2026-12-01', '2026-12-01', -2500, 'Sportverein',
+                        ?2, ?3, ?1, ?4 FROM accounts",
+                rusqlite::params![
+                    format!("mm-fp-{n}"),
+                    format!("Beitrag {month} EREF: {e2e}"),
+                    month,
+                    e2e
+                ],
+            )
+            .unwrap();
+    }
+    let bank = |r: &str, month: &str, e2e: &str| RemoteTransaction {
+        external_id: format!("camt:{r}"),
+        purpose: format!("EREF+{e2e} SVWZ+Beitrag {month} Mitgliedsnummer 42"),
+        end_to_end_id: e2e.into(),
+        ..tx("2026-12-01", -2500, "Sportverein")
+    };
+    // the bank lists the February payment first
+    let s = store_fetch(
+        &v,
+        ConnectorKind::Comdirect,
+        conn,
+        fetch(vec![
+            bank("R2", "Februar", "E-2"),
+            bank("R1", "Januar", "E-1"),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(
+        live(&v),
+        [
+            ("camt:R1".into(), "Januar".into()),
+            ("camt:R2".into(), "Februar".into()),
+        ]
+    );
+}
+
+/// Two MoneyMoney rows with one fingerprint, told apart only by their end-to-end
+/// references: the bank booking takes the row naming its own (#3571).
+#[test]
+fn fingerprint_twins_adopt_the_row_with_the_end_to_end_reference() {
+    let (v, conn) = setup();
+    store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![])).unwrap();
+    let fp = crate::importers::moneymoney_import::fingerprint(
+        "2026-12-01",
+        -2500,
+        "",
+        "Sportverein",
+        "Beitrag",
+    );
+    for (n, note, e2e) in [(1, "Januar", "E-1"), (2, "Februar", "E-2")] {
+        v.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO transactions(account_id, external_id, booking_date, value_date,
+                                          amount_cents, counterparty, purpose, note,
+                                          import_fp, end_to_end_id)
+                 SELECT id, ?1, '2026-12-01', '2026-12-01', -2500, 'Sportverein',
+                        'Beitrag', ?2, ?3, ?4 FROM accounts",
+                rusqlite::params![format!("mm-fp-{n}"), note, fp, e2e],
+            )
+            .unwrap();
+    }
+    let bank = RemoteTransaction {
+        external_id: "camt:R2".into(),
+        purpose: "Beitrag".into(),
+        end_to_end_id: "E-2".into(),
+        ..tx("2026-12-01", -2500, "Sportverein")
+    };
+    let s = store_fetch(&v, ConnectorKind::Comdirect, conn, fetch(vec![bank])).unwrap();
+    assert_eq!(s.transactions_imported, 0);
+    assert_eq!(
+        live(&v),
+        [
+            ("mm-fp-1".into(), "Januar".into()),
+            ("camt:R2".into(), "Februar".into()),
+        ]
+    );
 }

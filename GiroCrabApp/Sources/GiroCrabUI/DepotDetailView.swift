@@ -571,7 +571,7 @@ extension DepotDetailView {
 
     // MARK: activities
 
-    /// The savings plans of this depot over the period, in the same grid as "Sparpläne & Perks", beside how
+    /// The savings plans of this depot over the period, in the same grid as "Sparpläne & Investitionen", beside how
     /// the monthly rate splits over the plans. The grid shows as many months of the period as fit (12, 9 or
     /// 6; iPhone 4), the newest first; the arrows page through the rest of the period.
     @ViewBuilder
