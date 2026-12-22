@@ -1288,6 +1288,9 @@ struct MainSplitView: View {
 /// A view of its own so that only it follows the selected account, not the whole split view.
 private struct AccountColumn: View {
     @Environment(AppModel.self) private var model
+    #if os(macOS)
+    @Environment(\.reportRedaction) private var redaction
+    #endif
 
     var body: some View {
         switch model.presentation {
@@ -1296,7 +1299,11 @@ private struct AccountColumn: View {
         case .tangible:
             if let account = model.selectedTangibleAccount { TangibleAccountDetailView(account: account).id(account.id) }
         case .bookings:
+            #if os(macOS)
+            if NativeBookingStream.handles(model, redaction: redaction) { NativeBookingStream() } else { BookingStreamView() }
+            #else
             BookingStreamView()
+            #endif
         }
     }
 }

@@ -53,6 +53,7 @@ import Foundation
 ///                         `=labels` category and group names too
 ///  --scroll-end           scroll the largest scroll view to its end before capturing
 ///  --expand-rows          unfold the first two rows of compact position/activity lists
+///  --native-list         (developer, macOS) demo vault: the booking list as the `NSTableView` prototype
 ///  --window-height <pt>   (macOS, with --screenshot) window height, to see the end of long lists
 ///  --window-width <pt>    (macOS, with --screenshot) resize the main window first, to check narrow layouts
 ///  --depot-tab activities|distributions|plans (demo) open a securities depot on its activities, distributions or
@@ -100,6 +101,8 @@ public struct LaunchOptions: Sendable {
     let expandRows: Bool
     /// (developer) `--scroll-end`: scroll the main content to its end before the screenshot
     let scrollEnd: Bool
+    /// (developer) `--native-list`: booking list prototype (`NativeBookingStream`)
+    let nativeList: Bool
     /// (developer) `--window-width`: content width of the main window for a screenshot
     public var windowWidth: Double?
     /// (demo) with `--pick`: open the list of that booking's merchant (#495)
@@ -209,6 +212,7 @@ public struct LaunchOptions: Sendable {
         self.demoSync = sync
         expandRows = arguments.contains("--expand-rows")
         scrollEnd = arguments.contains("--scroll-end")
+        nativeList = arguments.contains("--native-list")
         windowHeight = arguments.firstIndex(of: "--window-height").flatMap { $0 + 1 < arguments.count ? Double(arguments[$0 + 1]) : nil }
         windowWidth = arguments.firstIndex(of: "--window-width").flatMap { $0 + 1 < arguments.count ? Double(arguments[$0 + 1]) : nil }
         depotTab = arguments.firstIndex(of: "--depot-tab").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1].lowercased() : nil }
