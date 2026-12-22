@@ -3803,6 +3803,82 @@ mod tests {
         assert_eq!(live, 2);
     }
 
+    /// The bank may post another amount than it authorised, and rules can match amounts: the
+    /// posted booking gets the category of the rule that fits it, not the one of its hold.
+    #[test]
+    fn a_posted_booking_does_not_inherit_the_rule_result_of_its_hold() {
+        use crate::models::{MatchKind, Rule, RuleField};
+        let rule = |category_id, min_amount_cents, max_amount_cents| Rule {
+            id: 0,
+            name: "r".into(),
+            category_id,
+            field: RuleField::Any,
+            match_kind: MatchKind::Keyword,
+            pattern: "MUSTER SHOP".into(),
+            case_sensitive: false,
+            min_amount_cents,
+            max_amount_cents,
+            account_ids: Vec::new(),
+            priority: 10,
+            enabled: true,
+            match_count: 0,
+            tag_ids: Vec::new(),
+        };
+        // unstamped as after a fetch, stamped as after "apply rule"
+        let posted = [0, 100].map(|stamp| {
+            let dir = crate::test_support::TempDir::new("girocrab-openbank-rule-hold");
+            let v = Vault::open(
+                dir.join("v.db").to_string_lossy().to_string(),
+                vec![3u8; 32],
+            )
+            .unwrap();
+            let conn = v
+                .add_bank_connection(
+                    ConnectorKind::AmazonVisa,
+                    String::new(),
+                    "Amazon Visa".into(),
+                )
+                .unwrap();
+            let category = |name: &str| {
+                v.create_category(name.into(), None, String::new(), String::new())
+                    .unwrap()
+            };
+            v.save_rule(rule(category("Small"), Some(-2200), None))
+                .unwrap();
+            v.save_rule(rule(category("Large"), None, Some(-2201)))
+                .unwrap();
+            let stored = || -> String {
+                v.db()
+                    .unwrap()
+                    .query_row(
+                        "SELECT c.name || '/' || t.category_source || t.amount_cents
+                           FROM transactions t JOIN categories c ON c.id = t.category_id
+                          WHERE t.deleted_ms IS NULL",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap()
+            };
+            let hold = r#"{"elements":[{"id":"A","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-20}],"transactionStatusCode":"AUTHORIZED"}]}"#;
+            v.clone()
+                .import_portal_capture(conn, vec![hold.into()], "[]".into())
+                .unwrap();
+            assert_eq!(stored(), "Small/rule-2000");
+            v.db()
+                .unwrap()
+                .execute("UPDATE transactions SET category_ms = ?1", [stamp])
+                .unwrap();
+            let booked = hold
+                .replace("AUTHORIZED", "LIQUIDATED")
+                .replace("-20", "-25");
+            v.clone()
+                .import_portal_capture(conn, vec![booked], "[]".into())
+                .unwrap();
+            stored()
+        });
+        assert_eq!(posted, ["Large/rule-2500"; 2]);
+    }
+
     #[test]
     fn openbank_balance_only_capture_and_grouped_amounts() {
         let dir = crate::test_support::TempDir::new("girocrab-openbank-position-only");
