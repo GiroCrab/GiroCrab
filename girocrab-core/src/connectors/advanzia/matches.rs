@@ -1,6 +1,6 @@
 //! A completed Advanzia metadata transfer belongs to two stored booking identities.
-//! A copied category has stamp zero. A copied note has stamp -1 so rollback
-//! can distinguish it from an imported note. Explicit edits or clears win.
+//! A copied category or note has stamp -1 so rollback can identify it.
+//! Explicit edits and clears have positive timestamps and take precedence.
 use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -10,7 +10,7 @@ use crate::vault::Vault;
 
 pub(crate) const CAN_CATEGORIZE: &str = "NOT EXISTS (
     SELECT 1 FROM advanzia_hold_matches m WHERE m.hold_id=t.id
-     AND t.category_id IS NULL AND m.category_ms=t.category_ms
+     AND t.category_id IS NULL AND m.category_uuid IS NOT NULL AND m.category_ms=t.category_ms
 )";
 
 pub(crate) const SCHEMA: &str = "
@@ -35,6 +35,31 @@ pub(crate) fn add_transfer_provenance(conn: &Connection) -> CoreResult<()> {
               AND EXISTS (SELECT 1 FROM advanzia_hold_matches m
                  WHERE m.posting_id=transactions.id AND m.note=transactions.note);",
         )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn add_category_provenance(conn: &Connection) -> CoreResult<()> {
+    if crate::schema::has_column(conn, "main", "transactions", "advanzia_category_clear_ms")? {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "ALTER TABLE transactions ADD COLUMN advanzia_category_clear_ms INTEGER NOT NULL DEFAULT 0;
+         CREATE INDEX IF NOT EXISTS tx_advanzia_category_clear ON transactions(advanzia_category_clear_ms)
+          WHERE advanzia_category_clear_ms>0;",
+    )?;
+    let pairs = conn
+        .prepare("SELECT posting_id,category_uuid FROM advanzia_hold_matches WHERE category_uuid IS NOT NULL")?
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (posting, uuid) in pairs {
+        if let Some(category) = live_category_id(conn, Some(&uuid))? {
+            conn.execute(
+                "UPDATE transactions SET category_ms=-1
+                 WHERE id=?1 AND category_id=?2 AND category_source='manual' AND category_ms=0",
+                params![posting, category],
+            )?;
+        }
     }
     Ok(())
 }
@@ -187,6 +212,15 @@ fn restore_category(conn: &Connection, hold: i64, category: i64, stamp: i64) -> 
     Ok(())
 }
 
+fn clear_copied_category(conn: &Connection, posting: i64) -> CoreResult<()> {
+    conn.execute(
+        "UPDATE transactions SET category_id=NULL, category_source='none', rule_id=NULL, category_ms=0
+         WHERE id=?1 AND category_ms=-1",
+        [posting],
+    )?;
+    Ok(())
+}
+
 fn reconcile(conn: &Connection, mut pair: Pair, collision: bool) -> CoreResult<()> {
     if collision {
         // Keep links to prevent replay, but revert inherited values on disputed postings.
@@ -195,12 +229,8 @@ fn reconcile(conn: &Connection, mut pair: Pair, collision: bool) -> CoreResult<(
             pair.category_ms,
         ) {
             restore_category(conn, pair.hold, category, stamp)?;
-            conn.execute(
-                "UPDATE transactions SET category_id=NULL, category_source='none', rule_id=NULL
-                 WHERE id=?1 AND category_ms=0 AND category_source='manual' AND category_id=?2",
-                params![pair.posting, category],
-            )?;
         }
+        clear_copied_category(conn, pair.posting)?;
         conn.execute(
             "UPDATE transactions SET note='', note_ms=0 WHERE id=?1 AND note_ms=-1",
             [pair.posting],
@@ -209,39 +239,49 @@ fn reconcile(conn: &Connection, mut pair: Pair, collision: bool) -> CoreResult<(
     }
 
     let may_write: bool = conn.query_row(
-        "SELECT p.category_ms=0 AND p.deleted_ms IS NULL
-             AND (p.category_source<>'manual' OR ?2 IS NOT NULL)
+        "SELECT (p.category_ms=-1 OR (p.category_ms=0 AND p.category_source<>'manual'))
+             AND p.deleted_ms IS NULL
              AND NOT EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id=p.id)
          FROM transactions p WHERE p.id=?1",
-        params![pair.posting, pair.category_ms],
+        [pair.posting],
         |r| r.get(0),
     )?;
     if may_write {
         // A note-only link can still carry a category supplied by an offline peer.
-        let source: Option<(String, i64)> = conn.query_row(
-            "SELECT c.uuid,h.category_ms FROM transactions h JOIN categories c ON c.id=h.category_id
-             WHERE h.id=?1 AND h.category_source='manual' AND c.deleted_ms IS NULL
+        let source: Option<(Option<String>, i64)> = conn.query_row(
+            "SELECT c.uuid,h.category_ms FROM transactions h
+             LEFT JOIN categories c ON c.id=h.category_id AND c.deleted_ms IS NULL
+             WHERE h.id=?1 AND ((h.category_source='manual' AND c.uuid IS NOT NULL)
+                   OR (h.category_source='none' AND h.category_id IS NULL
+                       AND h.advanzia_category_clear_ms>0 AND h.advanzia_category_clear_ms=h.category_ms))
                 AND (h.deleted_ms IS NULL OR (h.advanzia_hold_ms<0 AND h.deleted_ms=-h.advanzia_hold_ms))",
             [pair.hold], |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional()?;
         if let Some((uuid, stamp)) = source
-            && (Some(stamp), std::cmp::Reverse(Some(&uuid)))
-                > (pair.category_ms, std::cmp::Reverse(pair.category.as_ref()))
+            && (Some(stamp), uuid.is_some(), std::cmp::Reverse(&uuid))
+                > (
+                    pair.category_ms,
+                    pair.category.is_some(),
+                    std::cmp::Reverse(&pair.category),
+                )
         {
-            pair.category = Some(uuid);
+            pair.category = uuid;
             pair.category_ms = Some(stamp);
             write(conn, &pair)?;
         }
     }
 
+    if may_write && pair.category.is_none() && pair.category_ms.is_some() {
+        clear_copied_category(conn, pair.posting)?;
+    }
     if let (Some(category), Some(stamp)) = (
         live_category_id(conn, pair.category.as_deref())?,
         pair.category_ms,
     ) {
         if may_write {
             conn.execute(
-                "UPDATE transactions SET category_id=?2, category_source='manual', rule_id=NULL
-                 WHERE id=?1 AND (category_id IS NOT ?2 OR category_source<>'manual')",
+                "UPDATE transactions SET category_id=?2, category_source='manual', rule_id=NULL, category_ms=-1
+                 WHERE id=?1 AND (category_id IS NOT ?2 OR category_source<>'manual' OR category_ms<>-1)",
                 params![pair.posting, category],
             )?;
         }
@@ -271,6 +311,19 @@ fn reconcile(conn: &Connection, mut pair: Pair, collision: bool) -> CoreResult<(
 }
 
 pub(crate) fn merge_attached(conn: &Connection, booking_map: &HashMap<i64, i64>) -> CoreResult<()> {
+    let mut clears = conn.prepare(
+        "SELECT id,advanzia_category_clear_ms FROM other.transactions WHERE advanzia_category_clear_ms>0",
+    )?;
+    let mut update = conn.prepare(
+        "UPDATE transactions SET advanzia_category_clear_ms=?2
+         WHERE id=?1 AND advanzia_category_clear_ms<?2",
+    )?;
+    for clear in clears.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+        let (other_id, stamp) = clear?;
+        if let Some(id) = booking_map.get(&other_id) {
+            update.execute(params![id, stamp])?;
+        }
+    }
     let incoming = conn
         .prepare(&format!("{READ} FROM other.advanzia_hold_matches"))?
         .query_map([], read)?
@@ -293,10 +346,21 @@ pub(crate) fn merge_attached(conn: &Connection, booking_map: &HashMap<i64, i64>)
             )
             .optional()?;
         if let Some(local) = local {
-            pair.initial_category_ms = local.initial_category_ms.min(pair.initial_category_ms);
-            if (local.category_ms, std::cmp::Reverse(&local.category))
-                > (pair.category_ms, std::cmp::Reverse(&pair.category))
-            {
+            // A note-only link provides no evidence about the first category transfer.
+            pair.initial_category_ms = local
+                .initial_category_ms
+                .into_iter()
+                .chain(pair.initial_category_ms)
+                .min();
+            if (
+                local.category_ms,
+                local.category.is_some(),
+                std::cmp::Reverse(&local.category),
+            ) > (
+                pair.category_ms,
+                pair.category.is_some(),
+                std::cmp::Reverse(&pair.category),
+            ) {
                 pair.category = local.category;
                 pair.category_ms = local.category_ms;
             }

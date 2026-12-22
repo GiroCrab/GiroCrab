@@ -83,7 +83,8 @@ and `migrate` runs the missing ones in a single transaction.
 | 76 | `security_symbols`: ticker symbol per ISIN, apart from the holdings so that it survives every fetch and counts for all depots; newest change wins on merge, removing it stays as an empty symbol (`docs/DEPOT_DATENMODELL.md`) |
 | 77 | `advanzia_hold_matches`: syncs completed metadata transfers by remapped booking IDs and preserves explicitly edited fields (#3355) |
 | 78 | distinguish the initial Advanzia category revision from later sync copies, and identify inherited notes for collision rollback (#3355) |
-| 79+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 79 | track inherited Advanzia categories and explicit clears on holds independently of rule results (#3355) |
+| 80+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 

@@ -815,6 +815,116 @@ fn advanzia_sync_carries_a_category_after_a_note_only_transfer() {
 }
 
 #[test]
+fn advanzia_sync_keeps_the_initial_copy_consumed_after_a_note_only_replica_merges() {
+    let (a, id, dir) = setup();
+    sync_matching(&a, id, &[TRANSFER_HOLD]);
+    let hold = rows(&a)[0].0;
+    a.update_transaction_note(hold, "note".into()).unwrap();
+    let category = transfer_category(&a, "Initial");
+    let direct = transfer_category(&a, "Direct");
+    let file = dir.join("peer.girocrab").to_string_lossy().into_owned();
+    a.write_snapshot(file.clone()).unwrap();
+    let b = Vault::open(file, vec![7; 32]).unwrap();
+
+    a.set_transaction_category(hold, Some(category)).unwrap();
+    sync_matching(&a, id, &[TRANSFER_HOLD, TRANSFER_POST]);
+    sync_matching(&b, id, &[TRANSFER_HOLD, TRANSFER_POST]);
+    let posting = rows(&a)[1].0;
+    a.set_transaction_category(posting, Some(direct)).unwrap();
+
+    a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
+    b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+    for replica in [&a, &b] {
+        assert_eq!(transaction_edits(replica, posting).0, Some(direct));
+        assert_eq!(transaction_edits(replica, hold).0, None);
+    }
+}
+
+#[test]
+fn advanzia_sync_distinguishes_explicit_hold_clears_from_other_empty_categories() {
+    for (explicit, direct) in [(true, false), (true, true), (false, false)] {
+        let (a, id, dir) = setup();
+        sync_matching(&a, id, &[TRANSFER_HOLD]);
+        let hold = rows(&a)[0].0;
+        let category = transfer_category(&a, "Initial");
+        let manual = transfer_category(&a, "Direct");
+        a.set_transaction_category(hold, Some(category)).unwrap();
+        let file = dir.join("peer.girocrab").to_string_lossy().into_owned();
+        a.write_snapshot(file.clone()).unwrap();
+        let b = Vault::open(file, vec![7; 32]).unwrap();
+        sync_matching(&b, id, &[TRANSFER_HOLD, TRANSFER_POST]);
+        let posting = rows(&b)[1].0;
+
+        if explicit {
+            a.set_transaction_category(hold, None).unwrap();
+        } else {
+            // A newer empty field alone is not evidence that the user cleared it.
+            a.db()
+                .unwrap()
+                .execute(
+                    "UPDATE transactions SET category_id=NULL, category_source='none',
+                   category_ms=category_ms+1 WHERE id=?1",
+                    [hold],
+                )
+                .unwrap();
+        }
+        if direct {
+            b.set_transaction_category(posting, Some(manual)).unwrap();
+        }
+        b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+        a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
+        for replica in [&a, &b] {
+            assert_eq!(transaction_edits(replica, hold).0, None);
+            assert_eq!(
+                transaction_edits(replica, posting).0,
+                if direct {
+                    Some(manual)
+                } else if explicit {
+                    None
+                } else {
+                    Some(category)
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn advanzia_sync_reverts_a_disputed_category_even_if_replicas_copied_different_versions() {
+    let (a, id, dir) = setup();
+    sync_matching(&a, id, &[TRANSFER_HOLD]);
+    let hold = rows(&a)[0].0;
+    let original = transfer_category(&a, "Original");
+    let newer = transfer_category(&a, "Newer");
+    a.set_transaction_category(hold, Some(original)).unwrap();
+    let copy = |name| {
+        let file = dir.join(name).to_string_lossy().into_owned();
+        a.write_snapshot(file.clone()).unwrap();
+        Vault::open(file, vec![7; 32]).unwrap()
+    };
+    let b = copy("peer.girocrab");
+    let c = copy("third.girocrab");
+    sync_matching(&a, id, &[TRANSFER_HOLD, TRANSFER_POST]);
+    b.set_transaction_category(hold, Some(newer)).unwrap();
+    sync_matching(&b, id, &[TRANSFER_HOLD, TRANSFER_POST]);
+    sync_matching(
+        &c,
+        id,
+        &[
+            TRANSFER_HOLD,
+            ("APPROVED", "disputed-post", TRANSFER_POST.2),
+        ],
+    );
+    b.merge_other_vault(c.file_path(), vec![7; 32]).unwrap();
+    a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
+
+    assert_eq!(transaction_edits(&a, hold).0, Some(newer));
+    for row in &rows(&a)[1..] {
+        assert_eq!(transaction_edits(&a, row.0).0, None);
+    }
+}
+
+#[test]
 fn advanzia_sync_reverts_a_disputed_category_after_a_redirect() {
     let (a, id, dir) = setup();
     sync_matching(&a, id, &[TRANSFER_HOLD]);

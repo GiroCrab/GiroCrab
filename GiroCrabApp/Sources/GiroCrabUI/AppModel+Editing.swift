@@ -149,6 +149,8 @@ extension AppModel {
             guard isCurrent(pin) else { return false }
             refreshHeldBookings()
             refreshAfterEdit()
+            refreshSelectedBookingHistory()
+            if showRuleEditor { reloadRules() } else { rulesStale = true }
             reloadDashboard()
             return true
         } catch {
