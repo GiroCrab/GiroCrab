@@ -151,3 +151,18 @@ async fn a_sync_shortens_its_period_only_for_a_refused_start_date() {
         }
     }
 }
+
+/// The bank's day decides, not the computer's: run with another `TZ` to see a difference.
+#[tokio::test]
+async fn only_a_start_before_the_banks_90_days_is_tried_again() {
+    // one day too far for the bank: once more, a day shorter
+    let (mut portal, asked) = serve(back(90), "400 Bad Request", TOO_FAR);
+    let out = portal.load(&ctx(back(91), true, None)).await.unwrap();
+    assert_eq!(out.transactions.len(), 1);
+    assert_eq!(*asked.lock().unwrap(), [back(91), back(90)]);
+
+    // the 90 days themselves refused: asking for them again would not help
+    let (mut portal, asked) = serve(back(89), "400 Bad Request", TOO_FAR);
+    assert!(portal.load(&ctx(back(90), true, None)).await.is_err());
+    assert_eq!(*asked.lock().unwrap(), [back(90)]);
+}

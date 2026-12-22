@@ -229,7 +229,7 @@ impl HttpPortal {
         if !status.is_success() {
             let body = super::read_text_limited(resp).await.unwrap_or_default();
             let message = http_error_message(status.as_u16(), path, &body);
-            // the bank's refusal: the status is the code, so `history::retry_since`
+            // the bank's refusal: the status is the code, so `start_date_refused`
             // can tell it from a failure
             return Err(if status.is_client_error() {
                 CoreError::Bank {
@@ -402,11 +402,13 @@ impl Portal for HttpPortal {
                     // Also in an ordinary sync when it says so: an account without
                     // recent bookings would fail every time (#1081).
                     Err(e) => {
-                        let retry = start_date_refused(&e, ctx.full_fetch);
-                        super::history::retry_since(from, retry, e)?;
-                        // counted from the bank's day, like `dateTo`
+                        // not `history::retry_since`: the bank's day counts, like in `dateTo`
                         let days = crate::dates::days(super::history::QUIET_MAX_DAYS);
-                        let from = crate::dates::iso(today - days);
+                        let shorter = crate::dates::iso(today - days);
+                        if from >= shorter.as_str() || !start_date_refused(&e, ctx.full_fetch) {
+                            return Err(e);
+                        }
+                        let from = shorter;
                         let flow = self.cash_flow(number, &from, today).await?;
                         // nothing is missing when the account's last fetch was within these days
                         let last_fetch = ctx.last_fetch_by_account.get(account_ref);
