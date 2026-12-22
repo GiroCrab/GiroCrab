@@ -13,7 +13,7 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
-    auto_incremental_review: false
+    auto_incremental_review: true
   path_instructions:
     - path: "girocrab-core/**"
       instructions: |
