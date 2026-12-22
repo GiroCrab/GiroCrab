@@ -60,8 +60,8 @@ pub struct MmRow {
     /// Source account in an export that holds several accounts
     /// ([`super::moneystats`]). Empty = the whole file is one account.
     pub(crate) source_account: String,
-    /// Own IBAN the export names for the row ([`super::account_export`]); empty = unknown.
-    pub(crate) own_iban: String,
+    /// Own IBANs the whole file names, also in rows left out ([`super::account_export`]).
+    pub(crate) own_ibans: Arc<[String]>,
     /// The export may mix currencies of one login ([`super::account_export`]): into an account
     /// go only the rows of its currency.
     pub(crate) one_currency_only: bool,
@@ -483,7 +483,8 @@ pub fn parse_csv_export(text: &str) -> CoreResult<Vec<MmRow>> {
             }
         }
     }
-    let account_export = super::account_export::Layout::detect(&headers, &mut cols);
+    let account_export =
+        super::account_export::Layout::detect(&headers, &mut cols, &rows[hi + 1..]);
     let moneystats = super::moneystats::Layout::detect(&headers, &mut cols);
     let booking_text_columns =
         ["beschreibung", "transaktionstyp"].map(|name| headers.iter().position(|h| h == name));
@@ -506,7 +507,7 @@ pub fn parse_csv_export(text: &str) -> CoreResult<Vec<MmRow>> {
                 continue;
             }
             if let Some(a) = &account_export
-                && !a.complete(&mut row, r)
+                && !a.complete(&mut row)
             {
                 continue;
             }

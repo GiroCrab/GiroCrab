@@ -2,6 +2,8 @@
 //! counterparty's account and „SEPA Referenz“ the end-to-end reference (#3654). Everything else
 //! is read and merged like any other CSV export.
 
+use std::sync::Arc;
+
 use rusqlite::{Connection, OptionalExtension};
 
 use super::moneymoney_import::{Field, MmRow};
@@ -10,38 +12,50 @@ use crate::i18n::trf;
 use crate::iban::normalize_iban;
 
 pub(super) struct Layout {
-    own_iban: usize,
+    own_ibans: Arc<[String]>,
     today: String,
+}
+
+/// „Konto“ also holds a login or a plain account number: nothing to compare with an IBAN.
+/// A damaged IBAN (any letter) still counts, it names some account.
+fn own_iban(cell: &str) -> Option<String> {
+    let own = normalize_iban(cell);
+    let mut c = own.chars();
+    let start = c.by_ref().take(2).all(|c| c.is_ascii_alphabetic())
+        && c.by_ref().take(2).all(|c| c.is_ascii_digit())
+        && c.all(char::is_alphanumeric);
+    (start && (15..=34).contains(&own.chars().count())).then_some(own)
 }
 
 impl Layout {
     /// Recognises the export by its header and corrects the meaning of its columns.
-    pub(super) fn detect(headers: &[String], cols: &mut [Option<Field>]) -> Option<Self> {
+    /// `rows`: the lines below the header; the own IBAN counts even in one that is no booking.
+    pub(super) fn detect(
+        headers: &[String],
+        cols: &mut [Option<Field>],
+        rows: &[Vec<String>],
+    ) -> Option<Self> {
         let at = |name: &str| headers.iter().position(|h| h == name);
-        at("kategoriepfad")?;
-        let (own_iban, number) = (at("konto")?, at("nummer")?);
-        cols[own_iban] = None;
+        at("kategoriepfad").and(at("hauptkategorie"))?;
+        let (own, number) = (at("konto")?, at("nummer")?);
+        cols[own] = None;
         cols[number] = Some(Field::Iban);
         if let Some(reference) = at("separeferenz") {
             cols[reference] = Some(Field::EndToEnd);
         }
+        let mut own_ibans: Vec<String> =
+            rows.iter().filter_map(|r| own_iban(r.get(own)?)).collect();
+        own_ibans.sort();
+        own_ibans.dedup();
         Some(Self {
-            own_iban,
+            own_ibans: own_ibans.into(),
             today: crate::dates::today_iso(),
         })
     }
 
     /// Fills in what only this export has; `false` for a row dated after today: a hold.
-    pub(super) fn complete(&self, row: &mut MmRow, cells: &[String]) -> bool {
-        let own = normalize_iban(cells.get(self.own_iban).map_or("", |c| c));
-        // „Konto“ also holds a login or a plain account number: nothing to compare with an IBAN
-        let b = own.as_bytes();
-        if b.len() > 4
-            && b[..2].iter().all(u8::is_ascii_alphabetic)
-            && b[2..4].iter().all(u8::is_ascii_digit)
-        {
-            row.own_iban = own;
-        }
+    pub(super) fn complete(&self, row: &mut MmRow) -> bool {
+        row.own_ibans = Arc::clone(&self.own_ibans);
         row.one_currency_only = true;
         row.booking_date <= self.today
     }
@@ -69,10 +83,10 @@ pub(super) fn select_rows(
         return Ok(rows);
     };
     let iban = normalize_iban(&iban);
+    // the same list in every row
     let other = rows
-        .iter()
-        .map(|r| &r.own_iban)
-        .find(|own| !own.is_empty() && **own != iban);
+        .first()
+        .and_then(|r| r.own_ibans.iter().find(|own| **own != iban));
     if let Some(own) = other.filter(|_| !iban.is_empty()) {
         // by characters: a damaged IBAN may hold more than ASCII
         let skip = own.chars().count().saturating_sub(4);
@@ -144,7 +158,10 @@ mod tests {
         let rows = parse_csv_export(&csv).unwrap();
         assert_eq!(rows.len(), 1);
         let r = &rows[0];
-        assert_eq!((r.own_iban.as_str(), r.iban.as_str()), (OWN, OTHER));
+        assert_eq!(
+            (&r.own_ibans[..], r.iban.as_str()),
+            (&[OWN.to_string()][..], OTHER)
+        );
         assert_eq!((r.end_to_end.as_str(), r.amount_cents), ("E2E-1", -85_000));
     }
 
@@ -153,10 +170,15 @@ mod tests {
         let csv = format!("Datum;Name;Konto;Betrag\n01.01.2999;Laden;{OTHER};-1,00\n");
         let rows = parse_csv_export(&csv).unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(
-            (rows[0].own_iban.as_str(), rows[0].iban.as_str()),
-            ("", OTHER)
+        assert!(rows[0].own_ibans.is_empty());
+        assert_eq!(rows[0].iban, OTHER);
+        // the export's columns without its main category: another format
+        let csv = format!(
+            "Datum;Name;Konto;Nummer;Kategoriepfad;Betrag\n01.01.2999;Laden;{OTHER};7;;-1,00\n"
         );
+        let rows = parse_csv_export(&csv).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].own_ibans.is_empty());
     }
 
     #[test]
@@ -164,7 +186,7 @@ mod tests {
         let (_dir, v, id) = vault(OWN);
         let mine = line(OWN, "02.01.2026", "-5,00", "EUR", "Laden");
         // another account, also further down in the file, and a damaged IBAN
-        for own in [OTHER, "DE02ä120"] {
+        for own in [OTHER, "DE02ä20300000000202051"] {
             let rows = format!("{mine}{}", line(own, "03.01.2026", "-6,00", "EUR", "Kiosk"));
             let got = import(&v, id, &rows);
             assert!(
@@ -173,9 +195,20 @@ mod tests {
             );
         }
         assert_eq!(import(&v, id, &mine).unwrap(), (1, 1));
-        // a login in „Konto“ names no account
-        let login = line("ich@example.com", "04.01.2026", "-7,00", "EUR", "Shop");
-        assert_eq!(import(&v, id, &login).unwrap(), (1, 1));
+        // the other account only in a row left out: a hold, a line without a date
+        for date in ["01.01.2999", ""] {
+            let rows = format!("{mine}{}", line(OTHER, date, "-6,00", "EUR", "Kiosk"));
+            assert!(import(&v, id, &rows).is_err(), "date {date:?}");
+        }
+        // a login in „Konto“ names no account, even one that starts like an IBAN
+        for (login, amount) in [
+            ("ich@example.com", "-7,00"),
+            ("de12.kontakt@example.com", "-8,00"),
+            ("de12ich", "-9,00"),
+        ] {
+            let row = line(login, "04.01.2026", amount, "EUR", "Shop");
+            assert_eq!(import(&v, id, &row).unwrap(), (1, 1), "login {login}");
+        }
     }
 
     #[test]
