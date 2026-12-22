@@ -130,6 +130,16 @@ pub(crate) fn tan_medium_key(connection_id: i64) -> String {
     format!("{TAN_MEDIUM_PREFIX}{connection_id}")
 }
 
+/// `state` without the name of the TAN device, `None` if it holds none.
+fn without_tan_medium(state: &SecretJson) -> Option<SecretJson> {
+    let mut st: FinTsState = state.decode().ok()?;
+    if st.tan_medium.is_empty() {
+        return None;
+    }
+    st.tan_medium.clear();
+    SecretJson::encode(&st).ok()
+}
+
 /// The user emptied the setting `key`. If it is a TAN device name, it also leaves the login's
 /// state: a fetch copies it there, so it would still be sent (#3714).
 pub(crate) fn forget_emptied_tan_medium(db: &rusqlite::Connection, key: &str) -> CoreResult<()> {
@@ -146,15 +156,27 @@ pub(crate) fn forget_emptied_tan_medium(db: &rusqlite::Connection, key: &str) ->
             |r| r.get(0),
         )
         .optional()?;
-    // a login that never fetched has no FinTS state yet
-    let Some(mut st) = state.and_then(|s| s.decode::<FinTsState>().ok()) else {
-        return Ok(());
-    };
-    if st.tan_medium.is_empty() {
-        return Ok(());
+    if let Some(state) = state.as_ref().and_then(without_tan_medium) {
+        crate::vault::connections::store_state(db, id, &state)?;
     }
-    st.tan_medium.clear();
-    crate::vault::connections::store_state(db, id, &SecretJson::encode(&st)?)
+    Ok(())
+}
+
+/// `state` comes from a fetch. If that started with a TAN device name the user had `entered`,
+/// it must not bring the name back when the user emptied the field meanwhile (#3714).
+pub(crate) fn drop_tan_medium_emptied_meanwhile(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+    entered: bool,
+    state: &mut SecretJson,
+) -> CoreResult<()> {
+    if entered
+        && crate::vault::Vault::setting_inner(db, &tan_medium_key(connection_id))?.is_none()
+        && let Some(without) = without_tan_medium(state)
+    {
+        *state = without;
+    }
+    Ok(())
 }
 
 /// Persisted between syncs (in bank_connections.state_json).

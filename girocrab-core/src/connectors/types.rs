@@ -653,6 +653,8 @@ pub struct FetchResult {
     pub scheduled_transfers_fetched: Vec<String>,
     /// Updated connector state to persist.
     pub state: Option<SecretJson>,
+    /// The fetch started with a TAN device name the user entered; `state` holds it (#3714).
+    pub tan_medium_entered: bool,
     /// Keep stored balances and add newly imported bookings to them
     /// (for sources that don't report a balance).
     pub adjust_balances: bool,
