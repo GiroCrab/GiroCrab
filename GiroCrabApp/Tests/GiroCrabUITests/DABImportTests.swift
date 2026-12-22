@@ -26,6 +26,41 @@ final class DABImportTests: XCTestCase {
         XCTAssertEqual(progress.result, .complete)
     }
 
+    func testSelectedSuccessIsNotACompleteRun() {
+        var progress = DABAccountProgress()
+        XCTAssertEqual(progress.result(requiringBatch: true), .idle)
+        progress.finishSelection(success: true)
+        XCTAssertEqual(progress.result(requiringBatch: false), .complete)
+        XCTAssertEqual(progress.result(requiringBatch: true), .incomplete)
+        progress.beginBatch()
+        progress.finishBatch(success: true)
+        XCTAssertEqual(progress.result(requiringBatch: true), .complete)
+    }
+
+    @MainActor
+    func testCancellationCannotUndoCommittedBatch() async throws {
+        let task = Task { @MainActor in
+            var progress = DABAccountProgress()
+            progress.beginBatch()
+            try await DABAccountProgress.commitBatch {
+                // The synchronous core write has committed as cancellation arrives.
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+            progress.finishBatch(success: true)
+            return progress.result(requiringBatch: true)
+        }
+        let result = try await task.value
+        XCTAssertEqual(result, .complete)
+        let cancelled = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await DABAccountProgress.commitBatch { XCTFail("Cancelled before commit") }
+        }
+        do {
+            try await cancelled.value
+            XCTFail("Cancellation before commit must not complete the run")
+        } catch is CancellationError {}
+    }
+
     @MainActor
     func testPendingDABLoginIsNotReplacedByBatch() {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
@@ -170,6 +205,15 @@ final class DABImportTests: XCTestCase {
             depot.evaluateScript(change)
             XCTAssertTrue(depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String == "D09")
         }
+
+        // An explicitly empty, reconciled inventory is valid; a nonzero or
+        // missing total still cannot erase already stored holdings.
+        depot.evaluateScript("rows.splice(1,rows.length-1,footer);footer.querySelectorAll=()=>[node('0,00 EUR')]")
+        XCTAssertTrue(snapshot()?.isEmpty == true)
+        depot.evaluateScript("footer.querySelectorAll=()=>[node('1,00 EUR')]")
+        XCTAssertNil(snapshot())
+        depot.evaluateScript("rows.pop()")
+        XCTAssertNil(snapshot())
     }
 
     func testAccountSwitch() throws {
@@ -218,9 +262,12 @@ final class DABImportTests: XCTestCase {
         stage("mode='inspect';selected.id='secAccountNo:selectedItem';location.pathname='/Tradingcenter/Depot/Depotuebersicht/'", "ready")
         stage("mode='select';wanted=numbers[0]","moving")
         stage("mode='inspect'","ready")
+        stage("const emptyFooter={isConnected:true};table.rows.splice(1,table.rows.length-1,emptyFooter);mode='select';wanted=numbers[1]", "moving")
+        stage("mode='inspect'", "wait")
+        stage("emptyFooter.isConnected=false", "ready")
         stage("mode='reopen'", "moving")
         stage("auth=false", "wait")
-        XCTAssertTrue(batchContext.evaluateScript("clicks")!.toInt32() == 5)
+        XCTAssertTrue(batchContext.evaluateScript("clicks")!.toInt32() == 6)
     }
 
     @MainActor

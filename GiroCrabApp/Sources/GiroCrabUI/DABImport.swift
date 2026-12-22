@@ -234,7 +234,7 @@ enum DABTable {
             if (!number.test(s) || !/,\d{2}$/.test(s)) return null;
             return Number(s.replace(/[.,]/g,""));
           }
-          if (rows.length < 3 || rows.length > 5002 ||
+          if (rows.length < 2 || rows.length > 5002 ||
               !rows[0].querySelector(".mdt_wert") || !rows[0].querySelector(".mdt_best")) return {error:"D03"};
           const footer = rows.pop();
           if (!footer.classList?.contains("saldo_btm") ||
@@ -345,7 +345,9 @@ enum DABTable {
         if (!a || a.getAttribute("href") !== "#" || !/jsf\.ajax\.request/.test(a.getAttribute("onclick") || ""))
           return {state:"choice"};
         globalThis.dabOldRows = table ? Array.from(table.rows).slice(depot ? 1 : 2,-1) : [];
-        if (!depot && table && !globalThis.dabOldRows.length) globalThis.dabOldRows = [table.rows[0]];
+        // Even an empty inventory has a total: never reuse the previous depot's zero.
+        if (table && !globalThis.dabOldRows.length)
+          globalThis.dabOldRows = [depot ? table.rows[table.rows.length - 1] : table.rows[0]].filter(Boolean);
         a.click();
         return {state:"moving"};
       }
@@ -689,7 +691,7 @@ final class DABSession: NSObject, WKNavigationDelegate, ObservableObject {
                 self.depotHint = DABTable.depotMessage(code, data)
                 return
             }
-            guard let rows = data["positions"] as? [[String]], !rows.isEmpty,
+            guard let rows = data["positions"] as? [[String]],
                   rows.allSatisfy({ $0.count == 13 }), let sum = data["total"] as? String else {
                 self.depotHint = String(localized: "D15 · Die Tabellendaten wurden unvollständig übergeben.")
                 return
@@ -763,7 +765,7 @@ private struct DABBrowser: NSViewRepresentable {
 
 // Keep a selected attempt independent of an unfinished multi-product run.
 struct DABAccountProgress {
-    enum Result: Equatable { case idle, incomplete, complete }
+    enum Result: Equatable, Sendable { case idle, incomplete, complete }
     private(set) var batch: Result = .idle
     private(set) var selected: Result = .idle
 
@@ -771,6 +773,20 @@ struct DABAccountProgress {
         if batch == .incomplete || selected == .incomplete { return .incomplete }
         if batch == .complete || selected == .complete { return .complete }
         return .idle
+    }
+
+    func result(requiringBatch: Bool) -> Result {
+        if requiringBatch && batch == .idle && selected != .idle { return .incomplete }
+        return result
+    }
+
+    /// The durable completion call is the commit boundary. Cancellation before it
+    /// leaves the batch incomplete; cancellation while a successful write returns
+    /// cannot undo a connection timestamp or all the already imported products.
+    @MainActor
+    static func commitBatch(_ commit: @MainActor () async throws -> Void) async throws {
+        try Task.checkCancellation()
+        try await commit()
     }
 
     mutating func beginBatch() {
@@ -794,7 +810,10 @@ struct DABImportSheet: View {
     var accept: (Data) -> Void = { _ in }
     @State private var imported = 0
     @State private var accountProgress = DABAccountProgress()
-    private var accountResult: DABAccountProgress.Result { accountProgress.result }
+    private var accountResult: DABAccountProgress.Result {
+        let inRun = connection.map { model.syncRun?.running?.connectionID == $0.id } ?? false
+        return accountProgress.result(requiringBatch: inRun)
+    }
     private var synced: Bool { accountResult == .complete }
     private var blocked: Bool {
         if let connection { return model.bankingGate(for: connection) != nil }
@@ -1127,6 +1146,7 @@ struct DABImportSheet: View {
         session.depotHint = nil
         session.failed = false
         session.holdings = []
+        session.total = ""
         emptyPeriods = 0
         awaitingBank = false
         checkApproval = false
@@ -1166,6 +1186,9 @@ struct DABImportSheet: View {
                 }
             }
             do {
+                let id = connection.id
+                let incarnation = try await pin.run { try $0.dabSyncIncarnation(connectionId: id) }
+                try checkSession(pin)
                 var loggedIn = false
                 for _ in 0..<600 {
                     try await Task.sleep(for: .milliseconds(500))
@@ -1271,10 +1294,13 @@ struct DABImportSheet: View {
                 }
                 try checkSession(pin)
                 if failures.isEmpty && done > 0 {
-                    let id = connection.id
-                    try await pin.run { try $0.completeDabAccountSync(connectionId: id) }
+                    try await DABAccountProgress.commitBatch {
+                        try await pin.run { try $0.completeDabAccountSync(connectionId: id, incarnation: incarnation) }
+                    }
                     await pin.checkpoint()
-                    try checkSession(pin)
+                    // Do not publish into a replaced/locked vault, but an ordinary
+                    // stop cannot turn a successfully committed batch into a failure.
+                    guard model.isCurrent(pin), session.permitted else { return }
                 }
                 accountProgress.finishBatch(success: failures.isEmpty && done > 0)
                 completed = synced
@@ -1498,7 +1524,7 @@ struct DABImportSheet: View {
                 .allowsHitTesting(browserVisible && !navigating)
                 .accessibilityHidden(!browserVisible)
                 .overlay { if !browserVisible { quickPanel } }
-            if !session.holdings.isEmpty {
+            if !session.total.isEmpty {
                 VStack(alignment: .leading) {
                     Text("Depotvorschau · \(session.holdings.count) Positionen · \(session.total) · nicht gespeichert")
                     ScrollView([.horizontal, .vertical]) {

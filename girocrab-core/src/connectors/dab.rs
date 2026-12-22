@@ -12,6 +12,15 @@ use rust_decimal::{Decimal, prelude::ToPrimitive};
 use serde::Deserialize;
 use std::{collections::HashSet, sync::Arc};
 
+// The browser UI is now included; expose DAB only on macOS.
+pub(crate) const AVAILABLE: bool = cfg!(target_os = "macos");
+
+pub(crate) fn unavailable() -> CoreError {
+    CoreError::InvalidInput {
+        message: tr("Der DAB-Abruf ist in dieser Version nicht verfügbar.").into(),
+    }
+}
+
 pub(super) fn invalid() -> CoreError {
     CoreError::InvalidInput{message:tr("DAB: Konto, Datum oder Beträge nicht eindeutig. Bitte die vollständige aktuelle Übersicht öffnen.").into()}
 }
@@ -74,7 +83,6 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
     if !(6..=16).contains(&input.number.len())
         || !input.number.bytes().all(|b| b.is_ascii_digit())
         || input.rows.len() > 5000
-        || (depot && input.rows.is_empty())
     {
         return Err(invalid());
     }
@@ -102,6 +110,11 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
     } else {
         iso(&input.date)?
     };
+    // The closing balance date becomes the stale-snapshot cutoff. Never
+    // persist a future date, even if the arithmetic otherwise reconciles.
+    if !depot && date > crate::dates::today_iso() {
+        return Err(invalid());
+    }
     let mut result = FetchResult {
         bank_name: Some("DAB BNP Paribas".into()),
         single_account: true,
@@ -202,9 +215,13 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
             }
             let value = cents(&row[1])?;
             sum = sum.checked_add(value).ok_or_else(invalid)?;
+            let booking_date = iso(&row[0])?;
+            if booking_date > date {
+                return Err(invalid());
+            }
             result.transactions.push(RemoteTransaction {
                 account_ref: key.clone(),
-                booking_date: iso(&row[0])?,
+                booking_date,
                 value_date: iso(&row[3])?,
                 amount_cents: value,
                 currency: currency.into(),
@@ -291,14 +308,35 @@ pub(super) fn adopt_exact(
 
 #[uniffi::export]
 impl Vault {
+    /// Pin the incarnation of the live login before starting a browser batch.
+    pub fn dab_sync_incarnation(&self, connection_id: i64) -> CoreResult<i64> {
+        use rusqlite::OptionalExtension;
+        crate::banking_gate::check_connector("dab")?;
+        let db = self.db()?;
+        db.query_row(
+            "SELECT created_ms FROM bank_connections
+             WHERE id = ?1 AND connector = 'dab' AND deleted_ms IS NULL",
+            [connection_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(invalid)
+    }
+
     /// Called only after the browser confirms all requested account captures.
-    pub fn complete_dab_account_sync(&self, connection_id: i64) -> CoreResult<()> {
+    /// A deleted and re-added login has a new creation stamp, even if it
+    /// reuses its numeric ID.
+    pub fn complete_dab_account_sync(
+        &self,
+        connection_id: i64,
+        incarnation: i64,
+    ) -> CoreResult<()> {
         crate::banking_gate::check_connector("dab")?;
         let db = self.db()?;
         if db.execute(
             "UPDATE bank_connections SET last_sync_unix = strftime('%s','now')
-             WHERE id = ?1 AND connector = 'dab' AND deleted_ms IS NULL",
-            [connection_id],
+             WHERE id = ?1 AND connector = 'dab' AND deleted_ms IS NULL AND created_ms = ?2",
+            rusqlite::params![connection_id, incarnation],
         )? != 1
         {
             return Err(invalid());
@@ -363,6 +401,9 @@ pub struct WebOnlyConnector;
 #[async_trait::async_trait]
 impl super::BankConnector for WebOnlyConnector {
     async fn begin(&mut self, _ctx: &super::ConnectContext) -> CoreResult<super::Phase> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
         Err(CoreError::BrowserLoginRequired {
             message: tr("Bitte bei DAB im Browserfenster anmelden und die Daten abrufen.").into(),
         })
@@ -375,6 +416,9 @@ impl super::BankConnector for WebOnlyConnector {
         self.begin(ctx).await
     }
     async fn fetch(&mut self, _ctx: &super::ConnectContext) -> CoreResult<FetchResult> {
+        if !AVAILABLE {
+            return Err(unavailable());
+        }
         Err(CoreError::BrowserLoginRequired {
             message: tr("Bitte bei DAB im Browserfenster abrufen.").into(),
         })
@@ -385,9 +429,11 @@ impl super::BankConnector for WebOnlyConnector {
 mod tests {
     use super::*;
     use serde_json::json;
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn dab_unavailable_for_new_connections() {
+        if AVAILABLE {
+            return;
+        }
         let dir = crate::test_support::TempDir::new("dab_platform");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
         assert!(
@@ -405,6 +451,17 @@ mod tests {
         );
         assert!(v.list_bank_connections().unwrap().is_empty());
     }
+    fn test_login(v: &Vault) -> i64 {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO bank_connections(connector, display_name, login_name)
+             VALUES ('dab', 'DAB', 'Test')",
+            [],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    }
+
     #[test]
     fn dab_mixed_nominal_bonds_and_shares() {
         let mut d = json!({"product":"depot","number":"000000001234","opening":"","balance":"540,00 EUR","date":"","rows":[
@@ -505,7 +562,9 @@ mod tests {
                 .unwrap();
             assert_eq!((count, stale), (2, 1));
             drop(db);
-            v.complete_dab_account_sync(connection).unwrap();
+            let incarnation = v.dab_sync_incarnation(connection).unwrap();
+            v.complete_dab_account_sync(connection, incarnation)
+                .unwrap();
             let fresh: i64 = v
                 .db()
                 .unwrap()
@@ -519,14 +578,64 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[test]
+    fn dab_rejects_future_balance_and_out_of_period_booking() {
+        let mut c = json!({"product":"cash","currency":"EUR","number":"1234567890","opening":"0,00",
+            "balance":"12,34","date":"03.02.2026","rows":[["01.02.2026","12,34","","01.02.2026","","Ertrag"]]});
+        assert!(snapshot(&c.to_string()).is_ok());
+        c["date"] = json!("31.12.9999");
+        assert!(snapshot(&c.to_string()).is_err());
+        c["date"] = json!("03.02.2026");
+        c["rows"][0][0] = json!("04.02.2026");
+        assert!(snapshot(&c.to_string()).is_err());
+    }
+
+    #[test]
+    fn dab_zero_total_empty_depot_clears_previous_holdings() {
+        let dir = crate::test_support::TempDir::new("dab_empty_depot");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let mut d = json!({"product":"depot","number":"1234567890","opening":"","balance":"100,00 EUR","date":"","rows":[
+            ["Demo","TEST01","10","Aktie","","12,00","120,00","EUR","14,00","EUR","100,00","+10,00","+11,11%"]
+        ]});
+        v.clone().import_dab_snapshot(id, d.to_string()).unwrap();
+        let account = v.list_accounts().unwrap()[0].id;
+        assert_eq!(v.list_holdings(account).unwrap().len(), 1);
+        d["rows"] = json!([]);
+        assert!(v.clone().import_dab_snapshot(id, d.to_string()).is_err());
+        assert_eq!(v.list_holdings(account).unwrap().len(), 1);
+        d["balance"] = json!("0,00 EUR");
+        v.clone().import_dab_snapshot(id, d.to_string()).unwrap();
+        assert!(v.list_holdings(account).unwrap().is_empty());
+    }
+
+    #[test]
+    fn dab_completion_rejects_recreated_login() {
+        let dir = crate::test_support::TempDir::new("dab_incarnation");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let old = v.dab_sync_incarnation(id).unwrap();
+        {
+            let db = v.db().unwrap();
+            db.execute(
+                "UPDATE bank_connections SET deleted_ms = 1 WHERE id = ?1",
+                [id],
+            )
+            .unwrap();
+        }
+        assert!(v.dab_sync_incarnation(id).is_err());
+        crate::sync_merge::revive_connection(&v.db().unwrap(), id).unwrap();
+        let current = v.dab_sync_incarnation(id).unwrap();
+        assert_ne!(old, current);
+        assert!(v.complete_dab_account_sync(id, old).is_err());
+        v.complete_dab_account_sync(id, current).unwrap();
+    }
+
     #[test]
     fn dab_empty_period_reconciles_and_keeps_history() {
         let dir = crate::test_support::TempDir::new("dab_empty");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
-        let id = v
-            .add_bank_connection(ConnectorKind::Dab, "DAB".into(), "Test".into())
-            .unwrap();
+        let id = test_login(&v);
         let mut c = json!({"product":"cash","currency":"CHF","number":"000000001234","opening":"0,00","balance":"12,34","date":"03.02.2026","rows":[["01.02.2026","12,34","","01.02.2026","","Ertrag"]]});
         v.clone().import_dab_snapshot(id, c.to_string()).unwrap();
         c["date"] = json!("04.04.2026");
@@ -538,6 +647,16 @@ mod tests {
         let state:(i64,String,i64)=v.db().unwrap().query_row("SELECT a.balance_cents,a.balance_date,COUNT(t.id) FROM accounts a LEFT JOIN transactions t ON t.account_id=a.id AND t.deleted_ms IS NULL WHERE a.connection_id=?1 GROUP BY a.id",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(state, (1234, "2026-04-04".into(), 1));
         let account = v.list_accounts().unwrap()[0].id;
+        // An older build could persist a future balance date. A confirmed
+        // current capture must be able to repair that invalid cutoff.
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET balance_date = '9999-12-31' WHERE id = ?1",
+                [account],
+            )
+            .unwrap();
+        v.clone().import_dab_snapshot(id, c.to_string()).unwrap();
         c["date"] = json!("01.04.2026");
         let stale = snapshot(&c.to_string()).unwrap();
         assert!(super::super::store_fetch(&v, ConnectorKind::Dab, id, stale).is_err());
@@ -568,16 +687,15 @@ mod tests {
         c["product"] = json!("depot");
         c["currency"] = json!("EUR");
         c["balance"] = json!("0,00");
+        assert!(snapshot(&c.to_string()).is_ok());
+        c["balance"] = json!("1,00");
         assert!(snapshot(&c.to_string()).is_err());
     }
-    #[cfg(target_os = "macos")]
     #[test]
     fn dab_currency_subaccounts_keep_balances_and_bookings_separate() {
         let dir = crate::test_support::TempDir::new("dab_fx");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
-        let id = v
-            .add_bank_connection(ConnectorKind::Dab, "DAB".into(), "Test".into())
-            .unwrap();
+        let id = test_login(&v);
         let mut c = json!({"product":"cash","number":"000000001234","opening":"0,00","balance":"10,25","date":"03.02.2026","rows":[["01.02.2026","10,25","","01.02.2026","","Ertrag"]]});
         assert!(snapshot(&c.to_string()).is_err());
         for currency in ["EUR", "CHF", "USD"] {
@@ -598,14 +716,11 @@ mod tests {
         c["currency"] = json!("chf");
         assert!(snapshot(&c.to_string()).is_err());
     }
-    #[cfg(target_os = "macos")]
     #[test]
     fn dab_repeat_sync_preserves_cash_depot() {
         let dir = crate::test_support::TempDir::new("dab");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
-        let id = v
-            .add_bank_connection(ConnectorKind::Dab, "DAB".into(), "Beispiel".into())
-            .unwrap();
+        let id = test_login(&v);
         let d = json!({"product":"depot","number":"000000001234","opening":"","balance":"100,00 EUR","date":"","rows":[["Demo","TEST01","10","Aktie","","12,00","120,00","CAD","14,00","CAD","100,00","+10,00","+11,11%"]]});
         let t = json!([
             "01.02.2026",

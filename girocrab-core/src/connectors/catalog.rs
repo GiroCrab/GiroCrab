@@ -9,7 +9,7 @@ use super::*;
 pub fn bank_catalog() -> Vec<BankDescriptor> {
     ConnectorKind::all()
         .into_iter()
-        .filter(|kind| *kind != ConnectorKind::Dab || cfg!(target_os = "macos"))
+        .filter(|kind| *kind != ConnectorKind::Dab || crate::connectors::dab::AVAILABLE)
         .map(descriptor)
         .collect()
 }
@@ -1381,7 +1381,7 @@ mod matrix_tests {
             );
             assert_eq!(
                 bank_catalog().iter().any(|d| d.kind == kind),
-                kind != ConnectorKind::Dab || cfg!(target_os = "macos"),
+                kind != ConnectorKind::Dab || crate::connectors::dab::AVAILABLE,
                 "{}: no catalog entry",
                 e.name
             );
