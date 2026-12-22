@@ -438,7 +438,7 @@ public final class AppModel {
     /// Latest salary of the selected accounts; start of the `.sinceSalary` period.
     var salaryCycle: SalaryCycle? {
         // The column already shows the selection unless a load still holds its old data (#1413).
-        didSet { if selectionLoadTask == nil || isLoadingSelection { shownSalaryCycle = salaryCycle } }
+        didSet { if !selectionListPending || isLoadingSelection { shownSalaryCycle = salaryCycle } }
     }
     /// Recurring series of the selected accounts (GitHub #35).
     var recurring: [RecurringSeries] = [] {
@@ -1173,6 +1173,8 @@ public final class AppModel {
     var searchTask: Task<Void, Never>?
     var scopeLoadTask: Task<Void, Never>?
     @ObservationIgnored var selectionLoadTask: Task<Void, Never>?
+    /// The running selection load has published list, chart and tiles; recurring series and category sums follow.
+    @ObservationIgnored var selectionListIn = false
     /// A selection load has run longer than `selectionPlaceholderDelay`: list and chart are
     /// empty and show the loading placeholder until it publishes.
     var isLoadingSelection = false

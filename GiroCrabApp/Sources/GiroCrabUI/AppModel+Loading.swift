@@ -318,7 +318,7 @@ extension AppModel {
     /// More bookings match the current filter than are loaded (list limit reached).
     var hasMoreBookings: Bool {
         // the previous selection's page may still show during a selection load
-        guard selectionLoadTask == nil, let total = page?.totalCount else { return false }
+        guard !selectionListPending, let total = page?.totalCount else { return false }
         return UInt32(loadedMatchingCount) < total
     }
 
@@ -372,7 +372,7 @@ extension AppModel {
     /// False: nothing to fetch.
     @discardableResult
     func appendBookings(limit: UInt32, then done: (@MainActor (Error?) -> Void)? = nil) -> Bool {
-        guard let vault, hasMoreBookings, selectionLoadTask == nil, let shown = shownListFilter else { return false }
+        guard let vault, hasMoreBookings, !selectionListPending, let shown = shownListFilter else { return false }
         // a page still on its way would only fetch part of the rest again
         loadMoreTask?.cancel()
         // the offset counts the list on screen: page on with its filter, never with a newer one
