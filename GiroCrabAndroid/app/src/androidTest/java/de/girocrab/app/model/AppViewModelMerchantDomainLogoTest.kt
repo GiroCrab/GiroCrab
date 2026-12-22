@@ -211,7 +211,7 @@ class AppViewModelMerchantDomainLogoTest {
     @Test
     fun clearingTheOverrideWritesNullAndNamesTheRemoval() {
         val before = booking(merchantDomain = "rewe.de", domainSource = "override")
-        val after = before.copy(merchantDomain = "rewe.de", domainSource = "dictionary")
+        val after = before.copy(merchantDomain = "rewe.de", merchantDomainSource = "dictionary")
         val vault = RecordingVault()
         vault.snapshotAfterWrite = VaultSnapshot(bookings = listOf(after))
         val vm = AppViewModel()
