@@ -23,6 +23,9 @@ Doku der Schnittstelle: <https://docs.stripe.com/api>.
   Antworten aus dem Testmodus werden ebenfalls abgelehnt.
 * Der Schlüssel steht im Passwortfeld (Tresor), der Name ist nur Anzeige. Nur `https://api.stripe.com` bekommt ihn,
   Weiterleitungen werden nicht verfolgt. Aus Fehlermeldungen von Stripe werden Schlüsselteile entfernt.
+* **Je Stripe-Konto ein eigener Zugang.** Einen Schlüssel nur durch einen neuen desselben Stripe-Kontos ersetzen: Die
+  beiden abgefragten Antworten nennen das Konto nicht, der Schlüssel eines anderen Kontos würde dessen Umsätze unter
+  die vorhandenen mischen.
 
 ## Ablauf
 
