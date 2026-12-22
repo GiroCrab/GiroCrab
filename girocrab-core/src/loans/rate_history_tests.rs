@@ -476,6 +476,8 @@ fn extra_repayments_merge_into_a_vault_that_has_none() {
 #[test]
 fn dates_amounts_and_other_rates_are_no_nominal_rate() {
     assert_eq!(rate_in_text("Zinssatz ab 01.02.2026 3,50 %"), Some(35_000));
+    assert_eq!(rate_in_text("Zinssatz ab 2026-02-01 3,50 %"), Some(35_000));
+    assert_eq!(rate_in_text("Zinssatz 3,50 % ab 2026-02-01"), Some(35_000));
     assert_eq!(rate_in_text("Effektivzinssatz 4,25 %"), None);
     assert_eq!(
         rate_in_text("Effektivzinssatz 4,25 % Sollzinssatz 3,90 %"),
@@ -580,4 +582,64 @@ fn principal_after_the_balance_date_is_not_compared_with_it() {
         start_date: String::new(),
     });
     assert_eq!(h.extra_principal_cents, Some(750_00));
+}
+
+#[test]
+fn the_nearest_payment_is_the_extra_and_no_part_of_the_plan_s_rate() {
+    let extra = |d: &str, c: i64| LoanExtraPayment {
+        date: d.into(),
+        amount_cents: c,
+    };
+    // newest first, as they are read
+    let p = [pay("2026-01-30", 300_00), pay("2026-01-25", 300_00)];
+    assert_eq!(
+        paid_extras(&p, &[extra("2026-01-25", 300_00)]),
+        [false, true]
+    );
+
+    let (v, _dir) = temp_vault();
+    let (_, rates, _) = seed(&v);
+    let loan = bank_loan(&v);
+    v.set_loan_match_expr(loan, "4711".into()).unwrap();
+    let last: String = {
+        let db = v.db().unwrap();
+        let d: String = db
+            .query_row(
+                "SELECT max(booking_date) FROM transactions WHERE id IN (SELECT transaction_id FROM loan_links)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        db.execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose)
+             SELECT account_id, 'extra', booking_date, -500000, counterparty, 'Kreditvertrag 4711 Sondertilgung'
+               FROM transactions WHERE id = ?1",
+            [rates[0]],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE transactions SET booking_date = ?1 WHERE external_id = 'extra'",
+            [&d],
+        )
+        .unwrap();
+        crate::loans::apply_loan_rules(&db).unwrap();
+        d
+    };
+    let rate = || last_rate(&v.db().unwrap(), loan).unwrap();
+    assert_eq!(rate(), Some(5_300_00));
+    v.set_loan_extra_payments(loan, vec![extra(&last, 5_000_00)])
+        .unwrap();
+    assert_eq!(rate(), Some(300_00));
+}
+
+#[test]
+fn a_late_refund_adds_no_assumed_rates() {
+    let h = hist(
+        vec![pay("2026-04-28", -300_00), pay("2026-01-28", 300_00)],
+        Some(10_000_00),
+        10_000_00,
+        Some(60_000),
+    );
+    assert!(h.assumed_months.is_empty(), "{:?}", h.assumed_months);
+    assert_eq!(h.assumed_cents, 0);
 }
