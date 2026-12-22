@@ -40,9 +40,9 @@ final class PortalCardsTests: XCTestCase {
         let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
         let base = "https://kunden.openbankpay.com/api/cards/"
         b.captured(#"{"currentBalance":0}"#, url: base + "balance")
-        b.captured(tx, url: base + "transactions")
+        b.captured(tx, url: base + "transactions", method: "GET", httpStatus: 200)
         b.captured(#"{"statements":[]}"#, url: base + "statements")
-        XCTAssertEqual(b.visaBookingBodies, [tx])
+        XCTAssertEqual(b.visaBookingPages.map(\.body), [tx])
         XCTAssertFalse(b.visaCaptureTruncated)
         b.teardown()
     }
@@ -57,11 +57,11 @@ final class PortalCardsTests: XCTestCase {
         b.captured(first, url: base, method: "GET", httpStatus: 200)
         b.captured(failure, url: base + "?cursor=demo", method: "GET", httpStatus: 403)
         // The failure must block coverage, even if a later page looks valid.
-        XCTAssertEqual(b.visaBookingBodies, [first, "{}"])
+        XCTAssertEqual(b.visaBookingPages.map(\.body), [first, "{}"])
         b.captured(failure, url: base + "?cursor=demo", method: "GET", httpStatus: 403)
-        XCTAssertEqual(b.visaBookingBodies, [first, "{}"])
+        XCTAssertEqual(b.visaBookingPages.map(\.body), [first, "{}"])
         b.captured(last, url: base + "?cursor=demo", method: "GET", httpStatus: 200)
-        XCTAssertEqual(b.visaBookingBodies, [first, last])
+        XCTAssertEqual(b.visaBookingPages.map(\.body), [first, last])
         // Evidence repair must not change the normal booking capture/import.
         XCTAssertEqual(b.bodies, [first, failure, failure, last])
     }
@@ -82,7 +82,7 @@ final class PortalCardsTests: XCTestCase {
             let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
             b.captured(failure, url: failedURL, card: failedCard, method: method, httpStatus: 403)
             b.captured(last, url: retryURL, card: retryCard, method: method, httpStatus: 200)
-            XCTAssertEqual(b.visaBookingBodies, ["{}", last])
+            XCTAssertEqual(b.visaBookingPages.map(\.body), ["{}", method == "POST" ? "{}" : last])
             b.teardown()
         }
 
@@ -92,7 +92,7 @@ final class PortalCardsTests: XCTestCase {
         b.captured(last, url: base + "?cursor=a", method: "GET", httpStatus: 200)
         // A successful HTTP response of an unknown shape may contain a
         // different history format. Do not silently drop it.
-        XCTAssertEqual(b.visaBookingBodies, [failure, last])
+        XCTAssertEqual(b.visaBookingPages.map(\.body), [failure, last])
     }
 
     func testVisaCoverageDoesNotUseAnHttpErrorAsExhaustionEvidence() {
@@ -101,11 +101,61 @@ final class PortalCardsTests: XCTestCase {
         let base = "https://kunden.openbankpay.com/api/cards/transactions"
         let last = #"{"metadata":{"hasPendingRecords":false,"nextCursor":null},"hasMultipleCards":false,"elements":[]}"#
         b.captured(last, url: base + "?cursor=a", method: "GET", httpStatus: 503)
-        XCTAssertEqual(b.visaBookingBodies, ["{}"])
+        XCTAssertEqual(b.visaBookingPages.map(\.body), ["{}"])
         b.captured(last, url: base + "?cursor=b", method: "GET", httpStatus: 200)
         b.captured(last, url: base + "?cursor=a", method: "GET", httpStatus: 200)
         // A later matching URL cannot repair a gap after another page.
-        XCTAssertEqual(b.visaBookingBodies, ["{}", last, last])
+        XCTAssertEqual(b.visaBookingPages.map(\.body), ["{}", last, last])
+    }
+
+    func testVisaTrafficRecordsFailuresWithoutJsonAndTracksInFlight() {
+        let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
+        defer { b.teardown() }
+        let url = "https://kunden.openbankpay.com/api/cards/transactions?cursor=demo"
+        let last = #"{"metadata":{"hasPendingRecords":false,"nextCursor":null},"hasMultipleCards":false,"elements":[]}"#
+        b.visaTraffic(event: "begin", id: "request-1", body: nil, url: url,
+                      card: "", method: "GET", httpStatus: nil)
+        XCTAssertTrue(b.visaTrafficPending)
+        b.visaTraffic(event: "end", id: "request-1", body: "", url: url,
+                      card: "", method: "GET", httpStatus: 0)
+        XCTAssertFalse(b.visaTrafficPending)
+        XCTAssertEqual(b.visaBookingPages.map(\.body), ["{}"])
+        XCTAssertTrue(b.bodies.isEmpty)
+        b.visaTraffic(event: "begin", id: "request-2", body: nil, url: url,
+                      card: "", method: "GET", httpStatus: nil)
+        b.visaTraffic(event: "end", id: "request-2", body: last, url: url,
+                      card: "", method: "GET", httpStatus: 200)
+        XCTAssertEqual(b.visaBookingPages.map(\.body), [last])
+        XCTAssertEqual(b.visaBookingPages.map(\.cursor), ["demo"])
+        XCTAssertEqual(b.bodies, [last])
+        // A 200 response without JSON is not a proven list page either.
+        b.visaTraffic(event: "begin", id: "request-3", body: nil, url: url,
+                      card: "", method: "GET", httpStatus: nil)
+        b.visaTraffic(event: "end", id: "request-3", body: "", url: url,
+                      card: "", method: "GET", httpStatus: 200)
+        XCTAssertEqual(b.visaBookingPages.map(\.body), [last, "{}"])
+    }
+
+    func testVisaHistoryRequiresTheRequestedBoundaryAndKeepsIncompleteSheetOpen() {
+        var pager = PortalBrowser.Pager()
+        pager.readable = true
+        let bounded = VisaPortalHistory(since: "2026-01-01", request: "90",
+            requestInstance: nil, maximum: false, singleAccount: true, knownAccount: nil)
+        let maximum = VisaPortalHistory(since: nil, request: "max",
+            requestInstance: nil, maximum: true, singleAccount: true, knownAccount: nil)
+        let exhausted = VisaPortalCoverage(reached: false, exhausted: true)
+        XCTAssertFalse(PortalWebSheet.visaComplete(target: bounded, coverage: exhausted, pager: pager))
+        XCTAssertTrue(PortalWebSheet.visaComplete(target: maximum, coverage: exhausted, pager: pager))
+        pager.older = true
+        XCTAssertFalse(PortalWebSheet.visaComplete(target: maximum, coverage: exhausted, pager: pager))
+        let reached = VisaPortalCoverage(reached: true, exhausted: false)
+        XCTAssertTrue(PortalWebSheet.visaComplete(target: bounded, coverage: reached, pager: pager))
+        pager.trafficPending = true
+        XCTAssertFalse(PortalWebSheet.visaComplete(target: bounded, coverage: reached, pager: pager))
+        XCTAssertTrue(PortalWebSheet.keepsPortalOpen(isVisa: true, visaComplete: false, older: false,
+                                                    firstSync: false, statementsLoadedByHand: false))
+        XCTAssertFalse(PortalWebSheet.keepsPortalOpen(isVisa: true, visaComplete: true, older: true,
+                                                     firstSync: true, statementsLoadedByHand: false))
     }
 
     func testOnlyTheBookingListNamesACard() {

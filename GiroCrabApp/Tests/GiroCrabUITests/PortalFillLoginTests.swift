@@ -137,6 +137,29 @@ final class PortalFillLoginTests: XCTestCase {
         }
     }
 
+    func testVisaPagerRecognizesDisabledPagingAndWaitsForTraffic() async throws {
+        try await withBrowser(html: """
+        <script>window.moreClicks = 0; window.__gcVisaPending = 1;</script>
+        <button id="more" onclick="window.moreClicks++">Mehr anzeigen</button>
+        <button disabled>Umsätze anzeigen</button>
+        """, path: "/transactions") { browser in
+            let pending = await browser.pager(clickMore: true)
+            XCTAssertTrue(pending.trafficPending)
+            XCTAssertTrue(pending.older)
+            XCTAssertTrue(pending.more)
+            let before = try await browser.webView.evaluateJavaScript("window.moreClicks") as? Int
+            XCTAssertEqual(before, 0)
+            _ = try await browser.webView.evaluateJavaScript(
+                "window.__gcVisaPending = 0; document.getElementById('more').disabled = true")
+            let disabled = await browser.pager(clickMore: true)
+            XCTAssertFalse(disabled.trafficPending)
+            XCTAssertTrue(disabled.more)
+            XCTAssertTrue(disabled.older)
+            let after = try await browser.webView.evaluateJavaScript("window.moreClicks") as? Int
+            XCTAssertEqual(after, 0)
+        }
+    }
+
     func testEmptyUserFieldIsFilledTogetherWithPassword() async throws {
         let (ok, user, pw) = try await fill(existingUser: "")
         XCTAssertTrue(ok)

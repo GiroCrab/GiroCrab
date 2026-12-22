@@ -246,6 +246,16 @@ fn key(connection_id: i64) -> String {
     format!("sync.history.{connection_id}")
 }
 
+/// A Visa portal session must not acknowledge a later, identical request.
+/// Keep the range value compatible with existing vaults and other sync routes.
+fn instance_key(connection_id: i64) -> String {
+    format!("sync.history.instance.{connection_id}")
+}
+
+pub(crate) fn pending_instance(db: &Connection, connection_id: i64) -> CoreResult<Option<String>> {
+    Vault::setting_inner(db, &instance_key(connection_id))
+}
+
 /// The days the first fetch of an account without bookings reaches back
 /// (`sync.days_back`); `user_full_sync`: a full sync the user started.
 pub(crate) fn first_fetch_days(
@@ -282,7 +292,30 @@ pub(crate) fn request_first_fetch(
         Some(range) => range,
         None => HistoryRange::parse(&Vault::setting_inner(db, DAYS_BACK_KEY)?.unwrap_or_default()),
     };
-    Vault::set_setting_inner(db, &key(connection_id), &range.setting_value())
+    let connector: Option<String> = db
+        .query_row(
+            "SELECT connector FROM bank_connections WHERE id = ?1",
+            [connection_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if connector.as_deref().and_then(ConnectorKind::from_str) == Some(ConnectorKind::AmazonVisa) {
+        // One statement, under the vault lock: even saving the same range gets
+        // a new identity, without a schema migration or a changed range format.
+        db.execute(
+            "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, 0), (?3, ?4, 0)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, is_secret = excluded.is_secret",
+            params![
+                key(connection_id),
+                range.setting_value(),
+                instance_key(connection_id),
+                uuid::Uuid::new_v4().to_string()
+            ],
+        )?;
+        Ok(())
+    } else {
+        Vault::set_setting_inner(db, &key(connection_id), &range.setting_value())
+    }
 }
 
 /// The full fetch with `value` by a sync of `kind` is stored: later syncs go on
@@ -312,6 +345,30 @@ pub(crate) fn finish(
     Ok(())
 }
 
+/// The Visa portal holds a snapshot of both the range and its instance.
+/// Legacy requests have no instance until the next save; any new save replaces it.
+pub(crate) fn finish_visa(
+    db: &Connection,
+    connection_id: i64,
+    value: &str,
+    instance: Option<&str>,
+) -> CoreResult<()> {
+    let connector: Option<String> = db
+        .query_row(
+            "SELECT connector FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+            [connection_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if connector.as_deref().and_then(ConnectorKind::from_str) == Some(ConnectorKind::AmazonVisa)
+        && pending(db, connection_id)?.as_deref() == Some(value)
+        && pending_instance(db, connection_id)?.as_deref() == instance
+    {
+        clear(db, connection_id)?;
+    }
+    Ok(())
+}
+
 /// The connector state a full fetch starts from: a connector that remembers
 /// an account's whole history as fetched (Enable Banking: `history_done`, the
 /// first sync asks for the longest history the consent allows) asks again.
@@ -336,7 +393,10 @@ pub(crate) fn state_for_full_fetch(state: SecretJson) -> CoreResult<SecretJson> 
 
 /// Forgets the pending full fetch of a deleted login.
 pub(crate) fn clear(db: &Connection, connection_id: i64) -> CoreResult<()> {
-    db.execute("DELETE FROM settings WHERE key = ?1", [key(connection_id)])?;
+    db.execute(
+        "DELETE FROM settings WHERE key IN (?1, ?2)",
+        params![key(connection_id), instance_key(connection_id)],
+    )?;
     Ok(())
 }
 
@@ -364,7 +424,7 @@ impl Vault {
                 what: trf("Bankverbindung {0}", &[&connection_id]),
             });
         }
-        Vault::set_setting_inner(&db, &key(connection_id), &range.setting_value())
+        request_first_fetch(&db, connection_id, Some(range))
     }
 
     /// No full fetch for this login: its next sync goes on from each

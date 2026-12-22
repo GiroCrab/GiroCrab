@@ -76,17 +76,17 @@ extension AppModel {
     /// Returns true when transactions were recognised (even if all were already known).
     @discardableResult
     func importPortalCapture(_ c: BankConnection, bodies: [String], cardKeys: [String] = [], cards: [PortalCard] = [],
-                             domRowsJSON: String, completedVisaRequest: String? = nil) -> Bool {
+                             domRowsJSON: String, completedVisaRequest: VisaPortalHistory? = nil) -> Bool {
         guard let vault else { return false }
         do {
             let s = try vault.importPortalCaptureCards(connectionId: c.id, jsonBodies: bodies, cardKeys: cardKeys,
                                                        cards: cards, domRowsJson: domRowsJSON)
-            if let request = completedVisaRequest, c.connector == .amazonVisa,
+            if let target = completedVisaRequest, let request = target.request, c.connector == .amazonVisa,
                s.accountsUpdated == 1, s.warnings.isEmpty, s.transactionsSkippedArchived == 0,
                s.newAccounts.isEmpty {
                 // Storage has succeeded; never clear a request replaced during this fetch.
                 do {
-                    try vault.finishAmazonVisaPortalHistory(connectionId: c.id, request: request)
+                    try vault.finishAmazonVisaPortalHistory(connectionId: c.id, request: request, instance: target.requestInstance)
                 } catch {
                     // The bookings are already stored; the request stays for a later sync.
                     AppModel.debugLog("portal: history request not cleared")
@@ -144,8 +144,8 @@ extension AppModel {
         try? await vaultOffMain { try $0.amazonVisaPortalHistory(connectionId: id) }
     }
 
-    func visaPortalCoverage(_ target: VisaPortalHistory, bodies: [String]) async -> VisaPortalCoverage? {
-        try? await vaultOffMain { try $0.amazonVisaPortalHistoryCoverage(target: target, bodies: bodies) }
+    func visaPortalCoverage(_ target: VisaPortalHistory, pages: [VisaPortalPage]) async -> VisaPortalCoverage? {
+        try? await vaultOffMain { try $0.amazonVisaPortalHistoryCoverage(target: target, pages: pages) }
     }
 
     /// Pending charges the portal no longer lists as open whose posting was not found yet (#629).
@@ -427,13 +427,21 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
         guard m.frameInfo.isMainFrame,
               m.frameInfo.securityOrigin.protocol == "https",
               domains.allows(m.frameInfo.securityOrigin.host) else { return }
-        guard let d = m.body as? [String: Any], let body = d["body"] as? String else { return }
+        guard let d = m.body as? [String: Any] else { return }
+        let body = d["body"] as? String
         let url = d["url"] as? String ?? ""
         let card = d["card"] as? String ?? ""
         let method = d["method"] as? String ?? ""
         let status = d["status"] as? Int
+        let event = d["visaEvent"] as? String
+        let id = d["requestId"] as? String
         Task { @MainActor in
-            self.target?.captured(body, url: url, card: card, method: method, httpStatus: status)
+            if let event, let id, self.domains.kind == .amazonVisa {
+                self.target?.visaTraffic(event: event, id: id, body: body, url: url,
+                                         card: card, method: method, httpStatus: status)
+            } else if let body {
+                self.target?.captured(body, url: url, card: card, method: method, httpStatus: status)
+            }
         }
     }
 }
@@ -560,8 +568,11 @@ final class PortalBrowser {
     /// Card of each body (`cardKey`, "" = unknown), parallel to `bodies`.
     private(set) var bodyCards: [String] = []
     /// Visa: only genuine transaction-list responses are evidence of the paging order.
-    private(set) var visaBookingBodies: [String] = []
+    private(set) var visaBookingPages: [VisaPortalPage] = []
     private(set) var visaCaptureTruncated = false
+    private(set) var visaCaptureRevision = 0
+    @ObservationIgnored private var visaInFlight = Set<String>()
+    var visaTrafficPending: Bool { !visaInFlight.isEmpty }
     /// A failed GET may be replaced only by an immediate successful retry of
     /// the identical, explicitly paged request for the same card. Memory only.
     @ObservationIgnored private var visaFailedGet: Data?
@@ -605,11 +616,40 @@ final class PortalBrowser {
     static let hook = """
     (function(){
       if (window.__gcHooked) return; window.__gcHooked = true;
-      var post = function(url, body, card, method, status) { try {
-        if (!body || body.length > 3000000) return;
-        var t = body.trim().charAt(0); if (t !== '{' && t !== '[') return;
-        window.webkit.messageHandlers.girocrab.postMessage({url: String(url), body: body, card: card || '', method: method || '', status: status});
+      var sendMessage = function(message) { try {
+        window.webkit.messageHandlers.girocrab.postMessage(message);
       } catch (e) {} };
+      var jsonBody = function(body) {
+        if (typeof body !== 'string' || !body || body.length > 3000000) return '';
+        var t = body.trim().charAt(0); return t === '{' || t === '[' ? body : '';
+      };
+      var post = function(url, body, card, method, status) {
+        var b = jsonBody(body);
+        if (b) sendMessage({url: String(url), body: b, card: card || '', method: method || '', status: status});
+      };
+      // Visa needs evidence of every requested list page, including empty,
+      // non-JSON, aborted, timed-out and rejected responses.
+      var seq = 0, doc = String(Date.now()) + ':' + String(Math.random());
+      window.__gcVisaPending = 0;
+      var visaURL = function(url) { try {
+        if (!window.__gcVisaTraffic) return '';
+        var u = new URL(String(url), location.href);
+        return /\\/transactions$/i.test(u.pathname) ? u.href : '';
+      } catch (e) { return ''; } };
+      var begin = function(url, card, method) {
+        var u = visaURL(url); if (!u) return null;
+        var id = doc + ':' + (++seq);
+        window.__gcVisaPending++;
+        sendMessage({visaEvent: 'begin', requestId: id, url: u, card: card || '', method: method || ''});
+        return {id: id, url: u, card: card, method: method, ended: false};
+      };
+      var end = function(request, body, status) {
+        if (!request || request.ended) return;
+        request.ended = true;
+        sendMessage({visaEvent: 'end', requestId: request.id, url: request.url,
+          body: jsonBody(body), card: request.card || '', method: request.method || '', status: status});
+        window.__gcVisaPending--;
+      };
       // Which card a request is for (Amex: an account token header, #243). The app
       // keeps only a hash of it to group the responses per card.
       var isCard = function(k) { return /account.?(token|key)/i.test(String(k)); };
@@ -622,19 +662,45 @@ final class PortalBrowser {
       } catch (e) {} return c; };
       var of = window.fetch;
       if (of) { window.fetch = function() {
-        var a = arguments, p = of.apply(this, a);
+        var a = arguments;
+        var u = (a[0] && a[0].url) || a[0];
         var c = cardOf(a[1] && a[1].headers) || cardOf(a[0] && a[0].headers);
         var m = (a[1] && a[1].method) || (a[0] && a[0].method) || 'GET';
-        p.then(function(r) { try { var u = (a[0] && a[0].url) || a[0]; r.clone().text().then(function(b) { post(u, b, c, m, r.status); }); } catch (e) {} }).catch(function(){});
+        var request = begin(u, c, m), p;
+        try { p = of.apply(this, a); } catch (e) { end(request, '', 0); throw e; }
+        p.then(function(r) {
+          try {
+            r.clone().text().then(function(b) {
+              if (request) end(request, b, r.status); else post(u, b, c, m, r.status);
+            }, function() { end(request, '', 0); });
+          } catch (e) { end(request, '', 0); }
+        }, function() { end(request, '', 0); });
         return p; }; }
-      var ox = XMLHttpRequest.prototype.open, oh = XMLHttpRequest.prototype.setRequestHeader;
+      var ox = XMLHttpRequest.prototype.open, oh = XMLHttpRequest.prototype.setRequestHeader,
+          os = XMLHttpRequest.prototype.send;
       XMLHttpRequest.prototype.setRequestHeader = function(k, v) {
         try { if (isCard(k)) this.__gcc = String(v); } catch (e) {}
         return oh.apply(this, arguments); };
       XMLHttpRequest.prototype.open = function(m, u) {
-        this.__gcu = u; this.__gcm = m;
-        this.addEventListener('load', function() { try { if (this.responseType === '' || this.responseType === 'text') post(this.__gcu, this.responseText, this.__gcc, this.__gcm, this.status); } catch (e) {} });
+        this.__gcu = u; this.__gcm = m; this.__gcc = '';
         return ox.apply(this, arguments); };
+      XMLHttpRequest.prototype.send = function() {
+        var xhr = this, u = xhr.__gcu, m = xhr.__gcm, c = xhr.__gcc;
+        var request = begin(u, c, m);
+        var complete = function() {
+          var body = '', status = 0;
+          try {
+            status = xhr.status;
+            if (xhr.responseType === '' || xhr.responseType === 'text') body = xhr.responseText;
+          } catch (e) {}
+          if (request) end(request, body, status); else post(u, body, c, m, status);
+        };
+        xhr.addEventListener('loadend', complete, {once: true});
+        try { return os.apply(xhr, arguments); } catch (e) {
+          xhr.removeEventListener('loadend', complete);
+          end(request, '', 0); throw e;
+        }
+      };
     })();
     """
 
@@ -657,7 +723,8 @@ final class PortalBrowser {
         cfg.websiteDataStore = websiteDataStore ?? .default()
         let ucc = WKUserContentController()
         if captureTraffic {
-            ucc.addUserScript(WKUserScript(source: Self.hook, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+            let visa = domains.kind == .amazonVisa ? "window.__gcVisaTraffic = true;\n" : ""
+            ucc.addUserScript(WKUserScript(source: visa + Self.hook, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         }
         if let userScript {
             ucc.addUserScript(WKUserScript(source: userScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -706,39 +773,85 @@ final class PortalBrowser {
     /// memory only, for the statement download while the session is open.
     @ObservationIgnored private(set) var statementList: (body: String, url: String, token: String)?
 
-    /// Only an explicit cursor/page in a GET identifies the same page across
-    /// retries. An opaque server-side paging state or a POST body does not.
+    private static let visaPagingKeys = ["cursor", "nextcursor", "page", "pagenumber", "offset",
+                                         "continuationtoken", "pagetoken"]
+
+    /// An absent paging parameter denotes the initial GET. Ambiguous parameters
+    /// and other methods cannot prove page continuity.
+    private static func visaCursor(url: String, method: String) -> (valid: Bool, cursor: String?) {
+        guard method.uppercased() == "GET", let components = URLComponents(string: url) else {
+            return (false, nil)
+        }
+        let items = (components.queryItems ?? []).filter { visaPagingKeys.contains($0.name.lowercased()) }
+        guard items.count <= 1 else { return (false, nil) }
+        let value = items.first?.value
+        return (true, value?.isEmpty == false ? value : nil)
+    }
+
     private static func visaRetryKey(url: String, method: String, card: String) -> Data? {
-        let pagingKeys = ["cursor", "nextcursor", "page", "pagenumber", "offset",
-                          "continuationtoken", "pagetoken"]
-        guard method.uppercased() == "GET",
-              let items = URLComponents(string: url)?.queryItems,
-              items.contains(where: {
-                  pagingKeys.contains($0.name.lowercased()) && !($0.value ?? "").isEmpty
-              }) else { return nil }
+        let cursor = visaCursor(url: url, method: method)
+        guard cursor.valid, cursor.cursor != nil else { return nil }
         return Data(SHA256.hash(data: Data((url + "\n" + card).utf8)))
     }
 
+    private func truncateVisaEvidence() {
+        visaCaptureTruncated = true
+        visaFailedGet = nil
+        visaBookingPages.removeAll()
+        visaInFlight.removeAll()
+        visaCaptureRevision += 1
+    }
+
     /// Keep a failed response as an unresolved gap, not as evidence of either
-    /// list exhaustion or a date boundary. Only an immediately repeated GET
-    /// with the same explicit cursor and card can repair that gap.
+    /// exhaustion or a date boundary. Only an immediately repeated explicit GET
+    /// for the same card may repair it.
     private func captureVisaPage(_ body: String, url: String, card: String,
                                  method: String, httpStatus: Int?) {
-        let success = httpStatus.map { (200..<300).contains($0) }
-        let failed = httpStatus.map { (400...599).contains($0) } == true
+        guard !visaCaptureTruncated else { return }
+        visaCaptureRevision += 1
+        let cursor = Self.visaCursor(url: url, method: method)
+        let success = httpStatus.map { (200..<300).contains($0) } == true
+        let failed = httpStatus != nil && !success
         let retryKey = failed || visaFailedGet != nil ? Self.visaRetryKey(url: url, method: method, card: card) : nil
-        let samePage = retryKey != nil && retryKey == visaFailedGet && !visaBookingBodies.isEmpty
+        let samePage = retryKey != nil && retryKey == visaFailedGet && !visaBookingPages.isEmpty
         visaFailedGet = failed ? retryKey : nil
-        if success == true && samePage {
-            visaBookingBodies[visaBookingBodies.count - 1] = body
-            return
+        let page = VisaPortalPage(body: success && cursor.valid && !body.isEmpty ? body : "{}",
+                                  cursor: cursor.cursor)
+        if success && samePage {
+            visaBookingPages[visaBookingPages.count - 1] = page
+        } else if !failed || !samePage {
+            visaBookingPages.append(page)
         }
-        // A non-successful HTTP response cannot prove coverage even if it looks
-        // like a list. Repeated failures of the same request are one gap.
-        if success == false {
-            if !failed || !samePage { visaBookingBodies.append("{}") }
-        } else {
-            visaBookingBodies.append(body)
+        if visaBookingPages.count > 300 { truncateVisaEvidence() }
+    }
+
+    /// The hook reports both ends of a request, even when it yields no JSON.
+    /// Completion after a lost/unknown start cannot be used as evidence.
+    func visaTraffic(event: String, id: String, body: String?, url: String, card: String,
+                     method: String, httpStatus: Int?) {
+        let lower = url.lowercased()
+        guard domains.kind == .amazonVisa, Self.isBookingList(url),
+              domains.allows(URL(string: url)?.host),
+              !Self.privateURLWords.contains(where: lower.contains) else { return }
+        switch event {
+        case "begin":
+            guard !visaCaptureTruncated else { return }
+            visaCaptureRevision += 1
+            if !visaInFlight.insert(id).inserted || visaInFlight.count > 300 {
+                truncateVisaEvidence()
+            }
+        case "end":
+            if !visaCaptureTruncated, visaInFlight.remove(id) == nil {
+                truncateVisaEvidence()
+            }
+            if let body, !body.isEmpty {
+                captured(body, url: url, card: card, method: method, httpStatus: httpStatus)
+            } else {
+                captureVisaPage("", url: url, card: Self.cardKey(card), method: method, httpStatus: httpStatus)
+                lastCapture = Date()
+            }
+        default:
+            truncateVisaEvidence()
         }
     }
 
@@ -766,14 +879,12 @@ final class PortalBrowser {
         bodies.append(body)
         bodyCards.append(key)
         // room for a long history paged in with "mehr anzeigen" (≈20 bookings per page)
-        if domains.kind == .amazonVisa, Self.isBookingList(url), !visaCaptureTruncated {
+        if domains.kind == .amazonVisa, Self.isBookingList(url) {
             captureVisaPage(body, url: url, card: key, method: method, httpStatus: httpStatus)
         }
         if bodies.count > 300 {
             if domains.kind == .amazonVisa {
-                visaCaptureTruncated = true
-                visaFailedGet = nil
-                visaBookingBodies.removeAll()
+                truncateVisaEvidence()
             }
             bodies.removeFirst(bodies.count - 300)
             bodyCards.removeFirst(bodyCards.count - 300)
@@ -1449,12 +1560,15 @@ final class PortalBrowser {
           // still an active interaction. Do not page through the list underneath it.
           interaction.active = modal || codeField || interaction.confirmVisible || (interaction.nextVisible && numericField);
           var buttons = candidates.filter(function(b) { var t = label(b); return b.matches('button,a,[role=button]') && enabled(b) && t && t.length <= 40; });
-          var more = buttons.find(function(b){ return /^(mehr|weitere) (anzeigen|laden)$/i.test(label(b)); });
-          var older = buttons.find(function(b){ return /umsätze anzeigen|ältere umsätze|alle umsätze/i.test(label(b)); });
-          if (more && \(clickMore) && !interaction.active) more.click();
+          var available = candidates.filter(function(b) { return b.matches('button,a,[role=button]') && vis(b); });
+          var more = available.find(function(b){ return /^(mehr|weitere) (anzeigen|laden)$/i.test(label(b)); });
+          var older = available.find(function(b){ return /umsätze anzeigen|ältere umsätze|alle umsätze/i.test(label(b)); });
+          var trafficPending = (window.__gcVisaPending || 0) > 0;
+          if (more && enabled(more) && \(clickMore) && !interaction.active && !trafficPending) more.click();
           var labels = interaction.active ? [] : buttons.map(function(b){ return label(b).replace(/[0-9]/g, '9'); })
             .filter(function(t, i, a){ return a.indexOf(t) === i; }).slice(0, 25);
-          return JSON.stringify({more: !!more, older: !!older, labels: labels, interaction: interaction});
+          return JSON.stringify({more: !!more, older: !!older, labels: labels, interaction: interaction,
+            trafficPending: trafficPending || (window.__gcVisaPending || 0) > 0});
         })()
         """
     }
@@ -1464,7 +1578,8 @@ final class PortalBrowser {
         /// A failed DOM probe is not evidence that the paging buttons have disappeared.
         var readable = false
         var interaction = Interaction()
-        enum CodingKeys: String, CodingKey { case more, older, labels, interaction }
+        var trafficPending = false
+        enum CodingKeys: String, CodingKey { case more, older, labels, interaction, trafficPending }
         /// Visible button labels (digits masked) – UI texts only, for the debug log.
         var labels: [String] = []
 
@@ -1532,7 +1647,7 @@ struct PortalWebSheet: View {
     @State private var visaVaultPin: VaultPin?
     @State private var visaHistory: VisaPortalHistory?
     @State private var visaHistoryComplete = false
-    @State private var visaCompletePages: [String]?
+    @State private var visaCompleteRevision: Int?
     /// The user browses older billing periods (#629): no automatic import, the blue button
     /// imports everything recognised and closes. Bookings are only stored on closing.
     @State private var browsingHistory = false
@@ -1750,24 +1865,28 @@ struct PortalWebSheet: View {
                 // Visa: stop only after a proven date boundary. If the schema, ordering or
                 // card ownership is unclear, keep the previous full paging behavior.
                 var pager = PortalBrowser.Pager()
-                var visaListNeedsOlder = false
                 if connection.connector == .amazonVisa {
                     visaHistoryComplete = false
-                    visaCompletePages = nil
-                    guard !away, !browser.loading,
+                    visaCompleteRevision = nil
+                    guard !away, !browser.loading, !browser.visaTrafficPending,
                           browser.currentURL?.path == connection.connector.portalTransactionsURL?.path else { continue }
-                    let pages = browser.visaBookingBodies
+                    let revision = browser.visaCaptureRevision
+                    let pages = browser.visaBookingPages
                     let coverage = if let target = visaHistory, !browser.visaCaptureTruncated,
                                       browser.cardKeys.count <= 1 {
-                        await model.visaPortalCoverage(target, bodies: pages)
+                        await model.visaPortalCoverage(target, pages: pages)
                     } else { nil as VisaPortalCoverage? }
-                    guard !Task.isCancelled, pages == browser.visaBookingBodies, !browser.loading,
+                    guard !Task.isCancelled, revision == browser.visaCaptureRevision,
+                          !browser.loading, !browser.visaTrafficPending,
                           browser.currentURL?.path == connection.connector.portalTransactionsURL?.path,
                           visaVaultPin.map({ model.isCurrent($0) }) == true else { continue }
                     let reached = coverage?.reached == true
                     pager = await browser.pager(clickMore: !reached)
-                    guard pager.readable, !Task.isCancelled,
-                          pages == browser.visaBookingBodies || pager.more else { continue }
+                    guard pager.readable, !Task.isCancelled, !pager.trafficPending,
+                          !browser.visaTrafficPending, revision == browser.visaCaptureRevision else {
+                        lastChange = Date()
+                        continue
+                    }
                     if pager.interaction.active {
                         // A modal can cover the transaction route without changing its URL.
                         // Leave it to the user; resume only once the portal removes it.
@@ -1776,9 +1895,8 @@ struct PortalWebSheet: View {
                     }
                     olderOffered = pager.older
                     // The button may still be visible when enough pages were loaded.
-                    visaHistoryComplete = reached || (!pager.more && !pager.older && coverage?.exhausted == true)
-                    visaCompletePages = visaHistoryComplete ? pages : nil
-                    visaListNeedsOlder = coverage?.exhausted == true
+                    visaHistoryComplete = Self.visaComplete(target: visaHistory, coverage: coverage, pager: pager)
+                    visaCompleteRevision = visaHistoryComplete ? revision : nil
                     if reached { pager.more = false }
                     if pager.more { lastChange = Date() }
                     if !pager.more, n > 0, !loggedLabels {
@@ -1816,10 +1934,9 @@ struct PortalWebSheet: View {
                     // the sheet open so the user can unlock the rest (SMS code).
                     let firstSync = importedCount == 0 && !AppDefaults.store.bool(forKey: historyOfferedKey)
                     // An explicit longer request must offer the SMS unlock on later syncs too.
-                    let visaNeedsOlder = connection.connector == .amazonVisa && !visaHistoryComplete
-                        && (visaHistory?.request != nil || visaHistory?.since != nil && visaListNeedsOlder)
-                    let keepOpen = pager.older && (firstSync && !visaHistoryComplete || visaNeedsOlder)
-                        || statementsLoadedByHand
+                    let keepOpen = Self.keepsPortalOpen(isVisa: connection.connector == .amazonVisa,
+                        visaComplete: visaHistoryComplete, older: pager.older, firstSync: firstSync,
+                        statementsLoadedByHand: statementsLoadedByHand)
                     if await attempt(closing: !keepOpen) {
                         if !keepOpen && openHolds.isEmpty { return }
                         importedCount = n
@@ -1844,6 +1961,21 @@ struct PortalWebSheet: View {
         .onDisappear { browser.teardown() }
     }
 
+    /// Reaching a bounded cutoff and exhausting an explicitly unbounded
+    /// history are different proofs. A terminal page alone never completes
+    /// a bounded request, even if the portal hides the older-history control.
+    static func visaComplete(target: VisaPortalHistory?, coverage: VisaPortalCoverage?,
+                             pager: PortalBrowser.Pager) -> Bool {
+        guard let target, let coverage, pager.readable,
+              !pager.interaction.active, !pager.trafficPending else { return false }
+        return coverage.reached || (target.maximum && target.since == nil && coverage.exhausted && !pager.more && !pager.older)
+    }
+
+    static func keepsPortalOpen(isVisa: Bool, visaComplete: Bool, older: Bool,
+                                firstSync: Bool, statementsLoadedByHand: Bool) -> Bool {
+        statementsLoadedByHand || (isVisa ? !visaComplete : older && firstSync)
+    }
+
     /// Imports what is recognised and closes. Unresolved pending charges (#629) keep the
     /// sheet open in history mode: from the button with the discard warning right away,
     /// from the automatic import with the hint only.
@@ -1852,23 +1984,29 @@ struct PortalWebSheet: View {
         busy = true
         defer { busy = false }
         let rows = await browser.domRowsJSON()
+        var completedRequest: VisaPortalHistory? = nil
         if connection.connector == .amazonVisa {
-            // The user can open a dialog while the automatic import is awaiting
-            // the vault. Recheck without paging before importing or closing.
+            // The browser may have changed while awaiting the vault or DOM.
+            // Recheck the proof even if the recognized counter is unchanged.
             let check = await browser.pager(clickMore: false)
-            if !check.readable || check.interaction.active {
+            let stable = visaHistoryComplete && !browser.loading && !browser.visaCaptureTruncated
+                && !browser.visaTrafficPending && browser.cardKeys.count <= 1
+                && visaCompleteRevision == browser.visaCaptureRevision
+                && browser.onPortal && browser.currentURL?.path == connection.connector.portalTransactionsURL?.path
+                && check.readable && !check.interaction.active && !check.trafficPending
+                && (visaHistory?.maximum != true || (!check.more && !check.older))
+            if stable {
+                completedRequest = visaHistory
+            } else {
                 visaHistoryComplete = false
-                visaCompletePages = nil
-                // A deliberate click can still import the recognised bookings,
-                // but an unfinished history request must not be cleared.
-                guard fromButton else { return false }
+                visaCompleteRevision = nil
             }
+            // Only a deliberate click can close an incomplete Visa history.
+            guard fromButton || (check.readable && !check.interaction.active
+                && !check.trafficPending && !browser.visaTrafficPending && (!closing || stable)) else { return false }
         }
         guard !Task.isCancelled,
               connection.connector != .amazonVisa || visaVaultPin.map({ model.isCurrent($0) }) == true else { return false }
-        let completedRequest = visaHistoryComplete && !browser.loading && !browser.visaCaptureTruncated
-            && browser.cardKeys.count <= 1 && visaCompletePages == browser.visaBookingBodies
-            && browser.onPortal ? visaHistory?.request : nil
         let ok = model.importPortalCapture(connection, bodies: browser.bodies, cardKeys: browser.bodyCards,
                                            cards: browser.cards, domRowsJSON: rows,
                                            completedVisaRequest: completedRequest)
