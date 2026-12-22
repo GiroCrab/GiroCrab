@@ -147,3 +147,48 @@ struct AdvanziaWebHost: UIViewRepresentable {
     }
 }
 #endif
+
+/// Previously withdrawn reservations require the user's approval.
+struct AdvanziaDelayedHoldAction: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.privacyModeRedaction) private var privacyMode
+    @State private var candidate: (holdID: Int64, revision: Int)?
+    @State private var asksForConfirmation = false
+    @State private var isSaving = false
+    let bookingID: Int64
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            if candidate?.revision == model.vaultRevision {
+                Button("Angaben aus Vormerkung übernehmen …") { asksForConfirmation = true }
+                    .appFont(.callout)
+                    .disabled(isSaving)
+                    .flatSection()
+                    .sensitive()
+            }
+        }
+        .task(id: [bookingID, Int64(model.vaultRevision)]) {
+            candidate = nil
+            asksForConfirmation = false
+            let id = bookingID
+            let revision = model.vaultRevision
+            let result = try? await model.vaultOffMain { try $0.advanziaDelayedHoldMatch(postingId: id) }
+            if !Task.isCancelled, let holdID = result ?? nil { candidate = (holdID, revision) }
+        }
+        .confirmationDialog("Ausgeblendete Vormerkung zuordnen?", isPresented: $asksForConfirmation,
+                            titleVisibility: .visible) {
+            Button("Kategorie und Notiz übernehmen") {
+                guard let candidate, privacyMode.effective.isDisjoint(with: .personal) else { return }
+                isSaving = true
+                Task {
+                    await model.confirmAdvanziaDelayedHold(postingID: bookingID, holdID: candidate.holdID,
+                                                           revision: candidate.revision)
+                    isSaving = false
+                    self.candidate = nil
+                }
+            }
+        } message: {
+            Text("Bestätigen Sie nur, wenn Vormerkung und Buchung dieselbe Zahlung betreffen. Bereits bearbeitete Angaben auf der Buchung bleiben erhalten.")
+        }
+    }
+}

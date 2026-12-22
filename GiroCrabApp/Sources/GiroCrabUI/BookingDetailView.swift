@@ -67,6 +67,9 @@ struct InspectorView: View {
                                         #endif
                                     }
                                 }
+                                if !editingLayout && booking.externalId.hasPrefix("advanzia-post-") {
+                                    AdvanziaDelayedHoldAction(bookingID: booking.id)
+                                }
                             } else {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Label("Keine Buchung ausgewählt", systemImage: "doc.text.magnifyingglass")
