@@ -196,6 +196,9 @@ a category's role. For a transition period they still classify uncategorized boo
 The last row of the classification table applies in full once built-in rules and
 transfer detection have replaced these checks.
 
+Converting `Salary` and `Loan` keeps each role's stamp, so a user choice stays a user
+choice.
+
 If two devices reach different results for the same category before syncing, the merge
 settles on one. When nobody chose a role and the category has the same parent on both,
 `Investment` wins over no role, even if only the device with fewer bookings set it.
@@ -208,12 +211,16 @@ can move payouts to a neutral category.
 
 **Salary.** Some inflows are recognized as salary only because of their category, without
 a salary code, keyword or mark. The migration marks them as salary so they still start a
-pay cycle. Later payments from the same IBAN are then recognized too, including unrelated
-ones such as expense reimbursements, which users can mark as not salary. New payments
-without an IBAN or another salary signal need a manual mark.
+pay cycle. It keeps existing “not salary” marks and skips split bookings, because a mark
+covers the whole booking. Those need a manual mark.
+
+A mark also applies to other inflows from the same IBAN, past and future. This can include
+expense reimbursements, which users can mark as not salary. New payments without an IBAN
+or another salary signal need a manual mark.
 
 **Refunds.** The shared category is required only for new links. Existing links between
-different categories keep working and their reports do not change.
+different categories keep working. The migration changes neither the links nor the
+categories.
 
 Document the resulting changes to historical reports before rollout.
 
@@ -232,8 +239,8 @@ link between uncategorized bookings leaves both unchanged.
 Extend the existing [role tests](../../girocrab-core/src/vault/categories/role_tests.rs),
 [sync tests](../../girocrab-core/src/sync_merge/categories.rs) and schema fixtures to
 cover the migration, inherited roles and explicit choices to inherit. Include a loan
-payout, a salary recognized only through its category, and an existing refund link
-between different categories.
+payout, a salary recognized only through its category (also in a split booking), an
+existing refund link between different categories, and two devices with different results.
 
 ## Glossary
 
