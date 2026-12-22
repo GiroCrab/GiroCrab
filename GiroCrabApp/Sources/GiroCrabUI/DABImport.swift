@@ -551,11 +551,11 @@ struct DABAccess: Codable, Sendable, Equatable {
 }
 
 enum DABSecrets {
-    private static let attemptLock = NSLock()
+    private static let attemptLock = NSRecursiveLock()
 
     // Persist the interlock before sending. A crash, cancellation or failed
     // login must never allow an unattended retry on the next sync.
-    static func reserveAttempt(_ value: DABAccess, _ profile: UUID, using client: AdvanziaKeychainClient = .system) throws {
+    static func reserveAttempt(_ value: DABAccess, _ profile: UUID, using client: AdvanziaKeychainClient = .system, whileMapped: () throws -> Bool = { true }) throws {
         attemptLock.lock()
         defer { attemptLock.unlock() }
         guard value.requiresConfirmation != true, try read(profile, using: client) == value else {
@@ -563,7 +563,7 @@ enum DABSecrets {
         }
         var blocked = value
         blocked.requiresConfirmation = true
-        try save(blocked, profile, using: client)
+        try save(blocked, profile, using: client, whileMapped: whileMapped)
     }
 
     private static func key(_ profile: UUID, _ protected: Bool) -> [String:Any] {
@@ -586,7 +586,12 @@ enum DABSecrets {
         return nil
     }
 
-    static func save(_ value: DABAccess, _ profile: UUID, using client: AdvanziaKeychainClient = .system) throws {
+    static func save(_ value: DABAccess, _ profile: UUID, using client: AdvanziaKeychainClient = .system, whileMapped: () throws -> Bool = { true }) throws {
+        attemptLock.lock()
+        defer { attemptLock.unlock() }
+        // A deletion before the check prevents the save; a deletion after
+        // the check queues cleanup, which must acquire the same lock.
+        guard try whileMapped() else { throw Failure.unavailable }
         guard !value.access.isEmpty, !value.identifier.isEmpty else { throw Failure.unavailable }
         let bytes = try JSONEncoder().encode(value)
         for protected in [true,false] {
@@ -608,6 +613,8 @@ enum DABSecrets {
     }
 
     static func delete(_ profile: UUID, using client: AdvanziaKeychainClient = .system) throws {
+        attemptLock.lock()
+        defer { attemptLock.unlock() }
         for protected in [true,false] {
             let status = client.delete(key(profile,protected))
             if ![errSecSuccess,errSecItemNotFound,errSecMissingEntitlement].contains(status) { throw Failure.unavailable }
@@ -830,6 +837,7 @@ struct DABImportSheet: View {
     private enum Phase { case checking, setup, signingIn, challenge, browser, running, result }
     @State private var phase: Phase = .checking
     @State private var profile: UUID?
+    @State private var incarnation: Int64?
     @State private var access = ""
     @State private var identifier = ""
     @State private var remembered = false
@@ -849,13 +857,14 @@ struct DABImportSheet: View {
         }
         started = true
         do {
-            let key = AppModel.portalStoreKey(c.id)
-            guard let uuid = try await model.vaultOffMain({ vault -> UUID in
-                if let stored = try vault.getSetting(key:key), let uuid = UUID(uuidString:stored) { return uuid }
-                let uuid = UUID()
-                try vault.setSetting(key:key,value:uuid.uuidString)
-                return uuid
-            }) else { phase = .browser; return }
+            guard let incarnation, let pin = model.pinVault() else { phase = .browser; return }
+            let id = c.id
+            let candidate = UUID().uuidString
+            let storedProfile = try await pin.run {
+                try $0.dabCredentialProfile(connectionId: id, incarnation: incarnation, candidate: candidate)
+            }
+            try checkSession(pin)
+            guard let uuid = UUID(uuidString: storedProfile) else { throw DABSecrets.Failure.unavailable }
             profile = uuid
             let stored = try await Task.detached { try DABSecrets.read(uuid) }.value
             try Task.checkCancellation()
@@ -929,9 +938,14 @@ struct DABImportSheet: View {
                 if probe as? String == "manual" { code = "L04" }
                 guard session.permitted, probe as? String == "ready", !web.isLoading, DABTable.allowed(web.url) else { break }
                 if !persist {
-                    guard let uuid = profile else { break }
+                    guard let uuid = profile, let pin = model.pinVault() else { break }
+                    let key = AppModel.portalStoreKey(c.id)
                     do {
-                        try await Task.detached { try DABSecrets.reserveAttempt(value, uuid) }.value
+                        try await pin.run { vault in
+                            try DABSecrets.reserveAttempt(value, uuid, whileMapped: {
+                                (try vault.getSetting(key: key)).flatMap(UUID.init(uuidString:)) == uuid
+                            })
+                        }
                     } catch {
                         phase = .setup
                         keyHint = String(localized: "Automatische Anmeldung gestoppt. Bitte Zugangsdaten erneut eingeben.")
@@ -967,10 +981,15 @@ struct DABImportSheet: View {
     }
 
     private func saveAfterLogin(_ pin: VaultPin) async {
-        guard let pending = pendingAccess, let uuid = profile else { return }
+        guard let pending = pendingAccess, let uuid = profile, let id = connection?.id else { return }
         pendingAccess = nil
         do {
-            try await Task.detached { try DABSecrets.save(pending,uuid) }.value
+            let key = AppModel.portalStoreKey(id)
+            try await pin.run { vault in
+                try DABSecrets.save(pending, uuid, whileMapped: {
+                    (try vault.getSetting(key: key)).flatMap(UUID.init(uuidString:)) == uuid
+                })
+            }
             guard model.isCurrent(pin), session.permitted else { return }
             remembered = true
             keyHint = String(localized: "Schnellabruf für diesen Zugang aktiviert.")
@@ -1140,7 +1159,7 @@ struct DABImportSheet: View {
     }
 
     private func syncAll(manualLogin: Bool = false) {
-        guard !saving, session.permitted, let connection, let pin = model.pinVault() else { return }
+        guard !saving, session.permitted, let connection, let incarnation, let pin = model.pinVault() else { return }
         accountProgress.beginBatch()
         saving = true
         session.depotHint = nil
@@ -1159,6 +1178,7 @@ struct DABImportSheet: View {
         batch = Task { @MainActor in
             var completed = false
             var done = 0
+            var capturedRefs: [String] = []
             var failures: [String] = []
             let before = imported
             defer {
@@ -1187,7 +1207,6 @@ struct DABImportSheet: View {
             }
             do {
                 let id = connection.id
-                let incarnation = try await pin.run { try $0.dabSyncIncarnation(connectionId: id) }
                 try checkSession(pin)
                 var loggedIn = false
                 for _ in 0..<600 {
@@ -1280,9 +1299,9 @@ struct DABImportSheet: View {
                                 }
                             }
                             try checkSession(pin)
-                            let success = await capture(connection.id, pin, product, number, dates)
+                            let captured = await capture(connection.id, incarnation, pin, product, number, dates)
                             try checkSession(pin)
-                            if success { done += 1; reopen = false }
+                            if let captured { capturedRefs.append(captured); done += 1; reopen = false }
                             else { failures.append(item + " " + String(notice.prefix(3))) }
                         } catch is CancellationError { throw CancellationError() }
                         catch {
@@ -1295,7 +1314,9 @@ struct DABImportSheet: View {
                 try checkSession(pin)
                 if failures.isEmpty && done > 0 {
                     try await DABAccountProgress.commitBatch {
-                        try await pin.run { try $0.completeDabAccountSync(connectionId: id, incarnation: incarnation) }
+                        try await pin.run { [capturedRefs] in
+                            try $0.completeDabAccountSync(connectionId: id, incarnation: incarnation, capturedRefs: capturedRefs)
+                        }
                     }
                     await pin.checkpoint()
                     // Do not publish into a replaced/locked vault, but an ordinary
@@ -1334,7 +1355,7 @@ struct DABImportSheet: View {
 
     private func syncVisible() {
         let web = session.web
-        guard let c = connection, let pin = model.pinVault(), !saving,
+        guard let c = connection, let incarnation, let pin = model.pinVault(), !saving,
               DABTable.allowed(web.url), !web.isLoading else {
             notice = String(localized: "Bitte warten, bis die Bankseite geladen ist.")
             return
@@ -1343,14 +1364,14 @@ struct DABImportSheet: View {
         saving = true
         notice = String(localized: "Auswahl wird geprüft …")
         Task { @MainActor in
-            let success = await capture(id, pin)
+            let success = await capture(id, incarnation, pin) != nil
             guard model.isCurrent(pin), session.permitted else { return }
             saving = false
             accountProgress.finishSelection(success: success)
         }
     }
 
-    private func capture(_ id: Int64, _ pin: VaultPin, _ product: String? = nil, _ expected: String? = nil, _ dates: [String] = []) async -> Bool {
+    private func capture(_ id: Int64, _ incarnation: Int64, _ pin: VaultPin, _ product: String? = nil, _ expected: String? = nil, _ dates: [String] = []) async -> String? {
         let web = session.web
         let source = web.url
         do {
@@ -1360,16 +1381,16 @@ struct DABImportSheet: View {
             guard web.url == source, !web.isLoading, let info = value as? [String:Any],
                   let number = info["number"] as? String else {
                 notice = String(localized: "N01 · Kein eindeutiges Konto ausgewählt. Bitte Konto- oder Depotübersicht öffnen.")
-                return false
+                return nil
             }
             guard expected == nil || (expected == number && (product == "depot" ? info["depot"] != nil : info["cash"] != nil)) else {
                 notice = String(localized: "A09 · Auswahl geändert.")
-                return false
+                return nil
             }
             session.depotHint = nil
             if let depot = info["depot"] as? [String:Any], let code = depot["error"] as? String {
                 notice = DABTable.depotMessage(code, depot)
-                return false
+                return nil
             }
             let payload: [String:Any]
             if let depot = info["depot"] as? [String:Any],
@@ -1379,39 +1400,41 @@ struct DABImportSheet: View {
                       let start = table.last, let end = table.first, let date = end[0].split(whereSeparator: { $0.isWhitespace }).last {
                 guard expected == nil || DABTable.coversPeriod(table, dates) else {
                     notice = String(localized: "Z04 · Zeitraum nicht mehr bestätigt.")
-                    return false
+                    return nil
                 }
                 payload = ["product":"cash","currency":currency,"number":number,"balance":end[1],"date":String(date),"opening":start[1],"rows":rows]
             } else {
                 notice = String(localized: "N02 · Bitte gebuchte Umsätze bis heute öffnen. Währung und Salden müssen zur Umsatzliste passen.")
-                return false
+                return nil
             }
             let json = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
             try Task.checkCancellation()
-            let summary = try await pin.run { try $0.importDabSnapshot(connectionId: id, snapshotJson: json) }
+            let summary = try await pin.run { try $0.importDabSnapshot(connectionId: id, incarnation: incarnation, snapshotJson: json) }
             await pin.checkpoint()
-            guard model.isCurrent(pin), session.permitted else { return false }
+            guard model.isCurrent(pin), session.permitted else { return nil }
             guard summary.accountsUpdated > 0 else {
                 notice = String(localized: "DAB: Konto oder Depot übersprungen.")
-                return false
+                return nil
             }
             imported += Int(summary.transactionsImported)
             let partial = !summary.warnings.isEmpty || summary.historyIncomplete || summary.approvalSkipped
             if expected == nil || partial { model.reloadAll(); model.checkPendingAccountSelection() }
             guard !partial else {
                 notice = String(localized: "DAB-Abruf unvollständig. Bitte Zugang prüfen.")
-                return false
+                return nil
             }
             notice = String(localized: "Aktualisiert · Endziffern ") + String(number.suffix(4)) + " · " + (payload["currency"] as? String ?? "EUR") + " · " + String(summary.transactionsImported) + String(localized: " neue Buchungen")
             if product != "depot", payload["product"] as? String == "cash", (payload["rows"] as? [[String]])?.isEmpty == true {
                 emptyPeriods += 1
                 notice += String(localized: " · Keine Umsätze im Zeitraum")
             }
-            return true
+            let kind = payload["product"] as? String ?? "cash"
+            let currency = payload["currency"] as? String ?? "EUR"
+            return currency == "EUR" ? "\(kind):\(number)" : "cash:\(currency):\(number)"
         } catch {
-            guard model.isCurrent(pin), session.permitted else { return false }
+            guard model.isCurrent(pin), session.permitted else { return nil }
             notice = String(localized: "N03 · Übernahme nicht bestätigt. Bitte Konto, Datumsformat und Salden prüfen.")
-            return false
+            return nil
         }
     }
 
@@ -1485,6 +1508,18 @@ struct DABImportSheet: View {
         .task {
             let owner = model
             let original = owner.pinVault()
+            if let connection {
+                guard let original else { return }
+                let id = connection.id
+                do {
+                    incarnation = try await original.run { try $0.dabSyncIncarnation(connectionId: id) }
+                    guard owner.isCurrent(original), !Task.isCancelled else { return }
+                } catch {
+                    notice = String(localized: "DAB-Abruf unvollständig. Bitte Zugang prüfen.")
+                    phase = .result
+                    return
+                }
+            }
             session.start { [weak owner, connection] in
                 guard let model = owner, let original, model.isCurrent(original) else { return false }
                 if let connection { return model.bankingGate(for: connection) == nil }

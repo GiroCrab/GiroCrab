@@ -1410,8 +1410,37 @@ pub(crate) fn store_fetch_with_portal_context(
     vault: &Vault,
     kind: ConnectorKind,
     connection_id: i64,
+    data: FetchResult,
+    unkeyed_capture: bool,
+) -> CoreResult<SyncSummary> {
+    store_fetch_inner(vault, kind, connection_id, data, unkeyed_capture, None)
+}
+
+/// DAB browser captures are bound to the login incarnation established before
+/// the bank session started. Check it under the same vault lock as the write.
+pub(crate) fn store_dab_fetch(
+    vault: &Vault,
+    connection_id: i64,
+    incarnation: i64,
+    data: FetchResult,
+) -> CoreResult<SyncSummary> {
+    store_fetch_inner(
+        vault,
+        ConnectorKind::Dab,
+        connection_id,
+        data,
+        false,
+        Some(incarnation),
+    )
+}
+
+fn store_fetch_inner(
+    vault: &Vault,
+    kind: ConnectorKind,
+    connection_id: i64,
     mut data: FetchResult,
     unkeyed_capture: bool,
+    dab_incarnation: Option<i64>,
 ) -> CoreResult<SyncSummary> {
     {
         let db = vault.db()?;
@@ -1426,6 +1455,12 @@ pub(crate) fn store_fetch_with_portal_context(
             super::document_matching::warm_open_pdf_cache(&db, connection_id, &rules)?;
         }
         let tx = db.unchecked_transaction()?;
+        if kind == ConnectorKind::Dab {
+            let incarnation = dab_incarnation.ok_or_else(super::dab::invalid)?;
+            if !super::dab::live_incarnation(&tx, connection_id, incarnation)? {
+                return Err(super::dab::invalid());
+            }
+        }
         let active = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL)",
             [connection_id],

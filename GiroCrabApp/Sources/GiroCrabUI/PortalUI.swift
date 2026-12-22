@@ -317,6 +317,7 @@ extension AppModel {
     /// A call during a run only asks it for another pass.
     func removeDeletedPortalStores(
         removePortalStore: @MainActor (UUID) async -> Bool = removePortalDataStore,
+        migrateDABQueue: @escaping @Sendable (Vault) throws -> Void = { try $0.migrateDabCleanupQueue() },
         removeDABKeychain: @MainActor (UUID) async -> Bool = { id in
             #if os(macOS)
             do { try await Task.detached { try DABSecrets.delete(id) }.value; return true }
@@ -335,14 +336,19 @@ extension AppModel {
         repeat {
             Self.portalCleanupAgain = false
             guard let pin = pinVault() else { return }
+            let acknowledgePortal: Bool
             #if os(macOS)
             // Older experimental builds queued DAB Keychain UUIDs in the
             // common list. Preserve those obligations once, separately from
             // the WebKit acknowledgement; subsequent deletions are typed in core.
-            do { try await pin.run { try $0.migrateDabCleanupQueue() } }
-            catch { return }
+            do { try await pin.run(migrateDABQueue); acknowledgePortal = true }
+            catch { acknowledgePortal = false }
+            #else
+            acknowledgePortal = true
             #endif
-            await removeListedStores(dabKeychain: false, pin: pin, remove: removePortalStore)
+            // On migration failure still remove WebKit data, but keep the
+            // legacy list until any DAB obligations can be classified safely.
+            await removeListedStores(dabKeychain: false, pin: pin, acknowledge: acknowledgePortal, remove: removePortalStore)
             #if os(macOS)
             // A Keychain failure retains only the Keychain obligation, never
             // a previously completed WebKit cleanup or a non-DAB login.
@@ -353,7 +359,7 @@ extension AppModel {
 
     /// Remove completed entries from just this list. Entries still in use,
     /// failures and identifiers listed meanwhile stay for the next pass.
-    private func removeListedStores(dabKeychain: Bool, pin: VaultPin, remove: @MainActor (UUID) async -> Bool) async {
+    private func removeListedStores(dabKeychain: Bool, pin: VaultPin, acknowledge: Bool = true, remove: @MainActor (UUID) async -> Bool) async {
         let key = dabKeychain ? Self.removedDABKeychainsKey : Self.removedPortalStoresKey
         guard let listed = try? await pin.run({ try $0.getSetting(key: key) }) else { return }
         var done: [String] = []
@@ -361,7 +367,7 @@ extension AppModel {
             if let uuid = UUID(uuidString: id), !(await remove(uuid)) { continue }
             done.append(id)
         }
-        guard !done.isEmpty else { return }
+        guard acknowledge, !done.isEmpty else { return }
         _ = try? await pin.run { [done] v in
             try v.acknowledgeRemovedPortalStores(dabKeychain: dabKeychain, removed: done)
         }

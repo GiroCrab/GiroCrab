@@ -409,11 +409,15 @@ final class DABImportTests: XCTestCase {
             return errSecSuccess
         })
         let testID = UUID()
+        XCTAssertThrowsError(try DABSecrets.save(DABAccess(access: "demo", identifier: "synthetic"), testID, using: fake, whileMapped: { false }))
+        XCTAssertTrue(fakeStore.isEmpty)
         try DABSecrets.save(DABAccess(access:"demo",identifier:"synthetic"),testID,using:fake)
         let local = try DABSecrets.read(testID,using:fake)
         let other = try DABSecrets.read(UUID(),using:fake)
         XCTAssertTrue(local?.access=="demo" && local?.identifier=="synthetic" && other==nil)
         let first = try XCTUnwrap(local)
+        XCTAssertThrowsError(try DABSecrets.reserveAttempt(first, testID, using: fake, whileMapped: { false }))
+        XCTAssertEqual(try DABSecrets.read(testID, using: fake), first)
         var broken = fake
         broken.update = { _, _ in errSecAuthFailed }
         XCTAssertThrowsError(try DABSecrets.reserveAttempt(first, testID, using: broken))
@@ -425,6 +429,7 @@ final class DABImportTests: XCTestCase {
         try DABSecrets.save(first, testID, using: fake)
         XCTAssertEqual(try DABSecrets.read(testID, using: fake), first)
         try DABSecrets.delete(testID,using:fake)
+        XCTAssertThrowsError(try DABSecrets.save(first, testID, using: fake, whileMapped: { false }))
         XCTAssertTrue(fakeStore.isEmpty)
     }
 

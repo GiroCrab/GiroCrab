@@ -61,6 +61,26 @@ final class PortalStoreCleanupTests: XCTestCase {
         XCTAssertEqual(left, [nil, nil])
     }
 
+    func testMigrationFailureStillRemovesWebKitStore() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let legacy = UUID(), portal = AppModel.removedPortalStoresKey
+        let migration = AppModel.migratedDABCleanupKey
+        _ = try await model.vaultOffMain { vault in
+            try vault.setSetting(key: migration, value: "")
+            try vault.setSetting(key: portal, value: legacy.uuidString)
+        }
+        var attempts: [UUID] = []
+        await model.removeDeletedPortalStores(removePortalStore: { id in
+            attempts.append(id); return true
+        }, migrateDABQueue: { _ in throw CancellationError() }, removeDABKeychain: { _ in true })
+        XCTAssertEqual(attempts, [legacy])
+        let retained = try await model.vaultOffMain { try $0.getSetting(key: portal) }
+        XCTAssertEqual(try XCTUnwrap(retained), legacy.uuidString)
+        await model.removeDeletedPortalStores(removePortalStore: { _ in true }, removeDABKeychain: { _ in true })
+        let left = try await model.vaultOffMain { try $0.getSetting(key: portal) }
+        XCTAssertNil(try XCTUnwrap(left))
+    }
+
     func testLegacyCleanupPreservesPendingKeychainWork() async throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let legacy = UUID()
