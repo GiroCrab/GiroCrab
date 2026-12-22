@@ -134,7 +134,7 @@ fn all_booked(v: &Vault) -> std::collections::HashSet<i64> {
 /// holds the vault lock, so `all_booked` must not run while its guard is alive.
 fn settle(v: &Vault, account: i64) {
     let fetched = all_booked(v);
-    super::drop_booked(&v.db().unwrap(), account, &fetched).unwrap();
+    super::drop_booked(&v.db().unwrap(), account, &fetched, &Default::default()).unwrap();
 }
 
 fn book(v: &Vault, acc: i64, ext: &str, date: &str, cents: i64, iban: &str) {
@@ -265,10 +265,16 @@ fn one_booking_does_not_settle_a_second_order_in_a_later_fetch() {
         .unwrap();
     book(&v, a, "x1", "2999-01-10", -700, "DE89370400440532013000");
     let fetched = all_booked(&v);
-    super::drop_booked(&v.db().unwrap(), a, &fetched).unwrap();
+    super::drop_booked(&v.db().unwrap(), a, &fetched, &Default::default()).unwrap();
     assert_eq!(v.count_planned_payments().unwrap(), 1);
     // the next fetch inserts no new booking
-    super::drop_booked(&v.db().unwrap(), a, &Default::default()).unwrap();
+    super::drop_booked(
+        &v.db().unwrap(),
+        a,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(v.count_planned_payments().unwrap(), 1);
 }
 
