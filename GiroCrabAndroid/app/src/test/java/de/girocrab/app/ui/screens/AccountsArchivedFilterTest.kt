@@ -104,6 +104,17 @@ class AccountsArchivedFilterTest {
     }
 
     @Test
+    fun groupBalanceCurrencyNormalizesBlankLegacyCurrencyToEur() {
+        val blankAndEur = listOf(
+            account("a1", fintsGroup.id, currency = ""),
+            account("a2", fintsGroup.id, currency = "EUR"),
+        )
+        assertEquals("EUR", groupBalanceCurrency(blankAndEur))
+        assertEquals("EUR", groupBalanceCurrency(listOf(account("a3", fintsGroup.id, currency = "  "))))
+        assertEquals(null, groupBalanceCurrency(blankAndEur + account("a4", fintsGroup.id, currency = "USD")))
+    }
+
+    @Test
     fun canSyncAccountReturnsFalseForArchivedAndNonSyncableGroups() {
         val active = account("a1", fintsGroup.id, archived = false)
         val archived = account("a2", fintsGroup.id, archived = true)

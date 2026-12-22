@@ -233,9 +233,9 @@ fun groupBalanceCents(accounts: List<Account>): Long =
 
 /** Currency of a group header total, or null when active accounts mix currencies (no fake EUR sum). */
 fun groupBalanceCurrency(accounts: List<Account>): String? {
-    val active = accounts.filterNot { it.archived }
-    val currency = active.firstOrNull()?.currency ?: return null
-    return if (active.all { it.currency == currency }) currency else null
+    val currencies = accounts.filterNot { it.archived }.map { it.currency.ifBlank { "EUR" } }
+    val currency = currencies.firstOrNull() ?: return null
+    return if (currencies.all { it == currency }) currency else null
 }
 
 /** Whether the per-account Sync action is available for [account] in [group]. */
