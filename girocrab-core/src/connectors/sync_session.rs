@@ -109,6 +109,8 @@ struct Fetching {
     open: Option<oneshot::Sender<PromptAnswer>>,
     connection_id: i64,
     only_account: Option<String>,
+    /// Setting key of the TAN device name this fetch sends, if the user entered one.
+    tan_medium: Option<String>,
 }
 
 enum State {
@@ -260,6 +262,8 @@ impl SyncSession {
             ctx.prompt = Some(prompt);
         }
         let (connection_id, only_account) = (ctx.connection_id, ctx.only_account.clone());
+        let tan_medium =
+            Some(fints::tan_medium_key(connection_id)).filter(|k| ctx.settings.contains_key(k));
         let kind = self.kind;
         let run: FetchRun = Box::pin(async move {
             crate::depot_debug::log(&format!("sync advance: Ready, calling fetch for {kind:?}"));
@@ -278,7 +282,19 @@ impl SyncSession {
             open: None,
             connection_id,
             only_account,
+            tan_medium,
         }
+    }
+
+    /// The state just stored holds the TAN device name the fetch started with: gone again if
+    /// the user emptied the field meanwhile (#3714).
+    fn forget_tan_medium_emptied_meanwhile(&self, key: Option<&str>) -> CoreResult<()> {
+        let Some(key) = key else { return Ok(()) };
+        let db = self.vault.db()?;
+        if Vault::setting_inner(&db, key)?.is_none() {
+            fints::forget_emptied_tan_medium(&db, key)?;
+        }
+        Ok(())
     }
 
     /// Drives the fetch until it asks the user or ends; stores its result
@@ -332,6 +348,9 @@ impl SyncSession {
                                      WHERE id = ?2 AND deleted_ms IS NULL",
                                     rusqlite::params![state, f.connection_id],
                                 );
+                                drop(db);
+                                let _ = self
+                                    .forget_tan_medium_emptied_meanwhile(f.tan_medium.as_deref());
                             }
                             return Err(e);
                         }
@@ -340,6 +359,7 @@ impl SyncSession {
                         data.keep_only(only);
                     }
                     let summary = store_fetch(&self.vault, self.kind, f.connection_id, data)?;
+                    self.forget_tan_medium_emptied_meanwhile(f.tan_medium.as_deref())?;
                     // Done once stored, also with warnings (an account that failed, a list cut
                     // at its page limit): kept, every sync would ask for the whole period again,
                     // and for a TAN, without ever finishing. The warnings say what is missing;

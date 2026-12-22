@@ -69,6 +69,7 @@ use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use base64::Engine;
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
 use self::accounts::{account_label, kind_from_code};
@@ -120,6 +121,40 @@ pub(crate) fn forget_system_ids(db: &rusqlite::Connection, connector: &str) -> C
         }
     }
     Ok(())
+}
+
+const TAN_MEDIUM_PREFIX: &str = "fints.tan_medium.";
+
+/// Setting with the name of the TAN device the user entered for a login; empty = none.
+pub(crate) fn tan_medium_key(connection_id: i64) -> String {
+    format!("{TAN_MEDIUM_PREFIX}{connection_id}")
+}
+
+/// The user emptied the setting `key`. If it is a TAN device name, it also leaves the login's
+/// state: a fetch copies it there, so it would still be sent (#3714).
+pub(crate) fn forget_emptied_tan_medium(db: &rusqlite::Connection, key: &str) -> CoreResult<()> {
+    let Some(id) = key
+        .strip_prefix(TAN_MEDIUM_PREFIX)
+        .and_then(|id| id.parse::<i64>().ok())
+    else {
+        return Ok(());
+    };
+    let state: Option<SecretJson> = db
+        .query_row(
+            "SELECT state_json FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    // a login that never fetched has no FinTS state yet
+    let Some(mut st) = state.and_then(|s| s.decode::<FinTsState>().ok()) else {
+        return Ok(());
+    };
+    if st.tan_medium.is_empty() {
+        return Ok(());
+    }
+    st.tan_medium.clear();
+    crate::vault::connections::store_state(db, id, &SecretJson::encode(&st)?)
 }
 
 /// Persisted between syncs (in bank_connections.state_json).
@@ -703,7 +738,7 @@ impl BankConnector for FinTsConnector {
             self.st.sec_func = "999".into();
         }
         self.tan_medium_override = ctx
-            .setting_or(&format!("fints.tan_medium.{}", ctx.connection_id), "")
+            .setting_or(&tan_medium_key(ctx.connection_id), "")
             .trim()
             .to_string();
         if !self.tan_medium_override.is_empty() {
