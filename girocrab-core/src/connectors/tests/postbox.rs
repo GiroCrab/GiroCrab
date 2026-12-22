@@ -38,6 +38,7 @@ fn doc(account_ref: &str, id: &str) -> RemoteDocument {
         bytes: b"%PDF-1.4 test".to_vec(),
         source_url: format!("comdirect:postbox:{id}"),
         date: "2026-11-10".into(),
+        delivered: String::new(),
     }
 }
 
@@ -453,4 +454,42 @@ fn ffb_postfach_documents_in_the_vault_are_known_by_id() {
     // documents of another login do not count
     let other = connection(&v, "ffb");
     assert!(newest(other).is_empty());
+}
+
+/// The date in the title dates the document, the day of delivery decides whether it is unread: a
+/// statement as of two months ago that comdirect delivers today is new.
+#[test]
+fn a_document_delivered_today_is_unread_whatever_date_its_title_names() {
+    let (_dir, v) = vault("girocrab-postbox-unread");
+    let c = connection(&v, "fints:20041155");
+    let ago = |n| crate::dates::today() - crate::dates::days(n);
+    let entry = |id: &str, reported: jiff::civil::Date, delivered: jiff::civil::Date| {
+        let title = format!("Ertragsaufstellung per {}", reported.strftime("%d.%m.%Y"));
+        let mut d = crate::connectors::comdirect::postbox_stub(&serde_json::json!({
+            "documentId": id, "name": title, "dateCreation": format!("{delivered}T08:00:00+01:00"),
+        }))
+        .unwrap();
+        d.bytes = format!("%PDF-1.4 {id}").into_bytes();
+        d
+    };
+    let data = FetchResult {
+        documents: vec![
+            entry("new", ago(60), ago(0)),
+            entry("old", ago(90), ago(60)),
+        ],
+        postbox_fetched: true,
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, c, data).unwrap();
+    let db = v.db().unwrap();
+    let stored = |id: &str| -> (String, bool) {
+        db.query_row(
+            "SELECT doc_date, seen_at IS NOT NULL FROM booking_documents WHERE source_url = ?1",
+            [format!("comdirect:postbox:{id}")],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(stored("new"), (ago(60).to_string(), false));
+    assert_eq!(stored("old"), (ago(90).to_string(), true));
 }

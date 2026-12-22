@@ -288,6 +288,7 @@ pub(crate) fn postbox_stub(d: &Value) -> Option<crate::documents::RemoteDocument
         bytes: Vec::new(),
         source_url: format!("comdirect:postbox:{id}"),
         date,
+        delivered: delivery_date(d),
     })
 }
 
