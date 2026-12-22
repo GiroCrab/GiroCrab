@@ -91,8 +91,8 @@ without repeating the detection logic, following the approach in
   If no rule matched and the booking remains uncategorized, say so.
 - **Why does it count this way?** Show the effective role and, when inherited, the
   category it came from. Identify the default `Consumption` role when no ancestor
-  supplies one. For an uncategorized booking, explain that the amount's sign decides.
-  During the transition, name the signal that decided instead, such as a keyword.
+  supplies one. For an uncategorized booking, explain that the amount's sign decides
+  or, during the transition, name the signal that decided, such as a keyword.
 
 For the €10 contribution above, the inspector could show “Your rule ‘Kaffeekasse’
 matched the recipient IBAN” and “Spending · Consumption inherited from Essen & Trinken”.
@@ -118,8 +118,8 @@ booking on another own account when opened. A stored pair could become outdated 
 every change or differ between devices.
 
 **Refunds.** The categories of a refund and its purchase must match before a new link is
-created. For split bookings this applies to the linked parts. If they differ or both are
-missing, GiroCrab asks the user to choose one category for both. If the user declines, it
+created. For split bookings this applies to the linked parts. If they differ or at least
+one is missing, GiroCrab asks the user to choose one category for both. If the user declines, it
 creates no link. The link itself still changes no amounts, categories or balances, as
 decided in [ADR 0004](0004-refund-links.md).
 
