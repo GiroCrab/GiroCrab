@@ -17,7 +17,7 @@ der Pflicht-Dialog für den Tresor-Schlüssel samt Wiederherstellung (#3465) und
 Kategorie-Wahl auf Splitbuchungen (#3471) auf `main`. Auf diesem #3148-Stand ruft Android
 **67** Kernmethoden über die Reflection-Schicht auf (plus die typisierten
 Transfer-/Sync-Sessions); die Apple-App nutzt **204** verschiedene `vault.*`-Methoden. Der
-Kern hat **144** `#[uniffi::export]`-Attribute; die instrumentierten Tests zählen **305**
+Kern hat **144** `#[uniffi::export]`-Attribute; die instrumentierten Tests zählen **314**
 Fälle. Der PR **#3469** (Tag-Summen aus dem Kern) ist noch offen; `main` hat die
 Tag-Spalten weiterhin aus Kotlin.
 
@@ -64,10 +64,12 @@ lesend — und zeigt acht Compose-Oberflächen (sieben Screens plus Buchungsdeta
   Sicherheitsentscheidung (#3032) entsperren könnte. Dazu die
   Lückenblöcke 4.1–4.8 gegen iOS (Dokumente, Kontenpflege, Gruppen, Zahlungsarten, tiefere
   Buchungs-/Tag-/Depotpflege), manuelle Buchungen/Ankündigungen, 3.3 Cursor-Paging und der
-  Rest von 3.4 (Tag-Summen in #3469, KPI-Auswahl-UI für `booking_kpi_shares`) sowie das Lesen des
+  Rest von 3.4 (Tag-Summen in #3469) sowie das Lesen des
   Snapshots außerhalb des Main-Threads. Budgetfortschritt (`list_category_budget_progress`,
   bewusst tresorweit wie in iOS) und die `booking_kpi_shares`-Lesebrücke sind auf dem #3148-Zweig
-  angebunden. Der Gesamtvergleich steht unten unter „Funktionelle Lücken gegen iOS".
+  angebunden; die Mehrfachauswahl ist als Long-Press in der Buchungsliste verdrahtet und zeigt
+  die KPI-Summen je Währung in einer Bottom-Leiste. Der Gesamtvergleich steht unten unter
+  „Funktionelle Lücken gegen iOS".
 - **Alpha.** Debug-APK als CI-Artefakt; die Release-APK baut derselbe Job nur als
   R8-Smoke-Test und lädt sie nicht hoch. Instrumentierte Tests im Job `android-instrumented`. Das Alpha-Label und der Alpha-Hinweis im README bleiben, bis Android Feature-Parität mit iOS hat (Lückenblöcke 4.1–4.8, Tracking-Issue #1431).
 
@@ -215,7 +217,7 @@ dieses Stands („YES" heißt: in Android vorhanden):
 | 4.7 Depot in die Tiefe | offen |
 | 4.8 Sonstiges | offen — Händler-Historie, Sync-Log, Ankündigungen, Import/Export, Merge, Sprachwahl |
 | 3.3 Cursor-Paging | offen — Kern hat keinen Cursor |
-| 3.4 Analyse-Summen | teilweise — `cashflowByPeriod`, `listCategoriesFilteredAmount`, `setCategoryBudget`, `replaceSplitWithCategory`, `selectionFlow`, `listCategoryBudgetProgress` und `bookingKpiShares` angebunden (das `shown_cents`-Feld auf `main`; die kategoriegefilterte Kern-Query für das Badge fehlt noch); Tag-Summen #3469 offen; KPI-Auswahl-UI offen |
+| 3.4 Analyse-Summen | teilweise — `cashflowByPeriod`, `listCategoriesFilteredAmount`, `setCategoryBudget`, `replaceSplitWithCategory`, `selectionFlow`, `listCategoryBudgetProgress` und `bookingKpiShares` angebunden (das `shown_cents`-Feld auf `main`; die kategoriegefilterte Kern-Query für das Badge fehlt noch); Tag-Summen #3469 offen; KPI-Mehrfachauswahl samt Summenleiste umgesetzt (Long-Press, je Währung getrennt, `amountCents`-Vertrag) |
 
 Jeder Block ist ein eigener PR mit CI-Beleg; die Reihenfolge ist Nutzen je Aufwand.
 
@@ -285,8 +287,12 @@ kommen über `selection_flow`; der Budgetfortschritt läuft über
 - **`booking_kpi_shares`:** Der Kern liefert die Anteile einer Buchungsauswahl je Währung und
   nach Kategorierolle. Android hat dafür die `OwnVault`-Methode `bookingKpiShares`, den
   App-Typ `CoreKpiShare`/`SelectionKpi` und den ID-Loader `loadSelectionKpi` mit
-  Generations-/Tresor-Guard. Eine Mehrfachauswahl gibt es auf Android noch nicht
-  (`BookingStreamScreen.kt` kennt nur `expandedId`); die Auswahl-UI folgt in einem eigenen PR.
+  Generations-/Tresor-Guard. Die Mehrfachauswahl liegt im `AppViewModel` (`selectedBookingIds`,
+  `toggleBookingSelection`/`selectBooking`/`clearSelection`); die Leiste (`SelectionSummaryBar`)
+  zeigt die Summen je Währung und nur bei vollständigen Shares Einnahmen/Ausgaben, sonst bleibt
+  der Fluss `null`. Long-Press ist der Android-Einstieg, Filter-/Such-/Scope-/Moduswechsel leeren
+  die Auswahl, und die Leiste summiert bewusst `amountCents` (wie iOS). Print/Export gibt es auf
+  Android weiterhin nicht.
 Vorher-Fassung des Plans: iOS rechnet die Summen
 ebenfalls teils selbst — Android liegt bei Umbuchungen/Rollen/Splits aber daneben, der Schritt ist
 also nicht Stilkorrektur, sondern falsche Zahlen.
@@ -410,11 +416,11 @@ vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen,
 6. **Rest der Analysesummen (3.4, #3148).** `cashflow_by_period`,
    `list_categories_filtered_amount`, `set_category_budget`, `replace_split_with_category`,
    `selection_flow`, `list_category_budget_progress` (tresorweit wie iOS, kein Kern-Change) und
-   `booking_kpi_shares` (Lesebrücke plus ID-Loader) sind auf dem #3148-Stand angebunden;
-   Tag-Summen liegen in #3469 (offen, wie iOS Netto aus `tag_totals`). Es fehlen noch die
-   kategoriegefilterte Kern-Query für das Split-Badge und die Auswahl-UI für `booking_kpi_shares`
-   — Android hat heute keine Mehrfachauswahl. Der Demo-Modus behält seine eigene Rechnung
-   (kein `Vault`-Handle). Details unter „Funktionelle Lücken gegen iOS" › 3.4.
+   `booking_kpi_shares` (Lesebrücke, ID-Loader und Mehrfachauswahl-UI) sind auf dem #3148-Zweig
+   angebunden; Tag-Summen liegen in #3469 (offen, wie iOS Netto aus `tag_totals`). Es fehlen noch
+   die kategoriegefilterte Kern-Query für das Split-Badge; die Auswahl-UI ist mit Long-Press und
+   Bottom-Leiste umgesetzt (bewusster `amountCents`-Vertrag, kein Print/Export). Der Demo-Modus
+   behält seine eigene Rechnung (kein `Vault`-Handle). Details unter „Funktionelle Lücken gegen iOS" › 3.4.
 7. **Snapshot-Lesen aus dem Hintergrund (technische Lücke).** `snapshot()` läuft noch im
    Main-Thread; der eigene Schritt muss die Zustellung mitbauen (Dispatcher-Wechsel, kein
    Feature).
@@ -449,7 +455,7 @@ names = re.findall(r'\bcall(?:With|NoArgs)?\(\s*"([A-Za-z0-9_]+)"', s)
 print(len(set(names)))
 EOF
 
-# 305 instrumentierte Tests
+# 314 instrumentierte Tests
 git grep -hE '^[[:space:]]*@Test\b' "$rev" -- GiroCrabAndroid/app/src/androidTest | wc -l
 ```
 

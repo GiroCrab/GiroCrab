@@ -13,6 +13,7 @@ accounts (kind = 'brokerage')
   └── depot_values             Wert des Depots je Tag und Quelle (abgeleitet)
 
 security_classifications       Nutzerwahl je Wertpapier (security_key), unabhängig vom Konto
+security_symbols               Tickersymbol je ISIN (Schritt 76), unabhängig vom Konto
 ```
 
 Sachwerte (`kind` mit `assets::is_tangible`) haben ein eigenes Modell: `asset_items`, `asset_quantities`,
@@ -79,6 +80,15 @@ aktuelle Gesamtwert des Kontos. Die historischen Werte stehen getrennt davon in 
 | `holdings` | `connectors/persist.rs` (`store_fetch`), Datenbank-Importer (`importers/`) | Depotansicht, Vermögen, Klassifizierung |
 | `security_transactions` | `connectors/persist.rs` (`security_transactions::upsert` beim Abruf); ein Import schreibt keine Umsätze | Aktivitäten im Depot, Kennzahlen |
 | `security_classifications` | `set_asset_class_override`, `set_instrument_override` (Kontextmenü) | Zusammensetzung (`classified_assets`) |
+
+## Tickersymbole (`security_symbols`, Schritt 76)
+
+`security_symbols(isin, symbol, exchange, currency, source, changed_ms)`, Schlüssel `isin`: je Wertpapier ein Symbol, für
+alle Depots des Tresors. Ein Abruf ersetzt Positionen, diese Tabelle fasst er nicht an. Von Hand eingetragene Symbole haben
+`source = user`; `exchange` und `currency` bleiben dabei leer. Ein entferntes Symbol steht als leerer `symbol` in der Zeile,
+damit das Entfernen die anderen Geräte erreicht. Beim Abgleich gewinnt je ISIN die neuere Änderung (`changed_ms`); bei gleicher Zeitmarke entscheiden Symbol, Quelle, Börse
+und Währung (der größere Wert), ein Entfernen verliert also den Gleichstand.
+Pflege: „Stammdaten bearbeiten“; kein Netzzugriff. Sachwerte und direkt gehaltene Coins haben kein Symbol.
 
 ## Wertverlauf eines Depots (`depot_observations` → `depot_values`, Schritt 28)
 

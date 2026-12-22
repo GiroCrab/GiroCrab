@@ -34,6 +34,9 @@ tokio = { version = "1", features = ["rt"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico"] }
 
 [target.'cfg(windows)'.dependencies]
+# Test the same pipe and credentials as the adapter, without spawning a helper.
+girocrab-mcp = { path = "../girocrab-mcp" }
+girocrab-pipe = { path = "../girocrab-pipe" }
 keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
 rfd = { version = "0.18", default-features = false }
 # GiroCode image to the clipboard (PNG + DIB); already in the tree via Slint's arboard.

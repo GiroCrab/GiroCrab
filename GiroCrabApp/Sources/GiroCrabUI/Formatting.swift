@@ -179,7 +179,7 @@ enum Theme {
 /// Opaque surfaces of one `AppSurfaceStyle`.
 struct SurfacePalette {
     let row, rowAlternate, dayBand, sidebar, inspectorBackground: ThemeShade
-    /// Solid fill of a selected booking row; its text turns white (`BookingRow`).
+    /// Accent swatch in the mobile colour preview. Mac selections use `ListSelectionPalette`.
     let rowSelection: ThemeShade
 
     /// Surfaces text is drawn on, for the contrast audit.
@@ -790,7 +790,6 @@ extension FlowKind {
         case .consumption: return String(localized: "Konsum")
         case .income: return String(localized: "Einnahme")
         case .investment: return String(localized: "Investment")
-        case .perk: return String(localized: "Perk")
         case .transfer: return String(localized: "Umbuchung")
         case .loan: return String(localized: "Darlehen")
         }

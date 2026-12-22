@@ -141,9 +141,11 @@ fn shared_accounts_return_bank_credit_values_without_a_derived_fallback() {
     let hidden = account_id(&v, "Tagesgeld Plus");
     {
         let db = v.db().unwrap();
+        // 2100-01-01: later than the demo connection's sync (seeded at "now"), so the account's
+        // own fetch time is what `last_sync_unix` reports whatever day the test runs
         db.execute(
             "UPDATE accounts SET kind='credit_card', credit_limit_cents=750000,
-                    available_credit_cents=536987, last_fetch_unix=1797782400 WHERE id IN (?1,?2)",
+                    available_credit_cents=536987, last_fetch_unix=4102444800 WHERE id IN (?1,?2)",
             [shared, hidden],
         )
         .unwrap();
@@ -154,7 +156,7 @@ fn shared_accounts_return_bank_credit_values_without_a_derived_fallback() {
     assert_eq!(accounts[0]["id"], shared);
     assert_eq!(accounts[0]["credit_limit_cents"], 750000);
     assert_eq!(accounts[0]["available_credit_cents"], 536987);
-    assert_eq!(accounts[0]["last_sync_unix"], 1797782400);
+    assert_eq!(accounts[0]["last_sync_unix"], 4102444800i64);
     v.db()
         .unwrap()
         .execute(

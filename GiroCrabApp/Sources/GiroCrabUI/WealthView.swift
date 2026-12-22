@@ -1887,8 +1887,8 @@ struct WealthView: View {
                                 if row.classification.securityKey != nil {
                                     Button { editingClassification = ClassificationEditRequest(name: row.name, classification: row.classification) } label: {
                                         Image(systemName: "pencil")
-                                    }.buttonStyle(.borderless).help("Klassifizierung bearbeiten")
-                                        .accessibilityLabel("Klassifizierung bearbeiten")
+                                    }.buttonStyle(.borderless).help("Stammdaten bearbeiten")
+                                        .accessibilityLabel("Stammdaten bearbeiten")
                                 }
                             }
                         }

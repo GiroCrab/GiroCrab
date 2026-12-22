@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.CoreBuiltinMerchant
 import de.girocrab.app.security.CoreRecurringSeries
+import de.girocrab.app.security.CoreTagTotal
 import de.girocrab.app.security.ChallengeKind
 import de.girocrab.app.security.PayeeCheck
 import de.girocrab.app.security.TransferCancel
@@ -110,6 +111,8 @@ data class AppUiState(
     val scope: Scope = Scope.All,
     val search: String = "",
     val filter: BookingFilter = BookingFilter(),
+    /** Ausdrücklich gewählte Buchungs-Ids der Mehrfachauswahl (Long-Press in der Liste). */
+    val selectedBookingIds: Set<String> = emptySet(),
     val error: String? = null,
     /** Erfolgsmeldung (z. B. Korrekturbuchung), die nicht als Fehler gerendert wird. */
     val notice: String? = null,
@@ -228,7 +231,17 @@ data class AppUiState(
     val documentConnectionAccountIds: List<Long> = emptyList(),
     /** Wahr, solange die Kernabfrage für [flowTotals] läuft — kein dauerhaftes „Lädt …" nach Fehler. */
     val flowTotalsLoading: Boolean = false,
+    /**
+     * `shown_cents` der kategorie-/tag-gefilterten Kernabfrage je Buchungs-Id (#3148), solange
+     * ein solcher Filter aktiv ist; `null` = keine gefilterte Abfrage (dann gilt der Snapshot-Wert).
+     * Die Liste ersetzt damit den Betrag des tatsächlich gefilterten Splitteils, statt lokal zu raten.
+     */
+    val splitShownCents: Map<String, Long>? = null,
+    /** Kategorie-Vorschläge aus der Buchungshistorie (`suggest_categories`, #664), nach Buchungs-Id. */
+    val categorySuggestions: Map<String, BookingCategorySuggestion> = emptyMap(),
     val analyticsCashflow: List<PeriodCashflow> = emptyList(),
+    /** Tag-Summen aus dem Kern (`tag_totals`), inklusive Splitteilen und Erstattungsrollen. */
+    val analyticsTagTotals: List<CoreTagTotal> = emptyList(),
     /**
      * Die Kategoriebeträge der Auswertung über den Kern (`list_categories_filtered_amount`),
      * positiv und über den gewählten Zeitraum; die Zeile mit `id == ""` sind die unkategorisierten
@@ -294,6 +307,11 @@ data class AppUiState(
 ) {
     val demoActive get() = vaultState == VaultState.Demo
     val isUnlocked get() = vaultState != VaultState.Locked
+
+    /** Wahr, sobald mindestens eine Buchung ausgewählt ist. */
+    val selectionActive get() = selectedBookingIds.isNotEmpty()
+    /** Wie iOS `AppModel+Selection.isMultiSelection`: erst ab zwei ausgewählten Buchungen. */
+    val isMultiSelection get() = selectedBookingIds.size > 1
 
     val selectedAccountId get() = (scope as? Scope.OneAccount)?.accountId
 
@@ -418,8 +436,33 @@ class AppViewModel(
      * [MAX_RETAINED_PREVIEWS] bleiben liegen. Zugriff nur unter [recipientLock].
      */
     private val previewFiles = LinkedHashSet<File>()
+    /**
+     * Vorschauen, die an einen Viewer übergeben wurden. Solange eine Datei hier steht, darf die
+     * Verdichtung sie nicht löschen — der Viewer liest sie noch. Freigabe bei Rückkehr in den
+     * Vordergrund oder beim Bereinigen.
+     */
+    private val previewInUse = mutableSetOf<File>()
+    /**
+     * Zuletzt gesehener `cacheDir`. Nach einem Prozessneustart bleibt [previewDir] bis zur ersten
+     * Vorschau sonst leer, und Reste eines früheren Laufs würden beim Sperren nicht entfernt.
+     */
+    private var attachedCacheDir: File? = null
     /** Ordner der entschlüsselten Vorschauen, damit Sperren auch Reste eines früheren Laufs entfernt. */
     private var previewDir: File? = null
+    /**
+     * Zählt Bereinigungen der Vorschauen. Ein Schreibvorgang, der vor einer Bereinigung begann,
+     * darf danach keine Datei mehr anlegen (z. B. Datenschutzmodus während des Schreibens).
+     */
+    @Volatile private var previewGen = 0
+
+    /** Zählt die kategorie-/tag-gefilterten Kernabfragen für die Teilbetragsanzeige der Splitbuchung (#3148). */
+    @Volatile private var splitShownGen = 0
+    /** Die letzte Abfrage für die Split-Teile; Tests warten darauf statt zu schlafen (#3148). */
+    var splitShownLoad: Job? = null
+    @Volatile private var categorySuggestionsGen = 0
+    /** Laufende Kernabfrage für Kategorie-Vorschläge (#664); Tests warten darauf. */
+    var categorySuggestionsLoad: Job? = null
+        private set
     /** Die letzte Analyse-Ladung; Tests warten darauf, statt zu schlafen. */
     var analyticsLoad: Job? = null
         private set
@@ -505,6 +548,7 @@ class AppViewModel(
                 it.copy(
                     vaultState = VaultState.Own, vaultMayHoldRealData = true, loading = false,
                     data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", error = null,
+                    selectedBookingIds = emptySet(),
                     backgroundLocked = locked || it.backgroundLocked,
                     bankConnections = if (sameHandle) it.bankConnections else emptyList(),
                     offlineAccountIds = if (sameHandle) it.offlineAccountIds else emptySet(),
@@ -515,17 +559,24 @@ class AppViewModel(
                     // an, auch wenn Modus, Scope und Monate gleich bleiben.
                     analyticsEpoch = it.analyticsEpoch + 1,
                     analyticsLoading = false,
-                    analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
+                    analyticsCashflow = emptyList(), analyticsTagTotals = emptyList(), analyticsCategoryAmounts = emptyList(),
                     analyticsBudgetUsage = emptyMap(),
                     analyticsBudgetProgress = emptyList(),
                     selectionKpi = null,
                     flowTotals = null,
                     merchantHistory = null,
+                    splitShownCents = null,
+                    categorySuggestions = emptyMap(),
                 )
             }
+            // Die Übernahme leert die KPI-Auswahl; eine Antwort des alten Laufs darf sie danach
+            // nicht wieder füllen (auch wenn derselbe Handle erneut adoptiert wird).
+            ++selectionKpiGen
         }
         autoSyncStart()
         reloadFlowTotals()
+        reloadSplitShownCents()
+        reloadCategorySuggestions()
         loadKnownRecipients(vault)
         if (vault != null) reloadOfflineAccountIds(vault)
         else _state.update { it.copy(offlineAccountIds = emptySet()) }
@@ -583,14 +634,18 @@ class AppViewModel(
      * Ohne eigenen Tresor bleiben beide Listen leer und die Screens behalten ihren lokalen Fallback.
      */
     fun reloadAnalytics(months: Int) {
-        val vault = ownVault
-        // Demo behält `ownVault`, der Modus ist aber Demo (# CodeRabbit #3189 review).
-        if (vault == null || _state.value.vaultState != VaultState.Own) {
-            // Generationswechsel und Invalidierung unter demselben Halter wie Prüfung und
-            // Veröffentlichung (# CodeRabbit #3189 review): JEDER Generationswechsel passiert
-            // unter `recipientLock`, also kann ein alter Read entweder vollständig vorher
-            // publizieren oder wird an der Prüfung abgewiesen — nie danach.
-            synchronized(recipientLock) {
+        // Generation, Scope-Schlüssel, Zustands-Reset und Konto-Ids werden VOR dem Start der
+        // Coroutine unter `recipientLock` beansprucht. Zwei schnelle Aufrufe bekommen ihre
+        // Generation damit in Aufrufreihenfolge, auch wenn die IO-Arbeit in umgekehrter
+        // Reihenfolge läuft — sonst könnte der ältere zuletzt gewinnen.
+        val request = synchronized(recipientLock) {
+            val vault = ownVault
+            // Demo behält `ownVault`, der Modus ist aber Demo (# CodeRabbit #3189 review).
+            if (vault == null || _state.value.vaultState != VaultState.Own) {
+                // Generationswechsel und Invalidierung unter demselben Halter wie Prüfung und
+                // Veröffentlichung (# CodeRabbit #3189 review): JEDER Generationswechsel passiert
+                // unter `recipientLock`, also kann ein alter Read entweder vollständig vorher
+                // publizieren oder wird an der Prüfung abgewiesen — nie danach.
                 ++analyticsGen
                 val demoUsage =
                     if (_state.value.vaultState == VaultState.Demo) demoBudgetUsage(_state.value)
@@ -599,29 +654,30 @@ class AppViewModel(
                 _state.update {
                     it.copy(
                         analyticsMonths = months, analyticsLoading = false,
-                        analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
+                        analyticsCashflow = emptyList(), analyticsTagTotals = emptyList(), analyticsCategoryAmounts = emptyList(),
                         // Demo berechnet die Budgetnutzung lokal aus den Demobuchungen
                         // (# CodeRabbit #3189 review): die Kern-Queries laufen im Demo-Modus nicht.
                         analyticsBudgetUsage = demoUsage,
                         analyticsBudgetProgress = emptyList(),
                     )
                 }
-            }
-            return
-        }
-        analyticsLoad = viewModelScope.launch(ioDispatcher) {
-            // Generationswechsel + Invalidierung (Rahmenwechsel) unter `recipientLock`
-            // (# CodeRabbit #3189 review); `analyticsLoading` zeigt Ladezustand statt Nullen.
-            val generation = synchronized(recipientLock) {
-                val g = ++analyticsGen
-                val scopeKey = "$months|${_state.value.scopedAccountIds.joinToString(",")}"
+                null
+            } else {
+                // Generationswechsel + Invalidierung (Rahmenwechsel) unter `recipientLock`
+                // (# CodeRabbit #3189 review); `analyticsLoading` zeigt Ladezustand statt Nullen.
+                val generation = ++analyticsGen
+                val state = _state.value
+                val scopeKey = "$months|${state.scopedAccountIds.joinToString(",")}"
                 val staleScope = scopeKey != analyticsScopeKey
                 analyticsScopeKey = scopeKey
+                // Nicht-numerische Ids (Demo) fliegen raus statt zu crashen
+                // (# CodeRabbit #3189 review). Konto-Ids und Zustand kommen aus demselben Schnappschuss.
+                val accountIds = state.scopedAccountIds.mapNotNull(String::toLongOrNull)
                 _state.update {
                     if (staleScope) {
                         it.copy(
                             analyticsMonths = months, analyticsLoading = true,
-                            analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
+                            analyticsCashflow = emptyList(), analyticsTagTotals = emptyList(), analyticsCategoryAmounts = emptyList(),
                             analyticsBudgetUsage = emptyMap(),
                             analyticsBudgetProgress = emptyList(),
                         )
@@ -629,12 +685,15 @@ class AppViewModel(
                         it.copy(analyticsMonths = months, analyticsLoading = true)
                     }
                 }
-                g
+                AnalyticsLoad(vault, generation, accountIds)
             }
+        }
+        if (request == null) return
+        val vault = request.vault
+        val generation = request.generation
+        val accountIds = request.accountIds
+        analyticsLoad = viewModelScope.launch(ioDispatcher) {
             val outcome = try {
-                // Nicht-numerische Ids (Demo) fliegen raus statt zu crashen
-                // (# CodeRabbit #3189 review).
-                val accountIds = _state.value.scopedAccountIds.mapNotNull(String::toLongOrNull)
                 val today = java.time.LocalDate.now()
                 val periodStart = today.minusMonths((months - 1).toLong()).withDayOfMonth(1)
                 // `count` ist ein `Int` auf purpose: ein `u32`-Parameter erzeugt ein `int`, und
@@ -692,6 +751,11 @@ class AppViewModel(
                         cashflow.map { row -> PeriodCashflow(row.key, row.incomeCents, row.expenseCents) },
                         categoryAmounts,
                         budgetProgress,
+                        vault.tagTotals(
+                            from = periodStart.toString(),
+                            to = today.withDayOfMonth(today.lengthOfMonth()).toString(),
+                            accountIds = accountIds,
+                        ),
                     ),
                 )
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -711,6 +775,7 @@ class AppViewModel(
                         _state.update {
                             it.copy(
                                 analyticsCashflow = r.cashflow,
+                                analyticsTagTotals = r.tagTotals,
                                 analyticsCategoryAmounts = r.categories,
                                 analyticsBudgetUsage = emptyMap(),
                                 analyticsBudgetProgress = r.budgetProgress,
@@ -724,6 +789,7 @@ class AppViewModel(
                         _state.update {
                             it.copy(
                                 analyticsCashflow = emptyList(),
+                                analyticsTagTotals = emptyList(),
                                 analyticsCategoryAmounts = emptyList(),
                                 analyticsBudgetUsage = emptyMap(),
                                 analyticsBudgetProgress = emptyList(),
@@ -762,6 +828,14 @@ class AppViewModel(
         val cashflow: List<PeriodCashflow>,
         val categories: List<CategoryAmount>,
         val budgetProgress: List<CoreCategoryBudgetProgress>,
+        val tagTotals: List<CoreTagTotal>,
+    )
+
+    /** Was ein Analytics-Aufruf beim Beanspruchen der Generation festgehalten hat. */
+    private class AnalyticsLoad(
+        val vault: OwnVault,
+        val generation: Int,
+        val accountIds: List<Long>,
     )
 
     private fun categoryAmount(row: CoreCategory): CategoryAmount =
@@ -805,7 +879,13 @@ class AppViewModel(
                 ++merchantHistoryGen
                 ++documentsGen
                 clearPreviewFilesLocked()
+                ++splitShownGen
+                // Ein echter Moduswechsel leert `selectionKpi`; eine späte KPI-Antwort darf nach
+                // Demo → Own nicht wieder auftauchen.
+                ++selectionKpiGen
+                ++categorySuggestionsGen
             }
+            val demoSuggestions = if (discard) emptyMap() else computeDemoCategorySuggestions(demo.bookings)
             _state.update {
                 if (discard) it.copy(loading = false)
                 else it.copy(
@@ -833,13 +913,16 @@ class AppViewModel(
                     // (# CodeRabbit #3189 review).
                     analyticsEpoch = it.analyticsEpoch + 1,
                     analyticsLoading = false,
-                    analyticsCashflow = emptyList(), analyticsCategoryAmounts = emptyList(),
+                    analyticsCashflow = emptyList(), analyticsTagTotals = emptyList(), analyticsCategoryAmounts = emptyList(),
                     analyticsBudgetUsage = emptyMap(),
                     analyticsBudgetProgress = emptyList(),
                     selectionKpi = null,
                     flowTotals = null, flowTotalsLoading = false,
                     merchantHistory = null,
+                    splitShownCents = null,
+                    categorySuggestions = demoSuggestions,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
+                    selectedBookingIds = emptySet(),
                 )
             }
         }
@@ -881,6 +964,12 @@ class AppViewModel(
 
     /** Rückkehr in den Vordergrund: nur nach abgelaufener Frist sperrt [lockForBackground]. */
     fun appCameToForeground(nowMs: Long) {
+        // Der externe Viewer ist zu (oder die App ist wieder da): seine Vorschau darf verdichtet
+        // werden. In Nutzung gebliebene Dateien werden erst jetzt zum Löschen freigegeben.
+        synchronized(recipientLock) {
+            previewInUse.clear()
+            trimPreviewFilesLocked()
+        }
         val since = backgroundedAtMs ?: return
         backgroundedAtMs = null
         if (nowMs - since >= backgroundLockGraceMs) lockForBackground()
@@ -922,13 +1011,17 @@ class AppViewModel(
         // Unter demselben Halter wie der Lesevorgang (#2536 review), damit ein spätes Ergebnis die
         // gesperrte Liste nicht wieder füllt.
         synchronized(recipientLock) {
+            ++splitShownGen
             closeOwnVault()
             ownSnapshot = null
             pendingBackgroundLock = false
             backgroundedAtMs = null
+            // Der Zustandsreset leert `selectionKpi`; die Generation muss mitziehen, damit eine
+            // Antwort des geschlossenen Handles nicht in den nächsten Zustand routing.
+            ++selectionKpiGen
             // Die Build-Eigenschaft hängt nicht am Tresor: gesperrt bleibt der Status, sonst
             // zeigen Einstellungen und Bank-Dialog nach dem Sperren eine falsche Warnung.
-            _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData, fintsBuiltinAvailable = it.fintsBuiltinAvailable) }
+            _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData, fintsBuiltinAvailable = it.fintsBuiltinAvailable, selectedBookingIds = emptySet()) }
         }
     }
 
@@ -1180,33 +1273,97 @@ class AppViewModel(
         // Datenschutzmodus an: bereits entschlüsselte Vorschauen verlassen den Cache.
         if (next) synchronized(recipientLock) { clearPreviewFilesLocked() }
     }
-    fun setSearch(text: String) = _state.update { it.copy(search = text) }
+
+    fun setSearch(text: String) {
+        _state.update { it.copy(search = text, selectedBookingIds = emptySet()) }
+        refreshSelectionKpi()
+    }
+
     fun setRecoveryKey(key: String?) = _state.update { it.copy(recoveryKey = key) }
 
     /** Wie iOS: selection_flow hängt an Konten und Zeitraum, nicht an der lokalen Suche. */
     fun setFilter(filter: BookingFilter) {
-        _state.update { it.copy(filter = filter) }
+        _state.update { it.copy(filter = filter, selectedBookingIds = emptySet()) }
+        refreshSelectionKpi()
         reloadFlowTotals()
+        reloadSplitShownCents()
     }
 
     fun resetFilter() {
-        _state.update { it.copy(filter = BookingFilter(), search = "") }
+        _state.update { it.copy(filter = BookingFilter(), search = "", selectedBookingIds = emptySet()) }
+        refreshSelectionKpi()
         reloadFlowTotals()
+        reloadSplitShownCents()
     }
 
     fun selectAll() {
-        _state.update { it.copy(scope = Scope.All) }
+        _state.update { it.copy(scope = Scope.All, selectedBookingIds = emptySet()) }
+        refreshSelectionKpi()
         reloadFlowTotals()
+        reloadSplitShownCents()
     }
 
     fun selectGroup(groupId: String) {
-        _state.update { it.copy(scope = Scope.Group(groupId)) }
+        _state.update { it.copy(scope = Scope.Group(groupId), selectedBookingIds = emptySet()) }
+        refreshSelectionKpi()
         reloadFlowTotals()
+        reloadSplitShownCents()
     }
 
     fun selectAccount(accountId: String) {
-        _state.update { it.copy(scope = Scope.OneAccount(accountId)) }
+        _state.update { it.copy(scope = Scope.OneAccount(accountId), selectedBookingIds = emptySet()) }
+        refreshSelectionKpi()
         reloadFlowTotals()
+        reloadSplitShownCents()
+    }
+
+    /** Long-Press/erkannter Tap: die Buchung kommt zur Auswahl hinzu oder fällt heraus. */
+    fun toggleBookingSelection(id: String) {
+        _state.update { s ->
+            val next = if (id in s.selectedBookingIds) s.selectedBookingIds - id else s.selectedBookingIds + id
+            s.copy(selectedBookingIds = next)
+        }
+        refreshSelectionKpi()
+    }
+
+    /** Auswahl auf genau diese Buchung setzen (iOS `selectBooking`). */
+    fun selectBooking(id: String) {
+        _state.update { it.copy(selectedBookingIds = setOf(id)) }
+        refreshSelectionKpi()
+    }
+
+    fun clearSelection() {
+        _state.update { it.copy(selectedBookingIds = emptySet()) }
+        refreshSelectionKpi()
+    }
+
+    /**
+     * Fragt die KPI-Anteile genau für die aktuelle Auswahl an: nur numerische Kern-Ids im
+     * eigenen Tresor, sortiert und dedupliziert; in Demo/Lock oder bei einer Nicht-Kern-Id
+     * wird der Kern nicht gefragt und der Zustand geleert.
+     */
+    private fun refreshSelectionKpi() {
+        val s = _state.value
+        val wanted = s.selectedBookingIds
+        val numeric = wanted.map { it.toLongOrNull() }
+        val ids = if (s.vaultState == VaultState.Own && wanted.isNotEmpty() && numeric.all { it != null }) {
+            numeric.filterNotNull().toSortedSet().toList()
+        } else {
+            emptyList()
+        }
+        loadSelectionKpi(ids)
+    }
+
+    /** Verschwundene Buchungen fallen aus Auswahl und KPI-Shares; nach Reloads/Edits. */
+    private fun pruneSelection() {
+        val s = _state.value
+        if (s.selectedBookingIds.isEmpty()) return
+        val alive = s.data.bookings.mapTo(HashSet()) { it.id }
+        val kept = s.selectedBookingIds.filterTo(LinkedHashSet()) { it in alive }
+        if (kept != s.selectedBookingIds) {
+            _state.update { it.copy(selectedBookingIds = kept) }
+        }
+        refreshSelectionKpi()
     }
 
     /**
@@ -1622,6 +1779,9 @@ class AppViewModel(
         }
         val vault = ownVault
         if (vault == null || state.vaultState != VaultState.Own) return null
+        // Generation beim Start: eine Bereinigung während des Schreibens (z. B. Datenschutzmodus
+        // an und wieder aus) macht diesen Lauf ungültig, auch wenn der Zustand danach wieder passt.
+        val genAtStart = synchronized(recipientLock) { previewGen }
         val job = viewModelScope.launch {
             var produced: File? = null
             val stored = try {
@@ -1629,14 +1789,25 @@ class AppViewModel(
                     val bytes = vault.getDocumentBytes(doc.id)
                     if (bytes.isEmpty()) return@withContext null
                     val dir = File(app.cacheDir, "documents").apply { mkdirs() }
-                    synchronized(recipientLock) { previewDir = dir }
+                    synchronized(recipientLock) {
+                        attachedCacheDir = app.cacheDir
+                        previewDir = dir
+                    }
                     val rawName = doc.fileName.ifBlank { "beleg-${doc.id}" }
                     val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
                     val withExt = if (safeName.substringAfterLast('.', "").isNotBlank()) safeName
                         else "$safeName.${extensionFor(doc)}"
                     // Der Name trägt die Id: gleichnamige Belege überschreiben sich nicht.
                     val target = File(dir, "${doc.id}-$withExt")
-                    target.writeBytes(bytes)
+                    try {
+                        target.writeBytes(bytes)
+                    } catch (e: Throwable) {
+                        // Auch ein Fehler nach Teilschreiben lässt keine halbe Datei zurück.
+                        runCatching { target.delete() }
+                        throw e
+                    }
+                    // Erst nach erfolgreichem Schreiben als erzeugt merken; ein Fehlerpfad oben
+                    // löscht die angefangene Datei selbst.
                     produced = target
                     target
                 }
@@ -1654,16 +1825,18 @@ class AppViewModel(
                 return@launch
             }
             // Ein blockierendes writeBytes endet auch nach Abbruch: erst nach dem Schreiben prüfen,
-            // ob der Tresor noch offen und entsperrt und nicht im Datenschutzmodus ist. Sonst die
-            // Datei wieder löschen, statt sie als Vorschau liegen zu lassen.
+            // ob der Tresor noch offen und entsperrt, nicht im Datenschutzmodus und seit dem Start
+            // nicht bereinigt wurde. Sonst die Datei wieder löschen, statt sie als Vorschau liegen
+            // zu lassen.
             val accepted = synchronized(recipientLock) {
                 val current = _state.value
                 if (
                     cleared || ownVault !== vault || current.vaultState != VaultState.Own ||
-                    current.privacyMode || current.backgroundLocked
+                    current.privacyMode || current.backgroundLocked || previewGen != genAtStart
                 ) {
                     false
                 } else {
+                    previewInUse.add(stored)
                     rememberPreviewFileLocked(stored)
                     true
                 }
@@ -1693,14 +1866,23 @@ class AppViewModel(
         return job
     }
 
-    /** Merkt eine Vorschau; über [MAX_RETAINED_PREVIEWS] hinaus fliegt die älteste Datei. */
+    /** Merkt eine Vorschau; über [MAX_RETAINED_PREVIEWS] hinaus fliegt die älteste freie Datei. */
     private fun rememberPreviewFileLocked(file: File) {
         previewFiles.remove(file)
         previewFiles.add(file)
-        while (previewFiles.size > MAX_RETAINED_PREVIEWS) {
-            val oldest = previewFiles.first()
-            previewFiles.remove(oldest)
-            runCatching { oldest.delete() }
+        trimPreviewFilesLocked()
+    }
+
+    /**
+     * Verdichtet [previewFiles] auf [MAX_RETAINED_PREVIEWS], ohne eine Datei zu löschen, die ein
+     * Viewer noch nutzt ([previewInUse]). Sind mehr Dateien in Nutzung, bleiben sie bis zur
+     * Freigabe liegen; die nächste Verdichtung räumt sie dann ab.
+     */
+    private fun trimPreviewFilesLocked() {
+        val victims = previewEvictionVictims(previewFiles, previewInUse, MAX_RETAINED_PREVIEWS)
+        for (victim in victims) {
+            previewFiles.remove(victim)
+            runCatching { victim.delete() }
         }
     }
 
@@ -1708,6 +1890,7 @@ class AppViewModel(
     private fun forgetPreviewFile(file: File) {
         synchronized(recipientLock) {
             previewFiles.remove(file)
+            previewInUse.remove(file)
             runCatching { file.delete() }
         }
     }
@@ -1717,10 +1900,31 @@ class AppViewModel(
      * eines früheren Laufs im Cache-Ordner. Nur unter [recipientLock] aufrufen.
      */
     private fun clearPreviewFilesLocked() {
+        ++previewGen
         val tracked = previewFiles.toList()
         previewFiles.clear()
+        previewInUse.clear()
         tracked.forEach { runCatching { it.delete() } }
-        previewDir?.listFiles()?.forEach { runCatching { it.delete() } }
+        // Ohne je geöffnete Vorschau ist [previewDir] nach einem Prozessneustart noch leer; der
+        // zuletzt gemeldete `cacheDir` nennt denselben Ordner trotzdem.
+        val dir = previewDir ?: attachedCacheDir?.let { File(it, "documents") }
+        dir?.listFiles()?.forEach { runCatching { it.delete() } }
+    }
+
+    /**
+     * Merkt den Cache-Ordner der App, damit Reste eines früheren Prozesses auch ohne vorherige
+     * Vorschau beim Sperren oder Start entfernt werden. Ist bereits ein eigener Tresor offen,
+     * bleibt der Cache unangetastet (dort können entschlüsselte Vorschauen liegen).
+     */
+    fun attachCacheDir(cacheDir: File) {
+        synchronized(recipientLock) {
+            attachedCacheDir = cacheDir
+            if (previewDir == null) previewDir = File(cacheDir, "documents")
+            val state = _state.value
+            if (state.vaultState != VaultState.Own && previewFiles.isEmpty() && previewInUse.isEmpty()) {
+                clearPreviewFilesLocked()
+            }
+        }
     }
 
     private fun extensionFor(doc: DocumentInfo): String = when {
@@ -1732,10 +1936,107 @@ class AppViewModel(
     }
 
     /**
+     * Liest `shown_cents` für die kategorie-/tag-gefilterte Kernliste (#3148). Nur diese Abfrage
+     * lässt den Kern Teile einer Splitbuchung eingrenzen (`narrows_parts`); der ungefilterte
+     * Snapshot trägt den Wert nicht. Ohne Kategorie/Tag bleibt der Zustand `null` (die Liste zeigt
+     * die ehrliche Teilezahl). Späte Antworten werden an Generation, Tresor und Modus verworfen.
+     */
+    fun reloadSplitShownCents() {
+        val vault = ownVault
+        val state = _state.value
+        val own = vault != null && state.vaultState == VaultState.Own
+        val filter = state.filter
+        val active = own && (filter.categoryId != null || filter.tagId != null)
+        // Generation und Null-Reset in einem Schritt: eine alte Antwort darf zwischen
+        // Filterwechsel und neuem Lauf keine Beträge des alten Filters veröffentlichen.
+        val gen = synchronized(recipientLock) {
+            ++splitShownGen
+            _state.update { it.copy(splitShownCents = null) }
+            splitShownGen
+        }
+        if (!active || vault == null) return
+        val accounts = state.scopedAccountIds.mapNotNull(String::toLongOrNull)
+        // Eine leere Auswahl heißt im Kern „alle Konten" — für eine leere Gruppe also nicht fragen.
+        if (accounts.isEmpty()) return
+        val categoryId = filter.categoryId?.toLongOrNull()
+        val tagId = filter.tagId?.toLongOrNull()
+        splitShownLoad = viewModelScope.launch(ioDispatcher) {
+            val cents = try {
+                vault.splitShownCents(accounts, categoryId, tagId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Kein Fehlerbanner: die Anzeige fällt auf die Zählung der Teile zurück.
+                null
+            }
+            synchronized(recipientLock) {
+                val current = !cleared && gen == splitShownGen &&
+                    _state.value.vaultState == VaultState.Own && ownVault === vault
+                if (current) {
+                    _state.update {
+                        it.copy(splitShownCents = cents?.mapKeys { (id, _) -> id.toString() })
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Kategorie-Vorschläge aus der Buchungshistorie über den Kern (`suggest_categories`, #664).
+     * Läuft im Hintergrund auf [ioDispatcher]; späte Antworten werden bei Tresor-, Modus- oder
+     * Generationswechsel verworfen. In der Demo gibt es keinen nativen Tresor — dort läuft der
+     * einfache Demo-Fallback.
+     */
+    fun reloadCategorySuggestions() {
+        val vault = ownVault
+        val state = _state.value
+        val gen = synchronized(recipientLock) {
+            ++categorySuggestionsGen
+            categorySuggestionsGen
+        }
+        if (vault == null || state.vaultState != VaultState.Own) {
+            if (state.vaultState == VaultState.Demo) {
+                val fallback = computeDemoCategorySuggestions(state.data.bookings)
+                synchronized(recipientLock) {
+                    if (gen == categorySuggestionsGen && _state.value.vaultState == VaultState.Demo) {
+                        _state.update { it.copy(categorySuggestions = fallback) }
+                    }
+                }
+            }
+            return
+        }
+        val ids = state.data.bookings
+            .filter { it.categoryId == null && it.splits.isEmpty() }
+            .mapNotNull { it.id.toLongOrNull() }
+        if (ids.isEmpty()) {
+            synchronized(recipientLock) {
+                val current = gen == categorySuggestionsGen &&
+                    _state.value.vaultState == VaultState.Own && ownVault === vault
+                if (current) _state.update { it.copy(categorySuggestions = emptyMap()) }
+            }
+            return
+        }
+        categorySuggestionsLoad = viewModelScope.launch(ioDispatcher) {
+            val found = try {
+                vault.suggestCategories(ids).associateBy { it.bookingId }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyMap()
+            }
+            synchronized(recipientLock) {
+                val current = gen == categorySuggestionsGen &&
+                    _state.value.vaultState == VaultState.Own && ownVault === vault
+                if (current) _state.update { it.copy(categorySuggestions = found) }
+            }
+        }
+    }
+
+    /**
      * KPI-Anteile einer ausdrücklich genannten Buchungsauswahl über den Kern (`booking_kpi_shares`),
      * getrennt je Währung und nach Kategorierolle klassifiziert. Eine leere Auswahl leerte den
      * Zustand, ohne den Kern zu fragen; eine späte Antwort wird verworfen, wenn Tresor, Modus oder
-     * Generation gewechselt haben. Kein Screen ruft das heute auf — die Auswahl-UI folgt separat.
+     * Generation gewechselt haben. Die Kontextwechsel leeren die Auswahl und rufen das neu auf.
      */
     fun loadSelectionKpi(ids: List<Long>) {
         val vault = ownVault
@@ -1764,7 +2065,10 @@ class AppViewModel(
                 }
                 outcome.fold(
                     onSuccess = { rows ->
-                        val shares = rows.associateBy { it.bookingId }
+                        // Der Kern liefert nur die angefragten Ids; eine zu weite Antwort
+                        // (alte shares nach dem Prunen) darf keine gelöschte Auswahl wieder
+                        // in die Summenleiste bringen.
+                        val shares = rows.filter { it.bookingId in wanted }.associateBy { it.bookingId }
                         _state.update {
                             it.copy(
                                 selectionKpi = SelectionKpi(
@@ -1792,6 +2096,7 @@ class AppViewModel(
             if (s.vaultState == VaultState.Own) ownSnapshot = next
             s.copy(data = next)
         }
+        pruneSelection()
     }
 
     private fun editBooking(id: String, f: (Booking) -> Booking) =
@@ -1886,12 +2191,15 @@ class AppViewModel(
                         // The demo may have replaced the screen while the write ran (`showDemo`):
                         // own data must not land under the demo banner.
                         _state.update { if (it.vaultState == VaultState.Own) it.copy(data = snapshot) else it }
+                        pruneSelection()
                         // Die Auswertung liest aus dem Kern (3.4): nach einem Write ist sie alt und
                         // muss neu geladen werden (# CodeRabbit #3189 review).
                         if (_state.value.analyticsCashflow.isNotEmpty() && _state.value.vaultState == VaultState.Own) {
                             reloadAnalytics(_state.value.analyticsMonths)
                         }
                         reloadFlowTotals()
+                        reloadSplitShownCents()
+                        reloadCategorySuggestions()
                         WriteOutcome.Written
                     },
                     onFailure = { e ->
@@ -1984,6 +2292,11 @@ class AppViewModel(
             val splitNow = v.listTransactionSplits(coreId(bookingId)).isNotEmpty()
             if (splitNow) v.replaceSplitWithCategory(coreId(bookingId), coreCategoryId)
             else v.setTransactionCategory(coreId(bookingId), coreCategoryId)
+        }
+        if (categoryId != null) {
+            _state.update { it.copy(categorySuggestions = it.categorySuggestions - bookingId) }
+        } else if (_state.value.vaultState == VaultState.Demo) {
+            reloadCategorySuggestions()
         }
     }
 
@@ -3661,7 +3974,9 @@ class AppViewModel(
                             it
                         }
                     }
+                    pruneSelection()
                     reloadFlowTotals()
+                    reloadSplitShownCents()
                     WriteOutcome.Written
                 },
                 onFailure = { e ->
@@ -4887,7 +5202,12 @@ class AppViewModel(
                 }
                 .filter { f.minCents == null || kotlin.math.abs(it.amountCents) >= f.minCents }
                 .filter { f.maxCents == null || kotlin.math.abs(it.amountCents) <= f.maxCents }
-                .filter { f.categoryId == null || it.categoryId == f.categoryId }
+                .filter {
+                    f.categoryId == null || it.categoryId == f.categoryId ||
+                        // Der Kern nullt die Kategorie der Buchung, sobald sie Splitteile hat
+                        // (#3148); der Filter muss wie der Kern einen passenden Teil zählen lassen.
+                        it.splits.any { part -> part.categoryId == f.categoryId }
+                }
                 .filter { f.tagId == null || f.tagId in it.tagIds }
                 .filter { !f.uncategorizedOnly || it.categoryId == null }
                 .filter { f.from == null || !it.bookingDate.isBefore(f.from) }
@@ -4898,6 +5218,12 @@ class AppViewModel(
                         b.merchantName, b.bookingText,
                     )
                         .any { it.contains(q, ignoreCase = true) }
+                }
+                .map { b ->
+                    // Der Kernwert der gefilterten Abfrage ersetzt den Snapshot-Wert, solange ein
+                    // Kategorie-/Tag-Filter aktiv ist; fehlt die Zeile, bleibt `shownCents` null (#3148).
+                    val shown = s.splitShownCents
+                    if (shown != null) b.copy(shownCents = shown[b.id]) else b
                 }
                 .sortedByDescending { it.bookingDate }
                 .toList()
@@ -4914,3 +5240,63 @@ internal fun ruleSkipSummary(s: CoreRuleSkips): String? =
         s.alreadyCategorized.takeIf { it > 0u }?.let { "$it schon kategorisiert" },
         s.higherPriority.takeIf { it > 0u }?.let { "$it durch eine Regel mit höherer Priorität" },
     ).takeIf { it.isNotEmpty() }?.joinToString(", ")
+
+/**
+ * Lightweight fallback suggestions for Demo mode (no native vault handle): matches uncategorized
+ * bookings against earlier categorized bookings of the same counterparty or similar purpose words.
+ */
+internal fun computeDemoCategorySuggestions(bookings: List<Booking>): Map<String, BookingCategorySuggestion> {
+    val categorized = bookings.filter { it.categoryId != null && it.splits.isEmpty() }
+    if (categorized.isEmpty()) return emptyMap()
+    val result = LinkedHashMap<String, BookingCategorySuggestion>()
+    for (b in bookings) {
+        if (b.categoryId != null || b.splits.isEmpty().not()) continue
+        val cp = b.counterparty.trim().lowercase()
+        val sameDirection = categorized.filter { it.id != b.id && (it.amountCents >= 0) == (b.amountCents >= 0) }
+        val sameMerchant = if (cp.isEmpty()) emptyList() else {
+            sameDirection.filter { it.counterparty.trim().lowercase() == cp }
+        }
+        val (pool, basis) = if (sameMerchant.isNotEmpty()) {
+            sameMerchant to CategorySuggestionBasis.Merchant
+        } else {
+            val words = b.purpose.lowercase().split(Regex("\\W+")).filter { it.length >= 4 }.toSet()
+            val similar = if (words.isEmpty()) emptyList() else sameDirection.filter { o ->
+                o.purpose.lowercase().split(Regex("\\W+")).any { it in words }
+            }
+            similar to CategorySuggestionBasis.Similar
+        }
+        val best = pool.groupingBy { it.categoryId!! }.eachCount().maxByOrNull { it.value } ?: continue
+        result[b.id] = BookingCategorySuggestion(
+            bookingId = b.id,
+            categoryId = best.key,
+            basis = basis,
+            support = best.value,
+            considered = pool.size,
+        )
+    }
+    return result
+}
+
+
+/**
+ * Älteste nicht in Nutzung befindliche Vorschauen, die über [maxRetained] hinausgehen.
+ * Eine Datei in [inUse] wird nie als Opfer genannt, auch wenn die Liste dadurch länger bleibt;
+ * nach Freigabe räumt der nächste Aufruf sie ab. Reine Entscheidungshilfe, damit die Regel
+ * ohne Android-Viewer im JVM-Test prüfbar ist.
+ */
+internal fun previewEvictionVictims(
+    files: Collection<File>,
+    inUse: Set<File>,
+    maxRetained: Int,
+): List<File> {
+    var excess = files.size - maxRetained
+    if (excess <= 0) return emptyList()
+    val victims = mutableListOf<File>()
+    for (file in files) {
+        if (excess <= 0) break
+        if (file in inUse) continue
+        victims += file
+        excess--
+    }
+    return victims
+}
