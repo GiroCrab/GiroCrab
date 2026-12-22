@@ -127,6 +127,48 @@ jobs:
           echo "native libraries in APK: $count"
           test "$count" -eq 3
 
+      # Android 15+/16 devices with 16 KB pages fall back to page-size compat mode
+      # unless every 64-bit native library has LOAD p_align >= 0x4000 and the APK
+      # entries are 16 KB zipaligned.
+      - name: Verify 16 KB page alignment (ELF LOAD + zipalign)
+        working-directory: GiroCrabAndroid
+        run: |
+          set -euo pipefail
+          apk=$(ls app/build/outputs/apk/debug/*.apk | head -1)
+          readelf="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          zipalign=$(ls -d "$ANDROID_HOME"/build-tools/*/zipalign | sort -V | tail -1)
+          test -x "$readelf"
+          test -x "$zipalign"
+
+          tmpdir=$(mktemp -d)
+          trap 'rm -rf "$tmpdir"' EXIT
+          unzip -q "$apk" 'lib/arm64-v8a/*.so' 'lib/x86_64/*.so' -d "$tmpdir"
+
+          checked=0
+          for abi in arm64-v8a x86_64; do
+            abi_count=0
+            for so in "$tmpdir/lib/$abi"/*.so; do
+              test -f "$so"
+              abi_count=$((abi_count + 1))
+              checked=$((checked + 1))
+              aligns=$("$readelf" -lW "$so" | awk '$1 == "LOAD" { print $NF }')
+              test -n "$aligns"
+              for a in $aligns; do
+                val=$((a))
+                if [ "$val" -lt 16384 ] || [ $((val % 16384)) -ne 0 ]; then
+                  echo "ERROR: $abi/$(basename "$so") has LOAD p_align $a (< 0x4000)" >&2
+                  exit 1
+                fi
+              done
+              echo "OK: $abi/$(basename "$so") LOAD p_align: $(echo $aligns)"
+            done
+            test "$abi_count" -ge 1
+          done
+          echo "Verified 16 KB ELF LOAD alignment for $checked 64-bit .so files."
+
+          "$zipalign" -c -P 16 4 "$apk"
+          echo "Verified 16 KB APK zipalign."
+
       # R8 runs only in release builds; a missing keep rule for the UniFFI
       # bindings or JNA fails at runtime, not at compile time. Building the APK
       # here catches layout/proguard regressions; the on-device start stays a
