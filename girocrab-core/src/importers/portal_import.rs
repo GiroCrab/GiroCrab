@@ -2393,8 +2393,221 @@ impl Vault {
     }
 }
 
+/// Snapshot of the requested Visa portal period, before any bookings are imported.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct VisaPortalHistory {
+    pub since: Option<String>,
+    pub request: Option<String>,
+    pub single_account: bool,
+    /// An incremental cutoff is only safe if the captured card has a known booking.
+    pub known_account: Option<i64>,
+}
+
+/// Evidence from the captured list, independent of the portal's paging buttons.
+#[derive(Debug, Clone, Default, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct VisaPortalCoverage {
+    pub reached: bool,
+    pub exhausted: bool,
+}
+
+/// Only the known Open Bank list shape can prove that another page is redundant.
+/// A whole page must be older than the inclusive boundary, not just its last row.
+fn visa_page_coverage(
+    bodies: &[String],
+    since: Option<&str>,
+) -> Result<(VisaPortalCoverage, Vec<String>), &'static str> {
+    let mut previous_oldest = None::<String>;
+    let mut seen = HashMap::<String, String>::new();
+    let mut pages = 0;
+    let mut ordered = true;
+    let mut pending_advertised = false;
+    let mut pending_seen = false;
+    let mut pending_unknown = false;
+    let mut coverage = VisaPortalCoverage::default();
+    for (i, body) in bodies.iter().enumerate() {
+        let v: Value = serde_json::from_str(body).map_err(|_| "invalid-json")?;
+        match v.get("hasMultipleCards").and_then(Value::as_bool) {
+            Some(false) => {}
+            None if i > 0 && v.get("hasMultipleCards").is_none() => {}
+            Some(true) => return Err("multiple-cards"),
+            _ => return Err("card-flag-unknown"),
+        }
+        let metadata = v
+            .get("metadata")
+            .and_then(Value::as_object)
+            .ok_or("metadata-unknown")?;
+        let pending_flag = metadata.get("hasPendingRecords").and_then(Value::as_bool);
+        pending_advertised |= pending_flag == Some(true);
+        pending_unknown |= pending_flag.is_none();
+        coverage.exhausted = match metadata.get("nextCursor") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(cursor)) => cursor.is_empty(),
+            _ => false,
+        };
+        let rows = v
+            .get("elements")
+            .and_then(Value::as_array)
+            .ok_or("elements-unknown")?;
+        let mut older_page = !rows.is_empty();
+        let mut oldest = None::<String>;
+        let mut pending_on_page = false;
+        for row in rows {
+            let obj = row.as_object().ok_or("row-unknown")?;
+            let parsed = parse_tx_object(obj, ConnectorKind::AmazonVisa).ok_or("row-unreadable")?;
+            pending_on_page |= item_is_pending(obj, &parsed, ConnectorKind::AmazonVisa);
+            let id = format!("id:{}", parsed.id.ok_or("row-id-missing")?);
+            if let Some(date) = seen.get(&id) {
+                // A page can repeat the last entries of an earlier one.
+                ordered &= date == &parsed.date;
+                continue;
+            }
+            ordered &= previous_oldest
+                .as_ref()
+                .is_none_or(|date| date >= &parsed.date);
+            let older = since.is_some_and(|date| parsed.date.as_str() < date);
+            older_page &= older;
+            oldest =
+                Some(oldest.map_or_else(|| parsed.date.clone(), |d| d.min(parsed.date.clone())));
+            seen.insert(id, parsed.date);
+        }
+        if let Some(oldest) = oldest {
+            previous_oldest = Some(oldest);
+            pages += 1;
+        } else {
+            older_page = false; // a repeated/empty page is not proof of progress
+        }
+        pending_seen |= pending_on_page;
+        // An early page with captured authorizations does not invalidate later,
+        // ordered pages. Stop only on an entirely older, authorization-free page,
+        // and never if the portal announced pending rows we have not seen.
+        coverage.reached = ordered
+            && since.is_some()
+            && !pending_unknown
+            && (!pending_advertised || pending_seen)
+            && pending_flag == Some(false)
+            && !pending_on_page
+            && pages >= 2
+            && older_page;
+    }
+    Ok((coverage, seen.into_keys().collect()))
+}
+
 #[uniffi::export]
 impl Vault {
+    /// The portal is not the PSD2 route: its SMS unlock can expose more than 90 days.
+    pub fn amazon_visa_portal_history(
+        &self,
+        connection_id: i64,
+    ) -> Result<VisaPortalHistory, CoreError> {
+        use crate::connectors::{HistoryRange, history};
+        use crate::dates::{add_days, parse_iso, today};
+
+        let (kind, _) = self.portal_connection(connection_id)?;
+        let db = self.db()?;
+        let request = history::pending(&db, connection_id)?;
+        let mut target = VisaPortalHistory {
+            since: None,
+            request,
+            single_account: false,
+            known_account: None,
+        };
+        if kind != ConnectorKind::AmazonVisa {
+            return Ok(target);
+        }
+        let mut q = db.prepare(
+            "SELECT a.id, a.archived_unix,
+                    (SELECT MAX(t.booking_date) FROM transactions t
+                     WHERE t.account_id = a.id AND t.deleted_ms IS NULL
+                       AND t.external_id NOT LIKE 'pending-%'),
+                    (SELECT MIN(t.booking_date) FROM transactions t
+                     WHERE t.account_id = a.id AND t.deleted_ms IS NULL
+                       AND t.external_id LIKE 'pending-%')
+               FROM accounts a WHERE a.connection_id = ?1 AND a.deleted_ms IS NULL",
+        )?;
+        type HistoryAccount = (i64, Option<i64>, Option<String>, Option<String>);
+        let accounts: Vec<HistoryAccount> = q
+            .query_map([connection_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        if accounts.len() > 1 || accounts.first().is_some_and(|a| a.1.is_some()) {
+            return Ok(target);
+        }
+        target.single_account = true;
+        let newest = accounts.first().and_then(|a| a.2.as_deref());
+        let overlap = newest
+            .and_then(parse_iso)
+            .filter(|d| *d <= today())
+            .and_then(|d| add_days(d, -10));
+        let requested = match target.request.as_deref() {
+            Some(value) => Some(HistoryRange::parse(value)),
+            None if newest.is_none() => Some(HistoryRange::parse(
+                &Vault::setting_inner(&db, history::DAYS_BACK_KEY)?.unwrap_or_default(),
+            )),
+            None => None,
+        };
+        let start = match requested {
+            Some(HistoryRange::Maximum) => None,
+            Some(HistoryRange::Days { days }) => add_days(today(), -i64::from(days))
+                .map(|from| overlap.map_or(from, |d| d.min(from))),
+            None => overlap,
+        };
+        let oldest_hold = accounts
+            .first()
+            .and_then(|a| a.3.as_deref())
+            .and_then(parse_iso)
+            .and_then(|d| add_days(d, -10));
+        target.since = start.map(|d| iso(oldest_hold.map_or(d, |h| h.min(d))));
+        if target.request.is_none() && newest.is_some() {
+            target.known_account = accounts.first().map(|a| a.0);
+        }
+        Ok(target)
+    }
+
+    /// Check only captured list responses, not balances, statement lists or the DOM.
+    pub fn amazon_visa_portal_history_coverage(
+        &self,
+        target: VisaPortalHistory,
+        bodies: Vec<String>,
+    ) -> Result<VisaPortalCoverage, CoreError> {
+        if !target.single_account {
+            return Ok(VisaPortalCoverage::default());
+        }
+        let (mut coverage, ids) = match visa_page_coverage(&bodies, target.since.as_deref()) {
+            Ok(result) => result,
+            Err(_) => return Ok(VisaPortalCoverage::default()),
+        };
+        if coverage.reached
+            && let Some(account) = target.known_account
+        {
+            let db = self.db()?;
+            let mut q = db.prepare(
+                "SELECT EXISTS(SELECT 1 FROM transactions
+                 WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL)",
+            )?;
+            coverage.reached = false;
+            for id in ids {
+                if q.query_row(params![account, id], |r| r.get::<_, bool>(0))? {
+                    coverage.reached = true;
+                    break;
+                }
+            }
+        }
+        Ok(coverage)
+    }
+
+    /// Clear only the request this successful, complete portal import fulfilled.
+    pub fn finish_amazon_visa_portal_history(
+        &self,
+        connection_id: i64,
+        request: String,
+    ) -> Result<(), CoreError> {
+        let db = self.db()?;
+        crate::connectors::history::finish(&db, connection_id, ConnectorKind::AmazonVisa, &request)
+    }
+
     /// Web-portal sync: `json_bodies` are authenticated JSON responses captured in the
     /// embedded browser, `dom_rows_json` is `[[cell, …], …]` of the visible table.
     pub fn import_portal_capture(
@@ -3160,6 +3373,162 @@ mod tests {
             parse_json_bodies(&[only_pending.to_string()], ConnectorKind::AmericanExpress)
                 .0
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn visa_portal_history_only_stops_after_an_entire_older_page() {
+        let page = |dates: &[&str], cursor: Option<&str>| {
+            serde_json::json!({
+                "hasMultipleCards": false,
+                "metadata": {"hasPendingRecords": false, "nextCursor": cursor},
+                "elements": dates.iter().enumerate().map(|(i, date)| serde_json::json!({
+                    "id": format!("{date}-{i}"), "date": date, "amount": -12,
+                    "transactionStatusCode": "LIQUIDATED"
+                })).collect::<Vec<_>>()
+            })
+            .to_string()
+        };
+        let newest = page(&["2026-12-19", "2026-12-10", "2026-12-09"], Some("p2"));
+        let older = page(&["2026-12-08", "2026-12-07"], Some("p3"));
+        let since = Some("2026-12-10");
+        assert!(
+            !visa_page_coverage(std::slice::from_ref(&newest), since)
+                .unwrap()
+                .0
+                .reached
+        );
+        let both = vec![newest.clone(), older.clone()];
+        assert!(visa_page_coverage(&both, since).unwrap().0.reached);
+        assert!(!visa_page_coverage(&both, None).unwrap().0.reached);
+        let reversed = page(&["2026-12-07", "2026-12-15"], Some("p3"));
+        assert!(
+            !visa_page_coverage(&[newest.clone(), reversed], since)
+                .unwrap()
+                .0
+                .reached
+        );
+        let pending = older.replace("LIQUIDATED", "AUTHORIZED");
+        assert!(
+            !visa_page_coverage(&[newest.clone(), pending], since)
+                .unwrap()
+                .0
+                .reached
+        );
+        let multi = older.replace(r#""hasMultipleCards":false"#, r#""hasMultipleCards":true"#);
+        assert!(visa_page_coverage(&[newest.clone(), multi], since).is_err());
+        let invalid = older.replace("2026-12-07", "invalid-date");
+        assert!(visa_page_coverage(&[newest.clone(), invalid], since).is_err());
+        let with_hold = newest.replacen("LIQUIDATED", "AUTHORIZED", 1).replace(
+            r#""hasPendingRecords":false"#,
+            r#""hasPendingRecords":true"#,
+        );
+        let past_hold = vec![with_hold.clone(), older.clone()];
+        assert!(visa_page_coverage(&past_hold, since).unwrap().0.reached);
+        let still_pending = older.replace(
+            r#""hasPendingRecords":false"#,
+            r#""hasPendingRecords":true"#,
+        );
+        let still_pending = vec![with_hold, still_pending];
+        let (coverage, _) = visa_page_coverage(&still_pending, since).unwrap();
+        assert!(!coverage.reached && !coverage.exhausted);
+
+        // A requested period can be shorter than the effective safety cutoff.
+        let extended = Some("2026-12-01");
+        assert!(!visa_page_coverage(&past_hold, extended).unwrap().0.reached);
+        let not_seen = newest.replace(
+            r#""hasPendingRecords":false"#,
+            r#""hasPendingRecords":true"#,
+        );
+        let not_seen = vec![not_seen, older];
+        assert!(!visa_page_coverage(&not_seen, since).unwrap().0.reached);
+        let last = page(&["2026-12-08"], None);
+        let full = vec![newest.clone(), last.clone()];
+        let (coverage, _) = visa_page_coverage(&full, since).unwrap();
+        assert!(coverage.reached && coverage.exhausted);
+        let (coverage, _) = visa_page_coverage(&full, None).unwrap();
+        assert!(!coverage.reached && coverage.exhausted);
+
+        // A terminal cursor is not proof of the requested date boundary, and
+        // an unresolved HTTP failure must invalidate even an otherwise valid list.
+        let terminal_pending = last.replace(
+            r#""hasPendingRecords":false"#,
+            r#""hasPendingRecords":true"#,
+        );
+        let (coverage, _) = visa_page_coverage(&[newest.clone(), terminal_pending], since).unwrap();
+        assert!(!coverage.reached && coverage.exhausted);
+        assert!(visa_page_coverage(&[newest, "{}".into(), last], since).is_err());
+    }
+
+    #[test]
+    fn visa_portal_history_period_and_request_lifecycle() {
+        use crate::connectors::HistoryRange;
+        use crate::dates::{days, today};
+        let dir = crate::test_support::TempDir::new("girocrab-visa-history");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().to_string(), vec![3; 32]).unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::AmazonVisa, String::new(), "Test card".into())
+            .unwrap();
+        for n in [90, 365, 730] {
+            v.request_full_history(conn, HistoryRange::Days { days: n })
+                .unwrap();
+            let target = v.amazon_visa_portal_history(conn).unwrap();
+            assert_eq!(target.since, Some(iso(today() - days(i64::from(n)))));
+        }
+        let target = v.amazon_visa_portal_history(conn).unwrap();
+        v.request_full_history(conn, HistoryRange::Maximum).unwrap();
+        v.finish_amazon_visa_portal_history(conn, target.request.unwrap())
+            .unwrap();
+        assert_eq!(
+            v.pending_full_history(conn).unwrap(),
+            Some(HistoryRange::Maximum)
+        );
+        assert!(v.amazon_visa_portal_history(conn).unwrap().since.is_none());
+        v.finish_amazon_visa_portal_history(conn, "max".into())
+            .unwrap();
+        assert_eq!(v.pending_full_history(conn).unwrap(), None);
+        v.set_setting("sync.days_back".into(), "365".into())
+            .unwrap();
+        assert_eq!(
+            v.amazon_visa_portal_history(conn).unwrap().since,
+            Some(iso(today() - days(365)))
+        );
+
+        let body = serde_json::json!({"elements": [
+            {"id": "T1", "date": iso(today() - days(3)), "amount": -12,
+             "transactionStatusCode": "LIQUIDATED"},
+            {"id": "T2", "date": iso(today()), "amount": -1,
+             "transactionStatusCode": "AUTHORIZED"}
+        ]});
+        v.clone()
+            .import_portal_capture(conn, vec![body.to_string()], "[]".into())
+            .unwrap();
+        let target = v.amazon_visa_portal_history(conn).unwrap();
+        assert_eq!(target.since, Some(iso(today() - days(13))));
+        assert!(target.known_account.is_some());
+        // A different card with no known booking cannot use the old account's cutoff.
+        let page = |id: &str| {
+            serde_json::json!({
+                "hasMultipleCards": false,
+                "metadata": {"hasPendingRecords": false},
+                "elements": [{"id": id, "date": iso(today() - days(20)), "amount": -12}]
+            })
+            .to_string()
+        };
+        assert!(
+            !v.amazon_visa_portal_history_coverage(target.clone(), vec![page("other")])
+                .unwrap()
+                .reached
+        );
+        let known = serde_json::json!({
+            "hasMultipleCards": false,
+            "metadata": {"hasPendingRecords": false, "nextCursor":"p2"},
+            "elements": [{"id":"T1", "date":iso(today() - days(3)), "amount":-12}]
+        });
+        assert!(
+            v.amazon_visa_portal_history_coverage(target, vec![known.to_string(), page("older")],)
+                .unwrap()
+                .reached
         );
     }
 
