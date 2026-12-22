@@ -85,11 +85,14 @@ fn serve(
 /// The portal's answer to a start date it does not accept, from the issue.
 const TOO_FAR: &str = r#"{"Message":"The request is invalid.","ModelState":{"request.DateFrom":["The DateFrom is too far in the past."]}}"#;
 
-fn ctx(since: String, full_fetch: bool, last_sync: Option<String>) -> ConnectContext {
+fn ctx(since: String, full_fetch: bool, last_fetch: Option<String>) -> ConnectContext {
     ConnectContext {
         since,
         full_fetch,
-        last_sync,
+        last_fetch_by_account: last_fetch
+            .map(|day| ("DE00123".to_string(), day))
+            .into_iter()
+            .collect(),
         ..Default::default()
     }
 }
@@ -109,7 +112,7 @@ async fn a_new_login_gets_90_days_when_the_bank_refuses_the_longest_period() {
 
 #[tokio::test]
 async fn an_account_without_recent_bookings_keeps_syncing() {
-    // synced last week: nothing older can be missing, so no warning every time
+    // fetched last week: nothing older can be missing, so no warning every time
     let (mut portal, asked) = serve(back(91), "400 Bad Request", TOO_FAR);
     let out = portal
         .load(&ctx(back(200), false, Some(back(7))))
@@ -119,11 +122,11 @@ async fn an_account_without_recent_bookings_keeps_syncing() {
     assert_eq!(*asked.lock().unwrap(), [back(200), back(90)]);
     assert!(out.warnings.is_empty(), "{:?}", out.warnings);
 
-    // not synced for longer than the bank reaches back: a gap is possible
-    for last_sync in [Some(back(120)), None] {
+    // not fetched for longer than the bank reaches back (or unknown): a gap is possible
+    for last_fetch in [Some(back(120)), None] {
         let (mut portal, _) = serve(back(91), "400 Bad Request", TOO_FAR);
         let out = portal
-            .load(&ctx(back(200), false, last_sync))
+            .load(&ctx(back(200), false, last_fetch))
             .await
             .unwrap();
         assert_eq!(out.transactions.len(), 1);

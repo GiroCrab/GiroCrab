@@ -405,8 +405,9 @@ impl Portal for HttpPortal {
                         let retry = ctx.full_fetch || start_date_refused(&e);
                         let from = super::history::retry_since(from, retry, e)?;
                         let flow = self.cash_flow(number, &from, today).await?;
-                        // nothing is missing when the last sync was within these days
-                        let covered = ctx.last_sync.as_ref().is_some_and(|day| *day >= from);
+                        // nothing is missing when the account's last fetch was within these days
+                        let last_fetch = ctx.last_fetch_by_account.get(account_ref);
+                        let covered = last_fetch.is_some_and(|day| *day >= from);
                         if ctx.full_fetch || !covered {
                             out.warnings
                                 .push(super::history::refused_warning(account_ref, &from));
