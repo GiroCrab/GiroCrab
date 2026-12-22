@@ -207,6 +207,17 @@
         }
       }
     },
+    "%@ bei %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ at %2$@"
+          }
+        }
+      }
+    },
     "%@ beibehalten" : {
       "extractionState" : "manual",
       "localizations" : {

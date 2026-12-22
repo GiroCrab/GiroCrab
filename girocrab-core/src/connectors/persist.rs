@@ -2655,7 +2655,7 @@ pub(crate) fn store_fetch_with_portal_context(
             let added = if d.bytes.is_empty() {
                 Ok(None)
             } else {
-                crate::documents::insert_doc(
+                crate::documents::insert_delivered_doc(
                     &tx,
                     booking_id,
                     acc_id,
@@ -2666,6 +2666,7 @@ pub(crate) fn store_fetch_with_portal_context(
                     &d.bytes,
                     &d.source_url,
                     &d.date,
+                    &d.delivered,
                 )
             };
             if let Ok(Some(id)) = &added {
