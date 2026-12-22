@@ -26,6 +26,8 @@ Doku der Schnittstelle: <https://docs.stripe.com/api>.
 * **Je Stripe-Konto ein eigener Zugang.** Einen Schlüssel nur durch einen neuen desselben Stripe-Kontos ersetzen: Die
   beiden abgefragten Antworten nennen das Konto nicht, der Schlüssel eines anderen Kontos würde dessen Umsätze unter
   die vorhandenen mischen.
+* **Mehrere Stripe-Konten brauchen verschiedene Namen im Zugang.** GiroCrab erkennt einen Zugang an Anbieter und Name;
+  ein zweiter mit demselben Namen gilt als derselbe, und die Umsätze beider Konten liefen zusammen.
 
 ## Ablauf
 

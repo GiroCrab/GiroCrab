@@ -592,16 +592,23 @@ mod tests {
         assert!(is_live(&json!({"livemode": true})));
         assert!(!is_live(&json!({"livemode": "false"})));
         assert!(!is_live(&json!({})));
-        let mut no_fee = json!({"id": "txn_8", "amount": 5_000, "net": "4825", "currency": "eur", "created": 1_797_000_000, "type": "charge"});
-        assert!(bookings(&no_fee).is_err());
-        no_fee["fee"] = json!(null);
-        assert!(bookings(&no_fee).is_err());
     }
 
     #[test]
-    fn a_transaction_without_id_or_amount_rejects_the_fetch() {
-        assert!(bookings(&json!({"amount": 1, "currency": "eur", "created": 1})).is_err());
-        assert!(bookings(&json!({"id": "txn_3", "currency": "eur", "created": 1})).is_err());
+    fn a_transaction_lacking_one_required_field_rejects_the_fetch() {
+        // without a fee, so that a missing one would add up if it counted as 0
+        let whole = json!({"id": "txn_3", "amount": 5_000, "fee": 0, "net": 5_000, "currency": "eur", "created": 1_797_000_000, "type": "charge"});
+        assert_eq!(bookings(&whole).unwrap().len(), 1);
+        for field in ["id", "amount", "fee", "net", "currency", "created"] {
+            for damaged in [json!(null), json!(""), json!("x5")] {
+                if damaged == "x5" && matches!(field, "id" | "currency") {
+                    continue; // any text is an id
+                }
+                let mut t = whole.clone();
+                t[field] = damaged;
+                assert!(bookings(&t).is_err(), "{field} = {}", t[field]);
+            }
+        }
     }
 
     #[test]
