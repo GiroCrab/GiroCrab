@@ -149,10 +149,25 @@ fun splitBadgeText(booking: de.girocrab.app.model.Booking, masked: Boolean): Str
 /** Die Ziehgeste darf nur denselben Abruf wie der Kopfzeilen-Knopf auslösen. */
 fun pullToRefreshAllowed(
     demoActive: Boolean,
-    hasConnections: Boolean,
+    fetchableInScope: Boolean,
     syncBusy: Boolean,
     saving: Boolean,
-): Boolean = !demoActive && hasConnections && !syncBusy && !saving
+): Boolean = !demoActive && fetchableInScope && !syncBusy && !saving
+
+/** Ein Konto ist abrufbar, wenn sein Connector nicht offline/nur importiert ist. */
+private fun fetchableAccount(a: Account): Boolean =
+    a.connector != null && a.connector != ConnectorKind.Manual && a.connector != ConnectorKind.Import
+
+/** Ob der gewählte Scope mindestens ein abrufbares Konto enthält (wie „Abrufen“ im Kopf). */
+fun scopeHasFetchableAccount(
+    scope: Scope,
+    accounts: List<Account>,
+    hasBankConnections: Boolean,
+): Boolean = when (scope) {
+    is Scope.OneAccount -> accounts.any { it.id == scope.accountId && fetchableAccount(it) }
+    is Scope.Group -> accounts.any { it.groupId == scope.groupId && fetchableAccount(it) }
+    Scope.All -> hasBankConnections
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -194,16 +209,17 @@ fun BookingStreamScreen(
     val groups = remember(shown) { groupByMonth(shown) }
     val data = state.data
     val uncheckedVisible = shown.filter { !it.checked }
+    val fetchableInScope = scopeHasFetchableAccount(state.scope, data.accounts, state.bankConnections.isNotEmpty())
 
     Column(modifier.fillMaxSize()) {
     PullToRefreshBox(
         isRefreshing = state.syncBusy,
         onRefresh = {
             if (pullToRefreshAllowed(
-                    state.demoActive,
-                    state.bankConnections.isNotEmpty(),
-                    state.syncBusy,
-                    state.saving,
+                    demoActive = state.demoActive,
+                    fetchableInScope = fetchableInScope,
+                    syncBusy = state.syncBusy,
+                    saving = state.saving,
                 )
             ) onFetch()
         },
@@ -372,13 +388,7 @@ fun BalanceHeaderCard(
     // abrufbares Konto im gewählten Scope. Das Konto entscheidet über seinen eigenen Connector:
     // eine Gruppe kann Konten verschiedener Banken und Offline-Konten mischen (dann ist der
     // Gruppen-Connector Manual, die Bankkonten darin sind aber sehr wohl abrufbar).
-    fun fetchable(a: Account): Boolean =
-        a.connector != null && a.connector != ConnectorKind.Manual && a.connector != ConnectorKind.Import
-    val fetchableInScope: Boolean = when (val s = state.scope) {
-        is Scope.OneAccount -> data.accounts.any { it.id == s.accountId && fetchable(it) }
-        is Scope.Group -> data.accounts.any { it.groupId == s.groupId && fetchable(it) }
-        else -> state.bankConnections.isNotEmpty()
-    }
+    val fetchableInScope = scopeHasFetchableAccount(state.scope, data.accounts, state.bankConnections.isNotEmpty())
     val canFetch = !state.demoActive && fetchableInScope
     val showLiquid = liquid && state.scope == Scope.All
     val shownCents = if (showLiquid) {
