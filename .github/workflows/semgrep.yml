@@ -28,7 +28,21 @@ jobs:
       - name: Scan changed files
         run: |
           set -e
-          CHANGED=$(git diff --name-only --diff-filter=ACMR origin/main...HEAD | grep -E '\.(kt|kts|swift|rs|py|js|jsx|ts|tsx|go|java|rb|php|sh|yaml|yml|json|toml)$' || true)
-          if [ -z "$CHANGED" ]; then echo "No scannable source changes in this PR."; exit 0; fi
-          echo "$CHANGED"
-          semgrep scan --config p/default --metrics off --jobs 4 --error --json --output semgrep.json $CHANGED
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+          base = json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["base"]["ref"]
+          out = subprocess.check_output(["git", "diff", "--name-only", "-z", "--diff-filter=ACMR", f"origin/{base}...HEAD"])
+          pat = re.compile(r"\.(kt|kts|swift|rs|py|js|jsx|ts|tsx|go|java|rb|php|sh|yaml|yml|json|toml)$")
+          files = [f for f in out.split(bytes([0])) if f and pat.search(f.decode("utf-8", "surrogateescape"))]
+          if not files:
+              print("No scannable source changes in this PR.")
+              sys.exit(0)
+          print(chr(10).join(f.decode("utf-8", "replace") for f in files))
+          rc = subprocess.call(["semgrep", "scan", "--config", "p/default", "--metrics", "off", "--jobs", "4", "--error", "--json", "--output", "semgrep.json", "--"] + files)
+          if rc != 0:
+              d = json.load(open("semgrep.json"))
+              print("Semgrep findings:", len(d.get("results", [])))
+              for r in d.get("results", []):
+                  print(r["path"], r["start"]["line"], r["check_id"], r["extra"]["message"][:200])
+          sys.exit(rc)
+          PY
