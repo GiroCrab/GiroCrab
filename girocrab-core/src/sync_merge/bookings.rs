@@ -153,7 +153,8 @@ pub(crate) fn fold_booking_edits(conn: &Connection, keep: i64, duplicate: i64) -
     }
     let old_cat = kept.cat.clone();
     kept.merge(&other);
-    if kept.category_ms > 0 && kept.cat != old_cat {
+    // unstamped rule results: the kept row's own one stays, an empty category is filled
+    if kept.cat != old_cat && (kept.category_ms > 0 || old_cat.is_none()) {
         conn.execute("UPDATE transactions SET category_id=(SELECT id FROM categories WHERE uuid=?2 AND deleted_ms IS NULL),
                        rule_id=(SELECT id FROM rules WHERE uuid=?3 AND deleted_ms IS NULL), category_source=?4 WHERE id=?1",
             params![keep, kept.cat.as_ref().map(|c| &c.uuid), kept.cat.as_ref().and_then(|c| c.rule.as_ref()),
