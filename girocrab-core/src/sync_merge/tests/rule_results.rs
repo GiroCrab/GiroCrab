@@ -213,6 +213,59 @@ fn an_amount_edit_takes_its_rule_result_along() {
     }
 }
 
+/// The dropped result for the old amount leaves no stamp behind either: a category a third
+/// device set by hand arrives, whichever device is merged first.
+#[test]
+fn a_dropped_rule_result_leaves_no_stamp_behind() {
+    use crate::models::{AccountKind, Rule};
+    for rule_first in [true, false] {
+        let dir = temp_dir("rr-amount-stamp");
+        let (a, b, c) = (open(&dir, "a.db"), open(&dir, "b.db"), open(&dir, "c.db"));
+        let food = a
+            .create_category("Food".into(), None, String::new(), String::new())
+            .unwrap();
+        a.create_category("Fun".into(), None, String::new(), String::new())
+            .unwrap();
+        a.save_rule(Rule {
+            min_amount_cents: Some(-1000),
+            ..plain_rule(food, "Shop")
+        })
+        .unwrap();
+        let kasse = a
+            .create_offline_account("Kasse".into(), AccountKind::Cash, "EUR".into(), 0)
+            .unwrap();
+        let booking = |amount_cents, category_id| ManualBookingSetup {
+            booking_date: "2026-01-10".into(),
+            amount_cents,
+            counterparty: "Shop".into(),
+            purpose: String::new(),
+            category_id,
+            note: String::new(),
+        };
+        let id = a
+            .save_manual_booking(kasse, None, booking(-500, None))
+            .unwrap();
+        merge(&b, &a);
+        merge(&c, &a);
+        // A: a new amount outside the rule's range. B: a later result for the old amount.
+        // C: a category by hand, stamped between the two.
+        a.save_manual_booking(kasse, Some(id), booking(-5000, Some(food)))
+            .unwrap();
+        assert_eq!(bk_cat(&a, id), "-/none");
+        exec(
+            &b,
+            "UPDATE transactions SET category_ms = category_ms + 60000",
+        );
+        let on_c = n(&c, "SELECT id FROM transactions");
+        c.set_transaction_category(on_c, Some(cat(&c, "Fun")))
+            .unwrap();
+        for other in if rule_first { [&b, &c] } else { [&c, &b] } {
+            merge(&a, other);
+        }
+        assert_eq!(bk_cat(&a, id), "Fun/manual", "rule first: {rule_first}");
+    }
+}
+
 /// Folding two copies of a booking inside one vault keeps a newer rule result, too.
 #[test]
 fn folding_copies_keeps_a_newer_rule_result() {

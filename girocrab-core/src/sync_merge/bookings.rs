@@ -239,6 +239,7 @@ impl BookingFields {
             };
             if Category::by_rule(&lost.cat) {
                 lost.cat.clone_from(&won.cat);
+                lost.category_ms = won.category_ms;
             }
             self.edits.merge(&other);
         } else {
