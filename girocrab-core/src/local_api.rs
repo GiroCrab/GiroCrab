@@ -183,7 +183,7 @@ pub struct ApiTransaction {
     pub tags: Vec<String>,
     /// Recognised merchant ("" = none).
     pub merchant: String,
-    /// `consumption`, `income`, `investment`, `perk`, `transfer`, `loan`; `split` for a
+    /// `consumption`, `income`, `investment`, `transfer`, `loan`; `split` for a
     /// split booking, whose parts each carry their own (#1662).
     pub flow: String,
     pub payment_method: String,
@@ -1024,7 +1024,6 @@ fn flow_str(flow: FlowKind) -> &'static str {
         FlowKind::Consumption => "consumption",
         FlowKind::Income => "income",
         FlowKind::Investment => "investment",
-        FlowKind::Perk => "perk",
         FlowKind::Transfer => "transfer",
         FlowKind::Loan => "loan",
     }
