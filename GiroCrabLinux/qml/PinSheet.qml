@@ -95,7 +95,8 @@ Sheet {
         SyncPromptButtons {
             Layout.fillWidth: true
             defaultTitle: qsTr("Abrufen")
-            defaultEnabled: secret.text !== "" && login.text.trim() !== ""
+            // PinSheet.canSync: an optional login is only a display name
+            defaultEnabled: secret.text !== "" && !(sheet.connection && AppModel.loginRequired(sheet.connection.connector) && login.text.trim() === "")
             onCancel: AppModel.cancelPendingLogin()
             onAccept: sheet.start()
         }

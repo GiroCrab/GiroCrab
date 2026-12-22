@@ -109,7 +109,7 @@ struct PinSheet: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
-                .disabled(secret.isEmpty || login.trimmingCharacters(in: .whitespaces).isEmpty)
+                .disabled(!Self.canSync(connection.connector, login: login, secret: secret))
             }
         }
         .padding(24)
@@ -122,6 +122,11 @@ struct PinSheet: View {
 
     private var currentConnection: BankConnection {
         model.connections.first { $0.id == connection.id } ?? connection
+    }
+
+    /// The login may stay empty where it is only a display name (bunq, Bitpanda, Stripe …).
+    static func canSync(_ kind: ConnectorKind, login: String, secret: String) -> Bool {
+        !secret.isEmpty && !(KindAddForm.loginRequired(kind) && login.trimmingCharacters(in: .whitespaces).isEmpty)
     }
 
     private func saveLoginIfChanged() {

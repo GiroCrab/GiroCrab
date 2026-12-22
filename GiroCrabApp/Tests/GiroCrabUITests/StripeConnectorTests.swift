@@ -13,6 +13,13 @@ final class StripeConnectorTests: XCTestCase {
         XCTAssertFalse(KindAddForm.loginRequired(.stripe), "the name is optional")
     }
 
+    /// The optional name must not block the fetch; a login the bank needs still does.
+    func testAnEmptyNameDoesNotBlockTheFetch() {
+        XCTAssertTrue(PinSheet.canSync(.stripe, login: " ", secret: "rk_live_x"))
+        XCTAssertFalse(PinSheet.canSync(.stripe, login: "Shop", secret: ""))
+        XCTAssertFalse(PinSheet.canSync(.finTsGeneric, login: " ", secret: "12345"))
+    }
+
     func testStripeIsNoPortalLoginAndHasItsOwnLook() {
         XCTAssertNil(ConnectorKind.stripe.portalURL)
         XCTAssertEqual(ConnectorKind.stripe.displayName, "Stripe")
