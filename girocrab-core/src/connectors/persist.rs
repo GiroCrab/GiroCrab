@@ -1682,10 +1682,11 @@ pub(crate) fn store_fetch_with_portal_context(
                     continue;
                 }
                 // Compare the actual matched account under the same transaction as the write.
+                // A legacy future-dated balance is invalid; a verified capture can repair it.
                 if kind == ConnectorKind::Dab
                     && tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND balance_date>?2)",
-                        params![id, acc.balance_date],
+                        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id=?1 AND balance_date>?2 AND balance_date<=?3)",
+                        params![id, acc.balance_date, crate::dates::today_iso()],
                         |row| row.get::<_, bool>(0),
                     )?
                 {

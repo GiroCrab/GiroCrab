@@ -112,11 +112,8 @@ impl Vault {
         display_name: String,
         login_name: String,
     ) -> CoreResult<(i64, bool)> {
-        #[cfg(not(target_os = "macos"))]
-        if connector == ConnectorKind::Dab {
-            return Err(CoreError::InvalidInput {
-                message: tr("Der DAB-Abruf ist derzeit auf dem Mac verfügbar.").into(),
-            });
+        if connector == ConnectorKind::Dab && !crate::connectors::dab::AVAILABLE {
+            return Err(crate::connectors::dab::unavailable());
         }
         let info = crate::connectors::descriptor(connector);
         let login_name = super::connections::normalize_login(connector, &login_name);

@@ -1141,10 +1141,9 @@ fn dab_shared_code_preserves_fints() {
         connector_key_for("70120400", "DAB"),
         Some((ConnectorKind::FinTsGeneric, "fints:70120400".into()))
     );
-    #[cfg(target_os = "macos")]
     assert_eq!(
         connector_for_inner("", "Smartbroker"),
-        Some(ConnectorKind::Dab)
+        crate::connectors::dab::AVAILABLE.then_some(ConnectorKind::Dab)
     );
 }
 

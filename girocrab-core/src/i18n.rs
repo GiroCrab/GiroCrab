@@ -474,8 +474,8 @@ fn english(de: &str) -> Option<&'static str> {
             "Employee share plans with available and restricted holdings. Sign in in the browser window with EquateAccess or SMS. Unofficial portal interface; subject to change and restrictions under the terms of use. PDF documents can optionally be loaded; they are kept under “Documents & Postbox” and are not assigned to bookings or activities automatically."
         }
         "Bezeichnung (nur Anzeige)" => "Label (display only)",
-        "Der DAB-Abruf ist derzeit auf dem Mac verfügbar." => {
-            "DAB sync is currently available on Mac."
+        "Der DAB-Abruf ist in dieser Version nicht verfügbar." => {
+            "DAB sync is not available in this version."
         }
         "DAB: Konto oder Depot übersprungen." => "DAB: Account or portfolio skipped.",
         "DAB Tradingcenter (macOS). Beim optionalen Schnellabruf werden Zugangsnummer und Identifier im lokalen macOS-Schlüsselbund gespeichert." => {
