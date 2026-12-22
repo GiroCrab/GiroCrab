@@ -35,14 +35,15 @@ jobs:
         run: |
           set -e
           python3 - <<'PY'
-          import json, os, re, subprocess, sys
+          import json, os, subprocess, sys
           pr = json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]
           # Changed paths from the common ancestor, verified head for the scan,
           # and baseline-commit so pre-existing findings outside the PR do not fail it.
           merge_base = subprocess.check_output(["git", "merge-base", pr["base"]["sha"], pr["head"]["sha"]], text=True).strip()
           out = subprocess.check_output(["git", "diff", "--name-only", "-z", "--diff-filter=ACMR", merge_base, pr["head"]["sha"]])
-          pat = re.compile(r"\.(kt|kts|swift|rs|py|js|jsx|ts|tsx|go|java|rb|php|sh|yaml|yml|json|toml)$")
-          files = [f for f in out.split(bytes([0])) if f and pat.search(f.decode("utf-8", "surrogateescape"))]
+          # Let Semgrep decide which changed files are scannable; no hand-maintained
+          # extension list (avoids skipping .cjs/.mjs/.cpp/.h/.cs and future languages).
+          files = [f for f in out.split(bytes([0])) if f and os.path.isfile(f.decode("utf-8", "surrogateescape"))]
           if not files:
               print("No scannable source changes in this PR.")
               sys.exit(0)
