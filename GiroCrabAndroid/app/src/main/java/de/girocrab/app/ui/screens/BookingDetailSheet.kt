@@ -250,7 +250,7 @@ fun BookingDetailSheet(
                     isPerson = booking.merchantIsPerson,
                     logo = bookingLogo,
                     masked = masked,
-                    editable = state.vaultState == VaultState.Own,
+                    editable = state.vaultState == VaultState.Own && booking.merchantKey.isNotBlank(),
                     onSetDomain = { vm.setMerchantDomain(booking.merchantKey, it) },
                 )
             }
@@ -565,10 +565,15 @@ fun MerchantDomainRow(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (domainSource == "override") {
-                    TextButton(onClick = {
-                        onSetDomain(null)
-                        editing = false
-                    }) { Text("Automatische Erkennung wiederherstellen") }
+                    TextButton(
+                        onClick = {
+                            if (!masked) {
+                                onSetDomain(null)
+                                editing = false
+                            }
+                        },
+                        enabled = !masked,
+                    ) { Text("Automatische Erkennung wiederherstellen") }
                 }
                 TextButton(onClick = { editing = false }) { Text("Abbrechen") }
             }

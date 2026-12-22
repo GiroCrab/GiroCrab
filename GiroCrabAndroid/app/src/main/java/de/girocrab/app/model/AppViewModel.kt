@@ -529,6 +529,10 @@ class AppViewModel(
             // das blieben `activeSync` und sein Treiber am Leben und schrieben in den neuen Zustand,
             // obwohl ihre Banksitzung zu einem anderen Tresor gehört.
             if (!sameHandle) {
+                // Ein Logo aus dem vorherigen Tresor darf nicht aus dem Sitzungs-Cache in den
+                // neuen Tresor wandern; `loadMerchantLogo` würde es sonst ohne neues `fetchLogo`
+                // ausliefern. `closeOwnVault` leert ihn ebenfalls, hier hält es der Wechsel selbst.
+                merchantLogoCache.clear()
                 // Nur ein echter Tresorwechsel beginnt eine neue Tresor-Sitzung; ein erneutes
                 // Vorzeigen desselben Handles (z. B. nach showDemo) behält die gemerkten Zugänge.
                 autoSyncAttemptedThisSession.clear()
