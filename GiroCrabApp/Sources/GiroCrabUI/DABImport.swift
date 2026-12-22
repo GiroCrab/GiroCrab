@@ -1270,6 +1270,12 @@ struct DABImportSheet: View {
                     }
                 }
                 try checkSession(pin)
+                if failures.isEmpty && done > 0 {
+                    let id = connection.id
+                    try await pin.run { try $0.completeDabAccountSync(connectionId: id) }
+                    await pin.checkpoint()
+                    try checkSession(pin)
+                }
                 accountProgress.finishBatch(success: failures.isEmpty && done > 0)
                 completed = synced
                 notice = String(done) + String(localized: " erfolgreich · ") + String(imported - before) + String(localized: " neue Buchungen")
