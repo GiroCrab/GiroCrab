@@ -989,3 +989,30 @@ fn one_link_map_keeps_whole_and_part_entries_apart() {
     assert!(!linked(rewe, ""));
     assert!(linked(rewe, &p1));
 }
+
+#[test]
+fn the_preview_skips_a_payment_a_bank_loan_matches_as_well() {
+    // like `match_rule::tests::a_payment_several_loans_match_stays_open` (#3662): the rates hold
+    // "Kreditvertrag" and "Autobank"; saving links them to neither loan, the preview must agree
+    let (v, _d) = temp_vault();
+    seed(&v);
+    let s = setup("2026-07-01", 8_400_00, None, "Kreditvertrag");
+    let manual = v.create_manual_loan(s.clone()).unwrap();
+    assert_eq!(
+        v.preview_manual_loan(Some(manual), s.clone(), 10)
+            .unwrap()
+            .match_count,
+        3
+    );
+    let offline = v
+        .create_offline_loan("Hausdarlehen".into(), "EUR".into(), 200_000_00, 150_000_00)
+        .unwrap();
+    v.set_loan_match_expr(offline, "Autobank".into()).unwrap();
+    let preview = v.preview_manual_loan(Some(manual), s.clone(), 10).unwrap();
+    // saving re-derives the links: they stay open
+    v.update_manual_loan(manual, s).unwrap();
+    assert_eq!(balance(&v, manual).0, -8_400_00);
+    assert_eq!(preview.match_count, 0);
+    assert!(preview.matches.is_empty());
+    assert_eq!(preview.status.remaining_cents, 8_400_00);
+}
