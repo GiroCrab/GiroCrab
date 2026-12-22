@@ -1,9 +1,9 @@
 # 0003 – Category roles
 
-**Status** · Proposed\
+**Status** · Accepted\
 **Date** · 2026-11-24\
 **Revised** · 2026-12-22\
-**Discussion** · [#931](https://github.com/GiroCrab/GiroCrab/issues/931), [#1662](https://github.com/GiroCrab/GiroCrab/issues/1662), [#1833](https://github.com/GiroCrab/GiroCrab/pull/1833), [review in #2860](https://github.com/GiroCrab/GiroCrab/discussions/2860#discussioncomment-20403178)
+**Discussion** · [#931](https://github.com/GiroCrab/GiroCrab/issues/931), [#1662](https://github.com/GiroCrab/GiroCrab/issues/1662), [#1833](https://github.com/GiroCrab/GiroCrab/pull/1833), [#3510](https://github.com/GiroCrab/GiroCrab/issues/3510), [#3667](https://github.com/GiroCrab/GiroCrab/issues/3667), [review in #2860](https://github.com/GiroCrab/GiroCrab/discussions/2860#discussioncomment-20403178)
 
 ## Summary
 
@@ -21,9 +21,9 @@ and [applies further overrides](../../girocrab-core/src/vault/bookings.rs). For 
 the word `Sparplan` can make a payment count as an investment even after the user moves
 it to a spending category.
 
-This revision proposes separating **categorization** (which category a booking belongs
+This decision separates **categorization** (which category a booking belongs
 to) from **classification** (how it counts in reports). The current implementation
-has six roles. The four-role model below is proposed.
+still has six roles and moves to the four below step by step.
 
 ## Decision drivers
 
@@ -57,23 +57,25 @@ new location.
 
 ### Categorization — how a booking gets its category
 
-1. **Explicit user choices.** Respect manual category assignments and manual links.
-   Ask the user to resolve conflicts between them before changing either.
-2. **User rules.** Apply the first matching category rule in priority order.
+1. **Manual choice.** A category the user assigned stays. Rules never change it.
+2. **Rules.** Apply the first matching category rule in priority order.
    A rule that only adds tags leaves the category open.
-3. **Automatic transfer detection.** Check both sides after manual choices and user
-   rules. If either side has a non-neutral category, skip automatic pairing. Otherwise,
-   assign a neutral category to any uncategorized side of a detected pair. Both sides
-   must have the effective role `Neutral`, but their categories may differ.
-4. **Built-in rules.** Apply a matching built-in category rule to any remaining
-   uncategorized booking.
-5. **No match.** Leave the booking uncategorized.
+3. **No match.** Leave the booking uncategorized.
+
+GiroCrab supplies starter rules, for example to recognize transfers. They are ordinary
+rules at the end of the list. Users can see, move, change and switch them off. A user
+rule wins as long as it comes first.
+
+The starter rule for transfers assigns a neutral category to uncategorized bookings.
+It needs two independent pieces of evidence, such as transfer wording and a single
+matching booking on another own account. If the match is ambiguous or the other side
+has a non-neutral category, it assigns nothing.
 
 For example, you manage the office coffee fund in a separate `Tagesgeld` account.
 A rule for payments from your personal account to the fund's IBAN assigns
 `Essen & Trinken → Kaffee` (`Consumption`). Your €10 contribution counts as €10 of
-personal spending. Even though GiroCrab knows both IBANs, it cannot automatically
-pair these bookings as an internal transfer. The fund can record its receipt as income.
+personal spending. Even though GiroCrab knows both IBANs, the transfer rule leaves both
+bookings alone. The fund can record its receipt as income.
 
 Booking text, merchant and account kind can help a rule choose a category. Once
 the category is set, these signals cannot override its role.
@@ -84,8 +86,8 @@ The core supplies two answers for each booking or split part. Front ends display
 without repeating the detection logic, following the approach in
 [ADR 0008](0008-core-flow-reasons.md).
 
-- **Why this category?** Show a manual assignment, the user or built-in rule that
-  matched and what triggered it, or the reason for automatic transfer detection.
+- **Why this category?** Show a manual assignment, or the rule that matched and what
+  triggered it.
   If no rule matched and the booking remains uncategorized, say so.
 - **Why does it count this way?** Show the effective role and, when inherited, the
   category it came from. Identify the default `Consumption` role when no ancestor
@@ -95,7 +97,7 @@ For the €10 contribution above, the inspector could show “Your rule ‘Kaffe
 matched the recipient IBAN” and “Spending · Consumption inherited from Essen & Trinken”.
 
 The explanation is read-only. Users can override automatic assignments by choosing
-a category or adding their own rule. Built-in rule editing is outside this proposal.
+a category or changing the rules.
 
 ### Relationships and booking properties
 
@@ -106,20 +108,13 @@ and manual overrides remain available. The built-in `Gehalt` category uses `Inco
 instalment as consumption, investment or neutral without changing the outstanding
 balance. A separate loan decision will cover principal and interest.
 
-**Transfers.** Users can distinguish an unlinked transfer to a savings account
-from a rental deposit by choosing different neutral categories. Neither needs a
-counterpart. When both bookings are available, users can link them manually or
-let GiroCrab detect the pair.
+**Transfers.** A booking is a transfer when its category has the effective role `Neutral`.
+Users can distinguish a transfer to a savings account from a rental deposit by choosing
+different neutral categories. Neither needs a counterpart.
 
-Both sides of a linked transfer must have the effective role `Neutral`. Their
-categories may differ. Ask before changing an incompatible category during manual
-linking. If a user later chooses a non-neutral category, offer to remove the link
-and keep the other booking's category. Remember rejected matches so automatic
-detection cannot recreate them.
-
-The core derives `is_linked_transfer` from the presence of a transfer link. It
-stores no separate transfer flag for classification. The inspector explains how
-the pair was linked separately from why each booking received its category.
+GiroCrab stores no transfer flag and no pairs. The booking details look up a matching
+booking on another own account when opened. A stored pair could become outdated with
+every change or differ between devices.
 
 **Refunds.** A newly linked refund must share the original purchase's category. For split
 bookings this applies to the linked parts. If both sides are uncategorized, ask the
@@ -137,8 +132,8 @@ and `Freizeit` would fall by €30. Matching the category gives the correct €7
 ## Not covered
 
 - Aggregating and presenting financial totals, including investment proceeds.
-- Calculating loan balances, finding transfer pairs and allocating linked refunds.
-- Editing built-in rules or configuring individual detection mechanisms.
+- Calculating loan balances and allocating linked refunds.
+- The exact evidence the transfer rule accepts, and linking transfers by hand.
 
 ## Alternatives considered
 
@@ -155,7 +150,7 @@ and `Freizeit` would fall by €30. Matching the category gives the correct €7
 
 - Changing a parent's role affects past bookings in every category that inherits it.
 - Keyword and merchant checks that previously overrode roles need to move into
-  categorization or relationship detection. Historical reports may change.
+  rules that assign a category. Historical reports may change.
 - The core must retain enough information to explain automatic assignments.
   Front ends use the core's [`Category`](../../girocrab-core/src/models.rs) fields
   `role` and `effective_role` for the stored and resolved roles.
@@ -179,7 +174,7 @@ The existing [schema steps](../../girocrab-core/src/schema.rs) introduced six ro
 For example, `Gehalt` under `Einnahmen` received `Salary`, while `Gehalt` under
 `Umbuchungen` inherited `Neutral`. A new migration must respect that distinction.
 
-| Existing state | Proposed treatment |
+| Existing state | Treatment |
 | --- | --- |
 | `Consumption`, `Income`, `Investment`, `Neutral` | Preserve stored roles and inheritance |
 | Stored `Salary` | Convert to `Income`. First mark inflows recognized as salary only through their category |
@@ -201,7 +196,7 @@ These principles apply to every step:
 - **Signals leave in two stages.** Once roles take precedence, keyword, merchant and
   account-kind checks no longer override a category's role. For a transition period they
   still classify uncategorized bookings. The last row of the classification table applies
-  in full once built-in rules and transfer detection have replaced these checks.
+  in full once starter rules have replaced these checks.
 
 Document the resulting changes to historical reports before rollout.
 
@@ -211,11 +206,10 @@ Test the classification table for both directions, including uncategorized booki
 and split parts. With the amount and effective role fixed, changing the merchant,
 text, account kind, IBAN, salary flag or loan link must leave classification unchanged.
 
-Use the coffee fund example to check that a user rule wins over transfer detection
-and that the inspector explains why. Link and unlink two differently categorized
-neutral bookings. Only the link indicator should change in their classification
-details. Verify that rejected matches stay unlinked and that cancelling a refund
-link between uncategorized bookings leaves both unchanged.
+Use the coffee fund example to check that a user rule placed first wins over the
+transfer rule and that the inspector explains why. Verify that an ambiguous match
+assigns no category and that cancelling a refund link between uncategorized bookings
+leaves both unchanged.
 
 Extend the existing [role tests](../../girocrab-core/src/vault/categories/role_tests.rs),
 [sync tests](../../girocrab-core/src/sync_merge/categories.rs) and schema fixtures to
