@@ -388,6 +388,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Bank lieferte die Terminüberweisungen nicht vollständig (zu viele Seiten)." => {
             "The bank did not return the scheduled transfers completely (too many pages)."
         }
+        "Die Bank lieferte die Terminüberweisungen nicht vollständig." => {
+            "The bank did not return the scheduled transfers completely."
+        }
         "{0}: Terminüberweisungen – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Terminüberweisungen bleiben unverändert." => {
             "{0}: scheduled transfers – The bank did not allow this request ({1}). The stored scheduled transfers stay as they are."
         }
