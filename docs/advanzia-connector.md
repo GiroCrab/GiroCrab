@@ -131,6 +131,21 @@ manuelle Angaben haben Vorrang. Weitere Buchungen mit denselben Merkmalen
 werden regulär importiert und erhalten keine Angaben aus der Vormerkung.
 Prüfmarkierungen und Tags bleiben am jeweiligen Eintrag.
 
+Der Tresor speichert die Zuordnung unabhängig von späteren Textkorrekturen.
+Bei der Tresorsynchronisierung hat eine direkte Änderung oder Löschung von
+Kategorie oder Notiz auf der Buchung Vorrang. Eine auf einem zweiten Gerät
+geänderte Kategorie der Vormerkung wird nur übernommen, solange die Kategorie
+der Buchung noch vom Abgleich verwaltet wird. Andernfalls bleibt die Änderung
+an der Vormerkung erhalten. Haben zwei Tresorkopien widersprüchliche Paare
+zugeordnet, nimmt der Abgleich nur seine eigenen, unbearbeiteten Änderungen
+zurück. Unterschiedliche Advanzia-Bankkennungen bleiben auch beim
+Tresor-Merge getrennte Umsätze.
+
+Ist die Vormerkung bereits bei einem früheren Abruf verschwunden, findet keine
+automatische Übernahme statt. Der Buchungsinspektor bietet eine eindeutig
+passende, reversibel ausgeblendete Vormerkung zur Bestätigung an. Manuell
+verworfene Vormerkungen sind davon ausgeschlossen.
+
 ## PDF-Monatsabrechnungen (#1975)
 
 Der reguläre Abruf übernimmt nach Saldo und Umsätzen fehlende PDFs aus dem

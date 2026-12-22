@@ -551,7 +551,7 @@ fn matching_card_body(entries: &[(&str, &str, &str)]) -> String {
     serde_json::json!({ "transactions": transactions }).to_string()
 }
 
-fn transaction_edits(v: &Vault, row: i64) -> (Option<i64>, String) {
+pub(super) fn transaction_edits(v: &Vault, row: i64) -> (Option<i64>, String) {
     v.db()
         .unwrap()
         .query_row(
@@ -617,6 +617,9 @@ fn advanzia_copies_edits_while_hold_is_open_but_never_to_a_later_duplicate() {
         })
         .unwrap();
     assert_eq!(csv.booking_count, 1);
+    v.update_transaction_text(first, "Fictional shop".into(), "Edited bank purpose".into())
+        .unwrap();
+    v.apply_rule(rule, true).unwrap();
     sync_entries(&[hold, booking]);
     assert_eq!(transaction_edits(&v, hold_id), (None, "test note".into()));
     v.delete_rule(rule).unwrap();
@@ -659,4 +662,135 @@ fn advanzia_does_not_copy_edits_to_ambiguous_or_different_postings() {
     for row in &stored[1..] {
         assert_eq!(transaction_edits(&v, row.0), (None, String::new()));
     }
+}
+
+pub(super) const TRANSFER_HOLD: (&str, &str, &str) = ("PENDING", "hold-sync", "Fictional order");
+pub(super) const TRANSFER_POST: (&str, &str, &str) = ("APPROVED", "post-sync", "FICTIONAL ORDER");
+
+pub(super) fn sync_matching(v: &Arc<Vault>, id: i64, entries: &[(&str, &str, &str)]) {
+    sync(v, id, vec![matching_card_body(entries)], "-12.34").unwrap();
+}
+
+pub(super) fn transfer_category(v: &Vault, name: &str) -> i64 {
+    v.create_category(name.into(), None, "tag".into(), "#000000".into())
+        .unwrap()
+}
+
+#[test]
+fn advanzia_sync_reconciles_a_newer_source_edit_in_both_merge_orders() {
+    for posting_edited in [false, true] {
+        for posting_side_first in [false, true] {
+            let (a, id, dir) = setup();
+            sync_matching(&a, id, &[TRANSFER_HOLD]);
+            let hold = rows(&a)[0].0;
+            let old = transfer_category(&a, "Old choice");
+            let newer = transfer_category(&a, "New choice");
+            let posted_choice = transfer_category(&a, "Direct choice");
+            a.set_transaction_category(hold, Some(old)).unwrap();
+
+            let snapshot = dir.join("peer.girocrab").to_string_lossy().to_string();
+            a.write_snapshot(snapshot.clone()).unwrap();
+            let b = Vault::open(snapshot, vec![7; 32]).unwrap();
+            a.set_transaction_category(hold, Some(newer)).unwrap();
+            sync_matching(&b, id, &[TRANSFER_HOLD, TRANSFER_POST]);
+            let posting = rows(&b)[1].0;
+            if posting_edited {
+                b.set_transaction_category(posting, Some(posted_choice))
+                    .unwrap();
+            }
+
+            let (first, second) = if posting_side_first {
+                (&b, &a)
+            } else {
+                (&a, &b)
+            };
+            first
+                .merge_other_vault(second.file_path(), vec![7; 32])
+                .unwrap();
+            second
+                .merge_other_vault(first.file_path(), vec![7; 32])
+                .unwrap();
+            for vault in [&a, &b] {
+                assert_eq!(
+                    transaction_edits(vault, posting).0,
+                    Some(if posting_edited { posted_choice } else { newer })
+                );
+                assert_eq!(
+                    transaction_edits(vault, hold).0,
+                    posting_edited.then_some(newer)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn advanzia_sync_undoes_only_copied_edits_when_two_devices_link_different_postings() {
+    let (a, id, dir) = setup();
+    sync_matching(&a, id, &[TRANSFER_HOLD]);
+    let hold = rows(&a)[0].0;
+    let category = transfer_category(&a, "Held choice");
+    a.set_transaction_category(hold, Some(category)).unwrap();
+    a.update_transaction_note(hold, "test note".into()).unwrap();
+
+    let snapshot = dir.join("conflict.girocrab").to_string_lossy().to_string();
+    a.write_snapshot(snapshot.clone()).unwrap();
+    let b = Vault::open(snapshot, vec![7; 32]).unwrap();
+    let second_post = ("APPROVED", "different-post", "FICTIONAL ORDER");
+    sync_matching(&a, id, &[TRANSFER_HOLD, TRANSFER_POST]);
+    sync_matching(&b, id, &[TRANSFER_HOLD, second_post]);
+    let edited = rows(&a)[1].1.clone();
+    a.update_transaction_note(rows(&a)[1].0, "direct edit".into())
+        .unwrap();
+
+    a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
+    b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+    for vault in [&a, &b] {
+        let bookings = rows(vault);
+        assert_eq!(bookings.len(), 3);
+        assert_eq!(
+            transaction_edits(vault, hold),
+            (Some(category), "test note".into())
+        );
+        for (row, external, _, _) in &bookings[1..] {
+            let note = if *external == edited {
+                "direct edit"
+            } else {
+                ""
+            };
+            assert_eq!(transaction_edits(vault, *row), (None, note.into()));
+        }
+    }
+}
+
+#[test]
+fn advanzia_rules_do_not_mistake_a_manual_clear_and_a_deleted_posting_for_a_transfer() {
+    let (v, id, _dir) = setup();
+    sync_matching(&v, id, &[TRANSFER_POST]);
+    sync_matching(&v, id, &[TRANSFER_POST, TRANSFER_HOLD]);
+    let booking = rows(&v)[0].0;
+    let hold = rows(&v)[1].0;
+    let category = transfer_category(&v, "Rule choice");
+    v.set_transaction_category(hold, Some(category)).unwrap();
+    v.set_transaction_category(hold, None).unwrap();
+    v.delete_bookings(vec![booking]).unwrap();
+    v.save_rule(crate::models::Rule {
+        id: 0,
+        name: "Test rule".into(),
+        category_id: category,
+        field: crate::models::RuleField::Purpose,
+        match_kind: crate::models::MatchKind::Keyword,
+        pattern: TRANSFER_HOLD.2.into(),
+        case_sensitive: true,
+        min_amount_cents: None,
+        max_amount_cents: None,
+        account_ids: vec![],
+        priority: 0,
+        enabled: true,
+        match_count: 0,
+        tag_ids: vec![],
+    })
+    .unwrap();
+    v.apply_rules(true).unwrap();
+    assert_eq!(transaction_edits(&v, hold).0, Some(category));
 }

@@ -81,7 +81,8 @@ and `migrate` runs the missing ones in a single transaction.
 | 74 | scheduled transfers the bank reports (HKCSB): `planned_transfers.bank_order_id` (the bank's order id, `''` = not numbered yet), `can_change` and `can_delete`; a vault merge takes them over only where the row has no order id yet |
 | 75 | disables the untouched legacy "Saveback & Round up" starter rule (`enabled = 0`, keeping `updated_ms = 0` and `deleted_ms IS NULL` for sync safety; only when category name and `builtin_role` are still `"Saveback & Round up"`) and, once all schema steps finish, re-evaluates only bookings placed by that rule (`category_source = 'rule'`, non-archived accounts, preserving existing `category_ms` values without advancing them) (#3247). |
 | 76 | `security_symbols`: ticker symbol per ISIN, apart from the holdings so that it survives every fetch and counts for all depots; newest change wins on merge, removing it stays as an empty symbol (`docs/DEPOT_DATENMODELL.md`) |
-| 77+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 77 | `advanzia_hold_matches`: syncs completed metadata transfers by remapped booking IDs and preserves explicitly edited fields (#3355) |
+| 78+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 
