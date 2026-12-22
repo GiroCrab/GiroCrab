@@ -99,4 +99,19 @@ final class TickerSymbolTests: XCTestCase {
         await model.refreshSecuritySymbols(pin)
         XCTAssertEqual(model.ticker(for: isin), "EUNL.DE")
     }
+
+    func testRefreshOlderThanAReloadIsDropped() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let pin = try XCTUnwrap(model.pinVault())
+        let vault = try XCTUnwrap(model.vault)
+        try vault.setSecuritySymbol(isin: isin, symbol: "EUNL.DE")
+        model.reloadSecuritySymbols()
+        try vault.setSecuritySymbol(isin: isin, symbol: "IWDA.AS")
+        let refresh = Task { await model.refreshSecuritySymbols(pin) }
+        await Task.yield() // the refresh is now reading off the main actor
+        try vault.setSecuritySymbol(isin: isin, symbol: "EUNL.DE") // as a merge would
+        model.reloadSecuritySymbols()
+        await refresh.value
+        XCTAssertEqual(model.ticker(for: isin), "EUNL.DE")
+    }
 }

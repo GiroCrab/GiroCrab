@@ -124,13 +124,12 @@ fn name_words(name: &str) -> Vec<String> {
     words
 }
 
-/// Whether a search hit can be the position: one name holds every telling word of the other (two
-/// funds of one issuer and index family differ on both sides), at least two or the only one.
+/// Whether a search hit can be the position: both names have the same telling words. Anything
+/// looser lets another fund of the same issuer and index family through.
 fn name_fits(position: &[String], quote: &Value) -> bool {
     ["longname", "shortname"].iter().any(|key| {
         let theirs = name_words(quote[*key].as_str().unwrap_or_default());
-        let shared = position.iter().filter(|w| theirs.contains(w)).count();
-        shared >= position.len().clamp(1, 2) && shared == position.len().min(theirs.len())
+        !position.is_empty() && theirs == position
     })
 }
 
@@ -435,6 +434,12 @@ mod tests {
         let (found, sent) = look_up(IWDA, world, "EUR", &answers).await;
         assert!(found.is_err());
         assert_eq!(sent.len(), 2);
+        // nor a name that only states issuer and family, or adds to the position's
+        for other in ["iShares Core MSCI", "iShares Core MSCI World Small Cap"] {
+            let answers = [(429, String::new()), hits(&[("X.DE", other)])];
+            let (found, _) = look_up(IWDA, world, "EUR", &answers).await;
+            assert!(found.is_err(), "{other}");
+        }
     }
 
     #[tokio::test]
