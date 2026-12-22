@@ -520,15 +520,15 @@ mod tests {
         let t = json!({
             "id": "txn_1", "amount": 5_000, "fee": 175, "net": 4_825, "currency": "eur",
             "created": 1_797_000_000, "available_on": 1_797_300_000, "type": "charge",
-            "description": "Ordernumber: 202600900",
-            "source": {"id": "ch_1", "description": "Ordernumber: 202600900",
+            "description": "Ordernumber: 1001",
+            "source": {"id": "ch_1", "description": "Ordernumber: 1001",
                        "billing_details": {"name": "Erika Muster"}},
         });
         let b = bookings(&t).unwrap();
         assert_eq!(b.len(), 2);
         assert_eq!(b[0].amount_cents, 5_000);
         assert_eq!(b[0].counterparty, "Erika Muster");
-        assert_eq!(b[0].purpose, "Ordernumber: 202600900");
+        assert_eq!(b[0].purpose, "Ordernumber: 1001");
         assert_eq!(b[0].external_id, "stripe:txn_1");
         assert_eq!(b[0].account_ref, "stripe:EUR");
         assert_eq!(b[1].amount_cents, -175);
