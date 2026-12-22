@@ -256,6 +256,86 @@ pub(crate) fn pending_instance(db: &Connection, connection_id: i64) -> CoreResul
     Vault::setting_inner(db, &instance_key(connection_id))
 }
 
+/// Absolute lower bound of a partially stored Visa history, with an import
+/// instance to prevent a concurrent sheet from acknowledging newer work.
+fn visa_retry_key(connection_id: i64) -> String {
+    format!("sync.history.visa_retry.{connection_id}")
+}
+
+pub(crate) fn visa_retry_snapshot(
+    db: &Connection,
+    connection_id: i64,
+) -> CoreResult<Option<String>> {
+    Vault::setting_inner(db, &visa_retry_key(connection_id))
+}
+
+fn visa_cutoff(since: &str) -> &str {
+    if since.len() == 10 && crate::dates::parse_iso(since).is_some() {
+        since
+    } else {
+        "max"
+    }
+}
+
+pub(crate) fn visa_retry_bound(value: &str) -> &str {
+    visa_cutoff(value.split_once('|').map_or("", |(cutoff, _)| cutoff))
+}
+
+/// Remember the earlier of the requested and outstanding bounds before
+/// importing anything. Only a capture covering that bound may retire it.
+/// A newer, different sheet's partial import must not be retired by an
+/// older snapshot, even when both use the same cutoff.
+pub(crate) fn remember_visa_cutoff(
+    db: &Connection,
+    connection_id: i64,
+    since: Option<&str>,
+    starting_marker: Option<&str>,
+    session: &str,
+) -> CoreResult<Option<String>> {
+    let requested = visa_cutoff(since.unwrap_or("max"));
+    let prior = visa_retry_snapshot(db, connection_id)?;
+    let own = prior.is_none()
+        || prior.as_deref() == starting_marker
+        || prior
+            .as_deref()
+            .and_then(|value| value.split_once('|'))
+            .is_some_and(|(_, owner)| owner == session);
+    let cutoff = match prior.as_deref().map(visa_retry_bound) {
+        Some("max") => "max",
+        Some(_) if requested == "max" => "max",
+        Some(prior) => prior.min(requested),
+        None => requested,
+    };
+    let owner = if own {
+        session.to_owned()
+    } else {
+        uuid::Uuid::new_v4().to_string()
+    };
+    let receipt = format!("{cutoff}|{owner}");
+    Vault::set_setting_inner(db, &visa_retry_key(connection_id), &receipt)?;
+    Ok((own && cutoff == requested).then_some(receipt))
+}
+
+pub(crate) fn finish_visa_cutoff(
+    db: &Connection,
+    connection_id: i64,
+    receipt: &str,
+    request: Option<&str>,
+    instance: Option<&str>,
+) -> CoreResult<()> {
+    if visa_retry_snapshot(db, connection_id)?.as_deref() != Some(receipt) {
+        return Ok(());
+    }
+    if let Some(request) = request {
+        finish_visa(db, connection_id, request, instance)?;
+    }
+    db.execute(
+        "DELETE FROM settings WHERE key = ?1 AND value = ?2",
+        params![visa_retry_key(connection_id), receipt],
+    )?;
+    Ok(())
+}
+
 /// The days the first fetch of an account without bookings reaches back
 /// (`sync.days_back`); `user_full_sync`: a full sync the user started.
 pub(crate) fn first_fetch_days(

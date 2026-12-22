@@ -136,19 +136,51 @@ final class PortalCardsTests: XCTestCase {
         XCTAssertEqual(b.visaBookingPages.map(\.body), [last, "{}"])
     }
 
+    func testVisaDocumentReplacementInvalidatesAbandonedTrafficButAllowsManualCapture() {
+        let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
+        defer { b.teardown() }
+        let url = "https://kunden.openbankpay.com/api/cards/transactions"
+        b.visaTraffic(event: "begin", id: "abandoned", body: nil, url: url,
+                      card: "", method: "GET", httpStatus: nil)
+        XCTAssertTrue(b.visaTrafficPending)
+        b.visaDocumentReplaced()
+        XCTAssertFalse(b.visaTrafficPending)
+        XCTAssertTrue(b.visaCaptureTruncated)
+        b.captured(tx, url: url, method: "GET", httpStatus: 200)
+        XCTAssertEqual(b.bodies, [tx])
+        XCTAssertTrue(b.visaBookingPages.isEmpty)
+    }
+
+    func testVisaFreshDocumentCanEstablishIndependentEvidence() {
+        let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
+        defer { b.teardown() }
+        let url = "https://kunden.openbankpay.com/api/cards/transactions"
+        b.captured(tx, url: url, method: "GET", httpStatus: 200)
+        b.captured(tx, url: url + "?cursor=unlinked", method: "GET", httpStatus: 200)
+        let revision = b.visaCaptureRevision
+        b.visaDocumentReplaced()
+        XCTAssertFalse(b.visaCaptureTruncated)
+        XCTAssertTrue(b.visaBookingPages.isEmpty)
+        XCTAssertGreaterThan(b.visaCaptureRevision, revision)
+        b.captured(tx, url: url, method: "GET", httpStatus: 200)
+        XCTAssertEqual(b.visaBookingPages.count, 1)
+        XCTAssertNil(b.visaBookingPages.first?.cursor)
+        XCTAssertEqual(b.bodies, [tx, tx, tx])
+    }
+
     func testVisaHistoryRequiresTheRequestedBoundaryAndKeepsIncompleteSheetOpen() {
         var pager = PortalBrowser.Pager()
         pager.readable = true
         let bounded = VisaPortalHistory(since: "2026-01-01", request: "90",
-            requestInstance: nil, maximum: false, singleAccount: true, knownAccount: nil)
+            requestInstance: nil, retryMarker: nil, sessionId: "demo", maximum: false, singleAccount: true, knownAccount: nil)
         let maximum = VisaPortalHistory(since: nil, request: "max",
-            requestInstance: nil, maximum: true, singleAccount: true, knownAccount: nil)
-        let exhausted = VisaPortalCoverage(reached: false, exhausted: true)
+            requestInstance: nil, retryMarker: nil, sessionId: "demo", maximum: true, singleAccount: true, knownAccount: nil)
+        let exhausted = VisaPortalCoverage(reached: false, exhausted: true, restartNeeded: false)
         XCTAssertFalse(PortalWebSheet.visaComplete(target: bounded, coverage: exhausted, pager: pager))
         XCTAssertTrue(PortalWebSheet.visaComplete(target: maximum, coverage: exhausted, pager: pager))
         pager.older = true
         XCTAssertFalse(PortalWebSheet.visaComplete(target: maximum, coverage: exhausted, pager: pager))
-        let reached = VisaPortalCoverage(reached: true, exhausted: false)
+        let reached = VisaPortalCoverage(reached: true, exhausted: false, restartNeeded: false)
         XCTAssertTrue(PortalWebSheet.visaComplete(target: bounded, coverage: reached, pager: pager))
         pager.trafficPending = true
         XCTAssertFalse(PortalWebSheet.visaComplete(target: bounded, coverage: reached, pager: pager))
