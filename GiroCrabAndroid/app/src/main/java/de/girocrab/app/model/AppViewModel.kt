@@ -2470,7 +2470,10 @@ class AppViewModel(
         val generation = ++templateGeneration
         lastWrite = viewModelScope.launch {
             writeLock.withLock {
-                _state.update { it.copy(saving = true) }
+                // A retry must not keep showing the previous attempt's failure: clear the stale
+                // error as the write starts (mirrors the transfer state reset), so a successful
+                // save cannot still read as failed in the sheet or templates dialog.
+                _state.update { it.copy(saving = true, error = null) }
                 try {
                     val rows = withContext(Dispatchers.IO) {
                         write(vault)

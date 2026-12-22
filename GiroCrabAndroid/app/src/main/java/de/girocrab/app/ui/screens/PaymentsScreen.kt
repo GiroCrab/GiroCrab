@@ -538,6 +538,11 @@ fun PaymentsScreen(
     // The draft outlives the sheet (#2311 review): a refused start or a declined instant transfer
     // closes it, and the user has to retype a 27-character IBAN otherwise. Cleared on success.
     var retained by remember { mutableStateOf<SepaTransferDraft?>(null) }
+    // Same for the standing-order form: a core refusal or an expired TAN closes the sheet before
+    // the outcome is known, so recipient, IBAN, amount, rhythm and dates come back on reopen.
+    // The banking PIN is deliberately not kept here — it belongs only to the open sheet, as for
+    // transfers.
+    var retainedStanding by remember { mutableStateOf<StandingOrderDraft?>(null) }
     var pasteProblem by remember { mutableStateOf<String?>(null) }
     // Zählt erfolgreiche Einfüge-Vorgänge: ein zweiter identischer Einfüge-Inhalt ändert
     // `prefill` nicht, muss die Formularfelder aber trotzdem neu befüllen.
@@ -545,7 +550,10 @@ fun PaymentsScreen(
     val masked = state.privacyMode
 
     LaunchedEffect(state.transferDone) {
-        if (state.transferDone != null) retained = null
+        if (state.transferDone != null) {
+            retained = null
+            retainedStanding = null
+        }
     }
 
     Scaffold(
@@ -669,8 +677,10 @@ fun PaymentsScreen(
         StandingOrderSheet(
             state = state,
             today = today,
+            initial = retainedStanding,
             onDismiss = { showStandingOrder = false },
             onSubmit = { draft, pin ->
+                retainedStanding = draft
                 onSubmitStandingOrder(draft, pin)
                 showStandingOrder = false
             },
@@ -1238,13 +1248,27 @@ private fun TransferSheet(
                 if (suggestOpen) suggestions.forEach { k ->
                     Text(
                         recipientSuggestionLabel(k, masked = state.privacyMode),
-                        Modifier.fillMaxWidth().clickable { recipient = k.name; iban = formatIban(k.iban); suggestOpen = false }.padding(8.dp),
+                        Modifier.fillMaxWidth().clickable {
+                            recipient = k.name
+                            iban = formatIban(k.iban)
+                            bic = "" // the suggestion carries no BIC; never keep a template's
+                            suggestOpen = false
+                        }.padding(8.dp),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
             }
             OutlinedTextField(
-                iban, { iban = formatIban(it) }, label = { Text("IBAN") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                iban,
+                { raw ->
+                    val next = formatIban(raw)
+                    // The BIC has no field here and is only filled by applying a template. As soon as
+                    // the IBAN points somewhere else, that hidden BIC is stale — drop it rather than
+                    // saving a new template that pairs the new IBAN with the old bank's BIC.
+                    if (next.filter { !it.isWhitespace() } != iban.filter { !it.isWhitespace() }) bic = ""
+                    iban = next
+                },
+                label = { Text("IBAN") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                 isError = iban.isNotBlank() && !ibanOk,
                 supportingText = {
                     when {
@@ -1331,6 +1355,7 @@ private fun TransferSheet(
 private fun StandingOrderSheet(
     state: AppUiState,
     today: LocalDate,
+    initial: StandingOrderDraft?,
     onDismiss: () -> Unit,
     onSubmit: (StandingOrderDraft, String) -> Unit,
     onLoadTemplates: () -> Unit,
@@ -1341,17 +1366,20 @@ private fun StandingOrderSheet(
     LaunchedEffect(Unit) { onLoadTemplates() }
     val accounts = standingOrderAccounts(state)
     val masked = state.privacyMode
-    var accountId by remember { mutableStateOf(accounts.firstOrNull()?.id) }
-    var recipient by remember { mutableStateOf("") }
-    var iban by remember { mutableStateOf("") }
-    var bic by remember { mutableStateOf("") }
-    var amount by remember { mutableStateOf("") }
-    var purpose by remember { mutableStateOf("") }
-    var unit by remember { mutableStateOf("M") }
-    var intervalText by remember { mutableStateOf("1") }
-    var firstDate by remember { mutableStateOf(today.plusDays(1)) }
-    var hasEnd by remember { mutableStateOf(false) }
-    var lastDate by remember { mutableStateOf(today.plusYears(1)) }
+    var accountId by remember(initial) { mutableStateOf(initial?.accountId ?: accounts.firstOrNull()?.id) }
+    var recipient by remember(initial) { mutableStateOf(initial?.recipient.orEmpty()) }
+    var iban by remember(initial) { mutableStateOf(initial?.iban?.let(::formatIban).orEmpty()) }
+    var bic by remember(initial) { mutableStateOf(initial?.bic.orEmpty()) }
+    var amount by remember(initial) {
+        val initialCents = initial?.amountCents
+        mutableStateOf(initialCents?.let { "%d,%02d".format(it / 100, it % 100) }.orEmpty())
+    }
+    var purpose by remember(initial) { mutableStateOf(initial?.purpose.orEmpty()) }
+    var unit by remember(initial) { mutableStateOf(initial?.unit ?: "M") }
+    var intervalText by remember(initial) { mutableStateOf(initial?.interval?.toString() ?: "1") }
+    var firstDate by remember(initial) { mutableStateOf(initial?.firstDate ?: today.plusDays(1)) }
+    var hasEnd by remember(initial) { mutableStateOf(initial?.lastDate != null) }
+    var lastDate by remember(initial) { mutableStateOf(initial?.lastDate ?: today.plusYears(1)) }
     var pickFirst by remember { mutableStateOf(false) }
     var pickLast by remember { mutableStateOf(false) }
     var pin by remember { mutableStateOf("") }
@@ -1364,7 +1392,7 @@ private fun StandingOrderSheet(
     val firstOk = firstDate > today
     val lastOk = !hasEnd || !lastDate.isBefore(firstDate)
     val purposeOk = purpose.length <= 140
-    val canSend = !masked && accountId != null && nameOk && ibanOk && cents != null &&
+    val canSend = !masked && accountId != null && nameOk && ibanOk && cents != null && cents > 0 &&
         intervalOk && firstOk && lastOk && purposeOk && !state.saving
 
     ModalBottomSheet(
