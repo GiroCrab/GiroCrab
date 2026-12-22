@@ -192,9 +192,9 @@ fn login_form(html: &str, user: &str, pin: &str) -> Option<(String, Vec<(String,
     Some((action, fields))
 }
 
-/// The links to the Post-Boxes of the owners (chips), without duplicates.
-fn postbox_chips(html: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+/// The Post-Boxes of the owners (chips) without duplicates: (link, label).
+fn postbox_chips(html: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
     for l in LINK.captures_iter(html) {
         let a = attrs(&l[1]);
         let chip = attr(&a, "class").is_some_and(|c| c.to_ascii_lowercase().contains("chip"));
@@ -203,8 +203,8 @@ fn postbox_chips(html: &str) -> Vec<String> {
         };
         if chip && !href.is_empty() && !href.starts_with('#') && !href.starts_with("javascript:") {
             let href = href.to_string();
-            if !out.contains(&href) {
-                out.push(href);
+            if !out.iter().any(|(h, _)| *h == href) {
+                out.push((href, box_label(&text(&l[2]))));
             }
         }
     }
@@ -286,22 +286,55 @@ struct Row {
     unread: bool,
 }
 
-/// The rows of a Post-Box page or Ajax fragment that have a download link.
+/// End of the element `tag` whose opening tag ends at `from`: behind its own closing
+/// tag, nested elements of the same name skipped. `None` when it is never closed.
+fn element_end(html: &str, tag: &str, from: usize) -> Option<usize> {
+    static TAG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<(/?)(tr|div|li)\b[^>]*>").expect("valid regex"));
+    let mut depth = 1usize;
+    for c in TAG.captures_iter(&html[from..]) {
+        if !c[2].eq_ignore_ascii_case(tag) {
+            continue;
+        }
+        if c[1].is_empty() {
+            depth += 1;
+            continue;
+        }
+        depth -= 1;
+        if depth == 0 {
+            return c.get(0).map(|m| from + m.end());
+        }
+    }
+    None
+}
+
+/// The rows of a Post-Box page or Ajax fragment that have a download link. A row ends at
+/// its own closing tag: what follows the table must not get into the last row's key.
 fn parse_rows(html: &str) -> Vec<Row> {
     static ROW: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r#"(?is)<(?:tr|div|li)\b[^>]*class\s*=\s*["'][^"']*\bibbr-table-row\b[^"']*["'][^>]*>"#,
+            r#"(?is)<(tr|div|li)\b[^>]*class\s*=\s*["'](?:[^"']*\s)?ibbr-table-row(?:\s[^"']*)?["'][^>]*>"#,
         )
         .expect("valid regex")
     });
-    let starts: Vec<(usize, &str)> = ROW
-        .find_iter(html)
-        .map(|m| (m.start(), m.as_str()))
+    let starts: Vec<(usize, usize, &str, &str)> = ROW
+        .captures_iter(html)
+        .filter_map(|c| {
+            let (all, tag) = (c.get(0)?, c.get(1)?);
+            Some((all.start(), all.end(), tag.as_str(), all.as_str()))
+        })
         .collect();
-    let mut out = Vec::new();
-    for (i, (start, tag)) in starts.iter().enumerate() {
-        let end = starts.get(i + 1).map_or(html.len(), |(s, _)| *s);
-        let segment = &html[*start..end.min(start + 40_000)];
+    let mut out: Vec<Row> = Vec::new();
+    let mut done = 0;
+    for (i, (start, open_end, name, tag)) in starts.iter().enumerate() {
+        if *start < done {
+            continue; // a row element inside the row just read
+        }
+        let end = element_end(html, name, *open_end)
+            .or_else(|| starts.get(i + 1).map(|s| s.0))
+            .unwrap_or(html.len());
+        done = end;
+        let segment = &html[*start..end];
         let Some(href) = download_href(segment) else {
             continue;
         };
@@ -315,6 +348,9 @@ fn parse_rows(html: &str) -> Vec<Row> {
             .collect();
         let row_text = words.join(" ");
         let date = crate::dates::iso(date);
+        if out.iter().any(|r| r.href == href) {
+            continue; // the same document shown twice
+        }
         out.push(Row {
             key: row_key(&date, &row_text),
             href,
@@ -324,6 +360,142 @@ fn parse_rows(html: &str) -> Vec<Row> {
         });
     }
     out
+}
+
+/// Does the text name an account (an IBAN or a number of ten digits and more)? An ISIN
+/// or WKN does not count: two owners can hold the same security.
+fn names_account(row_text: &str) -> bool {
+    static ACCOUNT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\bDE\d{2}(?:\s?\d){18}\b|\b\d{10,}\b").expect("valid regex")
+    });
+    ACCOUNT.is_match(row_text)
+}
+
+/// Makes the keys of one Post-Box's listing unique without losing a document:
+///
+/// * A row that names its account is the same document in every Post-Box and login (a joint
+///   account's statement). Any other row could be another owner's: `scope` goes into its key.
+/// * Rows with the same date and text are numbered from the oldest one, i.e. from the end
+///   of the list (newest first), so a new document does not renumber the stored ones.
+fn unique_keys(rows: &mut [Row], scope: &str) {
+    let mut count: HashMap<String, usize> = HashMap::new();
+    for r in rows.iter_mut().rev() {
+        let base = if names_account(&r.text) {
+            r.key.clone()
+        } else {
+            row_key(&r.date, &format!("{}\n{scope}", r.text))
+        };
+        let n = count.entry(base.clone()).or_default();
+        *n += 1;
+        r.key = if *n == 1 { base } else { format!("{base}-{n}") };
+    }
+}
+
+/// A chip's label without its counters and read state (hashed only, never logged).
+fn box_label(label: &str) -> String {
+    label
+        .to_lowercase()
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|w| !w.is_empty() && !STATE_WORDS.contains(w))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Does the list offer another page (or more rows to load)?
+fn has_more_pages(html: &str) -> bool {
+    static CONTROL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?is)<(a|button)\b([^>]*)>(.*?)</(?:a|button)\s*>").expect("valid regex")
+    });
+    CONTROL.captures_iter(html).any(|c| {
+        let a = attrs(&c[2]);
+        if c[2].to_lowercase().contains("disabled")
+            && attr(&a, "aria-disabled").is_none_or(|v| v != "false")
+        {
+            return false;
+        }
+        let class = attr(&a, "class").unwrap_or_default().to_lowercase();
+        let shown = text(&c[3]).trim().to_lowercase();
+        if attr(&a, "rel") == Some("next") || (class.contains("pagina") && shown == "2") {
+            return true;
+        }
+        [
+            shown.as_str(),
+            attr(&a, "title").unwrap_or_default(),
+            attr(&a, "aria-label").unwrap_or_default(),
+        ]
+        .iter()
+        .map(|t| t.trim().to_lowercase())
+        .any(|t| {
+            matches!(
+                t.as_str(),
+                "weiter" | "nächste" | "mehr" | "›" | "»" | ">" | ">>"
+            ) || [
+                "nächste seite",
+                "mehr anzeigen",
+                "mehr laden",
+                "mehr dokumente",
+                "weitere anzeigen",
+                "weitere laden",
+                "weitere dokumente",
+                "weitere einträge",
+                "weitere nachrichten",
+                "ältere",
+            ]
+            .iter()
+            .any(|w| t.contains(w))
+        })
+    })
+}
+
+/// Why the answer to the range request is not the whole list since `since`, if so.
+/// `shown` = the rows of the page before (its default period).
+fn incomplete_listing(
+    shown: &[Row],
+    rows: &[Row],
+    fragment: &str,
+    since: &str,
+) -> Option<&'static str> {
+    let wanted = |r: &Row| since.is_empty() || r.date.as_str() >= since;
+    if rows.is_empty() && shown.iter().any(wanted) {
+        return Some("no readable rows in the answer, the page had some");
+    }
+    // newest first: a page that reaches back before `since` holds everything asked for
+    let covered = !since.is_empty()
+        && rows.is_sorted_by(|a, b| a.date >= b.date)
+        && rows.last().is_some_and(|r| r.date.as_str() < since);
+    (has_more_pages(fragment) && !covered).then_some("the list has more pages")
+}
+
+/// What a listing looks like, for the debug log: counts and yes/no only.
+fn listing_shape(html: &str, rows: &[Row]) -> String {
+    static ISIN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b[A-Z]{2}[A-Z0-9]{9}\d\b").expect("valid regex"));
+    let count = |f: &dyn Fn(&Row) -> bool| rows.iter().filter(|r| f(r)).count();
+    let securities: Vec<&Row> = rows.iter().filter(|r| is_securities(&r.text)).collect();
+    let same = rows
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| {
+            rows[..*i]
+                .iter()
+                .any(|o| o.date == r.date && o.text == r.text)
+        })
+        .count();
+    let after = html
+        .rfind("ibbr-table-row")
+        .map(|i| text(&html[i..]).chars().count())
+        .unwrap_or_default();
+    format!(
+        "{} rows ({} name an account), {} securities ({} with ISIN, {} name an account), \
+         {same} same date and text, newest first {}, more pages {}, {after} characters from the last row on",
+        rows.len(),
+        count(&|r| names_account(&r.text)),
+        securities.len(),
+        securities.iter().filter(|r| ISIN.is_match(&r.text)).count(),
+        securities.iter().filter(|r| names_account(&r.text)).count(),
+        rows.is_sorted_by(|a, b| a.date >= b.date),
+        has_more_pages(html),
+    )
 }
 
 /// The download link of a row: the link named "Download", else one marked
@@ -374,12 +546,13 @@ const KINDS: &[(&str, &str, &str)] = &[
         "Jahressteuerbescheinigung",
     ),
     ("steuer", "steuer", "Steuerdokument"),
+    // before "abrechnung", which "Kreditkartenabrechnung" contains
+    ("kreditkarte", "kontoauszug", "Kreditkartenabrechnung"),
     ("ertragsabrechnung", "abrechnung", "Ertragsabrechnung"),
     ("dividende", "abrechnung", "Dividendengutschrift"),
     ("vorabpauschale", "abrechnung", "Vorabpauschale"),
     ("abrechnung", "abrechnung", "Abrechnung"),
     ("depotauszug", "postbox", "Depotauszug"),
-    ("kreditkarte", "kontoauszug", "Kreditkartenabrechnung"),
 ];
 
 /// (GiroCrab document type, title) of a row.
@@ -436,6 +609,7 @@ fn stub(entry: &Value) -> Option<RemoteDocument> {
         bytes: Vec::new(),
         source_url: format!("{SOURCE_PREFIX}{key}"),
         date: date.to_string(),
+        delivered: String::new(),
     })
 }
 
@@ -505,7 +679,10 @@ pub(crate) struct IngPostbox {
     /// The Post-Box open in the session and its download links by key.
     current_box: Option<usize>,
     links: HashMap<String, Url>,
-    overview: String,
+    /// The Post-Box link of the account overview, resolved against that page.
+    entry_url: Option<Url>,
+    /// Access number of the login; goes (hashed) into keys that name no account.
+    login: String,
     /// Set once the user cancels the sync: no further download (each marks a document read).
     cancelled: super::CancelFlag,
     logged_in: bool,
@@ -526,7 +703,8 @@ impl IngPostbox {
             since: String::new(),
             current_box: None,
             links: HashMap::new(),
-            overview: String::new(),
+            entry_url: None,
+            login: String::new(),
             cancelled: Default::default(),
             logged_in: false,
         }
@@ -534,6 +712,9 @@ impl IngPostbox {
 
     fn log(msg: &str) {
         crate::depot_debug::log(&format!("ing postbox: {msg}"));
+        // the manual `live` test shows its steps with --nocapture
+        #[cfg(test)]
+        println!("  [log] {msg}");
     }
 
     fn client(&self) -> CoreResult<&reqwest::Client> {
@@ -725,7 +906,8 @@ impl IngPostbox {
             }
             if host == "banking.ing.de" && path.starts_with("/app/") && !path.contains("login") {
                 self.logged_in = true;
-                self.overview = html;
+                self.page = Some(url.clone());
+                self.entry_url = postbox_link(&html).and_then(|h| self.resolve(&h).ok());
                 Self::log("signed in");
                 return Ok(Phase::Ready);
             }
@@ -744,8 +926,8 @@ impl IngPostbox {
     async fn open_box(&mut self, boxno: usize, since: &str) -> CoreResult<Vec<Row>> {
         // the Post-Box entry first, then the chip of box `boxno`: Wicket links
         // belong to the page that rendered them, so they are always fresh
-        let start = match postbox_link(&self.overview) {
-            Some(href) => self.resolve(&href)?,
+        let start = match &self.entry_url {
+            Some(url) => url.clone(),
             None => self.resolve(POSTBOX)?,
         };
         let (mut url, mut html) = self.open(start).await?;
@@ -753,17 +935,19 @@ impl IngPostbox {
             Self::log(&format!("post-box link ended on {}", url.path()));
             return Err(unknown_page());
         }
-        let chips: Vec<Url> = postbox_chips(&html)
-            .iter()
+        let chips: Vec<(Url, String)> = postbox_chips(&html)
+            .into_iter()
             .take(MAX_BOXES)
-            .filter_map(|h| self.resolve(h).ok())
+            .filter_map(|(h, label)| Some((self.resolve(&h).ok()?, label)))
             .collect();
         if self.box_count == 0 {
             self.box_count = chips.len().max(1);
             Self::log(&format!("{} post-box(es)", self.box_count));
         }
+        let mut scope = self.login.clone();
         if !chips.is_empty() {
-            let target = chips.get(boxno).cloned().ok_or_else(unknown_page)?;
+            let (target, label) = chips.get(boxno).cloned().ok_or_else(unknown_page)?;
+            scope = format!("{scope}\n{label}");
             (url, html) = self.open(target).await?;
         } else if boxno > 0 {
             return Err(unknown_page());
@@ -774,9 +958,9 @@ impl IngPostbox {
         // and the Post-Box stays due.
         if let Some((name, id, options)) = range_select(&html) {
             let incomplete = |why: String| {
-                Self::log(&format!("range not set ({why})"));
+                Self::log(&format!("listing incomplete ({why})"));
                 CoreError::Protocol {
-                    message: "ing postbox: period not set".into(),
+                    message: "ing postbox: listing incomplete".into(),
                 }
             };
             let value = range_for(since, crate::dates::today(), &options)
@@ -793,11 +977,11 @@ impl IngPostbox {
                 return Err(incomplete(format!("{value} HTTP {}", a.status)));
             }
             let updated = parse_rows(&fragment);
-            Self::log(&format!(
-                "range {value}: {} rows (page had {})",
-                updated.len(),
-                rows.len()
-            ));
+            Self::log(&format!("page: {}", listing_shape(&html, &rows)));
+            Self::log(&format!("{value}: {}", listing_shape(&fragment, &updated)));
+            if let Some(why) = incomplete_listing(&rows, &updated, &fragment, since) {
+                return Err(incomplete(why.into()));
+            }
             rows = updated;
         } else {
             // the page's default period may be shorter than the one asked for
@@ -806,6 +990,7 @@ impl IngPostbox {
                 message: "ing postbox: period not set".into(),
             });
         }
+        unique_keys(&mut rows, &scope);
         self.current_box = Some(boxno);
         self.links.clear();
         for r in &rows {
@@ -888,7 +1073,28 @@ impl IngPostbox {
     }
 }
 
-/// The structure of a page for the debug log, without its content: title and
+/// Words of titles and headings that may go into the debug log.
+const HEADING_WORDS: &[&str] = &[
+    "log-in",
+    "login",
+    "anmeld",
+    "bestätigen",
+    "freigabe",
+    "post-box",
+    "banking",
+    "fehler",
+    "gesperrt",
+    "abgelaufen",
+    "wartung",
+    "hinweis",
+    "sicherheit",
+    "einwilligung",
+    "zustimm",
+    "geschäftsbedingungen",
+    "bitte warten",
+];
+
+/// The structure of a page for the debug log, without its content: known words of the title and
 /// headings, the names of form fields and buttons, and the paths of the Wicket
 /// Ajax calls and script URLs with every parameter value masked.
 fn page_shape(html: &str) -> String {
@@ -923,11 +1129,24 @@ fn page_shape(html: &str) -> String {
             .collect();
         format!("{path}?{}", keys.join("&"))
     };
+    // a heading can greet the user by name: only known words of it are kept
     let heads: Vec<String> = HEAD
         .captures_iter(html)
-        .map(|c| text(&c[2]).chars().take(60).collect())
-        .filter(|t: &String| !t.is_empty())
+        .map(|c| text(&c[2]).to_lowercase())
+        .filter(|t| !t.trim().is_empty())
         .take(6)
+        .map(|t| {
+            let known: Vec<&str> = HEADING_WORDS
+                .iter()
+                .copied()
+                .filter(|w| t.contains(w))
+                .collect();
+            if known.is_empty() {
+                "…".into()
+            } else {
+                known.join("+")
+            }
+        })
         .collect();
     let mut names: Vec<String> = NAME
         .captures_iter(html)
@@ -982,6 +1201,7 @@ impl PostboxSource for IngPostbox {
     async fn begin(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
         *self = Self::new(std::mem::take(&mut self.known));
         self.cancelled = ctx.cancelled.clone();
+        self.login = ctx.login_name.trim().to_string();
         self.client = Some(
             client_builder(Duration::from_secs(60))
                 .user_agent(BROWSER_UA)

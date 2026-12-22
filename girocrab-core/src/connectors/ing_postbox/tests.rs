@@ -125,8 +125,11 @@ fn postbox_chips_range_and_rows_are_read() {
     assert_eq!(
         postbox_chips(POSTBOX_PAGE),
         vec![
-            "./postbox?x=box-a".to_string(),
-            "./postbox?x=box-b".to_string()
+            ("./postbox?x=box-a".to_string(), "max muster".to_string()),
+            (
+                "./postbox?x=box-b".to_string(),
+                "max muster erika muster".to_string()
+            )
         ]
     );
     let (name, id, options) = range_select(POSTBOX_PAGE).unwrap();
@@ -201,6 +204,10 @@ fn range_covers_the_window() {
 fn kinds_titles_and_file_names() {
     assert_eq!(kind_of("Kontoauszug Girokonto").0, "kontoauszug");
     assert_eq!(kind_of("Ertragsabrechnung Depot").0, "abrechnung");
+    assert_eq!(
+        kind_of("Kreditkartenabrechnung 11/2026"),
+        ("kontoauszug", "Kreditkartenabrechnung".to_string())
+    );
     assert_eq!(kind_of("Jahressteuerbescheinigung 2025").0, "steuer");
     assert_eq!(kind_of("Mitteilung").0, "postbox");
     assert_eq!(
@@ -344,7 +351,7 @@ async fn live() {
 #[test]
 fn page_shape_keeps_structure_but_no_values() {
     let shape = page_shape(APPROVAL_PAGE);
-    assert!(shape.contains("Log-in bestätigen"), "{shape}");
+    assert!(shape.contains("log-in+bestätigen"), "{shape}");
     assert!(shape.contains("./login?x=…"), "{shape}");
     assert!(
         !shape.contains("userInteraction"),
@@ -428,5 +435,146 @@ fn a_settlement_naming_two_depots_gets_no_account() {
             .map(|a| a.external_ref.as_str()),
         None,
         "the ambiguous row is not overruled by the PDF"
+    );
+}
+
+fn tr_row(text: &str, date: &str, link: &str) -> String {
+    format!(
+        r#"<tr class="ibbr-table-row"><td>{text}</td><td>{date}</td><td><a href="./postbox?x={link}">Download</a></td></tr>"#
+    )
+}
+
+#[test]
+fn text_after_the_last_row_is_not_part_of_it() {
+    let table = format!(
+        "<table>{}</table>",
+        tr_row("Kontoauszug", "02.12.2026", "a")
+    );
+    let key = &parse_rows(&table)[0].key;
+    // long text of two-byte characters: no fixed byte offset may be cut there
+    for shift in ["", "x"] {
+        let page = format!("{table}<p>{shift}{}</p>", "ä".repeat(60_000));
+        let rows = parse_rows(&page);
+        assert_eq!(&rows[0].key, key, "the footer does not change the key");
+        assert_eq!(rows[0].text, "Kontoauszug 02.12.2026");
+    }
+    // never closed: up to the end, without a panic
+    let open = format!(
+        r#"<tr class="ibbr-table-row"><td>02.12.2026<a href="./x">Download</a>{}"#,
+        "ä".repeat(30_000)
+    );
+    assert_eq!(parse_rows(&open).len(), 1);
+}
+
+#[test]
+fn nested_elements_stay_in_their_row() {
+    let html = r#"<div class="ibbr-table-row"><div>Kontoauszug</div><div class="x ibbr-table-row">02.12.2026</div>
+        <div><a href="./postbox?x=a">Download</a></div></div><div>Impressum</div>"#;
+    let rows = parse_rows(html);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text, "Kontoauszug 02.12.2026");
+}
+
+fn keys(rows: &[String], scope: &str) -> Vec<String> {
+    let mut rows = parse_rows(&rows.concat());
+    unique_keys(&mut rows, scope);
+    rows.into_iter().map(|r| r.key).collect()
+}
+
+#[test]
+fn equal_rows_of_a_day_are_different_documents() {
+    let text = "Ertragsabrechnung Depot 9876543210";
+    let two = [
+        tr_row(text, "15.11.2026", "b"),
+        tr_row(text, "15.11.2026", "a"),
+    ];
+    let before = keys(&two, "login");
+    assert_ne!(before[0], before[1]);
+    // a third one of that day and a newer document arrive on top: the stored keys stay
+    let mut more = vec![
+        tr_row("Kontoauszug", "02.12.2026", "d"),
+        tr_row(text, "15.11.2026", "c"),
+    ];
+    more.extend(two.clone());
+    let after = keys(&more, "login");
+    assert_eq!(after[2..], before[..]);
+    assert_eq!(after.iter().collect::<HashSet<_>>().len(), 4);
+    // the same document rendered twice is one
+    assert_eq!(keys(&[two[0].clone(), two[0].clone()], "login").len(), 1);
+}
+
+#[test]
+fn only_documents_naming_their_account_are_shared_between_post_boxes() {
+    let joint = [tr_row(
+        "Kontoauszug DE00 5001 0517 1234 5678 90",
+        "02.12.2026",
+        "a",
+    )];
+    assert_eq!(keys(&joint, "one"), keys(&joint, "two"));
+    // two owners with the same security: an ISIN is no account
+    let own = [tr_row(
+        "Ertragsabrechnung ISIN DE0001234567",
+        "15.11.2026",
+        "a",
+    )];
+    assert_ne!(keys(&own, "one"), keys(&own, "two"));
+    assert_eq!(keys(&own, "one"), keys(&own, "one"));
+    // a counter in the chip does not change the Post-Box's identity
+    assert_eq!(box_label("Max Muster (3 neu)"), box_label("Max Muster"));
+}
+
+#[test]
+fn a_list_with_more_pages_or_without_its_rows_is_incomplete() {
+    let list = |tail: &str| {
+        format!(
+            "{}{}{tail}",
+            tr_row("Kontoauszug", "02.12.2026", "a"),
+            tr_row("Kontoauszug", "02.11.2026", "b")
+        )
+    };
+    let check = |html: &str, since: &str| {
+        let rows = parse_rows(html);
+        incomplete_listing(&rows, &rows, html, since).is_some()
+    };
+    assert!(!check(&list(""), ""));
+    for more in [
+        r#"<a href="./postbox?x=p2" title="Nächste Seite">›</a>"#,
+        r#"<button type="button"><span>Mehr anzeigen</span></button>"#,
+        r#"<a class="ibbr-pagination__link" href="./postbox?x=p2">2</a>"#,
+    ] {
+        assert!(check(&list(more), ""), "{more}");
+        assert!(check(&list(more), "2026-10-01"), "{more}");
+        assert!(
+            !check(&list(more), "2026-11-20"),
+            "the first page reaches back before the window: {more}"
+        );
+    }
+    assert!(!check(
+        &list(
+            r#"<button disabled="disabled">Weiter</button><a href="/hilfe">Weitere Informationen</a>"#
+        ),
+        ""
+    ));
+    // the page had documents of the window, the answer has none
+    let shown = parse_rows(&list(""));
+    assert!(incomplete_listing(&shown, &[], "<div></div>", "").is_some());
+    assert!(incomplete_listing(&shown, &[], "<div></div>", "2026-11-20").is_some());
+    assert!(incomplete_listing(&shown, &[], "<div></div>", "2026-12-10").is_none());
+    assert!(incomplete_listing(&[], &[], "<div></div>", "").is_none());
+}
+
+#[test]
+fn logged_shapes_hold_no_names() {
+    let shape = page_shape("<title>Banking</title><h1>Guten Tag, Erika Muster</h1>");
+    assert!(shape.contains("banking"), "{shape}");
+    assert!(
+        !shape.contains("Muster") && !shape.contains("muster"),
+        "{shape}"
+    );
+    let shape = listing_shape(POSTBOX_PAGE, &parse_rows(POSTBOX_PAGE));
+    assert!(shape.starts_with("2 rows (2 name an account)"), "{shape}");
+    assert!(
+        !shape.contains("1234567890") && !shape.contains("Muster"),
+        "{shape}"
     );
 }

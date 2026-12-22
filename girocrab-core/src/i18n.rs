@@ -1171,8 +1171,8 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Liste der Dokumente konnte nicht gelesen werden." => {
             "The list of documents could not be read."
         }
-        "{0} von {1} Dokumenten nicht geladen, sie werden beim nächsten Abruf erneut versucht." => {
-            "{0} of {1} documents not downloaded; they are tried again with the next fetch."
+        "{0} von {1} Dokumenten nicht geladen. Nach {2} Fehlversuchen lässt GiroCrab ein Dokument aus, dann bitte im Online-Banking laden." => {
+            "{0} of {1} documents not downloaded. After {2} failed tries GiroCrab leaves a document out; please download it in online banking then."
         }
         "Dokument aus der Post-Box" => "Document from the Post-Box",
         "In der ING App freigeben" => "Approve in the ING app",

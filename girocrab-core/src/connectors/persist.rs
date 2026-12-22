@@ -2684,8 +2684,10 @@ pub(crate) fn store_fetch_with_portal_context(
                 _ => {}
             }
         }
-        let postbox_documents = data.postbox_fetched.then_some(postbox_added);
-        if data.postbox_fetched {
+        // listed, even when single documents did not come (those are in the warnings)
+        let postbox_listed = data.postbox_fetched || !data.postbox_failed.is_empty();
+        let postbox_documents = postbox_listed.then_some(postbox_added);
+        if postbox_listed && Vault::postbox_done(&tx, connection_id, &data.postbox_failed)? {
             tx.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -2962,6 +2964,16 @@ pub(crate) fn postbox_last_key(connection_id: i64) -> String {
     format!("comdirect.postbox.last.{connection_id}")
 }
 
+/// Vault setting key: JSON `{source_url: tries}` of PostBox documents that did not download.
+fn postbox_failed_key(connection_id: i64) -> String {
+    format!("comdirect.postbox.failed.{connection_id}")
+}
+
+/// So many fetches wait for a PostBox document that does not download. After that the
+/// PostBox counts as fetched without it: otherwise it stayed due forever, and every
+/// fetch asked for another approval.
+pub(super) const POSTBOX_TRIES: u32 = 3;
+
 /// Days between two PostBox fetches during regular syncs: each needs its own
 /// approval in the photoTAN app.
 const POSTBOX_DAYS: i64 = 7;
@@ -3080,8 +3092,12 @@ impl Vault {
         let db = self.db()?;
         if !enabled {
             db.execute(
-                "DELETE FROM settings WHERE key IN (?1, ?2)",
-                params![postbox_key(connection_id), postbox_last_key(connection_id)],
+                "DELETE FROM settings WHERE key IN (?1, ?2, ?3)",
+                params![
+                    postbox_key(connection_id),
+                    postbox_last_key(connection_id),
+                    postbox_failed_key(connection_id)
+                ],
             )?;
             return Ok(());
         }
@@ -3769,6 +3785,41 @@ impl Vault {
     /// #1465). They are not downloaded again, which would mark them read.
     /// A joint account's document is the same in every owner's login, so the
     /// keys of all logins count.
+    /// Counts another try for each document in `failed` and tells whether the PostBox is
+    /// done, i.e. no document is worth waiting for: a copy is stored already, or it
+    /// failed [`POSTBOX_TRIES`] times.
+    fn postbox_done(
+        db: &rusqlite::Connection,
+        connection_id: i64,
+        failed: &[String],
+    ) -> CoreResult<bool> {
+        let key = postbox_failed_key(connection_id);
+        let before: HashMap<String, u32> = Vault::setting_inner(db, &key)?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let mut tries: HashMap<&str, u32> = HashMap::new();
+        for url in failed {
+            let stored: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM booking_documents WHERE source_url != '' AND source_url = ?1)",
+                [url],
+                |r| r.get(0),
+            )?;
+            if !stored {
+                tries.insert(url, before.get(url).copied().unwrap_or(0).saturating_add(1));
+            }
+        }
+        if tries.is_empty() {
+            db.execute("DELETE FROM settings WHERE key = ?1", [&key])?;
+            return Ok(true);
+        }
+        db.execute(
+            "INSERT INTO settings(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, serde_json::json!(tries).to_string()],
+        )?;
+        Ok(tries.values().all(|n| *n >= POSTBOX_TRIES))
+    }
+
     pub(crate) fn ing_known_documents(&self) -> CoreResult<std::collections::HashSet<String>> {
         let db = self.db()?;
         let prefix = super::ing_postbox::SOURCE_PREFIX;

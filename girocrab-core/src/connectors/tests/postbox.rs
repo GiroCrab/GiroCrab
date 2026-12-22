@@ -488,3 +488,52 @@ fn ing_known_documents_come_from_the_source_url() {
     assert_eq!(known.len(), 1);
     assert!(known.contains("abc123"));
 }
+
+#[test]
+fn a_document_that_never_downloads_does_not_keep_the_postbox_due() {
+    let (_dir, v) = vault("girocrab-postbox-tries");
+    let c = connection(&v, "fints:50010517");
+    v.set_comdirect_postbox(c, true).unwrap();
+    let sync = |failed: &[&str]| {
+        let data = FetchResult {
+            postbox_fetched: failed.is_empty(),
+            postbox_failed: failed.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        let s = store_fetch(&v, ConnectorKind::FinTsGeneric, c, data).unwrap();
+        assert_eq!(s.postbox_documents, Some(0), "the PostBox was read");
+        v.get_setting(postbox_last_key(c)).unwrap().is_some()
+    };
+    assert!(!sync(&["ing:postbox:a"]));
+    assert!(!sync(&["ing:postbox:a"]));
+    // another one fails for the first time: it gets its own tries
+    assert!(!sync(&["ing:postbox:a", "ing:postbox:b"]));
+    assert!(!sync(&["ing:postbox:a", "ing:postbox:b"]));
+    assert!(sync(&["ing:postbox:a", "ing:postbox:b"]), "given up");
+    v.set_comdirect_postbox(c, false).unwrap();
+    assert!(!sync(&["ing:postbox:a"]), "switching off forgets the tries");
+    assert!(sync(&[]));
+    assert!(
+        !v.get_setting(postbox_last_key(c))
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_stored_document_is_not_waited_for() {
+    let (_dir, v) = vault("girocrab-postbox-stored");
+    let c = connection(&v, "fints:20041155");
+    let first = FetchResult {
+        documents: vec![doc("", "a")],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, c, first).unwrap();
+    let again = FetchResult {
+        postbox_failed: vec![doc("", "a").source_url],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, c, again).unwrap();
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), Some(today()));
+}

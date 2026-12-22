@@ -670,6 +670,9 @@ pub struct FetchResult {
     /// The comdirect PostBox next to a FinTS login was fetched (#838): its
     /// last fetch date moves on.
     pub postbox_fetched: bool,
+    /// `source_url` of PostBox documents that were listed but could not be downloaded
+    /// (`postbox_fetched` is false then): their tries are counted per login.
+    pub postbox_failed: Vec<String>,
     /// external_id prefix of provisional bookings (card holds) this fetch
     /// lists completely: stored ones missing from it are removed.
     pub hold_prefix: Option<String>,

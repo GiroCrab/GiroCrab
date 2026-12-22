@@ -204,6 +204,7 @@ CAPABILITY_NOTES = {
 # Extra doc links for matrix rows that share or use a non-*-connector.md doc (filename inside docs/).
 EXTRA_DOC_LINKS = {
     "Amazon Visa (Web-Portal)": "amazon-visa-connector.md",
+    "ING (Post-Box, inoffiziell)": "ing-postbox.md",
     "norisbank": "norisbank-postfach.md",
     "norisbank (Postfach, inoffiziell)": "norisbank-postfach.md",
 }

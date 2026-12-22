@@ -110,6 +110,8 @@ pub(crate) struct FintsWithPostbox {
     /// The PostBox listing worked (even when it held nothing new) and every
     /// listed document came: only then the PostBox counts as fetched.
     fetched: bool,
+    /// `source_url` of the listed documents that did not come.
+    failed: Vec<String>,
     /// Why the PostBox part did not (fully) work, for the sync's warnings.
     failure: Option<String>,
 }
@@ -131,6 +133,7 @@ impl FintsWithPostbox {
             stage: Stage::Rest,
             docs: Vec::new(),
             fetched: false,
+            failed: Vec::new(),
             failure: None,
         }
     }
@@ -194,6 +197,11 @@ impl FintsWithPostbox {
         let started = Instant::now();
         let mut n = 0;
         while *next < entries.len() && n < BATCH_DOCS && started.elapsed() < BATCH_TIME {
+            // every download marks the document read at the bank: none after a cancel
+            if ctx.cancelled.is_set() {
+                crate::depot_debug::log("postbox: cancelled, no further download");
+                return Ok(progress(&self.rest.label(), *next, entries.len()));
+            }
             match self.rest.download(&entries[*next]).await {
                 Some(d) => self.docs.push(d),
                 None => self.docs.extend(self.rest.stub(&entries[*next])),
@@ -210,11 +218,22 @@ impl FintsWithPostbox {
             entries.len()
         ));
         if loaded < entries.len() {
-            // the window must not move past what is missing: the next sync tries again
+            // the window must not move past what is missing: storing the result counts the
+            // tries per document and gives up after `POSTBOX_TRIES`
             self.fetched = false;
+            self.failed = self
+                .docs
+                .iter()
+                .filter(|d| d.bytes.is_empty() && !d.source_url.is_empty())
+                .map(|d| d.source_url.clone())
+                .collect();
             self.failure = Some(trf(
-                "{0} von {1} Dokumenten nicht geladen, sie werden beim nächsten Abruf erneut versucht.",
-                &[&(entries.len() - loaded), &entries.len()],
+                "{0} von {1} Dokumenten nicht geladen. Nach {2} Fehlversuchen lässt GiroCrab ein Dokument aus, dann bitte im Online-Banking laden.",
+                &[
+                    &(entries.len() - loaded),
+                    &entries.len(),
+                    &super::persist::POSTBOX_TRIES,
+                ],
             ));
         }
         self.start_fints(ctx).await
@@ -249,6 +268,7 @@ impl BankConnector for FintsWithPostbox {
     async fn begin(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
         self.stage = Stage::Rest;
         self.failure = None;
+        self.failed.clear();
         let rest = self.rest.begin(ctx).await;
         self.after_rest(ctx, rest).await
     }
@@ -297,6 +317,7 @@ impl BankConnector for FintsWithPostbox {
         ));
         out.documents.extend(docs);
         out.postbox_fetched = self.fetched;
+        out.postbox_failed = std::mem::take(&mut self.failed);
         if let Some(why) = self.failure.take() {
             out.warnings
                 .push(trf("{0}: {1}", &[&self.rest.label(), &why]));
@@ -915,8 +936,25 @@ mod tests {
         );
         // the missing document keeps the PostBox due, and the sync says so
         assert!(!out.postbox_fetched, "the window must not move past it");
+        assert_eq!(
+            out.postbox_failed,
+            ["comdirect:postbox:Fehler Steuermitteilung"]
+        );
         assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
         assert!(out.warnings[0].contains("1 von 2"), "{}", out.warnings[0]);
+    }
+
+    #[tokio::test]
+    async fn no_download_after_a_cancel() {
+        let (mut w, log) = wrapped(false, Some(vec![doc("Finanzreport", "x")]));
+        let c = ctx(&[]);
+        w.begin(&c).await.unwrap();
+        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+        c.cancelled.set();
+        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+        assert!(w.docs.is_empty(), "nothing was downloaded");
+        assert!(!log.lock().unwrap().contains(&"fints begin"));
     }
 
     #[tokio::test]

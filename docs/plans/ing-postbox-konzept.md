@@ -1,8 +1,8 @@
 # Konzept: Kontoauszüge aus der ING-Post-Box
 
-Status: **umgesetzt, Test mit echtem Zugang steht aus** (`girocrab-core/src/connectors/ing_postbox.rs`, #1465) · Bezug: Dokumentenabruf-Konzept (Diskussion #2321)\
+Status: **umgesetzt; Anmeldung, Liste und Download an einem echten Zugang geprüft, vollständiger Abruf über die App steht aus** (`girocrab-core/src/connectors/ing_postbox.rs`, #1465) · Bezug: Dokumentenabruf-Konzept (Diskussion #2321)\
 Grundlage: ein Abrufprotokoll eines Web-Abrufs der ING-Post-Box (Dezember 2026) und der vorhandene Code
-(`opel.rs`, `comdirect_postbox.rs`). Nicht gegen die echte Bank gebaut oder getestet. Alle Namen, Nummern und Werte
+(`opel.rs`, `comdirect_postbox.rs`). Alle Namen, Nummern und Werte
 unten sind Platzhalter.
 
 ## 1. Kurzfassung
@@ -85,12 +85,14 @@ FinTS-Freigabe nicht. Deshalb nur alle 7 Tage und nur, wenn eingeschaltet.
 
 ### 3.3 Liste und Download
 
-- Alle Post-Boxen nacheinander (eine je Inhaberkombination). Zeitraum: 12 Monate beim ersten Abruf, danach auch
-  12 Monate. Die Liste ist klein und die Dublettenprüfung übernimmt der Schlüssel (siehe unten).
+- Alle Post-Boxen nacheinander (eine je Inhaberkombination). Zeitraum: beim ersten Abruf
+  10 Jahre, danach der kleinste, der das Abruffenster abdeckt. Ist die Liste nicht vollständig lesbar (Zeitraum nicht
+  einstellbar, weitere Seiten), scheitert der Abruf und bleibt fällig.
 - **Nicht nur ungelesene laden.** Wer ein Dokument im Browser geöffnet hat, soll es trotzdem in GiroCrab bekommen. Wir
   laden jede Zeile, deren Schlüssel noch nicht gespeichert ist.
-- Schlüssel (`source_url`): `ing:postbox:<Hash aus Eingangsdatum, Dokumentart, Betreff>`. Wicket-Links eignen sich
-  nicht, sie ändern sich mit jeder Sitzung.
+- Schlüssel (`source_url`): `ing:postbox:<Hash aus Datum und Zeilentext>`. Wicket-Links eignen sich nicht, sie
+  ändern sich mit jeder Sitzung. Nennt die Zeile kein Konto, gehen Zugang und Post-Box in den Hash ein. Gleiche Zeilen
+  eines Tages bekommen eine laufende Nummer, gezählt ab der ältesten.
 - Dokumentart abbilden: „Kontoauszug“ → Kontoauszug, Depot- und Steuerdokumente → entsprechende Typen, sonst
   „Post-Box“. Alle Arten werden geladen, wie beim Online-Archiv der Consorsbank.
 - Kontozuordnung: Kontonummer oder IBAN aus dem Betreff gegen die FinTS-Konten des Zugangs abgleichen. Klappt das
