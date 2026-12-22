@@ -216,6 +216,7 @@ pub fn to_remote_documents(
             bytes: d.bytes,
             source_url: source_url("amazon", account_ref, &id),
             date,
+            delivered: String::new(),
         });
     }
     out

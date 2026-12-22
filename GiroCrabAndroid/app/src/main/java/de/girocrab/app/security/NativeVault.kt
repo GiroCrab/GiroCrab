@@ -4,6 +4,8 @@ import de.girocrab.app.model.BookingCategorySuggestion
 import de.girocrab.app.model.BookingsPaging
 import de.girocrab.app.model.CategorySuggestionBasis
 import de.girocrab.app.model.FlowTotals
+import de.girocrab.app.model.MerchantHistory
+import de.girocrab.app.model.MerchantTally
 import de.girocrab.app.model.CategoryRole
 import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.ConnectionStatus
@@ -67,6 +69,8 @@ import uniffi.girocrab_core.TransferStep as CoreTransferStep
 import uniffi.girocrab_core.SyncSession as CoreSyncSession
 import uniffi.girocrab_core.SyncStep as CoreSyncStep
 import uniffi.girocrab_core.SyncSummary as CoreSyncSummary
+import uniffi.girocrab_core.MerchantHistory as CoreMerchantHistory
+import uniffi.girocrab_core.MerchantStats as CoreMerchantStats
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -107,6 +111,43 @@ data class CoreRecurringSeries(
 /** Ein Kern-Tag-Total (#3148): Nettosumme, nicht Kotlin-Einnahme/Ausgabe. */
 data class CoreTagTotal(val tagId: Long?, val count: Int, val netCents: Long)
 
+/** Eine Beispielbuchung aus der Datei-Import-Vorschau. */
+data class CoreFileImportSample(
+    val bookingDate: String,
+    val amountCents: Long,
+    val currency: String,
+    val counterparty: String,
+    val purpose: String,
+    val merchantName: String,
+)
+
+/** Trockenlauf-Vorschau für den Buchungsimport aus Datei (CSV/XML/CAMT/MT940). */
+data class CoreFileImportPreview(
+    val totalRows: Int,
+    val newBookings: Int,
+    val duplicatesSkippedOrEnriched: Int,
+    val notesCount: Int,
+    val dateRangeStart: String?,
+    val dateRangeEnd: String?,
+    val detectedCategories: List<String>,
+    val sampleBookings: List<CoreFileImportSample>,
+    val suggestedAccountName: String,
+    val suggestedAccountId: Long?,
+)
+
+/** Ergebnis eines Buchungsimports aus Datei. */
+data class CoreFileImportResult(
+    val accountId: Long,
+    val accountCreated: Boolean,
+    val totalRows: Int,
+    val imported: Int,
+    val duplicates: Int,
+    val enriched: Int,
+    val notesImported: Int,
+    val categoriesCreated: Int,
+    val balanceCents: Long,
+)
+
 interface OwnVault : AutoCloseable {
     /**
      * Kategorie für eine Splitbuchung setzen und die Teile in einem Schritt entfernen (#1662,
@@ -137,6 +178,24 @@ interface OwnVault : AutoCloseable {
     /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
     fun restoreBackup(backupPath: String, password: String)
 
+    /** Trockenlauf für den Buchungsimport aus Datei (CSV/XML/CAMT/MT940). */
+    fun previewFileImport(
+        data: ByteArray,
+        fileName: String,
+        targetAccountId: Long?,
+    ): CoreFileImportPreview =
+        throw UnsupportedOperationException("previewFileImport läuft hier nicht über den Kern")
+
+    /** Importiert Buchungen aus Datei (CSV/XML/CAMT/MT940). */
+    fun importFileData(
+        data: ByteArray,
+        fileName: String,
+        targetAccountId: Long?,
+        preserveCategories: Boolean,
+        preserveNotes: Boolean,
+    ): CoreFileImportResult =
+        throw UnsupportedOperationException("importFileData läuft hier nicht über den Kern")
+
     /** Markiert eine Serie dauerhaft als nicht wiederkehrend (`ignore_recurring`). */
     fun ignoreRecurring(seriesKey: String): Unit =
         throw UnsupportedOperationException("ignoreRecurring läuft hier nicht über den Kern")
@@ -156,10 +215,24 @@ interface OwnVault : AutoCloseable {
     fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> =
         throw UnsupportedOperationException("listRecurring läuft hier nicht über den Kern")
 
-    /** Einstellungen › Händler: master switch, bundled merchants and own merchants. */
+    /**
+     * Einstellungen › Händler: master switch, bundled merchants and own merchants. */
     fun merchantRecognition(): CoreMerchantRecognition {
         throw UnsupportedOperationException("merchantRecognition läuft hier nicht über den Kern")
     }
+
+    // ---- Händler-Historie (Block 4.8a) ----
+    //
+    // Lesen ist harmlos: ein Fake ohne Kern liefert eine leere Historie. Der echte Handle wirft,
+    // wenn der Kern nicht antworten kann — eine stille Null wäre von „keine Buchungen" nicht zu
+    // unterscheiden.
+
+    /**
+     * Händler-Historie einer Buchung (`Vault::merchant_history`): alle Konten und das eigene Konto
+     * der Buchung in einem Kernlauf (#591). [merchantKey] ist `booking.merchant.key`, [accountId]
+     * die Kern-Konto-Id (`i64`).
+     */
+    fun merchantHistory(merchantKey: String, accountId: Long): MerchantHistory = MerchantHistory()
 
     fun setMerchantRecognitionEnabled(enabled: Boolean): Unit {
         throw UnsupportedOperationException("setMerchantRecognitionEnabled läuft hier nicht über den Kern")
@@ -1271,6 +1344,67 @@ class NativeVaultOpener {
             callWith("resetRecurring", seriesKey)
         }
 
+        override fun previewFileImport(
+            data: ByteArray,
+            fileName: String,
+            targetAccountId: Long?,
+        ): CoreFileImportPreview {
+            val raw = callWith("previewMoneymoneyImport", data, fileName, targetAccountId)
+            val p = raw as? uniffi.girocrab_core.MoneyMoneyImportPreview
+                ?: throw IllegalStateException("previewMoneymoneyImport lieferte keine Vorschau")
+            return CoreFileImportPreview(
+                totalRows = p.totalRows.toInt(),
+                newBookings = p.newBookings.toInt(),
+                duplicatesSkippedOrEnriched = p.duplicatesSkippedOrEnriched.toInt(),
+                notesCount = p.notesCount.toInt(),
+                dateRangeStart = p.dateRangeStart,
+                dateRangeEnd = p.dateRangeEnd,
+                detectedCategories = p.detectedCategories,
+                sampleBookings = p.sampleBookings.map { b ->
+                    CoreFileImportSample(
+                        bookingDate = b.bookingDate,
+                        amountCents = b.amountCents,
+                        currency = b.currency.ifBlank { "EUR" },
+                        counterparty = b.counterparty,
+                        purpose = b.purpose,
+                        merchantName = b.merchantName,
+                    )
+                },
+                suggestedAccountName = p.suggestedAccountName,
+                suggestedAccountId = p.suggestedAccountId,
+            )
+        }
+
+        override fun importFileData(
+            data: ByteArray,
+            fileName: String,
+            targetAccountId: Long?,
+            preserveCategories: Boolean,
+            preserveNotes: Boolean,
+        ): CoreFileImportResult {
+            val raw = callWith(
+                "importMoneymoneyData",
+                data,
+                fileName,
+                targetAccountId,
+                preserveCategories,
+                preserveNotes,
+            )
+            val r = raw as? uniffi.girocrab_core.MoneyMoneyImportResult
+                ?: throw IllegalStateException("importMoneymoneyData lieferte kein Ergebnis")
+            return CoreFileImportResult(
+                accountId = r.accountId,
+                accountCreated = r.accountCreated,
+                totalRows = r.totalRows.toInt(),
+                imported = r.imported.toInt(),
+                duplicates = r.duplicates.toInt(),
+                enriched = r.enriched.toInt(),
+                notesImported = r.notesImported.toInt(),
+                categoriesCreated = r.categoriesCreated.toInt(),
+                balanceCents = r.balanceCents,
+            )
+        }
+
         override fun tagTotals(from: String?, to: String?, accountIds: List<Long>): List<CoreTagTotal> {
             // Der Kern setzt `limit`/`offset`/`tag_ids` in tag_totals selbst zurück; die
             // übrigen Felder sind der echte Filter (Zeitraum, Konten, Richtung, Scope).
@@ -1351,6 +1485,22 @@ class NativeVaultOpener {
 
         override fun setBuiltinMerchantEnabled(key: String, enabled: Boolean) {
             callWith("setBuiltinMerchantEnabled", key, enabled)
+        }
+
+        override fun merchantHistory(merchantKey: String, accountId: Long): MerchantHistory {
+            val raw = callWith("merchantHistory", merchantKey, accountId) as? CoreMerchantHistory
+                ?: throw IllegalStateException("merchantHistory lieferte keine Historie")
+            fun tally(stats: CoreMerchantStats) = MerchantTally(
+                key = stats.key,
+                name = stats.name,
+                // `count` ist im Kern ein `u32` → auf der JVM eine `UInt`.
+                count = stats.count.toInt(),
+                totalCents = stats.totalCents,
+                averageCents = stats.averageCents,
+                firstDate = stats.firstDate,
+                lastDate = stats.lastDate,
+            )
+            return MerchantHistory(all = tally(raw.all), account = tally(raw.account))
         }
 
         @Suppress("UNCHECKED_CAST")

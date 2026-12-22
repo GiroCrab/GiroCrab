@@ -836,6 +836,7 @@ impl BankConnector for Fin4uConnector {
                         bytes,
                         source_url: format!("fin4u:document:{}", d.reference_id),
                         date: d.date.clone(),
+                        delivered: String::new(),
                     });
                     known.insert(d.reference_id);
                 }
