@@ -610,9 +610,10 @@ fun MerchantDomainRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (logoBitmap != null && !masked) {
+                val bitmap = logoBitmap
+                if (bitmap != null && !masked) {
                     Image(
-                        bitmap = logoBitmap,
+                        bitmap = bitmap,
                         contentDescription = if (masked) null else "Logo $domain",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
