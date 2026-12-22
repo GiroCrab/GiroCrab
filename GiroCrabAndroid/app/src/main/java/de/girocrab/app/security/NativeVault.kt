@@ -257,7 +257,6 @@ interface OwnVault : AutoCloseable {
 
     fun setMerchantRecognitionEnabled(enabled: Boolean): Unit =
         throw UnsupportedOperationException("setMerchantRecognitionEnabled läuft hier nicht über den Kern")
-    }
 
     fun setBuiltinMerchantEnabled(key: String, enabled: Boolean): Unit {
         throw UnsupportedOperationException("setBuiltinMerchantEnabled läuft hier nicht über den Kern")
