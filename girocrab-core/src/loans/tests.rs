@@ -989,3 +989,22 @@ fn one_link_map_keeps_whole_and_part_entries_apart() {
     assert!(!linked(rewe, ""));
     assert!(linked(rewe, &p1));
 }
+
+#[test]
+fn removing_a_split_works_when_an_offline_loan_matches_the_booking() {
+    let (v, _d) = temp_vault();
+    let (_, rates, _) = seed(&v);
+    let id = v
+        .create_offline_loan("Hausdarlehen".into(), "EUR".into(), 200_000_00, 150_000_00)
+        .unwrap();
+    let part = |amount_cents| crate::models::TransactionSplitInput {
+        uuid: None,
+        category_id: None,
+        amount_cents,
+        note: String::new(),
+    };
+    v.set_transaction_splits(rates[0], vec![part(-200_00), part(-100_00)])
+        .unwrap();
+    v.set_loan_match_expr(id, "Kreditvertrag".into()).unwrap();
+    v.replace_split_with_category(rates[0], None).unwrap();
+}

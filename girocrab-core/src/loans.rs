@@ -524,8 +524,11 @@ pub(crate) fn apply_loan_rules_for(conn: &Connection, transaction_id: i64) -> Co
     if !has_table(conn, "main", "loan_terms")? {
         return Ok(());
     }
+    // Since #3376 a rule can link to a bank or offline loan; only manual loans have a plan to refresh.
     for loan in link_by_rules(conn, Some(transaction_id))? {
-        refresh(conn, loan)?;
+        if is_manual_loan(conn, loan)? {
+            refresh(conn, loan)?;
+        }
     }
     Ok(())
 }
