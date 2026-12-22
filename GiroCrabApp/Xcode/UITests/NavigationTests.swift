@@ -9,7 +9,7 @@ final class NavigationTests: XCTestCase {
     }
 
     func testEverydayBand() { assertTitle("Alltag & Konsum", in: "alltag") }
-    func testSavingsPlanBand() { assertTitle("Sparpläne & Perks", in: "sparplaene") }
+    func testSavingsPlanBand() { assertTitle("Sparpläne & Investitionen", in: "sparplaene") }
     func testWealthOpens() { assertWealthTitle("Vermögen, Alles", in: "vermoegen") }
     func testWealthCashBand() { assertWealthTitle("Vermögen, Cash", in: "vermoegen-cash") }
     func testWealthSecuritiesBand() { assertWealthTitle("Vermögen, Wertpapiere", in: "vermoegen-wertpapiere") }
@@ -199,7 +199,7 @@ final class NavigationTests: XCTestCase {
         segments.buttons.element(boundBy: 1).tap()
         XCTAssertTrue(app.staticTexts["Alltag & Konsum"].firstMatch.waitForExistence(timeout: 10), "Alltag öffnet sich nicht")
         segments.buttons.element(boundBy: 2).tap()
-        XCTAssertTrue(app.staticTexts["Sparpläne & Perks"].firstMatch.waitForExistence(timeout: 10), "Sparpläne öffnen sich nicht")
+        XCTAssertTrue(app.staticTexts["Sparpläne & Investitionen"].firstMatch.waitForExistence(timeout: 10), "Sparpläne öffnen sich nicht")
         segments.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.staticTexts["Alle Konten"].firstMatch.waitForExistence(timeout: 10))
     }

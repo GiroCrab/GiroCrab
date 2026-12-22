@@ -224,6 +224,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
             HStack(spacing: 3) {
                 if !p.identifier.isEmpty { Text(p.identifier).sensitive() }
                 if !p.holding.isin.isEmpty { IsinCopyButton(isin: p.holding.isin) }
+                if let ticker = model.ticker(for: p.holding.isin) { Text("·"); Text(ticker).sensitive() }
                 if !p.identifier.isEmpty { Text("·") }
                 Text(p.asset.classification.compactTitle).sensitive(.labels)
                     .help(p.asset.classification.sourceDescription)
@@ -446,6 +447,13 @@ struct DepotPositionsTable<RowMenu: View>: View {
                         .compactMap { $0 }.joined(separator: " · "), tint: DepotFormat.tint(g.cents))
             }
             IdentifierDetailLine(isin: p.holding.isin, wkn: p.holding.wkn)
+            if let ticker = model.ticker(for: p.holding.isin) {
+                HStack {
+                    Text("Tickersymbol").foregroundStyle(Theme.secondary)
+                    Spacer(minLength: 12)
+                    Text(ticker).sensitive().foregroundStyle(Theme.text)
+                }
+            }
             #if os(iOS)
             IsinSearchButton(isin: p.holding.isin) { Label("ISIN bei DuckDuckGo suchen", systemImage: "magnifyingglass") }
                 .buttonStyle(.borderless)
@@ -456,7 +464,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 Button {
                     onClassify(ClassificationEditRequest(name: p.holding.name, classification: p.asset.classification))
                 } label: {
-                    Label("Klassifizierung bearbeiten", systemImage: "pencil")
+                    Label("Stammdaten bearbeiten", systemImage: "pencil")
                 }
                 .buttonStyle(.borderless)
                 .padding(.top, 2)
@@ -519,7 +527,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                     Divider()
                 }
                 if p.asset.classification.securityKey != nil {
-                    Button("Klassifizierung bearbeiten", systemImage: "pencil") {
+                    Button("Stammdaten bearbeiten", systemImage: "pencil") {
                         onClassify(ClassificationEditRequest(name: p.holding.name, classification: p.asset.classification))
                     }
                 }
@@ -543,8 +551,8 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 Image(systemName: "pencil").appFont(.caption).foregroundStyle(Theme.secondary).padding(4).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Klassifizierung bearbeiten")
-            .accessibilityLabel("Klassifizierung bearbeiten")
+            .help("Stammdaten bearbeiten")
+            .accessibilityLabel("Stammdaten bearbeiten")
         } else {
             Color.clear.frame(width: 1, height: 1)
         }
@@ -557,7 +565,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
             Button("Position löschen …", systemImage: "trash", role: .destructive) { ownPositionEdit.delete(p) }
         }
         if p.asset.classification.securityKey != nil {
-            Button("Klassifizierung bearbeiten", systemImage: "pencil") {
+            Button("Stammdaten bearbeiten", systemImage: "pencil") {
                 onClassify(ClassificationEditRequest(name: p.holding.name, classification: p.asset.classification))
             }
         }
@@ -569,6 +577,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
         }
         rowMenu(p)
         IsinCopyMenuItem(isin: p.holding.isin)
+        TickerCopyMenuItem(isin: p.holding.isin)
         if let activities, !p.identifier.isEmpty {
             Button("Aktivitäten anzeigen", systemImage: "list.bullet") { activities(p) }
         }
