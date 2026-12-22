@@ -761,6 +761,27 @@ private struct DABBrowser: NSViewRepresentable {
     }
 }
 
+// Keep a selected attempt independent of an unfinished multi-product run.
+struct DABAccountProgress {
+    enum Result: Equatable { case idle, incomplete, complete }
+    private(set) var batch: Result = .idle
+    private(set) var selected: Result = .idle
+
+    var result: Result {
+        if batch == .incomplete || selected == .incomplete { return .incomplete }
+        if batch == .complete || selected == .complete { return .complete }
+        return .idle
+    }
+
+    mutating func beginBatch() {
+        batch = .incomplete
+        selected = .idle
+    }
+
+    mutating func finishBatch(success: Bool) { batch = success ? .complete : .incomplete }
+    mutating func finishSelection(success: Bool) { selected = success ? .complete : .incomplete }
+}
+
 struct DABImportSheet: View {
     @StateObject private var session = DABSession()
     @Environment(\.dismiss) private var dismiss
@@ -772,8 +793,8 @@ struct DABImportSheet: View {
     @State private var openAfterApproval = false
     var accept: (Data) -> Void = { _ in }
     @State private var imported = 0
-    private enum AccountResult { case idle, incomplete, complete }
-    @State private var accountResult: AccountResult = .idle
+    @State private var accountProgress = DABAccountProgress()
+    private var accountResult: DABAccountProgress.Result { accountProgress.result }
     private var synced: Bool { accountResult == .complete }
     private var blocked: Bool {
         if let connection { return model.bankingGate(for: connection) != nil }
@@ -1101,7 +1122,7 @@ struct DABImportSheet: View {
 
     private func syncAll(manualLogin: Bool = false) {
         guard !saving, session.permitted, let connection, let pin = model.pinVault() else { return }
-        accountResult = .incomplete
+        accountProgress.beginBatch()
         saving = true
         session.depotHint = nil
         session.failed = false
@@ -1249,7 +1270,7 @@ struct DABImportSheet: View {
                     }
                 }
                 try checkSession(pin)
-                accountResult = failures.isEmpty && done > 0 ? .complete : .incomplete
+                accountProgress.finishBatch(success: failures.isEmpty && done > 0)
                 completed = synced
                 notice = String(done) + String(localized: " erfolgreich · ") + String(imported - before) + String(localized: " neue Buchungen")
                 if emptyPeriods > 0 { notice += " · " + String(emptyPeriods) + String(localized: " ohne Umsätze im Zeitraum") }
@@ -1293,8 +1314,7 @@ struct DABImportSheet: View {
             let success = await capture(id, pin)
             guard model.isCurrent(pin), session.permitted else { return }
             saving = false
-            if !success { accountResult = .incomplete }
-            else if accountResult == .idle { accountResult = .complete }
+            accountProgress.finishSelection(success: success)
         }
     }
 
@@ -1445,7 +1465,7 @@ struct DABImportSheet: View {
             quickTask?.cancel()
             batch?.cancel()
             session.stop()
-            accountResult = .incomplete
+            accountProgress.finishBatch(success: false)
             finish()
         }
         .task { await watchManualLogin() }

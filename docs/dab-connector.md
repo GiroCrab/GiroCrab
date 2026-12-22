@@ -12,7 +12,7 @@
 
 Der experimentelle DAB-Zugang ist auf macOS beschränkt. Der Import prüft je Konto die Währung, den Zeitraum und die Salden. Bei leeren Zeiträumen müssen Anfangs- und Endsaldo übereinstimmen. Fremdwährungskonten bleiben getrennt. Depotbestände brauchen eine eindeutige WKN und eine bestätigte Gesamtsumme in EUR. Bei EUR-Anleihen ist die Menge der Nominalwert. Maßgeblich ist der von der Bank gemeldete Bestandswert. Überweisungen werden nicht unterstützt.
 
-Suche nach DAB, DABBDEMMXXX oder 70120400. „Alle synchronisieren“ ruft Konten für die letzten 30 Tage und die vollständigen Depots ab. „Auswahl synchronisieren“ übernimmt nur die geöffnete Übersicht mit dem gewählten Zeitraum bis heute. Bereits abgeschlossene Importe bleiben beim Abbruch erhalten.
+Suche nach DAB, DABBDEMMXXX oder 70120400. „Alle synchronisieren“ ruft Konten für die letzten 30 Tage und die vollständigen Depots ab. „Auswahl synchronisieren“ übernimmt nur die geöffnete Übersicht im angezeigten Zeitraum. Der Zeitraum wird nicht automatisch bis heute verlängert; wähle für den aktuellen Saldo heute als Enddatum. Bereits abgeschlossene Importe bleiben beim Abbruch erhalten.
 
 Beim optionalen Schnellabruf speichert GiroCrab Zugangsnummer und Identifier nach erfolgreicher Anmeldung im lokalen macOS-Schlüsselbund. Vor einem automatischen Versuch sperrt GiroCrab die Wiederverwendung bis zur bestätigten Anmeldung. Bei Fehler oder Abbruch gib die Daten erneut ein oder melde dich manuell an. Über „Gespeicherte Anmeldung löschen“ entfernst du den Eintrag.
 
@@ -22,7 +22,7 @@ Scanne den QR-Code mit SecurePlus und bestätige die TAN im Originalformular der
 
 The experimental DAB connector is limited to macOS. Cash imports reconcile currency, dates and balances per account. Empty periods require equal opening and closing balances. Currency subaccounts remain separate. Holdings require unique WKN identifiers and a reconciled total in EUR. EUR bonds use face value as quantity and the bank's reported market value. Transfers are unavailable.
 
-Search for DAB, DABBDEMMXXX or 70120400. Batch sync imports 30 days of transactions and complete portfolios. Individual sync uses the selected period through today. Cancelling leaves completed imports intact.
+Search for DAB, DABBDEMMXXX or 70120400. Batch sync imports 30 days of transactions and complete portfolios. Selected sync imports only the displayed period, without extending it to today. Select today as the end date to import the current balance. Cancelling leaves completed imports intact.
 
 Optional quick sync stores the access number and identifier in the local macOS Keychain after successful sign-in. Before sending stored credentials, GiroCrab blocks automatic reuse until sign-in is confirmed. After failure or cancellation, enter the credentials again or sign in manually. You can delete the saved login.
 

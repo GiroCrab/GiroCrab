@@ -473,7 +473,8 @@ extension AppModel {
     /// Runs `logins` one after another; read once the banking policy is fresh.
     private func requestSyncBatch(_ logins: @escaping @MainActor () -> [BankConnection]) {
         // a batch waiting for its browser login keeps its queue: no second batch over it
-        guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil else { return }
+        guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil,
+                  webLoginConnection?.connector != .dab else { return }
         // iOS: the sync window cannot appear over the Einstellungen sheet (#1831)
         if showSettings {
             afterSettingsDismiss = { [weak self] in self?.requestSyncBatch(logins) }
@@ -482,7 +483,8 @@ extension AppModel {
         }
         refreshAssetPrices()
         withFreshBankingPolicy { [self] in
-            guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil else { return }
+            guard syncingConnectionID == nil, syncRun == nil, portalBatchConnectionID == nil,
+                  webLoginConnection?.connector != .dab else { return }
             let batch = logins()
             // Logins the banking policy blocks are skipped; the window names them.
             let blocked = batch.filter { bankingGate(for: $0) != nil }

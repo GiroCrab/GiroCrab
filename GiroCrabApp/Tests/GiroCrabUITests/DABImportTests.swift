@@ -1,3 +1,4 @@
+// test: serial-defaults
 #if os(macOS)
 import XCTest
 import GiroCrabCore
@@ -8,6 +9,35 @@ import JavaScriptCore
 
 // Synthetic fixtures only. No account, network access or WebKit session required.
 final class DABImportTests: XCTestCase {
+    func testSelectedRetryDoesNotClearBatchFailure() {
+        var progress = DABAccountProgress()
+        XCTAssertEqual(progress.result, .idle)
+        progress.finishSelection(success: false)
+        XCTAssertEqual(progress.result, .incomplete)
+        progress.finishSelection(success: true)
+        XCTAssertEqual(progress.result, .complete)
+        progress.beginBatch()
+        progress.finishBatch(success: false)
+        progress.finishSelection(success: false)
+        progress.finishSelection(success: true)
+        XCTAssertEqual(progress.result, .incomplete)
+        progress.beginBatch()
+        progress.finishBatch(success: true)
+        XCTAssertEqual(progress.result, .complete)
+    }
+
+    @MainActor
+    func testPendingDABLoginIsNotReplacedByBatch() {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let dab = BankConnection(id: 891, connector: .dab, displayName: "DAB", loginName: "demo",
+                                 bankCode: "", sfSymbol: "banknote", lastSyncUnix: nil, allAccountsArchived: false)
+        model.webLoginConnection = dab
+        model.requestSyncAll()
+        XCTAssertNil(model.syncRun)
+        XCTAssertEqual(model.webLoginConnection?.id, dab.id)
+        model.cancelAllSync()
+    }
+
     @MainActor
     func testDABLoginUsesNoBrowserSheet() {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
