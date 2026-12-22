@@ -15,6 +15,7 @@
 //! 4. `GET AccountListService/accountlist`, then per account
 //!    `POST CashFlowService/cashflow/list/get` for the bookings.
 //! 5. PDF account statements: see [`statements`].
+//! 6. `POST AuthenticationService/logout` ends the session.
 //!
 //! Every response carries a fresh `Authorization: bearer …` header; the newest
 //! one is sent with the next request. The browser capture hides request
@@ -50,6 +51,8 @@ use crate::{
     secret::SecretJson,
 };
 
+#[cfg(test)]
+mod logout_tests;
 #[cfg(test)]
 mod start_date_tests;
 mod statements;
@@ -468,6 +471,22 @@ impl Portal for HttpPortal {
             }
         }
         Ok(out)
+    }
+
+    /// `POST AuthenticationService/logout` with an empty JSON object (browser
+    /// capture in #42). Without a session nothing is sent; errors are ignored,
+    /// the sync is over.
+    async fn logout(&mut self) {
+        if self.token.is_some() || self.request_key.is_some() {
+            let _ = self
+                .call(true, "AuthenticationService/logout", Some(json!({})), None)
+                .await;
+        }
+        // also drops the client with its session cookies
+        *self = Self {
+            api: self.api.take(),
+            ..Self::default()
+        };
     }
 }
 

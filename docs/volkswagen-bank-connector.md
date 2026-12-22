@@ -27,6 +27,7 @@ Portal: `https://banking.volkswagenbank.de/#/login` (React-Single-Page-App) übe
 | 4 | `POST AuthenticationService/authentication/execute` (Header `X-REQUEST-KEY`, leerer Body) | `Status: Success` |
 | 5 | `GET AccountListService/accountlist` | Konten mit IBAN, Kontonummer, Saldo, `Features.CashFlow` |
 | 6 | `POST CashFlowService/cashflow/list/get` `{accountNumber, dateFrom, dateTo}` (Tage wie im Mitschnitt als `YYYY-MM-DDZ`, z. B. `2026-10-23Z` für den 23.10.) | `CashflowList` mit `CreditAmount`/`DebitAmount`, `PaymentNotes`, `ReferenceAccount` |
+| 7 | `POST AuthenticationService/logout` `{}` | `Status: Success` (Mitschnitt in #42); Fehler beim Abmelden ändern am Abruf nichts |
 
 ## Kontoauszüge (PDF)
 
@@ -69,8 +70,6 @@ ebenfalls mit Ende beim ersten leeren älteren Jahr).
 
 ## Offen
 
-- [ ] Abmelden: Der Connector meldet sich nach dem Abruf nicht ab (`HttpPortal` hat kein `logout`).
-      Ein Vorschlag auf Grundlage eines Mitschnitts liegt als Patch in #42, ist aber nicht im Code.
 - [ ] Statuswerte bei falschen Zugangsdaten sowie abgelehnter oder abgelaufener pushTAN mitschneiden
       (belegt sind nur `AuthorizationPending` und `TransactionConfirmed`; alles andere gilt als
       Ablehnung)
@@ -79,7 +78,7 @@ ebenfalls mit Ende beim ersten leeren älteren Jahr).
 - [ ] Nach Abschluss des Audits (#1081): `Status` in `BANK_MATRIX` prüfen (derzeit `Limited`) und die
       README-Matrix per `scripts/sync-docs-and-website.sh` aktualisieren
 
-## Mitschnitt (HAR) für Fehlerfälle und Abmeldung
+## Mitschnitt (HAR) für Fehlerfälle
 
 Im Browser (Entwicklertools → Netzwerk, „Log beibehalten“) aufzeichnen und vor dem Teilen
 schwärzen: Passwort, Benutzername, Cookies/Tokens (`Authorization`, `Set-Cookie`), IBANs,
@@ -89,5 +88,4 @@ Schwärzen darauf achten, dass das JSON gültig bleibt (ein Wert wie `\"Balance\
 Anführungszeichen verlieren).
 
 1. Falsches Passwort, in der App abgelehnte und abgelaufene pushTAN (je ein Mitschnitt).
-2. Abmelden.
-3. Die Kontoauszugsliste öffnen (Antwort von `archivedocumentinfos`, geschwärzt).
+2. Die Kontoauszugsliste öffnen (Antwort von `archivedocumentinfos`, geschwärzt).
