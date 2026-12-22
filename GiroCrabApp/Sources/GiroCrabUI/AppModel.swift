@@ -1166,6 +1166,10 @@ public final class AppModel {
     @ObservationIgnored var bankingPolicy: BankingPolicy = .shared
     /// Scheduled PSD2 sync loop (see PSD2Consent.swift).
     @ObservationIgnored var autoSyncTask: Task<Void, Never>?
+    /// The Mac's screen is locked (#3641): no scheduled fetch starts, so no bank
+    /// sends an approval nobody asked for; unlocking restarts the schedule.
+    @ObservationIgnored var screenLocked = false
+    @ObservationIgnored var screenLockObservers: [NSObjectProtocol] = []
     /// The running sync was started by the schedule: no login prompts, no error dialogs.
     var quietSyncConnectionID: Int64?
     /// What the last scheduled fetch did, for the menu bar popover (GitHub #546).
