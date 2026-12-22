@@ -78,7 +78,8 @@ fn shortlist(mut symbols: Vec<String>, want: &str) -> Vec<String> {
         let suffix = s.rfind('.').map_or("", |i| &s[i..]);
         VENUES.iter().position(|v| v.1 == suffix).unwrap_or(99)
     };
-    symbols.retain(|s| [want, ""].contains(&suffix_currency(s)));
+    // an unknown suffix (`?`) may well list in `want`: the chart decides
+    symbols.retain(|s| [want, "", "?"].contains(&suffix_currency(s)));
     symbols.sort_by_key(|s| (suffix_currency(s) != want, rank(s)));
     symbols.dedup();
     symbols.truncate(MAX_CHECKS);
@@ -123,12 +124,13 @@ fn name_words(name: &str) -> Vec<String> {
     words
 }
 
-/// Whether a search hit can be the position: two telling words in common, or the only one.
+/// Whether a search hit can be the position: one name holds every telling word of the other (two
+/// funds of one issuer and index family differ on both sides), at least two or the only one.
 fn name_fits(position: &[String], quote: &Value) -> bool {
     ["longname", "shortname"].iter().any(|key| {
         let theirs = name_words(quote[*key].as_str().unwrap_or_default());
         let shared = position.iter().filter(|w| theirs.contains(w)).count();
-        shared > 0 && shared >= position.len().min(2)
+        shared >= position.len().clamp(1, 2) && shared == position.len().min(theirs.len())
     })
 }
 
@@ -423,6 +425,27 @@ mod tests {
         let (found, sent) = look_up(XEON, xeon, "EUR", &answers).await;
         assert_eq!(found.unwrap(), "XEON.DE");
         assert_eq!(sent.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn another_fund_of_the_same_family_is_no_hit() {
+        let other = "iShares Core MSCI Emerging Markets IMI UCITS ETF";
+        let answers = [(429, String::new()), hits(&[("IS3N.DE", other)])];
+        let world = "iShares Core MSCI World UCITS ETF";
+        let (found, sent) = look_up(IWDA, world, "EUR", &answers).await;
+        assert!(found.is_err());
+        assert_eq!(sent.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_venue_suffix_is_left_to_the_chart() {
+        let answers = [
+            (429, String::new()),
+            hits(&[("RY.TO", "Royal Bank of Canada")]),
+            chart("CAD"),
+        ];
+        let (found, _) = look_up(IWDA, "Royal Bank of Canada", "CAD", &answers).await;
+        assert_eq!(found.unwrap(), "RY.TO");
     }
 
     #[tokio::test]

@@ -93,10 +93,10 @@ Pflege: „Stammdaten bearbeiten“. Sachwerte und direkt gehaltene Coins haben 
 „Ermitteln“ (`security_symbols/lookup.rs`, nur auf Klick): OpenFIGI nennt die Börsenplätze zur ISIN, Ticker plus
 Börsen-Suffix ergibt das Symbol, und der Chart bei Yahoo Finance muss die Währung der Position bestätigen (höchstens zwei
 Anfragen). Sonst fragt die App die Yahoo-Suche (höchstens drei weitere Anfragen); dort zählt nur ein Treffer, dessen Name
-zum Namen der Position passt. Weiterleitungen und Wiederholungen sind abgeschaltet. Verlangt wird die Währung der
+alle unterscheidenden Wörter der Position enthält oder umgekehrt. Weiterleitungen und Wiederholungen sind abgeschaltet. Verlangt wird die Währung der
 angeklickten Position (Handelswährung, sonst Kontowährung); ist keine bekannt, wird nichts angefragt. Der Treffer ist ein
 Vorschlag im Feld, bei belegtem Feld erst nach Rückfrage. Erst „Speichern“ schreibt ihn (`source = auto` mit Börse und
-Währung); ein inzwischen von Hand eingetragenes anderes Symbol bleibt. Gesendet werden die ISIN und die gefundenen
+Währung); ein inzwischen von Hand geändertes oder entferntes Symbol bleibt. Gesendet werden die ISIN und die gefundenen
 Ticker, nie Namen, Beträge oder Bestände.
 
 ## Wertverlauf eines Depots (`depot_observations` → `depot_values`, Schritt 28)

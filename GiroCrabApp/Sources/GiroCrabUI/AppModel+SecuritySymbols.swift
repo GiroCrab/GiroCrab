@@ -11,8 +11,10 @@ extension AppModel {
 
     /// The read after a save from the sheet, off the main thread.
     func refreshSecuritySymbols(_ pin: VaultPin) async {
+        let before = securitySymbols
         let stored = try? await pin.run { try $0.securitySymbols() }
-        guard isCurrent(pin) else { return }
+        // a reload that published meanwhile (iCloud merge) is newer than this read
+        guard isCurrent(pin), securitySymbols == before else { return }
         securitySymbols = stored ?? [:]
     }
 

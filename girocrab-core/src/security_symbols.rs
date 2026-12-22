@@ -78,7 +78,7 @@ impl Vault {
                  symbol = excluded.symbol, exchange = excluded.exchange,
                  currency = excluded.currency, source = excluded.source,
                  changed_ms = MAX(excluded.changed_ms, changed_ms + 1)
-             WHERE ?7 IS NULL OR source <> 'user' OR symbol IN ('', ?7)",
+             WHERE ?7 IS NULL OR source <> 'user' OR symbol = ?7",
             params![
                 isin,
                 hit.symbol,
@@ -292,7 +292,14 @@ mod tests {
             .unwrap();
         assert_eq!(symbol(&v).as_deref(), Some("EUNL.DE"));
         // a found symbol is no typed one: the next lookup may replace it
-        v.set_found_security_symbol(ISIN.into(), hit, "".into())
+        v.set_found_security_symbol(ISIN.into(), hit.clone(), "".into())
             .unwrap();
+        // removed meanwhile: a proposal made for the old symbol does not bring one back
+        v.set_security_symbol(ISIN.into(), "".into()).unwrap();
+        assert!(
+            v.set_found_security_symbol(ISIN.into(), hit, "MINE".into())
+                .is_err()
+        );
+        assert_eq!(symbol(&v), None);
     }
 }
