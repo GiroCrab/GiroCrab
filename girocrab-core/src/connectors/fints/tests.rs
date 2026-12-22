@@ -5567,3 +5567,73 @@ async fn sparkasse_postfach_only_quiet_without_trust_cookie_reports_skipped_and_
     assert!(r.approval_skipped);
     assert!(!r.hints.is_empty());
 }
+
+#[test]
+fn statement_overview_lists_newest_first() {
+    // Renault Bank (Atruvia) HIKAU v2: number, ?, collected, year, creation date
+    let r = reply(
+        b"HIKAU:5:2:3+11+1+J+2026+20261130'HIKAU:6:2:3+1+1+J+2026+20260131'HIKAU:7:2:3+12+1+J+2025+20251231'HIKAU:8:2:3+x+1+J+2025'",
+    );
+    let list = statement_overview(r.all("HIKAU"));
+    let keys: Vec<String> = list.iter().map(StatementRef::key).collect();
+    assert_eq!(keys, ["2026/11", "2026/1", "2025/12"]);
+    // no four-digit year field: the creation date's year
+    let r = reply(b"HIKAU:5:1:3+3+20260401'");
+    assert_eq!(
+        statement_overview(r.all("HIKAU")),
+        [StatementRef {
+            year: 2026,
+            number: 3
+        }]
+    );
+}
+
+#[test]
+fn statement_request_carries_number_and_year() {
+    let state = serde_json::json!({"system_id": "123", "sec_func": "999", "tan_method_name": "", "tan_medium": "", "versions": {"HKEKA": [5]}, "tan_required": {}});
+    let c = two_step_connector("http://127.0.0.1:1/", state);
+    let acc = sepa_acc("DE02120300000000202051", "202051");
+    let wanted = StatementRef {
+        year: 2026,
+        number: 11,
+    };
+    let seg = String::from_utf8(c.statement_request("HKEKA", &acc, Some(&wanted), None)).unwrap();
+    assert!(seg.starts_with("HKEKA:3:5+"), "{seg}");
+    assert!(seg.ends_with(":COBADEHDXXX+3+11+2026'"), "{seg}");
+    let seg = String::from_utf8(c.statement_request("HKEKA", &acc, None, None)).unwrap();
+    assert!(seg.ends_with(":COBADEHDXXX+3'"), "{seg}");
+}
+
+#[tokio::test]
+async fn statements_collected_elsewhere_come_from_the_overview() {
+    const NONE: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+3010::Es liegen keine elektron. Dokumente vor'";
+    const OVERVIEW: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIKAU:3:2:3+11+1+J+2026+20261130'HIKAU:4:2:3+10+1+J+2026+20261031'HIKAU:5:2:3+9+1+J+2026+20260930'";
+    const PDF: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIEKA:3:5:3+3+20261101:20261130+@8@%PDF-1.7'";
+    let state = serde_json::json!({"system_id": "123", "sec_func": "999", "tan_method_name": "", "tan_medium": "", "versions": {"HKEKA": [5], "HKKAU": [2]}, "tan_required": {}, "statements_seen": {"DE02": ["2026/9"]}});
+    let (url, seen) = mock_bank(vec![NONE, OVERVIEW, PDF]);
+    let mut c = two_step_connector(&url, state);
+    let acc = sepa_acc("DE02120300000000202051", "202051");
+    let docs = c.statements_pdf(&test_ctx(), &acc, "DE02").await.unwrap();
+    // 11 and 10 fetched by number; 9 was stored before
+    assert_eq!(docs.len(), 2);
+    assert_eq!(
+        c.st.statements_seen["DE02"],
+        ["2026/9", "2026/11", "2026/10"]
+    );
+    let ids: Vec<String> = seen.lock().unwrap().iter().flatten().cloned().collect();
+    assert_eq!(ids.iter().filter(|i| *i == "HKKAU").count(), 1, "{ids:?}");
+    assert_eq!(ids.iter().filter(|i| *i == "HKEKA").count(), 3, "{ids:?}");
+
+    // a bank that does not serve statements by number: one try, nothing remembered
+    let state = serde_json::json!({"system_id": "123", "sec_func": "999", "tan_method_name": "", "tan_medium": "", "versions": {"HKEKA": [5], "HKKAU": [2]}, "tan_required": {}});
+    let (url, seen) = mock_bank(vec![NONE, OVERVIEW, NONE]);
+    let mut c = two_step_connector(&url, state);
+    assert!(
+        c.statements_pdf(&test_ctx(), &acc, "DE02")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(c.st.statements_seen.is_empty());
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}

@@ -3,7 +3,7 @@
 //! receipts (HKQTG).
 
 use super::syntax::{self, SegmentBuilder};
-use super::{FinTsConnector, SepaAccount, UpdAccount, camt, fints_date, kku, mt940};
+use super::{BankReply, FinTsConnector, SepaAccount, UpdAccount, camt, fints_date, kku, mt940};
 use crate::connectors::{ConnectContext, RemoteTransaction, today};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::trf;
@@ -188,6 +188,46 @@ fn request_period_leaves_end_open() {
         to.is_empty(),
         "an explicit end date drops entries dated on the next business day"
     );
+}
+
+/// One statement of the bank's overview (HIKAU): number within the year.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StatementRef {
+    pub year: u32,
+    pub number: u32,
+}
+
+impl StatementRef {
+    pub(super) fn key(&self) -> String {
+        format!("{}/{}", self.year, self.number)
+    }
+}
+
+/// The statements of an overview reply (HIKAU), newest first. Atruvia (v2):
+/// number, ?, collected flag, year, creation date (`11+1+J+2026+20261130`). The
+/// year is the first four-digit field after the number, else the date's year.
+pub(super) fn statement_overview<'a>(
+    segments: impl Iterator<Item = &'a syntax::Segment>,
+) -> Vec<StatementRef> {
+    let mut out: Vec<StatementRef> = segments
+        .filter_map(|s| {
+            let n = s.get(1, 0);
+            let number: u32 =
+                (!n.is_empty() && n.len() <= 4 && n.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| n.parse().ok())??;
+            let fields = || s.elements.iter().skip(2).flatten().map(|v| v.text());
+            let year = fields()
+                .find(|t| t.len() == 4 && t.bytes().all(|b| b.is_ascii_digit()))
+                .or_else(|| fields().find_map(|t| fints_date(t).map(|_| &t[..4])))?
+                .parse()
+                .ok()
+                .filter(|y| (1990..=2100).contains(y))?;
+            (number > 0).then_some(StatementRef { year, number })
+        })
+        .collect();
+    out.sort_by_key(|a| std::cmp::Reverse((a.year, a.number)));
+    out.dedup();
+    out
 }
 
 impl FinTsConnector {
@@ -492,16 +532,16 @@ impl FinTsConnector {
         ));
     }
 
-    /// PDF statements via HKEKA (format 3) or HKEKP, all pages. Acknowledges the
-    /// statements of earlier fetches first (HKQTG).
-    pub(super) async fn statements_pdf(
-        &mut self,
-        ctx: &ConnectContext,
+    /// The statement request: account, format 3 (PDF, HKEKA only), number, year,
+    /// max entries. Without a number the bank sends only statements not yet
+    /// collected; with number and year exactly that statement.
+    pub(super) fn statement_request(
+        &self,
+        tx: &str,
         acc: &SepaAccount,
-        label: &str,
-    ) -> CoreResult<Vec<crate::documents::RemoteDocument>> {
-        self.send_pending_receipts(ctx).await;
-        let tx = self.statement_tx().unwrap_or("HKEKA");
+        wanted: Option<&StatementRef>,
+        touchdown: Option<&str>,
+    ) -> Vec<u8> {
         let v = self.version(tx);
         let pdf_only = tx == "HKEKP";
         // HKEKA from v4 and every HKEKP address the account by IBAN (KTI), only HKEKA up
@@ -511,83 +551,114 @@ impl FinTsConnector {
         } else {
             Self::ktv(acc)
         };
+        let mut b = SegmentBuilder::new(tx, 3, v).raw(&acct);
+        if !pdf_only {
+            b = b.raw("3");
+        }
+        b = match wanted {
+            Some(w) => b.raw(&w.number.to_string()).raw(&w.year.to_string()),
+            None => b.raw("").raw(""),
+        };
+        b = b.raw("");
+        if let Some(t) = touchdown {
+            b = b.de(&[t]);
+        }
+        b.build()
+    }
+
+    /// The PDFs of one statement reply (HIEKA/HIEKP), remembering their receipt codes.
+    fn statement_documents(
+        &mut self,
+        r: &BankReply,
+        reply_id: &str,
+        label: &str,
+    ) -> Vec<crate::documents::RemoteDocument> {
+        let pdf_only = reply_id == "HIEKP";
+        let mut docs = Vec::new();
+        for s in r.all(reply_id) {
+            crate::depot_debug::log(&format!(
+                "statements: {reply_id} v{} layout: {}",
+                s.version(),
+                segment_layout(s)
+            ));
+            // the bank's own file name (e.g. DKB), else one of ours
+            let bank_file_name = statement_file_name(s);
+            if let Some(code) = receipt_code(s)
+                && !self.st.pending_receipts.contains(&code)
+            {
+                self.st.pending_receipts.push(code);
+            }
+            let (stmt_label, period, date) = if pdf_only {
+                hiekp_details(s)
+            } else {
+                let to = s.get(2, 1);
+                let period = format!("{}–{}", s.get(2, 0), to);
+                (period.clone(), period, fints_date(to).unwrap_or_else(today))
+            };
+            for el in &s.elements {
+                for val in el {
+                    if let syntax::Value::Binary(pdf) = val
+                        && pdf.starts_with(b"%PDF")
+                    {
+                        // HKEKP periods are not reliable enough for an
+                        // id; the bank re-sends unacknowledged statements,
+                        // so the content keeps them from being stored twice.
+                        let source_url = if pdf_only {
+                            format!("fints:hkekp:{label}:{:016x}", crate::fnv::fnv1a64(pdf))
+                        } else {
+                            format!("fints:hkeka:{label}:{period}")
+                        };
+                        docs.push(crate::documents::RemoteDocument {
+                            account_ref: label.to_string(),
+                            booking_external_id: None,
+                            // like MoneyMoney: the bank's file name, readable
+                            title: bank_file_name
+                                .as_deref()
+                                .map(statement_title)
+                                .unwrap_or_else(|| trf("Kontoauszug {0}", &[&stmt_label])),
+                            doc_type: "kontoauszug".into(),
+                            mime_type: "application/pdf".into(),
+                            file_name: bank_file_name
+                                .clone()
+                                .unwrap_or_else(|| format!("Kontoauszug_{}_{}.pdf", label, date)),
+                            source_url,
+                            bytes: pdf.clone(),
+                            date: date.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        docs
+    }
+
+    /// PDF statements via HKEKA (format 3) or HKEKP, all pages. Acknowledges the
+    /// statements of earlier fetches first (HKQTG). When the bank has no new ones,
+    /// fetches those from its overview (HKKAU) that GiroCrab has not stored yet.
+    pub(super) async fn statements_pdf(
+        &mut self,
+        ctx: &ConnectContext,
+        acc: &SepaAccount,
+        label: &str,
+    ) -> CoreResult<Vec<crate::documents::RemoteDocument>> {
+        self.send_pending_receipts(ctx).await;
+        let tx = self.statement_tx().unwrap_or("HKEKA");
+        let v = self.version(tx);
         let reply_id = format!("HI{}", &tx[2..]);
         let mut docs = Vec::new();
         let mut touchdown: Option<String> = None;
         // a failing page drops the PDFs read so far: their receipt codes go with them
         let receipts_before = self.st.pending_receipts.len();
         for _page in 0..12 {
-            // HKEKA: account, format 3 (PDF), number, year, max entries.
-            // HKEKP: account, number, year, max entries (always PDF).
-            let mut b = SegmentBuilder::new(tx, 3, v).raw(&acct);
-            if !pdf_only {
-                b = b.raw("3");
-            }
-            b = b.raw("").raw("").raw("");
-            if let Some(t) = &touchdown {
-                b = b.de(&[t]);
-            }
-            let r = match self.request(ctx, tx, b.build()).await {
+            let seg = self.statement_request(tx, acc, None, touchdown.as_deref());
+            let r = match self.request(ctx, tx, seg).await {
                 Ok(r) => r,
                 Err(e) => {
                     self.st.pending_receipts.truncate(receipts_before);
                     return Err(e);
                 }
             };
-            for s in r.all(&reply_id) {
-                crate::depot_debug::log(&format!(
-                    "statements: {reply_id} v{} layout: {}",
-                    s.version(),
-                    segment_layout(s)
-                ));
-                // the bank's own file name (e.g. DKB), else one of ours
-                let bank_file_name = statement_file_name(s);
-                if let Some(code) = receipt_code(s)
-                    && !self.st.pending_receipts.contains(&code)
-                {
-                    self.st.pending_receipts.push(code);
-                }
-                let (stmt_label, period, date) = if pdf_only {
-                    hiekp_details(s)
-                } else {
-                    let to = s.get(2, 1);
-                    let period = format!("{}–{}", s.get(2, 0), to);
-                    (period.clone(), period, fints_date(to).unwrap_or_else(today))
-                };
-                for el in &s.elements {
-                    for val in el {
-                        if let syntax::Value::Binary(pdf) = val
-                            && pdf.starts_with(b"%PDF")
-                        {
-                            // HKEKP periods are not reliable enough for an
-                            // id; the bank re-sends unacknowledged statements,
-                            // so the content keeps them from being stored twice.
-                            let source_url = if pdf_only {
-                                format!("fints:hkekp:{label}:{:016x}", crate::fnv::fnv1a64(pdf))
-                            } else {
-                                format!("fints:hkeka:{label}:{period}")
-                            };
-                            docs.push(crate::documents::RemoteDocument {
-                                account_ref: label.to_string(),
-                                booking_external_id: None,
-                                // like MoneyMoney: the bank's file name, readable
-                                title: bank_file_name
-                                    .as_deref()
-                                    .map(statement_title)
-                                    .unwrap_or_else(|| trf("Kontoauszug {0}", &[&stmt_label])),
-                                doc_type: "kontoauszug".into(),
-                                mime_type: "application/pdf".into(),
-                                file_name: bank_file_name.clone().unwrap_or_else(|| {
-                                    format!("Kontoauszug_{}_{}.pdf", label, date)
-                                }),
-                                source_url,
-                                bytes: pdf.clone(),
-                                date: date.clone(),
-                            });
-                        }
-                    }
-                }
-            }
+            docs.extend(self.statement_documents(&r, &reply_id, label));
             touchdown = r.code("3040").and_then(|c| c.3.first().cloned());
             if touchdown.is_none() {
                 break;
@@ -597,7 +668,93 @@ impl FinTsConnector {
             "statements: {tx} v{v} delivered {} PDF(s)",
             docs.len()
         ));
+        if docs.is_empty() && self.bank_supports("HKKAU") {
+            docs = self.statements_from_overview(ctx, acc, label).await;
+        }
         Ok(docs)
+    }
+
+    /// Statements the bank lists in its overview (HKKAU) but no longer sends as new
+    /// ones, because they were collected elsewhere (e.g. Renault Bank, Atruvia:
+    /// HKEKA answers 3010 "keine elektron. Dokumente" although HIKAU lists twelve).
+    /// Requests each one not stored yet by number and year, newest first, at most
+    /// `OVERVIEW_BATCH` per fetch. Never fails the statements fetch.
+    async fn statements_from_overview(
+        &mut self,
+        ctx: &ConnectContext,
+        acc: &SepaAccount,
+        label: &str,
+    ) -> Vec<crate::documents::RemoteDocument> {
+        const OVERVIEW_BATCH: usize = 24;
+        let v = self.version("HKKAU");
+        let acct = if v >= 2 {
+            Self::kti(acc)
+        } else {
+            Self::ktv(acc)
+        };
+        let seg = SegmentBuilder::new("HKKAU", 3, v).raw(&acct).build();
+        let overview = match self.request(ctx, "HKKAU", seg).await {
+            Ok(r) => statement_overview(r.all("HIKAU")),
+            Err(e) => {
+                crate::depot_debug::log(&format!(
+                    "statements: HKKAU v{v} failed: {}",
+                    e.to_string().chars().take(160).collect::<String>()
+                ));
+                return Vec::new();
+            }
+        };
+        let seen = self
+            .st
+            .statements_seen
+            .get(label)
+            .cloned()
+            .unwrap_or_default();
+        let missing: Vec<StatementRef> = overview
+            .into_iter()
+            .filter(|s| !seen.contains(&s.key()))
+            .take(OVERVIEW_BATCH)
+            .collect();
+        crate::depot_debug::log(&format!(
+            "statements: HKKAU v{v} lists {} not yet stored statement(s)",
+            missing.len()
+        ));
+        let tx = self.statement_tx().unwrap_or("HKEKA");
+        let reply_id = format!("HI{}", &tx[2..]);
+        let mut docs = Vec::new();
+        for wanted in missing {
+            let seg = self.statement_request(tx, acc, Some(&wanted), None);
+            let got = match self.request(ctx, tx, seg).await {
+                Ok(r) => self.statement_documents(&r, &reply_id, label),
+                Err(e) => {
+                    crate::depot_debug::log(&format!(
+                        "statements: {tx} by number failed: {}",
+                        e.to_string().chars().take(160).collect::<String>()
+                    ));
+                    break;
+                }
+            };
+            if got.is_empty() {
+                // the bank does not serve statements by number: stop asking
+                crate::depot_debug::log(&format!("statements: {tx} by number delivered none"));
+                break;
+            }
+            let seen = self
+                .st
+                .statements_seen
+                .entry(label.to_string())
+                .or_default();
+            seen.push(wanted.key());
+            // the overview reaches back a year or two; older keys can go
+            if seen.len() > 120 {
+                seen.drain(..seen.len() - 120);
+            }
+            docs.extend(got);
+        }
+        crate::depot_debug::log(&format!(
+            "statements: overview delivered {} PDF(s)",
+            docs.len()
+        ));
+        docs
     }
 
     /// Non-sensitive trace whether the bank offers PDF statements (HIEKAS), e.g.
