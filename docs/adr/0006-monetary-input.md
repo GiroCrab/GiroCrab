@@ -48,8 +48,9 @@ Two facts make amount text hard to read:
 
 | Situation | Rule | Example |
 | --- | --- | --- |
-| Typing and pasting | `.` and `,` are both the decimal separator; no grouping, at most two decimals | `12.50` and `12,50` are 12,50 €; `1.500` and `1.234,56` are errors |
+| Typing and pasting | `.` and `,` are both decimal separators. Allow up to two decimals. Grouping is an error. | `12.50` and `12,50` are 12,50 €; `1.500` and `1.234,56` are errors |
 | Showing | grouped without focus, ungrouped while editing | `1.234,56`, while editing `1234,56` |
+| Copying an amount | write the exact amount without digit grouping or a currency marker | copy `1.234,56 €` as `1234,56` |
 | Prefilling | the exact amount counts until the user changes the text | |
 | Reading | one function in the core for every frontend, the same in every regional format | |
 
@@ -75,21 +76,23 @@ removes whitespace at either end and the symbol or ISO code of the field's
 currency, which cannot change the number, and then reads the text by the same
 rule.
 
-The rule never decides between grouping and decimals: a single separator with
-at most two digits after it can only be a decimal separator, whatever format
-the text comes from. Everything else is rejected.
-
-### 2. Showing and prefilling
+### 2. Showing, prefilling and copying
 
 While the field has no focus, it shows its amount in the user's regional
 format, with grouping (`1.234,56`). While the user edits it, it shows the
 amount without grouping (`1234,56`) and keeps exactly the text the user typed.
 Grouping returns when the focus leaves the field.
 
-A prefilled amount (a saved value, a preset, an import, a calculation) stays in
-the form as exact cents. As long as the field's text equals the text formatted
-from those cents, the form saves the cents and does not read the text. Once
-the text differs, rule 1 reads it.
+A prefilled amount (a saved value, a preset, an import, a calculation) and a
+successfully parsed edit stay in the form as exact cents. Focus changes
+reformat the value. Saving uses the exact cents from the prefill or the valid
+edit. Rule 1 validates user edits.
+
+A copy action for an amount writes plain text directly from the exact cents.
+It uses ASCII digits, an ASCII minus for negative amounts and two decimals.
+It uses the regional decimal separator if it is `.` or `,`, and `.` otherwise.
+For example, `1.234,56 €` copies as `1234,56`. Copying a selection from ordinary
+text copies the selected text.
 
 ### 3. Percentages
 
@@ -103,7 +106,7 @@ into cents and rounds.
 
 One pure Rust function implements rules 1 and 3 for every frontend, so an
 editor can check text without opening the vault. The frontend passes the text
-and the field's rules: whether it allows negative amounts and percentages.
+and whether the field allows negative amounts and percentages.
 Reading does not depend on the regional format, so the core needs no locale
 data.
 
@@ -118,23 +121,39 @@ importers and search, stays as it is.
 
 ### 5. Exact amounts behind the field
 
-Everything behind the field works with integer cents; the currency comes from
-the surrounding record or operation. A bridge that cannot carry the full
-integer range, such as JavaScript numbers, passes the amount losslessly, for
-example as an ASCII string of digits. A payment's review and its submission use
-the same cents, and any edit requires a new review. The core still enforces its
-business rules when it accepts or saves.
+The existing `*_cents` values are integers that count hundredths of the currency
+unit. This is a fixed storage scale. For example, a stored value of `125000`
+with currency `JPY` represents ¥1,250, where one yen is the currency's smallest
+unit. The currency comes from the surrounding record or operation. A bridge
+that cannot carry the full integer range, such as JavaScript numbers, passes
+the amount losslessly, for example as an ASCII string of digits. A payment's
+review and its submission use the same cents, and any edit requires a new
+review. The core still enforces its business rules when it accepts or saves.
 
 ### Scope
 
-Every amount input field on macOS, iOS, Linux, Windows and Android. Bank
-responses, file imports, GiroCodes and other structured inputs are read by the
-rules of their own format and hand exact cents to the form or operation.
+These rules apply to monetary fields with a two-decimal amount contract whose
+value is stored or submitted as integer hundredths of a currency unit. Examples
+are EUR transfers and manual bookings, opening balances, budgets and splits in
+two-decimal currencies on macOS, iOS, Linux, Windows and Android. A split amount
+field can also take a percentage under rule 3 because the split calculation
+produces a cent amount.
+
+Quantities, weights, interest rates and unit prices with their own precision
+use their own input rules. This includes the crypto purchase price, which is
+stored at higher precision even though the depot can show a rounded value in
+cents.
+
+Bank responses, file imports, GiroCodes and other structured inputs are read
+by the rules of their own format and hand exact cents to the form or operation.
 
 ## Not covered
 
-- Currencies whose minor unit is not a hundredth. The core stores amounts in
-  cents, so amount fields allow two decimals.
+- Currency-specific entry and rounding for currencies such as JPY, which
+  uses whole units. A follow-up can use the existing storage for whole-yen
+  amounts.
+- Full precision for currencies with more than two decimal places, such as
+  KWD, requires a storage representation that preserves smaller units.
 - Calculator expressions in amount fields.
 - The order in which forms switch to these rules ([#1965](https://github.com/GiroCrab/GiroCrab/issues/1965)).
 
@@ -144,11 +163,11 @@ rules of their own format and hand exact cents to the form or operation.
   separator followed by three digits as grouping. A German `1.500` would stay
   1.500 €, but a `12.500` typed by habit from another format would become
   `1250000` cents without notice (drivers 1 and 3).
-- **Read pasted text in the field's own format, with grouping.** Pasted
-  `1.234,56` would work under `de-DE`. But a pasted `1.500` from a source with
-  three decimals would become 1.500 € instead of 1,50 €, and only the user's
-  attention would catch it (drivers 1 and 3). It also adds a second rule that
-  every frontend has to explain.
+- **Accept grouped amounts only on paste.** Under `de-DE`, `1.234,56` has a
+  clear reading. A paste-only rule for that pattern makes the outcome depend
+  on how the same text reached the field. Copying an ungrouped amount lets
+  GiroCrab's copy actions work with the shared input rule. A lone separator
+  in `1.500` still has two possible readings across formats (drivers 1 and 3).
 - **Infer the format from the pasted text.** Most texts decide themselves
   (`1,234.56`, `1.234.567`), but a single separator with three digits after it
   (`1.500`) does not, so this still needs a guess or the field's format for that
@@ -185,23 +204,23 @@ rules of their own format and hand exact cents to the form or operation.
   accepted before, especially in fields that round on purpose.
 - Each frontend filters keystrokes and switches between editing and display
   text on focus. It no longer parses amounts itself.
-- Grouping stops working, typed or pasted: `1.500` is an error instead of
-  1.500 €, and a pasted `1.234,56` is rejected, also when it was copied from
-  the app's own display. The user removes the separators and tries again.
-- Revisit this if users report these errors often. Accepting the field's own
-  display format with exactly two decimals (`1.234,56`) would be safe, because
-  it cannot be misread, but it is a second rule.
+- Typed or pasted grouping produces an error. For grouped text such as
+  `1.234,56` from another app or a text selection, the field asks the user to
+  leave out the grouping separator. GiroCrab's amount copy actions supply
+  text the field can read directly.
 
 ## Confirmation
 
-A core test matrix pins the cents or the error for each case. Every case gives
-the same result in every regional format and for typed and pasted text.
+A core test matrix pins the cents or the error for each case. Numeric text gives
+the same result in every regional format and for typed and pasted text. The
+currency-marker example covers paste preprocessing.
 
 | Input | Result |
 | --- | --- |
 | `12,50`, `12.50` | `1250` |
 | `,5` / `5,` | `50` / `500` |
 | `1500` | `150000` |
+| `1234,56`, `1234.56` | `123456` |
 | ` 12,50 € ` (pasted, EUR field) | `1250` |
 | `−12,50`, `-12.50` | `-1250` where negatives are allowed, else an error |
 | `1.500`, `12,500`, `1,234` | error: more than two decimals |
@@ -215,6 +234,9 @@ For each form that switches, tests show that:
   `en-IN` prefill of `10000000` cents (shown as `1,00,000.00`) through focus
   and blur;
 - invalid text, typed or pasted, cannot clear or zero an amount;
+- where the app provides an amount copy action, `1.234,56 €` under `de-DE`
+  copies as `1234,56` and `1,00,000.00` under `en-IN` copies as `100000.00`.
+  Pasting the copied text preserves the exact cents, including the sign;
 - a reviewed payment submits the same cents;
 - the signed range works where negatives are allowed, and no precision is lost
   where the frontend uses JavaScript numbers.
