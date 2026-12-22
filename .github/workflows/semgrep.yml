@@ -51,9 +51,13 @@ jobs:
           rc = subprocess.call(["semgrep", "scan", "--config", "p/default", "--metrics", "off", "--jobs", "4",
                                 "--baseline-commit", merge_base, "--error", "--json", "--output", "semgrep.json", "--"] + files)
           if rc != 0:
-              d = json.load(open("semgrep.json"))
-              print("Semgrep findings:", len(d.get("results", [])))
-              for r in d.get("results", []):
-                  print(r["path"], r["start"]["line"], r["check_id"], r["extra"]["message"][:200])
+              try:
+                  d = json.load(open("semgrep.json"))
+              except (OSError, ValueError) as e:
+                  print(f"Semgrep failed (rc={rc}) without a readable JSON report: {e}")
+              else:
+                  print("Semgrep findings:", len(d.get("results", [])))
+                  for r in d.get("results", []):
+                      print(r["path"], r["start"]["line"], r["check_id"], r["extra"]["message"][:200])
           sys.exit(rc)
           PY
