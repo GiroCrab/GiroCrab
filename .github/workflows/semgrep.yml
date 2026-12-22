@@ -23,15 +23,19 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git clone --quiet "https://github.com/${GITHUB_REPOSITORY}.git" .
           PR_NUM=$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["number"])')
-          git fetch --quiet origin "+refs/pull/$PR_NUM/head:refs/remotes/pr/head"
-          git checkout --quiet FETCH_HEAD
+          HEAD_SHA=$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["head"]["sha"])')
+          BASE_SHA=$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["base"]["sha"])')
+          git fetch --quiet origin "+refs/pull/$PR_NUM/head"
+          git checkout --quiet "$HEAD_SHA"
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --quiet origin "$BASE_SHA"
       - name: Scan changed files
         run: |
           set -e
           python3 - <<'PY'
           import json, os, re, subprocess, sys
-          base = json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["base"]["ref"]
-          out = subprocess.check_output(["git", "diff", "--name-only", "-z", "--diff-filter=ACMR", f"origin/{base}...HEAD"])
+          pr = json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]
+          out = subprocess.check_output(["git", "diff", "--name-only", "-z", "--diff-filter=ACMR", pr["base"]["sha"], pr["head"]["sha"]])
           pat = re.compile(r"\.(kt|kts|swift|rs|py|js|jsx|ts|tsx|go|java|rb|php|sh|yaml|yml|json|toml)$")
           files = [f for f in out.split(bytes([0])) if f and pat.search(f.decode("utf-8", "surrogateescape"))]
           if not files:
