@@ -2764,47 +2764,6 @@
         }
       }
     },
-    "%u Ausführungen" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%u Ausführung"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%u Ausführungen"
-                }
-              }
-            }
-          }
-        },
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%u execution"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%u executions"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "%u Bankzugänge angelegt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3395,28 +3354,6 @@
         }
       }
     },
-    "%u× gutgeschrieben" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%u× credited"
-          }
-        }
-      }
-    },
-    "%u× investiert" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%u× invested"
-          }
-        }
-      }
-    },
     "(%lld)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3550,17 +3487,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "1"
-          }
-        }
-      }
-    },
-    "1 % Saveback" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "1% Saveback"
           }
         }
       }
@@ -6677,13 +6603,13 @@
         }
       }
     },
-    "Anfangssaldo und Endsaldo stehen immer im Kopf." : {
+    "Anfangs- und Endsaldo" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Opening and closing balances always appear in the header."
+            "value" : "Opening and closing balance"
           }
         }
       }
@@ -7723,17 +7649,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "What lies beneath this report is captured, including open dialogs. If the problem is elsewhere, go there with “Capture Another View …”. A new capture discards the markings, as the content may have moved."
-          }
-        }
-      }
-    },
-    "Aufgerundete Cent-Beträge jeder Kartenzahlung, monatlich investiert." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Rounded-up cents from every card payment, invested monthly."
           }
         }
       }
@@ -9427,6 +9342,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fetching building savings contracts and transactions …"
+          }
+        }
+      }
+    },
+    "Beanspruchten Kreditrahmen anzeigen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show used credit"
           }
         }
       }
@@ -11561,17 +11486,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Hides the KPIs (Consumption, Invested, Income, Open Fixed Costs) and the cash flow card above the booking list. The header chart has its own \"Show Chart\" switch. Budgets are independent and have their own switch too. Also available in the View menu."
-          }
-        }
-      }
-    },
-    "Bonus auf Kartenzahlungen, automatisch in den Sparplan investiert." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bonus on card payments, automatically invested in your savings plan."
           }
         }
       }
@@ -26686,17 +26600,6 @@
         }
       }
     },
-    "Klassifizierung bearbeiten" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Edit classification"
-          }
-        }
-      }
-    },
     "Klassifizierung konnte nicht geladen werden" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34480,17 +34383,6 @@
         }
       }
     },
-    "Perk" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Perk"
-          }
-        }
-      }
-    },
     "Person" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36314,17 +36206,6 @@
         }
       }
     },
-    "Round up" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Round up"
-          }
-        }
-      }
-    },
     "Ruft die Kontostände im gewählten Abstand ab, solange GiroCrab läuft und der Tresor entsperrt ist. Bei gesperrtem Tresor wird der Abruf übersprungen und nach dem Entsperren nachgeholt. Es werden nur Zugänge mit gespeicherter PIN oder gültiger Freigabe abgerufen, nie mit einem Anmeldedialog." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36817,17 +36698,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Collection"
-          }
-        }
-      }
-    },
-    "Saveback (1 %)" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Saveback (1%)"
           }
         }
       }
@@ -38003,13 +37873,13 @@
         }
       }
     },
-    "Sparpläne & Perks" : {
+    "Sparpläne & Investitionen" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Savings Plans & Perks"
+            "value" : "Savings Plans & Investments"
           }
         }
       }
@@ -38252,6 +38122,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Stable"
+          }
+        }
+      }
+    },
+    "Stammdaten bearbeiten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit master data"
           }
         }
       }
@@ -40319,6 +40200,28 @@
         }
       }
     },
+    "Tickersymbol" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ticker symbol"
+          }
+        }
+      }
+    },
+    "Tickersymbol kopieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy ticker symbol"
+          }
+        }
+      }
+    },
     "Tickets" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40359,17 +40262,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Principal portion"
-          }
-        }
-      }
-    },
-    "Trade Republic Perks" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Trade Republic Perks"
           }
         }
       }
@@ -46145,17 +46037,6 @@
         }
       }
     },
-    "diesen Monat %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "this month %@"
-          }
-        }
-      }
-    },
     "enablebanking.com/cp/applications öffnen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -46987,6 +46868,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "e.g. 4.99"
+          }
+        }
+      }
+    },
+    "z. B. 4I1.DE, leer = keins" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "e.g. 4I1.DE, empty = none"
           }
         }
       }

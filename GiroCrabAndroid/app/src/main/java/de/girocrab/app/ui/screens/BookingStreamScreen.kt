@@ -1,8 +1,10 @@
 package de.girocrab.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -75,6 +79,7 @@ import de.girocrab.app.model.Direction
 import de.girocrab.app.model.Scope
 import de.girocrab.app.model.Tag
 import de.girocrab.app.model.VaultState
+import de.girocrab.app.model.selectionTotals
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -149,9 +154,15 @@ fun BookingStreamScreen(
     onNewTransfer: () -> Unit = {},
     onOpenBooking: (Booking) -> Unit = {},
     onToggleChecked: (String) -> Unit = {},
+    onMarkAllChecked: (List<String>) -> Unit = {},
+    selectedIds: Set<String> = emptySet(),
+    onToggleSelection: (String) -> Unit = {},
+    onClearSelection: () -> Unit = {},
+    onApplySuggestion: (bookingId: String, categoryId: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val masked = state.privacyMode
+    val selectionActive = selectedIds.isNotEmpty()
     var range by rememberSaveable { mutableStateOf(TimeRange.All) }
     var flow by rememberSaveable { mutableStateOf(FlowFilter.All) }
     var docsOnly by rememberSaveable { mutableStateOf(false) }
@@ -171,14 +182,22 @@ fun BookingStreamScreen(
         .filter { !docsOnly || it.documentCount > 0 }
     val groups = remember(shown) { groupByMonth(shown) }
     val data = state.data
+    val uncheckedVisible = shown.filter { !it.checked }
 
-    LazyColumn(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(modifier.fillMaxSize()) {
+    LazyColumn(
+        Modifier.fillMaxWidth().weight(1f),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
         item {
             BalanceHeaderCard(
                 state = state,
                 masked = masked,
                 onFetch = onFetch,
                 onNewTransfer = onNewTransfer,
+                onMarkAllChecked = if (uncheckedVisible.isEmpty()) null else {
+                    { onMarkAllChecked(uncheckedVisible.map { it.id }) }
+                },
             )
         }
         // Every page is read at unlock (#1429, 3.3). What is left is the page cap of
@@ -203,17 +222,19 @@ fun BookingStreamScreen(
         item {
             FilterBar(
                 compact = compact,
-                onCompact = { compact = it },
+                onCompact = { compact = it; onClearSelection() },
                 search = state.search,
                 onSearch = onSearch,
                 range = range,
                 onRange = {
                     range = it
+                    onClearSelection()
                     onFilter(state.filter.copy(from = it.from(LocalDate.now()), to = null))
                 },
                 flow = flow,
                 onFlow = {
                     flow = it
+                    onClearSelection()
                     onFilter(
                         state.filter.copy(
                             direction = when (it) {
@@ -231,9 +252,9 @@ fun BookingStreamScreen(
                 tagId = state.filter.tagId,
                 onTag = { onFilter(state.filter.copy(tagId = it)) },
                 docsOnly = docsOnly,
-                onDocs = { docsOnly = it },
+                onDocs = { docsOnly = it; onClearSelection() },
                 analytics = analytics,
-                onAnalytics = { analytics = it },
+                onAnalytics = { analytics = it; onClearSelection() },
                 count = shown.size,
             )
         }
@@ -258,21 +279,43 @@ fun BookingStreamScreen(
         groups.forEach { g ->
             item(key = "h_${g.month}") { MonthHeader(g, masked) }
             items(g.items, key = { it.id }) { b ->
+                val suggestion = state.categorySuggestions[b.id]
+                val suggestedCategory = suggestion?.let { s ->
+                    data.categories.firstOrNull { it.id == s.categoryId }
+                }
                 BookingRow(
                     booking = b,
                     category = data.categories.firstOrNull { it.id == b.categoryId },
+                    suggestedCategory = suggestedCategory,
                     tags = data.tags.filter { it.id in b.tagIds },
                     unchecked = !b.checked,
                     hasDocument = b.documentCount > 0,
                     masked = masked,
                     compact = compact,
-                    expanded = expandedId == b.id,
+                    expanded = !selectionActive && expandedId == b.id,
+                    selected = b.id in selectedIds,
+                    selectionActive = selectionActive,
                     onToggleChecked = { onToggleChecked(b.id) },
-                    onClick = { expandedId = if (expandedId == b.id) null else b.id },
+                    onApplySuggestion = { catId -> onApplySuggestion(b.id, catId) },
+                    onClick = {
+                        if (selectionActive) onToggleSelection(b.id)
+                        else expandedId = if (expandedId == b.id) null else b.id
+                    },
+                    onLongClick = { onToggleSelection(b.id) },
                     onOpen = { onOpenBooking(b) },
                 )
             }
         }
+    }
+    if (selectionActive) {
+        SelectionSummaryBar(
+            state = state,
+            selectedIds = selectedIds,
+            masked = masked,
+            onClearSelection = onClearSelection,
+            modifier = Modifier,
+        )
+    }
     }
 }
 
@@ -283,6 +326,7 @@ fun BalanceHeaderCard(
     masked: Boolean,
     onFetch: () -> Unit,
     onNewTransfer: () -> Unit,
+    onMarkAllChecked: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val data = state.data
@@ -350,6 +394,10 @@ fun BalanceHeaderCard(
             )
             if (canFetch) {
                 HeaderPill("Abrufen", Icons.Filled.Sync, filled = true, onClick = onFetch)
+                Spacer(Modifier.width(6.dp))
+            }
+            if (onMarkAllChecked != null) {
+                HeaderPill("Alle als gelesen", Icons.Filled.DoneAll, filled = false, onClick = onMarkAllChecked)
                 Spacer(Modifier.width(6.dp))
             }
             HeaderPill("Überweisen", Icons.AutoMirrored.Filled.Send, filled = false, onClick = onNewTransfer)
@@ -581,37 +629,51 @@ private fun MonthHeader(g: MonthGroup, masked: Boolean) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BookingRow(
     booking: Booking,
     category: Category?,
+    suggestedCategory: Category?,
     tags: List<Tag>,
     unchecked: Boolean,
     hasDocument: Boolean,
     masked: Boolean,
     compact: Boolean,
     expanded: Boolean,
+    selected: Boolean,
+    selectionActive: Boolean,
     onToggleChecked: () -> Unit,
+    onApplySuggestion: (String) -> Unit,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onOpen: () -> Unit,
 ) {
+    // iOS: merchant name, else booking text; the purpose line is the cleaned text.
+    val titleLine = bookingListTitle(booking)
+    val purposeLine = bookingPurposeLine(booking)
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick)
+        Modifier.fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                else Color.Transparent,
+            )
             .padding(start = 10.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        Box(Modifier.padding(end = 8.dp).clickable(onClick = onToggleChecked)) {
+        Box(Modifier.padding(end = 8.dp).clickable(onClick = if (selectionActive) onClick else onToggleChecked)) {
             Surface(
                 modifier = Modifier.size(32.dp),
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.secondaryContainer,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
-                        if (masked) "••" else merchantInitials(booking.counterparty),
+                        if (selected) "✓" else if (masked) "••" else if (titleLine.isEmpty()) "?" else merchantInitials(titleLine),
                         style = MaterialTheme.typography.labelLarge,
                         fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSecondaryContainer,
                     )
                 }
             }
@@ -619,7 +681,7 @@ private fun BookingRow(
         }
         Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                if (masked) "••••••" else booking.counterparty.ifBlank { "—" },
+                if (masked) "••••••" else titleLine,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -641,16 +703,19 @@ private fun BookingRow(
                     )
                 } else {
                     Text("Ohne Kategorie", fontSize = MaterialTheme.typography.labelSmall.fontSize, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        "⟲ Vorschlag",
-                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                        maxLines = 1,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clip(RoundedCornerShape(50))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                            .clickable(onClick = onOpen)
-                            .padding(vertical = 1.dp, horizontal = 6.dp),
-                    )
+                    if (suggestedCategory != null) {
+                        Text(
+                            "⟲ ${suggestedCategory.name}",
+                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                .clickable { if (selectionActive) onClick() else onApplySuggestion(suggestedCategory.id) }
+                                .padding(vertical = 1.dp, horizontal = 6.dp),
+                        )
+                    }
                 }
                 if (booking.splits.isNotEmpty()) {
                     Text(
@@ -660,14 +725,14 @@ private fun BookingRow(
                         color = MaterialTheme.colorScheme.secondary,
                         modifier = Modifier.clip(RoundedCornerShape(50))
                             .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f))
-                            .clickable(onClick = onOpen)
+                            .clickable(onClick = if (selectionActive) onClick else onOpen)
                             .padding(vertical = 1.dp, horizontal = 6.dp),
                     )
                 }
                 if (hasDocument) Icon(Icons.Filled.AttachFile, "Dokument", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (booking.purpose.isNotBlank() && !expanded) {
+                if (purposeLine.isNotBlank() && !expanded) {
                     Text(
-                        if (masked) "••••••••••" else booking.purpose,
+                        if (masked) "••••••••••" else purposeLine,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -677,9 +742,9 @@ private fun BookingRow(
                 }
             }
             if (expanded) {
-                if (booking.purpose.isNotBlank()) {
+                if (purposeLine.isNotBlank()) {
                     Text(
-                        if (masked) "••••••••••" else booking.purpose,
+                        if (masked) "••••••••••" else purposeLine,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -715,6 +780,71 @@ private fun BookingRow(
             maxLines = 1,
             softWrap = false,
         )
+    }
+}
+
+@Composable
+private fun SelectionSummaryBar(
+    state: AppUiState,
+    selectedIds: Set<String>,
+    masked: Boolean,
+    onClearSelection: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val selected = state.data.bookings.filter { it.id in selectedIds }
+    val kpi = state.selectionKpi
+    val totals = selectionTotals(selected, kpi, kpi?.complete == true)
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        tonalElevation = 3.dp,
+        shadowElevation = 6.dp,
+    ) {
+        Column(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "${selectedIds.size} Buchungen ausgewählt",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onClearSelection) { Text("Fertig") }
+            }
+            totals.forEach { t ->
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(t.currency, style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            formatMoney(t.amountCents, t.currency, masked),
+                            fontFamily = tabular,
+                            style = tnum,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    if (t.incomeCents != null && t.expenseCents != null) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Einnahmen", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                formatMoney(t.incomeCents, t.currency, masked),
+                                fontFamily = tabular,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Ausgaben", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                formatMoney(t.expenseCents, t.currency, masked),
+                                fontFamily = tabular,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

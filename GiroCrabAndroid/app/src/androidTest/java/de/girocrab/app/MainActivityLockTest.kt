@@ -262,6 +262,13 @@ private class LockVault(
     }
     override fun updateTransactionNote(bookingId: Long, note: String) = unused("updateTransactionNote")
     override fun setTransactionChecked(bookingId: Long, checked: Boolean) = unused("setTransactionChecked")
+    override fun updateTransactionText(bookingId: Long, counterparty: String, purpose: String) =
+        unused("updateTransactionText")
+    override fun setCheckedForIds(ids: List<Long>, checked: Boolean) = unused("setCheckedForIds")
+    override fun setCheckedForFilter(
+        filter: uniffi.girocrab_core.BookingFilter,
+        checked: Boolean,
+    ): List<Long> = unused("setCheckedForFilter")
     override fun setBookingTags(bookingId: Long, tagIds: List<Long>) = unused("setBookingTags")
     override fun createTag(name: String, colorHex: String) = unused("createTag")
     override fun deleteTag(tagId: Long) = unused("deleteTag")
@@ -290,6 +297,14 @@ private class LockVault(
     ): List<CoreCategory> = unused("listCategoriesFilteredAmount")
 
     override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = unused("setCategoryBudget")
+
+    // 3.4 (#3148): Budgetfortschritt und KPI-Shares haben ihren Test in AppViewModelWriteTest.
+    override fun listCategoryBudgetProgress(
+        year: Int,
+        month: Int,
+    ): List<de.girocrab.app.model.CoreCategoryBudgetProgress> = emptyList()
+
+    override fun bookingKpiShares(ids: List<Long>): List<de.girocrab.app.model.CoreKpiShare> = emptyList()
 
     override fun close() = Unit
 }

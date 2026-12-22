@@ -69,6 +69,9 @@ struct Ids {
     end_to_end: String,
     mandate: String,
     creditor: String,
+    /// A MoneyMoney row: older imports kept only the first word of an end-to-end
+    /// reference with a space (#3571), so only that word is compared.
+    imported: bool,
 }
 
 impl Ids {
@@ -78,11 +81,15 @@ impl Ids {
             end_to_end: t.end_to_end_id.clone(),
             mandate: t.mandate_id.clone(),
             creditor: t.creditor_id.clone(),
+            imported: false,
         }
     }
 
     fn conflict(&self, other: &Self) -> bool {
-        let (a, b) = (self.end_to_end.trim(), other.end_to_end.trim());
+        let (mut a, mut b) = (self.end_to_end.trim(), other.end_to_end.trim());
+        if self.imported || other.imported {
+            (a, b) = (first_word(a), first_word(b));
+        }
         iban_conflict(&self.iban, &other.iban)
             || (!a.is_empty() && !b.is_empty() && a != b)
             || iban_conflict(&self.mandate, &other.mandate)
@@ -111,6 +118,10 @@ impl Ids {
             && squash(&self.mandate) == squash(&other.mandate)
             && squash(&self.creditor) == squash(&other.creditor)
     }
+}
+
+fn first_word(s: &str) -> &str {
+    s.split_whitespace().next().unwrap_or_default()
 }
 
 /// The row stored under a fetched `camt:` reference.
@@ -194,7 +205,7 @@ pub(super) fn separate_reused_camt_refs(
         "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2",
     )?;
     let mut stored_ids = tx.prepare_cached(
-        "SELECT counterparty_iban, end_to_end_id, mandate_id, creditor_id
+        "SELECT counterparty_iban, end_to_end_id, mandate_id, creditor_id, import_fp != ''
            FROM transactions WHERE account_id = ?1 AND external_id = ?2",
     )?;
     let mut stored = tx.prepare_cached(
@@ -316,6 +327,7 @@ pub(super) fn separate_reused_camt_refs(
                                     end_to_end: r.get(8)?,
                                     mandate: r.get(9)?,
                                     creditor: r.get(10)?,
+                                    imported: r.get(5)?,
                                 },
                             })
                         })
@@ -403,6 +415,7 @@ pub(super) fn separate_reused_camt_refs(
                     end_to_end: r.get(1)?,
                     mandate: r.get(2)?,
                     creditor: r.get(3)?,
+                    imported: r.get(4)?,
                 })
             })
             .optional()?)
@@ -666,6 +679,7 @@ fn drop_copies_of_adopted(
                         end_to_end: r.get(5)?,
                         mandate: r.get(6)?,
                         creditor: r.get(7)?,
+                        imported: false,
                     },
                 ))
             })

@@ -329,7 +329,8 @@ struct DepotActivitiesView: View {
                 Text(narrowAmountText(t)).sensitive(.amounts).appFont(.body, weight: .medium, monospacedDigit: true)
                     .foregroundStyle(Theme.text).lineLimit(1).fixedSize()
                 #if os(macOS)
-                jump(t)   // a narrow window keeps the jump at hand; on iPhone it is in the details
+                // Reserve the action column even when there is no linked booking.
+                Color.clear.frame(width: linkW, height: 1).overlay { jump(t) }
                 #endif
                 Button {
                     withAnimation(Motion.animation(.easeInOut(duration: 0.2))) {

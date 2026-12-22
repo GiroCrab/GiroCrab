@@ -134,6 +134,12 @@ class AppViewModelRuleTest {
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = notWired()
         override fun updateTransactionNote(bookingId: Long, note: String) = notWired()
         override fun setTransactionChecked(bookingId: Long, checked: Boolean) = notWired()
+        override fun updateTransactionText(bookingId: Long, counterparty: String, purpose: String) = notWired()
+        override fun setCheckedForIds(ids: List<Long>, checked: Boolean) = notWired()
+        override fun setCheckedForFilter(
+            filter: uniffi.girocrab_core.BookingFilter,
+            checked: Boolean,
+        ): List<Long> = notWired()
         override fun setBookingTags(bookingId: Long, tagIds: List<Long>) = notWired()
         override fun createTag(name: String, colorHex: String) = notWired()
         override fun deleteTag(tagId: Long) = notWired()
@@ -161,6 +167,14 @@ class AppViewModelRuleTest {
         ): List<CoreCategory> = notWired()
 
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = notWired()
+
+        // 3.4 (#3148): Budgetfortschritt und KPI-Shares haben ihren Test in AppViewModelWriteTest.
+        override fun listCategoryBudgetProgress(
+            year: Int,
+            month: Int,
+        ): List<de.girocrab.app.model.CoreCategoryBudgetProgress> = emptyList()
+
+        override fun bookingKpiShares(ids: List<Long>): List<de.girocrab.app.model.CoreKpiShare> = emptyList()
 
         private fun notWired(): Nothing = throw UnsupportedOperationException("not part of this test")
     }

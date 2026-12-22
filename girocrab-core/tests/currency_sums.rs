@@ -122,7 +122,6 @@ struct PageSumTuple {
     expense_cents: i64,
     consumption_cents: i64,
     investment_cents: i64,
-    perk_cents: i64,
     flow: (i64, i64, i64),
 }
 
@@ -133,7 +132,6 @@ fn page_sums(v: &Vault, filter: BookingFilter) -> PageSumTuple {
         expense_cents: p.expense_cents,
         consumption_cents: p.consumption_cents,
         investment_cents: p.investment_cents,
-        perk_cents: p.perk_cents,
         flow: flow_tuple(&p.flow),
     }
 }
@@ -317,7 +315,7 @@ struct EurSnapshot {
     // Dashboard & Konten-/Gruppensummen
     dash_monthly: Vec<(String, i64, i64, i64)>,
     dash_plans: Vec<(String, i64, i64)>,
-    dash_perks: (i64, i64, u32, i64, u32, i64),
+    dash_total_monthly: i64,
     account_group_eur_balances: BTreeMap<i64, i64>,
     user_group_eur_balances: BTreeMap<String, i64>,
     order_eur_summary: Option<(u64, u64, i64, i64)>,
@@ -579,14 +577,7 @@ impl EurSnapshot {
                 .into_iter()
                 .map(|p| (p.merchant.key, p.monthly_cents, p.total_invested_cents))
                 .collect(),
-            dash_perks: (
-                dash.total_monthly_cents,
-                dash.saveback_earned_cents,
-                dash.saveback_count,
-                dash.roundup_invested_cents,
-                dash.roundup_count,
-                dash.perks_this_month_cents,
-            ),
+            dash_total_monthly: dash.total_monthly_cents,
             account_group_eur_balances: v
                 .list_account_groups()
                 .unwrap()
@@ -660,8 +651,8 @@ impl EurSnapshot {
     }
 }
 
-/// Inserts a rich set of USD bookings (whole, split, refunded, perks, savings plan,
-/// recurring, and loan-matching text) on a new USD account included in totals.
+/// Inserts a rich set of USD bookings (whole, split, refunded, Saveback/Round up,
+/// savings plan, recurring, and loan-matching text) on a new USD account included in totals.
 fn inject_usd_world(v: &Vault, a: &Anchors) -> i64 {
     let usd = v
         .create_offline_account(
@@ -700,7 +691,7 @@ fn inject_usd_world(v: &Vault, a: &Anchors) -> i64 {
     };
 
     // 1. Whole bookings: consumption (demo merchant + budgeted category + tag),
-    //    income, savings plan, perks (Saveback & Round up), loan-matching text.
+    //    income, savings plan, standalone Saveback/Round up, loan-matching text.
     let whole_shop = book(
         today_s.clone(),
         -45_00,
@@ -724,20 +715,8 @@ fn inject_usd_world(v: &Vault, a: &Anchors) -> i64 {
         "Sparplan USD",
         Some(a.invest_cat),
     );
-    book(
-        today_s.clone(),
-        5_00,
-        "Foreign Broker",
-        "Saveback USD",
-        None,
-    );
-    book(
-        today_s.clone(),
-        -3_00,
-        "Foreign Broker",
-        "Round up USD",
-        None,
-    );
+    book(today_s.clone(), 5_00, "Foreign Broker", "Saveback", None);
+    book(today_s.clone(), -3_00, "Foreign Broker", "Round up", None);
     book(
         today_s.clone(),
         -300_00,
@@ -931,18 +910,18 @@ fn non_eur_bookings_leave_every_euro_sum_unchanged() {
             );
         }
 
-        // KPI other-currency flows:
+        // KPI other-currency flows (#3247: standalone Saveback credit +5_00 counts as
+        // income, standalone Round-up debit -3_00 counts as investment):
         // - invested: 100_00 (Sparplan) + 30_00 (split part) + 3_00 (Round up) = 133_00
-        // - consumption: 45_00 (shop) + 300_00 (loan text) + 3*19_99 + 2*29_99 + 50_00 (split)
-        //                + 60_00 - 20_00: the refund sits in a Consumption category, so it lowers the
-        //                spending also without netting (ADR 0003 rule 1)
-        // - income: 250_00 (salary)
+        // - consumption: 45_00 (shop) + 300_00 (loan text) + 3*19_99 + 2*29_99
+        //                + 50_00 (split) + 60_00 - 20_00 (refund in Consumption category, ADR 0003)
+        // - income: 250_00 (salary) + 5_00 (Saveback)
         let recurring_usd = 3 * 19_99 + 2 * 29_99;
         let expected_usd_flow = CurrencyFlow {
             currency: "USD".into(),
             consumption_cents: 45_00 + 300_00 + recurring_usd + 50_00 + 40_00,
-            invested_cents: 133_00,
-            income_cents: 250_00,
+            invested_cents: 130_00 + 3_00,
+            income_cents: 250_00 + 5_00,
         };
         let cflow = |rows: Vec<CurrencyFlow>| -> Vec<(String, i64, i64, i64)> {
             rows.into_iter()
@@ -992,7 +971,7 @@ fn non_eur_bookings_leave_every_euro_sum_unchanged() {
             .expect("summary totals contains USD");
         // Local API `summary` always uses stored (un-netted) amounts; the refund in a
         // Consumption category counts against the spending (ADR 0003 rule 1).
-        assert_eq!(usd_total["income_cents"].as_i64(), Some(250_00));
+        assert_eq!(usd_total["income_cents"].as_i64(), Some(250_00 + 5_00));
         assert_eq!(
             usd_total["expense_cents"].as_i64(),
             Some(45_00 + 100_00 + 3_00 + 300_00 + recurring_usd + 80_00 + 60_00 - 20_00)

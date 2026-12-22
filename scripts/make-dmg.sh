@@ -52,6 +52,11 @@ MNT="$(hdiutil attach -readwrite -noverify -noautoopen "$RW" | awk -F '\t' '$NF 
 # (switching them off here would switch them off in every Finder window).
 # The window is closed and reopened before the icons are placed: hiding the
 # toolbar moves the content, and icons placed before that end up lower.
+# Finder learns about a freshly mounted volume a moment later (-1728 "disk can't be read").
+for _ in $(seq 1 30); do
+  osascript -e "tell application \"Finder\" to get name of disk \"$VOL\"" >/dev/null 2>&1 && break
+  sleep 1
+done
 osascript - "$VOL" <<'APPLESCRIPT'
 on run argv
   tell application "Finder"

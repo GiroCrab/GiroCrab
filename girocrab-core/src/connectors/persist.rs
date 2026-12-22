@@ -1874,6 +1874,24 @@ pub(crate) fn store_fetch_with_portal_context(
                     "UPDATE accounts SET available_credit_cents = ?1 WHERE id = ?2",
                     params![available_credit, id],
                 )?;
+                if kind == ConnectorKind::Advanzia && acc.kind == AccountKind::CreditCard {
+                    // The saved limit can outlive a partial response. Certify the pair only
+                    // when this fetch supplied both entries, and bind it to the account and date.
+                    let observed = match (credit_limit, available_credit) {
+                        (Some(limit), Some(available)) if limit > 0 && !data.simulated => {
+                            format!(
+                                "{}/{}/{limit}/{available}",
+                                acc.external_ref, acc.balance_date
+                            )
+                        }
+                        _ => String::new(),
+                    };
+                    Vault::set_setting_inner(
+                        &tx,
+                        &format!("advanzia.credit_observation.{id}"),
+                        &observed,
+                    )?;
+                }
                 if visa {
                     // Only this card's own complete issuer observation is evidence of freshness.
                     // Keep the date device-local alongside the credit values, not the login sync.
@@ -2231,6 +2249,7 @@ pub(crate) fn store_fetch_with_portal_context(
                                     &t.original_counterparty,
                                     &t.purpose,
                                     &t.booking_text,
+                                    &t.end_to_end_id,
                                 )? {
                                     TwinOutcome::Done => adopted = true,
                                     TwinOutcome::NoCandidate => continue,
@@ -2331,6 +2350,17 @@ pub(crate) fn store_fetch_with_portal_context(
                     .filter(|o| &o.account_ref == r)
                     .collect();
                 crate::standing_orders::replace_for_account(&tx, id, &orders)?;
+            }
+        }
+        // Scheduled transfers: complete per account, matched with the ones this app placed.
+        for r in &data.scheduled_transfers_fetched {
+            if let Some(id) = resolve(r) {
+                let orders: Vec<&crate::connectors::RemoteScheduledTransfer> = data
+                    .scheduled_transfers
+                    .iter()
+                    .filter(|o| &o.account_ref == r)
+                    .collect();
+                crate::planned::reconcile_scheduled(&tx, id, &orders)?;
             }
         }
         for st in &data.security_transactions {

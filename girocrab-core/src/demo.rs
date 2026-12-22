@@ -731,7 +731,6 @@ pub(crate) const STARTER_TREE: Tree = &[
             ("ETF-Sparpläne", "chart.line.uptrend.xyaxis"),
             ("Krypto", "bitcoinsign.circle"),
             ("Aktien", "chart.bar.fill"),
-            ("Saveback & Round up", "gift.fill"),
         ],
     ),
     (
@@ -776,27 +775,45 @@ fn categories(conn: &Connection) -> CoreResult<std::collections::HashMap<&'stati
     Ok(map)
 }
 
+#[cfg(test)]
+pub(crate) fn seed_starter_on(conn: &Connection) -> CoreResult<()> {
+    let cats = categories(conn)?;
+    rules(conn, &cats)
+}
+
 /// Monthly budgets the starter tree comes with.
 const STARTER_BUDGETS: &[(&str, i64)] = &[("Supermarkt", 60000), ("Restaurants & Cafés", 15000)];
 
 /// Whether the live categories and rules are exactly the untouched starter seed
 /// (#1992): every live row is a starter row (`builtin_role` = name) without an
-/// edit stamp and with the seeded values, and nothing else is live. Anything
-/// uncertain (custom rows, edits, legacy rows without provenance) is `false`.
+/// edit stamp and with the seeded values, and nothing else is live. Also accepts
+/// pre-#3247 vaults that still carry the untouched legacy "Saveback & Round up"
+/// category and starter rule (enabled before step 75 or disabled by step 75 with
+/// `updated_ms = 0`). Anything uncertain (custom rows, edits, legacy rows
+/// without provenance) is `false`.
 pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
     // one key per row, fields joined by tabs; the last field is "untouched"
     let opt = |v: Option<i64>| v.map(|v| v.to_string()).unwrap_or_default();
-    let mut want = Vec::new();
-    for (i, (name, sym, color, kids)) in STARTER_TREE.iter().enumerate() {
-        let rows = std::iter::once((i, *name, "", *sym))
-            .chain(kids.iter().enumerate().map(|(j, k)| (j, k.0, *name, k.1)));
-        for (order, cat, parent, sym) in rows {
-            let budget = opt(STARTER_BUDGETS.iter().find(|b| b.0 == cat).map(|b| b.1));
-            want.push(format!(
-                "{cat}\t{parent}\t{sym}\t{color}\t{order}\t{budget}\t1"
-            ));
+    let want_cats = |with_legacy_saveback: bool| {
+        let mut want = Vec::new();
+        for (i, (name, sym, color, kids)) in STARTER_TREE.iter().enumerate() {
+            let rows = std::iter::once((i, *name, "", *sym))
+                .chain(kids.iter().enumerate().map(|(j, k)| (j, k.0, *name, k.1)));
+            for (order, cat, parent, sym) in rows {
+                let budget = opt(STARTER_BUDGETS.iter().find(|b| b.0 == cat).map(|b| b.1));
+                want.push(format!(
+                    "{cat}\t{parent}\t{sym}\t{color}\t{order}\t{budget}\t1"
+                ));
+            }
+            if with_legacy_saveback && *name == "Sparen & Investieren" {
+                let order = kids.len();
+                want.push(format!(
+                    "Saveback & Round up\tSparen & Investieren\tgift.fill\t{color}\t{order}\t\t1"
+                ));
+            }
         }
-    }
+        want
+    };
     let cats = "SELECT c.name || char(9) || IFNULL(p.name, '') || char(9) || c.sf_symbol
                 || char(9) || c.color_hex || char(9) || c.sort_order
                 || char(9) || IFNULL(c.budget_cents, '') || char(9)
@@ -805,27 +822,56 @@ pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
                     AND c.budget_ms = 0 AND c.order_ms = 0)
            FROM categories c LEFT JOIN categories p ON p.id = c.parent_id
           WHERE c.deleted_ms IS NULL";
-    if !same_keys(conn, cats, want)? {
+    let current_cats = same_keys(conn, cats, want_cats(false))?;
+    let legacy_cats = !current_cats && same_keys(conn, cats, want_cats(true))?;
+    if !current_cats && !legacy_cats {
         return Ok(false);
     }
-    let want = starter_rules()
-        .iter()
-        .enumerate()
-        .map(|(i, (name, cat, field, kind, pattern, min, max))| {
-            let (min, max, prio) = (opt(*min), opt(*max), (i + 1) * 10);
-            format!("{name}\t{cat}\t{field}\t{kind}\t{pattern}\t{min}\t{max}\t{prio}\t1")
-        })
-        .collect();
+    let want_rules = |rules: &[StarterRule], allow_disabled_first: bool| {
+        rules
+            .iter()
+            .enumerate()
+            .map(|(i, (name, cat, field, kind, pattern, min, max))| {
+                let (min, max, prio) = (opt(*min), opt(*max), (i + 1) * 10);
+                let enabled = if allow_disabled_first && i == 0 {
+                    "0"
+                } else {
+                    "1"
+                };
+                format!(
+                    "{name}\t{cat}\t{field}\t{kind}\t{pattern}\t{min}\t{max}\t{prio}\t{enabled}\t1"
+                )
+            })
+            .collect()
+    };
     let rules = "SELECT r.name || char(9) || IFNULL(c.name, '') || char(9) || r.field
                 || char(9) || r.match_kind || char(9) || r.pattern
                 || char(9) || IFNULL(r.min_amount_cents, '') || char(9) || IFNULL(r.max_amount_cents, '')
-                || char(9) || r.priority || char(9)
-                || (r.enabled = 1 AND r.case_sensitive = 0 AND r.account_id IS NULL
+                || char(9) || r.priority || char(9) || r.enabled || char(9)
+                || (r.case_sensitive = 0 AND r.account_id IS NULL
                     AND r.updated_ms = 0 AND r.tag_uuids = '' AND r.merged_into IS NULL
                     AND c.builtin_role IS c.name AND c.deleted_ms IS NULL)
            FROM rules r LEFT JOIN categories c ON c.id = r.category_id
           WHERE r.deleted_ms IS NULL";
-    same_keys(conn, rules, want)
+    if current_cats {
+        return same_keys(conn, rules, want_rules(starter_rules(), false));
+    }
+    // Pre-#3247 vaults carry the legacy "Saveback & Round up" category and starter rule
+    // (enabled before step 75, disabled by step 75 with updated_ms = 0); keep treating
+    // them as untouched so DB import still replaces the starter tree.
+    let mut legacy = Vec::with_capacity(starter_rules().len() + 1);
+    legacy.push((
+        "Saveback & Round up",
+        "Saveback & Round up",
+        "any",
+        "keyword",
+        "Saveback|Round up",
+        None,
+        None,
+    ));
+    legacy.extend_from_slice(starter_rules());
+    Ok(same_keys(conn, rules, want_rules(&legacy, true))?
+        || same_keys(conn, rules, want_rules(&legacy, false))?)
 }
 
 /// Whether `sql` yields exactly the keys in `want` (in any order).
@@ -855,15 +901,6 @@ type StarterRule = (
 /// The starter rules, in priority order.
 fn starter_rules() -> &'static [StarterRule] {
     &[
-        (
-            "Saveback & Round up",
-            "Saveback & Round up",
-            "any",
-            "keyword",
-            "Saveback|Round up",
-            None,
-            None,
-        ),
         (
             "Gehalt",
             "Gehalt",
