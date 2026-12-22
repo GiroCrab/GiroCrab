@@ -34,7 +34,7 @@
           "purpose": "Saveback",
           "purpose_code": "",
           "category": "",
-          "flow": "Perk",
+          "flow": "Investment",
           "transfer_reason": "",
           "is_salary": false,
           "is_pending": false
@@ -49,7 +49,7 @@
           "purpose": "Round up",
           "purpose_code": "",
           "category": "",
-          "flow": "Perk",
+          "flow": "Investment",
           "transfer_reason": "",
           "is_salary": false,
           "is_pending": false
@@ -64,7 +64,7 @@
           "purpose": "Saveback",
           "purpose_code": "",
           "category": "",
-          "flow": "Perk",
+          "flow": "Income",
           "transfer_reason": "",
           "is_salary": false,
           "is_pending": false

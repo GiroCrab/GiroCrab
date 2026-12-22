@@ -1,6 +1,6 @@
 <#
   Packages the Windows build (run on Windows, e.g. the windows-latest CI runner):
-    dist/girocrab-windows-x86_64.zip           portable: girocrab.exe + VERSION.txt + THIRD_PARTY_NOTICES.md + README-Windows.txt
+    dist/girocrab-windows-x86_64.zip           portable: girocrab.exe + girocrab-mcp.exe + VERSION.txt + THIRD_PARTY_NOTICES.md + README-Windows.txt
     dist/girocrab-windows-x86_64-setup.exe     Inno Setup installer (Start Menu shortcut, uninstaller, version info)
     dist/SHA256SUMS.txt
 
@@ -30,12 +30,19 @@ if ($Version -notmatch '^\d+\.\d+\.\d+$') {
 $exe = "GiroCrabWindows/target/release/girocrab.exe"
 if (-not (Test-Path $exe)) { throw "$exe not found: run cargo build --release first" }
 
+# The Windows app links the adapter library. Build the stdio executable from the
+# root workspace here so CI, nightlies and releases all ship the same pair.
+cargo build --release --locked -p girocrab-mcp --bin girocrab-mcp --target-dir GiroCrabWindows/target
+if ($LASTEXITCODE -ne 0) { throw "girocrab-mcp build failed ($LASTEXITCODE)" }
+$mcp = "GiroCrabWindows/target/release/girocrab-mcp.exe"
+if (-not (Test-Path -LiteralPath $mcp -PathType Leaf)) { throw "$mcp not found" }
+
 $out = Join-Path $root $OutDir
 $stage = Join-Path $out "stage"
 Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $stage | Out-Null
 
-Copy-Item $exe (Join-Path $stage "girocrab.exe")
+Copy-Item -LiteralPath $exe, $mcp -Destination $stage
 Copy-Item "THIRD_PARTY_NOTICES.md" $stage
 Copy-Item "GiroCrabWindows/packaging/README-Windows.txt" $stage
 
@@ -65,7 +72,7 @@ $ref = if ($env:GITHUB_REF) { $env:GITHUB_REF } else { "lokal" }
     "Protokoll: %LOCALAPPDATA%\GiroCrab\girocrab.log"
 ) | Set-Content -Path (Join-Path $stage "VERSION.txt") -Encoding utf8
 
-# portable zip: exactly the four files, flat
+# Keep the adapter next to the app at the root of the portable zip.
 $zip = Join-Path $out "girocrab-windows-x86_64.zip"
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip
 Write-Host "wrote $zip"
