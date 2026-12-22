@@ -1033,17 +1033,6 @@ private fun GiroCrabIntro(skip: Boolean, window: android.view.Window) {
     val hour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
     val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
     val dark = systemDark || hour >= 19 || hour < 7
-    androidx.compose.runtime.DisposableEffect(window, show, dark, systemDark) {
-        val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
-        if (show) {
-            controller.isAppearanceLightStatusBars = !dark
-        }
-        onDispose {
-            if (show) {
-                controller.isAppearanceLightStatusBars = !systemDark
-            }
-        }
-    }
     val bg = androidx.compose.ui.graphics.Color(if (dark) 0xFF000000 else 0xFFF2F2F7)
     val fg = androidx.compose.ui.graphics.Color(if (dark) 0xFFF9FAFB else 0xFF111827)
     val sub = androidx.compose.ui.graphics.Color(if (dark) 0xFF9CA3AF else 0xFF6B7280)
@@ -1062,6 +1051,13 @@ private fun GiroCrabIntro(skip: Boolean, window: android.view.Window) {
         enter = androidx.compose.animation.EnterTransition.None,
         exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(300)),
     ) {
+        androidx.compose.runtime.DisposableEffect(window, dark, systemDark) {
+            val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+            controller.isAppearanceLightStatusBars = !dark
+            onDispose {
+                controller.isAppearanceLightStatusBars = !systemDark
+            }
+        }
         Box(
             Modifier.fillMaxSize().background(bg).clickable(enabled = false) {},
             contentAlignment = Alignment.Center,
