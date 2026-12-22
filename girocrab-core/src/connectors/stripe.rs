@@ -102,7 +102,8 @@ fn balances(v: &Value) -> CoreResult<BTreeMap<String, i64>> {
             return Err(incomplete());
         }
         let c = cents(amount, &currency).ok_or_else(incomplete)?;
-        *out.entry(currency).or_default() += c;
+        let total = out.entry(currency).or_default();
+        *total = total.checked_add(c).ok_or_else(incomplete)?;
     }
     Ok(out)
 }
@@ -221,7 +222,7 @@ fn bookings(t: &Value) -> CoreResult<Vec<RemoteTransaction>> {
             external_id: format!("stripe:{id}:fee"),
             booking_date: day,
             value_date: value_day,
-            amount_cents: -fee_cents,
+            amount_cents: fee_cents.checked_neg().ok_or_else(incomplete)?,
             currency,
             counterparty: COUNTERPARTY.into(),
             purpose: if who.is_empty() {
@@ -483,7 +484,7 @@ impl BankConnector for StripeConnector {
                 iban: String::new(),
                 account_number: String::new(),
                 currency,
-                kind: AccountKind::Checking,
+                kind: AccountKind::PaymentService,
                 balance_cents,
                 balance_date: super::today(),
             });
@@ -583,6 +584,11 @@ mod tests {
         assert!(balances(&json!({"available": [], "pending": "x"})).is_err());
         assert!(balances(&json!({"available": [], "pending": null})).is_err());
         assert!(balances(&json!({"available": []})).is_err());
+        // two lists that each fit do not have to fit together
+        let half = json!([{"amount": 9_000_000_000_000_000_000i64, "currency": "eur"}]);
+        assert!(balances(&json!({"available": half, "pending": half})).is_err());
+        let odd_fee = json!({"id": "txn_9", "amount": -1, "fee": i64::MIN, "net": i64::MAX, "currency": "eur", "created": 1_797_000_000, "type": "charge"});
+        assert!(bookings(&odd_fee).is_err());
         assert!(is_live(&json!({"livemode": true})));
         assert!(!is_live(&json!({"livemode": "false"})));
         assert!(!is_live(&json!({})));
