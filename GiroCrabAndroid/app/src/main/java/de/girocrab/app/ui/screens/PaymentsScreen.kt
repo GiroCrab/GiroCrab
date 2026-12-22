@@ -284,8 +284,14 @@ private fun parseSignedCents(text: String): Long? {
         else -> t
     }
     val v = normalized.toBigDecimalOrNull() ?: return null
-    val c = v.movePointRight(2).setScale(0, java.math.RoundingMode.HALF_UP).toLong()
-    return if (negative) -c else c
+    val c = try {
+        val scaled = v.movePointRight(2).setScale(0, java.math.RoundingMode.HALF_UP)
+        if (negative) scaled.negate().longValueExact() else scaled.longValueExact()
+    } catch (e: ArithmeticException) {
+        // Mehr als ~19 Stellen oder außerhalb des Long-Bereichs: Eingabefehler, kein Absturz.
+        return null
+    }
+    return c
 }
 
 /** True if [s] has no [sep] or is "1–3 digits" followed by groups of exactly three digits. */

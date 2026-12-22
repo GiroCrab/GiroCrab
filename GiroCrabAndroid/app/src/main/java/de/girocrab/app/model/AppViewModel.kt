@@ -2130,6 +2130,25 @@ class AppViewModel(
         // zuletzt gemeldete `cacheDir` nennt denselben Ordner trotzdem.
         val dir = previewDir ?: attachedCacheDir?.let { File(it, "documents") }
         dir?.listFiles()?.forEach { runCatching { it.delete() } }
+        clearStagedImportFilesLocked()
+    }
+
+    /**
+     * Löscht zwischengespeicherte SAF-Belegimporte (`beleg-*.import`) im Cache-Wurzelordner.
+     * Sie enthalten den Klartext eines gewählten Belegs und dürfen wie Vorschauen beim Sperren,
+     * Datenschutzmodus, Demo oder Prozessstart nicht liegen bleiben. Nur unter [recipientLock].
+     */
+    private fun clearStagedImportFilesLocked() {
+        val cacheDir = attachedCacheDir ?: previewDir?.parentFile ?: return
+        cacheDir.listFiles()?.forEach { file ->
+            if (
+                file.isFile &&
+                file.name.startsWith(STAGED_IMPORT_PREFIX) &&
+                file.name.endsWith(STAGED_IMPORT_SUFFIX)
+            ) {
+                runCatching { file.delete() }
+            }
+        }
     }
 
     /**
@@ -2179,6 +2198,9 @@ class AppViewModel(
                     dir.listFiles()?.forEach { file ->
                         if (file !in leased) runCatching { file.delete() }
                     }
+                    // Zwischengespeicherte SAF-Importe haben keine Viewer-Freigabe und werden
+                    // beim Start trotz geschützter Vorschauen entfernt.
+                    clearStagedImportFilesLocked()
                 }
             }
         }
@@ -5698,6 +5720,10 @@ internal const val PREVIEW_LEASE_TTL_MS = 60 * 60 * 1000L
 
 /** Datei im App-Cache mit Dateinamen und Zeitpunkt der aktiven Viewer-Freigaben. */
 private const val PREVIEW_LEASE_FILE = ".preview-in-use"
+
+/** Präfix und Endung der zwischengespeicherten SAF-Belegimporte im Cache-Wurzelordner. */
+private const val STAGED_IMPORT_PREFIX = "beleg-"
+private const val STAGED_IMPORT_SUFFIX = ".import"
 
 /** Eine Freigabe bleibt gültig, solange ihr Alter die Frist nicht erreicht (Uhrenrücklauf schützt). */
 internal fun previewLeaseActive(sharedAtMs: Long, nowMs: Long, ttlMs: Long): Boolean =

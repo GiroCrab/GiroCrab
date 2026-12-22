@@ -615,6 +615,19 @@ private fun List<String>.swapped(a: Int, b: Int): List<String> {
     }
 }
 
+/**
+ * Copies with the entry at [from] removed and re-inserted at index [to]. Unlike [swapped], tags
+ * hidden by a filter between the moved tag and its visible neighbour keep their relative order;
+ * only the moved tag changes position. Out-of-range indices leave the list as is.
+ */
+private fun List<String>.moved(from: Int, to: Int): List<String> {
+    if (from !in indices || to !in indices || from == to) return this
+    return toMutableList().also { list ->
+        val item = list.removeAt(from)
+        list.add(to, item)
+    }
+}
+
 @Composable
 fun TagManagerDialog(
     state: AppUiState,
@@ -657,9 +670,11 @@ fun TagManagerDialog(
                         val uses = state.data.bookings.count { t.id in it.tagIds }
                         val ruleCount = state.data.rules.count { t.id in it.tagIds }
                         val ruleText = if (ruleCount == 0) "Ohne Regel" else if (ruleCount == 1) "1 Regel" else "$ruleCount Regeln"
-                        // Die volle Tag-Liste ist die Schreibreihenfolge des Kerns (#4.6a). Getauscht
-                        // wird mit dem sichtbaren Nachbarn (Filter „Ohne Regel“ blendet Tags aus),
-                        // nicht mit dem flachen Nachbarn der vollen Liste.
+                        // Die volle Tag-Liste ist die Schreibreihenfolge des Kerns (#4.6a). Bewegt
+                        // wird zum sichtbaren Nachbarn (Filter „Ohne Regel“ blendet Tags aus),
+                        // nicht zum flachen Nachbarn der vollen Liste. Entfernen und Einfügen
+                        // erhält die Reihenfolge der ausgeblendeten Tags; ein Tausch würde sie
+                        // gegenüber dem Nachbarn mit umsortieren.
                         val allIds = state.data.tags.map { it.id }
                         val visibleIndex = shown.indexOfFirst { it.id == t.id }
                         val upNeighbour = shown.getOrNull(visibleIndex - 1)?.id
@@ -681,7 +696,7 @@ fun TagManagerDialog(
                                             onClick = {
                                                 val from = allIds.indexOf(t.id)
                                                 val to = upNeighbour?.let { allIds.indexOf(it) } ?: -1
-                                                if (from >= 0 && to >= 0) onReorder(allIds.swapped(from, to))
+                                                if (from >= 0 && to >= 0) onReorder(allIds.moved(from, to))
                                             },
                                         ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben") }
                                         IconButton(
@@ -689,7 +704,7 @@ fun TagManagerDialog(
                                             onClick = {
                                                 val from = allIds.indexOf(t.id)
                                                 val to = downNeighbour?.let { allIds.indexOf(it) } ?: -1
-                                                if (from >= 0 && to >= 0) onReorder(allIds.swapped(from, to))
+                                                if (from >= 0 && to >= 0) onReorder(allIds.moved(from, to))
                                             },
                                         ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten") }
                                         TextButton(onClick = { renameFor = t.id; renameText = t.name }) { Text("Umbenennen") }

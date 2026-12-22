@@ -46,6 +46,7 @@ import de.girocrab.app.model.DocumentFilter
 import de.girocrab.app.model.DocumentInfo
 import de.girocrab.app.model.DocumentScope
 import de.girocrab.app.model.VaultState
+import kotlinx.coroutines.delay
 
 /**
  * 4.1a: „Belege & Postbox“ — Dokumente aus dem Kern (`list_all_documents`). Scope (Alle/Belege/
@@ -87,7 +88,12 @@ fun DocumentsScreen(
     )
 
     LaunchedEffect(filter, state.vaultState) {
-        if (state.vaultState == VaultState.Own) onLoad(filter)
+        if (state.vaultState == VaultState.Own) {
+            // Eingabe entprellen: jeder Tastendruck darf nicht sofort Core-Reads starten; die
+            // vorherige Koroutine wird beim nächsten Filterwechsel abgebrochen.
+            delay(300)
+            onLoad(filter)
+        }
     }
 
     val visible = filterDocumentsForUi(state.documents, scope, unseenOnly)
@@ -121,7 +127,8 @@ fun DocumentsScreen(
     val connections = state.bankConnections
     val accountLabel = accounts.firstOrNull { it.id.toLongOrNull() == accountId }
         ?.let { if (masked) "••••••" else it.name } ?: "Alle Konten"
-    val connectionLabel = connections.firstOrNull { it.id == connectionId }?.let { connectionLabel(it) }
+    val connectionLabel = connections.firstOrNull { it.id == connectionId }
+        ?.let { connectionLabel(it, masked) }
         ?: "Alle Verbindungen"
 
     LazyColumn(
@@ -188,7 +195,7 @@ fun DocumentsScreen(
                     active = connectionId != null,
                     modifier = Modifier.weight(1f),
                     options = listOf<Pair<Long?, String>>(null to "Alle Verbindungen") +
-                        connections.map { connection -> connection.id to connectionLabel(connection) },
+                        connections.map { connection -> connection.id to connectionLabel(connection, masked) },
                     onSelect = {
                         connectionId = it
                         accountId = null
@@ -558,5 +565,7 @@ fun filterDocumentsForUi(
     scope.includes(doc) && (!unseenOnly || (!doc.seen && !doc.isLinkReceipt))
 }
 
-private fun connectionLabel(connection: BankConnection): String =
-    connection.displayName.ifBlank { connection.loginName }.ifBlank { "Zugang ${connection.id}" }
+private fun connectionLabel(connection: BankConnection, masked: Boolean): String {
+    if (masked) return "••••••"
+    return connection.displayName.ifBlank { connection.loginName }.ifBlank { "Zugang ${connection.id}" }
+}
