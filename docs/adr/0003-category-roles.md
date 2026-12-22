@@ -2,7 +2,7 @@
 
 **Status** · Proposed\
 **Date** · 2026-11-24\
-**Revised** · 2026-12-16\
+**Revised** · 2026-12-22\
 **Discussion** · [#931](https://github.com/GiroCrab/GiroCrab/issues/931), [#1662](https://github.com/GiroCrab/GiroCrab/issues/1662), [#1833](https://github.com/GiroCrab/GiroCrab/pull/1833), [review in #2860](https://github.com/GiroCrab/GiroCrab/discussions/2860#discussioncomment-20403178)
 
 ## Summary
@@ -181,7 +181,11 @@ For example, `Gehalt` under `Einnahmen` received `Salary`, while `Gehalt` under
 | `Consumption`, `Income`, `Investment`, `Neutral` | Preserve stored roles and inheritance |
 | Stored `Salary` | Convert to `Income` and preserve pay-cycle behavior |
 | Stored `Loan` | Preserve loan links. The replacement role is still open |
+| No role chosen, default `Consumption`, all bookings currently count as investment | Set `Investment` once, before roles take precedence. Leave mixed categories unchanged |
 | Imported securities recognized by name | Resolve roles during import or migration, preserving user choices |
+
+Until built-in rules replace them, keyword and merchant checks still classify
+uncategorized bookings. They never override a category's role.
 
 Before rollout, decide how to handle existing `Loan` choices, payments recognized
 as salary solely through their category, and links whose categories conflict with
