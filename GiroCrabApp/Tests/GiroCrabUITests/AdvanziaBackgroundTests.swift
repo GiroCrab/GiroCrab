@@ -338,10 +338,16 @@ final class AdvanziaBackgroundTests: XCTestCase {
         }
         #endif
 
-        await model.confirmAdvanziaDelayedHold(postingID: postingID, holdID: holdID, revision: model.vaultRevision - 1)
+        let stale = await model.confirmAdvanziaDelayedHold(postingID: postingID, holdID: holdID, revision: model.vaultRevision - 1)
+        XCTAssertFalse(stale)
+        let rejected = await model.confirmAdvanziaDelayedHold(postingID: postingID, holdID: postingID, revision: model.vaultRevision)
+        XCTAssertFalse(rejected)
         let retained = try await pin.run { try $0.advanziaDelayedHoldMatch(postingId: postingID) }
         XCTAssertEqual(retained, holdID)
-        await model.confirmAdvanziaDelayedHold(postingID: postingID, holdID: holdID, revision: model.vaultRevision)
+        let revision = model.advanziaHoldRevision
+        let confirmed = await model.confirmAdvanziaDelayedHold(postingID: postingID, holdID: holdID, revision: model.vaultRevision)
+        XCTAssertTrue(confirmed)
+        XCTAssertGreaterThan(model.advanziaHoldRevision, revision)
         let result = try await pin.run { v in
             (try v.listTransactions(filter: filter).transactions.first?.note,
              try v.advanziaDelayedHoldMatch(postingId: postingID))

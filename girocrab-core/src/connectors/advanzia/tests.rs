@@ -764,6 +764,133 @@ fn advanzia_sync_undoes_only_copied_edits_when_two_devices_link_different_postin
 }
 
 #[test]
+fn advanzia_sync_keeps_a_propagated_category_if_the_posting_gets_a_direct_edit() {
+    let (a, id, dir) = setup();
+    sync_matching(&a, id, &[TRANSFER_HOLD]);
+    let hold = rows(&a)[0].0;
+    let original = transfer_category(&a, "Initial");
+    let newer = transfer_category(&a, "Newer");
+    let direct = transfer_category(&a, "Direct");
+    a.set_transaction_category(hold, Some(original)).unwrap();
+    let file = dir.join("peer.girocrab").to_string_lossy().into_owned();
+    a.write_snapshot(file.clone()).unwrap();
+    let b = Vault::open(file, vec![7; 32]).unwrap();
+
+    sync_matching(&b, id, &[TRANSFER_HOLD, TRANSFER_POST]);
+    let posting = rows(&b)[1].0;
+    a.set_transaction_category(hold, Some(newer)).unwrap();
+    a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
+    assert_eq!(transaction_edits(&a, posting).0, Some(newer));
+    assert_eq!(transaction_edits(&a, hold).0, None);
+    b.set_transaction_category(posting, Some(direct)).unwrap();
+
+    b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+    a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
+    for replica in [&a, &b] {
+        assert_eq!(transaction_edits(replica, posting).0, Some(direct));
+        assert_eq!(transaction_edits(replica, hold).0, Some(newer));
+    }
+}
+
+#[test]
+fn advanzia_sync_carries_a_category_after_a_note_only_transfer() {
+    let (a, id, dir) = setup();
+    sync_matching(&a, id, &[TRANSFER_HOLD]);
+    let hold = rows(&a)[0].0;
+    a.update_transaction_note(hold, "note only".into()).unwrap();
+    let category = transfer_category(&a, "Offline choice");
+    let file = dir.join("peer.girocrab").to_string_lossy().into_owned();
+    a.write_snapshot(file.clone()).unwrap();
+    let b = Vault::open(file, vec![7; 32]).unwrap();
+
+    sync_matching(&b, id, &[TRANSFER_HOLD, TRANSFER_POST]);
+    let posting = rows(&b)[1].0;
+    a.set_transaction_category(hold, Some(category)).unwrap();
+    b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+    assert_eq!(
+        transaction_edits(&b, posting),
+        (Some(category), "note only".into())
+    );
+    assert_eq!(transaction_edits(&b, hold), (None, "note only".into()));
+}
+
+#[test]
+fn advanzia_sync_reverts_a_disputed_category_after_a_redirect() {
+    let (a, id, dir) = setup();
+    sync_matching(&a, id, &[TRANSFER_HOLD]);
+    let hold = rows(&a)[0].0;
+    let original = transfer_category(&a, "Original");
+    let survivor = transfer_category(&a, "Survivor");
+    a.set_transaction_category(hold, Some(original)).unwrap();
+    let file = dir.join("peer.girocrab").to_string_lossy().into_owned();
+    a.write_snapshot(file.clone()).unwrap();
+    let b = Vault::open(file, vec![7; 32]).unwrap();
+    sync_matching(&a, id, &[TRANSFER_HOLD, TRANSFER_POST]);
+    sync_matching(
+        &b,
+        id,
+        &[
+            TRANSFER_HOLD,
+            ("APPROVED", "disputed-post", TRANSFER_POST.2),
+        ],
+    );
+    {
+        let db = a.db().unwrap();
+        db.execute(
+            "UPDATE categories SET merged_into=(SELECT uuid FROM categories WHERE id=?2),
+              deleted_ms=1 WHERE id=?1",
+            [original, survivor],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE transactions SET category_id=?2 WHERE category_id=?1",
+            [original, survivor],
+        )
+        .unwrap();
+    }
+
+    a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
+    assert_eq!(transaction_edits(&a, hold).0, Some(survivor));
+    for row in &rows(&a)[1..] {
+        assert_eq!(transaction_edits(&a, row.0).0, None);
+    }
+}
+
+#[test]
+fn advanzia_sync_reverts_a_disputed_note_even_if_replicas_copied_different_versions() {
+    let (a, id, dir) = setup();
+    sync_matching(&a, id, &[TRANSFER_HOLD]);
+    let hold = rows(&a)[0].0;
+    a.update_transaction_note(hold, "original long note".into())
+        .unwrap();
+    let copy = |name| {
+        let file = dir.join(name).to_string_lossy().into_owned();
+        a.write_snapshot(file.clone()).unwrap();
+        Vault::open(file, vec![7; 32]).unwrap()
+    };
+    let b = copy("peer.girocrab");
+    let c = copy("third.girocrab");
+    sync_matching(&a, id, &[TRANSFER_HOLD, TRANSFER_POST]);
+    b.update_transaction_note(hold, "new".into()).unwrap();
+    sync_matching(&b, id, &[TRANSFER_HOLD, TRANSFER_POST]);
+    sync_matching(
+        &c,
+        id,
+        &[
+            TRANSFER_HOLD,
+            ("APPROVED", "disputed-post", TRANSFER_POST.2),
+        ],
+    );
+    b.merge_other_vault(c.file_path(), vec![7; 32]).unwrap();
+
+    a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
+    assert_eq!(transaction_edits(&a, hold).1, "new");
+    for row in &rows(&a)[1..] {
+        assert_eq!(transaction_edits(&a, row.0).1, "");
+    }
+}
+
+#[test]
 fn advanzia_rules_do_not_mistake_a_manual_clear_and_a_deleted_posting_for_a_transfer() {
     let (v, id, _dir) = setup();
     sync_matching(&v, id, &[TRANSFER_POST]);

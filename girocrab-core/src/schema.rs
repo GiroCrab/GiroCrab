@@ -153,6 +153,7 @@
 //!   rule-assigned bookings (#3247).
 //! - 76: `security_symbols` (ticker symbol per ISIN, entered by the user).
 //! - 77: `advanzia_hold_matches` records transferred metadata by booking pair (#3355).
+//! - 78: distinguish initial and later Advanzia category copies and mark inherited notes (#3355).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -246,6 +247,7 @@ const STEPS: &[Step] = &[
     Step::Hook(disable_saveback_starter_rule),                                      // 75 (#3247)
     Step::Sql(crate::security_symbols::SCHEMA), // 76: ticker symbol per ISIN
     Step::Sql(crate::connectors::advanzia::matches::SCHEMA), // 77 (#3355)
+    Step::Hook(crate::connectors::advanzia::matches::add_transfer_provenance), // 78 (#3355)
 ];
 
 const STEP_DISABLE_SAVEBACK_RULE: i64 = 75;
@@ -1742,7 +1744,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 77);
+        assert_eq!(SCHEMA_VERSION, 78);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose

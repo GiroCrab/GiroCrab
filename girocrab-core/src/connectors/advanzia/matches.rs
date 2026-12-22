@@ -1,5 +1,6 @@
 //! A completed Advanzia metadata transfer belongs to two stored booking identities.
-//! A copied destination edit has stamp zero; an explicit user edit or clear wins.
+//! A copied category has stamp zero. A copied note has stamp -1 so rollback
+//! can distinguish it from an imported note. Explicit edits or clears win.
 use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -24,6 +25,19 @@ CREATE TABLE IF NOT EXISTS advanzia_hold_matches (
 );
 CREATE INDEX IF NOT EXISTS advanzia_hold_matches_posting ON advanzia_hold_matches(posting_id);
 ";
+
+pub(crate) fn add_transfer_provenance(conn: &Connection) -> CoreResult<()> {
+    if !crate::schema::has_column(conn, "main", "advanzia_hold_matches", "initial_category_ms")? {
+        conn.execute_batch(
+            "ALTER TABLE advanzia_hold_matches ADD COLUMN initial_category_ms INTEGER;
+             UPDATE advanzia_hold_matches SET initial_category_ms=category_ms;
+             UPDATE transactions SET note_ms=-1 WHERE note_ms=0 AND note<>''
+              AND EXISTS (SELECT 1 FROM advanzia_hold_matches m
+                 WHERE m.posting_id=transactions.id AND m.note=transactions.note);",
+        )?;
+    }
+    Ok(())
+}
 
 const HOLD: &str =
     "(h.external_id LIKE 'pending-hold-portal-advanzia-%' OR h.external_id LIKE 'advanzia-hold-%')";
@@ -51,9 +65,11 @@ struct Pair {
     category_ms: Option<i64>,
     note: Option<String>,
     note_ms: Option<i64>,
+    initial_category_ms: Option<i64>,
 }
 
-const READ: &str = "SELECT hold_id, posting_id, category_uuid, category_ms, note, note_ms";
+const READ: &str =
+    "SELECT hold_id, posting_id, category_uuid, category_ms, note, note_ms, initial_category_ms";
 
 fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Pair> {
     Ok(Pair {
@@ -63,23 +79,27 @@ fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Pair> {
         category_ms: row.get(3)?,
         note: row.get(4)?,
         note_ms: row.get(5)?,
+        initial_category_ms: row.get(6)?,
     })
 }
 
 fn write(conn: &Connection, pair: &Pair) -> CoreResult<()> {
     conn.execute(
-        "INSERT INTO advanzia_hold_matches VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO advanzia_hold_matches VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(hold_id, posting_id) DO UPDATE SET category_uuid=excluded.category_uuid,
-            category_ms=excluded.category_ms, note=excluded.note, note_ms=excluded.note_ms
+            category_ms=excluded.category_ms, note=excluded.note, note_ms=excluded.note_ms,
+            initial_category_ms=excluded.initial_category_ms
          WHERE category_uuid IS NOT excluded.category_uuid OR category_ms IS NOT excluded.category_ms
-            OR note IS NOT excluded.note OR note_ms IS NOT excluded.note_ms",
+            OR note IS NOT excluded.note OR note_ms IS NOT excluded.note_ms
+            OR initial_category_ms IS NOT excluded.initial_category_ms",
         params![
             pair.hold,
             pair.posting,
             pair.category,
             pair.category_ms,
             pair.note,
-            pair.note_ms
+            pair.note_ms,
+            pair.initial_category_ms
         ],
     )?;
     Ok(())
@@ -126,9 +146,9 @@ pub(super) fn transfer(conn: &Connection, hold: i64, posting: i64) -> CoreResult
         let category = r.get::<_, bool>(6)?.then(|| r.get::<_, Option<String>>(2)).transpose()?.flatten();
         let note: String = r.get(4)?;
         let note = (r.get::<_, bool>(7)? && !note.is_empty()).then_some(note);
+        let category_ms = if category.is_some() { Some(r.get(3)?) } else { None };
         Ok(Pair {
-            hold, posting,
-            category_ms: if category.is_some() { Some(r.get(3)?) } else { None },
+            hold, posting, category_ms, initial_category_ms: category_ms,
             note_ms: if note.is_some() { Some(r.get(5)?) } else { None },
             category, note,
         })
@@ -141,80 +161,109 @@ pub(super) fn transfer(conn: &Connection, hold: i64, posting: i64) -> CoreResult
     Ok(true)
 }
 
+fn live_category_id(conn: &Connection, uuid: Option<&str>) -> CoreResult<Option<i64>> {
+    let Some(uuid) = uuid else { return Ok(None) };
+    // A redirect may span multiple merges. UNION also bounds a malformed cycle.
+    Ok(conn
+        .query_row(
+            "WITH RECURSIVE redirects(uuid) AS (
+           SELECT ?1 UNION SELECT c.merged_into FROM categories c JOIN redirects r ON r.uuid=c.uuid
+            WHERE c.deleted_ms IS NOT NULL AND c.merged_into IS NOT NULL
+         )
+         SELECT c.id FROM categories c JOIN redirects r ON r.uuid=c.uuid
+          WHERE c.deleted_ms IS NULL",
+            [uuid],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+fn restore_category(conn: &Connection, hold: i64, category: i64, stamp: i64) -> CoreResult<()> {
+    conn.execute(
+        "UPDATE transactions SET category_id=?2, category_source='manual', rule_id=NULL
+         WHERE id=?1 AND category_id IS NULL AND category_ms=?3",
+        params![hold, category, stamp],
+    )?;
+    Ok(())
+}
+
 fn reconcile(conn: &Connection, mut pair: Pair, collision: bool) -> CoreResult<()> {
     if collision {
-        // Two replicas linked different endpoints. Keep any explicit edits, undo
-        // only values still owned by an automatic transfer, and keep the links
-        // so another fetch cannot repeat either transfer.
-        if let (Some(uuid), Some(stamp)) = (&pair.category, pair.category_ms) {
+        // Keep links to prevent replay, but revert inherited values on disputed postings.
+        if let (Some(category), Some(stamp)) = (
+            live_category_id(conn, pair.category.as_deref())?,
+            pair.category_ms,
+        ) {
+            restore_category(conn, pair.hold, category, stamp)?;
             conn.execute(
-                "UPDATE transactions SET category_id=(SELECT id FROM categories WHERE uuid=?2 AND deleted_ms IS NULL),
-                    category_source=CASE WHEN EXISTS (SELECT 1 FROM categories WHERE uuid=?2 AND deleted_ms IS NULL)
-                                         THEN 'manual' ELSE 'none' END
-                 WHERE id=?1 AND category_id IS NULL AND category_ms=?3
-                   AND EXISTS (SELECT 1 FROM categories WHERE uuid=?2 AND deleted_ms IS NULL)",
-                params![pair.hold, uuid, stamp],
-            )?;
-            conn.execute(
-                "UPDATE transactions SET category_id=NULL, category_source='none'
-                 WHERE id=?1 AND category_ms=0 AND category_source='manual'
-                   AND category_id=(SELECT id FROM categories WHERE uuid=?2)",
-                params![pair.posting, uuid],
+                "UPDATE transactions SET category_id=NULL, category_source='none', rule_id=NULL
+                 WHERE id=?1 AND category_ms=0 AND category_source='manual' AND category_id=?2",
+                params![pair.posting, category],
             )?;
         }
-        if let Some(note) = &pair.note {
-            conn.execute(
-                "UPDATE transactions SET note='' WHERE id=?1 AND note_ms=0 AND note=?2",
-                params![pair.posting, note],
-            )?;
-        }
+        conn.execute(
+            "UPDATE transactions SET note='', note_ms=0 WHERE id=?1 AND note_ms=-1",
+            [pair.posting],
+        )?;
         return Ok(());
     }
 
-    if let Some(source_stamp) = pair.category_ms {
+    let may_write: bool = conn.query_row(
+        "SELECT p.category_ms=0 AND p.deleted_ms IS NULL
+             AND (p.category_source<>'manual' OR ?2 IS NOT NULL)
+             AND NOT EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id=p.id)
+         FROM transactions p WHERE p.id=?1",
+        params![pair.posting, pair.category_ms],
+        |r| r.get(0),
+    )?;
+    if may_write {
+        // A note-only link can still carry a category supplied by an offline peer.
         let source: Option<(String, i64)> = conn.query_row(
             "SELECT c.uuid,h.category_ms FROM transactions h JOIN categories c ON c.id=h.category_id
              WHERE h.id=?1 AND h.category_source='manual' AND c.deleted_ms IS NULL
                 AND (h.deleted_ms IS NULL OR (h.advanzia_hold_ms<0 AND h.deleted_ms=-h.advanzia_hold_ms))",
             [pair.hold], |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional()?;
-        let may_write: bool = conn.query_row(
-            "SELECT p.category_ms=0 AND p.deleted_ms IS NULL
-                 AND NOT EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id=p.id)
-             FROM transactions p WHERE p.id=?1",
-            [pair.posting],
-            |r| r.get(0),
-        )?;
+        if let Some((uuid, stamp)) = source
+            && (Some(stamp), std::cmp::Reverse(Some(&uuid)))
+                > (pair.category_ms, std::cmp::Reverse(pair.category.as_ref()))
+        {
+            pair.category = Some(uuid);
+            pair.category_ms = Some(stamp);
+            write(conn, &pair)?;
+        }
+    }
+
+    if let (Some(category), Some(stamp)) = (
+        live_category_id(conn, pair.category.as_deref())?,
+        pair.category_ms,
+    ) {
         if may_write {
-            if let Some((uuid, stamp)) = source
-                && (stamp > source_stamp
-                    || (stamp == source_stamp && Some(&uuid) < pair.category.as_ref()))
-            {
-                pair.category = Some(uuid);
-                pair.category_ms = Some(stamp);
-                write(conn, &pair)?;
-            }
             conn.execute(
-                "UPDATE transactions SET category_id=c.id, category_source='manual', rule_id=NULL
-                 FROM categories c WHERE transactions.id=?1 AND c.uuid=?2 AND c.deleted_ms IS NULL
-                   AND (transactions.category_id IS NOT c.id OR transactions.category_source<>'manual')",
-                params![pair.posting, pair.category],
+                "UPDATE transactions SET category_id=?2, category_source='manual', rule_id=NULL
+                 WHERE id=?1 AND (category_id IS NOT ?2 OR category_source<>'manual')",
+                params![pair.posting, category],
             )?;
         }
-        // A transfer is not a newer user edit. Clear the consumed revision,
-        // including a rule result produced before the peer's link was merged.
-        // Leave any newer manual source edit alone when the destination was edited.
-        conn.execute(
-            "UPDATE transactions SET category_id=NULL, category_source='none', rule_id=NULL
-             WHERE id=?1 AND category_ms=?2 AND category_id IS NOT NULL
-               AND (category_source='rule' OR (category_source='manual'
-                   AND category_id=(SELECT id FROM categories WHERE uuid=?3)))",
-            params![pair.hold, pair.category_ms, pair.category],
-        )?;
+        if may_write || Some(stamp) == pair.initial_category_ms {
+            // Clear only the consumed revision, including a rule applied before
+            // the link arrived. The original transfer remains consumed after a target edit.
+            conn.execute(
+                "UPDATE transactions SET category_id=NULL, category_source='none', rule_id=NULL
+                 WHERE id=?1 AND category_ms=?2 AND category_id IS NOT NULL
+                   AND (category_source='rule' OR (category_source='manual' AND category_id=?3))",
+                params![pair.hold, stamp, category],
+            )?;
+        } else {
+            // A peer may already have consumed this later revision. Keep (or
+            // restore) it on the hold if a direct target edit prevents the copy.
+            restore_category(conn, pair.hold, category, stamp)?;
+        }
     }
     if let Some(note) = &pair.note {
         conn.execute(
-            "UPDATE transactions SET note=?2 WHERE id=?1 AND deleted_ms IS NULL AND note_ms=0 AND note IS NOT ?2",
+            "UPDATE transactions SET note=?2, note_ms=-1 WHERE id=?1 AND deleted_ms IS NULL
+               AND (note_ms=-1 OR (note_ms=0 AND note='')) AND (note IS NOT ?2 OR note_ms=0)",
             params![pair.posting, note],
         )?;
     }
@@ -244,6 +293,7 @@ pub(crate) fn merge_attached(conn: &Connection, booking_map: &HashMap<i64, i64>)
             )
             .optional()?;
         if let Some(local) = local {
+            pair.initial_category_ms = local.initial_category_ms.min(pair.initial_category_ms);
             if (local.category_ms, std::cmp::Reverse(&local.category))
                 > (pair.category_ms, std::cmp::Reverse(&pair.category))
             {

@@ -1001,7 +1001,7 @@ struct CategoryGridCard: View {
     }
 
     @ViewBuilder private var suggestionBox: some View {
-        if let suggestion = model.categorySuggestion, suggestion.bookingId == booking.id,
+        if let suggestion = model.categorySuggestion, suggestion.bookingId == booking.id, booking.categoryId == nil,
            let category = model.categories.first(where: { $0.id == suggestion.categoryId }) {
             CategorySuggestionBox(booking: booking, suggestion: suggestion, category: category)
         }

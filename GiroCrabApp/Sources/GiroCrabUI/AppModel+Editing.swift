@@ -142,15 +142,18 @@ extension AppModel {
         if heldTouched { heldBookings = held }
     }
 
-    func confirmAdvanziaDelayedHold(postingID: Int64, holdID: Int64, revision: Int) async {
-        guard vaultRevision == revision, let pin = pinVault() else { return }
+    func confirmAdvanziaDelayedHold(postingID: Int64, holdID: Int64, revision: Int) async -> Bool {
+        guard vaultRevision == revision, let pin = pinVault() else { return false }
         do {
             try await pin.run { try $0.confirmAdvanziaDelayedHold(postingId: postingID, holdId: holdID) }
-            guard isCurrent(pin) else { return }
+            guard isCurrent(pin) else { return false }
             refreshHeldBookings()
             refreshAfterEdit()
+            reloadDashboard()
+            return true
         } catch {
             if isCurrent(pin) { errorMessage = describe(error) }
+            return false
         }
     }
 

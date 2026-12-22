@@ -41,6 +41,7 @@ extension AppModel {
     /// the background and replaces the shown data in one go.
     func reloadAllInBackground() {
         guard isUnlocked else { return }
+        advanziaHoldRevision &+= 1
         // a sync can change the effective total set: supersede edit snapshots
         // that still carry the pre-sync totals (#337), like `reloadAll` does
         invalidateTotals()
@@ -1603,6 +1604,7 @@ extension AppModel {
     /// the derived fields follow from the read. A read of a vault that was locked or swapped
     /// meanwhile, or that a later write's read superseded, is dropped (`publishHeldRead`).
     func refreshHeldBookings() {
+        advanziaHoldRevision &+= 1
         let ids = heldBookingIDs
         guard !ids.isEmpty else { return }
         heldReadGeneration &+= 1
