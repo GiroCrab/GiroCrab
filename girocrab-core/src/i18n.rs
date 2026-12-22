@@ -248,6 +248,12 @@ fn default_name_en(de: &str) -> Option<&'static str> {
 /// English text for a German source string; `None` = no translation.
 fn english(de: &str) -> Option<&'static str> {
     Some(match de {
+        "Die ISIN ist ungültig (Prüfziffer stimmt nicht)." => {
+            "The ISIN is invalid (check digit does not match)."
+        }
+        "Das Tickersymbol darf höchstens 20 Zeichen haben: Buchstaben, Ziffern und . - _ ^ =" => {
+            "The ticker symbol may have at most 20 characters: letters, digits and . - _ ^ ="
+        }
         "Bitte das bestehende Advanzia-Konto einmalig für diesen Zugang bestätigen." => {
             "Please confirm the existing Advanzia account once for this connection."
         }
@@ -378,6 +384,12 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "{0}: Daueraufträge – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Daueraufträge bleiben unverändert." => {
             "{0}: standing orders – The bank did not allow this request ({1}). The stored standing orders stay as they are."
+        }
+        "Die Bank lieferte die Terminüberweisungen nicht vollständig (zu viele Seiten)." => {
+            "The bank did not return the scheduled transfers completely (too many pages)."
+        }
+        "{0}: Terminüberweisungen – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Terminüberweisungen bleiben unverändert." => {
+            "{0}: scheduled transfers – The bank did not allow this request ({1}). The stored scheduled transfers stay as they are."
         }
         "{0} von {1} Aufträgen der Bank konnten nicht gelesen werden." => {
             "{0} of {1} orders from the bank could not be read."
@@ -887,6 +899,7 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Die Datei enthält keine Mandate." => "The file contains no mandates.",
         "{0}: Daueraufträge – {1}" => "{0}: standing orders – {1}",
+        "{0}: Terminüberweisungen – {1}" => "{0}: scheduled transfers – {1}",
         "Sammelüberweisungen sind nur für FinTS-Konten möglich." => {
             "Batch transfers are only possible for FinTS accounts."
         }
@@ -1056,6 +1069,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Kartenumsätze" => "card transactions",
         "Depotbestand" => "holdings",
         "Daueraufträge" => "standing orders",
+        "Terminüberweisungen" => "scheduled transfers",
         "Kontoauszüge" => "statements",
         "diesen Auftrag" => "this order",
         "Die TAN-Eingabe für {0} wurde übersprungen." => "The TAN for {0} was skipped.",
@@ -2395,6 +2409,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Der Zinssatz eines manuellen Darlehens steht in dessen Einstellungen." => {
             "The interest rate of a manual loan is kept in its settings."
         }
+        "Der Suchausdruck eines manuellen Darlehens steht in dessen Einstellungen." => {
+            "The search expression of a manual loan is kept in its settings."
+        }
         "Der Tilgungssatz darf höchstens 30 % betragen und nicht negativ sein." => {
             "The repayment rate can be at most 30 % and can't be negative."
         }
@@ -2651,6 +2668,50 @@ fn english(de: &str) -> Option<&'static str> {
         "Optional: Adresse eines eigenen Esplora- oder mempool-Servers (z. B. https://node.local/api) für alle Bitcoin-Wallets. Leer = mempool.space. http ist nur im eigenen Netz erlaubt." => {
             "Optional: address of your own Esplora or mempool server (e.g. https://node.local/api) for all Bitcoin wallets. Empty = mempool.space. http is only allowed on your own network."
         }
+        "Bitte mindestens eine Ethereum-Adresse (0x…) eintragen." => {
+            "Please enter at least one Ethereum address (0x…)."
+        }
+        "Das ist ein privater Schlüssel. Bitte nur öffentliche Ethereum-Adressen (0x gefolgt von 40 Zeichen) eintragen." => {
+            "This is a private key. Please enter only public Ethereum addresses (0x followed by 40 characters)."
+        }
+        "Das sind Wiederherstellungswörter. Bitte niemals eingeben, sondern nur öffentliche Ethereum-Adressen (0x…)." => {
+            "These are recovery words. Never enter them; enter only public Ethereum addresses (0x…)."
+        }
+        "Eine Ethereum-Adresse ist ungültig. Erwartet wird 0x gefolgt von 40 Zeichen (0–9, a–f), mehrere getrennt durch Komma oder Zeilenumbruch." => {
+            "An Ethereum address is invalid. Expected is 0x followed by 40 characters (0–9, a–f), several separated by comma or line break."
+        }
+        "Es sind höchstens 50 Ethereum-Adressen je Zugang möglich." => {
+            "At most 50 Ethereum addresses are possible per login."
+        }
+        "Die Adresse des Ethereum-Servers ist ungültig. Erwartet wird z. B. https://node.local:8545." => {
+            "The Ethereum server address is invalid. Expected is e.g. https://node.local:8545."
+        }
+        "Der Ethereum-Server hat unerwartet geantwortet." => {
+            "The Ethereum server sent an unexpected answer."
+        }
+        "Der Ethereum-Server hat die Anfrage abgelehnt" => {
+            "The Ethereum server refused the request"
+        }
+        "Der Ethereum-Server gehört nicht zum Ethereum-Mainnet. Bitte die Adresse des Servers prüfen." => {
+            "The Ethereum server is not on the Ethereum mainnet. Please check the server address."
+        }
+        "Der aktuelle Ethereum-Kurs ist nicht verfügbar." => {
+            "The current Ethereum price is not available."
+        }
+        "Ethereum-Adressen (nur lesen, Guthaben in ETH)" => {
+            "Ethereum addresses (read-only, balance in ETH)"
+        }
+        "Öffentliche Ethereum-Adressen (0x…, mehrere durch Komma getrennt)" => {
+            "Public Ethereum addresses (0x…, several separated by commas)"
+        }
+        "Nur lesen: Für jede öffentliche Adresse entsteht ein Depot mit dem ETH-Guthaben; damit lässt sich nichts ausgeben. Das Guthaben kommt von PublicNode oder einem eigenen Ethereum-Knoten (Einstellungen der Verbindung); dieser Server sieht die Adressen. Der Euro-Kurs kommt von der Kursquelle für Krypto-Bestände. Umsätze und Token (ERC-20) werden nicht abgerufen. Niemals den privaten Schlüssel oder die Wiederherstellungswörter eingeben." => {
+            "Read-only: each public address becomes a depot with its ETH balance; nothing can be spent with it. The balance comes from PublicNode or your own Ethereum node (connection settings); this server sees the addresses. The euro price comes from the price source for crypto holdings. Transactions and tokens (ERC-20) are not fetched. Never enter the private key or the recovery words."
+        }
+        "Ethereum" => "Ethereum",
+        "Eigener Ethereum-Server (JSON-RPC)" => "Own Ethereum server (JSON-RPC)",
+        "Optional: Adresse eines eigenen Ethereum-Knotens (z. B. http://node.local:8545) für alle Ethereum-Adressen. Leer = PublicNode. http ist nur im eigenen Netz erlaubt." => {
+            "Optional: address of your own Ethereum node (e.g. http://node.local:8545) for all Ethereum addresses. Empty = PublicNode. http is only allowed on your own network."
+        }
         "Bitcoin Core" => "Bitcoin Core",
         "comdirect Client-Secret" => "comdirect client secret",
         "Wird beim Freischalten des API-Zugangs einmalig angezeigt." => {
@@ -2662,6 +2723,12 @@ fn english(de: &str) -> Option<&'static str> {
             "Create a REST app on developer.paypal.com with “Transaction Search” enabled."
         }
         "Secret derselben REST-App." => "Secret of the same REST app.",
+        "PayPal hat „Transaction Search“ für diese App noch nicht freigegeben. Prüfe den Haken unter {0} und speichere; sonst später noch einmal abrufen." => {
+            "PayPal has not yet granted “Transaction Search” to this app. Check the box under {0} and save; otherwise fetch again later."
+        }
+        " Das alte Zugriffsrecht konnte nicht abgemeldet werden." => {
+            " The old access token could not be revoked."
+        }
         "PayPal API-Benutzername" => "PayPal API username",
         "Nur für den Abruf per API-Signatur (klassische NVP-API): PayPal › Kontoeinstellungen › API-Zugriff." => {
             "Only for fetching via API signature (classic NVP API): PayPal › Account settings › API access."
@@ -2756,8 +2823,6 @@ fn english(de: &str) -> Option<&'static str> {
         "PayPal" => "PayPal",
         "Enable Banking (PSD2)" => "Enable Banking (PSD2)",
         // ------------------------------------------------------------ merchants.rs (payment method labels, asset classes)
-        "Saveback" => "Saveback",
-        "Round up" => "Round up",
         "Sparplan" => "Savings plan",
         "Zinsen" => "Interest",
         "Dauerauftrag" => "Standing order",

@@ -39,6 +39,7 @@ public final class AppModel {
                 savingsStore.accounts = []
                 savingsStore.loaded = false
                 savingsStore.editor = nil
+                reloadSecuritySymbols()
             }
             showRuleEditor = false
             ruleDraft = nil
@@ -786,6 +787,8 @@ public final class AppModel {
     /// "Belege & Postbox" filtered to one bank connection (#1042); nil = all, `documentsWithoutAccount` =
     /// documents without an account (they have no bank connection). Set it with `selectDocumentsConnection`.
     var documentsConnectionFilter: Int64?
+    /// iPad: search, filters and selection of the documents view survive a rotation (the view is rebuilt under a new parent).
+    let documentsUI = DocumentsUIState()
     static let documentsWithoutAccount: Int64 = -1
     /// „Geplant“ (#240): payments with a bank order, the filters and a reload
     /// marker (set by everything that can change them: transfers, syncs).
@@ -895,6 +898,8 @@ public final class AppModel {
     /// Bumped to hand keyboard focus back to the booking list (e.g. Esc in the note field).
     var focusListToken = 0
     var showMoneyMoneyImport = false
+    /// Ticker symbol per ISIN (`AppModel+SecuritySymbols`).
+    var securitySymbols: [String: String] = [:]
     /// (demo, `--demo-sheet moneymoney`) canned preview so the sheet can be shown without a file.
     var demoImportPreview: MoneyMoneyImportPreview?
     /// (demo, `--demo-sheet moneymoney-db`) canned database preview with invented data.

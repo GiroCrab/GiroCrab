@@ -47,6 +47,8 @@ extension AppModel {
             toast = describe(error)
             return false
         }
+        // Restoring can reuse numeric account IDs for different cards.
+        AppDefaults.store.removeObject(forKey: ViewLayout.advanziaUsedCreditKey)
         // also from the demo an empty vault shows on a new device
         useVault(v, demo: false)
         // The restored state wins in the merge (#1090) and goes to the other

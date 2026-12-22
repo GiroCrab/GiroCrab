@@ -1,8 +1,10 @@
 {
+  "Klassifizierung bearbeiten": "Edit classification",
   "Amazon Visa: Verbraucht statt Kontostand anzeigen": "Amazon Visa: Show used credit instead of account balance",
   "Archiviert": "Archived",
   "Archivierte Konten einbeziehen": "Include archived accounts",
   "Notizen einschließen": "Include notes",
+  "Anfangs- und Endsaldo": "Opening and closing balance",
   "Auswertungen": "Statistics",
   "Keine Erstattungen": "No refunds",
   "Erstattungen mit der Ursprungsbuchung verrechnen": "Net refunds against their original booking",
@@ -46,6 +48,7 @@
   "Die Teilbeträge sind zu groß.": "The split amounts are too large.",
   " und ": " and ",
   "%1 %": "%1%",
+  "%1 % p. a. · %2": "%1% p.a. · %2",
   "%1 Belege nach „%2/GiroCrab-Belege“ exportiert": "%1 receipts exported to “%2/GiroCrab-Belege”",
   "%1 Bit · Schlüssel %2, Version %3": "%1 bits · key %2, version %3",
   "%1 Tags löschen …": "Delete %1 Tags …",
