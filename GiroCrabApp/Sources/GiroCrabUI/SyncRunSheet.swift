@@ -149,7 +149,7 @@ struct SyncRunSheet: View {
                     .help("Den Abruf für alle restlichen Bankzugänge beenden.")
                 Spacer()
                 // a prompt has its own "Überspringen"; without one, the running sync is skipped here
-                if !model.syncRunPromptShown, run.running != nil {
+                if !model.syncRunPromptShown, model.webLoginConnection?.connector != .dab, run.running != nil {
                     Button("Überspringen") { model.skipCurrentSync() }
                         .help("Diesen Bankzugang auslassen und mit dem nächsten weitermachen.")
                 }

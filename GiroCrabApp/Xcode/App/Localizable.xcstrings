@@ -12780,6 +12780,17 @@
         }
       }
     },
+    "DAB: Konto oder Depot übersprungen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB: Account or portfolio skipped."
+          }
+        }
+      }
+    },
     "DE00 0000 0000 0000 0000 00" : {
       "extractionState" : "manual",
       "localizations" : {

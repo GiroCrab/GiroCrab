@@ -34,6 +34,21 @@ final class DABImportTests: XCTestCase {
         model.cancelAllSync()
     }
 
+    @MainActor
+    func testIncompleteDABLoginIsRetryable() {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let dab = BankConnection(id: 891, connector: .dab, displayName: "DAB", loginName: "demo",
+                                 bankCode: "", sfSymbol: "banknote", lastSyncUnix: nil, allAccountsArchived: false)
+        model.syncRun = SyncRun(logins: [(dab.id, "DAB")])
+        model.syncRun?.start(dab.id)
+        model.webLoginConnection = dab
+        model.webLoginImportedInSyncRun(dab.id, imported: 1)
+        model.failDABLogin(dab)
+        XCTAssertNil(model.webLoginConnection)
+        XCTAssertEqual(model.syncRun?.failedCount, 1)
+        XCTAssertEqual(model.syncRun?.doneCount, 0)
+    }
+
     func testBalancesAndCurrencies() throws {
         let header = ["Buchungstag Valuta","Buchungstext Auftraggeber / Empfänger","Verwendungszweck","Betrag in EUR","Aktion"]
         let top = ["Saldo per 09.01.2026","1.124,56","EUR"]
@@ -175,10 +190,11 @@ final class DABImportTests: XCTestCase {
          querySelector:()=>({textContent:number}),getAttribute:key=>key==="href"?"#":"jsf.ajax.request",
          click(){clicks++;selected.textContent=number}
         })}))};
+        let fields=[];
         const old={isConnected:true};
         const table={getClientRects:()=>[1],rows:[{cells:[{innerText:"Saldo per 01.01.2026"}]}, {},old,{}]};
         const document={readyState:"complete",querySelector:s=>s.includes("securityLogoff")&&auth,
-         querySelectorAll:s=>s==="a[href]"?[link]:s.includes("selectedItem")?[selected]:[table],
+         querySelectorAll:s=>s.startsWith("input:")?fields:s==="a[href]"?[link]:s.includes("selectedItem")?[selected]:[table],
          getElementById:s=>s===selected.id.replace("selectedItem","list")?list:null};
         """)
         func stage(_ change: String, _ expectedState: String) {
@@ -189,9 +205,9 @@ final class DABImportTests: XCTestCase {
         stage("", "wait")
         stage("auth=true;document.body={innerText:'SecurePlus QR-Code'}", "wait")
         stage("mode='open'", "wait")
-        stage("mode='login';document.body.innerText='';table.id='secureTan'", "wait")
-        stage("table.id='';link.origin='https://invalid.example'", "wait")
-        stage("table.id='kontostand';link.origin=location.origin", "signedIn")
+        stage("mode='login';document.body.innerText='';fields=[{id:'secureTan',getClientRects:()=>[1]}]", "wait")
+        stage("fields=[];link.origin='https://invalid.example'", "wait")
+        stage("link.origin=location.origin", "signedIn")
         stage("mode='open';link.origin='https://invalid.example'", "link")
         XCTAssertTrue(batchContext.evaluateScript("clicks")!.toInt32() == 0)
         stage("link.origin=location.origin","moving")
@@ -207,8 +223,9 @@ final class DABImportTests: XCTestCase {
         stage("mode='inspect';selected.id='secAccountNo:selectedItem';location.pathname='/Tradingcenter/Depot/Depotuebersicht/'", "ready")
         stage("mode='select';wanted=numbers[0]","moving")
         stage("mode='inspect'","ready")
+        stage("mode='reopen'", "moving")
         stage("auth=false", "wait")
-        XCTAssertTrue(batchContext.evaluateScript("clicks")!.toInt32() == 4)
+        XCTAssertTrue(batchContext.evaluateScript("clicks")!.toInt32() == 5)
     }
 
     func testPostSearch() throws {

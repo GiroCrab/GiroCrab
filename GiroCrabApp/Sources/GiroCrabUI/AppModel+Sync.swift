@@ -583,6 +583,18 @@ extension AppModel {
         if portalBatchConnectionID == connection.id { portalBatchConnectionID = nil }
     }
 
+    /// A partial browser import stays retryable even if earlier products committed.
+    func failDABLogin(_ connection: BankConnection) {
+        guard connection.connector == .dab, webLoginConnection?.id == connection.id else { return }
+        guard syncRun?.running?.connectionID == connection.id else { cancelWebLogin(); return }
+        endPortalBatch(for: connection)
+        syncRunBrowserImports[connection.id] = nil
+        syncRun?.fail(connection.id, message: String(localized: "DAB-Abruf unvollständig. Bitte Zugang prüfen."))
+        webLoginConnection = nil
+        clearSyncTargets()
+        syncNextInQueue()
+    }
+
     /// "Abbrechen" / "Überspringen" in the Trade Republic browser login.
     func cancelWebLogin() {
         let c = webLoginConnection
