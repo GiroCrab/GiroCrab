@@ -2819,6 +2819,7 @@ fn english(de: &str) -> Option<&'static str> {
         "PayPal-Gebühr" => "PayPal fee",
         "Währungsumrechnung" => "Currency conversion",
         "Übertrag vom Bankkonto" => "Transfer from bank account",
+        "Auszahlung an Hyperwallet" => "Payout to Hyperwallet",
         "Übertrag auf das Bankkonto" => "Transfer to bank account",
         "Kartenvorgang" => "Card transaction",
         "Erstattung oder Rückbuchung" => "Refund or chargeback",

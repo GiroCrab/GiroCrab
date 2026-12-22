@@ -352,7 +352,7 @@ impl BankConnector for PayPalConnector {
                         (_, empty) => {
                             let f = crate::money::format_cents(fee, cur.clone());
                             let sep = if empty { "" } else { " · " };
-                            format!("{purpose}{sep}Gebühr {f}")
+                            format!("{purpose}{sep}{} {f}", tr("Gebühr"))
                         }
                     };
                     out.transactions.push(RemoteTransaction {
@@ -391,8 +391,9 @@ impl BankConnector for PayPalConnector {
 /// a counterparty (a transfer from the bank account) says what it is. Unknown codes stay.
 fn event_label(code: &str) -> String {
     let label = match code {
-        // holds and chargebacks that sit in another group
+        // holds, chargebacks and payouts that sit in another group
         "T1105" | "T1110" | "T1111" => "Einbehalt oder Freigabe",
+        "T0402" => "Auszahlung an Hyperwallet",
         "T1201" | "T1202" | "T1205" => "Erstattung oder Rückbuchung",
         _ => match code.get(..3).unwrap_or_default() {
             "T00" => "Zahlung",
@@ -592,7 +593,8 @@ mod rest_tests {
         c.client = Some(reqwest::Client::new());
         c.base = base;
         let ctx = ConnectContext {
-            since: super::super::today(),
+            // `fetch` ends at today in UTC, which can be the local day before
+            since: crate::dates::iso(crate::dates::utc_date(jiff::Timestamp::now())),
             ..Default::default()
         };
         c.fetch(&ctx).await.unwrap().transactions
@@ -628,13 +630,16 @@ mod rest_tests {
 
     #[tokio::test]
     async fn a_booking_without_a_name_says_what_it_is() {
-        let codes = ["T0300", "T0200", "T1107", "T1201", "T1110", "T9999", ""];
+        let codes = [
+            "T0300", "T0402", "T0200", "T1107", "T1201", "T1110", "T9999", "",
+        ];
         let t = fetched(codes.iter().map(|c| info("X", c, "1.00")).collect()).await;
         let texts: Vec<&str> = t.iter().map(|t| t.booking_text.as_str()).collect();
         assert_eq!(
             texts,
             [
                 "Übertrag vom Bankkonto",
+                "Auszahlung an Hyperwallet",
                 "Währungsumrechnung",
                 "Erstattung oder Rückbuchung",
                 "Erstattung oder Rückbuchung",
