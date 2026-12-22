@@ -125,6 +125,9 @@ the pair was linked separately from why each booking received its category.
 bookings this applies to the linked parts. If both sides are uncategorized, ask the
 user to choose one category for both before linking. Cancelling leaves both unchanged.
 
+If a user later changes the category of one side, offer to change the other side too.
+If they decline, keep the link and point out the difference in the inspector.
+
 For a €100 purchase in `Kleidung`, a €30 refund in `Freizeit` would still produce €70
 of total spending if both roles were `Consumption`. But `Kleidung` would show €100
 and `Freizeit` would fall by €30. Matching the category gives the correct €70 for
@@ -185,42 +188,20 @@ For example, `Gehalt` under `Einnahmen` received `Salary`, while `Gehalt` under
 | No role chosen, default `Consumption`, has bookings and all of them count as investment today | Set `Investment` once, before roles take precedence |
 | Imported securities recognized by name | Resolve roles during import or migration, preserving user choices |
 
-The `Investment` step follows the existing
-[income step](../../girocrab-core/src/vault/categories/income_seed.rs): it assigns the
-role to the topmost matching category, leaves the stamp at zero and also covers categories
-created by a later import. Categories without bookings or with only some investment
-bookings stay unchanged.
+These principles apply to every step:
 
-Once roles take precedence, keyword, merchant and account-kind checks no longer override
-a category's role. For a transition period they still classify uncategorized bookings.
-The last row of the classification table applies in full once built-in rules and
-transfer detection have replaced these checks.
-
-Converting `Salary` and `Loan` keeps each role's stamp, so a user choice stays a user
-choice.
-
-If two devices reach different results for the same category before syncing, the merge
-settles on one. When nobody chose a role and the category has the same parent on both,
-`Investment` wins over no role, even if only the device with fewer bookings set it.
-We accept this because the role is visible and can be corrected.
-
-**Loans.** Instalments keep counting as expenses. A payout currently counts as neither
-income nor expense. Under `Consumption`, a €10,000 payout would reduce spending by
-€10,000. GiroCrab therefore lists the inflows in converted categories once, so users
-can move payouts to a neutral category.
-
-**Salary.** Some inflows are recognized as salary only because of their category, without
-a salary code, keyword or mark. The migration marks them as salary so they still start a
-pay cycle. It keeps existing “not salary” marks and skips split bookings, because a mark
-covers the whole booking. Those need a manual mark.
-
-A mark also applies to other inflows from the same IBAN, past and future. This can include
-expense reimbursements, which users can mark as not salary. New payments without an IBAN
-or another salary signal need a manual mark.
-
-**Refunds.** The shared category is required only for new links. Existing links between
-different categories keep working. The migration changes neither the links nor the
-categories.
+- **User choices stay.** The migration never replaces a role with one the user did not
+  choose, except where `Salary` and `Loan` no longer exist. It keeps manual salary marks.
+- **Expenses stay expenses.** `Loan` becomes `Consumption` so instalments keep counting.
+  A payout, which counts as neither income nor expense today, would then reduce spending.
+  GiroCrab lists past inflows in these categories so users can move payouts to a neutral
+  category.
+- **Automatic results stay visible.** Users can see and correct every role the migration
+  sets. Categories with only some investment bookings stay unchanged.
+- **Signals leave in two stages.** Once roles take precedence, keyword, merchant and
+  account-kind checks no longer override a category's role. For a transition period they
+  still classify uncategorized bookings. The last row of the classification table applies
+  in full once built-in rules and transfer detection have replaced these checks.
 
 Document the resulting changes to historical reports before rollout.
 
@@ -238,9 +219,9 @@ link between uncategorized bookings leaves both unchanged.
 
 Extend the existing [role tests](../../girocrab-core/src/vault/categories/role_tests.rs),
 [sync tests](../../girocrab-core/src/sync_merge/categories.rs) and schema fixtures to
-cover the migration, inherited roles and explicit choices to inherit. Include a loan
-payout, a salary recognized only through its category (also in a split booking), an
-existing refund link between different categories, and two devices with different results.
+cover the migration, inherited roles and explicit choices to inherit. Verify that
+declining to recategorize the other side of a refund keeps the link and shows the
+difference.
 
 ## Glossary
 
