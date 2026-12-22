@@ -685,12 +685,54 @@ impl FinTsConnector {
             }
         };
         self.order = Some(transfer_order(job, &acc, seg_id, version)?);
-        let needs_vop =
+        self.submit_order(ctx, seg_id).await
+    }
+
+    /// Sends the order set in `self.order`. When the bank lists `seg_id` among the orders its
+    /// name check (VoP) covers, HKVPP goes in front of it. For any other order it is sent plain;
+    /// a bank that refuses it for want of the name check anyway ([`Self::wants_name_check`], the
+    /// bank did not execute it) is asked again with the name check in front. Used by transfers,
+    /// scheduled transfers and standing orders alike.
+    pub(super) async fn submit_order(
+        &mut self,
+        ctx: &ConnectContext,
+        seg_id: &str,
+    ) -> CoreResult<Phase> {
+        let covered =
             !self.st.vop_format.is_empty() && self.st.vop_orders.iter().any(|o| o == seg_id);
-        if !needs_vop {
+        if !covered {
             let reply = self.send_order(ctx, Vop::None).await?;
-            return self.finish_submit(&reply);
+            if !self.wants_name_check(&reply) {
+                return self.finish_submit(&reply);
+            }
+            // certainly not executed (9076): nothing to undo, the order is sent again
+            self.order_submitted = false;
         }
+        self.submit_with_name_check(ctx).await
+    }
+
+    /// The bank refused the order message with 9076 on the order itself and says that the name
+    /// check is missing ("Namensabgleich erforderlich", seen at the Berliner Sparkasse for
+    /// HKCSA and HKCDE, which it does not list in HIVPPS). Only when the bank offers the check.
+    fn wants_name_check(&self, reply: &BankReply) -> bool {
+        !self.st.vop_format.is_empty()
+            && reply.codes.iter().any(|(code, seg, text, params)| {
+                // a colon in the bank's text splits it into the text and "parameters"
+                let text = format!("{text} {}", params.join(" ")).to_lowercase();
+                code == "9076"
+                    && *seg == Some(self.order_seg_no)
+                    && [
+                        "namensabgleich",
+                        "empfängerprüfung",
+                        "verification of payee",
+                    ]
+                    .iter()
+                    .any(|k| text.contains(k))
+            })
+    }
+
+    /// HKVPP + order, then the user's confirmation or the approval.
+    async fn submit_with_name_check(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
         let (reply, polled) = self.check_payee(ctx).await?;
         if let Some(early) = self.reject_or_stop(&reply)? {
             return Ok(early);

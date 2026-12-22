@@ -5567,3 +5567,89 @@ async fn sparkasse_postfach_only_quiet_without_trust_cookie_reports_skipped_and_
     assert!(r.approval_skipped);
     assert!(!r.hints.is_empty());
 }
+
+// --- name check (VoP) for scheduled transfers and standing orders ---
+
+/// Berliner Sparkasse: HKCSA and HKCDE are refused with 9076 when no HKVPP is in front.
+const NAME_CHECK_REQUIRED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Die Nachricht enthält Fehler.'HIRMS:3:2:3+9076::Die Bank hat die Überweisung abgelehnt: Namensabgleich erforderlich. Bitte Software-Update prüfen.'";
+const SCA_REQUIRED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Die Nachricht enthält Fehler.'HIRMS:3:2:3+9076::Starke Kundenauthentifizierung erforderlich.'";
+const VOP_FORMAT: &str = "urn:iso:std:iso:20022:tech:xsd:pain.002.001.14";
+
+/// A connector with an open dialog and a prepared order `seg_id`; `listed` = the bank names the
+/// order in HIVPPS.
+async fn connector_with_order(
+    url: &str,
+    seg_id: &'static str,
+    vop: Option<(&[&str], &str)>,
+) -> FinTsConnector {
+    let state = state_with_functions("913", &[("913", "chipTAN QR")]);
+    let mut c = two_step_connector(url, state);
+    assert!(matches!(
+        c.open_dialog(&test_ctx()).await.unwrap(),
+        Phase::Ready
+    ));
+    order_for(&mut c);
+    c.order.as_mut().unwrap().seg_id = seg_id;
+    if let Some((orders, format)) = vop {
+        c.st.vop_format = format.into();
+        c.st.vop_orders = orders.iter().map(|s| s.to_string()).collect();
+    }
+    c
+}
+
+fn position(ids: &[String], seg: &str) -> Option<usize> {
+    ids.iter().position(|i| i == seg)
+}
+
+/// HKVPP is in the message and comes before the order (`None < Some` would pass without it).
+fn name_check_in_front(ids: &[String], order: &str) -> bool {
+    matches!((position(ids, "HKVPP"), position(ids, order)), (Some(a), Some(b)) if a < b)
+}
+
+#[tokio::test]
+async fn an_order_the_bank_lists_for_the_name_check_goes_behind_hkvpp() {
+    for seg in ["HKCDE", "HKCSA"] {
+        let (url, seen) = mock_bank(vec![ACCEPT]);
+        let mut c = connector_with_order(&url, seg, Some((&[seg], VOP_FORMAT))).await;
+        let phase = c.submit_order(&test_ctx(), seg).await.unwrap();
+        assert!(matches!(phase, Phase::Ready));
+        let seen = seen.lock().unwrap();
+        // dialog init, then one message: HKVPP in front of the order, never the order alone
+        assert_eq!(seen.len(), 2, "{seg}");
+        assert!(name_check_in_front(&seen[1], seg), "{seg}: {:?}", seen[1]);
+    }
+}
+
+#[tokio::test]
+async fn an_unlisted_order_the_bank_refuses_for_want_of_the_name_check_is_sent_again_with_it() {
+    for seg in ["HKCDE", "HKCSA"] {
+        // HIVPPS names only HKCCS, as at the Berliner Sparkasse
+        let (url, seen) = mock_bank(vec![ACCEPT, NAME_CHECK_REQUIRED, ACCEPT]);
+        let mut c = connector_with_order(&url, seg, Some((&["HKCCS"], VOP_FORMAT))).await;
+        let phase = c.submit_order(&test_ctx(), seg).await.unwrap();
+        assert!(matches!(phase, Phase::Ready), "{seg}");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3, "{seg}: {seen:?}");
+        assert!(position(&seen[1], "HKVPP").is_none() && position(&seen[1], seg).is_some());
+        assert!(name_check_in_front(&seen[2], seg), "{seg}: {:?}", seen[2]);
+    }
+}
+
+#[tokio::test]
+async fn other_refusals_are_not_sent_again() {
+    // 9076 for another reason (strong authentication), and the right words but no name check
+    // offered by the bank: both end with the bank's error after the one message
+    for (reply, vop) in [
+        (SCA_REQUIRED, Some((&["HKCCS"][..], VOP_FORMAT))),
+        (NAME_CHECK_REQUIRED, None),
+    ] {
+        let (url, seen) = mock_bank(vec![ACCEPT, reply, ACCEPT]);
+        let mut c = connector_with_order(&url, "HKCSA", vop).await;
+        let err = c.submit_order(&test_ctx(), "HKCSA").await.unwrap_err();
+        assert!(
+            matches!(err, CoreError::Bank { ref code, .. } if code == "9050"),
+            "{err:?}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 2, "{reply}");
+    }
+}

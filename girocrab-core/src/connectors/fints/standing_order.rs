@@ -13,7 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::syntax::{Segment, SegmentBuilder};
-use super::{FinTsConnector, PreparedOrder, SepaAccount, Vop, sepa};
+use super::{FinTsConnector, PreparedOrder, SepaAccount, sepa};
 use crate::connectors::{ConnectContext, Phase, StandingOrderJob};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
@@ -206,8 +206,8 @@ impl StandingTail {
 }
 
 impl FinTsConnector {
-    /// Sends HKCDE / HKCDN / HKCDL + HKTAN process 4. No name check: standing
-    /// orders are not among the orders the name check covers.
+    /// Sends HKCDE / HKCDN / HKCDL + HKTAN process 4, with the name check (VoP) in front when
+    /// the bank asks for it (`submit_order`).
     pub(super) async fn start_standing_order(
         &mut self,
         ctx: &ConnectContext,
@@ -249,8 +249,7 @@ impl FinTsConnector {
         let version = self.pain_version(seg_id).unwrap_or(sepa::PainVersion::V03);
         let with_time = seg_id == "HKCDL" && self.version(seg_id) >= 2;
         self.order = Some(standing_order(job, &acc, seg_id, version, with_time)?);
-        let reply = self.send_order(ctx, Vop::None).await?;
-        self.finish_submit(&reply)
+        self.submit_order(ctx, seg_id).await
     }
 }
 
