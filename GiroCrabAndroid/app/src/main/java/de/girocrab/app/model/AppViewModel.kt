@@ -437,11 +437,14 @@ class AppViewModel(
      */
     private val previewFiles = LinkedHashSet<File>()
     /**
-     * Vorschauen, die an einen Viewer übergeben wurden. Solange eine Datei hier steht, darf die
-     * Verdichtung sie nicht löschen — der Viewer liest sie noch. Freigabe bei Rückkehr in den
-     * Vordergrund oder beim Bereinigen.
+     * Vorschauen, die an einen externen Viewer übergeben wurden, mit dem Zeitpunkt der Freigabe.
+     * Solange eine Datei hier steht, darf die Verdichtung sie nicht löschen — der Viewer liest
+     * sie möglicherweise noch, auch nach der Rückkehr in den Vordergrund oder einem
+     * Prozessneustart. Entfernt wird sie erst durch eine ausdrückliche Bereinigung (Sperren,
+     * Datenschutzmodus, Demo, onCleared) oder nach Ablauf von [PREVIEW_LEASE_TTL_MS].
+     * Zugriff nur unter [recipientLock].
      */
-    private val previewInUse = mutableSetOf<File>()
+    private val previewInUse = mutableMapOf<File, Long>()
     /**
      * Zuletzt gesehener `cacheDir`. Nach einem Prozessneustart bleibt [previewDir] bis zur ersten
      * Vorschau sonst leer, und Reste eines früheren Laufs würden beim Sperren nicht entfernt.
@@ -964,10 +967,16 @@ class AppViewModel(
 
     /** Rückkehr in den Vordergrund: nur nach abgelaufener Frist sperrt [lockForBackground]. */
     fun appCameToForeground(nowMs: Long) {
-        // Der externe Viewer ist zu (oder die App ist wieder da): seine Vorschau darf verdichtet
-        // werden. In Nutzung gebliebene Dateien werden erst jetzt zum Löschen freigegeben.
+        // Die Rückkehr sagt nicht, dass der externe Viewer die URI nicht mehr liest. Nur
+        // abgelaufene Freigaben werden gelöst; frische bleiben geschützt, bis eine ausdrückliche
+        // Bereinigung (Sperren, Datenschutzmodus) oder der Ablauf sie freigibt.
         synchronized(recipientLock) {
-            previewInUse.clear()
+            val retained = previewLeasesAfterForeground(previewInUse, nowMs)
+            if (retained.size != previewInUse.size) {
+                previewInUse.clear()
+                previewInUse.putAll(retained)
+                persistPreviewLeasesLocked()
+            }
             trimPreviewFilesLocked()
         }
         val since = backgroundedAtMs ?: return
@@ -1799,15 +1808,9 @@ class AppViewModel(
                         else "$safeName.${extensionFor(doc)}"
                     // Der Name trägt die Id: gleichnamige Belege überschreiben sich nicht.
                     val target = File(dir, "${doc.id}-$withExt")
-                    try {
-                        target.writeBytes(bytes)
-                    } catch (e: Throwable) {
-                        // Auch ein Fehler nach Teilschreiben lässt keine halbe Datei zurück.
-                        runCatching { target.delete() }
-                        throw e
-                    }
-                    // Erst nach erfolgreichem Schreiben als erzeugt merken; ein Fehlerpfad oben
-                    // löscht die angefangene Datei selbst.
+                    writePreviewFile(target) { it.writeBytes(bytes) }
+                    // Erst nach erfolgreichem Schreiben als erzeugt merken; ein Fehlerpfad im
+                    // Helfer löscht die angefangene Datei selbst.
                     produced = target
                     target
                 }
@@ -1831,13 +1834,21 @@ class AppViewModel(
             val accepted = synchronized(recipientLock) {
                 val current = _state.value
                 if (
-                    cleared || ownVault !== vault || current.vaultState != VaultState.Own ||
-                    current.privacyMode || current.backgroundLocked || previewGen != genAtStart
+                    !previewWriteAccepted(
+                        cleared = cleared,
+                        ownVaultMatches = ownVault === vault,
+                        ownVaultOpen = current.vaultState == VaultState.Own,
+                        privacyMode = current.privacyMode,
+                        backgroundLocked = current.backgroundLocked,
+                        previewGenAtStart = genAtStart,
+                        previewGen = previewGen,
+                    )
                 ) {
                     false
                 } else {
-                    previewInUse.add(stored)
+                    previewInUse[stored] = System.currentTimeMillis()
                     rememberPreviewFileLocked(stored)
+                    persistPreviewLeasesLocked()
                     true
                 }
             }
@@ -1879,7 +1890,7 @@ class AppViewModel(
      * Freigabe liegen; die nächste Verdichtung räumt sie dann ab.
      */
     private fun trimPreviewFilesLocked() {
-        val victims = previewEvictionVictims(previewFiles, previewInUse, MAX_RETAINED_PREVIEWS)
+        val victims = previewEvictionVictims(previewFiles, previewInUse.keys, MAX_RETAINED_PREVIEWS)
         for (victim in victims) {
             previewFiles.remove(victim)
             runCatching { victim.delete() }
@@ -1892,6 +1903,7 @@ class AppViewModel(
             previewFiles.remove(file)
             previewInUse.remove(file)
             runCatching { file.delete() }
+            persistPreviewLeasesLocked()
         }
     }
 
@@ -1904,6 +1916,7 @@ class AppViewModel(
         val tracked = previewFiles.toList()
         previewFiles.clear()
         previewInUse.clear()
+        attachedCacheDir?.let { runCatching { File(it, PREVIEW_LEASE_FILE).delete() } }
         tracked.forEach { runCatching { it.delete() } }
         // Ohne je geöffnete Vorschau ist [previewDir] nach einem Prozessneustart noch leer; der
         // zuletzt gemeldete `cacheDir` nennt denselben Ordner trotzdem.
@@ -1920,11 +1933,56 @@ class AppViewModel(
         synchronized(recipientLock) {
             attachedCacheDir = cacheDir
             if (previewDir == null) previewDir = File(cacheDir, "documents")
+            // Freigaben eines früheren Prozesses überleben den Neustart: nur so bleibt eine Datei,
+            // die ein danach gestarteter Viewer noch liest, vor der Bereinigung geschützt.
+            restorePreviewLeasesLocked(cacheDir)
             val state = _state.value
             if (state.vaultState != VaultState.Own && previewFiles.isEmpty() && previewInUse.isEmpty()) {
                 clearPreviewFilesLocked()
             }
         }
+    }
+
+    /** Schreibt die aktiven Freigaben (nur Dateiname und Zeitpunkt) für den nächsten Prozess. */
+    private fun persistPreviewLeasesLocked() {
+        val cacheDir = attachedCacheDir ?: return
+        val sidecar = File(cacheDir, PREVIEW_LEASE_FILE)
+        if (previewInUse.isEmpty()) {
+            runCatching { sidecar.delete() }
+            return
+        }
+        val text = previewInUse.entries.joinToString("\n") { (file, at) -> "${file.name}\t$at" }
+        runCatching { sidecar.writeText(text) }
+    }
+
+    /**
+     * Liest die Freigaben eines früheren Prozesses. Abgelaufene oder nicht mehr vorhandene Dateien
+     * werden verworfen; aktive rücken wieder in [previewFiles] ein, damit sie nach Ablauf der Frist
+     * bei der nächsten Verdichtung gelöscht werden können.
+     */
+    private fun restorePreviewLeasesLocked(cacheDir: File) {
+        val dir = previewDir ?: File(cacheDir, "documents").also { previewDir = it }
+        val sidecar = File(cacheDir, PREVIEW_LEASE_FILE)
+        val raw = runCatching { sidecar.readText() }.getOrNull() ?: return
+        val now = System.currentTimeMillis()
+        val restored = decodePreviewLeases(raw)
+            .mapNotNull { (name, sharedAt) ->
+                val file = File(dir, name)
+                if (
+                    file.name == name && file.isFile &&
+                    previewLeaseActive(sharedAt, now, PREVIEW_LEASE_TTL_MS)
+                ) {
+                    file to sharedAt
+                } else {
+                    null
+                }
+            }
+            .sortedBy { it.second }
+        for ((file, sharedAt) in restored) {
+            previewInUse[file] = sharedAt
+            previewFiles.add(file)
+        }
+        if (restored.isEmpty()) runCatching { sidecar.delete() } else persistPreviewLeasesLocked()
     }
 
     private fun extensionFor(doc: DocumentInfo): String = when {
@@ -5277,6 +5335,68 @@ internal fun computeDemoCategorySuggestions(bookings: List<Booking>): Map<String
     return result
 }
 
+
+/**
+ * Schreibt eine Vorschau und löscht die Zieldatei bei jedem Fehler — auch wenn erst ein Teil
+ * geschrieben wurde. [write] ist injizierbar, damit der Teilschreibfehler im JVM-Test nachgestellt
+ * werden kann.
+ */
+internal fun writePreviewFile(target: File, write: (File) -> Unit) {
+    try {
+        write(target)
+    } catch (e: Throwable) {
+        // Auch ein Fehler nach Teilschreiben lässt keine halbe Datei zurück.
+        runCatching { target.delete() }
+        throw e
+    }
+}
+
+/**
+ * Entscheidet, ob eine während des Schreibens veränderte Sitzung die fertige Vorschau noch
+ * übernehmen darf. Ein Datenschutzwechsel erhöht [previewGen]; auch ein kurzes An- und Ausschalten
+ * verwirft den Lauf dadurch, selbst wenn der Zustand danach wieder passt.
+ */
+internal fun previewWriteAccepted(
+    cleared: Boolean,
+    ownVaultMatches: Boolean,
+    ownVaultOpen: Boolean,
+    privacyMode: Boolean,
+    backgroundLocked: Boolean,
+    previewGenAtStart: Int,
+    previewGen: Int,
+): Boolean =
+    !cleared && ownVaultMatches && ownVaultOpen && !privacyMode && !backgroundLocked &&
+        previewGenAtStart == previewGen
+
+/** Wie lange eine an einen externen Viewer übergebene Vorschau als in Nutzung gilt. */
+internal const val PREVIEW_LEASE_TTL_MS = 60 * 60 * 1000L
+
+/** Datei im App-Cache mit Dateinamen und Zeitpunkt der aktiven Viewer-Freigaben. */
+private const val PREVIEW_LEASE_FILE = ".preview-in-use"
+
+/** Eine Freigabe bleibt gültig, solange ihr Alter die Frist nicht erreicht (Uhrenrücklauf schützt). */
+internal fun previewLeaseActive(sharedAtMs: Long, nowMs: Long, ttlMs: Long): Boolean =
+    nowMs - sharedAtMs < ttlMs
+
+/**
+ * Freigaben nach der Rückkehr in den Vordergrund: frische bleiben erhalten, weil die Rückkehr
+ * nicht bedeutet, dass der externe Viewer die URI nicht mehr liest; nur abgelaufene fallen weg.
+ */
+internal fun previewLeasesAfterForeground(
+    inUse: Map<File, Long>,
+    nowMs: Long,
+    ttlMs: Long = PREVIEW_LEASE_TTL_MS,
+): Map<File, Long> = inUse.filterValues { previewLeaseActive(it, nowMs, ttlMs) }
+
+/** Liest das Zeilenformat `Dateiname<TAB>Zeitpunkt`; kaputte Zeilen werden verworfen. */
+internal fun decodePreviewLeases(text: String): Map<String, Long> =
+    text.lineSequence().mapNotNull { line ->
+        val tab = line.lastIndexOf('\t')
+        if (tab <= 0) return@mapNotNull null
+        val sharedAt = line.substring(tab + 1).toLongOrNull() ?: return@mapNotNull null
+        val name = line.substring(0, tab)
+        if (name.isBlank()) null else name to sharedAt
+    }.toMap()
 
 /**
  * Älteste nicht in Nutzung befindliche Vorschauen, die über [maxRetained] hinausgehen.
