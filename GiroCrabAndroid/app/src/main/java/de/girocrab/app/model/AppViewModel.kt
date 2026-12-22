@@ -6057,6 +6057,12 @@ class AppViewModel(
      */
     fun setRecurringInterval(series: CoreRecurringSeries, interval: RecurrenceInterval) {
         if (series.interval == interval.coreName) return
+        if (series.lastBookingId <= 0L) {
+            _state.update {
+                it.copy(error = "Turnus ändern fehlgeschlagen: Für diese Serie ist keine Buchung bekannt.")
+            }
+            return
+        }
         recurringWrite("Turnus ändern") { it.markBookingRecurring(series.lastBookingId, interval) }
     }
 
