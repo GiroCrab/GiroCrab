@@ -2343,6 +2343,8 @@ pub(crate) fn store_fetch_with_portal_context(
             }
         }
         // Scheduled transfers: complete per account, matched with the ones this app placed.
+        // Those the bank lists as open are kept out of the amount/IBAN match below (#3660).
+        let mut confirmed_orders: HashSet<i64> = HashSet::new();
         for r in &data.scheduled_transfers_fetched {
             if let Some(id) = resolve(r) {
                 let orders: Vec<&crate::connectors::RemoteScheduledTransfer> = data
@@ -2350,7 +2352,7 @@ pub(crate) fn store_fetch_with_portal_context(
                     .iter()
                     .filter(|o| &o.account_ref == r)
                     .collect();
-                crate::planned::reconcile_scheduled(&tx, id, &orders)?;
+                confirmed_orders.extend(crate::planned::reconcile_scheduled(&tx, id, &orders)?);
             }
         }
         for st in &data.security_transactions {
@@ -2635,7 +2637,7 @@ pub(crate) fn store_fetch_with_portal_context(
             let added = if d.bytes.is_empty() {
                 Ok(None)
             } else {
-                crate::documents::insert_doc(
+                crate::documents::insert_delivered_doc(
                     &tx,
                     booking_id,
                     acc_id,
@@ -2646,6 +2648,7 @@ pub(crate) fn store_fetch_with_portal_context(
                     &d.bytes,
                     &d.source_url,
                     &d.date,
+                    &d.delivered,
                 )
             };
             if let Ok(Some(id)) = &added {
@@ -2753,7 +2756,7 @@ pub(crate) fn store_fetch_with_portal_context(
             )?;
         }
         for id in account_ids.values() {
-            crate::planned::drop_booked(&tx, *id, &inserted_ids)?;
+            crate::planned::drop_booked(&tx, *id, &inserted_ids, &confirmed_orders)?;
         }
         if kind == ConnectorKind::TradeRepublic
             && let Some(&cash_id) = account_ids.get("tr:cash")
