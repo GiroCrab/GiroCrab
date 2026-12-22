@@ -22,7 +22,7 @@ import java.time.LocalDate
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
+import kotlinx.coroutines.suspendCancellableCoroutine
 import uniffi.girocrab_core.Account as CoreAccount
 import uniffi.girocrab_core.AccountKind as CoreAccountKind
 import uniffi.girocrab_core.AssetItem as CoreAssetItem
@@ -1687,9 +1687,13 @@ class NativeVaultOpener {
          * [Continuation] as its last JVM argument and returns either the value or
          * [COROUTINE_SUSPENDED]. The binding resumes the same continuation from its callback; a
          * later failure arrives as an exception there and propagates to the caller.
+         *
+         * A [kotlinx.coroutines.CancellableContinuation] is passed down so cancelling the caller
+         * (e.g. when the view-model scope is cleared) cancels the generated future instead of
+         * leaving it running against the captured vault handle until the core answers (#936).
          */
         private suspend fun callSuspendWith(name: String, vararg args: Any?): Any? =
-            suspendCoroutine<Any?> { cont ->
+            suspendCancellableCoroutine<Any?> { cont ->
                 val candidates = vault.javaClass.methods.filter {
                     it.parameterCount == args.size + 1 &&
                         (it.name == name || it.name.startsWith("$name-"))

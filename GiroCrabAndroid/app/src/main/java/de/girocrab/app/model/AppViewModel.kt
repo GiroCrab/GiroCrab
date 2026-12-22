@@ -99,7 +99,24 @@ data class MerchantLogoState(
     val bytes: ByteArray? = null,
     val loading: Boolean = false,
     val error: String? = null,
-)
+) {
+    // ByteArray equality is identity by default: identical bytes re-fetched after a cache clear
+    // would look "changed" and defeat StateFlow conflation/Compose equality (#926).
+    override fun equals(other: Any?): Boolean =
+        other is MerchantLogoState && domain == other.domain &&
+            bytes.contentEquals(other.bytes) && loading == other.loading && error == other.error
+
+    override fun hashCode(): Int {
+        var result = domain.hashCode()
+        result = 31 * result + (bytes?.contentHashCode() ?: 0)
+        result = 31 * result + loading.hashCode()
+        result = 31 * result + (error?.hashCode() ?: 0)
+        return result
+    }
+
+    override fun toString(): String =
+        "MerchantLogoState(domain=$domain, bytes=${bytes?.size}B, loading=$loading, error=$error)"
+}
 
 data class AppUiState(
     val vaultState: VaultState = VaultState.Locked,
@@ -455,6 +472,8 @@ class AppViewModel(
     @Volatile private var merchantLogoGen = 0
     /** 4.8b: Logos je Domain für die Dauer der Sitzung (wie `logoCache` in iOS). */
     private val merchantLogoCache = HashMap<String, ByteArray>()
+    /** 4.8b: laufender Abruf je Domain → Generation; ein zweiter Aufruf tritt dem ersten bei (#942). */
+    private val merchantLogoInFlight = HashMap<String, Int>()
     /** Die letzte Analyse-Ladung; Tests warten darauf, statt zu schlafen. */
     var analyticsLoad: Job? = null
         private set
@@ -524,7 +543,7 @@ class AppViewModel(
             // Eine laufende Händler-Historie gehört zur vorherigen Buchung/Tresor.
             ++merchantHistoryGen
             // 4.8b: dasselbe für das Händler-Logo.
-            ++merchantLogoGen
+            invalidateMerchantLogoLocked()
             // Ein anderer Tresor heißt: der alte Abruf gehört niemandem mehr (#2660 review). Ohne
             // das blieben `activeSync` und sein Treiber am Leben und schrieben in den neuen Zustand,
             // obwohl ihre Banksitzung zu einem anderen Tresor gehört.
@@ -888,7 +907,7 @@ class AppViewModel(
                 // Demo → Own nicht wieder auftauchen.
                 ++selectionKpiGen
                 ++merchantHistoryGen
-                ++merchantLogoGen
+                invalidateMerchantLogoLocked()
                 ++categorySuggestionsGen
             }
             val demoSuggestions = if (discard) emptyMap() else computeDemoCategorySuggestions(demo.bookings)
@@ -1317,6 +1336,9 @@ class AppViewModel(
                         return@withLock
                     }
                     ownSnapshot = snapshot
+                    // Auch der Import ersetzt den ganzen Snapshot; gespeicherte Einstellungen
+                    // können sich geändert haben, die Logo-Abkürzung gilt nicht mehr (#940).
+                    synchronized(recipientLock) { merchantLogoCache.clear() }
                     val notice = formatFileImportNotice(result)
                     _state.update {
                         if (it.vaultState == VaultState.Own) it.copy(data = snapshot, notice = notice) else it
@@ -1439,7 +1461,7 @@ class AppViewModel(
             // Die Empfänger gehören zum geschlossenen Tresor (#2401) - nicht in den nächsten zeigen.
             // Dasselbe für wiederkehrende Zahlungen: ein anderer Tresor darf keine Serien erben.
             ++merchantHistoryGen
-            ++merchantLogoGen
+            invalidateMerchantLogoLocked()
             // Das Logo gehört zur Sitzung des Tresors, nicht in den nächsten.
             merchantLogoCache.clear()
             _state.update {
@@ -1681,12 +1703,16 @@ class AppViewModel(
      * [AppUiState.merchantHistory] (sichtbar, nicht als leere Karte).
      */
     fun loadMerchantHistory(booking: Booking) {
-        val vault = ownVault
-        val own = vault != null && _state.value.vaultState == VaultState.Own
         val merchantKey = booking.merchantKey
         val accountId = booking.accountId.toLongOrNull()
-        val gen = synchronized(recipientLock) {
-            ++merchantHistoryGen
+        // Handle und Modus gemeinsam unter `recipientLock` lesen (#924): dazwischen darf kein
+        // Adoptieren/Sperren liegen, sonst könnte der Auftrag mit einem schon geschlossenen
+        // Handle starten und der Zustand an der neuen Buchung hängen bleiben.
+        var gen = 0
+        val vault: OwnVault? = synchronized(recipientLock) {
+            val current = ownVault
+            val own = current != null && _state.value.vaultState == VaultState.Own
+            gen = ++merchantHistoryGen
             val entry = MerchantHistoryState(
                 bookingId = booking.id,
                 merchantKey = merchantKey,
@@ -1698,9 +1724,9 @@ class AppViewModel(
                 },
             )
             _state.update { it.copy(merchantHistory = entry) }
-            merchantHistoryGen
+            if (own) current else null
         }
-        if (!own || vault == null || merchantKey.isBlank() || accountId == null) return
+        if (vault == null || merchantKey.isBlank() || accountId == null) return
         merchantHistoryLoad = viewModelScope.launch(ioDispatcher) {
             val outcome = try {
                 Result.success(vault.merchantHistory(merchantKey, accountId))
@@ -1752,6 +1778,16 @@ class AppViewModel(
     }
 
     /**
+     * 4.8b: verwirft laufende Logo-Abrufe und lässt späte Antworten verfallen. Nur unter
+     * [recipientLock] aufrufen, weil [merchantLogoInFlight] und [merchantLogoGen] dann atomar
+     * mit dem Tresorwechsel/Moduswechsel gelten (#924, #942).
+     */
+    private fun invalidateMerchantLogoLocked(): Int {
+        merchantLogoInFlight.clear()
+        return ++merchantLogoGen
+    }
+
+    /**
      * 4.8b: Lädt das Logo einer Händler-Domain aus `fetch_logo` (Tier 2) oder dem Sitzungs-Cache.
      * Läuft nur im eigenen Tresor und auf [ioDispatcher]; Ergebnis und Fehler werden unter
      * [recipientLock] gegen Handle, Modus und Generation geprüft. `null` vom Kern (Online-Logos
@@ -1762,40 +1798,81 @@ class AppViewModel(
         val clean = domain.trim()
         if (clean.isEmpty()) {
             synchronized(recipientLock) {
-                ++merchantLogoGen
+                invalidateMerchantLogoLocked()
                 _state.update { it.copy(merchantLogo = null) }
             }
             return
         }
-        val vault = ownVault
-        val own = vault != null && _state.value.vaultState == VaultState.Own
-        var cached: ByteArray? = null
+        var fetchVault: OwnVault? = null
         var gen = 0
         synchronized(recipientLock) {
-            gen = ++merchantLogoGen
-            cached = if (own) merchantLogoCache[clean] else null
-            when {
-                !own || vault == null ->
-                    _state.update { it.copy(merchantLogo = null) }
-                cached != null ->
-                    _state.update {
-                        it.copy(merchantLogo = MerchantLogoState(domain = clean, bytes = cached))
-                    }
-                else ->
-                    _state.update {
-                        it.copy(merchantLogo = MerchantLogoState(domain = clean, loading = true))
-                    }
+            // Handle und Modus atomar unter `recipientLock` lesen (#924): sonst kann ein Wechsel
+            // zwischen Lesen und Sperre den Abruf am alten/geschlossenen Handle starten und den
+            // Ladezustand an der neuen Buchung hängen lassen.
+            val current = ownVault
+            val own = current != null && _state.value.vaultState == VaultState.Own
+            if (!own || current == null) {
+                invalidateMerchantLogoLocked()
+                _state.update { it.copy(merchantLogo = null) }
+                return
+            }
+            val cached = merchantLogoCache[clean]
+            if (cached != null) {
+                invalidateMerchantLogoLocked()
+                _state.update {
+                    it.copy(merchantLogo = MerchantLogoState(domain = clean, bytes = cached))
+                }
+                return
+            }
+            // Derselbe Domain-Abruf läuft schon unter der aktuellen Generation: beitreten,
+            // statt ein zweites `fetchLogo` zu starten (#942).
+            if (merchantLogoInFlight[clean] == merchantLogoGen) {
+                _state.update {
+                    if (it.merchantLogo?.domain == clean && it.merchantLogo.loading) it
+                    else it.copy(merchantLogo = MerchantLogoState(domain = clean, loading = true))
+                }
+                return
+            }
+            gen = invalidateMerchantLogoLocked()
+            merchantLogoInFlight[clean] = gen
+            fetchVault = current
+            _state.update {
+                it.copy(merchantLogo = MerchantLogoState(domain = clean, loading = true))
             }
         }
-        if (vault == null || !own || cached != null) return
+        val vault = fetchVault ?: return
         merchantLogoLoad = viewModelScope.launch(ioDispatcher) {
-            val outcome = try {
-                Result.success(vault.fetchLogo(clean))
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
+            var outcome: Result<ByteArray?>? = null
+            try {
+                // Zwischen Sperre und Coroutinenstart kann gesperrt oder umgeschaltet worden
+                // sein; dann wird der Kern gar nicht erst mit dem alten/geschlossenen Handle
+                // gefragt (#924).
+                val current = synchronized(recipientLock) {
+                    if (
+                        cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                        merchantLogoGen != gen
+                    ) {
+                        null
+                    } else {
+                        vault
+                    }
+                }
+                if (current != null) {
+                    outcome = try {
+                        Result.success(current.fetchLogo(clean))
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
+            } finally {
+                // Egal ob Erfolg, Fehler oder Abbruch: dieser laufende Auftrag ist beendet (#942).
+                synchronized(recipientLock) {
+                    if (merchantLogoInFlight[clean] == gen) merchantLogoInFlight.remove(clean)
+                }
             }
+            val result = outcome ?: return@launch
             synchronized(recipientLock) {
                 if (
                     cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
@@ -1803,7 +1880,7 @@ class AppViewModel(
                 ) {
                     return@launch
                 }
-                outcome.fold(
+                result.fold(
                     onSuccess = { bytes ->
                         if (bytes != null) merchantLogoCache[clean] = bytes
                         _state.update {
@@ -1828,7 +1905,7 @@ class AppViewModel(
     /** 4.8b: Leert das Logo der offenen Buchung beim Schließen; späte Antworten verfallen. */
     fun clearMerchantLogo() {
         synchronized(recipientLock) {
-            ++merchantLogoGen
+            invalidateMerchantLogoLocked()
             _state.update { it.copy(merchantLogo = null) }
         }
     }
@@ -1867,7 +1944,7 @@ class AppViewModel(
                 )
             }
             synchronized(recipientLock) {
-                ++merchantLogoGen
+                invalidateMerchantLogoLocked()
                 _state.update {
                     it.copy(
                         merchantLogo = null,
@@ -1889,7 +1966,7 @@ class AppViewModel(
         ) {
             synchronized(recipientLock) {
                 merchantLogoCache.clear()
-                ++merchantLogoGen
+                invalidateMerchantLogoLocked()
                 _state.update {
                     it.copy(
                         merchantLogo = null,
@@ -2112,6 +2189,9 @@ class AppViewModel(
                 outcome.fold(
                     onSuccess = { snapshot ->
                         ownSnapshot = snapshot
+                        // Ein voller Snapshot-Reload kann Einstellungen wie die Online-Logos
+                        // mitgebracht haben; die Sitzungs-Abkürzung darf sie nicht umgehen (#940).
+                        synchronized(recipientLock) { merchantLogoCache.clear() }
                         // The demo may have replaced the screen while the write ran (`showDemo`):
                         // own data must not land under the demo banner.
                         _state.update { if (it.vaultState == VaultState.Own) it.copy(data = snapshot) else it }
@@ -2142,6 +2222,7 @@ class AppViewModel(
                                 }
                                 if (refreshed != null && !cleared && ownVault === vault) {
                                     ownSnapshot = refreshed
+                                    synchronized(recipientLock) { merchantLogoCache.clear() }
                                     _state.update { st ->
                                         if (st.vaultState == VaultState.Own) {
                                             st.copy(data = refreshed, error = errorText(what, e))
@@ -3886,7 +3967,7 @@ class AppViewModel(
                         // Eine laufende Händler-Historie gehört zu den alten Daten; der Effekt lädt
                         // sie über `analyticsEpoch` neu, sobald eine Buchung offen ist.
                         ++merchantHistoryGen
-                        ++merchantLogoGen
+                        invalidateMerchantLogoLocked()
                         _state.update {
                             if (it.vaultState == VaultState.Own) {
                                 // Nach jedem Write ist die Auswertung alt (# CodeRabbit #3189 review):
@@ -4947,7 +5028,11 @@ class AppViewModel(
             return
         }
         lastWrite = viewModelScope.launch {
-            runSettingsWrite("Einstellung speichern", vault) { it.setSetting(key, value) }
+            runSettingsWrite(
+                "Einstellung speichern",
+                vault,
+                invalidateMerchantLogos = key == MERCHANT_ONLINE_LOGOS_KEY,
+            ) { it.setSetting(key, value) }
         }
     }
     /** Liest eine Einstellung im Klartext — der einzige Weg an ein Geheimnis (`get_setting`). */
@@ -4985,7 +5070,12 @@ class AppViewModel(
      * Ein Einstellungs-Schreibzugriff: derselbe Halter wie die übrigen Schreibzugriffe, aber ohne
      * Snapshot-Reload — Einstellungen stehen nicht im Speicherabzug, nur die Liste wird neu gelesen.
      */
-    private suspend fun runSettingsWrite(what: String, vault: OwnVault, write: (OwnVault) -> Unit) =
+    private suspend fun runSettingsWrite(
+        what: String,
+        vault: OwnVault,
+        invalidateMerchantLogos: Boolean = false,
+        write: (OwnVault) -> Unit,
+    ) =
         writeLock.withLock {
             _state.update { it.copy(saving = true, error = null) }
             withContext(Dispatchers.IO) {
@@ -4994,12 +5084,33 @@ class AppViewModel(
                     val settings = vault.listSettings().map(VaultSnapshotMapper::setting)
                     val mode = vault.fintsProductIdMode()
                     if (ownVault === vault) {
-                        _state.update {
-                            it.copy(
-                                saving = false,
-                                settings = settings,
-                                useOwnFintsId = mode == FINTS_MODE_OWN,
-                            )
+                        if (invalidateMerchantLogos) {
+                            // Der Sitzungs-Cache ist nur eine Abkürzung vor `fetch_logo`; ändert
+                            // sich der Online-Logos-Anbieter (insbesondere auf „off"), muss er
+                            // verfallen, sonst überlebt ein altes Logo die Einstellung (#940).
+                            synchronized(recipientLock) {
+                                if (ownVault === vault) {
+                                    merchantLogoCache.clear()
+                                    invalidateMerchantLogoLocked()
+                                    _state.update {
+                                        it.copy(
+                                            saving = false,
+                                            settings = settings,
+                                            useOwnFintsId = mode == FINTS_MODE_OWN,
+                                            merchantLogo = null,
+                                            merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            _state.update {
+                                it.copy(
+                                    saving = false,
+                                    settings = settings,
+                                    useOwnFintsId = mode == FINTS_MODE_OWN,
+                                )
+                            }
                         }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -5101,6 +5212,9 @@ class AppViewModel(
 
         /** Schlüssel der eigenen FinTS-Produkt-ID im Kern (`connectors::fints::product_id::OWN_KEY`). */
         const val FINTS_PRODUCT_ID_KEY = "fints.product_id"
+
+        /** Kern-Schlüssel des Online-Logo-Anbieters; `off` schaltet auch den Sitzungs-Cache ab. */
+        private const val MERCHANT_ONLINE_LOGOS_KEY = "merchants.online_logos"
 
         /** `fints_product_id_mode`, wenn die eigene Registrierung gewählt ist. */
         private const val FINTS_MODE_OWN = "own"

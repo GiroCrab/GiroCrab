@@ -60,11 +60,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -84,6 +86,8 @@ import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.Category
 import de.girocrab.app.model.SplitPart
 import de.girocrab.app.model.ownAccountFor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
@@ -519,6 +523,24 @@ private fun merchantDomainSourceLabel(source: String): String = when (source) {
 }
 
 /**
+ * 4.8b: Dekodiert ein Logo für die 28-dp-Zeile. Zuerst werden nur die Maße gelesen; unplausible
+ * Maße (> 4096 px) werden verworfen und größere Bilder vor dem Dekodieren herunterskaliert
+ * (`inSampleSize`), damit ein kleines komprimiertes Bild keinen riesigen Bitmap erzeugen kann
+ * (#928).
+ */
+private fun decodeLogoBitmap(data: ByteArray): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+    val width = bounds.outWidth
+    val height = bounds.outHeight
+    if (width <= 0 || height <= 0 || width > 4096 || height > 4096) return null
+    var sample = 1
+    while (width / sample > 128 || height / sample > 128) sample *= 2
+    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(data, 0, data.size, options)?.asImageBitmap()
+}
+
+/**
  * 4.8b: Domain-Zeile des Händlers (iOS `MerchantDomainRow`): zeigt Domain und Quelle, das
  * geladene Logo, und erlaubt das Setzen oder Entfernen der manuellen Zuordnung (`setMerchantDomain`).
  * [masked] verdeckt Domain und Logo wie überall im Datenschutzmodus; ein Logofehler bleibt sichtbar.
@@ -535,11 +557,17 @@ fun MerchantDomainRow(
 ) {
     var editing by remember(domain) { mutableStateOf(false) }
     var text by remember(domain) { mutableStateOf(domain) }
-    val logoBitmap = remember(logo?.bytes) {
-        logo?.bytes?.let { data ->
-            runCatching {
-                BitmapFactory.decodeByteArray(data, 0, data.size)?.asImageBitmap()
-            }.getOrNull()
+    // Dekodieren läuft auf `Dispatchers.Default` und höchstens in Anzeigegröße: ein großes oder
+    // präpariertes Bild darf weder den Frame blockieren noch einen Riesen-Bitmap allozieren
+    // (#928, #938).
+    val logoBitmap by produceState<ImageBitmap?>(initialValue = null, logo) {
+        val data = logo?.bytes
+        value = if (data == null) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                runCatching { decodeLogoBitmap(data) }.getOrNull()
+            }
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
