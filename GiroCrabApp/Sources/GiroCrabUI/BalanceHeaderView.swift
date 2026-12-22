@@ -39,7 +39,7 @@ struct AccountCopyMenu: View {
 }
 
 /// Header card of the stream: title, balance, calm balance chart and the
-/// monthly KPIs (consumption is always shown without ETF plans / perks).
+/// monthly KPIs (consumption is always shown without investments).
 /// The chart follows „Diagramm anzeigen“, the KPIs follow „Auswertungen anzeigen“;
 /// folding the chart keeps its controls (GitHub #1760).
 /// The account holder shown under the bank/IBAN line; nil when empty (#606).
@@ -420,7 +420,7 @@ struct StreamHeaderCard: View {
     }
 
     private func investmentKPI(keepsAmountsVisible: Bool = true) -> some View {
-        KPI(title: "Investiert", subtitle: "Sparpläne & Perks", value: kpiValue(model.investedThisMonth), tint: Theme.invest,
+        KPI(title: "Investiert", subtitle: "Sparpläne & Investitionen", value: kpiValue(model.investedThisMonth), tint: Theme.invest,
             extra: kpiExtra { $0.investedCents }, keepsAmountsVisible: keepsAmountsVisible)
     }
 
