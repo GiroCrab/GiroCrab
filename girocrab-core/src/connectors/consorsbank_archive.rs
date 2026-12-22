@@ -272,6 +272,7 @@ fn stub(entry: &Value) -> Option<RemoteDocument> {
         bytes: Vec::new(),
         source_url: format!("{SOURCE_PREFIX}{id}"),
         date: entry["date"].as_str().unwrap_or_default().to_string(),
+        delivered: String::new(),
     })
 }
 
