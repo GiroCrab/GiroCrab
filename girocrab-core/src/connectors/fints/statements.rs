@@ -583,6 +583,7 @@ impl FinTsConnector {
                                 source_url,
                                 bytes: pdf.clone(),
                                 date: date.clone(),
+                                delivered: String::new(),
                             });
                         }
                     }

@@ -464,6 +464,7 @@ fn history_bookings_arrive_checked_and_stored_documents_get_linked() {
         bytes: bytes.to_vec(),
         source_url: "https://example.invalid/doc/1".into(),
         date: "2024-05-02".into(),
+        delivered: String::new(),
     };
     // first the PDF alone (its booking is older than the sync window of that time)
     let first = FetchResult {
@@ -4223,6 +4224,7 @@ mod postbox;
 pub(crate) mod redirects;
 mod scalable_activities;
 mod scalable_day_change;
+mod scheduled_confirmed;
 mod standing_order;
 mod statements_auto;
 mod sync_session_retry;
@@ -4310,6 +4312,7 @@ fn fetch_with_document() -> FetchResult {
             bytes: b"%PDF-1.4 x".to_vec(),
             source_url: "tr:doc:1".into(),
             date: "2026-11-01".into(),
+            delivered: String::new(),
         }],
         ..Default::default()
     }

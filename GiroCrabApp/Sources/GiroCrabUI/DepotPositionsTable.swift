@@ -324,6 +324,11 @@ struct DepotPositionsTable<RowMenu: View>: View {
         .accessibilityElement(children: .combine)
     }
 
+    private func editRequest(_ p: DepotPosition) -> ClassificationEditRequest {
+        ClassificationEditRequest(name: p.holding.name, classification: p.asset.classification,
+                                  currency: p.holding.nativeCurrency(accountCurrency: currency) ?? currency)
+    }
+
     private func unitShort(_ p: DepotPosition) -> String {
         p.basis == .percentOfNominal ? String(localized: "Nominal") : String(localized: "Stk.")
     }
@@ -462,7 +467,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
             #if os(iOS)
             if p.asset.classification.securityKey != nil {
                 Button {
-                    onClassify(ClassificationEditRequest(name: p.holding.name, classification: p.asset.classification))
+                    onClassify(editRequest(p))
                 } label: {
                     Label("Stammdaten bearbeiten", systemImage: "pencil")
                 }
@@ -528,7 +533,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 }
                 if p.asset.classification.securityKey != nil {
                     Button("Stammdaten bearbeiten", systemImage: "pencil") {
-                        onClassify(ClassificationEditRequest(name: p.holding.name, classification: p.asset.classification))
+                        onClassify(editRequest(p))
                     }
                 }
                 if editsPurchasePrice(p), let purchasePriceEdit {
@@ -546,7 +551,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
             .accessibilityLabel("Position bearbeiten")
         } else if p.asset.classification.securityKey != nil {
             Button {
-                onClassify(ClassificationEditRequest(name: p.holding.name, classification: p.asset.classification))
+                onClassify(editRequest(p))
             } label: {
                 Image(systemName: "pencil").appFont(.caption).foregroundStyle(PositionInk.secondary).padding(4).contentShape(Rectangle())
             }
@@ -566,7 +571,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
         }
         if p.asset.classification.securityKey != nil {
             Button("Stammdaten bearbeiten", systemImage: "pencil") {
-                onClassify(ClassificationEditRequest(name: p.holding.name, classification: p.asset.classification))
+                onClassify(editRequest(p))
             }
         }
         if editsPurchasePrice(p), let purchasePriceEdit {
