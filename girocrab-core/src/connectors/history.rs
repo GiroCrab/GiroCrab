@@ -205,6 +205,42 @@ pub(crate) fn since_after_listing(
     }
 }
 
+/// The period an account's bookings were read for without a gap: every day from
+/// `from` to `on` (`YYYY-MM-DD`). FinTS keeps one per account.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ListedPeriod {
+    from: String,
+    on: String,
+}
+
+impl ListedPeriod {
+    /// Start of the account's next listing, from its `own` start:
+    /// [`since_after_listing`], unless `own` lies before what was read.
+    pub(crate) fn next_start(&self, own: &str, today: jiff::civil::Date) -> String {
+        if own < self.from.as_str() {
+            own.to_string()
+        } else {
+            since_after_listing(own, &self.on, today)
+        }
+    }
+
+    /// The period read once a complete listing from `start` is added to `earlier`.
+    pub(crate) fn after_listing(
+        earlier: Option<&Self>,
+        start: &str,
+        today: jiff::civil::Date,
+    ) -> Self {
+        let from = match earlier {
+            Some(e) if start <= e.on.as_str() => start.min(e.from.as_str()),
+            _ => start,
+        };
+        Self {
+            from: from.to_string(),
+            on: crate::dates::iso(today),
+        }
+    }
+}
+
 /// Start of an account's booked listing, and whether that listing, once
 /// complete, may become the account's new listing day (#3342). `history_done`:
 /// its whole history was read once; `listed_on`: the day of its last complete

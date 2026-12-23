@@ -78,6 +78,7 @@ use self::dialog::{
     tan_beyond_free_period, tan_demanded,
 };
 use self::syntax::Segment;
+use super::history::ListedPeriod;
 use super::{
     BankConnector, BatchTransferJob, Challenge, ChallengeResponse, ConnectContext, DebitJob,
     FetchResult, PayeeMatch, Phase, RemoteAccount, StandingOrderJob, TransferJob, TransferResult,
@@ -285,6 +286,10 @@ struct FinTsState {
     /// e-Postfach without opening a FinTS dialog first (#2633).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fints_statements_denied: Vec<String>,
+    /// Account ref -> the period its bookings were read for: an account without bookings for
+    /// months does not ask beyond the 90 days banks serve without a TAN at every sync.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    listed: HashMap<String, ListedPeriod>,
     /// The login's sole Girokonto (if unambiguous), learned from `HIUPD`/account list
     /// so `postfach_only` fetches assign general mailbox notices to it (#2633).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1201,8 +1206,20 @@ impl BankConnector for FinTsConnector {
                     && !self.st.camt_formats.is_empty();
                 let can_mt940 = self.bank_supports("HKKAZ") && allowed("HKKAZ");
                 let mut done = false;
+                let today = crate::dates::today();
+                // An account not stored yet has no start of its own: a period left from an
+                // earlier time (its bookings are gone) must not shorten its first fetch.
+                let known = ctx.since_by_account.contains_key(label) && !ctx.full_fetch;
+                let earlier = self.st.listed.get(label).filter(|_| known).cloned();
+                let own = ctx.since_for(label);
+                let start = earlier
+                    .as_ref()
+                    .map_or_else(|| own.to_string(), |l| l.next_start(own, today));
+                let mut read_all = false;
                 if can_camt {
-                    match self.statements_camt(ctx, acc, label).await {
+                    let camt = self.statements_camt(ctx, acc, label, &start).await;
+                    let partial = std::mem::take(&mut self.partial_statements);
+                    match camt {
                         Ok((t, closing)) => {
                             holds_listed = true;
                             // Loan sub-accounts ("Darlehen") often answer camt with an empty
@@ -1219,6 +1236,7 @@ impl BankConnector for FinTsConnector {
                             }
                             done = !empty_loan;
                             ok_any = true;
+                            read_all = done && !partial && !self.truncated_statements;
                             if std::mem::take(&mut self.truncated_statements) {
                                 // unread pages may list holds: the stored ones stay
                                 holds_complete = false;
@@ -1236,7 +1254,10 @@ impl BankConnector for FinTsConnector {
                     }
                 }
                 if !done && can_mt940 {
-                    match self.statements_mt940(ctx, acc, label, &currency).await {
+                    match self
+                        .statements_mt940(ctx, acc, label, &currency, &start)
+                        .await
+                    {
                         Ok((t, closing)) => {
                             if !t.is_empty() || txs.is_empty() {
                                 txs = t;
@@ -1251,6 +1272,7 @@ impl BankConnector for FinTsConnector {
                                 }
                             }
                             ok_any = true;
+                            read_all = !self.partial_statements && !self.truncated_statements;
                             if std::mem::take(&mut self.partial_statements) {
                                 errors.push(trf(
                                     "{0}: Die Bank hat nur einen Teil des angeforderten Zeitraums geliefert (Rückmeldung 3997).",
@@ -1266,6 +1288,13 @@ impl BankConnector for FinTsConnector {
                             errors.push(trf("{0}: Umsätze (HKKAZ/MT940) – {1}", &[&label, &e]))
                         }
                     }
+                }
+                // only what is stored counts as read
+                let stored = !ctx.skipped_accounts.contains(label)
+                    && ctx.only_account.as_ref().is_none_or(|o| o == label);
+                if read_all && stored {
+                    let period = ListedPeriod::after_listing(earlier.as_ref(), &start, today);
+                    self.st.listed.insert(label.clone(), period);
                 }
             }
             // comdirect names no counterparty for Visa debit card payments (#1135);
@@ -1554,13 +1583,15 @@ impl BankConnector for FinTsConnector {
     /// are kept (#1828). So are the TAN methods the login learned: after a failed first fetch
     /// the user can choose another one before the next (#2047, #1023). Receipt codes and
     /// e-Postfach document ids that are new since `begin` are dropped: their PDFs went with
-    /// the error, so they must never be acknowledged or marked known.
+    /// the error, so they must never be acknowledged or marked known. So are the periods read
+    /// (`listed`): their bookings were not stored.
     fn state_after_failed_fetch(&self) -> Option<SecretJson> {
         let tan_functions_changed = self.st.tan_functions != self.stored.tan_functions;
         if !self.sca_seen_changed && !self.postfach_changed && !tan_functions_changed {
             return None;
         }
         let mut kept = self.st.clone();
+        kept.listed.clone_from(&self.stored.listed);
         kept.pending_receipts
             .retain(|code| self.stored.pending_receipts.contains(code));
         if let Some(pf) = kept.postfach.as_mut() {
@@ -1698,6 +1729,16 @@ mod sca_seen_tests {
             .unwrap();
         assert!(kept.sca_seen.contains("HKCAZ"));
         assert_eq!(kept.pending_receipts, vec!["aa".to_string()]);
+    }
+
+    #[test]
+    fn a_failed_fetch_does_not_count_its_bookings_as_read() {
+        let mut c = FinTsConnector::new("50010517");
+        c.sca_seen_changed = true;
+        let period = ListedPeriod::after_listing(None, "2026-01-01", crate::dates::today());
+        c.st.listed.insert("A".into(), period);
+        let kept = c.state_after_failed_fetch().unwrap();
+        assert!(kept.with_value(|v| v.get("listed").is_none()));
     }
 
     #[test]

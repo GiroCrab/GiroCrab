@@ -3351,6 +3351,89 @@ async fn each_account_asks_for_its_bookings_from_its_own_start() {
     assert_eq!(requests, [from(&dormant), from(&current)]);
 }
 
+/// Two fetches of [`IBAN_A`], the second with the state the first one left: the start date
+/// (HKCAZ) of each. `reply`: the bank's answer; `first`, `second`: how each fetch asks.
+async fn starts_of_two_fetches(
+    reply: &'static str,
+    first: ConnectContext,
+    second: ConnectContext,
+) -> [String; 2] {
+    let mut state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+    let mut starts = Vec::new();
+    for ctx in [first, second] {
+        let (url, seen) = mock_bank_with(vec![reply], hkcaz_with_start);
+        let mut c = two_step_connector(&url, state);
+        c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Sparkonto", &["HKCAZ"])];
+        let result = c.fetch(&ctx).await.unwrap();
+        state = result
+            .state
+            .unwrap()
+            .with_value(|v| serde_json::to_value(v).unwrap());
+        let seen = seen.lock().unwrap();
+        let from = seen
+            .iter()
+            .flatten()
+            .find_map(|i| i.strip_prefix("HKCAZ from="));
+        starts.push(from.unwrap().to_string());
+    }
+    starts.try_into().unwrap()
+}
+
+fn from_days_ago(n: i64) -> ConnectContext {
+    ConnectContext {
+        since: days_ago(n),
+        since_by_account: [(IBAN_A.to_string(), days_ago(n))].into(),
+        ..test_ctx()
+    }
+}
+
+fn compact(n: i64) -> String {
+    days_ago(n).replace('-', "")
+}
+
+#[tokio::test]
+async fn a_quiet_account_read_once_asks_only_for_the_days_without_a_tan() {
+    // VR-Bank: the last booking is the quarter's closing 84 days ago, so the account starts
+    // 94 days back and the bank wants an approval, at every sync until the next booking.
+    let starts = starts_of_two_fetches(ACCEPT, from_days_ago(94), from_days_ago(94)).await;
+    assert_eq!(starts, [compact(94), compact(90)]);
+    // a start within the 90 days stays
+    let starts = starts_of_two_fetches(ACCEPT, from_days_ago(94), from_days_ago(20)).await;
+    assert_eq!(starts, [compact(94), compact(20)]);
+}
+
+#[tokio::test]
+async fn bookings_never_read_are_still_asked_for() {
+    // the first fetch reached back less far than the account's start
+    let starts = starts_of_two_fetches(ACCEPT, from_days_ago(90), from_days_ago(400)).await;
+    assert_eq!(starts[1], compact(400));
+    // the user asks for the whole history again
+    let full = ConnectContext {
+        full_fetch: true,
+        ..from_days_ago(400)
+    };
+    let starts = starts_of_two_fetches(ACCEPT, from_days_ago(400), full).await;
+    assert_eq!(starts[1], compact(400));
+    // the bank delivered only a part (3997)
+    const PARTIAL: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:3+3997::Teilweise ausgefuehrt'";
+    let starts = starts_of_two_fetches(PARTIAL, from_days_ago(400), from_days_ago(400)).await;
+    assert_eq!(starts[1], compact(400));
+    // an account switched off: its bookings were not stored
+    let off = ConnectContext {
+        skipped_accounts: [IBAN_A.to_string()].into(),
+        ..from_days_ago(400)
+    };
+    let starts = starts_of_two_fetches(ACCEPT, off, from_days_ago(400)).await;
+    assert_eq!(starts[1], compact(400));
+    // an account that is no longer stored starts anew
+    let gone = ConnectContext {
+        since: days_ago(400),
+        ..test_ctx()
+    };
+    let starts = starts_of_two_fetches(ACCEPT, from_days_ago(400), gone).await;
+    assert_eq!(starts[1], compact(400));
+}
+
 #[test]
 fn the_period_hint_survives_the_log_scrubber_in_every_language() {
     // "TAN:" would be taken for a TAN value and blanked in the log row

@@ -217,12 +217,13 @@ impl FinTsConnector {
         ctx: &ConnectContext,
         acc: &SepaAccount,
         label: &str,
+        start: &str,
     ) -> CoreResult<(Vec<RemoteTransaction>, Option<Closing>)> {
         let format = self.st.camt_formats.first().cloned().unwrap_or_default();
         // never ask for more than the bank keeps: an older start ends in a partial reply (3997)
         // This account's own start, not the login's earliest: a dormant savings account must
         // not pull a current account's request beyond the 90 days banks serve without a TAN.
-        let since = stored_since(ctx.since_for(label), &today(), self.st.caz_storage_days);
+        let since = stored_since(start, &today(), self.st.caz_storage_days);
         let (from, to) = request_period(&since);
         let mut touchdown: Option<String> = None;
         let mut txs = Vec::new();
@@ -239,6 +240,7 @@ impl FinTsConnector {
         for _page in 0..50 {
             let seg = self.hkcaz(acc, &format, &from, &to, touchdown.as_deref());
             let r = self.request(ctx, "HKCAZ", seg).await?;
+            self.partial_statements |= r.has("3997");
             for s in r.all("HICAZ") {
                 // element 3: booked camt documents (one or more binaries)
                 for v in s.element(3) {
@@ -399,6 +401,7 @@ impl FinTsConnector {
         acc: &SepaAccount,
         label: &str,
         currency: &str,
+        start: &str,
     ) -> CoreResult<(Vec<RemoteTransaction>, Option<Closing>)> {
         let v = self.version("HKKAZ");
         let acct = if v >= 7 {
@@ -406,7 +409,7 @@ impl FinTsConnector {
         } else {
             Self::ktv(acc)
         };
-        let since = stored_since(ctx.since_for(label), &today(), self.st.kaz_storage_days);
+        let since = stored_since(start, &today(), self.st.kaz_storage_days);
         let (from, to) = request_period(&since);
         let mut touchdown: Option<String> = None;
         let mut data = Vec::<u8>::new();
