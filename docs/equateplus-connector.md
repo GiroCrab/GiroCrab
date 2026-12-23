@@ -60,7 +60,7 @@ einem festen Code im Abrufprotokoll (`sync_log`) und damit im Text von „Proble
 | `NO_PLANS`, `DUPLICATE_PLAN` | keine Programme oder ein Programm mehrfach |
 | `AMOUNT` | Zahlenwert fehlt oder ist ungültig (mit Feld) |
 | `CURRENCY` | Währung weicht von der Berichtswährung ab (mit Feld und Währung) |
-| `FIELD_CONFLICT` | gleichbedeutende Mengenfelder widersprechen sich |
+| `FIELD_CONFLICT` | gleichbedeutende Mengenfelder widersprechen sich (mit Feld) |
 | `LOCKED_WITHOUT_TOTAL` | gesperrte und Performance-Bestände ohne Gesamtmenge |
 | `PARTS_MISMATCH` | Teilmengen einer Position ergeben nicht ihre Gesamtmenge |
 | `NO_QUANTITY`, `PRICE_MISSING` | Position ohne bekanntes Mengenfeld oder ohne Kurs |
@@ -72,7 +72,7 @@ einem festen Code im Abrufprotokoll (`sync_log`) und damit im Text von „Proble
 
 Schlägt schon der Abruf im Portal fehl, steht eine feste Ursache dabei (z. B. „HTTP 500“ oder
 „nicht angemeldet“). Meldung und Protokoll enthalten nur diese festen Texte, Feldnamen aus dem
-Quelltext und Währungscodes aus drei Großbuchstaben (sonst „unbekannt“), nie Beträge, Stückzahlen,
+Quelltext und bekannte Währungscodes (sonst „unbekannt“), nie Beträge, Stückzahlen,
 Kurse, Namen, Kennungen oder andere Texte aus der Antwort.
 
 ## Dokumente (optional)

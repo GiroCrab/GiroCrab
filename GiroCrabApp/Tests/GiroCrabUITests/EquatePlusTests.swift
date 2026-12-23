@@ -21,16 +21,14 @@ final class EquatePlusTests: XCTestCase {
     }
 
     func testAPortalFailureShowsOnlyAFixedCause() {
-        func notice(_ exception: String) -> String {
-            EquatePlusFetchFailure.portalNotice(NSError(domain: "WKErrorDomain", code: 4,
-                userInfo: ["WKJavaScriptExceptionMessage": exception]))
+        let notice = EquatePlusFetchFailure.portalNotice
+        let general = notice(nil)
+        for unknown in ["", "failure:unknown", "failure:http-12", "failure:http-1234", "failure:http-500 geheim",
+                        "SyntaxError: \"HTTP 123 anmelden Programmdetails failure:http-123\" is not valid JSON"] {
+            XCTAssertEqual(notice(unknown), general)
         }
-        let general = notice("")
-        XCTAssertEqual(notice("Error: https://portal.example/?csrfpId=geheim"), general)
-        XCTAssertEqual(notice("Error: EquatePlus: Abruf fehlgeschlagen (HTTP 500). geheim"), general + " (HTTP 500)")
-        let causes = ["Bitte erneut anmelden.", "Keine vollständige Programmübersicht erhalten.", "Unvollständige Programmdetails.",
-                      "Programm ohne eindeutige Kennung.", "Keine gültigen Bestandsdaten erhalten."].map { notice("Error: EquatePlus: \($0) geheim") }
+        XCTAssertEqual(notice("failure:http-500"), general + " (HTTP 500)")
+        let causes = ["signed-out", "summary", "details", "plan-id", "response"].map { notice("failure:" + $0) }
         XCTAssertEqual(Set(causes + [general]).count, 6)
-        XCTAssertFalse(causes.contains { $0.contains("geheim") })
     }
 }

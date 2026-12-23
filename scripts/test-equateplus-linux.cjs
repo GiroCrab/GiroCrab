@@ -78,7 +78,7 @@ test('probe, holdings and documents as the Linux flow calls them', async () => {
 test('the guard refuses a page that is not signed in', async () => {
   const {runAsync} = portal();
   await assert.rejects(runAsync(linux.guard + 'return "x";'), /EquatePlus: Bitte erneut anmelden\./);
-  await assert.rejects(runAsync(linux.collect), /EquatePlus: Bitte erneut anmelden\./);
+  assert.equal(await runAsync(linux.collect), 'failure:signed-out');
 });
 
 test('the hook stays out of foreign hosts', async () => {
@@ -90,12 +90,44 @@ test('the hook stays out of foreign hosts', async () => {
 });
 
 test('a failed fetch names the reason of the core or a fixed cause, never raw text', () => {
-  const functions = qml.match(/\n    function (?:httpStatus|importNotice|portalNotice)\([\s\S]*?\n    }/g).join('');
-  const flow = vm.runInNewContext(functions + '\n({importNotice, portalNotice})', {qsTr: text => text});
-  assert.equal(flow.importNotice({kind: 'Bank', code: 'EQUATEPLUS_PRICE_MISSING', message: 'Testgrund'}), 'Testgrund');
-  assert(!flow.importNotice({kind: '', message: 'geheim'}).includes('geheim'));
-  const general = flow.portalNotice('');
-  assert.equal(flow.portalNotice('Error: https://portal.example/?csrfpId=geheim'), general);
-  assert.equal(flow.portalNotice('Abruf fehlgeschlagen (HTTP 500). geheim'), general + ' (HTTP 500)');
-  assert.equal(flow.portalNotice('Unvollständige Programmdetails. geheim'), general + ' (unvollständige Programmdetails)');
+  const {importNotice, portalNotice} = flow();
+  assert.equal(importNotice({kind: 'Bank', code: 'EQUATEPLUS_PRICE_MISSING', message: 'Testgrund'}), 'Testgrund');
+  assert(!importNotice({kind: '', message: 'geheim'}).includes('geheim'));
+  const general = portalNotice(undefined);
+  for (const unknown of ['failure:unknown', 'failure:http-1234', 'SyntaxError: "HTTP 123 anmelden failure:http-123" is not valid JSON'])
+    assert.equal(portalNotice(unknown), general);
+  assert.equal(portalNotice('failure:http-500'), general + ' (HTTP 500)');
+  assert.equal(portalNotice('failure:details'), general + ' (unvollständige Programmdetails)');
+});
+
+// The functions of the QML flow with a stand-in for AppModel; `calls` records what reaches a vault.
+function flow(result, AppModel = {}) {
+  const functions = qml.match(/\n    function (?:importNotice|portalNotice|start|endRun)\([\s\S]*?\n    }/g).join('');
+  const calls = [];
+  Object.assign(AppModel, {vaultGeneration: 1, syncLogVersion: 0, core() {}, reloadAll() {}, checkPendingAccountSelection() {},
+    parseCoreError: e => e, logSync: (...a) => calls.push(['log', ...a]),
+    coreAsync: (method, args, done, failed) => { calls.push([method]); failed({code: 'EQUATEPLUS_STORE', message: 'Testgrund'}); }});
+  const context = vm.createContext({AppModel, calls, qsTr: text => text, generation: 0, connection: {id: 7}, cancelled: {},
+    guard: '', collect: '', running: false, notice: '', progress: '', run: () => result});
+  vm.runInContext(functions, context);
+  return context;
+}
+const settle = () => new Promise(resolve => setTimeout(resolve, 5));
+
+test('a failed fetch is logged once, and never in another vault', async () => {
+  const failed = flow(Promise.resolve('failure:http-500'));
+  failed.start(); await settle();
+  assert.deepEqual(failed.calls, [['log', 7, 'Error', failed.notice, 0, 'Manual']]);
+  assert(failed.notice.endsWith('(HTTP 500)') && !failed.running);
+  const rejected = flow(Promise.resolve('{}'));
+  rejected.start(); await settle();
+  assert.deepEqual(rejected.calls, [['import_equateplus_snapshot']], 'the core logs its reason itself');
+  assert.equal(rejected.notice, 'Testgrund');
+  for (const result of ['failure:http-500', '{}']) {
+    const AppModel = {};
+    const switched = flow(Promise.resolve(result), AppModel);
+    switched.start(); AppModel.vaultGeneration++; await settle();
+    assert.deepEqual(switched.calls, [], 'neither logged nor imported');
+    assert(switched.notice !== '' && !switched.running);
+  }
 });

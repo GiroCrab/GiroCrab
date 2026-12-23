@@ -102,8 +102,10 @@ WebLoginFlow {
     return allowed() && location.pathname.startsWith(prefix) && !document.querySelector('#loginForm') && !!csrf;
   };
   const ready = () => canRequest() && authenticated;
+  // Errors of a holdings fetch carry a fixed code; \`collect\` hands over nothing else.
+  const failure = code => Object.assign(new Error(code), {failure:code});
   const get = async (path, body) => {
-    if (!canRequest()) throw new Error('EquatePlus: Bitte vollständig anmelden.');
+    if (!canRequest()) throw failure('signed-out');
     const url = new URL(prefix + 'services/' + path, location.origin);
     url.searchParams.set('csrfpId',csrf);
     if (clientId) url.searchParams.set('_cId',clientId);
@@ -118,13 +120,13 @@ WebLoginFlow {
         headers,signal:controller.signal,...(body === undefined ? {} : {body:JSON.stringify(body)})});
       if (!response.ok) {
         if ([401,403].includes(response.status)) authenticated = false;
-        const error = new Error('EquatePlus: Abruf fehlgeschlagen (HTTP ' + response.status + '). Bitte erneut anmelden.');
+        const error = failure('http-' + response.status);
         error.status = response.status;
         throw error;
       }
       const data = await response.json();
       if (!data || typeof data !== 'object' || /Error$/.test(data.$type || ''))
-        throw new Error('EquatePlus: Keine gültigen Bestandsdaten erhalten.');
+        throw failure('response');
       if (typeof data.csrfpId === 'string' && data.csrfpId) csrf = data.csrfpId;
       return data;
     } finally { clearTimeout(timeout); }
@@ -210,7 +212,8 @@ WebLoginFlow {
     },
     pdf: download,
     lastAttempts: () => String(stats.attempts),
-    collect: async () => {
+    collect: () => window.__gcEquatePlus.snapshot().catch(error => 'failure:' + (error?.failure || 'unknown')),
+    snapshot: async () => {
       const user = await get('user/get');
       let summary;
       try { summary = await get('planSummary/get',{$type:'Object'}); }
@@ -220,18 +223,18 @@ WebLoginFlow {
       }
       if (!Array.isArray(summary.entries) || !summary.entries.length) summary = await get('planSummary/get');
       if (!Array.isArray(summary.entries) || !summary.entries.length || summary.entries.length > 500)
-        throw new Error('EquatePlus: Keine vollständige Programmübersicht erhalten.');
+        throw failure('summary');
       const plans = [], seen = new Set();
       for (const plan of summary.entries) {
         if (!['string','number'].includes(typeof plan.id) || !String(plan.id) || seen.has(String(plan.id)))
-          throw new Error('EquatePlus: Programm ohne eindeutige Kennung.');
+          throw failure('plan-id');
         seen.add(String(plan.id));
         const details = await get('planDetails/get',{$type:'EntityIdentifier',id:plan.id});
-        if (!Array.isArray(details.entries)) throw new Error('EquatePlus: Unvollständige Programmdetails.');
+        if (!Array.isArray(details.entries)) throw failure('details');
         const module = plan.planModuleId;
         if (!['string','number'].includes(typeof module) || !String(module).trim() ||
             !['string','number'].includes(typeof details.planModuleId) || String(module) !== String(details.planModuleId))
-          throw new Error('EquatePlus: Programm ohne bestätigte dauerhafte Kennung.');
+          throw failure('plan-id');
         plans.push({id:plan.id,moduleId:module,name:clean(plan.name),details:clean(details)});
       }
       const now = new Date();
@@ -244,7 +247,7 @@ WebLoginFlow {
     readonly property string guard: `if (location.protocol !== 'https:' || !['www.equateplus.com','www.emea.equateplus.com','www.na.equateplus.com'].includes(location.hostname)
     || !window.__gcEquatePlus?.ready()) throw new Error('EquatePlus: Bitte erneut anmelden.');
 `
-    readonly property string collect: `if (!window.__gcEquatePlus?.ready()) throw new Error('EquatePlus: Bitte erneut anmelden.'); return await window.__gcEquatePlus.collect();`
+    readonly property string collect: `if (!window.__gcEquatePlus?.ready()) return 'failure:signed-out'; return await window.__gcEquatePlus.collect();`
     // END generated
 
     /// EquatePlusWebSheet.task: the session is checked every second (the page script throttles
@@ -294,15 +297,18 @@ WebLoginFlow {
         return error && String(error.code || "").startsWith("EQUATEPLUS_") ? error.message
             : qsTr("EquatePlus: Die gelieferten Bestandsdaten konnten nicht verarbeitet werden. Die bisherigen Bestände bleiben erhalten.")
     }
-    /// EquatePlusFetchFailure.portalNotice: the page script's message only selects a fixed cause.
-    function portalNotice(message) {
-        message = message || ""
-        const cause = httpStatus(message)
-            || (message.indexOf("anmelden") >= 0 ? qsTr("nicht angemeldet")
-            : message.indexOf("Programmübersicht") >= 0 ? qsTr("keine vollständige Programmübersicht")
-            : message.indexOf("Programmdetails") >= 0 ? qsTr("unvollständige Programmdetails")
-            : message.indexOf("Kennung") >= 0 ? qsTr("Programm ohne eindeutige Kennung")
-            : message.indexOf("gültigen Bestandsdaten") >= 0 ? qsTr("ungültige Antwort") : "")
+    /// EquatePlusFetchFailure.portalNotice: the page script's code ("failure:http-500"). Anything
+    /// else gets the general text; exception texts are never read.
+    function portalNotice(failure) {
+        const http = /^failure:http-([0-9]{3})$/.exec(failure || "")
+        const causes = {
+            "failure:signed-out": qsTr("nicht angemeldet"),
+            "failure:summary": qsTr("keine vollständige Programmübersicht"),
+            "failure:details": qsTr("unvollständige Programmdetails"),
+            "failure:plan-id": qsTr("Programm ohne eindeutige Kennung"),
+            "failure:response": qsTr("ungültige Antwort")
+        }
+        const cause = http ? "HTTP " + http[1] : causes[failure] || ""
         return qsTr("EquatePlus: Der Datenabruf ist fehlgeschlagen. Bitte erneut versuchen.") + (cause ? " (" + cause + ")" : "")
     }
 
@@ -338,10 +344,13 @@ WebLoginFlow {
         // the app-side steps after an import hold AppModel directly: the sheet may release this
         // flow while the import runs, the stored data must still reach the views
         const app = AppModel
+        const vault = app.vaultGeneration
         const refresh = () => { try { app.core("checkpoint") } catch (e) {} app.reloadAll(); app.checkPendingAccountSelection() }
         let stage = "portal"
-        run(guard + collect, {}, gen)
+        run("try {\n" + guard + "\n} catch (e) { return 'failure:signed-out'; }\n" + collect, {}, gen)
             .then(snapshot => {
+                // the login belongs to the vault it was started in (own data ↔ demo)
+                if (snapshot.startsWith("failure:") || vault !== app.vaultGeneration) throw { failure: snapshot }
                 stage = "import"
                 const args = { connection_id: id, snapshot_json: snapshot }
                 return new Promise((resolve, reject) => {
@@ -365,12 +374,11 @@ WebLoginFlow {
                 if (gen !== generation) return
                 endRun()
                 if (e !== cancelled) {
-                    // never the raw error: it can include token-bearing URLs
                     if (stage === "import") {
                         notice = importNotice(e)
                     } else {
-                        notice = portalNotice(e && e.message)
-                        app.logSync(id, "Error", notice, 0, "Manual")
+                        notice = portalNotice(e && e.failure)
+                        if (vault === app.vaultGeneration) app.logSync(id, "Error", notice, 0, "Manual")
                     }
                 }
             })

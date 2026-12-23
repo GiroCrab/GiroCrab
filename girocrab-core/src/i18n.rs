@@ -548,9 +548,7 @@ fn english(de: &str) -> Option<&'static str> {
         "EquatePlus: {0} Die bisherigen Bestände bleiben erhalten." => {
             "EquatePlus: {0} Existing holdings are kept."
         }
-        "EquatePlus: Die Bestände konnten nicht gespeichert werden." => {
-            "EquatePlus: The holdings could not be stored."
-        }
+        "Die Bestände konnten nicht gespeichert werden." => "The holdings could not be stored.",
         "Unbekannter Aufbau der Antwort (Feld {0})." => {
             "Unknown structure of the response (field {0})."
         }

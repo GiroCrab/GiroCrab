@@ -22,14 +22,17 @@ fn invalid() -> CoreError {
 }
 /// Why a snapshot was turned down. The text reaches the Abrufprotokoll and public bug reports, so
 /// a reason carries only field names spelled out in this file; the one value taken from the
-/// response is a currency, and [`Rejection::parts`] lets nothing but a three-letter code through.
+/// response is a currency, and [`Rejection::parts`] lets nothing but a known code through.
 #[derive(Debug, PartialEq)]
 enum Rejection {
     Layout(&'static str),
     NoPlans,
     DuplicatePlan,
     Amount(&'static str),
-    Currency { field: &'static str, found: String },
+    Currency {
+        field: &'static str,
+        found: String,
+    },
     FieldConflict(&'static str),
     LockedWithoutTotal,
     PartsMismatch,
@@ -39,6 +42,8 @@ enum Rejection {
     TotalMissing,
     TotalQuantity(&'static str),
     TotalValue(&'static str),
+    /// Accepted, but the vault could not store it; the original error stays out.
+    Store,
 }
 
 impl Rejection {
@@ -62,7 +67,8 @@ impl Rejection {
                 trf("Zahlenwert fehlt oder ist ungültig (Feld {0}).", &[field]),
             ),
             Self::Currency { field, found } => {
-                let found = if is_currency(found) {
+                let mut known = super::document_matching::CURRENCIES.split('|');
+                let found = if is_currency(found) && known.any(|c| c == found) {
                     found
                 } else {
                     tr("unbekannt")
@@ -121,6 +127,10 @@ impl Rejection {
                     &[kind],
                 ),
             ),
+            Self::Store => (
+                "EQUATEPLUS_STORE",
+                tr("Die Bestände konnten nicht gespeichert werden.").into(),
+            ),
         }
     }
 }
@@ -135,19 +145,6 @@ impl From<Rejection> for CoreError {
                 &[&text],
             ),
         }
-    }
-}
-
-/// What the Abrufprotokoll records about a failed import: only this connector's fixed texts.
-fn log_message(error: &CoreError) -> String {
-    match error {
-        CoreError::Bank { code, message } if code.starts_with("EQUATEPLUS_") => {
-            format!("{code}: {message}")
-        }
-        _ => format!(
-            "EQUATEPLUS_STORE: {}",
-            tr("EquatePlus: Die Bestände konnten nicht gespeichert werden.")
-        ),
     }
 }
 
@@ -204,20 +201,21 @@ fn cents(n: f64, field: &'static str) -> CoreResult<i64> {
 /// be added to their components; ambiguous combinations fail before storage.
 fn quantities(v: &Value, can_trade: Option<bool>) -> CoreResult<Vec<(f64, &'static str)>> {
     let first = |keys: &[&'static str]| -> CoreResult<Option<f64>> {
-        let values: Vec<f64> = keys
+        let values: Vec<(&'static str, f64)> = keys
             .iter()
             .filter(|k| !v[**k]["amount"].is_null())
             .map(|k| {
                 v[*k]["amount"]
                     .as_f64()
                     .filter(|n| n.is_finite() && n.abs() < 1e10)
+                    .map(|n| (*k, n))
                     .ok_or_else(|| Rejection::Amount(k).into())
             })
             .collect::<CoreResult<_>>()?;
-        if values.windows(2).any(|w| (w[0] - w[1]).abs() > 1e-8) {
-            return Err(Rejection::FieldConflict(keys[0]).into());
+        if let Some(w) = values.windows(2).find(|w| (w[0].1 - w[1].1).abs() > 1e-8) {
+            return Err(Rejection::FieldConflict(w[0].0).into());
         }
-        Ok(values.first().copied())
+        Ok(values.first().map(|(_, n)| *n))
     };
     let available = first(&["QUANTITY", "AVAIL_QTY", "AVAILABLE_UNITS"])?;
     let locked = first(&["LOCKED_QTY"])?;
@@ -628,15 +626,20 @@ impl Vault {
             return Err(invalid());
         }
         crate::banking_gate::check_connector("equateplus")?;
-        let result = snapshot(&snapshot_json).and_then(|data| {
-            super::store_fetch(&self, ConnectorKind::EquatePlus, connection_id, data)
-        });
-        if let Err(error) = &result {
+        let result = snapshot(&snapshot_json)
+            .and_then(|data| {
+                super::store_fetch(&self, ConnectorKind::EquatePlus, connection_id, data)
+            })
+            .map_err(|error| match error {
+                CoreError::Bank { ref code, .. } if code.starts_with("EQUATEPLUS_") => error,
+                _ => Rejection::Store.into(),
+            });
+        if let Err(CoreError::Bank { code, message }) = &result {
             let _ = self.log_sync(
                 Some(connection_id),
                 SyncLogSource::Manual,
                 SyncLogOutcome::Error,
-                log_message(error),
+                format!("{code}: {message}"),
                 0,
             );
         }
@@ -1694,6 +1697,11 @@ mod tests {
                 "QUANTITY",
             ),
             (
+                |v| *row(v) = json!({"AVAIL_QTY":{"amount":2.5},"AVAILABLE_UNITS":{"amount":2.0}}),
+                "FIELD_CONFLICT",
+                "Feld AVAIL_QTY",
+            ),
+            (
                 |v| row(v)["LOCKED_PERF_QTY"] = json!({"amount":1.0}),
                 "LOCKED_WITHOUT_TOTAL",
                 "Performance",
@@ -1783,8 +1791,8 @@ mod tests {
         let mut kind = base.clone();
         kind["plans"][0]["details"]["totals"][0]["type"] = json!("Geheimsumme");
         let mut logged = vec![import(&total), import(&kind)];
-        // only three capital letters pass as a currency
-        for unit in ["Geheimwährung", "usd", "US1", "ÄB", "USD 7.125"] {
+        // only known currency codes pass
+        for unit in ["GHM", "Geheimwährung", "usd", "US1", "ÄB", "USD 7.125"] {
             let mut v = base.clone();
             v["plans"][0]["details"]["entries"][0]["entries"][0]["marketPrice"]["unit"]["code"] =
                 json!(unit);
@@ -1796,8 +1804,17 @@ mod tests {
             assert!(!message.to_lowercase().contains("geheim"), "{message}");
             assert!(!message.contains(|c: char| c.is_ascii_digit()), "{message}");
         }
-        // an error from storing is logged by a fixed text, never by its own
-        let other = log_message(&CoreError::invalid("Geheimplan 7.125"));
-        assert!(other.starts_with("EQUATEPLUS_STORE: ") && !other.contains("Geheim"));
+        // an error from storing is shown and logged by a fixed text, never by its own
+        vault
+            .db()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER t BEFORE INSERT ON holdings
+                 BEGIN SELECT RAISE(ABORT, 'Geheimfehler 7.125'); END;",
+            )
+            .unwrap();
+        let message = import(&base);
+        assert!(message.starts_with("EQUATEPLUS_STORE: "), "{message}");
+        assert!(!message.contains("Geheim"), "{message}");
     }
 }

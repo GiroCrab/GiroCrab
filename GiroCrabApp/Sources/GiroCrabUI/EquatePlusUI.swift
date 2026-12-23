@@ -74,8 +74,10 @@ enum EquatePlusScripts {
         return allowed() && location.pathname.startsWith(prefix) && !document.querySelector('#loginForm') && !!csrf;
       };
       const ready = () => canRequest() && authenticated;
+      // Errors of a holdings fetch carry a fixed code; `collect` hands over nothing else.
+      const failure = code => Object.assign(new Error(code), {failure:code});
       const get = async (path, body) => {
-        if (!canRequest()) throw new Error('EquatePlus: Bitte vollständig anmelden.');
+        if (!canRequest()) throw failure('signed-out');
         const url = new URL(prefix + 'services/' + path, location.origin);
         url.searchParams.set('csrfpId',csrf);
         if (clientId) url.searchParams.set('_cId',clientId);
@@ -90,13 +92,13 @@ enum EquatePlusScripts {
             headers,signal:controller.signal,...(body === undefined ? {} : {body:JSON.stringify(body)})});
           if (!response.ok) {
             if ([401,403].includes(response.status)) authenticated = false;
-            const error = new Error('EquatePlus: Abruf fehlgeschlagen (HTTP ' + response.status + '). Bitte erneut anmelden.');
+            const error = failure('http-' + response.status);
             error.status = response.status;
             throw error;
           }
           const data = await response.json();
           if (!data || typeof data !== 'object' || /Error$/.test(data.$type || ''))
-            throw new Error('EquatePlus: Keine gültigen Bestandsdaten erhalten.');
+            throw failure('response');
           if (typeof data.csrfpId === 'string' && data.csrfpId) csrf = data.csrfpId;
           return data;
         } finally { clearTimeout(timeout); }
@@ -182,7 +184,8 @@ enum EquatePlusScripts {
         },
         pdf: download,
         lastAttempts: () => String(stats.attempts),
-        collect: async () => {
+        collect: () => window.__gcEquatePlus.snapshot().catch(error => 'failure:' + (error?.failure || 'unknown')),
+        snapshot: async () => {
           const user = await get('user/get');
           let summary;
           try { summary = await get('planSummary/get',{$type:'Object'}); }
@@ -192,18 +195,18 @@ enum EquatePlusScripts {
           }
           if (!Array.isArray(summary.entries) || !summary.entries.length) summary = await get('planSummary/get');
           if (!Array.isArray(summary.entries) || !summary.entries.length || summary.entries.length > 500)
-            throw new Error('EquatePlus: Keine vollständige Programmübersicht erhalten.');
+            throw failure('summary');
           const plans = [], seen = new Set();
           for (const plan of summary.entries) {
             if (!['string','number'].includes(typeof plan.id) || !String(plan.id) || seen.has(String(plan.id)))
-              throw new Error('EquatePlus: Programm ohne eindeutige Kennung.');
+              throw failure('plan-id');
             seen.add(String(plan.id));
             const details = await get('planDetails/get',{$type:'EntityIdentifier',id:plan.id});
-            if (!Array.isArray(details.entries)) throw new Error('EquatePlus: Unvollständige Programmdetails.');
+            if (!Array.isArray(details.entries)) throw failure('details');
             const module = plan.planModuleId;
             if (!['string','number'].includes(typeof module) || !String(module).trim() ||
                 !['string','number'].includes(typeof details.planModuleId) || String(module) !== String(details.planModuleId))
-              throw new Error('EquatePlus: Programm ohne bestätigte dauerhafte Kennung.');
+              throw failure('plan-id');
             plans.push({id:plan.id,moduleId:module,name:clean(plan.name),details:clean(details)});
           }
           const now = new Date();
@@ -280,13 +283,17 @@ struct EquatePlusWebSheet: View {
             guard let pin = model.pinVault() else { running = false; return }
             let connectionId = connection.id
             var stage = "portal"
+            var failure: String?
             do {
                 try Task.checkCancellation()
                 let result = try await browser.webView.callAsyncJavaScript(
-                    "if (!window.__gcEquatePlus?.ready()) throw new Error('EquatePlus: Bitte erneut anmelden.'); return await window.__gcEquatePlus.collect();",
+                    "if (!window.__gcEquatePlus?.ready()) return 'failure:signed-out'; return await window.__gcEquatePlus.collect();",
                     arguments: [:], in: nil, contentWorld: .page)
                 try Task.checkCancellation()
-                guard let snapshot = result as? String else { throw EquatePlusError.unreadable }
+                guard let snapshot = result as? String, !snapshot.hasPrefix("failure:") else {
+                    failure = result as? String
+                    throw EquatePlusError.unreadable
+                }
                 stage = "import"
                 let summary = try await pin.run { try $0.importEquateplusSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
                 model.toast = String(localized: "EquatePlus: \(summary.accountsUpdated) Programme aktualisiert.")
@@ -298,7 +305,7 @@ struct EquatePlusWebSheet: View {
                     // the core logged its reason itself
                     model.syncLogVersion &+= 1
                 } else if !Task.isCancelled {
-                    let message = EquatePlusFetchFailure.portalNotice(error)
+                    let message = EquatePlusFetchFailure.portalNotice(failure)
                     notice = message
                     if model.isCurrent(pin) {
                         model.logSync(connectionID: connectionId, source: .manual, outcome: .error, message: message)
@@ -412,18 +419,18 @@ enum EquatePlusFetchFailure {
         return String(localized: "EquatePlus: Die gelieferten Bestandsdaten konnten nicht verarbeitet werden. Die bisherigen Bestände bleiben erhalten.")
     }
 
-    /// Never WebKit's raw error (it can include token-bearing URLs): the page script's message
-    /// only selects a fixed cause.
-    static func portalNotice(_ error: Error) -> String {
-        let exception = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String ?? ""
-        let cause: String? = if let status = exception.range(of: "HTTP [0-9]{3}", options: .regularExpression) {
-            String(exception[status])
-        } else if exception.contains("anmelden") { String(localized: "nicht angemeldet")
-        } else if exception.contains("Programmübersicht") { String(localized: "keine vollständige Programmübersicht")
-        } else if exception.contains("Programmdetails") { String(localized: "unvollständige Programmdetails")
-        } else if exception.contains("Kennung") { String(localized: "Programm ohne eindeutige Kennung")
-        } else if exception.contains("gültigen Bestandsdaten") { String(localized: "ungültige Antwort")
-        } else { nil }
+    /// `failure` is the page script's code ("failure:http-500"). Anything else gets the general
+    /// text; exception texts are never read (they can quote the response or token-bearing URLs).
+    static func portalNotice(_ failure: String?) -> String {
+        let cause: String? = switch failure {
+        case "failure:signed-out": String(localized: "nicht angemeldet")
+        case "failure:summary": String(localized: "keine vollständige Programmübersicht")
+        case "failure:details": String(localized: "unvollständige Programmdetails")
+        case "failure:plan-id": String(localized: "Programm ohne eindeutige Kennung")
+        case "failure:response": String(localized: "ungültige Antwort")
+        case let code? where code.range(of: "\\Afailure:http-[0-9]{3}\\z", options: .regularExpression) != nil: "HTTP \(code.suffix(3))"
+        default: nil
+        }
         return String(localized: "EquatePlus: Der Datenabruf ist fehlgeschlagen. Bitte erneut versuchen.") + (cause.map { " (\($0))" } ?? "")
     }
 }
