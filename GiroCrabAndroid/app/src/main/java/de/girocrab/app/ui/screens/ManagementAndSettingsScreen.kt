@@ -860,7 +860,7 @@ fun CategoryManagerDialog(
     var parentMenuOpen by remember { mutableStateOf(false) }
     var roleFor by remember { mutableStateOf<Category?>(null) }
     val roots = state.data.categories.filter { it.parentId == null }
-    val selectedParentLabel = parent?.let { id -> roots.firstOrNull { it.id == id }?.name } ?: "Oberste Ebene"
+    val selectedParentLabel = if (parent == null) "Oberste Ebene" else roots.firstOrNull { it.id == parent }?.name ?: "Gelöschte Kategorie"
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -916,6 +916,7 @@ fun CategoryManagerDialog(
                         // Nur die Geschwister: der Parent bleibt beim Tauschen unverändert (#4.6a).
                         val siblings = state.data.categories.filter { it.parentId == c.parentId }.map { it.id }
                         val siblingIndex = siblings.indexOf(c.id)
+                        Column(Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -950,10 +951,14 @@ fun CategoryManagerDialog(
                                 ) { Text("Rolle") }
                             }
                             IconButton(
-                                onClick = { onDelete(c.id) },
+                                onClick = {
+                                    onDelete(c.id)
+                                    if (parent == c.id) parent = null
+                                },
                             ) { Icon(Icons.Default.Delete, "Löschen", modifier = Modifier.size(18.dp)) }
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        }
                     }
                 }
             }
