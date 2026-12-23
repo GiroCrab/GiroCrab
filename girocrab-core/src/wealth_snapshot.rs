@@ -673,71 +673,7 @@ mod tests {
     };
     use crate::loans::LoanSetup;
     use crate::models::ConnectorKind;
-
-    fn open(name: &str) -> (crate::test_support::TempDir, std::sync::Arc<Vault>) {
-        let dir = crate::test_support::TempDir::new(name);
-        let v = Vault::open(
-            dir.join("v.db").to_string_lossy().to_string(),
-            vec![9u8; 32],
-        )
-        .unwrap();
-        (dir, v)
-    }
-
-    fn day_ago(n: i64) -> String {
-        crate::dates::iso(crate::dates::today() - crate::dates::days(n))
-    }
-
-    fn insert_account(
-        v: &Vault,
-        name: &str,
-        kind: AccountKind,
-        currency: &str,
-        balance: i64,
-        balance_date: &str,
-        connection_id: Option<i64>,
-    ) -> i64 {
-        let db = v.db().unwrap();
-        let gid = Vault::ensure_group(&db, "G", "building.columns", 0).unwrap();
-        db.execute(
-            "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind, currency, balance_cents, balance_date)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                connection_id,
-                gid,
-                uuid::Uuid::new_v4().to_string(),
-                name,
-                kind.as_str(),
-                currency,
-                balance,
-                balance_date
-            ],
-        )
-        .unwrap();
-        db.last_insert_rowid()
-    }
-
-    fn insert_tx(
-        v: &Vault,
-        account_id: i64,
-        date: &str,
-        amount: i64,
-        currency: &str,
-        pending: bool,
-    ) {
-        let db = v.db().unwrap();
-        let ext = if pending {
-            format!("pending-{}", uuid::Uuid::new_v4())
-        } else {
-            uuid::Uuid::new_v4().to_string()
-        };
-        db.execute(
-            "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents, currency, booking_text)
-             VALUES (?1, ?2, ?3, ?3, ?4, ?5, 'test')",
-            params![account_id, ext, date, amount, currency],
-        )
-        .unwrap();
-    }
+    use crate::test_support::{day_ago, insert_account, insert_tx, open};
 
     #[test]
     fn cash_and_liabilities_match_balance_history_to_the_exact_cent() {

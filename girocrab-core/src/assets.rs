@@ -768,6 +768,41 @@ pub(crate) fn value_series(
     value_series_of(conn, account_ids, None, start, end, apply_archive_cutoff)
 }
 
+/// [`value_series`] of single items (`item_ids`) in the Sachwerte accounts among `account_ids`,
+/// with the same archive rule (`Vault::asset_items_history`, #3728).
+pub(crate) fn item_value_series(
+    conn: &Connection,
+    account_ids: &[i64],
+    item_ids: &[i64],
+    start: Date,
+    end: Date,
+    apply_archive_cutoff: bool,
+) -> CoreResult<Option<Vec<i64>>> {
+    let items: HashSet<i64> = item_ids.iter().copied().collect();
+    value_series_of(
+        conn,
+        account_ids,
+        Some(&items),
+        start,
+        end,
+        apply_archive_cutoff,
+    )
+}
+
+/// The first purchase date of the live items among `item_ids` in the accounts `account_ids`
+/// (`days == 0` of the histories).
+pub(crate) fn items_first_day(
+    conn: &Connection,
+    account_ids: &[i64],
+    item_ids: &[i64],
+) -> CoreResult<Option<Date>> {
+    Ok(load_items(conn, None, None)?
+        .iter()
+        .filter(|i| account_ids.contains(&i.account_id) && item_ids.contains(&i.id))
+        .filter_map(|i| parse_iso(&i.purchase_date))
+        .min())
+}
+
 /// [`value_series`] over all items (`None`) or only `item_ids`.
 fn value_series_of(
     conn: &Connection,
