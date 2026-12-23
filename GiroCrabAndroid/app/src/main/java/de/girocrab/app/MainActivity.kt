@@ -625,6 +625,13 @@ fun GiroCrabRoot(
         }
     }
 
+    // Ein abgebrochener oder fertiger Entwurf darf beim nächsten Öffnen keine Vorzeichenwahl
+    // des vorigen Laufs wiederherstellen. Der Effekt läuft nach dem Dispose des Providers —
+    // ein Background-Lock lässt `manualBooking` stehen und behält den Entwurf damit.
+    LaunchedEffect(manualBooking) {
+        if (manualBooking == null) manualBookingStateHolder.removeState("manual-booking")
+    }
+
     // ModalBottomSheet opens its own window, which would draw ABOVE the lock overlay — gate it
     // like the AlertDialogs; `detail` stays set, so the sheet returns right after the unlock.
     if (!locked) {

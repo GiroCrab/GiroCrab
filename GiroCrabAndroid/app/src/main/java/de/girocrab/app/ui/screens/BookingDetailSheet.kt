@@ -51,6 +51,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
@@ -136,13 +137,21 @@ fun BookingDetailSheet(
     val ctx = LocalContext.current
     val masked = state.privacyMode
     val account = state.data.accounts.firstOrNull { it.id == booking.accountId }
-    val sepa = remember(booking.purpose) { parseSepaFields(booking.purpose) }
+    // Nach einem Speichern liegt der aktuelle Wert im State, nicht mehr im Ursprungsobjekt.
+    val currentBooking = state.data.bookings.firstOrNull { it.id == booking.id } ?: booking
+    val sepa = remember(currentBooking.purpose) { parseSepaFields(currentBooking.purpose) }
     // #3148: eine Kategorie auf einer Splitbuchung entfernt die Teile. Erst nachfragen.
     var pendingSplitCategory by remember(booking.id) { mutableStateOf<PendingSplitCategory?>(null) }
     // 4.5a: Gegenpartei/Verwendungszweck korrigieren (iOS `TextEditButton`).
     var textEditing by remember(booking.id) { mutableStateOf(false) }
-    var draftCounterparty by remember(booking.id) { mutableStateOf(booking.counterparty) }
-    var draftPurpose by remember(booking.id) { mutableStateOf(booking.purpose) }
+    var draftCounterparty by remember(booking.id) { mutableStateOf(currentBooking.counterparty) }
+    var draftPurpose by remember(booking.id) { mutableStateOf(currentBooking.purpose) }
+    LaunchedEffect(currentBooking.counterparty, currentBooking.purpose) {
+        if (!textEditing) {
+            draftCounterparty = currentBooking.counterparty
+            draftPurpose = currentBooking.purpose
+        }
+    }
     // 4.5b: Bearbeiten/Löschen nur für Offline-Konten, nicht archiviert (iOS `isManuallyEditable`).
     var confirmDelete by remember(booking.id) { mutableStateOf(false) }
     val manuallyEditable = vm.isManuallyEditable(booking)
@@ -328,8 +337,8 @@ fun BookingDetailSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     IconButton(onClick = {
-                        draftCounterparty = booking.counterparty
-                        draftPurpose = booking.purpose
+                        draftCounterparty = currentBooking.counterparty
+                        draftPurpose = currentBooking.purpose
                         textEditing = true
                     }) {
                         Icon(Icons.Filled.Edit, contentDescription = "Text bearbeiten")

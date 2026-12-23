@@ -1558,14 +1558,7 @@ class AppViewModel(
                         // own data must not land under the demo banner.
                         _state.update { if (it.vaultState == VaultState.Own) it.copy(data = snapshot) else it }
                         pruneSelection()
-                        // Die Auswertung liest aus dem Kern (3.4): nach einem Write ist sie alt und
-                        // muss neu geladen werden (# CodeRabbit #3189 review).
-                        if (_state.value.analyticsCashflow.isNotEmpty() && _state.value.vaultState == VaultState.Own) {
-                            reloadAnalytics(_state.value.analyticsMonths)
-                        }
-                        reloadFlowTotals()
-                        reloadSplitShownCents()
-                        reloadCategorySuggestions()
+                        refreshDependentReads()
                         WriteOutcome.Written
                     },
                     onFailure = { e ->
@@ -1582,13 +1575,17 @@ class AppViewModel(
                                 val refreshed = withContext(Dispatchers.IO) {
                                     runCatching { vault.snapshot() }.getOrNull()
                                 }
-                                if (refreshed != null && !cleared && ownVault === vault) {
+                                // Der Tresor wurde während des Reloads gesperrt oder ersetzt:
+                                // weder Snapshot noch Fehler gehören in den neuen Zustand.
+                                if (cleared || ownVault !== vault) return@withLock WriteOutcome.Dropped
+                                if (refreshed != null) {
                                     ownSnapshot = refreshed
                                     _state.update { st ->
                                         if (st.vaultState == VaultState.Own) {
                                             st.copy(data = refreshed, error = errorText(what, e))
                                         } else st.copy(error = errorText(what, e))
                                     }
+                                    refreshDependentReads()
                                 } else {
                                     _state.update { it.copy(error = errorText(what, e)) }
                                 }
@@ -1605,6 +1602,16 @@ class AppViewModel(
                 if (!cleared) _state.update { it.copy(saving = false) }
             }
         }
+
+    /** Die Auswertung liest aus dem Kern (3.4): nach einem Write ist sie alt und muss neu geladen werden (# CodeRabbit #3189 review). */
+    private fun refreshDependentReads() {
+        if (_state.value.analyticsCashflow.isNotEmpty() && _state.value.vaultState == VaultState.Own) {
+            reloadAnalytics(_state.value.analyticsMonths)
+        }
+        reloadFlowTotals()
+        reloadSplitShownCents()
+        reloadCategorySuggestions()
+    }
 
     /** What became of one core write, so a caller can tell "saved, list stale" from "not saved". */
     private enum class WriteOutcome {

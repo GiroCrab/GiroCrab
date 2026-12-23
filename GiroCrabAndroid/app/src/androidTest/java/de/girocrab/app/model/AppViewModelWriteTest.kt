@@ -104,6 +104,7 @@ class AppViewModelWriteTest {
         private val answer: (String) -> VaultSnapshot = { VaultSnapshot() },
         private val failOn: String? = null,
         private val beforeWriteBackup: () -> Unit = {},
+        private val beforeReload: () -> Unit = {},
     ) : OwnVault {
         val calls = mutableListOf<String>()
         /** selection_flow is a read on the IO dispatcher; keep it out of write-only assertions. */
@@ -184,6 +185,7 @@ class AppViewModelWriteTest {
 
         override fun snapshot(): VaultSnapshot {
             reloads++
+            beforeReload()
             return stored
         }
 
@@ -2694,6 +2696,67 @@ class AppViewModelWriteTest {
                     it.startsWith("setAccountIban") || it.startsWith("setAccountIncludeInTotal")
             },
         )
+    }
+
+    /** # CodeRabbit #3607: nach einer Teilschreib-Erholung müssen die abhängigen Summen neu gelesen werden. */
+    @Test
+    fun aRecoveredPartialAccountWriteRefreshesTheDependentTotals() {
+        val account = Account(
+            id = "42", groupId = "1", bankName = "Bank", name = "Giro",
+            iban = "DE00", kind = AccountKind.Giro, balanceCents = 0,
+            holder = "Hans", includeInTotal = true,
+        )
+        val vm = AppViewModel()
+        val vault = RecordingVault(
+            answer = { call ->
+                VaultSnapshot(accounts = listOf(account.copy(name = if (call.startsWith("renameAccount")) "Giro neu" else account.name)))
+            },
+            failOn = "setAccountIncludeInTotal",
+        ).apply { flowResult = FlowTotals(incomeCents = 250_00, expenseCents = 40_00) }
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account)), vault)
+
+        val wanted = "selectionFlow([42], null, null)"
+        val deadline = System.currentTimeMillis() + 5_000
+        while (!vault.flowCalls.contains(wanted) && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertTrue("the initial flow read must have finished", vault.flowCalls.contains(wanted))
+        val callsBefore = vault.flowCalls.size
+
+        vm.saveAccountDetails(account, "Giro neu", account.holder, "DE00", false)
+        await(vm)
+
+        assertEquals("the committed rename is recovered", "Giro neu", vm.state.value.data.accounts.single().name)
+        assertTrue(
+            "the original failure stays visible",
+            vm.state.value.error!!.contains("Kontodaten speichern fehlgeschlagen"),
+        )
+        while (vault.flowCalls.size <= callsBefore && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertTrue("the recovery must refresh the dependent totals", vault.flowCalls.size > callsBefore)
+        while (vm.state.value.flowTotals != vault.flowResult && System.currentTimeMillis() < deadline) Thread.sleep(10)
+        assertEquals(FlowTotals(incomeCents = 250_00, expenseCents = 40_00), vm.state.value.flowTotals)
+    }
+
+    /** # CodeRabbit #3607: ein Tresorwechsel während der Erholung verwirft auch den alten Fehler. */
+    @Test
+    fun aVaultLockDuringRecoveryDropsTheOldWritesError() {
+        val account = Account(
+            id = "42", groupId = "1", bankName = "Bank", name = "Giro",
+            iban = "DE00", kind = AccountKind.Giro, balanceCents = 0,
+            holder = "Hans", includeInTotal = true,
+        )
+        val vm = AppViewModel()
+        val vault = RecordingVault(
+            answer = { VaultSnapshot(accounts = listOf(account)) },
+            failOn = "renameAccount",
+            beforeReload = { vm.lock() },
+        )
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(account)), vault)
+
+        vm.saveAccountDetails(account, "Giro neu", account.holder, "DE00", false)
+        await(vm)
+
+        assertEquals(VaultState.Locked, vm.state.value.vaultState)
+        assertNull("the old vault's error must not reach the new state", vm.state.value.error)
+        assertFalse(vm.state.value.saving)
     }
 
     /** 4.2: die Demo schreibt nicht in den Kern, sondern ändert nur ihren Snapshot. */
