@@ -368,7 +368,6 @@ class VaultSnapshotMapperTest {
         expenseCents = 0,
         consumptionCents = 0,
         investmentCents = 0,
-        perkCents = 0,
         flow = CoreFlow(consumptionCents = 0, investedCents = 0, incomeCents = 0),
     )
 
