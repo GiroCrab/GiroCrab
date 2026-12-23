@@ -490,7 +490,9 @@ fn wealth_history(vault: &Vault, accounts: &[Account], tangible: &[i64]) -> weal
         counted.iter().filter(|a| keep(a)).map(|a| a.id).collect()
     };
     let is_tangible = |a: &Account| tangible.contains(&a.id);
-    let cash = ids(&|a| a.kind != AccountKind::Brokerage && !is_tangible(a));
+    let is_debt = |a: &Account| matches!(a.kind, AccountKind::Loan | AccountKind::CreditCard);
+    let cash = ids(&|a| a.kind != AccountKind::Brokerage && !is_debt(a) && !is_tangible(a));
+    let liabilities = ids(&|a| is_debt(a));
     let depots = ids(&|a| a.kind == AccountKind::Brokerage && !is_tangible(a));
     let items: Vec<i64> = vault
         .list_all_asset_items()
@@ -500,11 +502,23 @@ fn wealth_history(vault: &Vault, accounts: &[Account], tangible: &[i64]) -> weal
         .map(|i| i.id)
         .collect();
     let days = depot_chart::MAX_DAYS;
-    // Cash and liabilities share the list: the core takes cards and loans as liabilities.
     let all = vault
-        .wealth_history(cash.clone(), depots, items, cash, days)
+        .wealth_history(
+            cash.clone(),
+            depots.clone(),
+            items.clone(),
+            liabilities,
+            days,
+        )
         .unwrap_or_default();
-    wealth_chart::History::from_core(all)
+    let cash_series = vault
+        .balance_history_aggregate(cash, days)
+        .unwrap_or_default();
+    let securities = vault
+        .depot_value_history_aggregate(depots, days)
+        .unwrap_or_default();
+    let tangibles = vault.asset_items_history(items, days).unwrap_or_default();
+    wealth_chart::History::from_core(all, cash_series, securities, tangibles)
 }
 
 fn load(

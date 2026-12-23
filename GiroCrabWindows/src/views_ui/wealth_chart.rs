@@ -5,7 +5,7 @@
 use std::fmt::Write;
 use std::sync::Mutex;
 
-use girocrab_core::WealthHistoryPoint;
+use girocrab_core::{DailyBalance, DepotValuePoint, WealthHistoryPoint};
 use slint::{ModelRc, SharedString, VecModel};
 
 use crate::portfolio::{WealthTab, today_iso};
@@ -82,16 +82,54 @@ impl Day {
     }
 }
 
-/// The loaded series, written by the load worker and read by `render`.
+/// The loaded series, written by the load worker and read by `render`. The class tabs have
+/// their own core series; `Day` carries their value in the field of the class.
 #[derive(Debug, Clone, Default)]
 pub struct History {
     pub all: Vec<Day>,
+    pub cash: Vec<Day>,
+    pub securities: Vec<Day>,
+    pub tangibles: Vec<Day>,
+}
+
+impl Day {
+    /// A day of a class-tab series: the value sits in the class's field (and `net`).
+    fn series(date: String, value: i64, set: fn(&mut Day, i64)) -> Self {
+        let mut d = Day {
+            date,
+            net: value,
+            ..Day::default()
+        };
+        set(&mut d, value);
+        d
+    }
 }
 
 impl History {
-    pub fn from_core(all: Vec<WealthHistoryPoint>) -> Self {
+    pub fn from_core(
+        all: Vec<WealthHistoryPoint>,
+        cash: Vec<DailyBalance>,
+        securities: Vec<DepotValuePoint>,
+        tangibles: Vec<DailyBalance>,
+    ) -> Self {
+        let balances = |v: Vec<DailyBalance>, set: fn(&mut Day, i64)| -> Vec<Day> {
+            v.into_iter()
+                .map(|b| Day::series(b.date, b.balance_cents, set))
+                .collect()
+        };
+        let securities = securities
+            .into_iter()
+            .map(|p| Day {
+                covered: p.covered_depots,
+                total: p.total_depots,
+                ..Day::series(p.date, p.value_cents, |d, v| d.securities = v)
+            })
+            .collect();
         Self {
             all: all.into_iter().map(Day::from_core).collect(),
+            cash: balances(cash, |d, v| d.cash = v),
+            securities,
+            tangibles: balances(tangibles, |d, v| d.tangibles = v),
         }
     }
 }
@@ -295,9 +333,17 @@ pub fn render(
     let guard = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
     let all: &[Day] = match (tab, guard.as_ref()) {
         (WealthTab::All, Some(h)) => &h.all,
+        (WealthTab::Cash, Some(h)) => &h.cash,
+        (WealthTab::Securities, Some(h)) => &h.securities,
+        (WealthTab::Tangibles, Some(h)) => &h.tangibles,
         _ => &[],
     };
-    let only = Class::from_index(series);
+    let only = match tab {
+        WealthTab::All => Class::from_index(series),
+        WealthTab::Cash => Some(Class::Cash),
+        WealthTab::Securities => Some(Class::Securities),
+        WealthTab::Tangibles => Some(Class::Tangibles),
+    };
     let start = range_period(win.get_wealth_chart_range()).start(&today_iso());
     let days = &all[start.map_or(0, |s| all.partition_point(|d| d.date < s))..];
     let (layers, ticks) = match chart(days, only) {
@@ -378,6 +424,39 @@ mod tests {
         let only = chart(&days, Some(Class::Securities)).unwrap();
         assert_eq!(only.layers.len(), 2);
         assert_eq!((only.bottom_cents, only.top_cents), (0, 300));
+    }
+
+    #[test]
+    fn class_tab_series_carry_their_value_and_depot_coverage() {
+        let h = History::from_core(
+            vec![],
+            vec![DailyBalance {
+                date: "2026-11-02".into(),
+                balance_cents: 500,
+            }],
+            vec![DepotValuePoint {
+                date: "2026-11-02".into(),
+                value_cents: 700,
+                covered_depots: 1,
+                total_depots: 2,
+                coverage_changed: false,
+            }],
+            vec![],
+        );
+        let money = |c: i64| c.to_string();
+        let r = readout(&h.cash, Some(Class::Cash), &money, &|d| d.to_string());
+        assert_eq!(r, "Stand 2026-11-02: Cash 500");
+        let r = readout(&h.securities, Some(Class::Securities), &money, &|d| {
+            d.to_string()
+        });
+        assert!(r.ends_with("Wertpapiere 700 · Wertpapiere: 1 von 2 Depots erfasst"));
+        assert_eq!(
+            chart(&h.securities, Some(Class::Securities))
+                .unwrap()
+                .top_cents,
+            700
+        );
+        assert!(chart(&h.tangibles, Some(Class::Tangibles)).is_none());
     }
 
     #[test]
