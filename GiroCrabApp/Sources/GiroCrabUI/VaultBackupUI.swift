@@ -128,6 +128,7 @@ private struct BackupPasswordSheet: View {
     /// Shown while both fields still hold the suggested password.
     @State private var suggestion: String?
     @State private var copied = false
+    @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
 
     private var ready: Bool {
         restoring ? !password.isEmpty : VaultBackup.acceptable(password, repeated: repeated)
@@ -157,9 +158,11 @@ private struct BackupPasswordSheet: View {
                             .sensitive() // a password in clear text
                         Spacer()
                         Button(copied ? "Kopiert" : "Kopieren", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                            VaultKeyManager.copyToPasteboard(suggestion)
-                            copied = true
+                            if SecretClipboard.copy(suggestion, privacyEnabled: privacyMode, isUnlocked: true) {
+                                copied = true
+                            }
                         }
+                        .disabled(privacyMode)
                     }
                     Text("Sichern Sie das Passwort jetzt in der Passwörter-App oder Ihrem Passwortmanager. Die Zwischenablage wird nach 60 Sekunden geleert.")
                         .appFont(.callout).foregroundStyle(.secondary)

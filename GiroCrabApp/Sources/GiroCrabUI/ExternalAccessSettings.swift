@@ -9,6 +9,7 @@ import GiroCrabCore
 /// The access token is shown once, only its hash is stored.
 struct ExternalAccessSettings: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
     @State private var confirmRevoke = false
     /// The bundled MCP helper, looked up when the pane appears (not on every redraw).
     @State private var helper: URL?
@@ -117,6 +118,22 @@ struct ExternalAccessSettings: View {
         } header: { Text("Änderungen").appSectionHeader() }
     }
 
+    /// Secrets must not be copied while privacy mode hides them or the vault is
+    /// locked (.coderabbit.yaml: GiroCrabApp privacy rule).
+    private var secretActionsOff: Bool {
+        SecretClipboard.actionsBlocked(privacyEnabled: privacyMode, isUnlocked: model.isUnlocked)
+    }
+
+    /// The MCP client entry. When it carries the access key (`hasSecret`), it is
+    /// marked sensitive so privacy mode hides it like the key itself.
+    @ViewBuilder private func configText(_ config: String, hasSecret: Bool) -> some View {
+        let base = Text(config)
+            .appFont(.caption, design: .monospaced)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        if hasSecret { base.sensitive() } else { base }
+    }
+
     private var tokenSection: some View {
         Section {
             if let newToken = model.localApiNewToken {
@@ -124,8 +141,12 @@ struct ExternalAccessSettings: View {
                     HStack {
                         Text(newToken).appFont(.caption, design: .monospaced).textSelection(.enabled)
                             .lineLimit(1).truncationMode(.middle)
-                        Button("Kopieren", systemImage: "doc.on.doc") { VaultKeyManager.copyToPasteboard(newToken) }
+                            .sensitive() // the access key in clear text
+                        Button("Kopieren", systemImage: "doc.on.doc") {
+                            SecretClipboard.copy(newToken, privacyEnabled: privacyMode, isUnlocked: model.isUnlocked)
+                        }
                             .labelStyle(.iconOnly)
+                            .disabled(secretActionsOff)
                     }
                 }
                 Text("Der Schlüssel wird nur jetzt angezeigt. Tragen Sie ihn im Programm ein, das zugreifen soll. Kopiert bleibt er 60 Sekunden in der Zwischenablage.")
@@ -186,10 +207,7 @@ struct ExternalAccessSettings: View {
                 }
                 let token = model.localApiNewToken
                 let config = AppModel.localApiClientConfig(helper: helper, token: token)
-                Text(config)
-                    .appFont(.caption, design: .monospaced)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                configText(config, hasSecret: token != nil)
                 if token == nil {
                     Text("Den Schlüssel sehen Sie nur direkt nach dem Erzeugen: Ersetzen Sie „gcapi_…“ durch Ihren Schlüssel, oder erzeugen Sie einen neuen, dann steht er bereits im Eintrag.")
                         .appFont(.callout).foregroundStyle(.secondary)
@@ -197,8 +215,13 @@ struct ExternalAccessSettings: View {
                 HStack {
                     Button("Eintrag kopieren") {
                         // With the key in it: cleared from the clipboard after 60 s.
-                        if token != nil { VaultKeyManager.copyToPasteboard(config) } else { copyToPasteboard(config) }
+                        if token != nil {
+                            SecretClipboard.copy(config, privacyEnabled: privacyMode, isUnlocked: model.isUnlocked)
+                        } else {
+                            copyToPasteboard(config)
+                        }
                     }
+                    .disabled(token != nil && secretActionsOff)
                     Button("Programmpfad kopieren") { copyToPasteboard(helper.path) }
                     Button("Verbindung testen") { startCheck(helper) }
                         .disabled(check == .running)
