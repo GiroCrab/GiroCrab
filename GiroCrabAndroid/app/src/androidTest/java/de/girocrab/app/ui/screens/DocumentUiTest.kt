@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.model.Account
@@ -36,6 +37,12 @@ class DocumentUiTest {
 
     @get:Rule
     val compose = createComposeRule()
+
+    /** LazyColumn composiert nur sichtbare Zeilen; per Schlüssel direkt zur Dokumentzeile scrollen. */
+    private fun scrollToDocument(id: Long) {
+        compose.onNodeWithTag("documents-list").performScrollToKey(id)
+        compose.waitForIdle()
+    }
 
     private fun doc(
         id: Long,
@@ -88,12 +95,14 @@ class DocumentUiTest {
 
         compose.onNodeWithText("Kassenbeleg").assertExists()
         compose.onNodeWithText("Kontoauszug").assertExists()
+        scrollToDocument(-5L)
         compose.onNodeWithText("Link-Beleg").assertExists()
 
         // Scope „Belege“: eigene Belege und Link-Belege, keine Bankdokumente.
         compose.onNodeWithTag("document-scope-Receipts").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Kassenbeleg").assertExists()
+        scrollToDocument(-5L)
         compose.onNodeWithText("Link-Beleg").assertExists()
         compose.onNodeWithText("Kontoauszug").assertDoesNotExist()
 
@@ -124,11 +133,14 @@ class DocumentUiTest {
         compose.waitForIdle()
         compose.onAllNodesWithText("Als gelesen").assertCountEquals(1)
         compose.onAllNodesWithText("Als ungelesen").assertCountEquals(1)
+        scrollToDocument(1L)
         compose.onNodeWithText("Als gelesen").performClick()
+        scrollToDocument(2L)
         compose.onNodeWithText("Als ungelesen").performClick()
         assertEquals(listOf(listOf(1L) to true, listOf(2L) to false), marks)
 
         // Der Link-Beleg mit negativer Id/ohne Bytes hat keine Klick-Aktion und wird nicht geöffnet.
+        scrollToDocument(-5L)
         compose.onNodeWithText("Link-Beleg").assertHasNoClickAction()
         assertEquals("der Link-Beleg bleibt zu", 0, opened.size)
     }
@@ -217,8 +229,10 @@ class DocumentUiTest {
         compose.waitForIdle()
         assertEquals("der Import-Einstieg meldet sich", 1, imported.size)
 
-        compose.onNodeWithTag("document-select-1").performScrollTo().performClick()
-        compose.onNodeWithTag("document-select-2").performScrollTo().performClick()
+        scrollToDocument(1L)
+        compose.onNodeWithTag("document-select-1").performClick()
+        scrollToDocument(2L)
+        compose.onNodeWithTag("document-select-2").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("2 ausgewählt").assertExists()
 
