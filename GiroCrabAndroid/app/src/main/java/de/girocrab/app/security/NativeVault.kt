@@ -253,6 +253,17 @@ interface OwnVault : AutoCloseable {
     ): Unit = throw UnsupportedOperationException("markBookingRecurring läuft hier nicht über den Kern")
 
     /**
+     * Markiert genau die Serie [seriesKey] (z. B. eine betragsgebundene Unter-Serie
+     * `basis#median`) als wiederkehrend — anders als [markBookingRecurring] gilt die
+     * Entscheidung nicht für alle Verträge derselben Gegenpartei.
+     */
+    fun markSeriesRecurring(
+        seriesKey: String,
+        interval: RecurrenceInterval,
+        customDates: List<String> = emptyList(),
+    ): Unit = throw UnsupportedOperationException("markSeriesRecurring läuft hier nicht über den Kern")
+
+    /**
      * Tag-Summen aus dem Kern (`tag_totals`), mit Splitteilen und Erstattungsrollen.
      * Demo/Tests ohne Kern liefern die Ausnahme wie bei den anderen Kern-Only-Abfragen.
      */
@@ -1561,17 +1572,29 @@ class NativeVaultOpener {
             interval: RecurrenceInterval,
             customDates: List<String>,
         ) {
-            // Der Kern nimmt sein UniFFI-Enum, nicht den App-Namen: Reflection muss den
-            // typisierten Enum-Wert übergeben, kein String.
-            val coreInterval = when (interval) {
+            callWith("markBookingRecurring", bookingId, coreRecurrenceInterval(interval), customDates)
+        }
+
+        override fun markSeriesRecurring(
+            seriesKey: String,
+            interval: RecurrenceInterval,
+            customDates: List<String>,
+        ) {
+            callWith("markSeriesRecurring", seriesKey, coreRecurrenceInterval(interval), customDates)
+        }
+
+        /**
+         * Der Kern nimmt sein UniFFI-Enum, nicht den App-Namen: Reflection muss den
+         * typisierten Enum-Wert übergeben, kein String.
+         */
+        private fun coreRecurrenceInterval(interval: RecurrenceInterval): CoreRecurrenceInterval =
+            when (interval) {
                 RecurrenceInterval.Monthly -> CoreRecurrenceInterval.MONTHLY
                 RecurrenceInterval.Quarterly -> CoreRecurrenceInterval.QUARTERLY
                 RecurrenceInterval.HalfYearly -> CoreRecurrenceInterval.HALF_YEARLY
                 RecurrenceInterval.Yearly -> CoreRecurrenceInterval.YEARLY
                 RecurrenceInterval.Custom -> CoreRecurrenceInterval.CUSTOM
             }
-            callWith("markBookingRecurring", bookingId, coreInterval, customDates)
-        }
 
         override fun previewFileImport(
             data: ByteArray,

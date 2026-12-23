@@ -152,6 +152,11 @@ data class AppUiState(
     /** Wiederkehrende Zahlungen aus dem Kern (`list_recurring`); leer in der Demo. */
     val recurring: List<CoreRecurringSeries> = emptyList(),
     val recurringError: String? = null,
+    /**
+     * 4.5: eine Serienentscheidung wird noch geschrieben und die Serienliste danach neu gelesen.
+     * Solange bleibt die Turnusauswahl gesperrt, damit kein Klick gegen die alte Liste läuft.
+     */
+    val recurringPending: Boolean = false,
     /** Wechsel des Tresors oder der Demo: stößt das Laden der wiederkehrenden Zahlungen an. */
     val recurringEpoch: Int = 0,
     /** Einstellungen › Händler (aus dem Kern, nur im eigenen Tresor). */
@@ -460,6 +465,17 @@ class AppViewModel(
     /** Das Lesen der wiederkehrenden Zahlungen; Tests warten darauf wie auf [settingsLoad]. */
     var recurringLoad: Job? = null
         private set
+
+    /**
+     * 4.5: Der zuletzt gewählte Turnus einer Serie, solange sein Write und der Serien-Reload
+     * laufen. Der Vergleich in [setRecurringInterval] nutzt dieses Ziel statt der noch alten
+     * Liste, damit ein zweiter Klick nicht verworfen wird (CodeRabbit #3738).
+     */
+    private val recurringPendingLock = Any()
+    /** seriesKey to interval.coreName of the selection still being written/read. */
+    private var recurringPendingTarget: Pair<String, String>? = null
+    /** Identity of the latest queued recurring write; only it clears the pending state. */
+    private var recurringPendingToken: Any? = null
 
     /** 4.8a: das Lesen der Händler-Historie; Tests warten darauf statt zu schlafen. */
     var merchantHistoryLoad: Job? = null
@@ -987,6 +1003,10 @@ class AppViewModel(
                 ++selectionKpiGen
                 ++merchantHistoryGen
                 ++categorySuggestionsGen
+                synchronized(recurringPendingLock) {
+                    recurringPendingToken = null
+                    recurringPendingTarget = null
+                }
             }
             val demoSuggestions = if (discard) emptyMap() else computeDemoCategorySuggestions(demo.bookings)
             _state.update {
@@ -1011,7 +1031,7 @@ class AppViewModel(
                     merchantCustomNames = emptyList(), merchantError = null,
                     // Das Protokoll liegt ebenfalls im eigenen Tresor, nicht in der Demo (#238).
                     syncLog = emptyList(), syncLogError = null,
-                    recurring = emptyList(), recurringError = null,
+                    recurring = emptyList(), recurringError = null, recurringPending = false,
                     // Die Auswertung gehört zum Tresor/dem Modus, nicht in den nächsten
                     // (# CodeRabbit #3189 review).
                     analyticsEpoch = it.analyticsEpoch + 1,
@@ -1941,6 +1961,10 @@ class AppViewModel(
             // Dasselbe für wiederkehrende Zahlungen: ein anderer Tresor darf keine Serien erben.
             ++merchantHistoryGen
             resetVaultManagement()
+            synchronized(recurringPendingLock) {
+                recurringPendingToken = null
+                recurringPendingTarget = null
+            }
             _state.update {
                 it.copy(
                     knownRecipients = emptyList(),
@@ -1948,6 +1972,7 @@ class AppViewModel(
                     recurring = emptyList(),
                     recoveryKey = null,
                     recurringError = null,
+                    recurringPending = false,
                     recurringEpoch = it.recurringEpoch + 1,
                 )
             }
@@ -6018,8 +6043,14 @@ class AppViewModel(
     /**
      * 4.5: die Serienliste liegt nicht im Snapshot, sondern kommt aus `list_recurring`. Nach dem
      * Schreiben deshalb gezielt neu lesen (unter demselben Mutex wie der Schreibzugriff).
+     * [target] ist die Turnusauswahl, gegen die [setRecurringInterval] vergleicht, solange Write
+     * und Serienliste laufen (#3738 review).
      */
-    private fun recurringWrite(what: String, write: (OwnVault) -> Unit) {
+    private fun recurringWrite(
+        what: String,
+        target: Pair<String, String>? = null,
+        write: (OwnVault) -> Unit,
+    ) {
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             _state.update {
@@ -6027,14 +6058,56 @@ class AppViewModel(
             }
             return
         }
-        queueWriteWithAfter(what, write, after = { loadRecurring() })
+        val token = Any()
+        synchronized(recurringPendingLock) {
+            recurringPendingTarget = target
+            recurringPendingToken = token
+        }
+        _state.update { it.copy(recurringPending = true) }
+        lastWrite = viewModelScope.launch {
+            try {
+                val outcome = runWrite(what, vault, write = write)
+                // Der Kern kann geschrieben haben, während das Snapshot-Lesen scheitert: die
+                // Serienliste hat ihren eigenen Lesepfad und darf dann trotzdem neu geladen werden.
+                if (outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot) {
+                    loadRecurring()
+                    // Erst mit der neuen Liste endet der Schreibvorgang: eine Auswahl, die noch
+                    // gegen die alte Serie vergleicht, wird deshalb nicht mehr verworfen.
+                    recurringLoad?.join()
+                }
+            } finally {
+                var completed = false
+                synchronized(recurringPendingLock) {
+                    if (recurringPendingToken === token) {
+                        recurringPendingToken = null
+                        recurringPendingTarget = null
+                        completed = true
+                    }
+                }
+                if (completed) _state.update { it.copy(recurringPending = false) }
+            }
+        }
+    }
+
+    /** Die zur Buchung im aktuellen Snapshot passende Serie; bei überlappenden Beträgen die nächste. */
+    private fun recurringSeriesForBooking(bookingId: String): CoreRecurringSeries? {
+        val booking = _state.value.data.bookings.firstOrNull { it.id == bookingId } ?: return null
+        if (booking.recurrenceKey.isEmpty()) return null
+        return _state.value.recurring
+            .filter { s ->
+                s.baseKey == booking.recurrenceKey &&
+                    (!s.amountSpecific ||
+                        abs(booking.amountCents - s.amountCents) * 100 <= abs(s.amountCents) * 15)
+            }
+            .minByOrNull { s -> abs(booking.amountCents - s.amountCents) }
     }
 
     /**
      * 4.5: markiert die Serie einer Buchung als wiederkehrend oder stellt ihren Turnus um
      * (`mark_booking_recurring`). Der Kern speichert die Entscheidung; danach kommen Snapshot
      * und Serienliste aus dem Tresor zurück. [customDates] sind MM-DD-Daten und gelten nur für
-     * [RecurrenceInterval.Custom].
+     * [RecurrenceInterval.Custom]. Für eine betragsgebundene Unter-Serie wird die Entscheidung
+     * über ihren `series_key` gespeichert, damit Geschwisterverträge unberührt bleiben.
      */
     fun markBookingRecurring(
         bookingId: String,
@@ -6048,22 +6121,43 @@ class AppViewModel(
             }
             return
         }
-        recurringWrite("Als wiederkehrend markieren") { it.markBookingRecurring(id, interval, customDates) }
+        val series = recurringSeriesForBooking(bookingId)
+        recurringWrite("Als wiederkehrend markieren") { vault ->
+            if (series?.amountSpecific == true) {
+                vault.markSeriesRecurring(series.seriesKey, interval, customDates)
+            } else {
+                vault.markBookingRecurring(id, interval, customDates)
+            }
+        }
     }
 
     /**
-     * Apple-Referenz `setRecurringInterval`: ändert den Turnus einer ganzen Serie; die letzte
-     * Buchung der Serie trägt die manuelle Markierung.
+     * Apple-Referenz `setRecurringInterval`: ändert den Turnus einer Serie; die letzte Buchung der
+     * Serie trägt die manuelle Markierung. Der Vergleich sieht die noch laufende Auswahl, nicht
+     * nur die alte Liste (#3738 review); eine betragsgebundene Serie speichert unter ihrem
+     * eigenen `series_key`.
      */
     fun setRecurringInterval(series: CoreRecurringSeries, interval: RecurrenceInterval) {
-        if (series.interval == interval.coreName) return
+        val pendingInterval = synchronized(recurringPendingLock) {
+            recurringPendingTarget?.takeIf { it.first == series.seriesKey }?.second
+        }
+        if ((pendingInterval ?: series.interval) == interval.coreName) return
         if (series.lastBookingId <= 0L) {
             _state.update {
                 it.copy(error = "Turnus ändern fehlgeschlagen: Für diese Serie ist keine Buchung bekannt.")
             }
             return
         }
-        recurringWrite("Turnus ändern") { it.markBookingRecurring(series.lastBookingId, interval) }
+        recurringWrite(
+            "Turnus ändern",
+            target = series.seriesKey to interval.coreName,
+        ) { vault ->
+            if (series.amountSpecific) {
+                vault.markSeriesRecurring(series.seriesKey, interval)
+            } else {
+                vault.markBookingRecurring(series.lastBookingId, interval)
+            }
+        }
     }
 
     fun ignoreRecurring(seriesKey: String) =

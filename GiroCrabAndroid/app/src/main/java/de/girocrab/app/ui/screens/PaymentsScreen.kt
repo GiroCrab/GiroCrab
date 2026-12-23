@@ -2042,7 +2042,10 @@ private fun SubscriptionsTab(
                         // carries the manual mark (`mark_booking_recurring`).
                         var intervalMenu by remember(r.seriesKey) { mutableStateOf(false) }
                         Box {
-                            TextButton(onClick = { intervalMenu = true }) { Text("Turnus ändern") }
+                            TextButton(
+                                onClick = { intervalMenu = true },
+                                enabled = !state.recurringPending,
+                            ) { Text("Turnus ändern") }
                             DropdownMenu(
                                 expanded = intervalMenu,
                                 onDismissRequest = { intervalMenu = false },
@@ -2051,20 +2054,27 @@ private fun SubscriptionsTab(
                                     val selected = r.interval == interval.coreName
                                     DropdownMenuItem(
                                         text = { Text(interval.label) },
+                                        enabled = !state.recurringPending,
                                         leadingIcon = if (selected) {
                                             { Icon(Icons.Default.Check, contentDescription = "Aktuell") }
                                         } else null,
                                         onClick = {
                                             intervalMenu = false
-                                            onSetInterval(r, interval)
+                                            if (!state.recurringPending) onSetInterval(r, interval)
                                         },
                                     )
                                 }
                             }
                         }
-                        TextButton(onClick = { onIgnore(r.seriesKey) }) { Text("Nicht wiederkehrend") }
+                        TextButton(
+                            onClick = { onIgnore(r.seriesKey) },
+                            enabled = !state.recurringPending,
+                        ) { Text("Nicht wiederkehrend") }
                         if (r.source == "MANUAL") {
-                            TextButton(onClick = { onReset(r.seriesKey) }) { Text("Automatisch erkennen") }
+                            TextButton(
+                                onClick = { onReset(r.seriesKey) },
+                                enabled = !state.recurringPending,
+                            ) { Text("Automatisch erkennen") }
                         }
                     }
                 }

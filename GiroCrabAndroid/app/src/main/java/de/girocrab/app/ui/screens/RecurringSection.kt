@@ -107,17 +107,21 @@ fun customDateLong(mmdd: String): String {
 
 /**
  * The series a booking belongs to, with the Apple client's rule (`AppModel+Recurring.swift`):
- * same `recurrence_key`/`base_key`, and for amount-specific series a similar amount.
+ * same `recurrence_key`/`base_key`, and for amount-specific series a similar amount. If several
+ * contracts overlap, the core assigns the booking to the closest amount (`recurring.rs`); the
+ * same ownership rule applies here so ignoring one contract never hits its sibling.
  */
 fun recurringSeriesFor(
     booking: Booking,
     series: List<CoreRecurringSeries>,
 ): CoreRecurringSeries? {
     if (booking.recurrenceKey.isEmpty()) return null
-    return series.firstOrNull { s ->
-        s.baseKey == booking.recurrenceKey &&
-            (!s.amountSpecific || abs(booking.amountCents - s.amountCents) * 100 <= abs(s.amountCents) * 15)
-    }
+    return series
+        .filter { s ->
+            s.baseKey == booking.recurrenceKey &&
+                (!s.amountSpecific || abs(booking.amountCents - s.amountCents) * 100 <= abs(s.amountCents) * 15)
+        }
+        .minByOrNull { s -> abs(booking.amountCents - s.amountCents) }
 }
 
 /** "Monatlich" or "Individuell (15.03., 15.08.)", like `RecurringSeries.intervalText` on iOS. */
@@ -147,6 +151,10 @@ fun RecurringCard(
     onReset: (String) -> Unit,
     onIgnore: (String) -> Unit,
     modifier: Modifier = Modifier,
+    /** 4.5: ein Turnuswechsel läuft noch (Write + Serienliste); die Auswahl bleibt gesperrt. */
+    pending: Boolean = false,
+    /** Fehler des Serienlesens: nicht als bestätigte Nicht-Erkennung darstellen. */
+    recurringError: String? = null,
 ) {
     var menuOpen by remember(booking.id) { mutableStateOf(false) }
     var customOpen by remember(booking.id) { mutableStateOf(false) }
@@ -183,7 +191,7 @@ fun RecurringCard(
                     modifier = Modifier.weight(1f),
                 )
                 Box {
-                    TextButton(onClick = { menuOpen = true }) {
+                    TextButton(onClick = { menuOpen = true }, enabled = !pending) {
                         Text(if (series == null) "Markieren" else "Ändern")
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -191,30 +199,32 @@ fun RecurringCard(
                             val selected = series?.interval == interval.coreName
                             DropdownMenuItem(
                                 text = { Text(interval.label) },
+                                enabled = !pending,
                                 leadingIcon = if (selected) {
                                     { Icon(Icons.Filled.Check, contentDescription = "Aktuell") }
                                 } else null,
                                 onClick = {
                                     menuOpen = false
-                                    if (series?.interval != interval.coreName) onSetInterval(interval)
+                                    if (!pending && series?.interval != interval.coreName) onSetInterval(interval)
                                 },
                             )
                         }
                         val customSelected = series?.interval == RecurrenceInterval.Custom.coreName
                         DropdownMenuItem(
                             text = { Text("Individuell …") },
+                            enabled = !pending,
                             leadingIcon = if (customSelected) {
                                 { Icon(Icons.Filled.Check, contentDescription = "Aktuell") }
                             } else null,
                             onClick = {
                                 menuOpen = false
-                                customOpen = true
+                                if (!pending) customOpen = true
                             },
                         )
                         HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text("Automatisch erkennen") },
-                            enabled = series?.source == "MANUAL",
+                            enabled = series?.source == "MANUAL" && !pending,
                             onClick = {
                                 menuOpen = false
                                 series?.let { onReset(it.seriesKey) }
@@ -222,7 +232,7 @@ fun RecurringCard(
                         )
                         DropdownMenuItem(
                             text = { Text("Nicht wiederkehrend") },
-                            enabled = series != null,
+                            enabled = series != null && !pending,
                             onClick = {
                                 menuOpen = false
                                 series?.let { onIgnore(it.seriesKey) }
@@ -232,6 +242,13 @@ fun RecurringCard(
                 }
             }
 
+            if (recurringError != null) {
+                Text(
+                    recurringError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             if (series != null) {
                 Text(
                     "${recurringIntervalText(series)} · nächste am ${merchantHistoryDate(series.nextDue)}",
@@ -247,7 +264,7 @@ fun RecurringCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            } else {
+            } else if (recurringError == null) {
                 Text(
                     "Nicht als wiederkehrend erkannt. Markieren Sie die Buchung, damit sie in den " +
                         "anstehenden Fixkosten erscheint.",
