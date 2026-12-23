@@ -453,6 +453,13 @@ fun GiroCrabRoot(
     // The sheet's draft is kept in the holder while the lock hides it. Closing it on purpose
     // (cancel or create) must drop that draft; only the temporary lock keeps it.
     var discardOfflineAccountDraft by remember { mutableStateOf(false) }
+    // Captured at submit and invalidated on dismiss or vault switch, so a late write from an
+    // earlier sheet/vault cannot close or discard the current draft.
+    var offlineAccountSubmitGen by remember { mutableStateOf(0) }
+    // The holder key follows the own-vault session; a different vault must never restore the
+    // previous vault's draft. It is not saved: on process death the app starts at session 0 again,
+    // so the saveable holder restores the matching key without a false switch.
+    var offlineSheetSession by remember { mutableStateOf(state.vaultSession) }
     // Saveable: a process kill in the background must not lose which dialog was open — the
     // user returns from a password safe into the same flow (#2886 report). The dialog CONTENT
     // state (steps, query) is kept by the holder below, not by the process.
@@ -530,11 +537,23 @@ fun GiroCrabRoot(
     LaunchedEffect(state.vaultState, state.analyticsEpoch) {
         if (state.vaultState == VaultState.Own) vm.loadDocumentBadge()
     }
+    // A new own-vault session must not inherit the previous vault's sheet visibility or draft.
+    // On process death both the ViewModel and this value start fresh at session 0.
+    LaunchedEffect(state.vaultSession) {
+        val previous = offlineSheetSession
+        if (previous != state.vaultSession) {
+            offlineAccountStateHolder.removeState("$OFFLINE_ACCOUNT_SHEET_KEY-$previous")
+            showNewOfflineAccount = false
+            discardOfflineAccountDraft = false
+            offlineAccountSubmitGen++
+            offlineSheetSession = state.vaultSession
+        }
+    }
     // Runs after the provider has left the composition and saved its state, so the removal
     // cannot be overwritten by that disposal.
     SideEffect {
         if (discardOfflineAccountDraft) {
-            offlineAccountStateHolder.removeState(OFFLINE_ACCOUNT_SHEET_KEY)
+            offlineAccountStateHolder.removeState("$OFFLINE_ACCOUNT_SHEET_KEY-${state.vaultSession}")
             discardOfflineAccountDraft = false
         }
     }
@@ -1095,12 +1114,16 @@ fun GiroCrabRoot(
                 }
             }
         }
-        if (showNewOfflineAccount && state.vaultState == VaultState.Own) {
-            offlineAccountStateHolder.SaveableStateProvider(OFFLINE_ACCOUNT_SHEET_KEY) {
+        if (showNewOfflineAccount && state.vaultState == VaultState.Own &&
+            offlineSheetSession == state.vaultSession
+        ) {
+            val sheetKey = "$OFFLINE_ACCOUNT_SHEET_KEY-${state.vaultSession}"
+            offlineAccountStateHolder.SaveableStateProvider(sheetKey) {
                 OfflineAccountSheet(
                     masked = state.privacyMode,
                     saving = state.saving,
                     onCreate = { submission ->
+                        val submitGen = ++offlineAccountSubmitGen
                         vm.createOfflineAccount(
                             name = submission.name,
                             coreKind = submission.kind.coreKind,
@@ -1109,7 +1132,7 @@ fun GiroCrabRoot(
                             note = submission.note,
                             loanOriginalCents = submission.loanOriginalCents,
                             onResult = { success ->
-                                if (success) {
+                                if (success && submitGen == offlineAccountSubmitGen) {
                                     showNewOfflineAccount = false
                                     discardOfflineAccountDraft = true
                                 }
@@ -1117,6 +1140,7 @@ fun GiroCrabRoot(
                         )
                     },
                     onDismiss = {
+                        offlineAccountSubmitGen++
                         showNewOfflineAccount = false
                         discardOfflineAccountDraft = true
                     },

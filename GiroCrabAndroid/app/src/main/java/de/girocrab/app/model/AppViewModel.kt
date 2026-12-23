@@ -342,6 +342,8 @@ data class AppUiState(
     val analyticsMonths: Int = 6,
     /** Wahr, solange ein eigener-Tresor-Reload läuft — der Screen zeigt Ladezustand statt Nullen. */
     val analyticsLoading: Boolean = false,
+    /** Steigt bei jeder Übernahme eines eigenen Tresor-Handles; UI-Drafts werden daran gebunden. */
+    val vaultSession: Int = 0,
     /** Steigt bei Tresorübernahme und nach jedem Bank-Schreibzugriff; der Screen-Effekt lädt neu. */
     val analyticsEpoch: Int = 0,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
@@ -908,6 +910,7 @@ class AppViewModel(
                     // (# CodeRabbit #3189 review). `analyticsEpoch` stößt den Screen-Effekt
                     // an, auch wenn Modus, Scope und Monate gleich bleiben.
                     analyticsEpoch = it.analyticsEpoch + 1,
+                    vaultSession = it.vaultSession + 1,
                     analyticsLoading = false,
                     analyticsCashflow = emptyList(), analyticsTagTotals = emptyList(), analyticsCategoryAmounts = emptyList(),
                     analyticsBudgetUsage = emptyMap(),
@@ -4096,12 +4099,15 @@ class AppViewModel(
         onResult: ((Boolean) -> Unit)? = null,
         write: (OwnVault) -> Unit,
     ) {
-        val vault = ownVault ?: return
+        val vault = ownVault
+        if (vault == null) {
+            onResult?.invoke(false)
+            return
+        }
         lastWrite = viewModelScope.launch {
             val outcome = runWrite(what, vault, reloadOnFailedWrite = reloadOnFailedWrite, write = write)
-            if (isCurrent(vault)) {
-                onResult?.invoke(outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot)
-            }
+            val success = outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot
+            onResult?.invoke(success && isCurrent(vault))
         }
     }
 
