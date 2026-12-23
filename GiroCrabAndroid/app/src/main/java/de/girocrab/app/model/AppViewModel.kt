@@ -1242,7 +1242,8 @@ class AppViewModel(
             _vaults.update { it.copy(error = "Tresordatei nicht gefunden: ${vault.path}") }
             return null
         }
-        autoSyncStop()
+        // No autoSyncStop() here: activeExportToken below blocks ticks while the picker is open,
+        // and picker-unavailable/cancel paths clear it again, so the scheduler never stays stopped.
         val generation = ++vaultMgmtGen
         val token = ++exportTokenSeq
         pendingExportVault = vault
@@ -1308,7 +1309,16 @@ class AppViewModel(
                             ) return@withLock true
                             val active = open.openVaultPath
                             if (active != null && sameVaultPath(vault.path, active)) {
-                                open.checkpoint()
+                                // Recheck and checkpoint share recipientLock with lock()/closeOwnVault()
+                                // so the handle cannot be closed between the check and the native call
+                                // (#1108). writeLock is always acquired before recipientLock (same order
+                                // as the writer/reload paths), so no reverse-order deadlock is possible.
+                                synchronized(recipientLock) {
+                                    if (cleared || generation != vaultMgmtGen || ownVault !== open ||
+                                        _state.value.vaultState != VaultState.Own
+                                    ) return@withLock true
+                                    open.checkpoint()
+                                }
                             }
                             val source = File(vault.path)
                             if (!source.isFile) error("Tresordatei wurde nicht gefunden.")
