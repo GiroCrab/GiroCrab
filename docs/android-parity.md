@@ -4,7 +4,7 @@ Stand der Android-App (`GiroCrabAndroid/`, `de.girocrab.app`) gegenüber dem Rus
 (`girocrab-core/`) — was heute läuft, was fehlt und in welcher Reihenfolge es dazukommt.
 
 Die einzelnen Arbeitsblöcke stehen als übernehmbare Issues im Tracking-Issue **#1431**.
-Die [Messwerte](#belege-nachprüfen) beziehen sich auf `main` `97b46819` (22.12.2026, Android-`versionName` 0.1.0). Ältere Messungen stehen unter
+Die [Messwerte](#belege-nachprüfen) beziehen sich auf `main` `25c374ea` (23.12.2026, Android-`versionName` 0.1.0). Ältere Messungen stehen unter
 [Herkunft](#herkunft).
 Was als Nächstes ansteht, steht unten unter „Nächste Schritte" — in der Reihenfolge, in der es
 voneinander abhängt.
@@ -15,13 +15,13 @@ Seit dem 20.12.2026 sind die Blöcke 4.2 (Konten pflegen, #3584/#3585/#3586), 4.
 kategorie-/taggefilterte Kernabfrage #3573, Budgetfortschritt und KPI-Shares #3556/#3563,
 Kategorie-Vorschläge #3595) sowie 4.8a (Händler-Historie in Buchungsdetails, #3668) und
 der CSV-/XML-/CAMT-/MT940-Import historischer Buchungen (#3671) auf `main` gemergt.
-Auf `97b46819` ruft Android **109** Kernmethoden über die Reflection-Schicht auf (plus die
-typisierten Transfer-/Sync-Sessions); die Apple-App nutzt **207** verschiedene `vault.*`-Methoden.
-Der Kern hat **146** `#[uniffi::export]`-Attribute; die instrumentierten Tests zählen **381**
-Fälle; 50 iOS-Views/Screens stehen 7 Android-Screens gegenüber.
-Die drei offenen PRs **#3669, #3670 und #3688** (Basis `9cd53af4`) ergänzen Dokumente (4.1),
-Depot in die Tiefe (4.7) sowie den Dokument-Export (4.8); sie sind
-nicht im `main`-Stand eingerechnet.
+Auf `25c374ea` ruft Android **109** Kernmethoden über die Reflection-Schicht auf (plus die
+typisierten Transfer-/Sync-Sessions); die Apple-App nutzt **208** verschiedene `vault.*`-Methoden.
+Der Kern hat **148** `#[uniffi::export]`-Attribute; die instrumentierten Tests zählen **381**
+Fälle; 51 iOS-Views/Screens stehen 7 Android-Screens gegenüber.
+Für die noch offenen Blöcke liegen offene PRs vor — 4.1 Dokumente (#3602/#3603/#3604/#3669/#3670),
+4.7 Depot (#3605/#3688), 4.4 Zahlungsarten (#3742/#3748), 4.5 Rest (#3738), 4.8 Rest (#3741/#3747)
+und #1472 (#3743). Sie sind **nicht** im `main`-Stand eingerechnet.
 
 ## Kurzfassung
 
@@ -67,7 +67,8 @@ lesend — und zeigt acht Compose-Oberflächen (sieben Screens plus Buchungsdeta
   4.4 (Vorlagen/Sammel-/Lastschrift/Dauerauftrag), 4.7 (Depot in die Tiefe), der Rest von 4.8
   (Merge, Sprachwahl, Ankündigungen, Merchants-Domain/Logo), #1472 (Tresor-Verwaltung über
   `vault_manager` und Export zurück zum Desktop), 3.3 Cursor-Paging und das Lesen des
-  Snapshots außerhalb des Main-Threads. Für 4.1/4.7/4.8 liegen die PRs #3669/#3670/#3688 vor.
+  Snapshots außerhalb des Main-Threads. Offene PRs zu 4.1/4.7/4.4/4.5-Rest/4.8-Rest/#1472
+  (siehe Prolog) zählen erst nach Merge in den Paritätsstand.
 - **Alpha.** Debug-APK als CI-Artefakt; die Release-APK baut derselbe Job nur als
   R8-Smoke-Test und lädt sie nicht hoch. Instrumentierte Tests im Job `android-instrumented`. Das Alpha-Label und der Alpha-Hinweis im README bleiben, bis Android Feature-Parität mit iOS hat (Lückenblöcke 4.1–4.8, Tracking-Issue #1431).
 ## Ist-Stand im Einzelnen
@@ -173,8 +174,8 @@ Zugangswechsel, Trade-Republic-Historie-Reset, Advanzia, BHW-Dokumente und PayPa
 **Stufe 4 — Rest.** Import/Export, Dokumente, Depot, und die Pflegefunktionen, die iOS rund um die
 Listen hat. Unten unter „Funktionelle Lücken gegen iOS" als Blöcke 4.1 bis 4.8 aufgeschlüsselt:
 4.2, 4.3, 4.6, weitgehend 4.5 und Teile von 4.8 sind auf `main` umgesetzt; 4.1, 4.7, der Rest von
-4.8 sowie die Restpunkte von 4.4 und 4.5 stehen aus (für 4.1/4.7/4.8 liegen die PRs
-#3669/#3670/#3688 vor).
+4.8 sowie die Restpunkte von 4.4 und 4.5 stehen aus (offene PRs im Prolog, nicht im `main`-Stand
+eingerechnet).
 
 Nicht vorgesehen: lokale Schnittstelle (Unix-Socket) und MCP-Adapter. Beides ist heute eine
 macOS-Funktion (`docs/local-api.md`: „Nur auf dem Mac") und der MCP-Adapter hängt an genau diesem
@@ -196,22 +197,22 @@ geschlossenen PR #1375):
 
 ## Funktionelle Lücken gegen iOS
 
-Kernaufrufe auf `97b46819` (22.12.2026): Apple 207 verschiedene
+Kernaufrufe auf `25c374ea` (23.12.2026): Apple 208 verschiedene
 `vault.*`-Methoden, Android 109 über die Reflection-Schicht plus die typisierten
 Transfer-/Sync-Sessions. Die Blöcke 4.2, 4.3, 4.5, 4.6, 3.4 und Teile von 4.8 sind seit dem
 20.12. gemergt; unten sind die **verbleibenden** Lücken aufgeführt, gemessen am `main`-Stand
 („YES" heißt: in Android vorhanden):
 
-| Block | Stand 22.12.2026 |
+| Block | Stand 23.12.2026 |
 |---|---|
-| 4.1 Dokumente | offen auf `main` — kein `getDocumentBytes`, kein Anhang, keine Ablage; PRs #3669/#3670/#3688 in Review |
+| 4.1 Dokumente | offen auf `main` — kein `getDocumentBytes`, kein Anhang, keine Ablage; offene PRs #3602/#3603/#3604/#3669/#3670 (nicht eingerechnet) |
 | 4.2 Konten pflegen | umgesetzt (#3584/#3585/#3586) — Stammdaten, Notiz, Farbe, Art, Archiv, IBAN, Salden, Offline-Korrektur |
 | 4.3 Konto-Gruppen | umgesetzt (#3599) — anlegen, umbenennen, Eltern/Farbe, zuordnen, umsorten, zusammenführen |
-| 4.4 Zahlungsarten | teilweise — Ziele wie iOS getrennt (#3459), Lastschrift ohne Schein-XML (#3458), geplante Zahlungen/Daueraufträge lesbar; Vorlagen/Sammel/Dauerauftrag-anlegen fehlen |
-| 4.5 Buchungspflege | weitgehend — Buchungstext (#3597), Wiederkehrend ignorieren/zurücksetzen (#3498), manuelle Buchungen (#3600), „alle als gelesen", Kategorie-Vorschläge (#3595); als wiederkehrend markieren fehlt |
+| 4.4 Zahlungsarten | teilweise — Ziele wie iOS getrennt (#3459), Lastschrift ohne Schein-XML (#3458), geplante Zahlungen/Daueraufträge lesbar; Vorlagen/Sammel/Dauerauftrag-anlegen fehlen (offene PRs #3742/#3748) |
+| 4.5 Buchungspflege | weitgehend — Buchungstext (#3597), Wiederkehrend ignorieren/zurücksetzen (#3498), manuelle Buchungen (#3600), „alle als gelesen", Kategorie-Vorschläge (#3595); als wiederkehrend markieren fehlt (offener PR #3738) |
 | 4.6 Tags/Kategorien | umgesetzt — Reihenfolge (#3598), Umbenennen/Zusammenführen, Farben, Kategorie-Budgets |
-| 4.7 Depot in die Tiefe | offen auf `main`; PR #3688 in Review |
-| 4.8 Sonstiges | teilweise — Händler-Historie (#3668), Sync-Log, Tag-Summen (#3469), Budget/KPI, CSV-/XML-/CAMT-/MT940-Import (#3671); Dokument-Export (PRs), Merge, Sprachwahl, Domain/Logo, Ankündigungen offen |
+| 4.7 Depot in die Tiefe | offen auf `main`; offene PRs #3605/#3688 (nicht eingerechnet) |
+| 4.8 Sonstiges | teilweise — Händler-Historie (#3668), Sync-Log, Tag-Summen (#3469), Budget/KPI, CSV-/XML-/CAMT-/MT940-Import (#3671); Dokument-Export, Merge, Sprachwahl, Domain/Logo, Ankündigungen offen (offene PRs #3741/#3747) |
 | 3.3 Cursor-Paging | offen — Kern hat keinen Cursor |
 | 3.4 Analyse-Summen | umgesetzt — alle Punkte einschließlich Tag-Summen (#3469) und kategorie-/taggefilterter Kern-Query für die Teilbetragsanzeige (#3573) |
 
@@ -221,8 +222,8 @@ Jeder Block ist ein eigener PR mit CI-Beleg; die Reihenfolge ist Nutzen je Aufwa
 verwaltet Dokumente (`DocumentsView`): Listen, `getDocumentBytes`, Anhang an Buchungen
 (`attachDocumentToBooking`, `listDocumentsForBooking`), als gesehen markieren, zu Konten
 sortieren, Abruf-Einstellungen, Refund-Verknüpfungen, Export und Import. Android kennt auf `main`
-Dokumente nur als `documentCount`-Feld im Mapper. Die drei offenen PRs **#3669, #3670 und #3688**
-(Basis `9cd53af4`) bauen Liste, Vorschau, Anhang/Zuordnung, Export und Import; sie sind erst nach
+Dokumente nur als `documentCount`-Feld im Mapper. Die offenen PRs **#3602, #3603, #3604,
+#3669 und #3670** bauen Liste, Vorschau, Anhang/Zuordnung, Export und Import; sie sind erst nach
 Merge Teil des Paritätsstands.
 
 **4.2 Konten pflegen — umgesetzt.** #3584 (Stammdaten), #3585 (Notiz, Farbe, Art, Archiv) und
@@ -256,15 +257,16 @@ angebunden. Offen bleibt `mark_booking_recurring` (eine Buchung aktiv als wieder
 `setInstrumentOverride`), Security-Transactions (`listSecurityTransactions`), Depot-Historien
 (`depotValueHistory`, `depotValuePositions`, `assetItemHistory`, `categoryHistoryByUnit`),
 Sparpläne (`depotSavingsPlans`), Sachwerte und Krypto-Positionen pflegen
-(`createTangibleAccount`, `deleteCryptoPosition`, `createOfflineLoan`). PR #3688 (in Review)
-liefert Depot-Detailansicht, Bewertungshistorie, Sparpläne und verkaufte Positionen.
+(`createTangibleAccount`, `deleteCryptoPosition`, `createOfflineLoan`). Die offenen PRs
+#3605 und #3688 liefern Depot-Detailansicht, Bewertungshistorie, Sparpläne und verkaufte
+Positionen; sie zählen erst nach Merge in den Paritätsstand.
 
 **4.8 Sonstiges — teilweise.** Umgesetzt: Händler-Historie in Buchungsdetails (#3668,
 `merchantHistory`, `merchantRecognition`, `setMerchantRecognitionEnabled`,
 `setBuiltinMerchantEnabled`), Sync-Log (`logSync`, `listSyncLog`, `clearSyncLog`), Tag-Summen
 (#3469, `tagTotals`), Budgetfortschritt und KPI-Shares (#3556/#3563) sowie der Import
-historischer Buchungen aus CSV/XML/CAMT/MT940 (#3671). Offen: Dokument-Export (PRs #3669–
-#3688), Merge-Funktionen (`mergeOtherVault`, `mergePeerSnapshot`), Sprach-Auswahl
+historischer Buchungen aus CSV/XML/CAMT/MT940 (#3671). Offen: Dokument-Export (PRs #3604/#3670),
+Merge-Funktionen (`mergeOtherVault`, `mergePeerSnapshot`), Sprach-Auswahl
 (`LanguagePromptView`), `setMerchantDomain`/`fetchLogo`, Ankündigungen aus der signierten
 `policy/announcements.json`, Kommandopalette und Hilfe/Bugreport — die letzten drei sind
 Oberflächen ohne Kern-Bedarf, iOS-only kann für sie eine bewusste Entscheidung sein.
@@ -272,7 +274,7 @@ Oberflächen ohne Kern-Bedarf, iOS-only kann für sie eine bewusste Entscheidung
 Dazu zwei technische Lücken ohne eigenes Feature: **3.3 Cursor-Paging** (`list_transactions(filter)
 -> BookingPage` statt Seiten à 1.000 mit Deckel) und **Snapshot-Lesen außerhalb des Main-Threads**.
 
-**3.4 Analysesummen über den Kern (#3148).** *Abgeschlossen auf `main` (`97b46819`):*
+**3.4 Analysesummen über den Kern (#3148).** *Abgeschlossen auf `main` (`25c374ea`):*
 `cashflowByPeriod`, `listCategoriesFilteredAmount`, `setCategoryBudget`,
 `replaceSplitWithCategory`, `selectionFlow`, `listCategoryBudgetProgress` (tresorweit wie iOS,
 kein Kern-Change), `bookingKpiShares` (Lesebrücke, ID-Loader und Mehrfachauswahl-UI),
@@ -369,8 +371,9 @@ Die 23 Aufgaben standen mit Belegkriterium in vier übernehmbaren Blöcken; Stan
   - [x] `SECURITY.md` nennt Android mit Schlüsselablage (Keystore) und Import.
   - [ ] Alpha-Hinweis im README entfernen — **erst bei Feature-Parität mit iOS** (alle
         Lückenblöcke 4.1–4.8 aus #1431 sind umgesetzt), nicht schon nach Stufe 2.
-  - [x] Diese Seite auf den Stand vom 22.12.2026 ziehen: 4.2/4.3/4.5/4.6/4.8a und 3.4 gemergt,
-        Nächste Schritte und Messzahlen neu erhoben.
+  - [x] Diese Seite auf den Stand vom 23.12.2026 ziehen: 4.2/4.3/4.5/4.6/4.8a, 3.4 und der
+        CSV-/XML-/CAMT-/MT940-Import gemergt; offene PRs gesondert ausgewiesen; Messwerte gegen
+        `25c374ea` neu erhoben.
 
 ## Nächste Schritte
 
@@ -395,13 +398,19 @@ vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen,
    Tresore je Gerät und der **Exportweg zurück zum Desktop**. Der Demo-→Setup-Einstieg auf einem
    frischen Gerät wird in #3719 korrigiert.
 5. **Dokumente (4.1) und Depot in die Tiefe (4.7).** Auf `main` fehlen beide Blöcke noch; die
-   offenen PRs **#3669, #3670 und #3688** (Basis `9cd53af4`) liefern Dokumentenliste, Anhänge,
-   Vorschau, Export und Depot-Details. Sie zählen erst nach
+   offenen PRs **#3602, #3603, #3604, #3669, #3670** (Dokumente) und **#3605, #3688** (Depot)
+   liefern Dokumentenliste, Anhänge, Vorschau, Export und Depot-Details. Sie zählen erst nach
    Merge in den Paritätsstand.
 6. **Zahlungsarten (4.4).** Vorlagen (`save_transfer_template`), Sammelüberweisung
    (`begin_batch_transfer`), Lastschrift (`begin_direct_debit`) und Dauerauftrag anlegen
-   (`begin_standing_order`); die TAN-Schiene aus #2660 wird wiederverwendet.
-7. **Cursor-Paging (3.3).** Der Kern liefert `list_transactions(filter) -> BookingPage`
+   (`begin_standing_order`); die TAN-Schiene aus #2660 wird wiederverwendet. Offene PRs:
+   #3742 (Vorlagen/Dauerauftrag), #3748 (Sammel/Lastschrift).
+7. **Rest von 4.5 und 4.8.** Als wiederkehrend markieren (`mark_booking_recurring`, offener PR
+   #3738); Merchants-Domain/-Logo (#3741), Merge, Sprach-Auswahl, Ankündigungen aus
+   `policy/announcements.json` (#3747) und Dokument-Export (PRs unter 4.1). Kommandopalette und
+   Hilfe/Bugreport sind Oberflächen ohne Kern-Bedarf; iOS-only kann für sie eine bewusste
+   Entscheidung sein.
+8. **Cursor-Paging (3.3).** Der Kern liefert `list_transactions(filter) -> BookingPage`
    (`girocrab-core/src/vault/bookings.rs:1456`), und die App liest dort schon seitenweise über
    `offset` und `limit` **als Felder des Filters** in Blöcken à 1.000 ab Offset 0, bis die
    `totalCount` des Kerns gedeckt ist (`BookingsPaging.readAll`, Deckel
@@ -417,14 +426,13 @@ vor ihnen sind Bugfix-Größe und können, wenn Maintainer sie vornutzen wollen,
    Verbrauch mit dem Tresor. Der Schritt braucht daher auch eine begrenzte Lade- oder
    Haltestrategie (z. B. seitenweise Verarbeiten statt Gesamtsnapshot), sonst tauscht der
    Plan nur den harten Deckel gegen unbegrenztes Wachstum.
-8. **Snapshot-Lesen aus dem Hintergrund (technische Lücke).** `snapshot()` läuft noch im
+9. **Snapshot-Lesen aus dem Hintergrund (technische Lücke).** `snapshot()` läuft noch im
    Main-Thread; der eigene Schritt muss die Zustellung mitbauen (Dispatcher-Wechsel, kein
    Feature).
-9. **Rest von 4.8.** Merge-Funktionen (`mergeOtherVault`, `mergePeerSnapshot`), Sprach-Auswahl
-   (`LanguagePromptView`), Ankündigungen aus `policy/announcements.json`, Merchants-Domain/-Logo
-   und Kommandopalette samt Hilfe/Bugreport — die letzten drei sind Oberflächen ohne Kern-Bedarf,
-   iOS-only kann für sie eine bewusste Entscheidung sein.
-10. **Danach:** Alpha-APK signiert ausliefern (#2349), damit Obtainium aktualisieren kann.
+10. **Tresor-Verwaltung über `vault_manager` (#1472, pre-1.0).** `list_vaults`, `create_vault`,
+    `delete_vault` und der Exportweg zurück zum Desktop; offener PR #3743 (mit Core-Serde-Derives
+    für `VaultInfo`).
+11. **Danach:** Alpha-APK signiert ausliefern (#2349), damit Obtainium aktualisieren kann.
     Unabhängig von der Parität; kann jederzeit vorgezogen werden.
 
 ## Belege nachprüfen
@@ -434,11 +442,11 @@ in direkten `vault.*(`-Aufrufen und in Aufrufen der Reflection-Helfer mit einem 
 als erstem Argument. Die typisierten Sitzungsaufrufe zählen nicht mit.
 
 ```sh
-rev=97b46819
-# 146 Exportattribute, ohne die Erwähnung im Kommentar in ffi.rs
+rev=25c374ea
+# 148 Exportattribute, ohne die Erwähnung im Kommentar in ffi.rs
 git grep -hE '^[[:space:]]*#\[uniffi::export\]' "$rev" -- girocrab-core/src | wc -l
 
-# 207 verschiedene Swift-Aufrufe
+# 208 verschiedene Swift-Aufrufe
 git grep -hoE '\bvault\.[a-zA-Z]+\(' "$rev" -- GiroCrabApp/Sources | LC_ALL=C sort -u | wc -l
 
 # 109 Android-Methoden, auch wenn der Name erst in der nächsten Zeile steht
@@ -453,7 +461,7 @@ EOF
 # 381 instrumentierte Tests
 git grep -hE '^[[:space:]]*@Test\b' "$rev" -- GiroCrabAndroid/app/src/androidTest | wc -l
 
-# 50 iOS-Views/Screens
+# 51 iOS-Views/Screens
 git grep -hoE '(struct|class) [A-Za-z]+(View|Screen)' "$rev" -- GiroCrabApp/Sources | LC_ALL=C sort -u | wc -l
 
 # 7 Android-Screens
@@ -502,6 +510,15 @@ neu erhoben (146 `#[uniffi::export]`, 207 `vault.*`-Methoden in Swift, 109 Kernm
 381 instrumentierte `@Test`-Methoden, 50 iOS-Views/Screens gegen 7 Android-Screens). Die
 Blöcke 4.2, 4.3, 4.5, 4.6, 4.8a, 3.4 und der CSV-/XML-/CAMT-/MT940-Import sind danach auf `main`
 gemergt; die Tabellen „Funktionelle Lücken gegen iOS", der Stufenplan und „Nächste Schritte" sind
- entsprechend nachgezogen. Die drei offenen PRs #3669, #3670 und #3688 sind nicht in den
+ entsprechend nachgezogen. Die damals offenen PRs #3669, #3670 und #3688 sind nicht in den
 `main`-Zahlen enthalten. Erhoben und formuliert durch Hermes Agent (Nous Research) aus dem
 gemergten Code; die Merge-Entscheidung liegt beim Maintainer.
+
+Nachtrag 23.12.2026: Zahlen gegen `25c374ea` (`main`) mit denselben Kommandos neu erhoben
+(148 `#[uniffi::export]`, 208 `vault.*`-Methoden in Swift, 109 Kernmethoden auf Android,
+381 instrumentierte `@Test`-Methoden, 51 iOS-Views/Screens gegen 7 Android-Screens). Seit
+`97b46819` sind keine Android-Paritätsblöcke gemergt; die Veränderungen kommen aus
+Kern-, macOS- und Doku-Commits (#3296, #3654/#3699, #3712, #3714–#3717, #3720, #3739).
+Prolog, Lückentabelle, Detailabschnitte, „Aufgaben“, „Nächste Schritte“ und „Belege nachprüfen“
+sind auf diesen Stand nachgezogen; die jetzt offenen Android-PRs (#3602–#3605, #3669/#3670,
+#3688, #3738, #3741–#3743, #3747/#3748) bleiben ausdrücklich außerhalb des `main`-Stands.
