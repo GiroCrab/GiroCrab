@@ -385,7 +385,7 @@ private fun syntheticUngrouped(state: AppUiState, named: List<UserGroup>): UserG
  * Platz wandert; Unterbäume wandern als Block mit. Der Kern ordnet aus `sort_order` neu und baut
  * den Baum, deshalb darf nicht mit dem flachen Nachbarn getauscht werden. `null` an der Grenze.
  */
-private fun movedGroupOrder(named: List<UserGroup>, group: UserGroup, up: Boolean): List<String>? {
+internal fun movedGroupOrder(named: List<UserGroup>, group: UserGroup, up: Boolean): List<String>? {
     val siblings = named.filter { it.parentUuid == group.parentUuid }
     val index = siblings.indexOfFirst { it.uuid == group.uuid }
     if (index < 0) return null
@@ -526,7 +526,7 @@ private fun GroupManagerRow(
 }
 
 @Composable
-private fun GroupAccountsEditor(
+internal fun GroupAccountsEditor(
     group: UserGroup,
     groups: List<UserGroup>,
     accounts: List<Account>,

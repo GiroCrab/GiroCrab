@@ -71,4 +71,21 @@ class ParseCentsTest {
         val payload = listOf("BCD", "002", "1", "SCT", "", "Beispiel GmbH", "DE89370400440532013000", "EUR12.50").joinToString("\n")
         assertEquals(1250L, parseEpcQr(payload)?.amountCents)
     }
+
+    @Test
+    fun openingBalanceDraftFormatsExactCentsWithoutDoubleLoss() {
+        // Oberhalb von 2^53 Cent verliert `cents / 100.0` einzelne Cent.
+        val exact = listOf(
+            0L to "0,00",
+            -1250L to "-12,50",
+            1250L to "12,50",
+            -9007199254740993L to "-90071992547409,93",
+            9007199254740993L to "90071992547409,93",
+            Long.MIN_VALUE to "-92233720368547758,08",
+        )
+        exact.forEach { (cents, text) ->
+            assertEquals(text, centsInput(cents))
+            assertEquals(cents, parseBalanceCents(centsInput(cents)))
+        }
+    }
 }

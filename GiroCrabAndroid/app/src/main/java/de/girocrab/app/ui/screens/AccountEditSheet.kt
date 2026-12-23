@@ -59,7 +59,14 @@ private val ACCOUNT_COLORS = listOf(
 
 private fun argb(hex: String): Long = 0xFF000000L or hex.removePrefix("#").toLongOrNull(16)!!
 
-private fun centsInput(cents: Long): String = String.format(Locale.GERMANY, "%.2f", cents / 100.0)
+/**
+ * Exakte Cent-Formatierung ohne Double-Umweg: oberhalb von 2^53 Cent verliert ein `Double`
+ * einzelne Cent und ein uneditierter Entwurf würde beim Speichern einen verschobenen Wert
+ * zurückschreiben. Ganze und Nachkommastellen bleiben auch bei `Long.MIN_VALUE` im Long-Bereich.
+ */
+internal fun centsInput(cents: Long): String =
+    (if (cents < 0) "-" else "") +
+        String.format(Locale.ROOT, "%d,%02d", kotlin.math.abs(cents / 100), kotlin.math.abs(cents % 100))
 
 /**
  * 4.2 Konten pflegen: Stammdaten eines Kontos, gespiegelt an iOS `SidebarView`/`AccountSettingsView`.

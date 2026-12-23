@@ -54,7 +54,9 @@ import de.girocrab.app.ui.screens.SettingsScreen
 import de.girocrab.app.ui.screens.SyncLogSheet
 import de.girocrab.app.ui.screens.TagManagerDialog
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.activity.viewModels
@@ -444,7 +446,12 @@ fun GiroCrabRoot(
                                 val buffer = ByteArray(16 * 1024)
                                 var total = 0L
                                 while (true) {
+                                    // `runCatching` fängt CancellationException ab: ohne expliziten
+                                    // Abbruch läse eine Rotation die Datei bis zum Limit weiter,
+                                    // und das `finally` könnte die Zwischendatei nicht löschen.
+                                    if (!isActive) throw CancellationException()
                                     val count = input.read(buffer)
+                                    if (!isActive) throw CancellationException()
                                     if (count < 0) break
                                     total += count
                                     if (total > MAX_FILE_IMPORT_BYTES) {
@@ -454,7 +461,7 @@ fun GiroCrabRoot(
                                 }
                             }
                         } ?: error("no stream")
-                    }
+                    }.onFailure { if (it is CancellationException) throw it }
                 }
                 // Another selection was made while this one copied: its result wins, this one goes.
                 if (mine != documentImportGeneration.get()) return@launch

@@ -1551,7 +1551,9 @@ class AppViewModel(
 
     fun togglePrivacy() {
         val next = !_state.value.privacyMode
-        _state.update { it.copy(privacyMode = next) }
+        // Ein noch nicht angezeigter Hinweis könnte Buchungsdetails enthalten: beim Einschalten
+        // des Datenschutzmodus darf er nicht nachträglich im Snackbar erscheinen.
+        _state.update { it.copy(privacyMode = next, notice = if (next) null else it.notice) }
         // Datenschutzmodus an: bereits entschlüsselte Vorschauen verlassen den Cache.
         if (next) synchronized(recipientLock) { clearPreviewFilesLocked() }
     }
@@ -1707,9 +1709,13 @@ class AppViewModel(
     fun loadDocumentBadge() {
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
+            synchronized(recipientLock) { ++documentsGen }
             _state.update { it.copy(unseenDocuments = 0) }
             return
         }
+        // Dieselbe Generation wie die Dokumentliste: ein älterer Abzeichen-Read darf den Zähler
+        // nicht zurücksetzen, nachdem `loadDocuments` (z. B. nach „gelesen“) ihn neuer publiziert hat.
+        val gen = synchronized(recipientLock) { documentsGen }
         viewModelScope.launch(ioDispatcher) {
             val count = try {
                 vault.unseenDocumentCount()
@@ -1719,7 +1725,10 @@ class AppViewModel(
                 return@launch
             }
             synchronized(recipientLock) {
-                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                if (
+                    cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                    documentsGen != gen
+                ) {
                     return@launch
                 }
                 _state.update { it.copy(unseenDocuments = count) }
@@ -1732,9 +1741,10 @@ class AppViewModel(
      * (`list_all_documents`, `unseen_document_count`, `document_account_ids`). Der Filter geht
      * unverändert an den Kern; die App rechnet nur den Scope (Belege/Postbox) lokal. Nur im
      * eigenen Tresor und auf [ioDispatcher], das Ergebnis wird unter [recipientLock] gegen Handle,
-     * Modus und Generation geprüft.
+     * Modus und Generation geprüft. [silent] wird für Hintergrund-Refreshes (Bank-Abruf) genutzt:
+     * dabei bleibt die angezeigte Liste samt Ladezustand unangetastet.
      */
-    fun loadDocuments(filter: DocumentFilter = DocumentFilter()) {
+    fun loadDocuments(filter: DocumentFilter = DocumentFilter(), silent: Boolean = false) {
         val vault = ownVault
         val own = vault != null && _state.value.vaultState == VaultState.Own
         val gen = synchronized(recipientLock) {
@@ -1742,12 +1752,14 @@ class AppViewModel(
             ++documentsGen
             _state.update {
                 it.copy(
-                    documentsLoading = own,
+                    documentsLoading = own && !silent,
                     documentsError = null,
-                    documents = if (own) it.documents else emptyList(),
-                    unseenDocuments = if (own) it.unseenDocuments else 0,
-                    documentAccountIds = if (own) it.documentAccountIds else emptyList(),
-                    documentConnectionAccountIds = emptyList(),
+                    // Ein Hintergrund-Refresh nach einem Bank-Abruf darf die sichtbare Liste nicht
+                    // kurz leeren oder das Ladezeichen aufblenden.
+                    documents = if (!own) emptyList() else if (silent) it.documents else emptyList(),
+                    unseenDocuments = if (!own) 0 else if (silent) it.unseenDocuments else 0,
+                    documentAccountIds = if (!own) emptyList() else if (silent) it.documentAccountIds else emptyList(),
+                    documentConnectionAccountIds = if (own && silent) it.documentConnectionAccountIds else emptyList(),
                 )
             }
             documentsGen
@@ -1829,11 +1841,18 @@ class AppViewModel(
      * Nichts wird optimistisch geändert; der Kern ist die Wahrheit. Auch nach einem Fehler wird
      * neu gelesen, weil ein Mehrfachzugriff schon vorher geschriebene Dokumente haben kann.
      */
-    private fun queueDocumentWrite(what: String, write: (OwnVault) -> Unit) {
+    private fun queueDocumentWrite(
+        what: String,
+        reloadOnFailedWrite: Boolean = false,
+        write: (OwnVault) -> Unit,
+    ) {
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) return
         lastWrite = viewModelScope.launch {
-            runWrite(what, vault, write = write)
+            // Ein Batch kann teilweise geschrieben haben, bevor er den ersten Fehler wirft:
+            // dann muss der Kern-Snapshot trotzdem neu gelesen werden (Buchungs-/Konto-Abzeichen),
+            // während die ursprüngliche Fehlermeldung erhalten bleibt.
+            runWrite(what, vault, reloadOnFailedWrite = reloadOnFailedWrite, write = write)
             loadDocuments(documentFilter)
         }
     }
@@ -1844,7 +1863,7 @@ class AppViewModel(
      */
     private fun queueDocumentBatch(what: String, docIds: List<Long>, change: (OwnVault, Long) -> Unit) {
         if (docIds.isEmpty()) return
-        queueDocumentWrite(what) { v ->
+        queueDocumentWrite(what, reloadOnFailedWrite = true) { v ->
             var failure: Throwable? = null
             for (id in docIds) {
                 try {
@@ -1956,12 +1975,18 @@ class AppViewModel(
             }
             withContext(Dispatchers.IO) { runCatching { staged.delete() } }
             if (outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot) {
-                val message = summary?.let { "Beleg zugeordnet: $it" }
-                    ?: if (targetAccount != null) {
-                        "Kein passender Umsatz gefunden – beim Konto abgelegt"
-                    } else {
-                        "Kein passender Umsatz gefunden – in „Belege & Postbox“ abgelegt"
-                    }
+                // Die Kern-Zusammenfassung nennt Händler, Betrag und Datum; im Datenschutzmodus
+                // darf sie nicht über den Snackbar der Root-Vorschau erscheinen (#3669 review).
+                val message = if (_state.value.privacyMode) {
+                    "Beleg abgelegt."
+                } else {
+                    summary?.let { "Beleg zugeordnet: $it" }
+                        ?: if (targetAccount != null) {
+                            "Kein passender Umsatz gefunden – beim Konto abgelegt"
+                        } else {
+                            "Kein passender Umsatz gefunden – in „Belege & Postbox“ abgelegt"
+                        }
+                }
                 _state.update { it.copy(notice = message) }
             }
             loadDocuments(documentFilter)
@@ -4397,6 +4422,10 @@ class AppViewModel(
                         // Eine laufende Händler-Historie gehört zu den alten Daten; der Effekt lädt
                         // sie über `analyticsEpoch` neu, sobald eine Buchung offen ist.
                         ++merchantHistoryGen
+                        // Ein Bank-Abruf kann neue Dokumente/Postfach-Belege schreiben, ohne den
+                        // Snapshot der Dokumentliste zu ändern: laufende Listen-/Abzeichen-Reads
+                        // sofort invalidieren und danach mit dem aktuellen Filter neu lesen.
+                        ++documentsGen
                         _state.update {
                             if (it.vaultState == VaultState.Own) {
                                 // Nach jedem Write ist die Auswertung alt (# CodeRabbit #3189 review):
@@ -4412,6 +4441,7 @@ class AppViewModel(
                         }
                     }
                     pruneSelection()
+                    if (_state.value.vaultState == VaultState.Own) loadDocuments(documentFilter, silent = true)
                     reloadFlowTotals()
                     reloadSplitShownCents()
                     WriteOutcome.Written
