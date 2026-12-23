@@ -394,8 +394,8 @@ fn parse_doc(
             }
         }
     }
-    // an entry without its end: the document was cut off
-    report.unreadable = cur.is_some();
+    // an element without its end, at least the document's own: it was cut off
+    report.unreadable = !stack.is_empty();
     let mut out = Vec::new();
     let mut seen: std::collections::HashMap<String, u32> = Default::default();
     // Some banks (ING) reuse one `AcctSvcrRef` for several entries: it is an
@@ -774,6 +774,19 @@ mod tokenizer_robustness_tests {
         let (txs, big_report) = super::parse(&big, "acc");
         assert!(txs.is_empty());
         assert!(report.unreadable && big_report.unreadable);
+    }
+
+    #[test]
+    fn a_document_cut_off_between_two_entries_is_not_complete() {
+        let entry = "<Ntry><Amt Ccy=\"EUR\">1.00</Amt><CdtDbtInd>CRDT</CdtDbtInd></Ntry>";
+        let whole = format!("<Document><Rpt>{entry}{entry}</Rpt></Document>");
+        let (txs, report) = super::parse(&whole, "acc");
+        assert!(txs.len() == 2 && !report.unreadable);
+        for cut in ["<Document><Rpt>", "<Document><Rpt></Rpt></Docu"] {
+            let cut = cut.replace("<Rpt>", &format!("<Rpt>{entry}"));
+            let (txs, report) = super::parse(&cut, "acc");
+            assert!(txs.len() == 1 && report.unreadable, "{cut}");
+        }
     }
 
     #[test]

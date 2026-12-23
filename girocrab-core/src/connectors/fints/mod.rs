@@ -181,8 +181,8 @@ pub(crate) fn drop_tan_medium_emptied_meanwhile(
 }
 
 /// `state` comes from a fetch being stored: the periods it read (`listed`) stay only for the
-/// login's active accounts. The bookings of one archived meanwhile or still waiting for the
-/// user's choice were not stored, so it must ask for them again.
+/// login's active accounts. The bookings of one archived or switched off meanwhile or still
+/// waiting for the user's choice were not stored, so it must ask for them again.
 pub(crate) fn keep_listed_of_stored(
     db: &rusqlite::Connection,
     connection_id: i64,
@@ -202,7 +202,10 @@ pub(crate) fn keep_listed_of_stored(
         )?
         .query_map([connection_id], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
-    st.listed.retain(|r, _| active.contains(r));
+    // switching an account off saves the choice before it archives the account
+    let skipped = super::account_selection::skipped_refs(db, connection_id)?;
+    st.listed
+        .retain(|r, _| active.contains(r) && !skipped.contains(r));
     if st.listed.len() != read {
         *state = SecretJson::encode(&st)?;
     }

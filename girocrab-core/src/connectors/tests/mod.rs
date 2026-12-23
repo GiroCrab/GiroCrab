@@ -998,6 +998,16 @@ fn an_account_archived_during_its_fetch_does_not_count_as_read() {
     v.set_account_archived(old.id, true).unwrap();
     store_fetch(&v, ConnectorKind::FinTsGeneric, conn, fetch()).unwrap();
     assert_eq!(read(), ["neu"]);
+    // switched off, but not archived yet: the choice is saved first
+    v.clone()
+        .set_connection_account_choices(conn, vec!["alt".into()])
+        .unwrap();
+    v.db()
+        .unwrap()
+        .execute("UPDATE accounts SET archived_unix = NULL", [])
+        .unwrap();
+    store_fetch(&v, ConnectorKind::FinTsGeneric, conn, fetch()).unwrap();
+    assert_eq!(read(), ["alt"]);
 }
 
 #[test]
