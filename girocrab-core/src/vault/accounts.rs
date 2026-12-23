@@ -189,11 +189,12 @@ impl Vault {
         connection_id: i64,
     ) -> Result<(), CoreError> {
         db.execute(
-            "DELETE FROM settings WHERE key IN (?1, ?2, ?3)",
+            "DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4)",
             params![
                 format!("fints.rah10.private.{connection_id}"),
                 format!("fints.rah10.counter.{connection_id}"),
-                format!("fints.rah10.bank_keys.{connection_id}")
+                format!("fints.rah10.bank_keys.{connection_id}"),
+                format!("fints.tan_medium.{connection_id}")
             ],
         )?;
         // portal session cookies the Linux front end keeps per login; dropped here

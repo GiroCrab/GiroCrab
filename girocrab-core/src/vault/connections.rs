@@ -372,6 +372,28 @@ pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -
           WHERE k.id=?1 AND d.id=?2 AND k.deleted_ms IS NOT NULL AND d.deleted_ms IS NOT NULL",
         params![keep, id],
     )?;
+    // What else the removed row stored under its id moves to the keeper where it has
+    // none (the RAH-10 key file as a whole); the rest goes with the row, so a later
+    // login that gets this id starts without it.
+    let rah = "fints.rah10.private.";
+    let keeper_has_key = Vault::setting_inner(conn, &format!("{rah}{keep}"))?.is_some();
+    for prefix in [
+        rah,
+        "fints.rah10.counter.",
+        "fints.rah10.bank_keys.",
+        "fints.tan_medium.",
+        "web.secret_cookies.",
+        "web.portal_store.",
+    ] {
+        if prefix.starts_with("fints.rah10.") && keeper_has_key {
+            continue;
+        }
+        conn.execute(
+            "UPDATE settings SET key = ?1 WHERE key = ?2 AND NOT EXISTS (SELECT 1 FROM settings WHERE key = ?1)",
+            params![format!("{prefix}{keep}"), format!("{prefix}{id}")],
+        )?;
+    }
+    Vault::purge_connection_secrets(conn, id)?;
     conn.execute("DELETE FROM bank_connections WHERE id = ?1", [id])?;
     Ok(())
 }
@@ -2020,6 +2042,61 @@ mod tests {
             ),
             1
         );
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// Folding a duplicate login leaves nothing stored under the removed id: what
+    /// the kept login lacks moves over, the rest goes.
+    #[test]
+    fn deduplicate_moves_or_removes_the_settings_of_the_removed_login() {
+        let p = crate::test_support::thread_temp_path("dedup-settings.db");
+        let v = Vault::open(p.to_string_lossy().to_string(), vec![4u8; 32]).unwrap();
+        let (keep, dup) = {
+            let db = v.db().unwrap();
+            let mut ids = [0i64; 2];
+            for id in &mut ids {
+                db.execute("INSERT INTO bank_connections(connector, display_name, login_name) VALUES ('fints:52090000', 'VB', '1234567890')", []).unwrap();
+                *id = db.last_insert_rowid();
+            }
+            (ids[0], ids[1])
+        };
+        for (key, value) in [
+            (format!("fints.rah10.private.{keep}"), "key-keep"),
+            (format!("fints.rah10.private.{dup}"), "key-dup"),
+            (format!("fints.rah10.counter.{dup}"), "7"),
+            (format!("fints.rah10.bank_keys.{dup}"), "bank-dup"),
+            (format!("fints.tan_medium.{dup}"), "medium-dup"),
+            (format!("web.secret_cookies.{keep}"), "cookies-keep"),
+            (format!("web.secret_cookies.{dup}"), "cookies-dup"),
+        ] {
+            v.set_setting(key, value.into()).unwrap();
+        }
+        assert_eq!(deduplicate(&v.db().unwrap()).unwrap(), 1);
+        let get = |k: String| v.get_setting(k).unwrap();
+        assert_eq!(
+            get(format!("fints.rah10.private.{keep}")).as_deref(),
+            Some("key-keep")
+        );
+        // not the counter of another key file
+        assert_eq!(get(format!("fints.rah10.counter.{keep}")), None);
+        assert_eq!(
+            get(format!("fints.tan_medium.{keep}")).as_deref(),
+            Some("medium-dup")
+        );
+        assert_eq!(
+            get(format!("web.secret_cookies.{keep}")).as_deref(),
+            Some("cookies-keep")
+        );
+        let db = v.db().unwrap();
+        let left: Vec<String> = db
+            .prepare("SELECT key FROM settings WHERE key LIKE ?1")
+            .unwrap()
+            .query_map([format!("%.{dup}")], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(left, Vec::<String>::new());
+        drop(db);
         let _ = std::fs::remove_file(p);
     }
 
