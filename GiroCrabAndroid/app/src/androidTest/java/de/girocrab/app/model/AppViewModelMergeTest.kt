@@ -74,7 +74,7 @@ class AppViewModelMergeTest {
             peerPaths += otherPath
             copiedBytes = File(otherPath).readText()
             peerFailure?.let { throw it }
-            if (wrongKey) throw CoreException.WrongKey()
+            if (wrongKey) throw wrongKeyException()
             return stats
         }
 

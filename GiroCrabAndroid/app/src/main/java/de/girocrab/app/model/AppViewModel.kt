@@ -1322,8 +1322,8 @@ class AppViewModel(
                                 val read = input.read(buffer)
                                 if (read < 0) break
                                 total += read
-                                if (total > MAX_FILE_IMPORT_BYTES) {
-                                    throw IllegalArgumentException("Die Datei ist zu groß (maximal 25 MB).")
+                                if (total > MAX_MERGE_VAULT_BYTES) {
+                                    throw IllegalArgumentException("Die Datei ist zu groß (maximal 512 MB).")
                                 }
                                 output.write(buffer, 0, read)
                             }
@@ -1410,8 +1410,10 @@ class AppViewModel(
                     busy = false,
                     error = "Die ausgewählte Tresordatei ist nicht mehr verfügbar. " +
                         "Bitte wähle die Datei erneut aus.",
-                    // Keep the key-entry state when this was a retry with the other key.
-                    fileName = if (it.keyNeeded) it.fileName else null,
+                    // The staged copy is gone, so a key-entry retry cannot work; show the
+                    // error-only dialog instead of looping with a cleared key field.
+                    keyNeeded = false,
+                    fileName = null,
                 )
             }
             return
@@ -5371,6 +5373,13 @@ class AppViewModel(
 
         /** `fints_product_id_mode`, wenn die eigene Registrierung gewählt ist. */
         private const val FINTS_MODE_OWN = "own"
+
+        /**
+         * Obergrenze für eine Tresordatei beim Zusammenführen — unabhängig von der
+         * Import-Grenze für Buchungsdateien (25 MB), da ein eigener Tresor mit Jahren
+         * von Buchungen und Dokumenten deutlich größer sein kann.
+         */
+        private const val MAX_MERGE_VAULT_BYTES: Long = 512L * 1024L * 1024L
 
         fun filterBookings(s: AppUiState): List<Booking> {
             val ids = s.scopedAccountIds
