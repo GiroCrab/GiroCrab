@@ -171,8 +171,8 @@ impl CompiledRule {
                     .map(regex::escape)
                     .collect();
                 if words.is_empty() {
-                    // never matches
-                    "$^".to_string()
+                    // never matches, not even an empty text (`$^` would)
+                    r"[^\s\S]".to_string()
                 } else {
                     format!("(?:{})", words.join("|"))
                 }

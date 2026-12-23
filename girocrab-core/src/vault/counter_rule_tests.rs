@@ -455,3 +455,90 @@ fn counts_tags_of_a_counter_booking_rule() {
     assert_eq!(tagged(f.rule), [(f.rule, 1)]);
     assert_eq!(tagged(keyword), [(keyword, 1)]);
 }
+
+/// A second possible counter booking arrives later: the pair is no longer clear, and a fetch
+/// takes the assignment back like a full run.
+#[test]
+fn a_later_second_candidate_releases_the_pair() {
+    let f = fx();
+    let out = f.add(f.giro, 2, -50_00, "Umbuchung", "");
+    let back = f.add(f.savings, 3, 50_00, "", "");
+    // the own IBAN is enough by itself, whatever else arrives
+    let named = f.add(f.giro, 12, -70_00, "", SAVINGS);
+    f.run();
+    assert_eq!(f.cat(out), Some(f.transfers));
+    assert_eq!(f.cat(back), Some(f.transfers));
+    let third = f.add(f.cash, 4, 50_00, "", "");
+    f.add(f.savings, 12, 70_00, "", "");
+    f.add(f.savings, 13, 70_00, "", "");
+    f.run();
+    assert_eq!([f.cat(out), f.cat(back), f.cat(third)], [None; 3]);
+    assert_eq!(f.cat(named), Some(f.transfers));
+}
+
+/// The counter booking is gone (its account was removed): a fetch keeps the assignment.
+#[test]
+fn a_fetch_keeps_the_assignment_without_the_counter_booking() {
+    let f = fx();
+    let out = f.add(f.giro, 2, -50_00, "Umbuchung", "");
+    f.add(f.savings, 3, 50_00, "", "");
+    f.run();
+    f.v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET deleted_ms = 1 WHERE id = ?1",
+            [f.savings],
+        )
+        .unwrap();
+    assert_eq!(f.v.apply_rules(true).unwrap(), 0);
+    assert_eq!(f.cat(out), Some(f.transfers));
+}
+
+/// The bank funds a purchase on the payment service: no transfer, even if the wording of the
+/// top-up is one of the rule's own words.
+#[test]
+fn funding_of_a_purchase_is_no_transfer_whatever_the_wording() {
+    let f = fx();
+    let funding = f.add(f.giro, 22, -30_00, "PayPal", "");
+    let top_up = f.add(f.paypal, 22, 30_00, "Einzahlung", "");
+    let shop = f.add(f.paypal, 22, -30_00, "Bestellung", "");
+    // without a purchase it is one
+    let (sent, received) = (
+        f.add(f.giro, 10, -40_00, "", ""),
+        f.add(f.paypal, 10, 40_00, "Einzahlung", ""),
+    );
+    f.run();
+    for id in [funding, top_up, shop] {
+        assert_eq!(f.cat(id), None);
+    }
+    for id in [sent, received] {
+        assert_eq!(f.cat(id), Some(f.transfers));
+    }
+}
+
+/// Only separators: no wording, so an empty booking text is no evidence.
+#[test]
+fn a_pattern_without_words_is_no_evidence() {
+    let f = fx();
+    f.v.db()
+        .unwrap()
+        .execute("UPDATE rules SET pattern = '|' WHERE id = ?1", [f.rule])
+        .unwrap();
+    let ticket = f.add(f.giro, 2, -15_00, "Konzertticket", "");
+    let pocket_money = f.add(f.cash, 2, 15_00, "Taschengeld", "");
+    let named = f.add(f.giro, 12, -70_00, "", SAVINGS);
+    f.run();
+    assert_eq!([f.cat(ticket), f.cat(pocket_money)], [None; 2]);
+    assert_eq!(f.cat(named), Some(f.transfers));
+}
+
+/// An amount without a counterpart of opposite sign is skipped.
+#[test]
+fn the_smallest_amount_is_skipped() {
+    let f = fx();
+    let one = f.add(f.giro, 2, i64::MIN, "Umbuchung", "");
+    let two = f.add(f.savings, 2, i64::MIN, "", "");
+    let rule = f.v.list_rules().unwrap().remove(0);
+    assert!(f.v.preview_rule(rule, 10).unwrap().is_empty());
+    assert_eq!([f.cat(one), f.cat(two)], [None; 2]);
+}

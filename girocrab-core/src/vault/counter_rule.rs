@@ -5,7 +5,8 @@
 //!
 //! The rules before it are asked for both sides first, so the order in which bookings are read
 //! does not matter. If the other side has a non-neutral category, nothing is assigned, and an
-//! earlier assignment of the rule is given back (ADR 0003).
+//! earlier assignment of the rule is given back (ADR 0003); so it is when a later booking makes
+//! the counter booking ambiguous.
 
 use std::collections::{HashMap, HashSet};
 
@@ -48,6 +49,8 @@ enum Side {
 struct Leg {
     row: RuleRow,
     side: Side,
+    /// The category is this rule's own from an earlier run: no evidence for itself.
+    own_earlier: bool,
     /// Counterparty and own account, normalised.
     counterparty_iban: String,
     account_iban: String,
@@ -223,6 +226,7 @@ fn counter_hits(
         };
         let leg = Leg {
             side,
+            own_earlier,
             counterparty_iban: normalize_iban(&row.counterparty_iban),
             account_iban: normalize_iban(&row.account_iban),
             row,
@@ -237,16 +241,17 @@ fn counter_hits(
         let Some(leg) = legs.get(&id) else {
             continue;
         };
-        // every possible counter booking has a category that is no transfer
-        let blocked = kinds
+        let has_candidates = kinds
             .iter()
-            .any(|p| p.of.get(&id).is_some_and(|o| !o.is_empty()))
-            && kinds.iter().all(|p| p.eligible(id, &legs).next().is_none());
-        if let (Some(category), true) = (
-            leg.row.category_id,
-            scope.only_uncategorised && leg.row.rule_id == Some(rule.rule.id),
-        ) {
-            if blocked {
+            .any(|p| p.of.get(&id).is_some_and(|o| !o.is_empty()));
+        // every possible counter booking has a category that is no transfer
+        let blocked =
+            has_candidates && kinds.iter().all(|p| p.eligible(id, &legs).next().is_none());
+        if let (Some(category), true) = (leg.row.category_id, leg.own_earlier) {
+            // without any candidate (its account was removed) the assignment stays
+            let unclear =
+                has_candidates && transfer_category(rule, leg, &kinds, &legs, &own_ibans).is_none();
+            if blocked || unclear {
                 released.insert(id);
             } else {
                 hits.insert(id, category);
@@ -279,7 +284,7 @@ fn transfer_category(
     let id = leg.row.id;
     let evident = |l: &Leg| {
         own_ibans.contains(&l.counterparty_iban)
-            || matches!(l.side, Side::Neutral(_))
+            || (matches!(l.side, Side::Neutral(_)) && !l.own_earlier)
             || rule.has_transfer_words(&l.row.input())
     };
     let partner = kinds.iter().find_map(|pairs| {

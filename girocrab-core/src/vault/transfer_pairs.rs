@@ -55,8 +55,8 @@ fn pairs_sql(any_category: bool) -> String {
            AND NOT EXISTS (SELECT 1 FROM transactions m WHERE m.account_id = p.account_id \
                 AND m.id != p.id AND m.deleted_ms IS NULL AND {m})",
         open = open_sql(any_category),
-        b = opposite_near_p("b", WINDOW_DAYS),
-        m = opposite_near_p("m", WINDOW_DAYS),
+        b = opposite_near("b", "p", WINDOW_DAYS),
+        m = opposite_near("m", "p", WINDOW_DAYS),
     )
 }
 
@@ -76,7 +76,7 @@ fn card_pairs_sql(any_category: bool) -> String {
            AND p.deleted_ms IS NULL AND b.deleted_ms IS NULL \
            {open} AND p.amount_cents > 0",
         open = open_sql(any_category),
-        b = opposite_near_p("b", CARD_WINDOW_DAYS),
+        b = opposite_near("b", "p", CARD_WINDOW_DAYS),
     )
 }
 
@@ -95,24 +95,40 @@ const AMOUNT_DAYS_SQL: &str = "SELECT amount_cents, julianday(booking_date), id 
 
 /// Of a JSON list of id pairs, those on two own accounts with the same currency (#3510). A loan
 /// account's bookings mirror the instalments; those follow their own category.
-const COUNTER_SQL: &str = "SELECT p.id, b.id FROM json_each(?1) pair
-     CROSS JOIN transactions p ON p.id = json_extract(pair.value, '$[0]')
-     CROSS JOIN transactions b ON b.id = json_extract(pair.value, '$[1]')
-     JOIN accounts pa ON pa.id = p.account_id AND pa.deleted_ms IS NULL AND pa.kind != 'loan'
-     JOIN accounts ba ON ba.id = b.account_id AND ba.deleted_ms IS NULL AND ba.kind != 'loan'
-     WHERE p.deleted_ms IS NULL AND b.deleted_ms IS NULL
-       AND b.account_id != p.account_id AND b.currency = p.currency";
+/// As in `pairs_sql`, a payment-service leg next to a purchase of the same amount only funds it.
+fn counter_sql() -> String {
+    let funds_purchase = |leg: &str, account: &str| {
+        format!(
+            "({account}.kind = 'payment_service' AND {account}.iban = '' AND EXISTS (
+                SELECT 1 FROM transactions m WHERE m.account_id = {leg}.account_id
+                AND m.id != {leg}.id AND m.deleted_ms IS NULL AND {}))",
+            opposite_near("m", leg, WINDOW_DAYS)
+        )
+    };
+    format!(
+        "SELECT p.id, b.id FROM json_each(?1) pair
+         CROSS JOIN transactions p ON p.id = json_extract(pair.value, '$[0]')
+         CROSS JOIN transactions b ON b.id = json_extract(pair.value, '$[1]')
+         JOIN accounts pa ON pa.id = p.account_id AND pa.deleted_ms IS NULL AND pa.kind != 'loan'
+         JOIN accounts ba ON ba.id = b.account_id AND ba.deleted_ms IS NULL AND ba.kind != 'loan'
+         WHERE p.deleted_ms IS NULL AND b.deleted_ms IS NULL
+           AND b.account_id != p.account_id AND b.currency = p.currency
+           AND NOT {} AND NOT {}",
+        funds_purchase("p", "pa"),
+        funds_purchase("b", "ba"),
+    )
+}
 
 /// Every two bookings of opposite amount within `WINDOW_DAYS`, on any accounts.
 fn opposite_pairs(db: &rusqlite::Connection) -> rusqlite::Result<Vec<(i64, i64)>> {
-    // no day: a date that cannot be read
+    // no day: a date that cannot be read; no negation: `i64::MIN`
     let rows: Vec<(i64, Option<f64>, i64)> = db
         .prepare(AMOUNT_DAYS_SQL)?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<Result<_, _>>()?;
     let mut rows: Vec<(i64, f64, i64)> = rows
         .into_iter()
-        .filter_map(|(amount, day, id)| Some((amount, day?, id)))
+        .filter_map(|(amount, day, id)| amount.checked_neg().and(Some((amount, day?, id))))
         .collect();
     rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let window = WINDOW_DAYS as f64;
@@ -129,15 +145,15 @@ fn opposite_pairs(db: &rusqlite::Connection) -> rusqlite::Result<Vec<(i64, i64)>
     Ok(pairs)
 }
 
-/// Booking `t` has the opposite amount of `p` within `window` days. The BETWEEN
+/// Booking `t` has the opposite amount of `of` within `window` days. The BETWEEN
 /// bounds, a day wider than the window, let `tx_amount_date` find the
 /// candidates; the julianday test still decides.
-fn opposite_near_p(t: &'static str, window: i64) -> String {
+fn opposite_near(t: &str, of: &str, window: i64) -> String {
     let wide = window + 1;
     format!(
-        "{t}.amount_cents = -p.amount_cents \
-         AND {t}.booking_date BETWEEN date(p.booking_date, '-{wide} days') AND date(p.booking_date, '+{wide} days') \
-         AND abs(julianday({t}.booking_date) - julianday(p.booking_date)) <= {window}"
+        "{t}.amount_cents = -{of}.amount_cents \
+         AND {t}.booking_date BETWEEN date({of}.booking_date, '-{wide} days') AND date({of}.booking_date, '+{wide} days') \
+         AND abs(julianday({t}.booking_date) - julianday({of}.booking_date)) <= {window}"
     )
 }
 
@@ -235,7 +251,7 @@ impl Vault {
         Ok(rows)
     }
 
-    /// The possible counter bookings (`COUNTER_SQL`) of `ids`, and those of the counter bookings
+    /// The possible counter bookings (`counter_sql`) of `ids`, and those of the counter bookings
     /// found: whether one is the only choice depends on its own candidates too.
     pub(super) fn counter_candidates(
         db: &rusqlite::Connection,
@@ -255,7 +271,7 @@ impl Vault {
             .filter(|(a, b)| near.contains(a) || near.contains(b))
             .collect();
         let rows = db
-            .prepare(COUNTER_SQL)?
+            .prepare(&counter_sql())?
             .query_map([serde_json::to_string(&pairs)?], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?
@@ -293,6 +309,11 @@ mod tests {
         assert_eq!(by_amount, 1, "{plan}");
         let plan = crate::test_support::query_plan(&db, super::AMOUNT_DAYS_SQL, []);
         assert!(plan.contains("COVERING INDEX tx_amount_date"), "{plan}");
+        let plan = crate::test_support::query_plan(&db, &super::counter_sql(), ["[]"]);
+        let by_amount = plan
+            .matches("USING INDEX tx_amount_date (amount_cents=?")
+            .count();
+        assert_eq!(by_amount, 2, "{plan}");
     }
 
     struct Fx {
