@@ -81,8 +81,8 @@ struct ExternalAccessSettings: View {
                 ForEach(group.accounts, id: \.id) { account in
                     Toggle(isOn: accountBinding(account.id)) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(account.name)
-                            Text(group.name).appFont(.caption).foregroundStyle(.secondary)
+                            Text(account.name).sensitive()
+                            Text(group.name).appFont(.caption).foregroundStyle(.secondary).sensitive(.labels)
                         }
                     }
                 }
@@ -124,6 +124,7 @@ struct ExternalAccessSettings: View {
                     HStack {
                         Text(newToken).appFont(.caption, design: .monospaced).textSelection(.enabled)
                             .lineLimit(1).truncationMode(.middle)
+                            .sensitive()
                         Button("Kopieren", systemImage: "doc.on.doc") { VaultKeyManager.copyToPasteboard(newToken) }
                             .labelStyle(.iconOnly)
                     }
@@ -190,6 +191,7 @@ struct ExternalAccessSettings: View {
                     .appFont(.caption, design: .monospaced)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .sensitive()
                 if token == nil {
                     Text("Den Schlüssel sehen Sie nur direkt nach dem Erzeugen: Ersetzen Sie „gcapi_…“ durch Ihren Schlüssel, oder erzeugen Sie einen neuen, dann steht er bereits im Eintrag.")
                         .appFont(.callout).foregroundStyle(.secondary)
