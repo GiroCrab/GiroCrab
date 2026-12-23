@@ -211,6 +211,12 @@ final class PortalCardsTests: XCTestCase {
         // information needed by the last import, not just cursor metadata.
         XCTAssertEqual(b.bodies, b.visaBookingPages.map(\.body))
         XCTAssertEqual(b.bodyCards, Array(repeating: PortalBrowser.cardKey("demo-card"), count: count))
+        let proof = b.visaBookingPages.map(\.body)
+        let side = "https://kunden.openbankpay.com/api/cards/balance"
+        for _ in 0..<120 { b.captured(#"{"currentBalance":0}"#, url: side) }
+        XCTAssertEqual(b.bodies, proof)
+        XCTAssertEqual(b.visaBookingPages.map(\.body), proof)
+        XCTAssertTrue(b.hasUnstoredVisaBookings)
         b.markVisaBodiesStored(through: b.visaBodySequence)
         XCTAssertFalse(b.hasUnstoredVisaBookings)
         // Retired, already stored bodies no longer occupy the proof's space.
@@ -417,7 +423,17 @@ final class PortalCardsTests: XCTestCase {
         XCTAssertTrue(PortalWebSheet.visaComplete(target: bootstrap, coverage: exhausted, pager: pager))
         XCTAssertFalse(PortalWebSheet.visaComplete(target: bounded, coverage: exhausted, pager: pager))
         XCTAssertTrue(PortalWebSheet.visaComplete(target: maximum, coverage: exhausted, pager: pager))
+        // Visible but disabled ordinary paging is not more data when the
+        // actual list has a verified terminal page. An enabled button is.
+        pager.more = true
+        pager.moreEnabled = true
+        XCTAssertFalse(PortalWebSheet.visaComplete(target: maximum, coverage: exhausted, pager: pager))
+        pager.moreEnabled = false
+        XCTAssertTrue(PortalWebSheet.visaComplete(target: maximum, coverage: exhausted, pager: pager))
+        XCTAssertFalse(PortalWebSheet.visaComplete(target: bounded, coverage: exhausted, pager: pager))
+        // A disabled unlock still represents potentially missing history.
         pager.older = true
+        pager.olderEnabled = false
         XCTAssertFalse(PortalWebSheet.visaComplete(target: bootstrap, coverage: exhausted, pager: pager))
         XCTAssertFalse(PortalWebSheet.visaComplete(target: maximum, coverage: exhausted, pager: pager))
         let reached = VisaPortalCoverage(reached: true, exhausted: false, restartNeeded: false)
@@ -428,6 +444,18 @@ final class PortalCardsTests: XCTestCase {
                                                     firstSync: false, statementsLoadedByHand: false))
         XCTAssertFalse(PortalWebSheet.keepsPortalOpen(isVisa: true, visaComplete: true, older: true,
                                                      firstSync: true, statementsLoadedByHand: false))
+    }
+
+    func testVisaCoverageCacheOnlyReusesTheExactProofAndVaultGeneration() {
+        typealias Key = PortalWebSheet.VisaCoverageCache.Key
+        let key = Key(sessionID: "demo", captureRevision: 7, vaultRevision: 1, totalsVersion: 4)
+        let cache = PortalWebSheet.VisaCoverageCache(key: key,
+            coverage: VisaPortalCoverage(reached: true, exhausted: false, restartNeeded: false))
+        XCTAssertEqual(cache.value(for: key)?.reached, true)
+        XCTAssertNil(cache.value(for: Key(sessionID: "other", captureRevision: 7, vaultRevision: 1, totalsVersion: 4)))
+        XCTAssertNil(cache.value(for: Key(sessionID: "demo", captureRevision: 8, vaultRevision: 1, totalsVersion: 4)))
+        XCTAssertNil(cache.value(for: Key(sessionID: "demo", captureRevision: 7, vaultRevision: 2, totalsVersion: 4)))
+        XCTAssertNil(cache.value(for: Key(sessionID: "demo", captureRevision: 7, vaultRevision: 1, totalsVersion: 5)))
     }
 
     func testOnlyTheBookingListNamesACard() {

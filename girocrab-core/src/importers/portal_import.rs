@@ -2558,6 +2558,7 @@ impl Vault {
             verified_empty_visa,
         )?;
         let mut completion = None;
+        let mut unlisted_holds = Vec::new();
         if summary.accounts_updated == 1
             && summary.warnings.is_empty()
             && summary.transactions_skipped_archived == 0
@@ -2577,29 +2578,38 @@ impl Vault {
                     );
                     let db = self.db()?;
                     let Some(account) = sole_visa_account(&db, connection_id)? else {
-                        return Ok(None);
+                        return Ok((None, Vec::new()));
                     };
-                    if target.known_account.is_some_and(|id| id != account.0)
-                        || !unlisted_portal_holds(&db, account.0, kind, &listed)?.is_empty()
-                    {
-                        return Ok(None);
+                    if target.known_account.is_some_and(|id| id != account.0) {
+                        return Ok((None, Vec::new()));
                     }
-                    Ok(Some(VisaPortalCompletion {
-                        receipt,
-                        account_id: account.0,
-                        account_created_ms: account.1,
-                        listed_holds: listed.into_iter().collect(),
-                        log_id: None,
-                    }))
+                    let holds = unlisted_portal_holds(&db, account.0, kind, &listed)?;
+                    if !holds.is_empty() {
+                        return Ok((None, holds));
+                    }
+                    Ok((
+                        Some(VisaPortalCompletion {
+                            receipt,
+                            account_id: account.0,
+                            account_created_ms: account.1,
+                            listed_holds: listed.into_iter().collect(),
+                            log_id: None,
+                        }),
+                        Vec::new(),
+                    ))
                 });
             match prepared {
-                Ok(ready) => completion = ready,
+                Ok((ready, holds)) => {
+                    completion = ready;
+                    unlisted_holds = holds;
+                }
                 Err(_) => crate::depot_debug::log("portal: Visa history not ready"),
             }
         }
         Ok(VisaPortalImportResult {
             summary,
             completion,
+            unlisted_holds,
         })
     }
 }
@@ -2720,6 +2730,8 @@ pub struct VisaPortalCompletion {
 pub struct VisaPortalImportResult {
     pub summary: SyncSummary,
     pub completion: Option<VisaPortalCompletion>,
+    /// Verified holds missed by the ordinary preview when no postings exist.
+    pub unlisted_holds: Vec<PortalHold>,
 }
 
 /// Only the known Open Bank list shape can prove that another page is redundant.
@@ -2933,7 +2945,10 @@ impl Vault {
             Ok(result) => result,
             Err(reason) => {
                 return Ok(VisaPortalCoverage {
-                    restart_needed: reason == "cursor-gap",
+                    restart_needed: matches!(
+                        reason,
+                        "cursor-gap" | "invalid-json" | "metadata-unknown" | "card-flag-unknown"
+                    ),
                     ..VisaPortalCoverage::default()
                 });
             }
@@ -4340,11 +4355,12 @@ mod tests {
             .unwrap();
         v.request_full_history(conn, HistoryRange::Maximum).unwrap();
         let target = v.amazon_visa_portal_history(conn).unwrap();
+        let empty_page = visa_demo_page(&[], None);
         let empty = v
             .clone()
-            .import_and_finish_visa_for_test(
+            .import_amazon_visa_portal_capture(
                 conn,
-                vec![visa_demo_page(&[], None)],
+                vec![empty_page.clone()],
                 vec![],
                 vec![],
                 "[]".into(),
@@ -4352,7 +4368,18 @@ mod tests {
                 true,
             )
             .unwrap();
-        assert!(!empty.history_completed);
+        assert!(empty.completion.is_none());
+        assert_eq!(empty.unlisted_holds.len(), 1);
+        assert!(
+            v.clone()
+                .portal_open_holds(conn, vec![empty_page])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            v.pending_full_history(conn).unwrap(),
+            Some(HistoryRange::Maximum)
+        );
         let page = visa_demo_page(&[iso(today()).as_str()], None);
         let store = |target| {
             v.clone()
@@ -4743,6 +4770,29 @@ mod tests {
             )
             .unwrap();
         assert!(unlinked.restart_needed && !unlinked.reached && !unlinked.exhausted);
+        // Initial transport/shape failures never prove coverage, but one
+        // fresh document can independently establish the full cursor chain.
+        for broken in [
+            "{}",
+            "not JSON",
+            r#"{"hasMultipleCards":false,"elements":[]}"#,
+            r#"{"hasMultipleCards":null,"elements":[]}"#,
+        ] {
+            let proof = v
+                .amazon_visa_portal_history_coverage(
+                    target.clone(),
+                    vec![visa_capture(broken.into(), None)],
+                )
+                .unwrap();
+            assert!(proof.restart_needed && !proof.reached && !proof.exhausted);
+        }
+        let multiple = v
+            .amazon_visa_portal_history_coverage(
+                target.clone(),
+                vec![visa_capture(r#"{"hasMultipleCards":true}"#.into(), None)],
+            )
+            .unwrap();
+        assert!(!multiple.restart_needed && !multiple.reached && !multiple.exhausted);
         let other = v
             .amazon_visa_portal_history_coverage(
                 target.clone(),

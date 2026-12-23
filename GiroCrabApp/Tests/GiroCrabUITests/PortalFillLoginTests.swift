@@ -146,7 +146,9 @@ final class PortalFillLoginTests: XCTestCase {
             let pending = await browser.pager(clickMore: true)
             XCTAssertTrue(pending.trafficPending)
             XCTAssertTrue(pending.older)
+            XCTAssertFalse(pending.olderEnabled)
             XCTAssertTrue(pending.more)
+            XCTAssertTrue(pending.moreEnabled)
             let before = try await browser.webView.evaluateJavaScript("window.moreClicks") as? Int
             XCTAssertEqual(before, 0)
             _ = try await browser.webView.evaluateJavaScript(
@@ -154,9 +156,20 @@ final class PortalFillLoginTests: XCTestCase {
             let disabled = await browser.pager(clickMore: true)
             XCTAssertFalse(disabled.trafficPending)
             XCTAssertTrue(disabled.more)
+            XCTAssertFalse(disabled.moreEnabled)
             XCTAssertTrue(disabled.older)
+            XCTAssertFalse(disabled.olderEnabled)
             let after = try await browser.webView.evaluateJavaScript("window.moreClicks") as? Int
             XCTAssertEqual(after, 0)
+            // Reactivation resumes ordinary paging; the authentication button
+            // remains visible but is never clicked automatically.
+            _ = try await browser.webView.evaluateJavaScript("document.getElementById('more').disabled = false")
+            let resumed = await browser.pager(clickMore: true)
+            XCTAssertTrue(resumed.moreEnabled)
+            XCTAssertTrue(resumed.older)
+            XCTAssertFalse(resumed.olderEnabled)
+            let resumedClicks = try await browser.webView.evaluateJavaScript("window.moreClicks") as? Int
+            XCTAssertEqual(resumedClicks, 1)
         }
     }
 

@@ -98,14 +98,15 @@ extension AppModel {
     func importPortalCapture(_ c: BankConnection, bodies: [String], cardKeys: [String] = [], cards: [PortalCard] = [],
                              domRowsJSON: String, visaHistory: VisaPortalHistory? = nil,
                              visaPin: VaultPin? = nil, visaComplete: Bool = false)
-        async -> (stored: Bool, allStored: Bool, completion: VisaPortalCompletion?) {
-        guard let vault else { return (false, false, nil) }
+        async -> (stored: Bool, allStored: Bool, completion: VisaPortalCompletion?, unlistedHolds: [PortalHold]) {
+        guard let vault else { return (false, false, nil, []) }
         do {
             let s: SyncSummary
             var completion: VisaPortalCompletion?
+            var unlistedHolds: [PortalHold] = []
             if c.connector == .amazonVisa {
                 guard let target = visaHistory, let pin = visaPin, isCurrent(pin) else {
-                    return (false, false, nil)
+                    return (false, false, nil, [])
                 }
                 // Core logs this attempt, including an import error. Notify the
                 // observer only while the same vault is still active.
@@ -123,9 +124,10 @@ extension AppModel {
                 }
                 // A committed write is not a failure. Never publish its result
                 // or complete history through a pin that is no longer active.
-                guard isCurrent(pin) else { return (true, false, nil) }
+                guard isCurrent(pin) else { return (true, false, nil, []) }
                 s = result.summary
                 completion = result.completion
+                unlistedHolds = result.unlistedHolds
             } else {
                 s = try vault.importPortalCaptureCards(connectionId: c.id, jsonBodies: bodies, cardKeys: cardKeys,
                                                        cards: cards, domRowsJson: domRowsJSON)
@@ -137,10 +139,10 @@ extension AppModel {
             checkPendingAccountSelection()
             let allStored = s.accountsUpdated > 0 && s.warnings.isEmpty
                 && s.transactionsSkippedArchived == 0 && s.newAccounts.isEmpty
-            return (true, allStored, completion)
+            return (true, allStored, completion, unlistedHolds)
         } catch {
             AppModel.debugLog("portal import failed: \(describe(error))")
-            return (false, false, nil)
+            return (false, false, nil, [])
         }
     }
 
@@ -641,14 +643,15 @@ final class PortalBrowser {
     @ObservationIgnored private var visaProofBodies: [Bool] = []
     /// Unstored booking bodies (even from retired documents) cannot be evicted.
     private var visaUnstoredBodies: [Int?] = []
+    private var visaUnstoredCount = 0
+    /// Earliest index not yet checked for eviction. Rewind only when older
+    /// bodies become evictable (a successful store or document retirement).
+    @ObservationIgnored private var visaEvictionCursor = 0
     private(set) var visaBodySequence = 0
     /// The budget limits uncommitted bookings, not the length of a proof.
     /// Stored current-document proof pages stay available for the final import.
-    var visaNeedsFlush: Bool {
-        domains.kind == .amazonVisa && bodies.count > 300
-            && visaUnstoredBodies.lazy.filter { $0 != nil }.count > 300
-    }
-    var hasUnstoredVisaBookings: Bool { visaUnstoredBodies.contains { $0 != nil } }
+    var visaNeedsFlush: Bool { domains.kind == .amazonVisa && visaUnstoredCount > 300 }
+    var hasUnstoredVisaBookings: Bool { visaUnstoredCount > 0 }
     /// Remember ambiguity even if a body of another card is evicted.
     @ObservationIgnored private var visaSeenCardKeys = Set<String>()
     /// Visa: only genuine transaction-list responses are evidence of the paging order.
@@ -889,6 +892,7 @@ final class PortalBrowser {
         visaLastSuccessfulGet = nil
         visaBookingPages.removeAll()
         visaProofBodies = Array(repeating: false, count: bodies.count)
+        visaEvictionCursor = 0
         visaInFlight.removeAll()
         visaCaptureRevision += 1
         trimVisaBodies()
@@ -903,6 +907,7 @@ final class PortalBrowser {
         visaInFlight.removeAll()
         visaBookingPages.removeAll()
         visaProofBodies = Array(repeating: false, count: bodies.count)
+        visaEvictionCursor = 0
         visaFailedGet = nil
         visaLastSuccessfulGet = nil
         visaCaptureRevision += 1
@@ -1024,7 +1029,10 @@ final class PortalBrowser {
         let visaBooking = visa && Self.isBookingList(url)
         if visa {
             visaProofBodies.append(false)
-            if visaBooking { visaBodySequence += 1 }
+            if visaBooking {
+                visaBodySequence += 1
+                visaUnstoredCount += 1
+            }
             visaUnstoredBodies.append(visaBooking ? visaBodySequence : nil)
             if !key.isEmpty, visaSeenCardKeys.count < 2 { visaSeenCardKeys.insert(key) }
         }
@@ -1061,26 +1069,53 @@ final class PortalBrowser {
     /// uncommitted part stays bounded by the sheet's flush/paging pause. When
     /// the document changes, its stored bodies become evictable as well.
     private func trimVisaBodies() {
-        while bodies.count > 300 {
-            guard let index = visaUnstoredBodies.indices.first(where: {
-                visaUnstoredBodies[$0] == nil && !visaProofBodies[$0]
-            }) else { return }
-            visaProofBodies.remove(at: index)
-            visaUnstoredBodies.remove(at: index)
-            bodies.remove(at: index)
-            bodyCards.remove(at: index)
+        guard bodies.count > 300 else { return }
+        var excess = bodies.count - 300
+        var remove: [Int] = []
+        while excess > 0, visaEvictionCursor < bodies.count {
+            let i = visaEvictionCursor
+            visaEvictionCursor += 1
+            if visaUnstoredBodies[i] == nil && !visaProofBodies[i] {
+                remove.append(i)
+                excess -= 1
+            }
         }
+        guard !remove.isEmpty else { return }
+        if remove.count == 1, let i = remove.first {
+            // The common case is a single side response appended to a long proof.
+            visaProofBodies.remove(at: i)
+            visaUnstoredBodies.remove(at: i)
+            bodies.remove(at: i)
+            bodyCards.remove(at: i)
+        } else {
+            // A large retired batch can be compacted in one pass instead of
+            // shifting the remaining history once for each discarded body.
+            let removed = Set(remove)
+            let keep = bodies.indices.filter { !removed.contains($0) }
+            visaProofBodies = keep.map { visaProofBodies[$0] }
+            visaUnstoredBodies = keep.map { visaUnstoredBodies[$0] }
+            bodies = keep.map { bodies[$0] }
+            bodyCards = keep.map { bodyCards[$0] }
+        }
+        visaEvictionCursor -= remove.count
     }
 
     func markVisaBodiesStored(through sequence: Int) {
         for i in visaUnstoredBodies.indices {
-            if let id = visaUnstoredBodies[i], id <= sequence { visaUnstoredBodies[i] = nil }
+            if let id = visaUnstoredBodies[i], id <= sequence {
+                visaUnstoredBodies[i] = nil
+                visaUnstoredCount -= 1
+                if !visaProofBodies[i] { visaEvictionCursor = min(visaEvictionCursor, i) }
+            }
         }
         trimVisaBodies()
     }
 
     /// Card keys seen so far.
-    var cardKeys: Set<String> { Set(bodyCards.filter { !$0.isEmpty }).union(visaSeenCardKeys) }
+    var cardKeys: Set<String> {
+        if domains.kind == .amazonVisa { return visaSeenCardKeys }
+        return Set(bodyCards.filter { !$0.isEmpty })
+    }
 
     /// The portal's booking list (not balances or summaries).
     static func isBookingList(_ url: String) -> Bool {
@@ -1739,25 +1774,27 @@ final class PortalBrowser {
           interaction.active = modal || codeField || interaction.confirmVisible || (interaction.nextVisible && numericField);
           var buttons = candidates.filter(function(b) { var t = label(b); return b.matches('button,a,[role=button]') && enabled(b) && t && t.length <= 40; });
           var available = candidates.filter(function(b) { return b.matches('button,a,[role=button]') && vis(b); });
-          var more = available.find(function(b){ return /^(mehr|weitere) (anzeigen|laden)$/i.test(label(b)); });
-          var older = available.find(function(b){ return /umsätze anzeigen|ältere umsätze|alle umsätze/i.test(label(b)); });
+          var more = available.filter(function(b){ return /^(mehr|weitere) (anzeigen|laden)$/i.test(label(b)); });
+          var older = available.filter(function(b){ return /umsätze anzeigen|ältere umsätze|alle umsätze/i.test(label(b)); });
+          var nextPage = more.find(enabled);
           var trafficPending = (window.__gcVisaPending || 0) > 0;
-          if (more && enabled(more) && \(clickMore) && !interaction.active && !trafficPending) more.click();
+          if (nextPage && \(clickMore) && !interaction.active && !trafficPending) nextPage.click();
           var labels = interaction.active ? [] : buttons.map(function(b){ return label(b).replace(/[0-9]/g, '9'); })
             .filter(function(t, i, a){ return a.indexOf(t) === i; }).slice(0, 25);
-          return JSON.stringify({more: !!more, older: !!older, labels: labels, interaction: interaction,
+          return JSON.stringify({more: more.length > 0, moreEnabled: !!nextPage,
+            older: older.length > 0, olderEnabled: older.some(enabled), labels: labels, interaction: interaction,
             trafficPending: trafficPending || (window.__gcVisaPending || 0) > 0});
         })()
         """
     }
 
     struct Pager: Decodable {
-        var more = false, older = false
+        var more = false, moreEnabled = false, older = false, olderEnabled = false
         /// A failed DOM probe is not evidence that the paging buttons have disappeared.
         var readable = false
         var interaction = Interaction()
         var trafficPending = false
-        enum CodingKeys: String, CodingKey { case more, older, labels, interaction, trafficPending }
+        enum CodingKeys: String, CodingKey { case more, moreEnabled, older, olderEnabled, labels, interaction, trafficPending }
         /// Visible button labels (digits masked) – UI texts only, for the debug log.
         var labels: [String] = []
 
@@ -1826,7 +1863,8 @@ struct PortalWebSheet: View {
     @State private var visaHistory: VisaPortalHistory?
     @State private var visaHistoryComplete = false
     @State private var visaResumeAfterInteraction = false
-    @State private var visaCompleteRevision: Int?
+    @State private var visaCompleteKey: VisaCoverageCache.Key?
+    @State private var visaCoverageCache: VisaCoverageCache?
     @State private var visaRestarted = false
     @State private var visaUnacknowledgedRevision: Int?
     /// Do not keep retrying the same failed buffer flush automatically.
@@ -2084,27 +2122,36 @@ struct PortalWebSheet: View {
                 var pager = PortalBrowser.Pager()
                 if connection.connector == .amazonVisa {
                     visaHistoryComplete = false
-                    visaCompleteRevision = nil
+                    visaCompleteKey = nil
                     guard !away, !browser.loading, !browser.visaTrafficPending,
                           browser.currentURL?.path == connection.connector.portalTransactionsURL?.path else { continue }
                     if visaHistory == nil { await recoverVisaHistory() }
                     guard !busy else { continue }
                     let revision = browser.visaCaptureRevision
-                    let pages = browser.visaBookingPages
-                    let coverage = if let target = visaHistory, !browser.visaCaptureTruncated,
-                                      browser.cardKeys.count <= 1 {
-                        await model.visaPortalCoverage(target, pages: pages)
-                    } else { nil as VisaPortalCoverage? }
-                    guard !Task.isCancelled, revision == browser.visaCaptureRevision,
-                          !browser.loading, !browser.visaTrafficPending,
+                    let key = visaCoverageKey
+                    var coverage: VisaPortalCoverage? = nil
+                    if let target = visaHistory, let key, !browser.visaCaptureTruncated,
+                       browser.cardKeys.count <= 1 {
+                        if let cached = visaCoverageCache?.value(for: key) {
+                            coverage = cached
+                        } else {
+                            coverage = await model.visaPortalCoverage(target, pages: browser.visaBookingPages)
+                            if let coverage, key == visaCoverageKey {
+                                visaCoverageCache = VisaCoverageCache(key: key, coverage: coverage)
+                            }
+                        }
+                    }
+                    guard !Task.isCancelled, !busy, revision == browser.visaCaptureRevision,
+                          key == visaCoverageKey, !browser.loading, !browser.visaTrafficPending,
                           browser.currentURL?.path == connection.connector.portalTransactionsURL?.path,
                           visaVaultPin.map({ model.isCurrent($0) }) == true else { continue }
                     guard !browser.visaNeedsFlush else { continue }
                     let reached = coverage?.reached == true
                     let restart = coverage?.restartNeeded == true && !visaRestarted
                     pager = await browser.pager(clickMore: !reached && !restart)
-                    guard pager.readable, !Task.isCancelled, !pager.trafficPending,
-                          !browser.visaTrafficPending, revision == browser.visaCaptureRevision else {
+                    guard pager.readable, !Task.isCancelled, !busy, !pager.trafficPending,
+                          !browser.visaTrafficPending, revision == browser.visaCaptureRevision,
+                          key == visaCoverageKey else {
                         lastChange = Date()
                         continue
                     }
@@ -2126,7 +2173,7 @@ struct PortalWebSheet: View {
                         }
                         continue
                     }
-                    if restart && pager.more {
+                    if restart && pager.moreEnabled {
                         _ = await browser.pager(clickMore: true)
                         lastChange = Date()
                         continue
@@ -2134,10 +2181,10 @@ struct PortalWebSheet: View {
                     olderOffered = pager.older
                     // The button may still be visible when enough pages were loaded.
                     visaHistoryComplete = Self.visaComplete(target: visaHistory, coverage: coverage, pager: pager)
-                    visaCompleteRevision = visaHistoryComplete ? revision : nil
-                    if reached { pager.more = false }
-                    if pager.more { lastChange = Date() }
-                    if !pager.more, n > 0, !loggedLabels {
+                    visaCompleteKey = visaHistoryComplete ? key : nil
+                    if reached { pager.moreEnabled = false }
+                    if pager.moreEnabled { lastChange = Date() }
+                    if !pager.moreEnabled, n > 0, !loggedLabels {
                         loggedLabels = true
                         AppModel.debugLog("portal pager: older=\(pager.older) buttons=\(pager.labels.joined(separator: " | "))")
                     }
@@ -2161,7 +2208,7 @@ struct PortalWebSheet: View {
                     && visaUnacknowledgedRevision != browser.visaCaptureRevision
                 let newVisaBookings = connection.connector == .amazonVisa && browser.hasUnstoredVisaBookings
                     && n > 0 && visaUnacknowledgedRevision != browser.visaCaptureRevision
-                if !browsingHistory, n > importedCount || completeVisa || newVisaBookings, !away, !pager.more,
+                if !browsingHistory, n > importedCount || completeVisa || newVisaBookings, !away, !pager.moreEnabled,
                    connection.connector != .amazonVisa || visaUnacknowledgedRevision != browser.visaCaptureRevision,
                    Date().timeIntervalSince(lastChange) > 4 {
                     // The automatic import closes the sheet, so it never runs while stored pending
@@ -2204,6 +2251,27 @@ struct PortalWebSheet: View {
         .onDisappear { browser.teardown() }
     }
 
+    struct VisaCoverageCache {
+        struct Key: Equatable {
+            let sessionID: String
+            let captureRevision: Int
+            let vaultRevision: Int
+            let totalsVersion: Int
+        }
+        let key: Key
+        let coverage: VisaPortalCoverage
+
+        func value(for requested: Key) -> VisaPortalCoverage? {
+            key == requested ? coverage : nil
+        }
+    }
+
+    private var visaCoverageKey: VisaCoverageCache.Key? {
+        guard let target = visaHistory else { return nil }
+        return VisaCoverageCache.Key(sessionID: target.sessionId, captureRevision: browser.visaCaptureRevision,
+                                     vaultRevision: model.vaultRevision, totalsVersion: model.totalsVersion)
+    }
+
     /// Reaching a bounded cutoff and exhausting an explicitly unbounded
     /// history are different proofs. A terminal page alone never completes
     /// a bounded request, even if the portal hides the older-history control.
@@ -2213,7 +2281,7 @@ struct PortalWebSheet: View {
               !pager.interaction.active, !pager.trafficPending else { return false }
         let bootstrap = target.singleAccount && target.request == nil && target.knownAccount != nil
         return coverage.reached || ((target.maximum || bootstrap) && target.since == nil
-            && coverage.exhausted && !pager.more && !pager.older)
+            && coverage.exhausted && !pager.moreEnabled && !pager.older)
     }
 
     static func canImport(recognized: Int, visaComplete: Bool, visaNeedsFlush: Bool) -> Bool {
@@ -2256,18 +2324,22 @@ struct PortalWebSheet: View {
             guard visaHistory != nil else { return false }
             if !flushBuffer {
                 // Recheck the proof even if the recognized counter is unchanged.
+                let expectedCompletion = closing && visaHistoryComplete
                 let check = await browser.pager(clickMore: false)
                 let stable = visaHistoryComplete && !browser.loading && !browser.visaCaptureTruncated
                     && !browser.visaTrafficPending && browser.cardKeys.count <= 1
-                    && visaCompleteRevision == browser.visaCaptureRevision
+                    && visaCompleteKey != nil && visaCompleteKey == visaCoverageKey
                     && browser.onPortal && browser.currentURL?.path == connection.connector.portalTransactionsURL?.path
                     && check.readable && !check.interaction.active && !check.trafficPending
-                    && (visaHistory?.since != nil || (!check.more && !check.older))
+                    && (visaHistory?.since != nil || (!check.moreEnabled && !check.older))
                 if stable {
                     complete = closing
                 } else {
                     visaHistoryComplete = false
-                    visaCompleteRevision = nil
+                    visaCompleteKey = nil
+                    // A completion that became stale during the probe is not
+                    // a deliberate request to close an incomplete history.
+                    if expectedCompletion { return false }
                 }
                 // Only a deliberate click can close an incomplete Visa history.
                 guard fromButton || (check.readable && !check.interaction.active
@@ -2280,6 +2352,7 @@ struct PortalWebSheet: View {
         let revision = browser.visaCaptureRevision
         let bookingRevision = browser.visaBookingRevision
         let bodySequence = browser.visaBodySequence
+        if visa { visaCoverageCache = nil }
         let result = await model.importPortalCapture(connection, bodies: bodies, cardKeys: browser.bodyCards,
                                                  cards: browser.cards, domRowsJSON: rows,
                                                  visaHistory: visaHistory, visaPin: visaVaultPin,
@@ -2300,14 +2373,21 @@ struct PortalWebSheet: View {
         importedCount = max(importedCount, recognized)
         if flushBuffer { return result.allStored }
         holdsToCheck = 0
-        openHolds = await model.portalOpenHolds(connection, bodies: bodies)
+        // The ordinary preview intentionally ignores a capture with no posted
+        // rows. A verified empty history has its own exact Core hold result.
+        let unmatchedHolds = if !result.unlistedHolds.isEmpty {
+            result.unlistedHolds
+        } else {
+            await model.portalOpenHolds(connection, bodies: bodies)
+        }
         guard !Task.isCancelled,
               !visa || visaVaultPin.map({ model.isCurrent($0) }) == true else { return false }
         let automaticVisa = visa && !fromButton
         let prepared = result.completion != nil
         let lateBookings = visa && Self.visaNeedsFollowUp(fromButton: fromButton,
-            prepared: prepared, bookingRevision: bookingRevision, latest: browser.visaBookingRevision)
+            prepared: prepared || complete, bookingRevision: bookingRevision, latest: browser.visaBookingRevision)
         if lateBookings || (automaticVisa && revision != browser.visaCaptureRevision) { return false }
+        openHolds = unmatchedHolds
         if !openHolds.isEmpty {
             // its posting may be in an older billing period
             browsingHistory = true
@@ -2318,8 +2398,10 @@ struct PortalWebSheet: View {
         if visa && complete && !prepared {
             visaUnacknowledgedRevision = revision
             visaHistoryComplete = false
-            visaCompleteRevision = nil
-            if !fromButton { return false }
+            visaCompleteKey = nil
+            // Even a button-triggered completion is not a successful finish.
+            // Keep the retry hint visible; the separate close button can stop.
+            return false
         }
         if closing {
             if !visa || !visaStatementsCheckedOnClose {
@@ -2354,11 +2436,9 @@ struct PortalWebSheet: View {
                 if !model.finishVisaHistory(connection.id, target: target, completion: completion, pin: pin) {
                     visaUnacknowledgedRevision = browser.visaCaptureRevision
                     visaHistoryComplete = false
-                    visaCompleteRevision = nil
-                    if !fromButton {
-                        resumeVisaTransactions()
-                        return false
-                    }
+                    visaCompleteKey = nil
+                    resumeVisaTransactions()
+                    return false
                 }
             }
             close()
