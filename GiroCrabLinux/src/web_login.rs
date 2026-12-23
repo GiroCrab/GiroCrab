@@ -355,13 +355,13 @@ pub fn call(method: &str, a: &Value, vault: fn() -> Result<Arc<Vault>, String>) 
         "import_schwaebisch_hall_document" => ok(vault()?
             .import_schwaebisch_hall_document(id()?, arg(a, "document_json")?, bytes(a)?)
             .map_err(err)?),
-        "import_equateplus_snapshot" => ok(vault()?
+        "import_equateplus_snapshot" => ok(pinned_vault()?
             .import_equateplus_snapshot(id()?, arg(a, "snapshot_json")?)
             .map_err(equateplus_import_error)?),
-        "pending_equateplus_documents" => ok(vault()?
+        "pending_equateplus_documents" => ok(pinned_vault()?
             .pending_equateplus_documents(id()?, arg(a, "documents_json")?)
             .map_err(err)?),
-        "import_equateplus_document" => ok(vault()?
+        "import_equateplus_document" => ok(pinned_vault()?
             .import_equateplus_document(id()?, arg(a, "document_json")?, bytes(a)?)
             .map_err(err)?),
         // AdvanziaWorkflow.swift (#935): the login's profile and the import of one capture.

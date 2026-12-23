@@ -2991,7 +2991,7 @@ mod tests {
     }
 
     #[test]
-    fn unioninvestment_imports_require_current_vault_identity() {
+    fn portal_imports_require_current_vault_identity() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         call_ok("open_demo", json!({}));
         let active = vault().unwrap();
@@ -3002,6 +3002,9 @@ mod tests {
         for method in [
             "import_unioninvestment_snapshot",
             "import_unioninvestment_document",
+            "import_equateplus_snapshot",
+            "pending_equateplus_documents",
+            "import_equateplus_document",
         ] {
             let call = |args: Value| crate::web_login::call(method, &args, vault).unwrap_err();
             assert!(call(json!({})).contains("argument `vault_identity`"));

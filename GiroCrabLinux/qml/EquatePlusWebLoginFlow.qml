@@ -340,6 +340,9 @@ WebLoginFlow {
     /// „Programme und Bestände abrufen“
     function start() {
         if (AppModel.webLoginConnection === null) return   // closed, e.g. by a vault switch
+        let identity   // binds what is handed to the core to the vault on screen now
+        try { identity = AppModel.core("refund_vault_identity") }
+        catch (e) { notice = e.message; return }
         running = true
         notice = ""
         progress = ""
@@ -356,7 +359,7 @@ WebLoginFlow {
                 // the login belongs to the vault it was started in (own data ↔ demo)
                 if (snapshot.startsWith("failure:") || vault !== app.vaultGeneration) throw { failure: snapshot }
                 stage = "import"
-                const args = { connection_id: id, snapshot_json: snapshot }
+                const args = { connection_id: id, snapshot_json: snapshot, vault_identity: identity }
                 return new Promise((resolve, reject) => {
                     app.coreAsync("import_equateplus_snapshot", args, resolve, error => reject(app.parseCoreError(error)))
                 })
@@ -391,6 +394,9 @@ WebLoginFlow {
     /// „Dokumente laden …“: the PDFs of the portal's library, only those not stored yet.
     function startDocuments() {
         if (AppModel.webLoginConnection === null) return
+        let identity
+        try { identity = AppModel.core("refund_vault_identity") }
+        catch (e) { notice = e.message; return }
         running = true
         notice = ""
         progress = qsTr("Dokumentenliste abrufen …")
@@ -399,7 +405,7 @@ WebLoginFlow {
         let downloaded = 0, failed = 0, open = 0
         const reasons = {}
         run(guard + "return await window.__gcEquatePlus.documents();", {}, gen)
-            .then(list => AppModel.corePromise("pending_equateplus_documents", { connection_id: id, documents_json: list }))
+            .then(list => AppModel.corePromise("pending_equateplus_documents", { connection_id: id, documents_json: list, vault_identity: identity }))
             .then(pending => {
                 open = pending.length
                 let consecutive = 0
@@ -412,7 +418,7 @@ WebLoginFlow {
                     try { meta = JSON.parse(metadata) } catch (e) {}
                     const step = meta && typeof meta.url === "string"
                         ? run(guard + "return await window.__gcEquatePlus.pdf(url);", { url: meta.url }, gen)
-                            .then(b64 => AppModel.corePromise("import_equateplus_document", { connection_id: id, document_json: metadata, bytes_base64: b64 }))
+                            .then(b64 => AppModel.corePromise("import_equateplus_document", { connection_id: id, document_json: metadata, bytes_base64: b64, vault_identity: identity }))
                         : Promise.reject({ message: "" })
                     return step.then(stored => {
                         if (stored) downloaded++

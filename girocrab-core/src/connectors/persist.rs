@@ -2807,6 +2807,18 @@ pub(crate) fn store_fetch_with_portal_context(
                 }
             }
         }
+        // The catch-up after switching retrieval on again is done once a sync brings no new document
+        // and left none out (a failed request, a limit).
+        if documents_stored == 0
+            && !documents_incomplete
+            && !data.single_account
+            && documents_fetch_on(&tx, connection_id)?
+        {
+            tx.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [documents_catchup_key(connection_id)],
+            )?;
+        }
         tx.commit()?;
         if let Some(data) = deferred {
             vault
@@ -2821,18 +2833,6 @@ pub(crate) fn store_fetch_with_portal_context(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&connection_id);
-        }
-        // The catch-up after switching retrieval on again is done once a sync brings no new document
-        // and left none out (a failed request, a limit).
-        if documents_stored == 0
-            && !documents_incomplete
-            && !data.single_account
-            && documents_fetch_on(&db, connection_id)?
-        {
-            db.execute(
-                "DELETE FROM settings WHERE key = ?1",
-                [documents_catchup_key(connection_id)],
-            )?;
         }
         Ok(SyncSummary {
             accounts_updated,

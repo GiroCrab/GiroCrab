@@ -152,3 +152,22 @@ test('a vault switch closes the login first, and a later click does nothing', as
     assert(!app.running);
   }
 });
+
+test('everything handed to the core is bound to the vault the run started in', async () => {
+  for (const [begin, results] of [['start', ['{}']], ['startDocuments', ['[]', 'cGRm']]]) {
+    const AppModel = {}, app = flow(null, AppModel), handed = [];
+    let vault = 'first';
+    // the vault changes right after the start: the core must still get the first one
+    AppModel.core = method => method === 'refund_vault_identity' ? vault : undefined;
+    AppModel.coreAsync = (method, args, done) => { handed.push([method, args.vault_identity]); done({accounts_updated: 1}); };
+    AppModel.corePromise = async (method, args) => {
+      handed.push([method, args.vault_identity]);
+      return method === 'pending_equateplus_documents' ? ['{"url":"/x"}'] : true;
+    };
+    const text = {arg: () => text};
+    Object.assign(app, {run: async () => results.shift(), close() {}, finish() {}, qsTr: () => text});
+    app[begin](); vault = 'second'; await settle();
+    assert.deepEqual(handed, begin === 'start' ? [['import_equateplus_snapshot', 'first']]
+      : [['pending_equateplus_documents', 'first'], ['import_equateplus_document', 'first']]);
+  }
+});

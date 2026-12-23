@@ -1817,4 +1817,34 @@ mod tests {
         assert!(message.starts_with("EQUATEPLUS_STORE: "), "{message}");
         assert!(!message.contains("Geheim"), "{message}");
     }
+    /// "Die bisherigen Bestände bleiben erhalten" must hold for every error of storing, also for
+    /// one after the holdings themselves were written.
+    #[test]
+    fn a_failed_import_never_leaves_new_holdings() {
+        let (_dir, vault, connection) = open_vault("equateplus-late-error");
+        vault
+            .db()
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO settings(key, value) VALUES('documents.fetch.catchup.{connection}', '2026-01-01');
+                 CREATE TRIGGER t BEFORE DELETE ON settings WHEN OLD.key LIKE 'documents.fetch.catchup.%'
+                 BEGIN SELECT RAISE(ABORT, 'Testfehler'); END;"
+            ))
+            .unwrap();
+        let error = vault
+            .clone()
+            .import_equateplus_snapshot(connection, fixture().to_string())
+            .unwrap_err();
+        assert!(
+            matches!(&error, CoreError::Bank { code, .. } if code == "EQUATEPLUS_STORE"),
+            "{error}"
+        );
+        assert!(vault.list_accounts().unwrap().is_empty());
+        let holdings: i64 = vault
+            .db()
+            .unwrap()
+            .query_row("SELECT count(*) FROM holdings", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(holdings, 0);
+    }
 }
