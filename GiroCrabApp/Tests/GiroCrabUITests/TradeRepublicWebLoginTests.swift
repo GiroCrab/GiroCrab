@@ -8,7 +8,24 @@ import WebKit
 @MainActor
 final class TradeRepublicWebLoginTests: XCTestCase {
     func testLoginBrowserRequestsTheDesktopWebsite() {
-        let cfg = TRWebCoordinator.makeConfiguration()
+        let cfg = TRWebCoordinator.makeConfiguration(store: .nonPersistent())
         XCTAssertEqual(cfg.defaultWebpagePreferences.preferredContentMode, .desktop)
+    }
+
+    /// The session is kept in the vault only: the login window's browser store lives in
+    /// memory, and the session is read from that store, not from the shared one.
+    func testLoginBrowserKeepsNothingOnDisk() async throws {
+        let store = WKWebsiteDataStore.nonPersistent()
+        let cfg = TRWebCoordinator.makeConfiguration(store: store)
+        XCTAssertFalse(cfg.websiteDataStore.isPersistent)
+        XCTAssertTrue(cfg.websiteDataStore === store)
+        let cookie = try XCTUnwrap(HTTPCookie(properties: [
+            .domain: "app.traderepublic.com", .path: "/", .name: "tr_session", .value: "invented", .secure: true,
+        ]))
+        await store.httpCookieStore.setCookie(cookie)
+        let found = await WebLoginSheet.trCookies(in: store)
+        XCTAssertEqual(found, "tr_session=invented")
+        let other = await WebLoginSheet.trCookies(in: .nonPersistent())
+        XCTAssertNil(other)
     }
 }
