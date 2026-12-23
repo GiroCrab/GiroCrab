@@ -1542,7 +1542,6 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
         }
         if sync_flow::auth_for(c.connector) == sync_flow::Auth::FileImport {
             let result = import_export_file(&vault, c.id, &c.display_name);
-            log_file_import(&vault, c.id, &result);
             match result {
                 Ok(Some(s)) => {
                     done += 1;
@@ -2329,7 +2328,7 @@ fn pick_import_file() -> Option<PathBuf> {
 }
 
 /// File-import connection (Finpension, #975), called from the sync worker: the user picks the
-/// export, the core imports it into connection `id`. `Ok(None)` = dialog cancelled (skipped).
+/// export, the core imports it into connection `id` and logs it. `Ok(None)` = dialog cancelled (skipped).
 fn import_export_file(
     vault: &Arc<Vault>,
     id: i64,
@@ -2344,20 +2343,6 @@ fn import_export_file(
         .import_finpension_export(id, bytes)
         .map(Some)
         .map_err(|e| sync_flow::import_error_text(&e.to_string()))
-}
-
-/// Sync-history entry of a file import; a cancelled pick (`Ok(None)`) leaves none.
-fn log_file_import(
-    vault: &Vault,
-    id: i64,
-    result: &Result<Option<girocrab_core::connectors::SyncSummary>, String>,
-) {
-    let (outcome, message, imported) = match result {
-        Ok(Some(s)) => (SyncLogOutcome::Ok, String::new(), s.transactions_imported),
-        Ok(None) => return,
-        Err(e) => (SyncLogOutcome::Error, e.clone(), 0),
-    };
-    let _ = vault.log_sync(Some(id), SyncLogSource::Manual, outcome, message, imported);
 }
 
 /// Native file dialog for a bank export (Windows). Elsewhere (development builds) there is none.
@@ -4136,48 +4121,6 @@ mod tests {
         let conns = vault.list_bank_connections().unwrap();
         assert_eq!(conns.len(), 1);
         assert_eq!(conns[0].bank_code, hit.blz);
-    }
-
-    #[test]
-    fn file_import_is_logged_except_cancelled() {
-        use girocrab_core::connectors::SyncSummary;
-        use girocrab_core::sync_log::SyncLogFilter;
-        let db = TempDb::new("fileimp");
-        let vault = Vault::open(db.path_string(), vec![5; 32]).unwrap();
-        let summary = SyncSummary {
-            accounts_updated: 1,
-            transactions_imported: 3,
-            transactions_categorized: 0,
-            transactions_skipped_archived: 0,
-            new_accounts: vec![],
-            revoked_accounts: vec![],
-            postbox_documents: None,
-            warnings: vec![],
-            hints: vec![],
-            documents_imported: 0,
-            security_transactions: 0,
-            holdings: 0,
-            history_incomplete: false,
-            history_remaining: 0,
-            history_total: 0,
-            documents_off: false,
-            approval_skipped: false,
-        };
-        log_file_import(&vault, 1, &Ok(None));
-        let none = SyncLogFilter::default();
-        assert!(vault.list_sync_log(none.clone()).unwrap().is_empty());
-        log_file_import(&vault, 1, &Ok(Some(summary)));
-        log_file_import(&vault, 1, &Err("kaputt".into()));
-        let log = vault.list_sync_log(none).unwrap();
-        assert_eq!(log.len(), 2);
-        assert!(
-            log.iter()
-                .any(|e| e.outcome == SyncLogOutcome::Ok && e.imported == 3)
-        );
-        assert!(
-            log.iter()
-                .any(|e| e.outcome == SyncLogOutcome::Error && e.message == "kaputt")
-        );
     }
 
     #[test]

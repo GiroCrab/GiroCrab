@@ -36,7 +36,7 @@ use serde_json::{Value, json};
 use super::{
     BankConnector, Challenge, ChallengeKind, ChallengeResponse, ConnectContext, ContentIds,
     FetchResult, Phase, RemoteAccount, RemoteHolding, RemoteTransaction, SyncSummary,
-    http_client_same_host, persist::store_fetch, read_json_or_null,
+    http_client_same_host, read_json_or_null,
 };
 use crate::{
     error::{CoreError, CoreResult},
@@ -819,21 +819,18 @@ impl Vault {
         connection_id: i64,
         bytes: Vec<u8>,
     ) -> Result<SyncSummary, CoreError> {
-        let (kind, name) = self.portal_connection(connection_id)?;
-        if kind != ConnectorKind::Finpension {
-            return Err(invalid(tr("Die Verbindung gehört nicht zu Finpension.")));
-        }
-        let text = crate::text::decode_bank_bytes(&bytes);
-        let export = parse_export(&text)?;
-        if export.holdings.is_empty() && export.transactions.is_empty() {
-            return Err(invalid(tr("Keine Positionen oder Buchungen erkannt.")));
-        }
-        store_fetch(
-            &self,
-            kind,
-            connection_id,
-            to_fetch(connection_id, &name, export),
-        )
+        self.logged_import(connection_id, |run| {
+            let (kind, name) = self.portal_connection(connection_id)?;
+            if kind != ConnectorKind::Finpension {
+                return Err(invalid(tr("Die Verbindung gehört nicht zu Finpension.")));
+            }
+            let text = crate::text::decode_bank_bytes(&bytes);
+            let export = parse_export(&text)?;
+            if export.holdings.is_empty() && export.transactions.is_empty() {
+                return Err(invalid(tr("Keine Positionen oder Buchungen erkannt.")));
+            }
+            run.store(kind, to_fetch(connection_id, &name, export))
+        })
     }
 }
 
@@ -1477,6 +1474,20 @@ IE0000000022;Synthetic Bond Fund;3;49.99;149.97;EUR\n";
                 .import_finpension_export(conn, b"x".to_vec())
                 .is_err()
         );
+        // each of the three left one entry, the latest first (#3740)
+        use crate::sync_log::SyncLogOutcome::{Error, Ok as Done};
+        let log = v.list_sync_log(Default::default()).unwrap();
+        assert_eq!(
+            log.iter()
+                .map(|e| (e.connection_id, e.outcome, e.imported))
+                .collect::<Vec<_>>(),
+            vec![
+                (Some(conn), Error, 0),
+                (Some(conn), Done, 0),
+                (Some(conn), Done, 1)
+            ]
+        );
+        assert!(!log[0].message.is_empty());
     }
 
     #[test]

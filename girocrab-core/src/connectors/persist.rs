@@ -1394,6 +1394,70 @@ fn match_days(t: &RemoteTransaction) -> impl Iterator<Item = &str> {
 use crate::importers::moneymoney_import::{
     TwinOutcome, adopt_import_or_original, merge_synced_twin_or_original,
 };
+use crate::sync_log::{SyncLogOutcome, SyncLogSource};
+
+/// An import into a connection whose outcome will be in the Abrufprotokoll. Only
+/// [`Vault::logged_import`] makes one, and an import stores through it, so none can
+/// store without leaving an entry (#3740).
+pub(crate) struct ImportRun<'a> {
+    vault: &'a Vault,
+    pub(crate) connection_id: i64,
+}
+
+impl ImportRun<'_> {
+    pub(crate) fn store(&self, kind: ConnectorKind, data: FetchResult) -> CoreResult<SyncSummary> {
+        store_fetch(self.vault, kind, self.connection_id, data)
+    }
+
+    /// See [`store_fetch_with_portal_context`].
+    pub(crate) fn store_portal(
+        &self,
+        kind: ConnectorKind,
+        data: FetchResult,
+        unkeyed_capture: bool,
+    ) -> CoreResult<SyncSummary> {
+        let id = self.connection_id;
+        store_fetch_with_portal_context(self.vault, kind, id, data, unkeyed_capture)
+    }
+}
+
+impl Vault {
+    /// Runs an import the front end hands over in one call (a file, or what an embedded
+    /// browser read) and notes it in the Abrufprotokoll, success or not. The entry is
+    /// best effort: the log must not turn a finished import into an error. A sync
+    /// session is logged by the front end, which knows when it was cancelled.
+    pub(crate) fn logged_import(
+        &self,
+        connection_id: i64,
+        import: impl FnOnce(&ImportRun<'_>) -> CoreResult<SyncSummary>,
+    ) -> CoreResult<SyncSummary> {
+        let result = import(&ImportRun {
+            vault: self,
+            connection_id,
+        });
+        let (outcome, message, imported) = match &result {
+            Ok(s) if s.warnings.is_empty() => {
+                (SyncLogOutcome::Ok, String::new(), s.transactions_imported)
+            }
+            Ok(s) => (
+                SyncLogOutcome::Partial,
+                s.warnings.join(" / "),
+                s.transactions_imported,
+            ),
+            Err(e) => (SyncLogOutcome::Error, e.to_string(), 0),
+        };
+        let _ = self.log_sync(
+            Some(connection_id),
+            SyncLogSource::Manual,
+            outcome,
+            message,
+            imported,
+        );
+        // Fold the import into the main file; best effort, it is committed.
+        let _ = self.checkpoint();
+        result
+    }
+}
 
 pub(crate) fn store_fetch(
     vault: &Vault,

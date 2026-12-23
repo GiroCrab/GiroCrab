@@ -18,10 +18,7 @@ use regex::Regex;
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
-use crate::connectors::{
-    FetchResult, RemoteAccount, RemoteTransaction, SyncSummary, store_fetch,
-    store_fetch_with_portal_context,
-};
+use crate::connectors::{FetchResult, ImportRun, RemoteAccount, RemoteTransaction, SyncSummary};
 use crate::dates::{day_month_on_or_before, de_dates, iso, month_from_name};
 use crate::error::CoreError;
 use crate::i18n::{tr, trf};
@@ -2335,7 +2332,7 @@ impl Vault {
 
     fn import_parsed(
         &self,
-        connection_id: i64,
+        run: &ImportRun<'_>,
         parsed: Vec<Parsed>,
         holds: Vec<Parsed>,
         balance: Option<i64>,
@@ -2343,6 +2340,7 @@ impl Vault {
         unkeyed_capture: bool,
         credit: CardCredit,
     ) -> Result<SyncSummary, CoreError> {
+        let connection_id = run.connection_id;
         let (kind, name) = self.portal_connection(connection_id)?;
         // A live balance alone is worth storing (a card without bookings).
         let visa = kind == ConnectorKind::AmazonVisa;
@@ -2362,8 +2360,7 @@ impl Vault {
         let reference = stored_account_ref(&*self.db()?, kind, connection_id)?;
         let mut fetch = fetch_into(&reference, &name, kind, parsed, holds, balance);
         credit.add_to(&mut fetch, &reference);
-        let summary =
-            store_fetch_with_portal_context(self, kind, connection_id, fetch, unkeyed_capture)?;
+        let summary = run.store_portal(kind, fetch, unkeyed_capture)?;
         if kind != ConnectorKind::AmazonVisa
             && let Some(account) = self.portal_account(kind, connection_id)?
         {
@@ -2387,8 +2384,6 @@ impl Vault {
                 ));
             }
         }
-        // Fold the import into the main file; best effort, it is committed.
-        let _ = self.checkpoint();
         Ok(summary)
     }
 }
@@ -2419,6 +2414,22 @@ impl Vault {
         cards: Vec<PortalCard>,
         dom_rows_json: String,
     ) -> Result<SyncSummary, CoreError> {
+        self.logged_import(connection_id, |run| {
+            self.import_capture(run, json_bodies, card_keys, cards, dom_rows_json)
+        })
+    }
+}
+
+impl Vault {
+    fn import_capture(
+        &self,
+        run: &ImportRun<'_>,
+        json_bodies: Vec<String>,
+        card_keys: Vec<String>,
+        cards: Vec<PortalCard>,
+        dom_rows_json: String,
+    ) -> Result<SyncSummary, CoreError> {
+        let connection_id = run.connection_id;
         let (kind, name) = self.portal_connection(connection_id)?;
         let visa = kind == ConnectorKind::AmazonVisa;
         let stored = if visa || card_keys.iter().any(|k| !k.trim().is_empty()) {
@@ -2456,9 +2467,8 @@ impl Vault {
                 .iter()
                 .map(|a| a.external_ref.clone())
                 .collect();
-            let summary = store_fetch(&self, kind, connection_id, fetch)?;
+            let summary = run.store(kind, fetch)?;
             self.settle_holds(kind, connection_id, &refs)?;
-            let _ = self.checkpoint();
             return Ok(summary);
         }
         if !allow_unkeyed {
@@ -2531,17 +2541,12 @@ impl Vault {
             && parsed.is_empty()
             && pending.is_empty();
         let unkeyed = cards.is_empty() && card_keys.iter().all(|key| key.trim().is_empty());
-        self.import_parsed(
-            connection_id,
-            parsed,
-            pending,
-            balance,
-            listed_empty,
-            unkeyed,
-            credit,
-        )
+        self.import_parsed(run, parsed, pending, balance, listed_empty, unkeyed, credit)
     }
+}
 
+#[uniffi::export]
+impl Vault {
     /// How many bookings `import_portal_capture` would extract right now (nothing is stored).
     pub fn preview_portal_capture(
         self: Arc<Self>,
@@ -2592,17 +2597,19 @@ impl Vault {
         bytes: Vec<u8>,
         pdf_text_hint: String,
     ) -> Result<SyncSummary, CoreError> {
-        let (kind, _) = self.portal_connection(connection_id)?;
-        let parsed = parse_statement_bytes(&file_name, &bytes, &pdf_text_hint, kind);
-        self.import_parsed(
-            connection_id,
-            parsed,
-            Vec::new(),
-            None,
-            false,
-            false,
-            CardCredit::default(),
-        )
+        self.logged_import(connection_id, |run| {
+            let (kind, _) = self.portal_connection(connection_id)?;
+            let parsed = parse_statement_bytes(&file_name, &bytes, &pdf_text_hint, kind);
+            self.import_parsed(
+                run,
+                parsed,
+                Vec::new(),
+                None,
+                false,
+                false,
+                CardCredit::default(),
+            )
+        })
     }
 
     /// Pending charges (#629) the captured portal pages no longer list as open and whose
@@ -3105,6 +3112,7 @@ mod tests {
         assert_eq!(bal, Some(-687930));
     }
     use super::*;
+    use crate::connectors::store_fetch;
 
     #[test]
     fn dates() {
@@ -4995,6 +5003,7 @@ mod hold_tests {
 #[cfg(test)]
 mod card_tests {
     use super::*;
+    use crate::connectors::store_fetch;
 
     #[test]
     fn amex_partner_cards_are_named() {

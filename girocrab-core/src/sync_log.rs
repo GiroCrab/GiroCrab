@@ -1,11 +1,12 @@
 //! Abruf-Protokoll (GiroCrab/GiroCrab#238): one row per finished run on a
-//! bank connection, crypto price fetch or database import, so a failed run can
+//! bank connection, crypto price fetch or data import, so a failed run can
 //! be looked at afterwards ("Protokoll" window).
 //!
 //! Scope: [`Vault::log_sync`] records what a user or the schedule runs on a bank
 //! connection (fetch, file import, maintenance such as rebuilding the history)
-//! and crypto price fetches; `Vault::log_import` records top-level database
-//! imports. Vault merges (`sync_merge`), internal importer helpers and
+//! and crypto price fetches; `Vault::log_import` records database and file
+//! imports without a connection. An import into a connection goes through
+//! `Vault::logged_import`, which writes the entry itself. Vault merges (`sync_merge`), internal importer helpers and
 //! category/booking mutations do not log here.
 //!
 //! App errors and operational warnings outside that scope (failed vault syncs,
