@@ -519,6 +519,56 @@ async fn sync_dialog_ends_with_the_new_system_id_and_sends_no_hktab() {
     }
 }
 
+/// Names HKTAN with the TAN medium it carries, other segments by name.
+fn tan_medium_label(s: &syntax::Segment) -> String {
+    match s.id() {
+        "HKTAN" => format!("HKTAN {}", s.get(11, 0)),
+        id => id.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn an_emptied_tan_medium_field_stops_sending_the_name() {
+    // every fetch copies the entered name into the state, where it outlived the setting (#3714)
+    for (emptied, sent) in [(false, "HKTAN Altes Telefon"), (true, "HKTAN ")] {
+        let (url, seen) = mock_bank_with(vec![ACCEPT], tan_medium_label);
+        let dir = crate::test_support::TempDir::new("girocrab-3714");
+        let v = crate::vault::Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![5u8; 32],
+        )
+        .unwrap();
+        let id = v
+            .add_fints_connection(
+                "50010517".into(),
+                "https://bank.example/fints".into(),
+                "Bank".into(),
+                "login".into(),
+                "Altes Telefon".into(),
+            )
+            .unwrap();
+        for (key, value) in [
+            ("fints.url.50010517", url.as_str()),
+            ("fints.product_id", "TESTPRODUCT"),
+            ("fints.product_id_mode", "own"),
+        ] {
+            v.set_setting(key.into(), value.into()).unwrap();
+        }
+        let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "Altes Telefon", "versions": {}, "tan_required": {}});
+        crate::vault::connections::store_state(&v.db().unwrap(), id, &state.into()).unwrap();
+        if emptied {
+            v.set_setting(format!("fints.tan_medium.{id}"), String::new())
+                .unwrap();
+        }
+        let sync = v.clone().begin_sync(id, "12345".into(), false).unwrap();
+        let _ = sync.start().await;
+        let seen = seen.lock().unwrap();
+        // the login keeps its system ID, so it is not synchronised again
+        assert!(!seen[0].contains(&"HKSYN".to_string()), "{seen:?}");
+        assert!(seen[0].contains(&sent.to_string()), "{emptied}: {seen:?}");
+    }
+}
+
 #[test]
 fn step_trace_names_the_dialog_id_state_but_never_the_id() {
     assert_eq!(dialog::dialog_trace("0", "DIALOG1"), "new");

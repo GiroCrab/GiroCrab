@@ -2764,7 +2764,13 @@ pub(crate) fn store_fetch_with_portal_context(
             imported += super::trade_republic::ensure_saveback_credits(&tx, cash_id)?;
         }
         let categorized = Vault::apply_rules_inner(&tx, true)?;
-        if let Some(state) = &data.state {
+        if let Some(state) = &mut data.state {
+            fints::drop_tan_medium_emptied_meanwhile(
+                &tx,
+                connection_id,
+                data.tan_medium_entered,
+                state,
+            )?;
             crate::vault::connections::store_state(&tx, connection_id, state)?;
         }
         // one account: the others are as old as before (automatic sync, freshness);
