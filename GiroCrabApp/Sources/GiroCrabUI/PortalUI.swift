@@ -249,7 +249,19 @@ func clearPortalSession(_ kind: ConnectorKind) async {
     let store = WKWebsiteDataStore.default()
     let records = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
     let hosts = kind.portalHosts
-    await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: records.filter { r in hosts.contains { r.displayName.contains($0) } })
+    await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: records.filter { portalRecord($0.displayName, belongsTo: hosts) })
+}
+
+/// Whether the website data record `name` holds data of one of `hosts`. WebKit names a
+/// record after the registrable domain ("schwaebisch-hall.de" for "www.schwaebisch-hall.de"),
+/// so a host also matches the record of the domain it lies in.
+func portalRecord(_ name: String, belongsTo hosts: [String]) -> Bool {
+    let name = name.lowercased()
+    guard name.contains(".") else { return false }
+    return hosts.contains { host in
+        let host = host.lowercased()
+        return name.contains(host) || host == name || host.hasSuffix("." + name)
+    }
 }
 
 /// Deletes the data store of a removed login (`AppModel.removeDeletedPortalStores`).

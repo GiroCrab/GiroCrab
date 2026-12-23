@@ -477,10 +477,17 @@ extension AppModel {
         if connections.first(where: { $0.id == id })?.connector == .tradeRepublic {
             Task { await WebLoginSheet.clearAllTradeRepublicWebData() }
         }
+        // A portal with a sheet of its own keeps its session in the shared browser store,
+        // one per portal: it goes with the last login of that portal.
+        let kind = connections.first(where: { $0.id == id })?.connector
+        let lastOfPortal = kind.map { k in
+            !k.portalHosts.isEmpty && !connections.contains { $0.id != id && $0.connector == k }
+        } ?? false
         var deleted = false
         runCore { try vault.deleteBankConnection(connectionId: id); deleted = true }
         // its own portal session (#3001): the core listed the store with the deletion
         if deleted { Task { await removeDeletedPortalStores() } }
+        if deleted, lastOfPortal, let kind { Task { await clearPortalSession(kind) } }
         reloadAll()
     }
 
