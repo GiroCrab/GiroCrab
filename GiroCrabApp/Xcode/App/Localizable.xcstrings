@@ -4283,6 +4283,17 @@
         }
       }
     },
+    "Adresse" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Address"
+          }
+        }
+      }
+    },
     "Advanzia Bank (Kreditkarte oder Tagesgeld)" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13222,6 +13233,17 @@
         }
       }
     },
+    "Der Beleg liegt außerhalb von GiroCrab und öffnet sich im Browser." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The receipt is stored outside GiroCrab and opens in the browser."
+          }
+        }
+      }
+    },
     "Der Crypto-Bestand wurde im zuvor geöffneten Tresor angelegt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16860,6 +16882,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A linked refund no longer counts as income in totals, budgets and charts; it reduces the amount of its original booking instead, also retroactively in that booking's month. This applies when the refund and the original booking are in the accounts shown. Bookings, the list and balances stay unchanged."
+          }
+        }
+      }
+    },
+    "Einen Beleg verlinken, der im eigenen Archiv bleibt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Link a receipt that stays in your own archive"
           }
         }
       }
@@ -21033,6 +21066,17 @@
         }
       }
     },
+    "GiroCrab speichert nur die Adresse und den Titel, nicht das Dokument, und ruft die Adresse nie selbst ab. Sie öffnet sich im Browser." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GiroCrab stores only the address and the title, not the document, and never loads the address itself. It opens in your browser."
+          }
+        }
+      }
+    },
     "GiroCrab startet dazu kurz neu. Sie können die Sprache später in den Einstellungen ändern." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22778,6 +22822,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sign in in the browser"
+          }
+        }
+      }
+    },
+    "Im Browser öffnen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open in Browser"
+          }
+        }
+      }
+    },
+    "Im Browser öffnen (Leertaste)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open in browser (Space)"
           }
         }
       }
@@ -27851,6 +27917,61 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Line"
+          }
+        }
+      }
+    },
+    "Link an „%@“ angehängt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Link attached to “%@”"
+          }
+        }
+      }
+    },
+    "Link hinzufügen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add Link"
+          }
+        }
+      }
+    },
+    "Link hinzufügen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add Link…"
+          }
+        }
+      }
+    },
+    "Link kopieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Link"
+          }
+        }
+      }
+    },
+    "Link kopiert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Link copied"
           }
         }
       }
@@ -39166,6 +39287,17 @@
         }
       }
     },
+    "Titel (optional)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Title (optional)"
+          }
+        }
+      }
+    },
     "Trade Republic – Anmeldung im Browser-Fenster" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40858,6 +40990,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "History without holding (%lld)"
+          }
+        }
+      }
+    },
+    "Verlinkter Beleg" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Linked receipt"
           }
         }
       }
