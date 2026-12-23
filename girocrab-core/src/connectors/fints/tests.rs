@@ -3418,6 +3418,13 @@ async fn bookings_never_read_are_still_asked_for() {
     const PARTIAL: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:3+3997::Teilweise ausgefuehrt'";
     let starts = starts_of_two_fetches(PARTIAL, from_days_ago(400), from_days_ago(400)).await;
     assert_eq!(starts[1], compact(400));
+    // a booking without a readable amount was left out
+    let unreadable = reply_with_binary(
+        "HICAZ:3:1:3+K+F+",
+        "<Document><Ntry><Amt Ccy=\"EUR\">?</Amt><CdtDbtInd>CRDT</CdtDbtInd></Ntry></Document>",
+    );
+    let starts = starts_of_two_fetches(unreadable, from_days_ago(400), from_days_ago(400)).await;
+    assert_eq!(starts[1], compact(400));
     // an account switched off: its bookings were not stored
     let off = ConnectContext {
         skipped_accounts: [IBAN_A.to_string()].into(),
@@ -3432,6 +3439,32 @@ async fn bookings_never_read_are_still_asked_for() {
     };
     let starts = starts_of_two_fetches(ACCEPT, from_days_ago(400), gone).await;
     assert_eq!(starts[1], compact(400));
+}
+
+#[tokio::test]
+async fn a_partial_reply_is_reported_for_its_own_account_only() {
+    const PARTIAL: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:3+3997::Teilweise ausgefuehrt'";
+    const PARTIAL_PAGE: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:3+3997::Teilweise ausgefuehrt+3040::Fortsetzung:next'";
+    const REFUSED: &str =
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:3+9010::Abgelehnt'";
+    let warnings = async |tx: &str, replies: Vec<&'static str>| {
+        let (url, _) = mock_bank(replies);
+        let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {tx: [if tx == "HKKAZ" { 7 } else { 1 }]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+        let mut c = two_step_connector(&url, state);
+        c.upd = vec![
+            upd_acc("0532013000", "", IBAN_A, "Sparkonto", &[tx]),
+            upd_acc("0000202051", "", IBAN_B, "Girokonto", &[tx]),
+        ];
+        c.fetch(&from_days_ago(30)).await.unwrap().warnings
+    };
+    // camt says it like MT940
+    let camt = warnings("HKCAZ", vec![PARTIAL, ACCEPT]).await;
+    assert_eq!(camt.len(), 1, "{camt:?}");
+    assert!(camt[0].starts_with(IBAN_A) && camt[0].contains("3997"));
+    // the first account fails after a partial page: nothing about the second one
+    let mt940 = warnings("HKKAZ", vec![PARTIAL_PAGE, REFUSED, ACCEPT]).await;
+    assert_eq!(mt940.len(), 1, "{mt940:?}");
+    assert!(mt940[0].starts_with(IBAN_A) && !mt940[0].contains("3997"));
 }
 
 #[test]

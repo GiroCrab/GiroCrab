@@ -2771,6 +2771,7 @@ pub(crate) fn store_fetch_with_portal_context(
                 data.tan_medium_entered,
                 state,
             )?;
+            fints::keep_listed_of_stored(&tx, connection_id, state)?;
             crate::vault::connections::store_state(&tx, connection_id, state)?;
         }
         // one account: the others are as old as before (automatic sync, freshness);

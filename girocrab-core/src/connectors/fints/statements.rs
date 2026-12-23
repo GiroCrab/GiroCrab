@@ -171,6 +171,14 @@ pub(super) fn truncated_warning(label: &str) -> String {
     )
 }
 
+/// Warning of a statements request the bank executed only in part (3997).
+pub(super) fn partial_warning(label: &str) -> String {
+    trf(
+        "{0}: Die Bank hat nur einen Teil des angeforderten Zeitraums geliefert (Rückmeldung 3997).",
+        &[&label],
+    )
+}
+
 /// Period of a statements request (HKCAZ/HKKAZ): from `since` (YYYY-MM-DD), open end.
 /// An explicit "bis" date of today cuts off entries a bank already dates on the
 /// next business day, e.g. weekend card holds and credits dated Monday (#1570);
@@ -247,6 +255,7 @@ impl FinTsConnector {
                     if let syntax::Value::Binary(xml) = v {
                         // raw @len@ slice, decoded as the XML's own encoding (UTF-8) – never via the Latin-1 envelope
                         let (t, rep) = camt::parse(&crate::text::decode_xml_bytes(xml), label);
+                        self.unreadable_statements |= rep.unreadable;
                         txs.extend(t);
                         add_pending(rep.pending);
                         if let Some(cents) = rep.closing_balance_cents {
@@ -440,6 +449,7 @@ impl FinTsConnector {
         }
         self.truncated_statements |= touchdown.is_some();
         let (txs, stmt) = mt940::parse(&crate::text::decode_bank_bytes(&data), label, currency);
+        self.unreadable_statements |= stmt.unreadable;
         let closing = stmt.closing_balance_cents.map(|cents| Closing {
             cents,
             date: stmt.closing_date,

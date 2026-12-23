@@ -180,6 +180,35 @@ pub(crate) fn drop_tan_medium_emptied_meanwhile(
     Ok(())
 }
 
+/// `state` comes from a fetch being stored: the periods it read (`listed`) stay only for the
+/// login's active accounts. The bookings of one archived meanwhile or still waiting for the
+/// user's choice were not stored, so it must ask for them again.
+pub(crate) fn keep_listed_of_stored(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+    state: &mut SecretJson,
+) -> CoreResult<()> {
+    let Ok(mut st) = state.decode::<FinTsState>() else {
+        return Ok(()); // another connector's state
+    };
+    let read = st.listed.len();
+    if read == 0 {
+        return Ok(());
+    }
+    let active: HashSet<String> = db
+        .prepare(
+            "SELECT external_ref FROM accounts
+             WHERE connection_id = ?1 AND archived_unix IS NULL AND deleted_ms IS NULL",
+        )?
+        .query_map([connection_id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    st.listed.retain(|r, _| active.contains(r));
+    if st.listed.len() != read {
+        *state = SecretJson::encode(&st)?;
+    }
+    Ok(())
+}
+
 /// Persisted between syncs (in bank_connections.state_json).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct FinTsState {
@@ -435,6 +464,8 @@ pub struct FinTsConnector {
     /// A statement request still had pages left after the last one GiroCrab
     /// reads: the list is not complete (#1043).
     truncated_statements: bool,
+    /// A booking or a whole document of a statement reply could not be read and was left out.
+    unreadable_statements: bool,
     /// A TAN or an approval the bank asked for in this dialog was given and accepted (not when
     /// it was only asked, skipped or refused): a later reply without SCA (a further page,
     /// another job) says nothing about the next sync (#1828).
@@ -553,6 +584,7 @@ impl FinTsConnector {
             tan_function_override: String::new(),
             partial_statements: false,
             truncated_statements: false,
+            unreadable_statements: false,
             sca_in_dialog: false,
             tan_skipped: false,
             approval_skipped: false,
@@ -1148,6 +1180,9 @@ impl BankConnector for FinTsConnector {
             // included only when HIUPD permits it (or lists nothing); every request is
             // its own FinTS message, so a 9050 on one loan is just collected in `errors`.
             let mut txs = Vec::new();
+            // a request that failed on a later page leaves its flags behind
+            self.partial_statements = false;
+            self.truncated_statements = false;
             // Cards the bank serves through HKKKU or DKKKU (explicitly allowed in
             // HIUPD). comdirect reports its credit cards with Kontoart 1 (#807);
             // debit cards stay Kontokorrent (#967).
@@ -1219,6 +1254,7 @@ impl BankConnector for FinTsConnector {
                 if can_camt {
                     let camt = self.statements_camt(ctx, acc, label, &start).await;
                     let partial = std::mem::take(&mut self.partial_statements);
+                    let unreadable = std::mem::take(&mut self.unreadable_statements);
                     match camt {
                         Ok((t, closing)) => {
                             holds_listed = true;
@@ -1236,7 +1272,11 @@ impl BankConnector for FinTsConnector {
                             }
                             done = !empty_loan;
                             ok_any = true;
-                            read_all = done && !partial && !self.truncated_statements;
+                            read_all =
+                                done && !partial && !unreadable && !self.truncated_statements;
+                            if done && partial {
+                                errors.push(statements::partial_warning(label));
+                            }
                             if std::mem::take(&mut self.truncated_statements) {
                                 // unread pages may list holds: the stored ones stay
                                 holds_complete = false;
@@ -1272,12 +1312,12 @@ impl BankConnector for FinTsConnector {
                                 }
                             }
                             ok_any = true;
-                            read_all = !self.partial_statements && !self.truncated_statements;
+                            let unreadable = std::mem::take(&mut self.unreadable_statements);
+                            read_all = !self.partial_statements
+                                && !unreadable
+                                && !self.truncated_statements;
                             if std::mem::take(&mut self.partial_statements) {
-                                errors.push(trf(
-                                    "{0}: Die Bank hat nur einen Teil des angeforderten Zeitraums geliefert (Rückmeldung 3997).",
-                                    &[&label],
-                                ));
+                                errors.push(statements::partial_warning(label));
                             }
                             if std::mem::take(&mut self.truncated_statements) {
                                 errors.push(statements::truncated_warning(label));

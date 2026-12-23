@@ -163,6 +163,9 @@ pub struct CamtReport {
     /// Not yet booked entries of this document (`Sts` PDNG/INFO …), with
     /// [`HOLD_PREFIX`] ids.
     pub pending: Vec<RemoteTransaction>,
+    /// The document was refused or cut off, or an entry has no readable amount: bookings
+    /// may be missing.
+    pub unreadable: bool,
 }
 
 /// Geschäftsvorfallcode from a DK proprietary bank transaction code
@@ -229,8 +232,12 @@ fn parse_doc(
     account_ref: &str,
     all_pending: bool,
 ) -> (Vec<RemoteTransaction>, CamtReport) {
+    let refused = || CamtReport {
+        unreadable: true,
+        ..Default::default()
+    };
     if xml.len() > MAX_CAMT_BYTES {
-        return (Vec::new(), CamtReport::default());
+        return (Vec::new(), refused());
     }
     let mut stack: Vec<String> = Vec::new();
     let mut entries: Vec<Entry> = Vec::new();
@@ -265,7 +272,7 @@ fn parse_doc(
                     .map(|(_, v)| v.clone())
                     .unwrap_or_default();
                 if stack.len() >= MAX_CAMT_DEPTH {
-                    return (Vec::new(), CamtReport::default());
+                    return (Vec::new(), refused());
                 }
                 stack.push(name);
             }
@@ -387,6 +394,8 @@ fn parse_doc(
             }
         }
     }
+    // an entry without its end: the document was cut off
+    report.unreadable = cur.is_some();
     let mut out = Vec::new();
     let mut seen: std::collections::HashMap<String, u32> = Default::default();
     // Some banks (ING) reuse one `AcctSvcrRef` for several entries: it is an
@@ -397,6 +406,7 @@ fn parse_doc(
         let status = e.status.trim();
         let pending = all_pending || !(status.is_empty() || status.eq_ignore_ascii_case("BOOK"));
         let Some(abs) = decimal(&e.amount, '.').and_then(cents) else {
+            report.unreadable = true;
             continue;
         };
         let debit = e.indicator == "DBIT";
@@ -761,7 +771,9 @@ mod tokenizer_robustness_tests {
         let (txs, report) = super::parse(&deep, "acc");
         assert!(txs.is_empty() && report.pending.is_empty());
         let big = "<a>".to_string() + &" ".repeat(super::MAX_CAMT_BYTES) + "</a>";
-        assert!(super::parse(&big, "acc").0.is_empty());
+        let (txs, big_report) = super::parse(&big, "acc");
+        assert!(txs.is_empty());
+        assert!(report.unreadable && big_report.unreadable);
     }
 
     #[test]
