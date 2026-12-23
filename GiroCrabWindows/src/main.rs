@@ -2338,16 +2338,51 @@ thread_local! {
     static BANK_JOBS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn begin_bank_job() -> bool {
-    if with_state(|st| st.pending_db_import.is_some()) {
-        return false;
+/// Keep the overlay reserved through the last queued UI callback, even on unwind.
+struct BankJob(slint::Weak<MainWindow>);
+
+impl BankJob {
+    fn begin(win: &MainWindow) -> Option<Self> {
+        if with_state(|st| st.pending_db_import.is_some()) {
+            return None;
+        }
+        BANK_JOBS.set(BANK_JOBS.get() + 1);
+        Some(Self(win.as_weak()))
     }
-    BANK_JOBS.set(BANK_JOBS.get() + 1);
-    true
+
+    fn finish_sync(self, win: &MainWindow, vault: &Arc<Vault>, result: Result<String, String>) {
+        drop(self);
+        // A statement import may already be running in the new session.
+        if !is_current(vault) {
+            return;
+        }
+        let selected = Some(win.get_selected() as i64).filter(|s| *s >= 0);
+        views_ui::invalidate_planned_count();
+        show(win, vault, selected);
+        win.set_busy(false);
+        win.set_sync_status(result.unwrap_or_else(|e| e).into());
+    }
+
+    fn release(win: MainWindow) {
+        let remaining = BANK_JOBS.get() - 1;
+        BANK_JOBS.set(remaining);
+        if remaining == 0 && win.get_tan_open() {
+            // No bank worker can still be waiting for this prompt.
+            win.set_tan_text(SharedString::new());
+            DialogBridge::hide_prompt(&win);
+        }
+    }
 }
 
-fn finish_bank_job() {
-    BANK_JOBS.set(BANK_JOBS.get() - 1);
+impl Drop for BankJob {
+    fn drop(&mut self) {
+        if let Some(win) = self.0.upgrade() {
+            Self::release(win);
+        } else {
+            // Slint weak handles can only be upgraded on their owning thread.
+            let _ = self.0.upgrade_in_event_loop(Self::release);
+        }
+    }
 }
 
 /// Only the UI thread owns an import prompt. Retire it on reply or session
@@ -3180,9 +3215,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             };
             let demo = *demo_active.lock().unwrap();
-            if !begin_bank_job() {
+            let Some(job) = BankJob::begin(&win) else {
                 return;
-            }
+            };
             let bridge = bridge.clone();
             win.set_busy(true);
             win.set_sync_status("Abruf läuft …".into());
@@ -3191,12 +3226,7 @@ fn main() -> Result<(), slint::PlatformError> {
             std::thread::spawn(move || {
                 let result = run_sync(v.clone(), demo, &bridge);
                 let _ = weak.upgrade_in_event_loop(move |win| {
-                    finish_bank_job();
-                    let selected = Some(win.get_selected() as i64).filter(|s| *s >= 0);
-                    views_ui::invalidate_planned_count();
-                    show(&win, &v, selected);
-                    win.set_busy(false);
-                    win.set_sync_status(result.unwrap_or_else(|e| e).into());
+                    job.finish_sync(&win, &v, result);
                 });
             });
         });
@@ -3676,9 +3706,9 @@ fn main() -> Result<(), slint::PlatformError> {
                     return;
                 }
             };
-            if !begin_bank_job() {
+            let Some(job) = BankJob::begin(&win) else {
                 return;
-            }
+            };
             // Frozen now (#949): later form edits never change what the TAN dialog asks to compare.
             let comparison = tan_comparison_ui::TanComparison::new(
                 &request.recipient_iban,
@@ -3694,7 +3724,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 let result = run_transfer(v.clone(), demo, request, comparison, &bank, &bridge);
                 bridge.hide();
                 let _ = weak.upgrade_in_event_loop(move |win| {
-                    finish_bank_job();
+                    drop(job);
                     let sel = Some(win.get_selected() as i64).filter(|s| *s >= 0);
                     views_ui::invalidate_planned_count();
                     show(&win, &v, sel);
@@ -4087,7 +4117,7 @@ mod tests {
 
         pick();
         // A bank job must not start while the import owns the overlay.
-        assert!(!begin_bank_job());
+        assert!(BankJob::begin(&win).is_none());
         win.set_tan_text("demo".into());
         replace_session(&win, None);
         assert!(!win.get_tan_open() && win.get_tan_text().is_empty());
@@ -4101,17 +4131,18 @@ mod tests {
         replace_session(&win, Some(&next));
         assert!(!win.get_tan_open());
         // Both workers can still have queued shows or hides after switching vaults.
-        assert!(begin_bank_job());
+        let first = BankJob::begin(&win).unwrap();
         replace_session(&win, None);
+        replace_session(&win, Some(&vault));
+        let second = BankJob::begin(&win).unwrap();
         replace_session(&win, Some(&next));
-        assert!(begin_bank_job());
         let next_pick = || {
             win.set_busy(true);
             import_picked_file(&win, next.clone(), Some("next.moneymoney".into()), None);
         };
         next_pick();
         assert!(!win.get_tan_open() && !win.get_busy());
-        finish_bank_job();
+        drop(first);
         next_pick();
         assert!(!win.get_tan_open() && !win.get_busy());
         win.set_tan_title("Neue Sitzung".into());
@@ -4121,8 +4152,17 @@ mod tests {
         assert_eq!(win.get_tan_title(), "Neue Sitzung");
         win.invoke_tan_submit("test".into());
         assert_eq!(rx.try_recv().unwrap().as_deref(), Some("test"));
-        DialogBridge::hide_prompt(&win);
-        finish_bank_job();
+        // Last bank job finishes late. Retire its leftover prompt but keep the
+        // new statement import's busy flag and status, including on sync errors.
+        win.set_tan_text("demo".into());
+        win.set_busy(true);
+        win.set_sync_status("Neuer Import".into());
+        second.finish_sync(&win, &vault, Err("Alter Abruf".into()));
+        assert!(!win.get_tan_open() && win.get_tan_text().is_empty());
+        assert!(win.get_busy());
+        assert_eq!(win.get_sync_status(), "Neuer Import");
+        assert_eq!(BANK_JOBS.get(), 0);
+        win.set_busy(false);
         next_pick();
         assert_eq!(win.get_tan_title(), "Passwort der Datenbank");
         win.invoke_tan_cancel();
