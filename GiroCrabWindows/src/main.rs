@@ -1322,12 +1322,14 @@ impl DialogBridge {
     }
 
     fn hide(&self) {
-        let _ = self.win.upgrade_in_event_loop(|w| {
-            w.set_tan_open(false);
-            w.set_tan_image(Default::default());
-            w.set_tan_has_image(false);
-            clear_tan_comparison(&w);
-        });
+        let _ = self.win.upgrade_in_event_loop(|w| Self::hide_prompt(&w));
+    }
+
+    fn hide_prompt(w: &MainWindow) {
+        w.set_tan_open(false);
+        w.set_tan_image(Default::default());
+        w.set_tan_has_image(false);
+        clear_tan_comparison(w);
     }
 
     fn ask_import_password(&self) -> Option<Zeroizing<String>> {
@@ -2328,6 +2330,53 @@ fn pick_import_file() -> Option<PathBuf> {
     std::env::var_os("GIROCRAB_IMPORT_FILE").map(PathBuf::from)
 }
 
+/// The user may toggle privacy while the native file chooser is open.
+/// Only dispatch the actual import after checking again on the UI thread.
+fn checked_import_path(win: &MainWindow, path: Option<PathBuf>) -> Option<PathBuf> {
+    let message = match path {
+        Some(path) if !privacy_on(win) => return Some(path),
+        Some(_) => win
+            .global::<SettingsImportState>()
+            .get_import_lock_message(),
+        None => "Import abgebrochen.".into(),
+    };
+    win.set_busy(false);
+    win.set_sync_status(message);
+    None
+}
+
+fn import_picked_file(
+    win: &MainWindow,
+    vault: Arc<Vault>,
+    path: Option<PathBuf>,
+    target: Option<i64>,
+    bridge: Arc<DialogBridge>,
+) {
+    if !is_current(&vault) {
+        return;
+    }
+    let Some(path) = checked_import_path(win, path) else {
+        return;
+    };
+    let weak = win.as_weak();
+    std::thread::spawn(move || {
+        let result = import_file(&vault, &path, target, &bridge);
+        let _ = weak.upgrade_in_event_loop(move |win| {
+            if !is_current(&vault) {
+                return;
+            }
+            DialogBridge::hide_prompt(&win);
+            win.set_busy(false);
+            if result.is_ok() {
+                views_ui::invalidate_planned_count();
+                let sel = Some(win.get_selected() as i64).filter(|s| *s >= 0);
+                show(&win, &vault, sel);
+            }
+            win.set_sync_status(result.unwrap_or_else(|e| e).into());
+        });
+    });
+}
+
 /// File-import connection (Finpension, #975), called from the sync worker: the user picks the
 /// export, the core imports it into connection `id`. `Ok(None)` = dialog cancelled (skipped).
 fn import_export_file(
@@ -3120,10 +3169,14 @@ fn main() -> Result<(), slint::PlatformError> {
                 analysis_ui::clear_clipboard();
                 analysis_ui::clear(&win);
                 settings_import_ui::clear_import_names(&win);
-            } else if win.global::<SettingsImportState>().get_open()
-                && win.global::<SettingsImportState>().get_tab() == 6
-            {
-                analysis_ui::load(&win);
+            } else {
+                let gs = win.global::<SettingsImportState>();
+                if win.get_sync_status() == gs.get_import_lock_message() {
+                    win.set_sync_status(SharedString::new());
+                }
+                if gs.get_open() && gs.get_tab() == 6 {
+                    analysis_ui::load(&win);
+                }
             }
             let Some(v) = vault.lock().unwrap().clone() else {
                 return;
@@ -3389,31 +3442,19 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
     {
-        let (weak, vault, bridge) = (win.as_weak(), vault.clone(), bridge.clone());
+        let (weak, bridge) = (win.as_weak(), bridge.clone());
         win.on_import_file(move || {
-            let (Some(win), Some(v)) = (weak.upgrade(), vault.lock().unwrap().clone()) else {
+            let Some((win, v)) = settings_import_ui::import_context(&weak) else {
                 return;
             };
             let target = Some(win.get_selected() as i64).filter(|s| *s > 0);
             win.set_busy(true);
             win.set_sync_status("Import: Datei wählen …".into());
             let (weak, bridge) = (win.as_weak(), bridge.clone());
-            // The file dialog and the core import block: worker thread.
             std::thread::spawn(move || {
-                let result = match pick_import_file() {
-                    None => Err("Import abgebrochen.".to_string()),
-                    Some(path) => import_file(&v, &path, target, &bridge),
-                };
-                bridge.hide();
+                let path = pick_import_file();
                 let _ = weak.upgrade_in_event_loop(move |win| {
-                    win.set_busy(false);
-                    let ok = result.is_ok();
-                    let sel = Some(win.get_selected() as i64).filter(|s| *s >= 0);
-                    if ok {
-                        views_ui::invalidate_planned_count();
-                        show(&win, &v, sel);
-                    }
-                    win.set_sync_status(result.unwrap_or_else(|e| e).into());
+                    import_picked_file(&win, v, path, target, bridge);
                 });
             });
         });

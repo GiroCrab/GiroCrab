@@ -417,13 +417,27 @@ fn target_id(win: &MainWindow) -> Option<i64> {
     with_ui(|u| u.targets.get(i).copied().flatten())
 }
 
+/// Check each new file selection and import, including the File menu and Ctrl+I.
+/// A privacy change after dispatch must not stop work or hide its progress.
+pub(super) fn import_context(weak: &slint::Weak<MainWindow>) -> Option<(MainWindow, Arc<Vault>)> {
+    let win = weak.upgrade()?;
+    if privacy_on(&win) {
+        let gs = win.global::<SettingsImportState>();
+        if !win.get_busy() && !gs.get_busy() {
+            win.set_sync_status(gs.get_import_lock_message());
+        }
+        return None;
+    }
+    Some((win, vault_now()?))
+}
+
 fn wire_import(win: &MainWindow) {
     let gs = win.global::<SettingsImportState>();
 
     // statement file: pick, check, then the core's dry run
     let weak = win.as_weak();
     gs.on_pick_file(move || {
-        let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) else {
+        let Some((win, v)) = import_context(&weak) else {
             return;
         };
         let target = target_id(&win);
@@ -463,7 +477,7 @@ fn wire_import(win: &MainWindow) {
 
     let weak = win.as_weak();
     gs.on_run_import(move || {
-        let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) else {
+        let Some((win, v)) = import_context(&weak) else {
             return;
         };
         let Some(path) = with_ui(|u| u.file.clone()) else {
@@ -493,7 +507,7 @@ fn wire_import(win: &MainWindow) {
     // MoneyMoney database
     let weak = win.as_weak();
     gs.on_pick_db(move || {
-        let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) else {
+        let Some((win, v)) = import_context(&weak) else {
             return;
         };
         let password = win
@@ -534,13 +548,9 @@ fn wire_import(win: &MainWindow) {
 
     let weak = win.as_weak();
     gs.on_run_db(move || {
-        let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) else {
+        let Some((win, v)) = import_context(&weak) else {
             return;
         };
-        if privacy_on(&win) {
-            set_status(&win, "Im Privatmodus ist der Import gesperrt.");
-            return;
-        }
         let Some(location) = with_ui(|u| u.db_path.clone()) else {
             return;
         };
@@ -621,7 +631,9 @@ fn wire_import(win: &MainWindow) {
     // Amazon orders
     let weak = win.as_weak();
     gs.on_pick_amazon(move || {
-        let Some(win) = weak.upgrade() else { return };
+        let Some((win, _)) = import_context(&weak) else {
+            return;
+        };
         win.global::<SettingsImportState>().set_amazon_ready(false);
         spawn(
             &win,
@@ -645,7 +657,7 @@ fn wire_import(win: &MainWindow) {
 
     let weak = win.as_weak();
     gs.on_run_amazon(move || {
-        let (Some(win), Some(v)) = (weak.upgrade(), vault_now()) else {
+        let Some((win, v)) = import_context(&weak) else {
             return;
         };
         let idx = usize::try_from(win.global::<SettingsImportState>().get_amazon()).ok();
@@ -1733,6 +1745,112 @@ pub(super) mod tests {
             assert!(!gs.get_busy());
             assert_eq!(gs.get_status(), message);
         }
+    }
+
+    #[test]
+    fn private_and_locked_imports_stop_before_file_selection_or_preview_reset() {
+        use slint::ComponentHandle;
+
+        let win = test_window();
+        super::wire_import(&win);
+        let gs = win.global::<super::SettingsImportState>();
+        gs.set_open(true);
+        gs.set_target(1);
+        gs.set_file_ready(true);
+        gs.set_db_ready(true);
+        gs.set_amazon_ready(true);
+        // No vault or native picker is needed. A missing guard would return
+        // at the empty vault slot without reporting the privacy block.
+        let blocked = || {
+            assert!(win.get_sync_status().contains("Privatmodus"));
+            assert!(!gs.get_busy());
+            assert!(gs.get_file_ready() && gs.get_db_ready() && gs.get_amazon_ready());
+            assert_eq!(gs.get_target(), 1);
+            win.set_sync_status("untouched".into());
+        };
+        win.set_sync_status("untouched".into());
+        for (unlocked, private) in [(true, true), (false, false)] {
+            win.set_unlocked(unlocked);
+            win.set_privacy(private);
+            gs.invoke_pick_file();
+            blocked();
+            gs.invoke_run_import();
+            blocked();
+            gs.invoke_pick_db();
+            blocked();
+            gs.invoke_run_db();
+            blocked();
+            gs.invoke_pick_amazon();
+            blocked();
+            gs.invoke_run_amazon();
+            blocked();
+        }
+        win.set_unlocked(true);
+        gs.invoke_pick_db();
+        assert_eq!(win.get_sync_status(), "untouched");
+    }
+
+    #[test]
+    fn direct_import_rechecks_privacy_after_file_selection() {
+        use crate::checked_import_path;
+        use std::path::PathBuf;
+
+        let win = test_window();
+        win.set_unlocked(true);
+        let picked = Some(PathBuf::from("muster.csv"));
+        win.set_busy(true);
+        assert_eq!(checked_import_path(&win, picked.clone()), picked);
+        assert!(win.get_busy());
+
+        win.set_privacy(true);
+        assert!(checked_import_path(&win, picked).is_none());
+        assert!(!win.get_busy());
+        assert!(win.get_sync_status().contains("Privatmodus"));
+
+        win.set_busy(true);
+        assert!(checked_import_path(&win, None).is_none());
+        assert!(!win.get_busy());
+        assert_eq!(win.get_sync_status(), "Import abgebrochen.");
+    }
+
+    #[test]
+    fn privacy_blocks_new_starts_but_keeps_progress_and_cancellation() {
+        use super::{Arc, AtomicBool, MoneyMoneyDbImportProgress, Ordering, SettingsImportState};
+        use slint::ComponentHandle;
+
+        let win = test_window();
+        super::wire_import(&win);
+        win.set_unlocked(true);
+        let gs = win.global::<SettingsImportState>();
+        gs.set_open(true);
+        gs.set_busy(true);
+        gs.set_show_progress(true);
+        let cancel = Arc::new(AtomicBool::new(false));
+        super::with_ui(|ui| ui.cancel = Some(cancel.clone()));
+        let mut p = MoneyMoneyDbImportProgress {
+            account_index: 1,
+            account_count: 2,
+            account_name: "Musterkonto".into(),
+            fraction: 0.25,
+            ..Default::default()
+        };
+        super::show_progress(&win, &p);
+        let before = gs.get_status();
+        win.set_sync_status("Import läuft".into());
+        win.set_privacy(true);
+        super::clear_import_names(&win);
+        gs.invoke_run_db();
+        assert_eq!(win.get_sync_status(), "Import läuft");
+        assert_eq!(gs.get_status(), before);
+        assert!(gs.get_show_progress() && !cancel.load(Ordering::SeqCst));
+        p.fraction = 0.5;
+        super::show_progress(&win, &p);
+        assert!(gs.get_progress() > 0.25);
+        assert!(gs.get_db_progress_named().is_empty());
+        gs.invoke_cancel_db();
+        assert!(cancel.load(Ordering::SeqCst));
+        assert!(!gs.get_show_progress());
+        super::with_ui(|ui| ui.cancel = None);
     }
 
     #[test]
