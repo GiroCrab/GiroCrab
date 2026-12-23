@@ -582,7 +582,11 @@ final class PortalBrowser {
     private(set) var visaBookingPages: [VisaPortalPage] = []
     private(set) var visaCaptureTruncated = false
     private(set) var visaCaptureRevision = 0
+    /// Unlike proof revision, this counts booking traffic, not document navigation.
+    private(set) var visaBookingRevision = 0
     @ObservationIgnored private var visaInFlight = Set<String>()
+    @ObservationIgnored private var visaDocumentID: String?
+    @ObservationIgnored private var visaRetiredDocuments = Set<String>()
     var visaTrafficPending: Bool { !visaInFlight.isEmpty }
     /// A failed GET may be replaced only by an immediate successful retry of
     /// the identical, explicitly paged request for the same card. Memory only.
@@ -815,18 +819,36 @@ final class PortalBrowser {
         visaCaptureRevision += 1
     }
 
-    /// A fresh main-frame document can establish a new initial cursor chain.
-    /// A request abandoned by navigation, however, is missing evidence.
+    /// Abandon only the old document's proof. A fresh document must start its
+    /// own cursor chain; late messages from the old document cannot join it.
     func visaDocumentReplaced() {
         guard domains.kind == .amazonVisa, !visaCaptureTruncated else { return }
-        if visaTrafficPending {
+        if let document = visaDocumentID { visaRetiredDocuments.insert(document) }
+        visaDocumentID = nil
+        visaInFlight.removeAll()
+        visaBookingPages.removeAll()
+        visaFailedGet = nil
+        visaLastSuccessfulGet = nil
+        visaCaptureRevision += 1
+        if visaRetiredDocuments.count > 300 { truncateVisaEvidence() }
+    }
+
+    /// The hook prefixes each request id with its document id (doc:sequence).
+    /// A retired document can still deliver a booking body, but not proof.
+    private func visaAcceptsEvidence(id: String) -> Bool {
+        guard !visaCaptureTruncated else { return false }
+        guard let separator = id.lastIndex(of: ":"), separator != id.startIndex else {
             truncateVisaEvidence()
-        } else {
-            visaBookingPages.removeAll()
-            visaFailedGet = nil
-            visaLastSuccessfulGet = nil
-            visaCaptureRevision += 1
+            return false
         }
+        let document = String(id[..<separator])
+        guard !visaRetiredDocuments.contains(document) else { return false }
+        if let current = visaDocumentID, current != document {
+            truncateVisaEvidence()
+            return false
+        }
+        visaDocumentID = document
+        return true
     }
 
     /// Keep a failed response as an unresolved gap, not as evidence of either
@@ -867,29 +889,36 @@ final class PortalBrowser {
         guard domains.kind == .amazonVisa, Self.isBookingList(url),
               domains.allows(URL(string: url)?.host),
               !Self.privateURLWords.contains(where: lower.contains) else { return }
+        let acceptsEvidence = visaAcceptsEvidence(id: id)
         switch event {
         case "begin":
-            guard !visaCaptureTruncated else { return }
+            visaBookingRevision += 1
+            guard acceptsEvidence else { return }
             visaCaptureRevision += 1
             if !visaInFlight.insert(id).inserted || visaInFlight.count > 300 {
                 truncateVisaEvidence()
             }
         case "end":
-            if !visaCaptureTruncated, visaInFlight.remove(id) == nil {
+            if acceptsEvidence, visaInFlight.remove(id) == nil {
                 truncateVisaEvidence()
             }
             if let body, !body.isEmpty {
-                captured(body, url: url, card: card, method: method, httpStatus: httpStatus)
+                captured(body, url: url, card: card, method: method, httpStatus: httpStatus,
+                         visaEvidence: acceptsEvidence)
             } else {
-                captureVisaPage("", url: url, card: Self.cardKey(card), method: method, httpStatus: httpStatus)
+                visaBookingRevision += 1
+                if acceptsEvidence {
+                    captureVisaPage("", url: url, card: Self.cardKey(card), method: method, httpStatus: httpStatus)
+                }
                 lastCapture = Date()
             }
         default:
-            truncateVisaEvidence()
+            if acceptsEvidence { truncateVisaEvidence() }
         }
     }
 
-    func captured(_ body: String, url: String, card: String = "", method: String = "", httpStatus: Int? = nil) {
+    func captured(_ body: String, url: String, card: String = "", method: String = "",
+                  httpStatus: Int? = nil, visaEvidence: Bool = true) {
         let lower = url.lowercased()
         if lower.contains("documents/info/statements") {
             statementList = (body, url, card)
@@ -914,7 +943,10 @@ final class PortalBrowser {
         bodyCards.append(key)
         // room for a long history paged in with "mehr anzeigen" (≈20 bookings per page)
         if domains.kind == .amazonVisa, Self.isBookingList(url) {
-            captureVisaPage(body, url: url, card: key, method: method, httpStatus: httpStatus)
+            visaBookingRevision += 1
+            if visaEvidence {
+                captureVisaPage(body, url: url, card: key, method: method, httpStatus: httpStatus)
+            }
         }
         if bodies.count > 300 {
             if domains.kind == .amazonVisa {
@@ -1707,6 +1739,8 @@ struct PortalWebSheet: View {
     @State private var loginAttempt = StoredLoginAttempt()
     /// Amex: statement PDFs are being downloaded before the sheet closes.
     @State private var loadingStatements = false
+    /// Do not reopen the statement tab after returning to bookings for a newer capture.
+    @State private var visaStatementsCheckedOnClose = false
     /// Amex: statements were loaded with the button: the automatic import still stores
     /// recognised bookings but leaves the sheet open, the user closes it.
     @State private var statementsLoadedByHand = false
@@ -2085,6 +2119,7 @@ struct PortalWebSheet: View {
               connection.connector != .amazonVisa || visaVaultPin.map({ model.isCurrent($0) }) == true else { return false }
         let bodies = browser.bodies
         let revision = browser.visaCaptureRevision
+        let bookingRevision = browser.visaBookingRevision
         let result = await model.importPortalCapture(connection, bodies: bodies, cardKeys: browser.bodyCards,
                                                  cards: browser.cards, domRowsJSON: rows,
                                                  visaHistory: visaHistory, visaComplete: complete)
@@ -2108,14 +2143,22 @@ struct PortalWebSheet: View {
         }
         // The asynchronous Visa import used a fixed snapshot. If new traffic
         // arrived meanwhile, keep the automatic flow alive for its next pass.
-        if connection.connector == .amazonVisa && !fromButton && revision != browser.visaCaptureRevision {
+        let automaticVisa = connection.connector == .amazonVisa && !fromButton
+        if automaticVisa && (revision != browser.visaCaptureRevision || bookingRevision != browser.visaBookingRevision) {
             return false
         }
         if closing {
-            await loadStatements()
-            // Statement downloads suspend the task; a new booking response
-            // may have arrived after the first revision check.
-            if connection.connector == .amazonVisa && !fromButton && revision != browser.visaCaptureRevision {
+            if !automaticVisa || !visaStatementsCheckedOnClose {
+                if automaticVisa { visaStatementsCheckedOnClose = true }
+                await loadStatements()
+            }
+            // The statement tab may replace the document without capturing
+            // any new bookings. Only booking traffic requires another import.
+            if automaticVisa && bookingRevision != browser.visaBookingRevision {
+                if browser.onPortal, !browser.onLoginPage, let list = connection.connector.portalTransactionsURL,
+                   let here = browser.currentURL, here.host == list.host, here.path != list.path {
+                    browser.webView.load(URLRequest(url: list))
+                }
                 return false
             }
             close()

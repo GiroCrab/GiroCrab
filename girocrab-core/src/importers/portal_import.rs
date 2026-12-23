@@ -1286,7 +1286,23 @@ fn stored_account_ref(
     Ok(own)
 }
 
-/// Verified history and hold recovery require the same sole, live card.
+/// Base account of a login (the existing account selection for hold recovery).
+fn portal_base_account(
+    db: &rusqlite::Connection,
+    kind: ConnectorKind,
+    connection_id: i64,
+) -> Result<Option<i64>, CoreError> {
+    let reference = stored_account_ref(db, kind, connection_id)?;
+    Ok(db
+        .query_row(
+            "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2 AND deleted_ms IS NULL",
+            params![connection_id, reference],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Verified history requires a sole, live card.
 fn sole_visa_account(
     db: &rusqlite::Connection,
     connection_id: i64,
@@ -1300,6 +1316,23 @@ fn sole_visa_account(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?)
+}
+
+/// Ordinary hold recovery preserves the base-account lookup, including
+/// multi-card logins. A sole keyed Visa account is the unambiguous fallback.
+fn portal_hold_account(
+    db: &rusqlite::Connection,
+    kind: ConnectorKind,
+    connection_id: i64,
+    verified: bool,
+) -> Result<Option<i64>, CoreError> {
+    if !verified || kind != ConnectorKind::AmazonVisa {
+        let base = portal_base_account(db, kind, connection_id)?;
+        if base.is_some() || kind != ConnectorKind::AmazonVisa {
+            return Ok(base);
+        }
+    }
+    Ok(sole_visa_account(db, connection_id)?.map(|(id, _)| id))
 }
 
 /// Connector of a portal the app reads in its embedded browser (Edenred): a
@@ -2278,15 +2311,7 @@ impl Vault {
         kind: ConnectorKind,
         connection_id: i64,
     ) -> Result<Option<i64>, CoreError> {
-        let db = self.db()?;
-        let reference = stored_account_ref(&db, kind, connection_id)?;
-        Ok(db
-            .query_row(
-                "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2 AND deleted_ms IS NULL",
-                params![connection_id, reference],
-                |r| r.get(0),
-            )
-            .optional()?)
+        portal_base_account(&*self.db()?, kind, connection_id)
     }
 
     /// Accounts of a login with their card digits and booking ids.
@@ -2421,11 +2446,6 @@ impl Vault {
         if !verified && c.posted.is_empty() {
             return Ok(Vec::new());
         }
-        let preview_account = if kind == ConnectorKind::AmazonVisa {
-            None
-        } else {
-            self.portal_account(kind, connection_id)?
-        };
         // ids the charges still listed as pending have as holds
         let listed: std::collections::HashSet<String> =
             to_fetch(connection_id, &name, kind, Vec::new(), c.pending, Some(0))
@@ -2434,12 +2454,7 @@ impl Vault {
                 .map(|t| t.external_id)
                 .collect();
         let db = self.db()?;
-        let account = if kind == ConnectorKind::AmazonVisa {
-            sole_visa_account(&db, connection_id)?.map(|(id, _)| id)
-        } else {
-            preview_account
-        };
-        let Some(account) = account else {
+        let Some(account) = portal_hold_account(&db, kind, connection_id, verified)? else {
             if verified {
                 return Err(CoreError::InvalidInput {
                     message: tr("Kartenzuordnung nicht eindeutig. Keine Daten übernommen.").into(),
@@ -3145,18 +3160,8 @@ impl Vault {
         ids: Vec<i64>,
     ) -> Result<u32, CoreError> {
         let (kind, _) = self.portal_connection(connection_id)?;
-        let preview_account = if kind == ConnectorKind::AmazonVisa {
-            None
-        } else {
-            self.portal_account(kind, connection_id)?
-        };
         let db = self.db()?;
-        let account = if kind == ConnectorKind::AmazonVisa {
-            sole_visa_account(&db, connection_id)?.map(|(id, _)| id)
-        } else {
-            preview_account
-        };
-        let Some(account) = account else {
+        let Some(account) = portal_hold_account(&db, kind, connection_id, false)? else {
             return Ok(0);
         };
         let tx = db.unchecked_transaction()?;
@@ -4023,6 +4028,57 @@ mod tests {
             .unwrap();
         assert!(result.history_completed);
         assert_eq!(v.pending_full_history(conn).unwrap(), None);
+    }
+
+    #[test]
+    fn visa_base_hold_recovery_survives_another_card_account() {
+        use crate::dates::{days, today};
+        let dir = crate::test_support::TempDir::new("girocrab-visa-base-hold");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().to_string(), vec![3; 32]).unwrap();
+        let kind = ConnectorKind::AmazonVisa;
+        let conn = v
+            .add_bank_connection(kind, String::new(), "Test card".into())
+            .unwrap();
+        let fixtures = serde_json::json!({"elements": [
+            {"id":"demo-booked", "date":iso(today() - days(60)), "amount":-12,
+             "transactionStatusCode":"LIQUIDATED"},
+            {"id":"demo-hold", "date":iso(today() - days(40)), "amount":-99,
+             "transactionStatusCode":"AUTHORIZED"}
+        ]});
+        v.clone()
+            .import_portal_capture(conn, vec![fixtures.to_string()], "[]".into())
+            .unwrap();
+        let reference = format!("{}-other", account_ref(kind, conn));
+        let base = v.portal_account(kind, conn).unwrap().unwrap();
+        v.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO accounts(connection_id, group_id, external_ref, name)
+                 SELECT connection_id, group_id, ?1, 'Other test card' FROM accounts WHERE id = ?2",
+                params![reference, base],
+            )
+            .unwrap();
+        let bodies = vec![visa_demo_page(&[iso(today()).as_str()], None)];
+        let preview = || v.clone().portal_open_holds(conn, bodies.clone()).unwrap();
+        let holds = preview();
+        assert_eq!(holds.len(), 1);
+        assert!(v.portal_unlisted_holds(conn, &bodies, true).is_err());
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET archived_unix = 1 WHERE connection_id = ?1 AND id != ?2",
+                params![conn, base],
+            )
+            .unwrap();
+        assert_eq!(preview(), holds);
+        assert!(v.portal_unlisted_holds(conn, &bodies, true).is_err());
+        assert_eq!(
+            v.clone()
+                .discard_portal_holds(conn, vec![holds[0].id])
+                .unwrap(),
+            1
+        );
+        assert!(preview().is_empty());
     }
 
     #[test]

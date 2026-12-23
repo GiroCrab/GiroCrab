@@ -129,41 +129,70 @@ final class PortalCardsTests: XCTestCase {
         defer { b.teardown() }
         let url = "https://kunden.openbankpay.com/api/cards/transactions?cursor=demo"
         let last = #"{"metadata":{"hasPendingRecords":false,"nextCursor":null},"hasMultipleCards":false,"elements":[]}"#
-        b.visaTraffic(event: "begin", id: "request-1", body: nil, url: url,
+        b.visaTraffic(event: "begin", id: "demo:1", body: nil, url: url,
                       card: "", method: "GET", httpStatus: nil)
         XCTAssertTrue(b.visaTrafficPending)
-        b.visaTraffic(event: "end", id: "request-1", body: "", url: url,
+        b.visaTraffic(event: "end", id: "demo:1", body: "", url: url,
                       card: "", method: "GET", httpStatus: 0)
         XCTAssertFalse(b.visaTrafficPending)
         XCTAssertEqual(b.visaBookingPages.map(\.body), ["{}"])
         XCTAssertTrue(b.bodies.isEmpty)
-        b.visaTraffic(event: "begin", id: "request-2", body: nil, url: url,
+        b.visaTraffic(event: "begin", id: "demo:2", body: nil, url: url,
                       card: "", method: "GET", httpStatus: nil)
-        b.visaTraffic(event: "end", id: "request-2", body: last, url: url,
+        b.visaTraffic(event: "end", id: "demo:2", body: last, url: url,
                       card: "", method: "GET", httpStatus: 200)
         XCTAssertEqual(b.visaBookingPages.map(\.body), [last])
         XCTAssertEqual(b.visaBookingPages.map(\.cursor), ["demo"])
         XCTAssertEqual(b.bodies, [last])
         // A 200 response without JSON is not a proven list page either.
-        b.visaTraffic(event: "begin", id: "request-3", body: nil, url: url,
+        b.visaTraffic(event: "begin", id: "demo:3", body: nil, url: url,
                       card: "", method: "GET", httpStatus: nil)
-        b.visaTraffic(event: "end", id: "request-3", body: "", url: url,
+        b.visaTraffic(event: "end", id: "demo:3", body: "", url: url,
                       card: "", method: "GET", httpStatus: 200)
         XCTAssertEqual(b.visaBookingPages.map(\.body), [last, "{}"])
     }
 
-    func testVisaDocumentReplacementInvalidatesAbandonedTrafficButAllowsManualCapture() {
+    func testVisaDocumentReplacementRecoversAfterAbandonedTraffic() {
         let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
         defer { b.teardown() }
         let url = "https://kunden.openbankpay.com/api/cards/transactions"
-        b.visaTraffic(event: "begin", id: "abandoned", body: nil, url: url,
+        b.visaTraffic(event: "begin", id: "old:1", body: nil, url: url,
                       card: "", method: "GET", httpStatus: nil)
         XCTAssertTrue(b.visaTrafficPending)
+        let bookingRevision = b.visaBookingRevision
+        let proofRevision = b.visaCaptureRevision
         b.visaDocumentReplaced()
         XCTAssertFalse(b.visaTrafficPending)
+        XCTAssertFalse(b.visaCaptureTruncated)
+        XCTAssertTrue(b.visaBookingPages.isEmpty)
+        XCTAssertEqual(b.visaBookingRevision, bookingRevision)
+        XCTAssertGreaterThan(b.visaCaptureRevision, proofRevision)
+        b.visaTraffic(event: "begin", id: "fresh:1", body: nil, url: url,
+                      card: "", method: "GET", httpStatus: nil)
+        b.visaTraffic(event: "end", id: "old:1", body: tx, url: url,
+                      card: "", method: "GET", httpStatus: 200)
+        // The late old response is available for import, but not for proof.
+        XCTAssertEqual(b.bodies, [tx])
+        XCTAssertTrue(b.visaBookingPages.isEmpty)
+        XCTAssertTrue(b.visaTrafficPending)
+        b.visaTraffic(event: "end", id: "fresh:1", body: tx, url: url,
+                      card: "", method: "GET", httpStatus: 200)
+        XCTAssertFalse(b.visaTrafficPending)
+        XCTAssertFalse(b.visaCaptureTruncated)
+        XCTAssertEqual(b.visaBookingPages.map(\.body), [tx])
+        XCTAssertEqual(b.bodies, [tx, tx])
+        XCTAssertGreaterThan(b.visaBookingRevision, bookingRevision)
+    }
+
+    func testVisaDocumentReplacementDoesNotRepairCaptureOverflow() {
+        let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
+        defer { b.teardown() }
+        let url = "https://kunden.openbankpay.com/api/cards/transactions"
+        for _ in 0...300 { b.captured(tx, url: url, method: "GET", httpStatus: 200) }
+        XCTAssertTrue(b.visaCaptureTruncated)
+        b.visaDocumentReplaced()
         XCTAssertTrue(b.visaCaptureTruncated)
         b.captured(tx, url: url, method: "GET", httpStatus: 200)
-        XCTAssertEqual(b.bodies, [tx])
         XCTAssertTrue(b.visaBookingPages.isEmpty)
     }
 
@@ -174,11 +203,14 @@ final class PortalCardsTests: XCTestCase {
         b.captured(tx, url: url, method: "GET", httpStatus: 200)
         b.captured(tx, url: url + "?cursor=unlinked", method: "GET", httpStatus: 200)
         let revision = b.visaCaptureRevision
+        let bookingRevision = b.visaBookingRevision
         b.visaDocumentReplaced()
         XCTAssertFalse(b.visaCaptureTruncated)
         XCTAssertTrue(b.visaBookingPages.isEmpty)
         XCTAssertGreaterThan(b.visaCaptureRevision, revision)
+        XCTAssertEqual(b.visaBookingRevision, bookingRevision)
         b.captured(tx, url: url, method: "GET", httpStatus: 200)
+        XCTAssertGreaterThan(b.visaBookingRevision, bookingRevision)
         XCTAssertEqual(b.visaBookingPages.count, 1)
         XCTAssertNil(b.visaBookingPages.first?.cursor)
         XCTAssertEqual(b.bodies, [tx, tx, tx])
