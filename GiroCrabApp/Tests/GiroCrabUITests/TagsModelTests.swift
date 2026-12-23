@@ -197,6 +197,75 @@ final class TagsModelTests: XCTestCase {
         XCTAssertFalse(try stored(split.id).contains("Steuer"))
     }
 
+    #if os(macOS)
+    /// Runs `body` with the undo manager of a window; `step` makes one undo step.
+    private func withUndo(_ body: (UndoManager, _ step: (() throws -> Void) throws -> Void) throws -> Void) throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 160, height: 100),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        let undo = try XCTUnwrap(model.windowUndoManager)
+        undo.removeAllActions()
+        undo.groupsByEvent = false
+        defer { undo.groupsByEvent = true; undo.removeAllActions() }
+        try body(undo) { change in
+            undo.beginUndoGrouping()
+            defer { undo.endUndoGrouping() }
+            try change()
+        }
+    }
+
+    func testUndoAndRedoOfAPartTag() throws {
+        let split = try splitRow()
+        try withUndo { undo, step in
+            try step { model.addPartTag(named: "Auto", to: split.parts[0], of: split) }
+            XCTAssertTrue(try stored(split.id).contains("Auto"))
+            undo.undo()
+            XCTAssertFalse(try stored(split.id).contains("Auto"))
+            undo.redo()
+            XCTAssertTrue(try stored(split.id).contains("Auto"))
+
+            let auto = try XCTUnwrap(model.tags.first { $0.name == "Auto" })
+            try step { model.removePartTag(auto.id, from: split.parts[0], of: split) }
+            XCTAssertFalse(try stored(split.id).contains("Auto"))
+            undo.undo()
+            XCTAssertTrue(try stored(split.id).contains("Auto"))
+            XCTAssertTrue(try row(split.id).parts[0].tags.contains { $0.name == "Auto" })
+        }
+        XCTAssertNil(model.errorMessage)
+    }
+
+    /// Undo takes back its own tag only: the tag it was merged into in „Tags verwalten“ stays.
+    func testUndoOfAPartTagKeepsTheTagItWasMergedInto() throws {
+        try checkUndoAfterMerge {}
+    }
+
+    func testUndoOfAPartTagKeepsTheMergedTagWhenTheListNoLongerShowsTheBooking() throws {
+        try checkUndoAfterMerge {
+            model.searchText = "gibt es nicht"
+            model.reloadBookings()
+            XCTAssertTrue(model.bookings.isEmpty)
+        }
+    }
+
+    private func checkUndoAfterMerge(_ beforeUndo: () -> Void) throws {
+        let split = try splitRow()
+        let target = try XCTUnwrap(model.tags.first { $0.name == "Auto" })
+        try withUndo { undo, step in
+            try step { model.addPartTag(named: "Quelle", to: split.parts[0], of: split) }
+            let source = try XCTUnwrap(model.tags.first { $0.name == "Quelle" })
+            model.mergeTags([source.id], into: target.id)
+            XCTAssertTrue(try stored(split.id).contains("Auto"))
+            beforeUndo()
+            undo.undo()
+        }
+        XCTAssertNil(model.errorMessage)
+        let booking = try XCTUnwrap(model.vault).listBookingsByIds(ids: [split.id]).first
+        XCTAssertEqual(booking?.parts[0].tags.contains { $0.name == "Auto" }, true)
+    }
+    #endif
 
     func testNoNewTagWhenEveryTargetIsSplit() throws {
         let split = try splitRow()

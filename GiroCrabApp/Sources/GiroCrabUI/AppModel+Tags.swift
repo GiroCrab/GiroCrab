@@ -249,11 +249,12 @@ extension AppModel {
 
     // MARK: Split bookings (#2773): a split booking carries its tags on its parts
 
-    /// The tags of part `part` of `booking` as last read (the inspector's held copy is newer
-    /// than the row the view drew): `set_part_tags` replaces them all.
-    private func currentTagIDs(of part: BookingPart, in booking: Booking) -> [Int64] {
-        let fresh = (heldBookings[booking.id] ?? self.booking(withID: booking.id))?.parts.first { $0.uuid == part.uuid }
-        return (fresh ?? part).tags.map(\.id)
+    /// The tags part `uuid` of booking `bookingID` has now (`set_part_tags` replaces them all):
+    /// from the inspector's held copy, else the row, else the vault (undo after the list changed).
+    private func currentTagIDs(ofPart uuid: String, in bookingID: Int64, _ vault: Vault) throws -> [Int64]? {
+        func tags(_ b: Booking?) -> [Int64]? { b?.parts.first { $0.uuid == uuid }?.tags.map(\.id) }
+        return try tags(heldBookings[bookingID]) ?? tags(booking(withID: bookingID))
+            ?? tags(vault.listBookingsByIds(ids: [bookingID]).first)
     }
 
     /// The toast when a change for whole bookings left `skipped` of `total` split bookings out.
@@ -268,22 +269,22 @@ extension AppModel {
     /// Adds the tag named `name` (created if new) to part `part` of `booking`.
     func addPartTag(named name: String, to part: BookingPart, of booking: Booking) {
         guard let t = tag(named: name) else { return }
-        let ids = currentTagIDs(of: part, in: booking)
-        guard !ids.contains(t.id) else { return }
-        setPartTags(ids + [t.id], part: part.uuid, of: booking.id, before: ids)
+        changePartTag(t.id, part: part.uuid, of: booking.id, adding: true)
     }
 
     func removePartTag(_ tagID: Int64, from part: BookingPart, of booking: Booking) {
-        let ids = currentTagIDs(of: part, in: booking)
-        guard ids.contains(tagID) else { return }
-        setPartTags(ids.filter { $0 != tagID }, part: part.uuid, of: booking.id, before: ids)
+        changePartTag(tagID, part: part.uuid, of: booking.id, adding: false)
     }
 
-    /// Gives part `uuid` of booking `bookingID` the tags `tagIDs` (it had `before`); undoable
-    /// like `changeTag`.
-    private func setPartTags(_ tagIDs: [Int64], part uuid: String, of bookingID: Int64, before: [Int64]) {
+    /// Undo reverses this one tag, like `changeTag`: other tags the part got or lost since
+    /// (a merge in „Tags verwalten“, a sync) stay as they are.
+    private func changePartTag(_ tagID: Int64, part uuid: String, of bookingID: Int64, adding: Bool) {
         guard let vault else { return }
+        let tagIDs: [Int64]
         do {
+            let ids = try currentTagIDs(ofPart: uuid, in: bookingID, vault) ?? []
+            guard ids.contains(tagID) != adding else { return }
+            tagIDs = adding ? ids + [tagID] : ids.filter { $0 != tagID }
             try rereadingHeld { try vault.setPartTags(bookingId: bookingID, partUuid: uuid, tagIds: tagIDs) }
         } catch {
             errorMessage = describe(error)
@@ -293,8 +294,8 @@ extension AppModel {
         showPartTags(tagIDs, part: uuid, of: bookingID)
         reloadTags()
         if let um = windowUndoManager {
-            um.registerUndo(withTarget: self) { m in m.setPartTags(before, part: uuid, of: bookingID, before: tagIDs) }
-            um.setActionName(tagIDs.count > before.count ? String(localized: "Tag hinzufügen") : String(localized: "Tag entfernen"))
+            um.registerUndo(withTarget: self) { m in m.changePartTag(tagID, part: uuid, of: bookingID, adding: !adding) }
+            um.setActionName(adding ? String(localized: "Tag hinzufügen") : String(localized: "Tag entfernen"))
         }
     }
 
