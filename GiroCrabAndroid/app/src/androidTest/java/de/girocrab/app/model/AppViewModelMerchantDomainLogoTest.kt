@@ -51,6 +51,10 @@ class AppViewModelMerchantDomainLogoTest {
         private var stored = VaultSnapshot()
         @Volatile var snapshotAfterWrite: VaultSnapshot? = null
 
+        fun seed(snapshot: VaultSnapshot) {
+            stored = snapshot
+        }
+
         override val accountCount: Int get() = 0
         override val accountNames: List<String> get() = emptyList()
         override fun writeBackup(destPath: String, password: String) = Unit
@@ -199,6 +203,7 @@ class AppViewModelMerchantDomainLogoTest {
         // Der Kern-Snapshot bleibt nach dem fehlgeschlagenen Schreiben unverändert; der
         // Reload nach Teilschreiben darf die Buchung nicht aus dem State verlieren.
         vault.snapshotAfterWrite = VaultSnapshot(bookings = listOf(before))
+        vault.seed(VaultSnapshot(bookings = listOf(before)))
         val vm = AppViewModel()
         vm.adoptOwnVault(VaultSnapshot(bookings = listOf(before)), vault)
 
