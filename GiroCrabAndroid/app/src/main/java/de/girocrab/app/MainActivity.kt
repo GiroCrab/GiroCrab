@@ -322,10 +322,19 @@ class MainActivity : FragmentActivity() {
         const val PREFS = "girocrab_preferences"
         const val LANGUAGE_KEY = "language"
 
-        fun storedLanguage(context: Context): String = LanguageChoice.normalize(
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getString(LANGUAGE_KEY, LanguageChoice.SYSTEM),
-        )
+        fun storedLanguage(context: Context): String {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (prefs.contains(LANGUAGE_KEY)) {
+                return LanguageChoice.normalize(prefs.getString(LANGUAGE_KEY, LanguageChoice.SYSTEM))
+            }
+            // Before the SharedPreferences key existed, API 33+ stored the choice only in the
+            // framework LocaleManager; migrate it so a previous explicit language is not lost.
+            val frameworkLanguage = if (Build.VERSION.SDK_INT >= 33) {
+                val locales = context.getSystemService(LocaleManager::class.java)?.applicationLocales
+                if (locales != null && !locales.isEmpty) locales[0]?.language else null
+            } else null
+            return LanguageChoice.normalize(frameworkLanguage)
+        }
     }
 }
 

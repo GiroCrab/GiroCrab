@@ -87,10 +87,10 @@ class AnnouncementCenter(
         val last = prefs.getLong("lastCheck", 0L)
         val elapsed = nowMs() - last
         if (!force && last > 0L && elapsed >= 0L && elapsed < FRESHNESS_MS) return false
+        // Record the attempt even when a download or verification fails, so a broken feed is not hammered.
+        prefs.edit().putLong("lastCheck", nowMs()).apply()
         val json = httpGet(URL, MAX_BYTES) ?: return false
         val signature = httpGet("$URL.sig", 4096) ?: return false
-        // Record the attempt even when verification fails, so a broken feed is not hammered.
-        prefs.edit().putLong("lastCheck", nowMs()).apply()
         if (!verifyAnnouncements(json, signature)) return false
         val parsed = parseAnnouncementFeed(json) ?: return false
         // Compare-and-set under one lock: two concurrent refreshes can both pass the check
@@ -98,14 +98,18 @@ class AnnouncementCenter(
         // older response would overwrite the newer signed feed (and its stored sequence).
         return synchronized(feedLock) {
             val current = feed
-            if (current != null && parsed.sequence <= current.sequence) return@synchronized false
-            // Persist before publishing so a crash cannot leave the in-memory feed ahead of
-            // the stored copy. commit() keeps the stored sequence ordered under this lock.
-            prefs.edit()
+            // The stored sequence is the high-water mark even when the stored document was
+            // rejected (feed == null), so a replayed older signed feed cannot roll it back.
+            val highWater = maxOf(current?.sequence ?: -1L, prefs.getLong("sequence", -1L))
+            if (parsed.sequence < 0L || parsed.sequence <= highWater) return@synchronized false
+            // Persist before publishing so a crash or failed write cannot leave the in-memory
+            // feed ahead of the stored copy; only adopt when the write succeeded.
+            val committed = prefs.edit()
                 .putString("jsonB64", Base64.getEncoder().encodeToString(json))
                 .putString("sigB64", Base64.getEncoder().encodeToString(signature))
                 .putLong("sequence", parsed.sequence)
                 .commit()
+            if (!committed) return@synchronized false
             feed = parsed
             true
         }
@@ -167,11 +171,18 @@ fun parseAnnouncementFeed(raw: ByteArray): Feed? = runCatching {
         val id = o.optString("id").trim()
         val titles = textMap(o.optJSONObject("title"))
         if (id.isEmpty() || titles.isEmpty()) continue
+        val fromRaw = o.optString("from")
+        val untilRaw = o.optString("until")
+        val from = dateOrNull(fromRaw)
+        val until = dateOrNull(untilRaw)
+        // A non-blank but malformed date drops the entry fail-closed instead of turning it
+        // into an unbounded announcement that never expires.
+        if ((fromRaw.isNotBlank() && from == null) || (untilRaw.isNotBlank() && until == null)) continue
         entries += FeedEntry(
             id = id,
             important = o.optString("severity") == "important",
-            from = dateOrNull(o.optString("from")),
-            until = dateOrNull(o.optString("until")),
+            from = from,
+            until = until,
             distributions = o.optJSONArray("distribution")?.let { list ->
                 (0 until list.length()).mapNotNull { j -> list.optString(j).takeIf { it.isNotBlank() } }
             },

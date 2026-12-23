@@ -999,7 +999,7 @@ fun MergeVaultDialogs(
         )
         return
     }
-    if (error != null && fileName == null && state.result == null) {
+    if (error != null && fileName == null && state.result == null && !state.busy) {
         AlertDialog(
             onDismissRequest = onCancel,
             title = { Text("Zusammenführen") },

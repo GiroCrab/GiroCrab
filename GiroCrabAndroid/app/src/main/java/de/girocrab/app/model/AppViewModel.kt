@@ -3553,6 +3553,9 @@ class AppViewModel(
     /** Einstellungen › Allgemein: ein Schalter stoppt Anzeige und Abruf. */
     fun setAnnouncementsEnabled(enabled: Boolean) {
         val center = announcementCenter ?: return
+        // Cancel a previous fetch before replacing it (or when disabling), so a superseded
+        // refresh cannot publish after the later toggle.
+        announcementsLoad?.cancel()
         center.enabled = enabled
         publishAnnouncements()
         if (enabled) {
@@ -3560,6 +3563,8 @@ class AppViewModel(
                 val changed = withContext(ioDispatcher) { center.refresh() }
                 if (changed) publishAnnouncements()
             }
+        } else {
+            announcementsLoad = null
         }
     }
 
