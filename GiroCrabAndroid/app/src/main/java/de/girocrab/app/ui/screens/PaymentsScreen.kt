@@ -255,14 +255,15 @@ private const val PURPOSE_MAX_LINES = 4
 /**
  * Applies the transfer purpose rules to an edit: at most four lines, overflow lines joined with
  * spaces (including empty lines), and at most [PURPOSE_MAX_CHARS] characters. An edit that would
- * grow past the limit is rejected instead of trimming existing text at the end.
+ * grow past the limit is rejected instead of trimming existing text; shortening an imported
+ * over-long value is allowed so Backspace can bring it below the limit.
  */
 fun editPurpose(current: String, typed: String): String {
     val lines = typed.lines()
     val normalized = if (lines.size > PURPOSE_MAX_LINES) {
         (lines.take(PURPOSE_MAX_LINES - 1) + lines.drop(PURPOSE_MAX_LINES - 1).joinToString(" ")).joinToString("\n")
     } else typed
-    return if (normalized.length <= PURPOSE_MAX_CHARS) normalized else current
+    return if (normalized.length <= PURPOSE_MAX_CHARS || normalized.length < current.length) normalized else current
 }
 
 /**

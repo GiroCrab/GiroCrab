@@ -35,6 +35,21 @@ class EditPurposeTest {
     }
 
     @Test
+    fun importedOverLongValueCanBeShortenedProgressively() {
+        val imported = "X".repeat(142)
+        val shortenedOnce = editPurpose(imported, imported.dropLast(1))
+        assertEquals(141, shortenedOnce.length)
+        val shortenedTwice = editPurpose(shortenedOnce, shortenedOnce.dropLast(1))
+        assertEquals("X".repeat(140), shortenedTwice)
+    }
+
+    @Test
+    fun importedOverLongValueCannotGrowFurther() {
+        val imported = "X".repeat(142)
+        assertEquals(imported, editPurpose(imported, imported + "Y"))
+    }
+
+    @Test
     fun overflowLinesJoinWithSpacesIncludingEmptyLines() {
         val typed = "A\nB\nC\n\nD"
         assertEquals("A\nB\nC\n D", editPurpose("", typed))
