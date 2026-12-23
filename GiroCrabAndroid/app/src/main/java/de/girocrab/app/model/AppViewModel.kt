@@ -1777,6 +1777,9 @@ class AppViewModel(
             documentsGen
         }
         if (!own || vault == null) return
+        // Ein älterer Load darf nicht weiter gegen denselben Kern-Handle laufen, nachdem ein
+        // neuer Filter (z. B. bei jeder Suchtaste) angefordert wurde.
+        documentsLoad?.cancel()
         documentsLoad = viewModelScope.launch(ioDispatcher) {
             val outcome = try {
                 val docs = vault.listAllDocuments(filter)
@@ -1989,17 +1992,24 @@ class AppViewModel(
             if (outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot) {
                 // Die Kern-Zusammenfassung nennt Händler, Betrag und Datum; im Datenschutzmodus
                 // darf sie nicht über den Snackbar der Root-Vorschau erscheinen (#3669 review).
-                val message = if (_state.value.privacyMode) {
-                    "Beleg abgelegt."
-                } else {
-                    summary?.let { "Beleg zugeordnet: $it" }
-                        ?: if (targetAccount != null) {
-                            "Kein passender Umsatz gefunden – beim Konto abgelegt"
-                        } else {
-                            "Kein passender Umsatz gefunden – in „Belege & Postbox“ abgelegt"
-                        }
+                // Und nach einem Tresorwechsel während des Imports gehört sie nicht in den
+                // neuen Kontext (gleiche Prüfung wie loadDocuments/openDocument).
+                val currentVault = synchronized(recipientLock) {
+                    !cleared && ownVault === vault && _state.value.vaultState == VaultState.Own
                 }
-                _state.update { it.copy(notice = message) }
+                if (currentVault) {
+                    val message = if (_state.value.privacyMode) {
+                        "Beleg abgelegt."
+                    } else {
+                        summary?.let { "Beleg zugeordnet: $it" }
+                            ?: if (targetAccount != null) {
+                                "Kein passender Umsatz gefunden – beim Konto abgelegt"
+                            } else {
+                                "Kein passender Umsatz gefunden – in „Belege & Postbox“ abgelegt"
+                            }
+                    }
+                    _state.update { it.copy(notice = message) }
+                }
             }
             loadDocuments(documentFilter)
         }
@@ -2246,26 +2256,16 @@ class AppViewModel(
         synchronized(recipientLock) {
             attachedCacheDir = cacheDir
             if (previewDir == null) previewDir = File(cacheDir, "documents")
-            // Freigaben eines früheren Prozesses überleben den Neustart: nur so bleibt eine Datei,
-            // die ein danach gestarteter Viewer noch liest, vor der Bereinigung geschützt.
-            restorePreviewLeasesLocked(cacheDir)
             val state = _state.value
             if (state.vaultState != VaultState.Own) {
-                val leased = previewInUse.keys.toSet()
-                if (leased.isEmpty()) {
-                    clearPreviewFilesLocked()
-                } else {
-                    // Aktive Freigaben eines früheren Prozesses bleiben geschützt; alles andere
-                    // (auch unleased Reste vor dem Neustart) wird beim Start entfernt.
-                    previewFiles.removeAll { it !in leased }
-                    val dir = previewDir ?: File(cacheDir, "documents").also { previewDir = it }
-                    dir.listFiles()?.forEach { file ->
-                        if (file !in leased) runCatching { file.delete() }
-                    }
-                    // Zwischengespeicherte SAF-Importe haben keine Viewer-Freigabe und werden
-                    // beim Start trotz geschützter Vorschauen entfernt.
-                    clearStagedImportFilesLocked()
-                }
+                // Nach einem Prozessneustart im Sperrzustand dürfen keine entschlüsselten
+                // Vorschauen liegen bleiben — auch nicht mit Freigabe eines früheren Viewers,
+                // dessen Prozess mit dem Neustart bereits tot ist.
+                clearPreviewFilesLocked()
+            } else {
+                // Freigaben eines früheren Prozesses überleben den Neustart: nur so bleibt eine
+                // Datei, die ein danach gestarteter Viewer noch liest, vor der Bereinigung geschützt.
+                restorePreviewLeasesLocked(cacheDir)
             }
         }
     }

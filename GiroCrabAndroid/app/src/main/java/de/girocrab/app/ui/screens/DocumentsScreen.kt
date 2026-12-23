@@ -99,8 +99,17 @@ fun DocumentsScreen(
     val selectedDocs = visible.filter { it.id in selectedIds }
     val selectedIdList = selectedDocs.map { it.id }
     val linkedSelectedIds = selectedDocs.filter { it.bookingId != null }.map { it.id }
-    LaunchedEffect(visibleIds) {
-        selectedIds = selectedIds.intersect(visibleIds)
+    // While a reload temporarily clears state.documents, visibleIds is empty; pruning then would
+    // permanently drop a multi-selection that returns once the load finishes.
+    LaunchedEffect(visibleIds, state.documentsLoading) {
+        if (!state.documentsLoading) selectedIds = selectedIds.intersect(visibleIds)
+    }
+    // Dialogs open their own window above the lock overlay, so a background lock must close them.
+    LaunchedEffect(state.vaultState) {
+        if (state.vaultState != VaultState.Own) {
+            deleting = emptyList()
+            assigningBooking = false
+        }
     }
     val relevantAccountIds = if (connectionId != null) {
         state.documentConnectionAccountIds
@@ -336,7 +345,7 @@ fun DocumentsScreen(
         }
     }
 
-    if (assigningBooking) {
+    if (assigningBooking && state.vaultState == VaultState.Own) {
         AlertDialog(
             onDismissRequest = { assigningBooking = false },
             title = { Text("Buchung zuordnen") },
@@ -407,7 +416,7 @@ fun DocumentsScreen(
         )
     }
 
-    if (deleting.isNotEmpty()) {
+    if (deleting.isNotEmpty() && state.vaultState == VaultState.Own) {
         val count = deleting.size
         AlertDialog(
             onDismissRequest = { deleting = emptyList() },
