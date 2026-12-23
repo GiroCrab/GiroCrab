@@ -89,6 +89,20 @@ final class EnableBankingLoginSyncTests: XCTestCase {
         XCTAssertEqual(writes, 1)
     }
 
+    /// An application leaves the store only when no login uses it, here or in the
+    /// store, and it has not been written for a while (another device may still be
+    /// about to share the login that uses it).
+    func testUnusedApplicationsLeaveTheStoreAfterTheGrace() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let old = now.addingTimeInterval(-Sync.unusedAppGrace)
+        let recent = now.addingTimeInterval(-Sync.unusedAppGrace + 1)
+        let stored = ["app-old": old, "app-recent": recent, "app-in-store": old, "app-here": old, "app-default": old]
+        let unused = Sync.unusedApps(stored: stored, storeLogins: ["login-1": " app-in-store\n", "login-2": ""],
+                                     here: ["app-here", "", "app-default "], now: now)
+        XCTAssertEqual(unused, ["app-old"])
+        XCTAssertEqual(Sync.unusedApps(stored: [:], storeLogins: [:], here: [], now: now), [])
+    }
+
     /// The demo vault never shares (or takes over) a login's application.
     @MainActor
     func testDemoVaultNeverSharesLogins() async throws {

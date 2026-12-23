@@ -483,11 +483,13 @@ extension AppModel {
         let lastOfPortal = kind.map { k in
             !k.portalHosts.isEmpty && !connections.contains { $0.id != id && $0.connector == k }
         } ?? false
+        let enableBankingKey = (try? vault.listEnableBankingLogins())?.first { $0.connectionId == id }?.syncKey
         var deleted = false
         runCore { try vault.deleteBankConnection(connectionId: id); deleted = true }
         // its own portal session (#3001): the core listed the store with the deletion
         if deleted { Task { await removeDeletedPortalStores() } }
         if deleted, lastOfPortal, let kind { Task { await clearPortalSession(kind) } }
+        if deleted, let enableBankingKey { forgetEnableBankingLogin(syncKey: enableBankingKey) }
         reloadAll()
     }
 
