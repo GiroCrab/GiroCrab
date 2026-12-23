@@ -519,7 +519,7 @@ private fun merchantDomainSourceLabel(source: String): String = when (source) {
     "company" -> "Firmenname"
     "person" -> "Privatperson"
     "override" -> "manuell"
-    else -> "keine Domain"
+    else -> "erkannt"
 }
 
 /**

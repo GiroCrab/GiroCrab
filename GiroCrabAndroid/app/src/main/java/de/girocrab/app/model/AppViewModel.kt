@@ -470,10 +470,42 @@ class AppViewModel(
     @Volatile private var merchantHistoryGen = 0
     /** 4.8b: Generationszähler des Logo-Ladens; späte Antworten verfallen. */
     @Volatile private var merchantLogoGen = 0
-    /** 4.8b: Sitzungs-Cache je Domain; begrenzt, damit lange Lesesitzungen keinen Speicher füllen. */
+    /**
+     * 4.8b: Sitzungs-Cache je Domain; begrenzt auf 64 Einträge und 8 MiB rohe Bytes, damit lange
+     * Lesesitzungen keinen Speicher füllen (#974, #1004). Der Byte-Stand wird inkrementell geführt
+     * und der älteste Eintrag (access-order) direkt über den LinkedHashMap-Iterator entfernt, also
+     * O(1) pro Einfügen statt einer Summe über alle Werte.
+     */
     private val merchantLogoCache = object : LinkedHashMap<String, ByteArray>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean =
-            size > 64
+        private val maxBytes = 8L * 1024 * 1024
+        private var bytesHeld = 0L
+
+        override fun put(key: String, value: ByteArray): ByteArray? {
+            val old = super.put(key, value)
+            bytesHeld += value.size.toLong() - (old?.size ?: 0)
+            evict()
+            return old
+        }
+
+        override fun remove(key: String): ByteArray? {
+            val old = super.remove(key)
+            if (old != null) bytesHeld -= old.size.toLong()
+            return old
+        }
+
+        override fun clear() {
+            super.clear()
+            bytesHeld = 0L
+        }
+
+        private fun evict() {
+            val it = entries.iterator()
+            while ((size > 64 || bytesHeld > maxBytes) && it.hasNext()) {
+                val eldest = it.next()
+                bytesHeld -= eldest.value.size.toLong()
+                it.remove()
+            }
+        }
     }
     /** 4.8b: laufender Abruf je Domain → Generation; ein zweiter Aufruf tritt dem ersten bei (#942). */
     private val merchantLogoInFlight = HashMap<String, Int>()
@@ -2208,10 +2240,24 @@ class AppViewModel(
                         ownSnapshot = snapshot
                         // Ein voller Snapshot-Reload kann Einstellungen wie die Online-Logos
                         // mitgebracht haben; die Sitzungs-Abkürzung darf sie nicht umgehen (#940).
-                        synchronized(recipientLock) { merchantLogoCache.clear() }
-                        // The demo may have replaced the screen while the write ran (`showDemo`):
-                        // own data must not land under the demo banner.
-                        _state.update { if (it.vaultState == VaultState.Own) it.copy(data = snapshot) else it }
+                        // Deshalb volle Invalidierung: laufenden Abruf abbrechen, Cache leeren,
+                        // gezeigtes Logo leeren und die Revision erhöhen, damit ein spätes Ergebnis
+                        // die Generation nicht mehr besteht und ein offenes Detail neu fragt (#1002).
+                        synchronized(recipientLock) {
+                            merchantLogoCache.clear()
+                            invalidateMerchantLogoLocked()
+                            // The demo may have replaced the screen while the write ran (`showDemo`):
+                            // own data must not land under the demo banner.
+                            _state.update {
+                                if (it.vaultState == VaultState.Own) {
+                                    it.copy(
+                                        data = snapshot,
+                                        merchantLogo = null,
+                                        merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                                    )
+                                } else it
+                            }
+                        }
                         pruneSelection()
                         // Die Auswertung liest aus dem Kern (3.4): nach einem Write ist sie alt und
                         // muss neu geladen werden (# CodeRabbit #3189 review).
@@ -2239,11 +2285,24 @@ class AppViewModel(
                                 }
                                 if (refreshed != null && !cleared && ownVault === vault) {
                                     ownSnapshot = refreshed
-                                    synchronized(recipientLock) { merchantLogoCache.clear() }
-                                    _state.update { st ->
-                                        if (st.vaultState == VaultState.Own) {
-                                            st.copy(data = refreshed, error = errorText(what, e))
-                                        } else st.copy(error = errorText(what, e))
+                                    // Auch der Reload nach einem fehlgeschlagenen Write ersetzt den
+                                    // ganzen Snapshot: volle Logo-Invalidierung wie auf dem
+                                    // Erfolgspfad, sonst überlebt ein altes Logo bzw. ein laufender
+                                    // Abruf die neue Einstellung (#1002).
+                                    synchronized(recipientLock) {
+                                        merchantLogoCache.clear()
+                                        invalidateMerchantLogoLocked()
+                                        _state.update { st ->
+                                            if (st.vaultState == VaultState.Own) {
+                                                st.copy(
+                                                    data = refreshed,
+                                                    error = errorText(what, e),
+                                                    merchantLogo = null,
+                                                    merchantSettingsRevision =
+                                                        st.merchantSettingsRevision + 1,
+                                                )
+                                            } else st.copy(error = errorText(what, e))
+                                        }
                                     }
                                 } else {
                                     _state.update { it.copy(error = errorText(what, e)) }
