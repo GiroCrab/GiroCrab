@@ -214,7 +214,7 @@ fun BookingStreamScreen(
     // onFetch dispatched async; latch synchronously so a second pull before state.syncBusy
     // flips cannot start a duplicate fetch.
     var refreshLatched by remember { mutableStateOf(false) }
-    LaunchedEffect(state.syncBusy) { if (!state.syncBusy) refreshLatched = false }
+    LaunchedEffect(state.syncBusy, refreshLatched) { if (!state.syncBusy) refreshLatched = false }
 
     Column(modifier.fillMaxSize()) {
     PullToRefreshBox(
