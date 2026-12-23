@@ -1731,3 +1731,46 @@ async fn already_approved_draft_cannot_be_cancelled() {
         TransferResult::Executed { instant: false }
     );
 }
+
+// ---- When a login registers a new device at bunq (#1060) ----
+
+/// Logs in with a stored installation and session. `check` and `session`
+/// answer the session check and the opening of a new session.
+async fn login(check: u16, session: u16) -> (CoreResult<()>, usize) {
+    let opened = json!({"Response": [
+        {"Token": {"token": "new"}},
+        {"UserPerson": {"id": 1}},
+    ]});
+    let (mut c, mock) = fetch_tests::serve(vec![
+        ("GET /v1/user/1 ", check, "{}".into()),
+        ("/session-server", session, opened.to_string()),
+    ])
+    .await;
+    c.state.installation_token = "i".to_string().into();
+    c.state.device_registered = true;
+    c.state.session_token = "old".to_string().into();
+    let result = c.login("key").await;
+    (result, mock.count("/installation"))
+}
+
+#[tokio::test]
+async fn a_disturbance_at_bunq_registers_no_new_device() {
+    for (check, session) in [(503, 200), (401, 503)] {
+        let (result, installations) = login(check, session).await;
+        assert!(result.is_err(), "{check} {session}");
+        assert_eq!(installations, 0, "{check} {session}");
+    }
+}
+
+#[tokio::test]
+async fn an_expired_session_is_renewed_on_the_same_device() {
+    let (result, installations) = login(401, 200).await;
+    result.unwrap();
+    assert_eq!(installations, 0);
+}
+
+#[tokio::test]
+async fn a_refused_device_starts_over() {
+    let (_, installations) = login(401, 401).await;
+    assert_eq!(installations, 1);
+}

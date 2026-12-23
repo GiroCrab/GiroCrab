@@ -14,6 +14,8 @@
 //! (`X-Bunq-Server-Signature`). Installation, device and session are kept in
 //! the encrypted connector state so a sync normally needs one session check.
 
+#[cfg(test)]
+mod fetch_tests;
 mod parse;
 mod protocol;
 #[cfg(test)]
@@ -105,6 +107,8 @@ pub struct BunqConnector {
     result: TransferResult,
     /// Account id -> local creation date (statements start there).
     account_created: BTreeMap<i64, String>,
+    /// Accounts whose balance could not be read in the last listing.
+    balance_unknown: BTreeSet<i64>,
 }
 
 /// A draft payment the user still has to accept in the bunq app.
@@ -161,6 +165,7 @@ impl BunqConnector {
             order_submitted: false,
             result: TransferResult::default(),
             account_created: BTreeMap::new(),
+            balance_unknown: BTreeSet::new(),
         }
     }
 
@@ -169,15 +174,16 @@ impl BunqConnector {
         let v = self.get(&path).await.map_err(ApiError::into_core)?;
         let today = super::today();
         let mut out = Vec::new();
+        self.balance_unknown.clear();
         for item in v["Response"].as_array().into_iter().flatten() {
             if let Some((id, acc)) = parse_account(item, &today) {
-                let created = item
-                    .as_object()
-                    .and_then(|o| o.values().next())
-                    .and_then(|a| a["created"].as_str())
-                    .and_then(local_date);
-                if let Some(c) = created {
+                let raw = item.as_object().and_then(|o| o.values().next());
+                let raw = raw.unwrap_or(&Value::Null);
+                if let Some(c) = raw["created"].as_str().and_then(local_date) {
                     self.account_created.insert(id, c);
+                }
+                if crate::money::json_number_to_cents(&raw["balance"]["value"]).is_err() {
+                    self.balance_unknown.insert(id);
                 }
                 out.push((id, acc));
             }
@@ -532,14 +538,10 @@ impl BunqConnector {
         let v = self
             .call(reqwest::Method::POST, &base, Some(&body), Auth::Session)
             .await?;
-        let id = find(&v, "Id")["id"].as_i64().ok_or_else(|| ApiError {
-            status: 0,
-            message: "bunq statement: missing id".into(),
-        })?;
-        let mut result = Err(ApiError {
-            status: 0,
-            message: "bunq statement not ready".into(),
-        });
+        let id = find(&v, "Id")["id"]
+            .as_i64()
+            .ok_or_else(|| ApiError::local("bunq statement: missing id"))?;
+        let mut result = Err(ApiError::local("bunq statement not ready"));
         for attempt in 0..8u64 {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -774,22 +776,7 @@ impl BankConnector for BunqConnector {
             }
         };
 
-        if self.session_alive().await {
-            return Ok(Phase::Ready);
-        }
-        self.state.session_token = SecretString::default();
-        if !self.state.installation_token.is_empty()
-            && self.state.device_registered
-            && self.open_session(&api_key).await.is_ok()
-        {
-            return Ok(Phase::Ready);
-        }
-        // Start over: new key pair, installation, device and session.
-        self.install().await?;
-        self.register_device(&api_key).await?;
-        self.open_session(&api_key)
-            .await
-            .map_err(ApiError::into_core)?;
+        self.login(&api_key).await?;
         Ok(Phase::Ready)
     }
 
@@ -990,8 +977,9 @@ impl BankConnector for BunqConnector {
                 .filter_map(|p| parse_payment(p, &account.external_ref))
                 .collect();
             // Receipts and statements are extras: a failure must not break the sync. Switched
-            // off for the connection ("Dokumente abrufen"): nothing is asked for.
-            if ctx.documents.enabled() {
+            // off for the connection ("Dokumente abrufen"): nothing is asked for. Nor for an
+            // account that is switched off: its documents would be dropped but count as loaded.
+            if ctx.documents.enabled() && !ctx.skipped_accounts.contains(&account.external_ref) {
                 let (receipts, incomplete) = self
                     .receipts(id, &account.external_ref, &raw, receipt_window)
                     .await;
@@ -1012,6 +1000,9 @@ impl BankConnector for BunqConnector {
             };
             out.transactions.extend(txs);
             out.transactions.extend(holds);
+            if self.balance_unknown.contains(&id) {
+                out.balances_unknown.push(account.external_ref.clone());
+            }
             out.accounts.push(account);
         }
         // Claim the hold list as complete (stale holds are removed) only when
