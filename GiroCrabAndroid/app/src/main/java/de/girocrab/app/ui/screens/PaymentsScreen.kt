@@ -455,6 +455,9 @@ data class SepaTransferDraft(
     val purpose: String,
     val instant: Boolean,
     val executionDate: LocalDate?,
+    // Carried only so reopening a retained draft does not lose the template's BIC; the transfer
+    // request itself stays IBAN-only (see startTransfer).
+    val bic: String = "",
 )
 
 /**
@@ -536,7 +539,8 @@ fun PaymentsScreen(
         state.transferChallenge == null && state.transferPayee == null && state.transferUnknown == null
     var prefill by remember { mutableStateOf<EpcPayload?>(null) }
     // The draft outlives the sheet (#2311 review): a refused start or a declined instant transfer
-    // closes it, and the user has to retype a 27-character IBAN otherwise. Cleared on success.
+    // closes it, and the user has to retype a 27-character IBAN otherwise. Cleared only when this
+    // payment ends (or both when an unknown/unbooked warning is dismissed); see below.
     var retained by remember { mutableStateOf<SepaTransferDraft?>(null) }
     // Same for the standing-order form: a core refusal or an expired TAN closes the sheet before
     // the outcome is known, so recipient, IBAN, amount, rhythm and dates come back on reopen.
@@ -549,10 +553,9 @@ fun PaymentsScreen(
     var pasteRevision by remember { mutableStateOf(0) }
     val masked = state.privacyMode
 
-    LaunchedEffect(state.transferDone) {
+    LaunchedEffect(state.transferDone, state.transferDoneIsStanding) {
         if (state.transferDone != null) {
-            retained = null
-            retainedStanding = null
+            if (state.transferDoneIsStanding) retainedStanding = null else retained = null
         }
     }
 
@@ -698,7 +701,15 @@ fun PaymentsScreen(
         onSubmitCode = onSubmitTransferCode,
         onConfirmPayee = onConfirmTransferPayee,
         onCancel = onCancelTransfer,
-        onDismiss = onDismissTransfer,
+        onDismiss = {
+            // An unknown outcome or an unbooked order may already be at the bank. Once the user
+            // dismisses that warning, no retained draft may remain to resend it with one tap.
+            if (state.transferUnknown != null || state.transferSentNotBooked != null) {
+                retained = null
+                retainedStanding = null
+            }
+            onDismissTransfer()
+        },
     )
 
     pasteProblem?.let { message ->
@@ -1169,7 +1180,9 @@ private fun TransferSheet(
     var purpose by remember(prefill, initial, revision) { mutableStateOf(prefill?.purpose ?: initial?.purpose.orEmpty()) }
     // A template may carry a BIC; the transfer request itself stays IBAN-only (see startTransfer),
     // but keeping it here means saving the same recipient again does not drop the template's BIC.
-    var bic by remember(prefill, initial, revision) { mutableStateOf("") }
+    var bic by remember(prefill, initial, revision) {
+        mutableStateOf(if (prefill != null) "" else initial?.bic.orEmpty())
+    }
     var instant by remember(initial) { mutableStateOf(initial?.instant == true) }
     var date by remember(initial) { mutableStateOf(initial?.executionDate) }
     var pickDate by remember { mutableStateOf(false) }
@@ -1184,7 +1197,8 @@ private fun TransferSheet(
         if (recipient.length < 2) emptyList() else known.filter { it.name.contains(recipient, ignoreCase = true) && it.name != recipient }.take(4)
     }
     val balance = payable.firstOrNull { it.id == accountId }?.balanceCents
-    val canSend = accountId != null && recipient.isNotBlank() && ibanOk && cents != null && !(instant && date != null)
+    val canSend = accountId != null && payable.any { it.id == accountId } &&
+        recipient.isNotBlank() && ibanOk && cents != null && !(instant && date != null)
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         // Die Banking-PIN gehört in den Tresor, nicht in einen Passwortmanager: Bitwarden
@@ -1318,7 +1332,7 @@ private fun TransferSheet(
                     enabled = canSend,
                     onClick = {
                         onSubmit(
-                            SepaTransferDraft(accountId!!, recipient.trim(), iban.filter { !it.isWhitespace() }, cents!!, purpose.trim(), instant, date),
+                            SepaTransferDraft(accountId!!, recipient.trim(), iban.filter { !it.isWhitespace() }, cents!!, purpose.trim(), instant, date, bic.trim()),
                             pin,
                         )
                     },
@@ -1392,7 +1406,7 @@ private fun StandingOrderSheet(
     val firstOk = firstDate > today
     val lastOk = !hasEnd || !lastDate.isBefore(firstDate)
     val purposeOk = purpose.length <= 140
-    val canSend = !masked && accountId != null && nameOk && ibanOk && cents != null && cents > 0 &&
+    val canSend = !masked && accounts.any { it.id == accountId } && nameOk && ibanOk && cents != null && cents > 0 &&
         intervalOk && firstOk && lastOk && purposeOk && !state.saving
 
     ModalBottomSheet(
@@ -1570,9 +1584,10 @@ private fun StandingOrderSheet(
 
             OutlinedTextField(
                 value = pin,
-                onValueChange = { pin = it },
+                onValueChange = { if (!masked) pin = it },
                 label = { Text("Banking-PIN") },
                 singleLine = true,
+                readOnly = masked,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Password),
                 supportingText = { Text("Leer lassen, wenn die PIN im Tresor gespeichert ist") },

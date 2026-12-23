@@ -288,6 +288,11 @@ data class AppUiState(
     /** One line about the last finished transfer. */
     val transferDone: String? = null,
     /**
+     * Whether [transferDone] belongs to a standing order. The screen clears only that kind's
+     * retained draft, so finishing one payment does not discard the other's unfinished draft.
+     */
+    val transferDoneIsStanding: Boolean = false,
+    /**
      * The open transfer run is a standing order: success and failure lines say "Dauerauftrag", and
      * the unknown/cancel dialogs do not call it an Überweisung.
      */
@@ -2470,6 +2475,13 @@ class AppViewModel(
         val generation = ++templateGeneration
         lastWrite = viewModelScope.launch {
             writeLock.withLock {
+                // The write may have waited behind another core write while the vault was locked
+                // or replaced. It must not paint into the current state or touch the old handle;
+                // returning before setting `saving` also keeps that flag from sticking when the
+                // identity check later skips the finally reset.
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                    return@withLock
+                }
                 // A retry must not keep showing the previous attempt's failure: clear the stale
                 // error as the write starts (mirrors the transfer state reset), so a successful
                 // save cannot still read as failed in the sheet or templates dialog.
@@ -2491,7 +2503,7 @@ class AppViewModel(
                         _state.update { it.copy(error = errorText(what, e)) }
                     }
                 } finally {
-                    if (!cleared && ownVault === vault) _state.update { it.copy(saving = false) }
+                    if (!cleared) _state.update { it.copy(saving = false) }
                 }
             }
         }
@@ -2548,6 +2560,7 @@ class AppViewModel(
                 transferUnknown = null,
                 transferSentNotBooked = null,
                 transferIsStanding = true,
+                transferDoneIsStanding = false,
             )
         }
         val generation = ++transferGeneration
@@ -2579,6 +2592,7 @@ class AppViewModel(
                 it.copy(
                     transferIsStanding = false,
                     transferDone = "Demo-Tresor: Überweisung nur vorgemerkt — es wurde nichts gesendet.",
+                    transferDoneIsStanding = false,
                 )
             }
             return
@@ -2611,6 +2625,7 @@ class AppViewModel(
                 transferBusy = true,
                 error = null,
                 transferDone = null,
+                transferDoneIsStanding = false,
                 transferChallenge = null,
                 transferPayee = null,
                 transferInstantDeclined = null,
@@ -2703,6 +2718,7 @@ class AppViewModel(
                                 } else {
                                     "Überweisung abgebrochen — es wurde nichts gesendet."
                                 },
+                                transferDoneIsStanding = standing,
                             )
                         }
                     }
@@ -2728,6 +2744,7 @@ class AppViewModel(
             transferUnknown = null,
             transferSentNotBooked = null,
             transferDone = null,
+            transferDoneIsStanding = false,
             transferIsStanding = false,
         )
     }
@@ -2837,6 +2854,7 @@ class AppViewModel(
                     outcome.instant -> "Echtzeitüberweisung freigegeben und vorgemerkt"
                     else -> "Überweisung freigegeben und vorgemerkt"
                 },
+                transferDoneIsStanding = standing && booked,
                 // The order went out but storing it failed: no booking exists, and it must not be sent
                 // again — the core says so in `record_error`. Own field, because the reload below
                 // clears `error` (#2311 review).
