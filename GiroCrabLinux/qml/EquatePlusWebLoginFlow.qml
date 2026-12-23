@@ -356,14 +356,17 @@ WebLoginFlow {
                 app.toast = qsTr("EquatePlus: %1 Programme aktualisiert.").arg(s.accounts_updated)
                 close(true)
             }, e => {
-                if (stage === "import") refresh()
+                if (stage === "import") {
+                    refresh()
+                    // the core logged its reason itself; an open log window shows it even when
+                    // this window was closed meanwhile
+                    app.syncLogVersion++
+                }
                 if (gen !== generation) return
                 endRun()
                 if (e !== cancelled) {
                     // never the raw error: it can include token-bearing URLs
                     if (stage === "import") {
-                        // the core logged its reason itself
-                        app.syncLogVersion++
                         notice = importNotice(e)
                     } else {
                         notice = portalNotice(e && e.message)
