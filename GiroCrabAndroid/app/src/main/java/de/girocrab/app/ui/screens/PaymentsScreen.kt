@@ -976,7 +976,7 @@ private fun TransferSheet(
                 purpose,
                 { typed ->
                     val l = typed.lines()
-                    purpose = (if (l.size > 4) (l.take(3) + l.drop(3).filter { it.isNotEmpty() }.joinToString(" ")).joinToString("\n") else typed).take(140)
+                    purpose = (if (l.size > 4) (l.take(3) + l.drop(3).joinToString(" ")).joinToString("\n") else typed).take(140)
                 },
                 label = { Text("Verwendungszweck") }, modifier = Modifier.fillMaxWidth().onPreviewKeyEvent(tabMovesFocus),
                 minLines = 4, maxLines = 4, supportingText = { Text("${purpose.length}/140") },
