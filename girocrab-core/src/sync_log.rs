@@ -1,11 +1,23 @@
-//! Abruf-Protokoll (GiroCrab/GiroCrab#238): one row per finished bank sync, so
-//! a failed fetch can be looked at afterwards ("Protokoll" window).
+//! Abruf-Protokoll (GiroCrab/GiroCrab#238): one row per finished run on a
+//! bank connection, crypto price fetch or database import, so a failed run can
+//! be looked at afterwards ("Protokoll" window).
+//!
+//! Scope: [`Vault::log_sync`] records what a user or the schedule runs on a bank
+//! connection (fetch, file import, maintenance such as rebuilding the history)
+//! and crypto price fetches; `Vault::log_import` records top-level database
+//! imports. Vault merges (`sync_merge`), internal importer helpers and
+//! category/booking mutations do not log here.
+//!
+//! App errors and operational warnings outside that scope (failed vault syncs,
+//! safety backups) belong in the separate `app_log` of ADR 0007
+//! (`docs/adr/0007-app-log.md`; not implemented yet, #2171), not in this table:
+//! a write here raises `Vault::change_count` and could schedule another sync.
 //!
 //! The log lives in the vault (encrypted, local to this device: it is not part
-//! of a vault merge). It holds the time, the connection, the result and the
-//! error text – never a login, PIN, TAN or token (#196): the message is
-//! scrubbed before it is stored ([`scrub`]). Rows older than seven days go,
-//! and the oldest rows go once the log passes 10 MB.
+//! of a vault merge). It holds the time, the connection (or import label), the
+//! result and the error text – never a login, PIN, TAN or token (#196): the
+//! message is scrubbed before it is stored ([`scrub`]). Rows older than seven
+//! days go, and the oldest rows go once the log passes 10 MB.
 
 use std::sync::LazyLock;
 
