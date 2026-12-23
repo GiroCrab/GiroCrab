@@ -850,8 +850,13 @@ mod tests {
                 "test".into(),
             )
             .unwrap();
+        let _serial = crate::dispatch::PIN_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let identity = crate::dispatch::pin_refund_target(&v);
         assert!(EQUATEPLUS_VAULT.set(v).is_ok());
-        let call_ok = |m: &str, a: Value| {
+        let call_ok = |m: &str, mut a: Value| {
+            a["vault_identity"] = json!(identity);
             call(m, &a, equateplus_vault).unwrap_or_else(|e| panic!("{m}: {e}"))
         };
         assert!(handles("import_equateplus_snapshot"));
