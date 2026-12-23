@@ -94,13 +94,14 @@ struct WealthHistoryIds: Equatable {
     /// the owner plus the archived ones that count (#2781). `items`: the Sachwerte items of the
     /// counted Sachwerte accounts without `hiddenItems` (direct property while it is hidden); sold
     /// ones stay, their past value belongs to the history.
+    /// `anyCurrency`: every currency, every counted depot (`wealthHistoryOtherCurrencies`); `depots` is unused then.
     static func make(accounts: [Account], depots: [Account], tangibleIds: Set<Int64>,
-                     items: (Int64) -> [AssetItem], hiddenItems: Set<Int64>) -> Self {
+                     items: (Int64) -> [AssetItem], hiddenItems: Set<Int64>, anyCurrency: Bool = false) -> Self {
         let counted = { (bucket: WealthBucket) in
-            WealthSummary.historyAccounts(in: accounts, bucket: bucket, tangibleIds: tangibleIds)
+            WealthSummary.historyAccounts(in: accounts, bucket: bucket, tangibleIds: tangibleIds, anyCurrency: anyCurrency)
         }
         return Self(cash: counted(.cash).map(\.id),
-                    depots: (depots + counted(.securities).filter(\.isArchived)).map(\.id),
+                    depots: (anyCurrency ? counted(.securities) : depots + counted(.securities).filter(\.isArchived)).map(\.id),
                     items: counted(.tangibles).flatMap { items($0.id) }.map(\.id).filter { !hiddenItems.contains($0) },
                     liabilities: counted(.liabilities).map(\.id))
     }
@@ -137,6 +138,27 @@ enum WealthHistoryChoice {
     /// The line: net worth, or the gross assets without the debts (label "Vermögenswerte", VER-3).
     static func lineCents(_ point: WealthHistoryPoint, includeLiabilities: Bool) -> Int64 {
         includeLiabilities ? point.netCents : point.grossCents
+    }
+
+    /// "1.200,00 $ · 300,00 CHF": per currency its value on `day` (the last point up to it; nil: the
+    /// last day), net or gross like the line. A currency without a value on that day or at 0 is left out.
+    static func otherCurrencies(_ histories: [CurrencyWealthHistory], on day: String?, includeLiabilities: Bool) -> [CurrencyAmount] {
+        histories.compactMap { history in
+            let point = day.map { d in history.points.last { $0.date <= d } } ?? history.points.last
+            guard let cents = point.map({ lineCents($0, includeLiabilities: includeLiabilities) }), cents != 0 else { return nil }
+            return CurrencyAmount(currency: history.currency, cents: cents)
+        }
+    }
+
+    static func otherCurrencyText(_ amounts: [CurrencyAmount]) -> String? {
+        amounts.isEmpty ? nil : amounts.map { Money.format($0.cents, currency: $0.currency) }.joined(separator: " · ")
+    }
+
+    /// The line names every foreign-currency account of the summary: each one was passed and its
+    /// currency has a value. Otherwise the note "… Konten in Fremdwährung …" stays (#569).
+    static func covers(_ foreign: [Account], ids: WealthHistoryIds, amounts: [CurrencyAmount]) -> Bool {
+        let passed = Set(ids.cash + ids.depots + ids.liabilities), shown = Set(amounts.map(\.currency))
+        return foreign.allSatisfy { passed.contains($0.id) && shown.contains($0.currency) }
     }
 
     /// The depot coverage as the depot history knows it, for its notes (`DepotValueHistory.coverageNote`).

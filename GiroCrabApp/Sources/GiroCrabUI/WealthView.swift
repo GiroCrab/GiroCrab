@@ -39,13 +39,14 @@ enum WealthBucket: CaseIterable {
 struct WealthSummary: Equatable {
     var buckets: [WealthBucket: [Account]] = [:]
     /// Active accounts in another currency: shown as a note, not summed.
-    var foreignCurrencyCount = 0
+    var foreignAccounts: [Account] = []
+    var foreignCurrencyCount: Int { foreignAccounts.count }
 
     init() {}
 
     init(accounts: [Account], tangibleIds: Set<Int64> = []) {
         for a in accounts where a.archivedUnix == nil && a.inTotal {
-            guard a.currency == "EUR" else { foreignCurrencyCount += 1; continue }
+            guard a.currency == "EUR" else { foreignAccounts.append(a); continue }
             buckets[WealthBucket.bucket(for: a, tangible: tangibleIds.contains(a.id)), default: []].append(a)
         }
     }
@@ -109,9 +110,10 @@ struct WealthSummary: Equatable {
 
     /// EUR accounts eligible for historical charts of `bucket` (#2781): active accounts and
     /// archived accounts whose own switch and group hierarchy keep them in totals (`inHistory`).
-    static func historyAccounts(in accounts: [Account], bucket: WealthBucket, tangibleIds: Set<Int64> = []) -> [Account] {
+    /// `anyCurrency`: in every currency (the core keeps the currencies apart, #569).
+    static func historyAccounts(in accounts: [Account], bucket: WealthBucket, tangibleIds: Set<Int64> = [], anyCurrency: Bool = false) -> [Account] {
         accounts.filter {
-            $0.inHistory && $0.currency == "EUR"
+            $0.inHistory && (anyCurrency || $0.currency == "EUR")
                 && WealthBucket.bucket(for: $0, tangible: tangibleIds.contains($0.id)) == bucket
         }
     }
@@ -361,6 +363,8 @@ struct WealthView: View {
     /// nil until the first load ends (a spinner, not "Keine Daten").
     @State private var wealthHistory: [WealthHistoryPoint]?
     @State private var tangiblesHistory: [DailyBalance]?
+    /// The Gesamtverlauf per currency other than EUR (`Vault.wealthHistoryOtherCurrencies`).
+    @State private var otherWealthHistory: [CurrencyWealthHistory] = []
     @AppStorage(WealthHistoryStyle.defaultsKey) private var historyStyle = WealthHistoryStyle.total
     /// Value history of the depots shown in the securities tab (`Vault.depotValueHistory`).
     @State private var depotHistory: [DepotValuePoint] = []
@@ -477,6 +481,8 @@ struct WealthView: View {
         let depotHistory: [Account]
         /// What the Gesamtverlauf of "Alles" and the Sachwerte history load (live accounts, not the Stichtag).
         let historyIds: WealthHistoryIds
+        /// The same lists in every currency, for the "Zusätzlich" line; empty without a foreign-currency account.
+        let otherHistoryIds: WealthHistoryIds
     }
     private var derived: Derived {
         let liveAccounts = model.allAccounts
@@ -509,16 +515,19 @@ struct WealthView: View {
         } else {
             []
         }
-        let historyIds = scope == .all || scope == .tangibles
-            ? WealthHistoryIds.make(accounts: liveOwnerAccounts, depots: liveScope.depots, tangibleIds: tangibleIds,
-                                    items: { model.assetItems($0) }, hiddenItems: hiddenPropertyItems(classified))
-            : WealthHistoryIds()
+        let historyIds = { (any: Bool) in
+            WealthHistoryIds.make(accounts: liveOwnerAccounts, depots: liveScope.depots, tangibleIds: tangibleIds,
+                                  items: { model.assetItems($0) }, hiddenItems: hiddenPropertyItems(classified), anyCurrency: any)
+        }
+        let otherHistoryIds = scope == .all && liveOwnerAccounts.contains(where: { $0.inHistory && $0.currency != "EUR" })
+            ? historyIds(true) : WealthHistoryIds()
         return Derived(tangibleIds: tangibleIds, allSummary: allSummary, coverageDepotIds: coverageDepotIds,
                        ownerOptions: ownerOptions, activeOwner: activeOwner,
                        fullSummary: fullSummary, selection: selection, summary: summary,
                        positions: WealthPosition.aggregate(depots.map { (selection.assets[$0.id] ?? []).map(\.holding) },
                                                            lacksQuantity: { snapshot?.lacksQuantity(depots[$0].id, $1) ?? false }),
-                       classRows: rows, cashHistory: cashHistory, depotHistory: depotHistory, historyIds: historyIds)
+                       classRows: rows, cashHistory: cashHistory, depotHistory: depotHistory,
+                       historyIds: scope == .all || scope == .tangibles ? historyIds(false) : WealthHistoryIds(), otherHistoryIds: otherHistoryIds)
     }
     /// The selected donut slice of the account view, applied to the lists below it.
     struct SliceFilter {
@@ -611,7 +620,7 @@ struct WealthView: View {
         .capturableSheet(item: $editingClassification) { request in AssetClassificationSheet(request: request).environment(model) }
         .task(id: historyKey(d.cashHistory)) { await loadHistory(d.cashHistory.map(\.id)) }
         .task(id: depotHistoryKey(d.depotHistory)) { await loadDepotHistory(d.depotHistory.map(\.id)) }
-        .task(id: wealthHistoryKey(d.historyIds)) { await loadWealthHistory(d.historyIds) }
+        .task(id: wealthHistoryKey(d.historyIds) + "\(d.otherHistoryIds)") { await loadWealthHistory(d.historyIds, other: d.otherHistoryIds) }
         .task(id: snapshotTaskKey) { await loadSnapshot() }
         .onAppear {
             // (developer) `--demo-filter wealth:<slice id>`: a selected donut slice for screenshots
@@ -715,7 +724,10 @@ struct WealthView: View {
                          accounts: debtAccounts, missingAccounts: missingDebts, tint: Theme.negative)
                     .opacity(staleOpacity)
             }
-            if scope == .all && s.foreignCurrencyCount > 0 {
+            // the "Zusätzlich" line under the Gesamtverlauf replaces it only where it names every such account
+            let lineCovers = showsDiagrams && !d.historyIds.isEmpty
+                && WealthHistoryChoice.covers(s.foreignAccounts, ids: d.otherHistoryIds, amounts: otherCurrencies)
+            if scope == .all && s.foreignCurrencyCount > 0 && !lineCovers {
                 Text("\(s.foreignCurrencyCount) Konten in Fremdwährung sind nicht enthalten.")
                     .appFont(.caption).foregroundStyle(Theme.secondary)
                     .opacity(staleOpacity)
@@ -2086,6 +2098,12 @@ struct WealthView: View {
                     selectedDate: selectedDate, onSelectDay: { selectSnapshotRange($0, $0) },
                     onEscape: hasSelection || selected != "all" ? { classFilter = "all"; resetSnapshot() } : nil)
             }
+            if let extra = WealthHistoryChoice.otherCurrencyText(otherCurrencies) {
+                Text("Zusätzlich: \(extra)")
+                    .appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
+                    .sensitive(.amounts)
+                    .help("Weitere Währungen werden nicht umgerechnet und nicht in die Summe einbezogen.")
+            }
             if let coverage = DepotValueHistory.coverageNote(WealthHistoryChoice.coveragePoints(points)) {
                 Text(coverage).appFont(.caption).foregroundStyle(Theme.secondary)
             }
@@ -2093,6 +2111,11 @@ struct WealthView: View {
         }
         .chartArea()
         .card(padding: 18)
+    }
+
+    /// The other currencies on the Stichtag (else the last day), as the line shows them.
+    private var otherCurrencies: [CurrencyAmount] {
+        WealthHistoryChoice.otherCurrencies(otherWealthHistory, on: selectedDate, includeLiabilities: includeLiabilities)
     }
 
     /// The Sachwerte tab: the value of the shown items per day, in the look of the cash card.
@@ -2118,13 +2141,18 @@ struct WealthView: View {
     }
 
     /// A failed load shows "Keine Daten" instead of a spinner that never ends.
-    private func loadWealthHistory(_ ids: WealthHistoryIds) async {
+    private func loadWealthHistory(_ ids: WealthHistoryIds, other: WealthHistoryIds) async {
         let days = UInt32(historyDays)
         if scope == .all {
             let loaded = ids.isEmpty ? [] : try? await model.vaultOffMain { vault in
                 try vault.wealthHistory(cashIds: ids.cash, depotIds: ids.depots, itemIds: ids.items, liabilityIds: ids.liabilities, days: days)
             }
-            if !Task.isCancelled { wealthHistory = loaded ?? [] }
+            // a missing "Zusätzlich" line is no error worth showing
+            let others = other.isEmpty ? [] : try? await model.vaultOffMain { vault in
+                try vault.wealthHistoryOtherCurrencies(cashIds: other.cash, depotIds: other.depots, itemIds: other.items,
+                                                       liabilityIds: other.liabilities, days: days)
+            }
+            if !Task.isCancelled { wealthHistory = loaded ?? []; otherWealthHistory = others ?? [] }
         } else if scope == .tangibles {
             let loaded = ids.items.isEmpty ? [] : try? await model.vaultOffMain { try $0.assetItemsHistory(itemIds: ids.items, days: days) }
             if !Task.isCancelled { tangiblesHistory = loaded ?? [] }

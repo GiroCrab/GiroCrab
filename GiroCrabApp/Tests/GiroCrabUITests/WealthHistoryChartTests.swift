@@ -35,6 +35,27 @@ final class WealthHistoryChartTests: XCTestCase {
         XCTAssertNotNil(DepotValueHistory.coverageNote(WealthHistoryChoice.coveragePoints(points)))
     }
 
+    /// "Zusätzlich": per currency the value on the Stichtag (else the last day), net or gross; no 0, no
+    /// day before the first. The note stays unless the line names every foreign-currency account.
+    func testOtherCurrencyLine() throws {
+        let usd = CurrencyWealthHistory(currency: "USD", points: [point("2026-01-01", cash: 100_000), point("2026-01-03", cash: 150_000, liabilities: -30_000)])
+        let chf = CurrencyWealthHistory(currency: "CHF", points: [point("2026-01-02", securities: 30_000)])
+        let text = { (day: String?, net: Bool) in
+            WealthHistoryChoice.otherCurrencyText(WealthHistoryChoice.otherCurrencies([chf, usd], on: day, includeLiabilities: net))
+        }
+        XCTAssertEqual(text(nil, true), "\(Money.format(30_000, currency: "CHF")) · \(Money.format(120_000, currency: "USD"))")
+        XCTAssertEqual(text(nil, false), "\(Money.format(30_000, currency: "CHF")) · \(Money.format(150_000, currency: "USD"))")
+        XCTAssertEqual(text("2026-01-01", true), Money.format(100_000, currency: "USD"))
+        XCTAssertNil(text("2025-12-31", true))
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var account = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking })
+        account.id = 900; account.currency = "USD"
+        let amounts = WealthHistoryChoice.otherCurrencies([usd], on: nil, includeLiabilities: true)
+        XCTAssertTrue(WealthHistoryChoice.covers([account], ids: WealthHistoryIds(cash: [900]), amounts: amounts))
+        XCTAssertFalse(WealthHistoryChoice.covers([account], ids: WealthHistoryIds(), amounts: amounts), "not passed (not in the history)")
+        XCTAssertFalse(WealthHistoryChoice.covers([account], ids: WealthHistoryIds(cash: [900]), amounts: []), "no value on that day")
+    }
+
     func testThinningKeepsLastPointAndCoverageChanges() {
         let points = (0..<1_000).map { point(String(format: "d%04d", $0), cash: Int64($0), changed: $0 == 501) }
         let thinned = WealthHistoryChoice.thinned(points, maxPoints: 100)
@@ -82,21 +103,23 @@ final class WealthHistoryChartTests: XCTestCase {
         let accounts = [account(1, .checking), account(2, .savings, currency: "USD"), account(3, .checking, history: false),
                         account(4, .brokerage), account(5, .brokerage, archived: true), account(tangible.id, .brokerage),
                         account(7, .creditCard), account(8, .loan, owner: "B")]
-        let make = { (list: [Account], hidden: Set<Int64>) in
+        let make = { (list: [Account], hidden: Set<Int64>, any: Bool) in
             WealthHistoryIds.make(accounts: list, depots: list.filter { $0.id == 4 }, tangibleIds: [tangible.id],
-                                  items: { $0 == tangible.id ? model.assetItems($0) : [] }, hiddenItems: hidden)
+                                  items: { $0 == tangible.id ? model.assetItems($0) : [] }, hiddenItems: hidden, anyCurrency: any)
         }
-        let ids = make(accounts, [])
+        let ids = make(accounts, [], false)
         XCTAssertEqual(ids.cash, [1])
         XCTAssertEqual(ids.depots, [4, 5])
         XCTAssertEqual(ids.items, demoItems)
         XCTAssertEqual(ids.liabilities, [7, 8])
         // "Immobilien ausblenden": only the hidden items leave
-        let hidden = make(accounts, Set(demoItems.prefix(1)))
+        let hidden = make(accounts, Set(demoItems.prefix(1)), false)
         XCTAssertEqual(hidden.items, Array(demoItems.dropFirst()))
         XCTAssertEqual(hidden.cash, ids.cash)
+        // other currencies: the same buckets without the EUR filter
+        XCTAssertEqual(make(accounts, [], true).cash, [1, 2])
         // owner filter: the view passes only the owner's accounts
-        let owned = make(accounts.filter(WealthOwnerFilter.owner("B").keeps), [])
+        let owned = make(accounts.filter(WealthOwnerFilter.owner("B").keeps), [], false)
         XCTAssertEqual(owned.liabilities, [8])
         XCTAssertTrue(owned.cash.isEmpty && owned.depots.isEmpty)
     }
