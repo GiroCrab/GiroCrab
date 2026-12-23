@@ -50,6 +50,8 @@ use crate::{
     secret::SecretJson,
 };
 
+#[cfg(test)]
+mod start_date_tests;
 mod statements;
 pub(crate) use statements::{SOURCE_PREFIX, forget_missing, forget_missing_for_logins};
 
@@ -117,6 +119,8 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
 #[derive(Default)]
 struct HttpPortal {
     client: Option<reqwest::Client>,
+    /// Other address than [`API`]: the mock portal of the tests.
+    api: Option<String>,
     /// Newest `Authorization` header the portal sent.
     token: Option<String>,
     /// `X-REQUEST-KEY` of the running sign-in, sent with `execute`.
@@ -181,7 +185,7 @@ impl HttpPortal {
         request_key: Option<&str>,
     ) -> CoreResult<reqwest::Response> {
         let client = self.client()?;
-        let url = format!("{API}/{path}");
+        let url = format!("{}/{path}", self.api.as_deref().unwrap_or(API));
         let mut req = if post {
             client.post(url)
         } else {
@@ -224,8 +228,16 @@ impl HttpPortal {
         }
         if !status.is_success() {
             let body = super::read_text_limited(resp).await.unwrap_or_default();
-            return Err(CoreError::Protocol {
-                message: http_error_message(status.as_u16(), path, &body),
+            let message = http_error_message(status.as_u16(), path, &body);
+            // the bank's refusal: the status is the code, so `start_date_refused`
+            // can tell it from a failure
+            return Err(if status.is_client_error() {
+                CoreError::Bank {
+                    code: status.as_u16().to_string(),
+                    message,
+                }
+            } else {
+                CoreError::Protocol { message }
             });
         }
         Ok(resp)
@@ -378,20 +390,46 @@ impl Portal for HttpPortal {
         }
         let due = ctx.documents.due_statements();
         let wanted = numbers(due);
+        let refs: Vec<String> = accounts
+            .iter()
+            .map(|a| a.remote.external_ref.clone())
+            .collect();
+        let only = ctx.only_among(&refs);
         let mut out = FetchResult::default();
         for account in accounts {
-            if account.cash_flow {
-                let account_ref = &account.remote.external_ref;
+            let account_ref = &account.remote.external_ref;
+            if account.cash_flow && only.is_none_or(|r| r == account_ref) {
+                if ctx.cancelled.is_set() {
+                    return Err(CoreError::SessionClosed);
+                }
                 let number = &account.remote.account_number;
                 let from = ctx.since_for(account_ref);
                 let flow = match self.cash_flow(number, from, today).await {
                     Ok(flow) => flow,
-                    // the bank refused the start date (#1043): once more with 90 days
+                    // the bank refused the start date (#1043): once more with 90 days.
+                    // Also in an ordinary sync when it says so: an account without
+                    // recent bookings would fail every time (#1081).
                     Err(e) => {
-                        let from = super::history::retry_since(from, ctx.full_fetch, e)?;
+                        // not `history::retry_since`: the bank's day counts, like in `dateTo`
+                        let days = crate::dates::days(super::history::QUIET_MAX_DAYS);
+                        let shorter = crate::dates::iso(today - days);
+                        if from >= shorter.as_str() || !start_date_refused(&e, ctx.full_fetch) {
+                            return Err(e);
+                        }
+                        if ctx.cancelled.is_set() {
+                            return Err(CoreError::SessionClosed);
+                        }
+                        let from = shorter;
                         let flow = self.cash_flow(number, &from, today).await?;
-                        out.warnings
-                            .push(super::history::refused_warning(account_ref, &from));
+                        // nothing is missing when the account's last fetch was within these
+                        // days, or when what it brings is not stored
+                        let last_fetch = ctx.last_fetch_by_account.get(account_ref);
+                        let covered = last_fetch.is_some_and(|day| *day >= from)
+                            || ctx.skipped_accounts.contains(account_ref);
+                        if ctx.full_fetch || !covered {
+                            out.warnings
+                                .push(super::history::refused_warning(account_ref, &from));
+                        }
                         flow
                     }
                 };
@@ -589,6 +627,18 @@ fn parse_cashflow(v: &Value, account_ref: &str) -> CoreResult<Vec<RemoteTransact
         });
     }
     Ok(out)
+}
+
+/// Whether the portal refused the start date: an HTTP error has to name it as the
+/// reason. The portal's own `Status` gives none and counts in the full fetch (#1043).
+fn start_date_refused(e: &CoreError, full_fetch: bool) -> bool {
+    let CoreError::Bank { code, message } = e else {
+        return false;
+    };
+    match code.parse::<u16>() {
+        Ok(status) => status == 400 && message.contains("DateFrom is too far in the past"),
+        Err(_) => full_fetch,
+    }
 }
 
 /// The booking list leaves the unused side of credit/debit empty.

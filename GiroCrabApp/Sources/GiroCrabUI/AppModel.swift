@@ -900,6 +900,8 @@ public final class AppModel {
     var showMoneyMoneyImport = false
     /// Ticker symbol per ISIN (`AppModel+SecuritySymbols`).
     var securitySymbols: [String: String] = [:]
+    /// Bumped by each reload of them: an off-main read started before is stale.
+    @ObservationIgnored var securitySymbolsGeneration = 0
     /// (demo, `--demo-sheet moneymoney`) canned preview so the sheet can be shown without a file.
     var demoImportPreview: MoneyMoneyImportPreview?
     /// (demo, `--demo-sheet moneymoney-db`) canned database preview with invented data.

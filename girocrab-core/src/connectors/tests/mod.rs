@@ -4224,6 +4224,7 @@ mod postbox;
 pub(crate) mod redirects;
 mod scalable_activities;
 mod scalable_day_change;
+mod scheduled_confirmed;
 mod standing_order;
 mod statements_auto;
 mod sync_session_retry;

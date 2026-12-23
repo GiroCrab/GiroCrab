@@ -18,6 +18,7 @@ use crate::models::{
 };
 use crate::payment_input::{GiroCodeMatrix, PaymentDetails};
 use crate::planning::SplitDraft;
+use crate::security_symbols::SecuritySymbolHit;
 use crate::{BankDescriptor, CoreError};
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -27,6 +28,15 @@ async fn check_bitcoin_core(
     wallet: String,
 ) -> Result<String, CoreError> {
     crate::connectors::bitcoin_core::check_bitcoin_core(datadir, rpc_url, wallet).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+async fn lookup_security_symbol(
+    isin: String,
+    name: String,
+    currency: String,
+) -> Result<SecuritySymbolHit, CoreError> {
+    crate::security_symbols::lookup::lookup_security_symbol(isin, name, currency).await
 }
 
 #[uniffi::export]

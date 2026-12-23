@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.CoreBuiltinMerchant
+import de.girocrab.app.security.CoreFileImportPreview
 import de.girocrab.app.security.CoreRecurringSeries
 import de.girocrab.app.security.CoreTagTotal
 import de.girocrab.app.security.ChallengeKind
@@ -23,8 +24,13 @@ import de.girocrab.app.security.SyncChallenge
 import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.SyncStep
 import de.girocrab.app.security.SyncSummary
+import de.girocrab.app.ui.screens.MAX_FILE_IMPORT_BYTES
 import de.girocrab.app.ui.screens.SepaTransferDraft
+import de.girocrab.app.ui.screens.formatFileImportNotice
 import de.girocrab.app.ui.screens.isValidIban
+import de.girocrab.app.ui.screens.resolveInitialImportTarget
+import de.girocrab.app.ui.screens.validateFileImportSize
+import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
@@ -304,6 +310,17 @@ data class BackupUiState(
     val restoreFileName: String? = null,
 )
 
+/** Zustand des Datei-Imports (CSV/XML/CAMT/MT940) für Vorschau und Ausführung. */
+data class FileImportUiState(
+    val open: Boolean = false,
+    val fileName: String = "",
+    val targetAccountId: Long? = null,
+    val preview: CoreFileImportPreview? = null,
+    val loading: Boolean = false,
+    val importing: Boolean = false,
+    val error: String? = null,
+)
+
 /** Zugangsarten, die der Kern unter einem gemeinsamen Schlüssel führt (siehe [AppViewModel.addBankConnection]). */
 private val SHARED_KEY_CONNECTORS = setOf(ConnectorKind.FinTS, ConnectorKind.EnableBanking)
 
@@ -311,12 +328,23 @@ class AppViewModel(
     private val core: CoreBridge = DefaultCoreBridge(),
     /** Wo Tresorarbeit läuft (nativ, nicht auf dem Main-Thread). Tests geben hier einen eigenen Thread. */
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /**
+     * True when the device already has a local vault (or wrapped device key). In that case cold
+     * launch starts on the biometric lock screen instead of loading the demo app.
+     */
+    private val hasLocalVault: Boolean = false,
 ) : ViewModel() {
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
     private val _backup = MutableStateFlow(BackupUiState())
     val backup: StateFlow<BackupUiState> = _backup.asStateFlow()
+
+    private val _fileImport = MutableStateFlow(FileImportUiState())
+    val fileImport: StateFlow<FileImportUiState> = _fileImport.asStateFlow()
+
+    private var pendingFileImportBytes: ByteArray? = null
+    private var fileImportJob: Job? = null
 
     // Activity results can arrive after a rotation. Keep the password in memory until consumed.
     private var pendingExportPassword: String? = null
@@ -434,11 +462,19 @@ class AppViewModel(
     // ---- Vault lifecycle ----
 
     fun bootstrap() {
+        if (hasLocalVault) {
+            _state.update {
+                it.copy(
+                    vaultState = VaultState.Locked,
+                    vaultMayHoldRealData = true,
+                    loading = false,
+                )
+            }
+            return
+        }
         demoLoad = viewModelScope.launch {
             _state.update { it.copy(loading = true) }
-            // No vault is opened here anymore: the own vault needs the device key, and that only
-            // comes back from the biometric gate (#1428, 2.2/2.4). Until then the app starts in
-            // demo mode, which is exactly what it did while `openOwnVault()` returned null.
+            // No local vault yet: start in demo mode until the user creates or imports a vault.
             loadDemo(onlyWhileNoRealData = true)
         }
     }
@@ -1096,6 +1132,221 @@ class AppViewModel(
 
     fun clearBackupProblem() = _backup.update { it.copy(problem = null) }
 
+    // ---- Buchungsimport aus Datei (CSV/XML/CAMT/MT940) ----
+
+    @MainThread
+    fun fileImportPickerUnavailable() {
+        setNotice("Die Dateiauswahl ist nicht verfügbar.")
+    }
+
+    @MainThread
+    fun stageFileImport(uri: Uri?, app: Context): Job? {
+        if (uri == null) return null
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _fileImport.value = FileImportUiState(
+                open = true,
+                error = "Kein Tresor geöffnet — Import im Demo-Modus nicht möglich.",
+            )
+            return null
+        }
+        fileImportJob?.cancel()
+        pendingFileImportBytes = null
+        _fileImport.value = FileImportUiState(open = true, loading = true)
+
+        val job = viewModelScope.launch {
+            // Bleiben auch dann erhalten, wenn schon die erste Vorschau scheitert: Mehrkonten-
+            // Dateien melden dann „Zielkonto wählen", und die Auswahl braucht Dateiname und Bytes.
+            var loadedName: String? = null
+            var loadedBytes: ByteArray? = null
+            try {
+                val staged = withContext(ioDispatcher) {
+                    val name = restoreDisplayName(app, uri).ifBlank { "Importdatei" }
+                    val bytes = readBoundedBytes(app, uri, MAX_FILE_IMPORT_BYTES)
+                    validateFileImportSize(bytes.size.toLong())?.let { throw IllegalArgumentException(it) }
+                    loadedName = name
+                    loadedBytes = bytes
+                    val initialPreview = vault.previewFileImport(bytes, name, null)
+                    val initialTarget = resolveInitialImportTarget(
+                        initialPreview.suggestedAccountId,
+                        _state.value.data.accounts,
+                    )
+                    val effectivePreview = if (initialTarget != null) {
+                        vault.previewFileImport(bytes, name, initialTarget)
+                    } else {
+                        initialPreview
+                    }
+                    Triple(name, bytes, initialTarget to effectivePreview)
+                }
+                if (!isCurrent(vault) || !_fileImport.value.open) return@launch
+                val (name, bytes, targetAndPreview) = staged
+                pendingFileImportBytes = bytes
+                _fileImport.value = FileImportUiState(
+                    open = true,
+                    fileName = name,
+                    targetAccountId = targetAndPreview.first,
+                    preview = targetAndPreview.second,
+                    loading = false,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isCurrent(vault) || !_fileImport.value.open) return@launch
+                // Die Bytes bleiben, damit die Zielkontowahl trotz Vorschaufehler möglich ist.
+                pendingFileImportBytes = loadedBytes
+                _fileImport.update {
+                    it.copy(
+                        fileName = loadedName ?: it.fileName,
+                        targetAccountId = null,
+                        preview = null,
+                        loading = false,
+                        error = errorText("Datei-Vorschau", e),
+                    )
+                }
+            }
+        }
+        fileImportJob = job
+        return job
+    }
+
+    @MainThread
+    fun selectFileImportTarget(accountId: Long?) {
+        val current = _fileImport.value
+        if (!current.open || current.importing) return
+        if (current.targetAccountId == accountId && current.preview != null && current.error == null) return
+        val bytes = pendingFileImportBytes ?: return
+        val vault = ownVault ?: return
+
+        fileImportJob?.cancel()
+        // Eine alte Vorschau gehört zum alten Ziel und darf nach einem Fehler nicht stehen bleiben.
+        _fileImport.update {
+            it.copy(targetAccountId = accountId, preview = null, loading = true, error = null)
+        }
+        val fileName = current.fileName
+
+        fileImportJob = viewModelScope.launch {
+            try {
+                val preview = withContext(ioDispatcher) {
+                    vault.previewFileImport(bytes, fileName, accountId)
+                }
+                if (!isCurrent(vault) || !_fileImport.value.open) return@launch
+                _fileImport.update { it.copy(preview = preview, loading = false, error = null) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isCurrent(vault) || !_fileImport.value.open) return@launch
+                _fileImport.update { it.copy(loading = false, error = errorText("Datei-Vorschau", e)) }
+            }
+        }
+    }
+
+    @MainThread
+    fun runFileImport(preserveCategories: Boolean, preserveNotes: Boolean): Job? {
+        val current = _fileImport.value
+        if (!current.open || current.importing || current.loading) return null
+        val bytes = pendingFileImportBytes ?: return null
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _fileImport.update { it.copy(error = "Kein Tresor geöffnet — Import nicht möglich.") }
+            return null
+        }
+
+        _fileImport.update { it.copy(importing = true, error = null) }
+        val fileName = current.fileName
+        val targetAccountId = current.targetAccountId
+
+        return viewModelScope.launch {
+            writeLock.withLock {
+                var committed = false
+                try {
+                    // Erst der Import, dann der Snapshot: hat der Kern geschrieben, darf ein
+                    // fehlendes Neuladen nicht als „Import fehlgeschlagen“ erscheinen (#3651 review).
+                    val result = withContext(ioDispatcher) {
+                        vault.importFileData(
+                            bytes,
+                            fileName,
+                            targetAccountId,
+                            preserveCategories,
+                            preserveNotes,
+                        ).also { committed = true }
+                    }
+                    if (!isCurrent(vault)) return@withLock
+                    val snapshot = try {
+                        withContext(ioDispatcher) { vault.snapshot() }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (!isCurrent(vault)) return@withLock
+                        fileImportStale(e)
+                        return@withLock
+                    }
+                    ownSnapshot = snapshot
+                    val notice = formatFileImportNotice(result)
+                    _state.update {
+                        if (it.vaultState == VaultState.Own) it.copy(data = snapshot, notice = notice) else it
+                    }
+                    pruneSelection()
+                    reloadOfflineAccountIds(vault)
+                    loadKnownRecipients(vault)
+                    if (_state.value.analyticsCashflow.isNotEmpty() && _state.value.vaultState == VaultState.Own) {
+                        reloadAnalytics(_state.value.analyticsMonths)
+                    }
+                    reloadFlowTotals()
+                    reloadSplitShownCents()
+                    reloadCategorySuggestions()
+                    pendingFileImportBytes = null
+                    _fileImport.value = FileImportUiState()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (!isCurrent(vault)) return@withLock
+                    if (committed) fileImportStale(e)
+                    else _fileImport.update { it.copy(importing = false, error = errorText("Import", e)) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Der Kern hat den Import bereits übernommen und nur das Neuladen scheitert. Ein zweiter
+     * Versuch würde die Buchungen erneut anlegen (bei `targetAccountId == null` sogar ein neues
+     * Archivkonto); der Import wird deshalb geschlossen und die Liste als veraltet gemeldet.
+     */
+    private fun fileImportStale(e: Exception) {
+        pendingFileImportBytes = null
+        _fileImport.value = FileImportUiState()
+        _state.update {
+            if (it.vaultState == VaultState.Own) it.copy(error = staleText("Import", e)) else it
+        }
+    }
+
+    @MainThread
+    fun dismissFileImport() {
+        if (_fileImport.value.importing) return
+        fileImportJob?.cancel()
+        fileImportJob = null
+        pendingFileImportBytes = null
+        _fileImport.value = FileImportUiState()
+    }
+
+    private fun readBoundedBytes(app: Context, uri: Uri, maxBytes: Long): ByteArray {
+        app.contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw IllegalArgumentException("Die Datei ist zu groß (maximal 25 MB).")
+                }
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
+        } ?: error("Quelldatei lässt sich nicht öffnen")
+    }
+
     private fun beginBackup(): Boolean {
         if (_backup.value.busy) {
             _backup.update { it.copy(problem = "Es läuft bereits ein Sicherungsvorgang.") }
@@ -1145,6 +1396,10 @@ class AppViewModel(
         synchronized(recipientLock) {
             val vault = ownVault
             ownVault = null
+            fileImportJob?.cancel()
+            fileImportJob = null
+            pendingFileImportBytes = null
+            _fileImport.value = FileImportUiState()
             // Die Empfänger gehören zum geschlossenen Tresor (#2401) - nicht in den nächsten zeigen.
             // Dasselbe für wiederkehrende Zahlungen: ein anderer Tresor darf keine Serien erben.
             ++merchantHistoryGen

@@ -2343,6 +2343,8 @@ pub(crate) fn store_fetch_with_portal_context(
             }
         }
         // Scheduled transfers: complete per account, matched with the ones this app placed.
+        // Those the bank lists as open are kept out of the amount/IBAN match below (#3660).
+        let mut confirmed_orders: HashSet<i64> = HashSet::new();
         for r in &data.scheduled_transfers_fetched {
             if let Some(id) = resolve(r) {
                 let orders: Vec<&crate::connectors::RemoteScheduledTransfer> = data
@@ -2350,7 +2352,7 @@ pub(crate) fn store_fetch_with_portal_context(
                     .iter()
                     .filter(|o| &o.account_ref == r)
                     .collect();
-                crate::planned::reconcile_scheduled(&tx, id, &orders)?;
+                confirmed_orders.extend(crate::planned::reconcile_scheduled(&tx, id, &orders)?);
             }
         }
         for st in &data.security_transactions {
@@ -2754,7 +2756,7 @@ pub(crate) fn store_fetch_with_portal_context(
             )?;
         }
         for id in account_ids.values() {
-            crate::planned::drop_booked(&tx, *id, &inserted_ids)?;
+            crate::planned::drop_booked(&tx, *id, &inserted_ids, &confirmed_orders)?;
         }
         if kind == ConnectorKind::TradeRepublic
             && let Some(&cash_id) = account_ids.get("tr:cash")
@@ -2762,7 +2764,13 @@ pub(crate) fn store_fetch_with_portal_context(
             imported += super::trade_republic::ensure_saveback_credits(&tx, cash_id)?;
         }
         let categorized = Vault::apply_rules_inner(&tx, true)?;
-        if let Some(state) = &data.state {
+        if let Some(state) = &mut data.state {
+            fints::drop_tan_medium_emptied_meanwhile(
+                &tx,
+                connection_id,
+                data.tan_medium_entered,
+                state,
+            )?;
             crate::vault::connections::store_state(&tx, connection_id, state)?;
         }
         // one account: the others are as old as before (automatic sync, freshness);
@@ -3365,6 +3373,7 @@ impl Vault {
             state,
             ctx_settings,
             since,
+            last_fetch_by_account,
             history,
             bounded_history_from,
             skipped,
@@ -3559,6 +3568,7 @@ impl Vault {
                 .as_deref()
                 .map(|v| super::history::HistoryRange::parse(v).days(kind));
             let since = since_window(today, days, &newest, full_days);
+            let last_fetch_by_account = crate::bank_balance::last_fetch_days(&db, connection_id)?;
             (
                 kind,
                 key_str,
@@ -3566,6 +3576,7 @@ impl Vault {
                 state,
                 settings,
                 since,
+                last_fetch_by_account,
                 history,
                 bounded_history_from,
                 skipped,
@@ -3590,6 +3601,7 @@ impl Vault {
             state,
             since,
             since_by_account,
+            last_fetch_by_account,
             full_fetch: history.is_some(),
             bounded_history_from,
             documents,
