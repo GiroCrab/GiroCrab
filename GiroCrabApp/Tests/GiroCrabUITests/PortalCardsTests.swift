@@ -188,8 +188,12 @@ final class PortalCardsTests: XCTestCase {
         let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
         defer { b.teardown() }
         let url = "https://kunden.openbankpay.com/api/cards/transactions"
-        for _ in 0...300 { b.captured(tx, url: url, method: "GET", httpStatus: 200) }
+        for i in 0...300 {
+            b.captured(tx, url: url + "?cursor=\(i)", method: "GET", httpStatus: 200)
+        }
         XCTAssertTrue(b.visaCaptureTruncated)
+        XCTAssertTrue(b.visaNeedsFlush)
+        XCTAssertEqual(b.bodies.count, 301)
         b.visaDocumentReplaced()
         XCTAssertTrue(b.visaCaptureTruncated)
         b.captured(tx, url: url, method: "GET", httpStatus: 200)
@@ -235,10 +239,11 @@ final class PortalCardsTests: XCTestCase {
         XCTAssertFalse(b.visaCaptureTruncated)
         XCTAssertEqual(b.bodies.count, 300)
         XCTAssertEqual(b.visaBookingPages.map(\.body), [first, last])
-        // Evicting a body from the current proof must still fail closed.
+        // Side responses must not evict an unstored booking from either document.
         for _ in 0..<300 { b.captured(#"{"currentBalance":0}"#, url: side) }
-        XCTAssertTrue(b.visaCaptureTruncated)
-        XCTAssertTrue(b.visaBookingPages.isEmpty)
+        XCTAssertFalse(b.visaCaptureTruncated)
+        XCTAssertEqual(b.bodies.filter { $0 == tx }.count, 150)
+        XCTAssertEqual(b.visaBookingPages.map(\.body), [first, last])
     }
 
     func testVisaEvictionDoesNotForgetAnotherCard() {
@@ -250,22 +255,87 @@ final class PortalCardsTests: XCTestCase {
         for _ in 0..<300 {
             b.captured(tx, url: url, card: "fresh-card", method: "GET", httpStatus: 200)
         }
+        XCTAssertTrue(b.visaNeedsFlush)
+        b.markVisaBodiesStored(through: 1)
+        XCTAssertFalse(b.visaNeedsFlush)
         XCTAssertFalse(b.visaCaptureTruncated)
+        XCTAssertEqual(b.bodies.count, 300)
         XCTAssertEqual(b.cardKeys.count, 2)
     }
 
+    func testVisaBufferFlushDoesNotLoseRetiredOrLateBookingBodies() {
+        let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
+        defer { b.teardown() }
+        let url = "https://kunden.openbankpay.com/api/cards/transactions"
+        let old = #"{"elements":[{"id":"old"}]}"#
+        let fresh = #"{"elements":[{"id":"fresh"}]}"#
+        let late = #"{"elements":[{"id":"late"}]}"#
+        for i in 0..<150 {
+            b.captured(old, url: url + "?cursor=old-\(i)", method: "GET", httpStatus: 200)
+        }
+        b.visaDocumentReplaced()
+        for i in 0..<151 {
+            b.captured(fresh, url: url + "?cursor=fresh-\(i)", method: "GET", httpStatus: 200)
+        }
+        XCTAssertTrue(b.visaNeedsFlush)
+        XCTAssertFalse(b.visaCaptureTruncated)
+        XCTAssertEqual(b.bodies.count, 301)
+        XCTAssertEqual(b.bodies.filter { $0 == old }.count, 150)
+        let storedThrough = b.visaBodySequence
+        b.captured(late, url: url + "?cursor=late", method: "GET", httpStatus: 200)
+        // The asynchronous store only committed the preceding snapshot.
+        b.markVisaBodiesStored(through: storedThrough)
+        XCTAssertFalse(b.visaNeedsFlush)
+        XCTAssertFalse(b.visaCaptureTruncated)
+        XCTAssertTrue(b.bodies.contains(late))
+        XCTAssertTrue(b.hasUnstoredVisaBookings)
+        XCTAssertEqual(b.bodyCards.count, b.bodies.count)
+        b.markVisaBodiesStored(through: b.visaBodySequence)
+        XCTAssertFalse(b.hasUnstoredVisaBookings)
+    }
+
+    func testVisaWriteGateClosesAfterStartedWriteAndRejectsLaterWrites() {
+        let gate = VisaPortalWriteGate()
+        let entered = DispatchSemaphore(value: 0)
+        let closeStarted = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        let closedAfterWrite = DispatchSemaphore(value: 0)
+        let closeDone = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        DispatchQueue.global().async {
+            _ = try? gate.run {
+                entered.signal()
+                guard release.wait(timeout: .now() + 5) == .success else { return }
+                finished.signal()
+            }
+        }
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+        DispatchQueue.global().async {
+            closeStarted.signal()
+            gate.close()
+            if finished.wait(timeout: .now()) == .success { closedAfterWrite.signal() }
+            closeDone.signal()
+        }
+        XCTAssertEqual(closeStarted.wait(timeout: .now() + 5), .success)
+        release.signal()
+        XCTAssertEqual(closeDone.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(closedAfterWrite.wait(timeout: .now()), .success)
+        XCTAssertThrowsError(try gate.run { XCTFail("write after vault lock") })
+    }
+
     func testVisaEmptyImportAndLateBookingCloseRules() {
-        XCTAssertFalse(PortalWebSheet.canImport(recognized: 0, visaComplete: false, visaRetryNeedsSaving: false))
-        XCTAssertTrue(PortalWebSheet.canImport(recognized: 0, visaComplete: true, visaRetryNeedsSaving: false))
-        XCTAssertTrue(PortalWebSheet.canImport(recognized: 0, visaComplete: false, visaRetryNeedsSaving: true))
-        XCTAssertTrue(PortalWebSheet.canImport(recognized: 1, visaComplete: false, visaRetryNeedsSaving: false))
-        XCTAssertTrue(PortalWebSheet.visaNeedsFollowUp(fromButton: true, acknowledged: true,
+        XCTAssertFalse(PortalWebSheet.canImport(recognized: 0, visaComplete: false, visaNeedsFlush: false))
+        XCTAssertTrue(PortalWebSheet.canImport(recognized: 0, visaComplete: true, visaNeedsFlush: false))
+        XCTAssertTrue(PortalWebSheet.canImport(recognized: 0, visaComplete: false, visaNeedsFlush: true))
+        XCTAssertTrue(PortalWebSheet.canImport(recognized: 1, visaComplete: false, visaNeedsFlush: false))
+        XCTAssertTrue(PortalWebSheet.visaNeedsFollowUp(fromButton: true, prepared: true,
                                                        bookingRevision: 10, latest: 11))
-        XCTAssertFalse(PortalWebSheet.visaNeedsFollowUp(fromButton: true, acknowledged: false,
+        XCTAssertFalse(PortalWebSheet.visaNeedsFollowUp(fromButton: true, prepared: false,
                                                         bookingRevision: 10, latest: 11))
-        XCTAssertFalse(PortalWebSheet.visaNeedsFollowUp(fromButton: true, acknowledged: true,
+        XCTAssertFalse(PortalWebSheet.visaNeedsFollowUp(fromButton: true, prepared: true,
                                                         bookingRevision: 10, latest: 10))
-        XCTAssertTrue(PortalWebSheet.visaNeedsFollowUp(fromButton: false, acknowledged: false,
+        XCTAssertTrue(PortalWebSheet.visaNeedsFollowUp(fromButton: false, prepared: false,
                                                        bookingRevision: 10, latest: 11))
     }
 
