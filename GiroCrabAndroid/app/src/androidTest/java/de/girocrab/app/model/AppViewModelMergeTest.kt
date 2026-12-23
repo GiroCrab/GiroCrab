@@ -31,6 +31,14 @@ import uniffi.girocrab_core.Rule as CoreRule
 import uniffi.girocrab_core.RuleSkips as CoreRuleSkips
 import uniffi.girocrab_core.SettingEntry as CoreSettingEntry
 
+/** Works whether UniFFI generated the unit variant as `object` or as a no-arg class. */
+private fun wrongKeyException(): CoreException {
+    val cls = Class.forName("uniffi.girocrab_core.CoreException\$WrongKey")
+    val instance = runCatching { cls.getField("INSTANCE").get(null) }.getOrNull()
+        ?: cls.getDeclaredConstructor().newInstance()
+    return instance as CoreException
+}
+
 /** Block 4.8: Zusammenführen eines anderen Tresors über den Kern (`merge_peer_snapshot`/`merge_other_vault`). */
 @RunWith(AndroidJUnit4::class)
 class AppViewModelMergeTest {
@@ -134,14 +142,6 @@ class AppViewModelMergeTest {
             untaggedOnly: Boolean,
         ): List<CoreCategory> = notWired()
         override fun merchantHistory(merchantKey: String, accountId: Long): MerchantHistory = MerchantHistory()
-    }
-
-    /** Works whether UniFFI generated the unit variant as `object` or as a no-arg class. */
-    private fun wrongKeyException(): CoreException {
-        val cls = Class.forName("uniffi.girocrab_core.CoreException\$WrongKey")
-        val instance = runCatching { cls.getField("INSTANCE").get(null) }.getOrNull()
-            ?: cls.getDeclaredConstructor().newInstance()
-        return instance as CoreException
     }
 
     private fun stageAndConfirm(source: String): Pair<AppViewModel, MergeVault> {
