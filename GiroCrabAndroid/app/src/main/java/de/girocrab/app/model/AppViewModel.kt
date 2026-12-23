@@ -352,6 +352,8 @@ fun formatMergeStats(stats: CoreMergeStats): String {
         if (stats.rulesAdded > 0) add(plural(stats.rulesAdded, "Regel", "Regeln") + " ergänzt")
         if (stats.bookingsAdded > 0) add(plural(stats.bookingsAdded, "Buchung", "Buchungen") + " ergänzt")
         if (stats.bookingsUpdated > 0) add(plural(stats.bookingsUpdated, "Buchung", "Buchungen") + " aktualisiert")
+        if (stats.groupsUpdated > 0) add(plural(stats.groupsUpdated, "Gruppe", "Gruppen") + " aktualisiert")
+        if (stats.documentsUpdated > 0) add(plural(stats.documentsUpdated, "Dokument", "Dokumente") + " aktualisiert")
     }
     if (parts.isEmpty()) return "Zusammengeführt — keine Änderungen."
     return "Zusammengeführt: " + parts.joinToString(", ") + "."
@@ -397,6 +399,10 @@ class AppViewModel(
     /** Zwischenkopie der ausgewählten Tresordatei; der Kern migriert sie beim Öffnen in place. */
     private var pendingMergeFile: File? = null
     private var awaitingMergeDocument = false
+    /** Hält die laufende Zwischenkopie fest, damit Sperren/Abbrechen sie stoppen kann. */
+    private var mergeStageJob: Job? = null
+    /** Ungültig macht ein noch laufendes Staging, sobald der Tresor oder die Auswahl wechselt. */
+    private var mergeStageGen = 0L
     /** Der laufende Zusammenführen-Lauf; Tests warten darauf statt zu schlafen. */
     var mergeJob: Job? = null
         private set
@@ -406,6 +412,10 @@ class AppViewModel(
 
     /** Das Lesen der Tresor-Einstellungen (#1430); die Tests warten darauf wie auf [demoLoad]. */
     var settingsLoad: Job? = null
+        private set
+
+    /** Das Lesen von „Projekt-Mitteilungen“; muss vor dem init-Block stehen (Initialisierungsreihenfolge). */
+    var announcementsLoad: Job? = null
         private set
 
     /** Das Lesen der Bankzugänge; die Tests warten darauf wie auf [demoLoad]. */
@@ -1207,6 +1217,9 @@ class AppViewModel(
             _merge.value = MergeUiState(error = "Kein Tresor geöffnet — Zusammenführen nicht möglich.")
             return false
         }
+        mergeStageJob?.cancel()
+        mergeStageJob = null
+        ++mergeStageGen
         pendingMergeFile?.delete()
         pendingMergeFile = null
         awaitingMergeDocument = true
@@ -1233,35 +1246,62 @@ class AppViewModel(
             _merge.value = MergeUiState()
             return null
         }
-        return viewModelScope.launch {
-            var staged: File? = null
+        val vault = ownVault
+        if (cleared || vault == null || _state.value.vaultState != VaultState.Own) {
+            _merge.value = MergeUiState()
+            return null
+        }
+        val stageGen = mergeStageGen
+        mergeStageJob?.cancel()
+        var staged: File? = null
+        val job = viewModelScope.launch {
             try {
                 val name = withContext(ioDispatcher) {
                     val file = File.createTempFile("girocrab-merge-", ".girocrab", app.cacheDir)
                     staged = file
                     app.contentResolver.openInputStream(uri)?.use { input ->
-                        file.outputStream().use { input.copyTo(it) }
+                        file.outputStream().use { output ->
+                            val buffer = ByteArray(16 * 1024)
+                            var total = 0L
+                            while (true) {
+                                if (!isActive) throw CancellationException("Zusammenführen abgebrochen")
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                total += read
+                                if (total > MAX_FILE_IMPORT_BYTES) {
+                                    throw IllegalArgumentException("Die Datei ist zu groß (maximal 25 MB).")
+                                }
+                                output.write(buffer, 0, read)
+                            }
+                        }
                     } ?: error("Quelldatei lässt sich nicht öffnen")
                     require(file.length() > 0L) { "Die gewählte Datei ist leer" }
                     restoreDisplayName(app, uri)
                 }
-                if (cleared) {
-                    staged?.delete()
-                    return@launch
+                synchronized(recipientLock) {
+                    if (cleared || stageGen != mergeStageGen || ownVault !== vault ||
+                        _state.value.vaultState != VaultState.Own) {
+                        staged?.delete()
+                        return@launch
+                    }
+                    pendingMergeFile?.delete()
+                    pendingMergeFile = staged
+                    _merge.value = MergeUiState(fileName = name)
                 }
-                pendingMergeFile?.delete()
-                pendingMergeFile = staged
-                _merge.value = MergeUiState(fileName = name)
             } catch (e: CancellationException) {
                 staged?.delete()
                 throw e
             } catch (e: Exception) {
                 staged?.delete()
-                _merge.value = MergeUiState(
-                    error = "Datei nicht gelesen (${e.javaClass.simpleName}: ${e.message}).",
-                )
+                if (stageGen == mergeStageGen && !cleared) {
+                    _merge.value = MergeUiState(
+                        error = "Datei nicht gelesen (${e.javaClass.simpleName}: ${e.message}).",
+                    )
+                }
             }
         }
+        mergeStageJob = job
+        return job
     }
 
     /** Bestätigt das Zusammenführen mit dem eigenen Schlüssel; bei fremdem Schlüssel fragt der Dialog. */
@@ -1342,13 +1382,12 @@ class AppViewModel(
                             // The merge is in the vault; only the reload failed. Retrying would
                             // merge new data again, so report the stale view instead.
                             if (isCurrent(vault)) {
-                                _merge.update {
-                                    it.copy(
-                                        busy = false,
-                                        error = "Zusammengeführt, aber die Anzeige ließ sich nicht neu laden " +
-                                            "(${e.javaClass.simpleName}: ${e.message}).",
-                                    )
-                                }
+                                pendingMergeFile = null
+                                staged.delete()
+                                _merge.value = MergeUiState(
+                                    error = "Zusammengeführt, aber die Anzeige ließ sich nicht neu laden " +
+                                        "(${e.javaClass.simpleName}: ${e.message}).",
+                                )
                             }
                         } else if (isCurrent(vault)) {
                             _merge.update { it.copy(busy = false, error = errorText("Zusammenführen", e)) }
@@ -1363,7 +1402,10 @@ class AppViewModel(
 
     /** Schließt Bestätigungs-/Schlüssel-/Ergebnisdialog und verwirft die Zwischenkopie. */
     fun cancelMerge() {
-        if (_merge.value.busy) return
+        if (_merge.value.busy && mergeJob?.isActive == true) return
+        ++mergeStageGen
+        mergeStageJob?.cancel()
+        mergeStageJob = null
         mergeJob?.cancel()
         mergeJob = null
         pendingMergeFile?.delete()
@@ -1641,6 +1683,9 @@ class AppViewModel(
             pendingFileImportBytes = null
             _fileImport.value = FileImportUiState()
             // Eine Zwischenkopie eines fremden Tresors gehört nicht auf ein gesperrtes Gerät.
+            ++mergeStageGen
+            mergeStageJob?.cancel()
+            mergeStageJob = null
             mergeJob?.cancel()
             mergeJob = null
             pendingMergeFile?.delete()
@@ -3477,9 +3522,8 @@ class AppViewModel(
         }
     }
 
-    /** Das Netz-Update; Tests warten darauf statt zu schlafen. */
-    var announcementsLoad: Job? = null
-        private set
+    /** Wendet die aktuelle Systemsprache auf die sichtbaren Mitteilungen an (Konfigurationswechsel). */
+    fun refreshAnnouncements() = publishAnnouncements()
 
     private fun publishAnnouncements() {
         val center = announcementCenter ?: return

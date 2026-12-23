@@ -12,6 +12,15 @@ class MergeStatsFormatTest {
     }
 
     @Test
+    fun reportsUpdatedGroupsAndDocuments() {
+        val text = formatMergeStats(CoreMergeStats(groupsUpdated = 2, documentsUpdated = 1))
+        assertEquals(
+            "Zusammengeführt: 2 Gruppen aktualisiert, 1 Dokument aktualisiert.",
+            text,
+        )
+    }
+
+    @Test
     fun statsUseSingularAndPluralAndReadableCounts() {
         val text = formatMergeStats(
             CoreMergeStats(

@@ -84,7 +84,7 @@ class AnnouncementsTest {
             .any { it.id == "first" })
         assertFalse("before from it is hidden", applicableAnnouncements(feed, LocalDate.parse("2026-11-14"), "0.8.5", "android")
             .any { it.id == "first" })
-        assertFalse("other distribution is hidden", applicableAnnouncements(feed, day, "0.8.5", "ios")
+        assertFalse("other distribution is hidden", applicableAnnouncements(feed, day, "0.8.5", "windows")
             .any { it.id == "first" })
         assertFalse("too old version is hidden", applicableAnnouncements(feed, day, "0.7.9", "android")
             .any { it.id == "first" })

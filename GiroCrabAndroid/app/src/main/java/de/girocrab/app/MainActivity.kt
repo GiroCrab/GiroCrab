@@ -11,6 +11,7 @@ import android.app.LocaleManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.os.Build
 import android.os.SystemClock
 import android.os.Bundle
@@ -174,6 +175,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Die Systemsprache kann sich mit einer neuen Activity-Instanz geändert haben;
+        // materialisierte Mitteilungstexte müssen dann neu aufgelöst werden.
+        vm.refreshAnnouncements()
         setContent {
             GiroCrabTheme {
               val backup by vm.backup.collectAsStateWithLifecycle()
@@ -282,10 +286,13 @@ class MainActivity : FragmentActivity() {
             getSystemService(LocaleManager::class.java)?.applicationLocales = locales
         } else {
             // attachBaseContext applies the stored choice on the next instance.
-            if (choice != LanguageChoice.SYSTEM) Locale.setDefault(Locale.forLanguageTag(choice))
-            else Locale.setDefault(
-                resources.configuration.locales[0].let { Locale.forLanguageTag(it.language) },
-            )
+            if (choice != LanguageChoice.SYSTEM) {
+                Locale.setDefault(Locale.forLanguageTag(choice))
+            } else {
+                // resources.configuration still carries the previous attachBaseContext override;
+                // the system resources reflect the device locale that "System" means here.
+                Locale.setDefault(Resources.getSystem().configuration.locales[0])
+            }
             recreate()
         }
     }
