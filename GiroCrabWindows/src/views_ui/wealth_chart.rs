@@ -163,6 +163,21 @@ pub struct Chart {
     pub bottom_cents: i64,
 }
 
+/// "Nur Summe": the days reduced to the total the core delivers (`net_cents`: Windows has no
+/// switch for liabilities, so always "Nettovermögen"). No class stack, no liabilities area,
+/// so `chart` draws the line only and `readout` names only date and total.
+pub fn sum_only(days: &[Day]) -> Vec<Day> {
+    days.iter()
+        .map(|d| Day {
+            date: d.date.clone(),
+            net: d.net,
+            covered: d.covered,
+            total: d.total,
+            ..Day::default()
+        })
+        .collect()
+}
+
 /// "Alles" with a selected class shows the rows of that class's tab (the legend filter).
 pub fn effective_tab(tab: WealthTab, series: i32) -> WealthTab {
     match (tab, series) {
@@ -364,7 +379,9 @@ pub fn render(
         (WealthTab::Tangibles, Some(h)) => &h.tangibles,
         _ => &[],
     };
+    let sum = tab == WealthTab::All && win.get_wealth_style() == 1;
     let only = match tab {
+        WealthTab::All if sum => None,
         WealthTab::All => Class::from_index(series),
         WealthTab::Cash => Some(Class::Cash),
         WealthTab::Securities => Some(Class::Securities),
@@ -372,6 +389,13 @@ pub fn render(
     };
     let start = range_period(win.get_wealth_chart_range()).start(&today_iso());
     let days = &all[start.map_or(0, |s| all.partition_point(|d| d.date < s))..];
+    let summed;
+    let days = if sum {
+        summed = sum_only(days);
+        &summed[..]
+    } else {
+        days
+    };
     let (layers, ticks) = match chart(days, only) {
         Some(c) => {
             let mid = c.bottom_cents + (c.top_cents - c.bottom_cents) / 2;
@@ -499,6 +523,24 @@ mod tests {
         let o = [("CHF".to_string(), 300), ("USD".to_string(), 120)];
         assert_eq!(extra_line(&o, &m, false), "Zusätzlich: 300 CHF · 120 USD");
         assert!(!extra_line(&o, &m, true).contains("300"));
+    }
+
+    #[test]
+    fn sum_only_draws_one_line_with_the_total() {
+        let days = [
+            day("2026-11-01", 100, 100, -50),
+            day("2026-11-02", 100, 300, -50),
+        ];
+        let sum = sum_only(&days);
+        let c = chart(&sum, None).unwrap();
+        assert_eq!(c.layers.len(), 1);
+        assert!(c.layers[0].line);
+        assert_eq!((c.bottom_cents, c.top_cents), (0, 350));
+        let r = readout(&sum, None, &|c| c.to_string(), &|d| d.to_string());
+        assert_eq!(
+            r,
+            "Stand 2026-11-02: Nettovermögen 350 · Wertpapiere: 1 von 2 Depots erfasst"
+        );
     }
 
     #[test]

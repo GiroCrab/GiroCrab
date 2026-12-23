@@ -1074,6 +1074,8 @@ export component MainWindow inherits Window {
     in property <string> wealth-chart-extra;
     in-out property <int> wealth-chart-range: 1;
     in-out property <int> wealth-series: -1;
+    // 0 = Aufgeteilt, 1 = Nur Summe (Standard).
+    in-out property <int> wealth-style: 1;
     in-out property <int> interval-index: 0;
     in property <[string]> period-labels;
     in property <[string]> interval-labels;
@@ -2112,7 +2114,7 @@ export component MainWindow inherits Window {
                     Rectangle { horizontal-stretch: 2; }
                 }
                 if root.view-mode == 2 && root.wealth-chart-shown: Rectangle {
-                    height: root.wealth-chart-extra != "" ? 206px : 190px;
+                    height: root.wealth-chart-extra != "" ? 236px : 220px;
                     background: Theme.surface;
                     border-radius: 8px;
                     border-width: 1px;
@@ -2123,7 +2125,7 @@ export component MainWindow inherits Window {
                         HorizontalLayout {
                             spacing: 6px;
                             Text { text: "Verlauf"; color: Theme.muted; font-size: 11px; font-weight: 700; vertical-alignment: center; }
-                            if root.wealth-tab == 0: HorizontalLayout {
+                            if root.wealth-tab == 0 && root.wealth-style == 0: HorizontalLayout {
                                 spacing: 6px;
                                 for label[i] in ["Cash", "Wertpapiere", "Sachwerte"]: SegButton {
                                     text: label;
@@ -2157,6 +2159,18 @@ export component MainWindow inherits Window {
                                     stroke-width: l.line ? 1.5px : 0px;
                                 }
                             }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            if root.wealth-tab == 0: HorizontalLayout {
+                                spacing: 6px;
+                                for label[i] in ["Aufgeteilt", "Nur Summe"]: SegButton {
+                                    text: label;
+                                    checked: root.wealth-style == i;
+                                    clicked => { root.wealth-style = i; root.wealth-series = -1; root.view-changed(); }
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
                         }
                         Text { text: root.wealth-chart-readout; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
                         if root.wealth-chart-extra != "": Text { text: root.wealth-chart-extra; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
