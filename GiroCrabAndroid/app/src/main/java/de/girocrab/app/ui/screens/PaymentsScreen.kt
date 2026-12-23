@@ -906,17 +906,18 @@ private fun TransferSheet(
     }
     val balance = payable.firstOrNull { it.id == accountId }?.balanceCents
     val canSend = accountId != null && recipient.isNotBlank() && ibanOk && cents != null && !(instant && date != null)
-    // Compose inserts a tab in multiline fields; the form keeps the Tab contract of the
-    // one-line fields (#2777 review).
-    val focusManager = LocalFocusManager.current
-    val tabMovesFocus: (KeyEvent) -> Boolean = { event ->
-        if (event.type == KeyEventType.KeyDown && event.key == Key.Tab) {
-            focusManager.moveFocus(if (event.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
-            true
-        } else false
-    }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        // Compose inserts a tab in multiline fields; the form keeps the Tab contract of the
+        // one-line fields (#2777 review). Read the focus manager inside the sheet: it owns a
+        // separate Compose owner with its own focus manager.
+        val focusManager = LocalFocusManager.current
+        val tabMovesFocus: (KeyEvent) -> Boolean = { event ->
+            if (event.type == KeyEventType.KeyDown && event.key == Key.Tab) {
+                focusManager.moveFocus(if (event.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
+                true
+            } else false
+        }
         // Die Banking-PIN gehört in den Tresor, nicht in einen Passwortmanager: Bitwarden
         // schlägt sonst hier das Tresor-/Backup-Passwort vor (Match läuft über die App-ID,
         // nicht über das Feld). Das Sheet ist ein eigenes Fenster → Exclusion ist zulässig.
