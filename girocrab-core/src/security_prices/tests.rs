@@ -170,6 +170,8 @@ fn slash_dates_follow_the_order_the_file_proves() {
         ),
         (["01/02/2026", "02/01/2026"], None),
         (["31/01/2026", "01/31/2026"], None),
+        // 99 is neither a day nor a month and proves no order
+        (["99/01/2026", "01/02/2026"], None),
     ] {
         let file = format!("Date,Close\n{},1.5\n{},2.5\n", days[0], days[1]);
         let p = preview(&v, file, Some("USD"));
@@ -220,6 +222,7 @@ fn number_formats() {
         ("+1", None),
         (".", None),
         ("9999999999999", None),
+        ("922337203685.4775803", None), // at the end of the number range
         ("٣", None),
     ] {
         assert_eq!(prices(&v, &[raw]), [micros], "{raw}");

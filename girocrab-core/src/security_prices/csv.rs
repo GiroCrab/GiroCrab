@@ -65,7 +65,7 @@ pub struct PriceImportPreview {
     pub differs_from_holding: Option<String>,
     pub date_from: Option<String>,
     pub date_to: Option<String>,
-    /// The first rejected rows (at most 50; `rejected` counts all).
+    /// Rejected rows, by line: at most 50, with more not always the first ones (`rejected` counts all).
     pub issues: Vec<PriceImportIssue>,
     /// A chart answer (JSON): the issues name entries instead of lines.
     pub is_json: bool,
@@ -231,8 +231,10 @@ fn slash_order<'a>(dates: impl Iterator<Item = &'a str>) -> SlashOrder {
     for d in dates {
         let p: Vec<&str> = d.split('/').collect();
         if let [a, b, _] = p[..] {
-            day_first |= a.parse::<u32>().is_ok_and(|n| n > 12);
-            month_first |= b.parse::<u32>().is_ok_and(|n| n > 12);
+            // 13 to 31 can only be a day; a larger number is an error and proves nothing
+            let is_day = |s: &str| s.parse::<u32>().is_ok_and(|n| (13..=31).contains(&n));
+            day_first |= is_day(a);
+            month_first |= is_day(b);
         }
     }
     match (day_first, month_first) {
@@ -317,7 +319,7 @@ fn parse_micros(s: &str, file: Decimals) -> Option<i64> {
     let tenths: i64 = format!("{int}{:0<7}", &frac[..frac.len().min(7)])
         .parse()
         .ok()?;
-    Some((tenths + 5) / 10)
+    Some(tenths.checked_add(5)? / 10)
 }
 
 /// Reads the prices of `isin` (normalized) from `data`.
