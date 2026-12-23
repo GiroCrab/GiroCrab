@@ -21,6 +21,43 @@ data class TransferRequest(
     val executionDate: String?,
 )
 
+/**
+ * A saved transfer template (`list_transfer_templates` / `save_transfer_template`). `id == 0`
+ * creates a new one; the core trims and validates name, recipient and IBAN itself.
+ */
+data class TransferTemplate(
+    val id: Long,
+    val name: String,
+    val recipientName: String,
+    val recipientIban: String,
+    val recipientBic: String,
+    val defaultAmountCents: Long?,
+    val defaultPurpose: String,
+)
+
+/** What to do with a standing order at the bank (`StandingOrderAction` in the core). */
+enum class StandingOrderAction { CREATE, CHANGE, DELETE }
+
+/**
+ * Create, change or delete a standing order as the vault's `begin_standing_order` takes it.
+ * `interval` and `execDay` are the core's `u32` values; the core validates them.
+ */
+data class StandingOrderRequest(
+    val accountId: Long,
+    val action: StandingOrderAction,
+    val orderRowId: Long?,
+    val recipientName: String,
+    val recipientIban: String,
+    val recipientBic: String?,
+    val amountCents: Long,
+    val purpose: String,
+    val firstDate: String,
+    val lastDate: String?,
+    val timeUnit: String,
+    val interval: Int,
+    val execDay: Int,
+)
+
 /** What the bank asks the user to do before the order is approved (`ChallengeKind` in the core). */
 enum class ChallengeKind {
     /** Type a code (SMS/app TAN). */

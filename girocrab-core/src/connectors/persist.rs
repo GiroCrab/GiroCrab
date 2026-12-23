@@ -1,6 +1,7 @@
 //! Vault side of syncs and transfers: storing fetch results, starting
 //! sessions, statement automation and pending transfers.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -1394,6 +1395,82 @@ fn match_days(t: &RemoteTransaction) -> impl Iterator<Item = &str> {
 use crate::importers::moneymoney_import::{
     TwinOutcome, adopt_import_or_original, merge_synced_twin_or_original,
 };
+use crate::sync_log::{SyncLogOutcome, SyncLogSource};
+
+/// An import into a connection whose outcome will be in the Abrufprotokoll. Only
+/// [`Vault::logged_import`] makes one, and an import that stores through it cannot
+/// forget its entry (#3740).
+pub(crate) struct ImportRun<'a> {
+    vault: &'a Vault,
+    pub(crate) connection_id: i64,
+    /// New bookings already committed; `None` = nothing stored yet.
+    stored: Cell<Option<u32>>,
+}
+
+impl ImportRun<'_> {
+    pub(crate) fn store(&self, kind: ConnectorKind, data: FetchResult) -> CoreResult<SyncSummary> {
+        self.store_portal(kind, data, false)
+    }
+
+    /// See [`store_fetch_with_portal_context`].
+    pub(crate) fn store_portal(
+        &self,
+        kind: ConnectorKind,
+        data: FetchResult,
+        unkeyed_capture: bool,
+    ) -> CoreResult<SyncSummary> {
+        let id = self.connection_id;
+        let summary = store_fetch_with_portal_context(self.vault, kind, id, data, unkeyed_capture)?;
+        let before = self.stored.get().unwrap_or(0);
+        self.stored
+            .set(Some(before + summary.transactions_imported));
+        Ok(summary)
+    }
+}
+
+impl Vault {
+    /// Runs an import the front end hands over in one call (a file, or what an embedded
+    /// browser read) and notes it in the Abrufprotokoll, success or not. The entry is
+    /// best effort: the log must not turn a finished import into an error. A sync
+    /// session is logged by the front end, which knows when it was cancelled.
+    pub(crate) fn logged_import(
+        &self,
+        connection_id: i64,
+        import: impl FnOnce(&ImportRun<'_>) -> CoreResult<SyncSummary>,
+    ) -> CoreResult<SyncSummary> {
+        let run = ImportRun {
+            vault: self,
+            connection_id,
+            stored: Cell::new(None),
+        };
+        let result = import(&run);
+        let (outcome, message, imported) = match &result {
+            Ok(s) if s.warnings.is_empty() => {
+                (SyncLogOutcome::Ok, String::new(), s.transactions_imported)
+            }
+            Ok(s) => (
+                SyncLogOutcome::Partial,
+                s.warnings.join(" / "),
+                s.transactions_imported,
+            ),
+            // a step after storing failed: the bookings are in the vault all the same
+            Err(e) => match run.stored.get() {
+                Some(imported) => (SyncLogOutcome::Partial, e.to_string(), imported),
+                None => (SyncLogOutcome::Error, e.to_string(), 0),
+            },
+        };
+        let _ = self.log_sync(
+            Some(connection_id),
+            SyncLogSource::Manual,
+            outcome,
+            message,
+            imported,
+        );
+        // Fold the import into the main file; best effort, it is committed.
+        let _ = self.checkpoint();
+        result
+    }
+}
 
 pub(crate) fn store_fetch(
     vault: &Vault,
@@ -2771,6 +2848,7 @@ pub(crate) fn store_fetch_with_portal_context(
                 data.tan_medium_entered,
                 state,
             )?;
+            fints::keep_listed_of_stored(&tx, connection_id, state)?;
             crate::vault::connections::store_state(&tx, connection_id, state)?;
         }
         // one account: the others are as old as before (automatic sync, freshness);
@@ -2807,18 +2885,6 @@ pub(crate) fn store_fetch_with_portal_context(
                 }
             }
         }
-        // The catch-up after switching retrieval on again is done once a sync brings no new document
-        // and left none out (a failed request, a limit).
-        if documents_stored == 0
-            && !documents_incomplete
-            && !data.single_account
-            && documents_fetch_on(&tx, connection_id)?
-        {
-            tx.execute(
-                "DELETE FROM settings WHERE key = ?1",
-                [documents_catchup_key(connection_id)],
-            )?;
-        }
         tx.commit()?;
         if let Some(data) = deferred {
             vault
@@ -2833,6 +2899,19 @@ pub(crate) fn store_fetch_with_portal_context(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&connection_id);
+        }
+        // The catch-up after switching retrieval on again is done once a sync brings no new document
+        // and left none out (a failed request, a limit). Best effort: the fetch is committed, and a
+        // catch-up that stays noted only runs again.
+        if documents_stored == 0
+            && !documents_incomplete
+            && !data.single_account
+            && documents_fetch_on(&db, connection_id).unwrap_or(false)
+        {
+            let _ = db.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [documents_catchup_key(connection_id)],
+            );
         }
         Ok(SyncSummary {
             accounts_updated,
@@ -4163,6 +4242,149 @@ impl Vault {
             make_connector_for(kind, &key_str, demo),
             ctx,
             OrderKind::Standing(order),
+            request.account_id,
+        )))
+    }
+
+    /// Prepares changing or deleting a scheduled transfer at the bank (HKCSA / HKCSL), confirmed
+    /// with a TAN like a transfer. FinTS accounts only. The order is a stored one (by row id,
+    /// from `list_scheduled_transfers`); the bank's order id and, for a deletion, the data to
+    /// send come from the vault.
+    pub fn begin_scheduled_transfer(
+        self: Arc<Self>,
+        request: crate::models::ScheduledTransferRequest,
+        secret: String,
+        demo: bool,
+    ) -> Result<Arc<TransferSession>, CoreError> {
+        use crate::connectors::fints::sepa;
+        use crate::models::ScheduledTransferAction as Action;
+        let (connection_id, iban, owner, key_str, kind, demo) =
+            self.transfer_source(request.account_id, demo)?;
+        if !matches!(
+            kind,
+            ConnectorKind::VolksbankKasselGoettingen
+                | ConnectorKind::Direkt1822
+                | ConnectorKind::FinTsGeneric
+        ) {
+            return Err(CoreError::invalid(tr(
+                "Terminüberweisungen lassen sich nur bei FinTS-Konten ändern.",
+            )));
+        }
+        let (stored, stored_e2e) = self
+            .scheduled_transfer(request.order_row_id)?
+            .filter(|(o, _)| o.account_id == request.account_id)
+            .ok_or_else(|| {
+                CoreError::invalid(tr(
+                    "Die Terminüberweisung ist nicht mehr vorhanden. Bitte die Konten neu abrufen.",
+                ))
+            })?;
+        if stored.order_id.trim().is_empty() {
+            return Err(CoreError::invalid(tr(
+                "Die Bank hat für diese Terminüberweisung keine Auftragsnummer gemeldet. Bitte die Konten neu abrufen.",
+            )));
+        }
+        // the id of an order read from the bank is made up here, not the bank's
+        let end_to_end_id = if stored_e2e.starts_with("bank-") {
+            String::new()
+        } else {
+            stored_e2e
+        };
+        let job = match request.action {
+            Action::Delete => {
+                if !stored.can_delete {
+                    return Err(CoreError::invalid(tr(
+                        "Die Bank erlaubt nicht, diese Terminüberweisung zu löschen.",
+                    )));
+                }
+                crate::connectors::ScheduledTransferJob {
+                    action: Action::Delete,
+                    row_id: stored.id,
+                    source_iban: iban,
+                    source_owner: owner,
+                    order_id: stored.order_id,
+                    end_to_end_id,
+                    recipient_name: stored.recipient_name,
+                    recipient_iban: stored.recipient_iban,
+                    recipient_bic: None,
+                    amount_cents: stored.amount_cents,
+                    purpose: stored.purpose,
+                    execution_date: stored.execution_date,
+                }
+            }
+            Action::Change => {
+                if !stored.can_change {
+                    return Err(CoreError::invalid(tr(
+                        "Die Bank erlaubt nicht, diese Terminüberweisung zu ändern.",
+                    )));
+                }
+                if request.amount_cents <= 0 {
+                    return Err(CoreError::invalid(tr("Der Betrag muss größer als 0 sein.")));
+                }
+                if request.amount_cents > sepa::MAX_AMOUNT_CENTS {
+                    return Err(CoreError::invalid(tr(
+                        "Der Betrag ist größer als SEPA erlaubt (999.999.999,99 €).",
+                    )));
+                }
+                let recipient_iban = normalize_iban(&request.recipient_iban);
+                if !validate_iban(&recipient_iban) {
+                    return Err(CoreError::invalid(tr("Die Empfänger-IBAN ist ungültig.")));
+                }
+                if let Some(b) = request
+                    .recipient_bic
+                    .as_deref()
+                    .filter(|b| !b.trim().is_empty())
+                    && !sepa::validate_bic(b)
+                {
+                    return Err(CoreError::invalid(tr("Die BIC ist ungültig.")));
+                }
+                let name = request.recipient_name.trim().to_string();
+                if name.is_empty() || name.chars().count() > 70 {
+                    return Err(CoreError::invalid(tr(
+                        "Der Empfängername muss 1 bis 70 Zeichen lang sein.",
+                    )));
+                }
+                let purpose = request.purpose.trim().to_string();
+                if purpose.chars().count() > 140 {
+                    return Err(CoreError::invalid(tr(
+                        "Der Verwendungszweck darf höchstens 140 Zeichen lang sein.",
+                    )));
+                }
+                self.ensure_savings_transfer_to_own_checking(request.account_id, &recipient_iban)?;
+                let date = request.execution_date.trim().to_string();
+                let parsed = jiff::civil::Date::strptime("%Y-%m-%d", &date).map_err(|_| {
+                    CoreError::invalid(tr("Das Ausführungsdatum ist ungültig (JJJJ-MM-TT)."))
+                })?;
+                if parsed <= crate::dates::today() {
+                    return Err(CoreError::invalid(tr(
+                        "Das Ausführungsdatum muss in der Zukunft liegen.",
+                    )));
+                }
+                crate::connectors::ScheduledTransferJob {
+                    action: Action::Change,
+                    row_id: stored.id,
+                    source_iban: iban,
+                    source_owner: owner,
+                    order_id: stored.order_id,
+                    end_to_end_id,
+                    recipient_name: name,
+                    recipient_iban,
+                    recipient_bic: request
+                        .recipient_bic
+                        .filter(|b| !b.trim().is_empty())
+                        .map(|b| normalize_iban(&b)),
+                    amount_cents: request.amount_cents,
+                    purpose,
+                    execution_date: date,
+                }
+            }
+        };
+        let sync = self.clone().begin_sync(connection_id, secret, demo)?;
+        let ctx = sync.clone_context()?;
+        Ok(Arc::new(TransferSession::new(
+            self.clone(),
+            make_connector_for(kind, &key_str, demo),
+            ctx,
+            OrderKind::Scheduled(job),
             request.account_id,
         )))
     }

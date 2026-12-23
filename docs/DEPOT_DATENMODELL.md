@@ -103,7 +103,7 @@ Ticker, nie Namen, Beträge oder Bestände.
 ## Tageskurse eines Wertpapiers (`security_prices`, Schritt 77)
 
 Kurse sind andere Daten als der Wertverlauf unten und füllen dessen Lücken nicht: [ADR 0015](adr/0015-price-series-vs-value-history.md).
-Sie kommen aus einem **manuellen** Import je Position; die App ruft dafür nichts ab.
+Gespeichert werden nur Kurse aus einem **manuellen** Import je Position; die App ruft dafür nichts ab.
 
 - **Tabelle:** `security_prices(key, date, price_micros, currency, source, units_date, imported_ms)`, Schlüssel
   `(key, date, source)`. `key` ist die ISIN, `price_micros` der Kurs in Millionstel der Währungseinheit, `units_date` der Tag, in
@@ -128,6 +128,14 @@ Sie kommen aus einem **manuellen** Import je Position; die App ruft dafür nicht
   die ganze importierte Reihe; Tage ohne Kurs in der Datei werden gelöscht, deshalb darf sie dafür keine fehlerhaften Zeilen
   enthalten. Kurse der Quelle `manual` bleiben.
 - **Symbol:** Die Vorschau nennt das Symbol der Datei zum Vergleich, gespeichert wird es nicht.
+- **Kursreihe** (`security_prices/series.rs`, `Vault::security_price_series`): je Tag und Währung höchstens ein Kurs. Ein
+  gespeicherter Kurs gewinnt. Vor dem ersten und nach dem letzten geladenen Kurs (`import`, `service`) derselben Währung
+  ergänzen Bankkurse (`bank`) die Tage, dazwischen nicht: Portale rechnen alte Kurse nach einem Split um, die Bank nicht. Ein
+  Kurs der Quelle `manual` verdrängt den Bankkurs nur an seinem Tag. Bankkurs = Wert ÷ Stückzahl der Position aus
+  `depot_observations`, nur Abrufe mit Stückzahl, bei mehreren am Tag der letzte. Bankkurse werden bei jeder Abfrage berechnet
+  und nicht in `security_prices` gespeichert. Gelöschte Konten zählen nicht, Tage ohne Kurs fehlen in der Reihe.
+- **Käufe und Verkäufe** (`Vault::security_trade_marks`) gehören nicht zur Reihe: je Tag, Richtung und Währung eine Marke mit dem
+  Durchschnittskurs (Bruttowert ÷ Stückzahl) über alle Depots.
 
 ## Wertverlauf eines Depots (`depot_observations` → `depot_values`, Schritt 28)
 
@@ -243,8 +251,8 @@ depot_values(
   Zuwachs in die Summe springt.
 - `Vault::depot_value_positions(account_id)`: Positionen mit Verlauf, verkaufte eingeschlossen (`held`), mit erstem und
   letztem Tag. `Vault::position_value_history(account_id, position)`: Tageswert einer Position aus `depot_observations`
-  ab ihrem ersten Wert, bis heute oder bis zum Verkauf (`PositionHistorySheet`). Eine Reihe in anderer Währung wird in
-  ihrer eigenen gezeigt.
+  ab ihrem ersten Wert, bis heute oder bis zum Verkauf. Eine Reihe in anderer Währung wird in ihrer eigenen gezeigt. Die
+  Apple-App zeigt je Position statt dessen den Kursverlauf (`PriceHistorySheet`, ADR 0015), Linux und Windows noch diesen Wert.
 
 **Datenlage** (`Vault::depot_history_coverage(account_ids)`, `depot_values/coverage.rs`): welche Tage ein Depot und jede
 Position als Wert haben, als Abschnitte (`spans`) und Lücken (`gaps`), nicht als Tagespunkte. Reine Leseabfrage auf
@@ -273,4 +281,5 @@ der Datenlage als „Berechnet“ getrennt gezeigt. Positionsverläufe entstehen
 **Demo** (`--demo-seed`): Das Welt-Depot hat ein Jahr lückenloser Abruf-Werte mit Positionen und einer vor 60 Tagen
 verkauften Position, einer drei Wochen nicht gemeldeten Position und einer importierten Reihe in USD, das Einzeltitel-Depot
 beginnt erst vor 120 Tagen (Teilsumme in der Summe, eine Position ohne Verlauf), das Krypto-Depot hat wenige Lücken von ein
-bis sieben Tagen und eine ältere importierte Strecke, an deren Überlappung der Abruf gewinnt.
+bis sieben Tagen und eine ältere importierte Strecke, an deren Überlappung der Abruf gewinnt. Die Abrufe von Welt- und Einzeltitel-Depot nennen auch die Stückzahl, daraus
+entstehen die Bankkurse des Kursverlaufs.

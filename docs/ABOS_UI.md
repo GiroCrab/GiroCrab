@@ -13,6 +13,9 @@ Sidebar › Zahlungen › **Abos & Verträge** (`SubscriptionsView`, `SidebarIte
 - Der Betrag trägt sein Vorzeichen: negativ = Ausgabe, positiv = Einnahme.
 
 ## Anzeige
+- **Auswahl am Mac:** Die Zeile folgt dem Kopfband wie in der Buchungsliste. Der Streifen am linken Rand
+  markiert die Auswahl. Daneben bleibt Platz für den farbigen Hinweis auf eine Frist oder einen gekündigten,
+  noch laufenden Vertrag. Beendete Verträge bleiben durchgestrichen. Der Inspektor behält seine eigenen Farben.
 - **Ausgaben und Einnahmen getrennt:** zwei Blöcke (Ausgaben zuerst). Die Kopfzeile zeigt beide nebeneinander, je
   Spalte Betrag / Monat über Betrag / Jahr (nur aktive Einträge, je Währung getrennt, #569).
 - **Betragsbasis (Umschalter):** „Original“ zeigt jeden Eintrag in seinem eigenen Turnus („29,90 € / Quartal“),

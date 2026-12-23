@@ -10,9 +10,11 @@ import android.os.Looper
 import de.girocrab.app.MainActivity
 import de.girocrab.app.security.CoreRecurringSeries
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.StandingOrderRequest
 import de.girocrab.app.security.CoreTagTotal
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
+import de.girocrab.app.security.TransferTemplate
 import java.io.File
 import de.girocrab.app.model.Category
 import de.girocrab.app.model.CategoryRole
@@ -112,6 +114,12 @@ class AppViewModelWriteTest {
             private set
         private var stored = VaultSnapshot()
 
+        override fun listVaults(): List<de.girocrab.app.security.ManagedVault> = emptyList()
+        override fun createVault(name: String): de.girocrab.app.security.ManagedVault =
+            throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
+        override fun deleteVault(id: String): Unit =
+            throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
+
         override val accountCount: Int get() = 0
         override val accountNames: List<String> get() = emptyList()
         var backupPath: String? = null
@@ -178,6 +186,14 @@ class AppViewModelWriteTest {
             write("deleteManualBooking($bookingId)")
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun =
             throw UnsupportedOperationException("Überweisungen laufen hier nicht über den Kern")
+
+        override fun listTransferTemplates(): List<TransferTemplate> = emptyList()
+        override fun saveTransferTemplate(template: TransferTemplate): Long =
+            throw UnsupportedOperationException("Vorlagen laufen hier nicht über den Kern")
+        override fun deleteTransferTemplate(id: Long) =
+            throw UnsupportedOperationException("Vorlagen laufen hier nicht über den Kern")
+        override fun beginStandingOrder(request: StandingOrderRequest, secret: String, demo: Boolean): TransferRun =
+            throw UnsupportedOperationException("Daueraufträge laufen hier nicht über den Kern")
 
         override fun checkpoint() = Unit
         override fun close() = Unit

@@ -571,6 +571,7 @@ struct RuleForm: View {
         case .keyword: "REWE | EDEKA | ALDI"
         case .regex: #"^DB\s+(Fernverkehr|Vertrieb)"#
         case .expression: #"name:REWE OR purpose:"Bahn AG""#
+        case .counterBooking: "Umbuchung | Übertrag"
         }
     }
 
