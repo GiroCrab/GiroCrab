@@ -381,5 +381,7 @@
   "1 aufgeteilte Buchung übersprungen: Ihre Teile haben eigene Tags.": "Skipped 1 split booking: its parts have their own tags.",
   "%1 aufgeteilte Buchungen übersprungen: Ihre Teile haben eigene Tags.": "Skipped %1 split bookings: their parts have their own tags.",
   "1 aufgeteilte Buchung bleibt unverändert: Ihre Teile haben eigene Tags.": "1 split booking stays unchanged: its parts have their own tags.",
-  "%1 aufgeteilte Buchungen bleiben unverändert: Ihre Teile haben eigene Tags.": "%1 split bookings stay unchanged: their parts have their own tags."
+  "%1 aufgeteilte Buchungen bleiben unverändert: Ihre Teile haben eigene Tags.": "%1 split bookings stay unchanged: their parts have their own tags.",
+  "Sachwerte-Verlauf": "Tangible assets history",
+  "Aus den Käufen, Mengen und Bewertungen der Sachwerte.": "From the purchases, quantities and valuations of the tangible assets."
 }

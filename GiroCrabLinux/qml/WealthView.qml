@@ -27,6 +27,8 @@ Rectangle {
     property var history: []
     /// Value history of the depots shown in the securities tab (`depot_value_history`, #578).
     property var depotHistory: []
+    /// The Sachwerte history of the items (`asset_items_history`, #3728).
+    property var tangibleHistory: []
     /// ClassifiedAsset lists per depot / Sachwerte account id (loaded for all owners).
     property var classified: ({})
     /// Securities activities of all depots (the tiles and the income card filter them to the shown depots).
@@ -360,6 +362,16 @@ Rectangle {
     }
     readonly property var ownerHistoryCash: { void AppModel.tangibleAccountIDs; return historyAccounts(accountsOf(activeOwner), "cash") }
     readonly property var ownerHistorySecurities: { void AppModel.tangibleAccountIDs; return historyAccounts(accountsOf(activeOwner), "securities") }
+    readonly property var ownerHistoryTangibles: { void AppModel.tangibleAccountIDs; return historyAccounts(accountsOf(activeOwner), "tangibles") }
+    /// The items of the Sachwerte accounts, without the direct property when it is hidden (like `selection`).
+    readonly property var historyItemIDs: {
+        const hidden = {}
+        if (prefs.hideDirectProperty)
+            for (const id in classified)
+                for (const a of classified[id])
+                    if (AssetClassification.isDirectProperty(a) && DepotMetrics.has(a.asset_item_id)) hidden[a.asset_item_id] = true
+        return [].concat(...ownerHistoryTangibles.map(a => AppModel.assetItems(a.id))).map(i => i.id).filter(id => !hidden[id])
+    }
     readonly property var cashHistoryAccounts: (scope === "all" || scope === "cash") ? ownerHistoryCash : []
     readonly property var depotHistoryAccounts: scope === "securities"
         ? liveSummary.securities.concat(ownerHistorySecurities.filter(a => a.archived_unix !== null))
@@ -376,6 +388,11 @@ Rectangle {
     readonly property string historyKey: accountsFingerprint(cashHistoryAccounts)
                                          + "|" + cashHistoryAccounts.map(a => a.in_history).join(",")
                                          + "|" + historyDays + "|" + OfflineAccounts.changeRevision + "|" + AppModel.vaultGeneration + "|" + syncStamp
+    /// Late bookings, new values or prices, a sync or another vault, the owner, the period and the shown
+    /// property reload the Sachwerte history.
+    readonly property string tangibleHistoryKey: scope + "|" + accountsFingerprint(ownerHistoryTangibles) + "|" + historyItemIDs.join(",")
+                                                 + "|" + historyDays + "|" + AppModel.vaultGeneration + "|" + syncStamp + "|" + AppModel.assetsRevision
+    onTangibleHistoryKeyChanged: Qt.callLater(loadTangibleHistory)
     onPositionsKeyChanged: Qt.callLater(loadPositions)
     onHistoryKeyChanged: Qt.callLater(loadHistory)
     /// depotHistoryKey: a new value, a sync, an import or another vault reloads the history; the
@@ -413,6 +430,14 @@ Rectangle {
         AppModel.coreAsync("depot_value_history_aggregate", { account_ids: ids, days: DepotValueHistory.lookbackDays }, pts => {
             if (gen === depotHistoryGeneration) depotHistory = pts
         }, () => { if (gen === depotHistoryGeneration) depotHistory = [] })
+    }
+    property int tangibleHistoryGeneration: 0
+    function loadTangibleHistory() {
+        const gen = ++tangibleHistoryGeneration
+        if (scope !== "tangibles") return
+        AppModel.coreAsync("asset_items_history", { item_ids: historyItemIDs, days: historyDays }, pts => {
+            if (gen === tangibleHistoryGeneration) tangibleHistory = pts
+        }, () => { if (gen === tangibleHistoryGeneration) tangibleHistory = [] })
     }
     function selectSnapshotDate(iso) {
         if (!iso) return
@@ -548,7 +573,7 @@ Rectangle {
                                                                  && ownerKeeps(activeOwner, a) && AppModel.isTangible(a.id))
     }
     Component.onCompleted: {
-        loadPositions(); loadHistory(); loadDepotHistory()
+        loadPositions(); loadHistory(); loadDepotHistory(); loadTangibleHistory()
         // (developer) `--demo-filter wealth:<slice id>`: a selected donut slice for screenshots
         const f = AppModel.launchValue("--demo-filter")
         if (f.startsWith("wealth:")) demoFilter = f.slice(7)
@@ -915,6 +940,14 @@ Rectangle {
             CashHistoryCard {
                 visible: !wv.classMode && (wv.scope === "all" || wv.scope === "cash") && (!wv.showMainContent || wv.section("cash")) && wv.cashHistoryAccounts.length > 0
                 Layout.fillWidth: true
+            }
+            // Vermögen › Sachwerte: the items' own history from the core
+            CashHistoryCard {
+                visible: wv.scope === "tangibles" && wv.historyItemIDs.length > 0
+                Layout.fillWidth: true
+                title: qsTr("Sachwerte-Verlauf")
+                note: qsTr("Aus den Käufen, Mengen und Bewertungen der Sachwerte.")
+                values: wv.tangibleHistory
             }
 
             ColumnLayout {
@@ -1698,17 +1731,20 @@ Rectangle {
         Text { text: Fmt.money(parent.cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }; color: parent.tint; Sensitive { amounts: true } }
     }
 
-    // MARK: cash history (interactive BalanceChart, line or bars, back-calculated from bookings)
+    // MARK: cash history (interactive BalanceChart, line or bars, back-calculated from bookings); also the Sachwerte history
     component CashHistoryCard: Card {
         id: hc
         padding: 18
+        property string title: qsTr("Cash-Verlauf")
+        property string note: qsTr("Aus den Buchungen zurückgerechnet; Depots sind nicht enthalten.")
+        property var values: wv.history
         ColumnLayout {
             width: parent.width; spacing: 10
             RowLayout {
                 Layout.fillWidth: true
                 ColumnLayout { spacing: 1; Layout.fillWidth: true
-                    Text { text: qsTr("Cash-Verlauf"); font.pixelSize: Theme.subheadline + 2; font.weight: Font.DemiBold; color: Theme.text }
-                    Text { text: qsTr("Aus den Buchungen zurückgerechnet; Depots sind nicht enthalten."); font.pixelSize: Theme.caption; color: Theme.secondary
+                    Text { text: hc.title; font.pixelSize: Theme.subheadline + 2; font.weight: Font.DemiBold; color: Theme.text }
+                    Text { text: hc.note; font.pixelSize: Theme.caption; color: Theme.secondary
                            Layout.fillWidth: true; wrapMode: Text.Wrap } }
                 Segmented {
                     options: [{ id: "90", title: qsTr("3 Monate") }, { id: "365", title: qsTr("1 Jahr") },
@@ -1717,11 +1753,11 @@ Rectangle {
                     onActivated: id => wv.historyDays = Number(id)
                 }
             }
-            Text { visible: wv.history.length < 2; text: qsTr("Keine Daten"); color: Theme.secondary; font.pixelSize: Theme.body
+            Text { visible: hc.values.length < 2; text: qsTr("Keine Daten"); color: Theme.secondary; font.pixelSize: Theme.body
                    Layout.fillWidth: true; Layout.minimumHeight: 120; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
             BalanceChart {
-                visible: wv.history.length >= 2
-                points: wv.history
+                visible: hc.values.length >= 2
+                points: hc.values
                 follows: false
                 publishesHover: false
                 selectedDate: wv.selectedDate
