@@ -13,13 +13,13 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
-    auto_incremental_review: false
+    auto_incremental_review: true
   path_instructions:
     - path: "girocrab-core/**"
       instructions: |
         - Keep `girocrab-core` free of platform UI dependencies and preserve `serde` feature compatibility (`scripts/lint-serde-feature.sh`) and FFI exports (`scripts/lint-ffi-exports.sh`).
         - Validate calendar dates against real month lengths including leap years and accept German multi-thousand-separator amounts (e.g. `1.234.567`).
-        - Ensure every new sync/import branch records both success and failure via `vault.log_sync`.
+        - Ensure top-level operations on a bank connection (fetch, file import) and crypto price fetches record success and failure via `vault.log_sync` (new imports into a connection through `Vault::logged_import`, which logs them; existing browser-based connections move there with #3740) and database or file imports without a connection via `vault.log_import`; do not require sync-log calls in `sync_merge`, internal importer helpers, or transaction/category paths.
     - path: "GiroCrabApp/**"
       instructions: |
         - Enforce privacy mode consistently: both visual redaction AND blocking copy/export actions when privacy mode is active or the vault is locked.

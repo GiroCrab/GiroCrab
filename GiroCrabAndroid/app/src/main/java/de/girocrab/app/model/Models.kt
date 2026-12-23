@@ -308,6 +308,10 @@ data class Booking(
     val cleanPurpose: String = "",
     /** Händlername aus der Kern-Erkennung; iOS benennt die Zeile daraus. */
     val merchantName: String = "",
+    /** Stabiler Händlerschlüssel (`merchant.key`), Eingabe für `merchant_history`. */
+    val merchantKey: String = "",
+    /** Domain des Händlers (`merchant.domain`), leer wenn unbekannt. */
+    val merchantDomain: String = "",
     /** Zahlungsart des Kerns; die iOS-Zweckzeile unterdrückt Wiederholungen davon. */
     val paymentMethod: String = "",
     val reference: String? = null,
@@ -344,6 +348,29 @@ enum class TransferCause {
     LoanOutsideView,
     TextHint,
 }
+
+/**
+ * Eine Seite der Händler-Historie (`MerchantStats`): Anzahl, Summe in Cent, Durchschnitt und
+ * Zeitraum (erste/letzte Buchung). Beträge sind Cent-Longs.
+ */
+data class MerchantTally(
+    val key: String = "",
+    val name: String = "",
+    val count: Int = 0,
+    val totalCents: Long = 0,
+    val averageCents: Long = 0,
+    val firstDate: String = "",
+    val lastDate: String = "",
+)
+
+/**
+ * Händler-Historie einer Buchung (`merchant_history`): über alle Konten und über das eigene Konto
+ * der Buchung, in einem Kernlauf berechnet (#591).
+ */
+data class MerchantHistory(
+    val all: MerchantTally = MerchantTally(),
+    val account: MerchantTally = MerchantTally(),
+)
 
 /**
  * The loaded account whose IBAN matches [iban], ignoring spaces.
@@ -549,7 +576,7 @@ enum class RuleField { Any, Counterparty, Purpose, BookingText, Iban }
  * them is evaluated here: matching, preview and applying are the core's (`preview_rule`,
  * `apply_rules`), because a second engine in Kotlin would slowly disagree with it (#1880).
  */
-enum class MatchKind { Keyword, Regex, Expression }
+enum class MatchKind { Keyword, Regex, Expression, CounterBooking }
 
 /**
  * A rule in the shape the core stores it (`girocrab_core::Rule`), field for field — no second rule
@@ -874,3 +901,63 @@ data class VaultSnapshot(
     val assets: List<TangibleAsset> = emptyList(),
     val announcements: List<Announcement> = emptyList(),
 )
+
+/**
+ * 4.1a: Ein Dokument aus dem Kern (`DocumentInfo`). [sourceUrl] trägt bei Bankdokumenten den
+ * Bank-Schlüssel; eigene Belege haben keinen. Ein reiner Link-Beleg (#590) hat eine negative
+ * [id], eine [linkUrl] und keine gespeicherten Bytes.
+ */
+data class DocumentInfo(
+    val id: Long = 0L,
+    val bookingId: Long? = null,
+    val accountId: Long? = null,
+    val title: String = "",
+    val docType: String = "",
+    val mimeType: String = "",
+    val fileName: String = "",
+    val sizeBytes: Long = 0L,
+    val sourceUrl: String = "",
+    val linkUrl: String = "",
+    val docDate: String = "",
+    val createdAt: Long = 0L,
+    val bookingLabel: String = "",
+    val accountName: String = "",
+    val seen: Boolean = false,
+) {
+    /** Postbox-Dokument der Bank; alte Demo-Tresore kennzeichnen eigene Belege mit `demo-doc-`. */
+    val isBankDocument: Boolean
+        get() = sourceUrl.isNotEmpty() && !sourceUrl.startsWith("demo-doc-")
+
+    /** Reiner Link-Beleg ohne gespeicherte Datei. */
+    val isLinkReceipt: Boolean
+        get() = id < 0L || linkUrl.isNotEmpty()
+
+    /** Nur gespeicherte Dateien mit Bytes lassen sich in einer Vorschau öffnen. */
+    val canPreview: Boolean
+        get() = id >= 0L && linkUrl.isEmpty() && sizeBytes > 0L
+
+    val originLabel: String
+        get() = if (isBankDocument) "Postbox" else "Beleg"
+}
+
+/** Filter wie im Kern (`DocumentFilter`); der Server filtert, die App reicht nur durch. */
+data class DocumentFilter(
+    val accountId: Long? = null,
+    val docType: String? = null,
+    val search: String? = null,
+    val unlinkedOnly: Boolean = false,
+    val connectionId: Long? = null,
+)
+
+/** Scopes der Dokumentliste wie iOS (`DocumentsScope`): alle, eigene Belege, Bankdokumente. */
+enum class DocumentScope(val label: String) {
+    All("Alle Dokumente"),
+    Receipts("Belege"),
+    Postbox("Postbox");
+
+    fun includes(doc: DocumentInfo): Boolean = when (this) {
+        All -> true
+        Receipts -> !doc.isBankDocument
+        Postbox -> doc.isBankDocument
+    }
+}

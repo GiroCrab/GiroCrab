@@ -78,6 +78,7 @@ Neben den Endpunkten, die du selbst einrichtest, kann GiroCrab diese Adressen ab
 | `api.frankfurter.dev` | Goldpreis | nur mit automatisch bewerteten Sachwerten; übertragen werden Metall und Zeitraum |
 | `api.kraken.com` | Bitcoin-Kurs | nur mit Bitcoin-Core-Konto |
 | `icons.duckduckgo.com` oder `www.google.com` | Händler-Logos | nur nach Auswahl (Standard: aus); übertragen wird die Händler-Domain |
+| `api.openfigi.com` (Bloomberg), `query1`/`query2.finance.yahoo.com` | Tickersymbol eines Wertpapiers | nur auf Klick auf „Ermitteln“; übertragen werden die ISIN und die gefundenen Ticker, nie Beträge oder Bestände |
 
 Wie bei jeder Verbindung sieht das Ziel deine IP-Adresse.
 
@@ -215,6 +216,7 @@ Besides the endpoints you set up yourself, GiroCrab can contact:
 | `api.frankfurter.dev` | gold price | only with automatically valued tangible assets; sends the metal and date range |
 | `api.kraken.com` | Bitcoin price | only with a Bitcoin Core account |
 | `icons.duckduckgo.com` or `www.google.com` | merchant logos | only if chosen (default: off); sends the merchant domain |
+| `api.openfigi.com` (Bloomberg), `query1`/`query2.finance.yahoo.com` | ticker symbol of a security | only on a click on “Ermitteln”; sends the ISIN and the tickers found, never amounts or holdings |
 
 As with any connection, the target sees your IP address.
 

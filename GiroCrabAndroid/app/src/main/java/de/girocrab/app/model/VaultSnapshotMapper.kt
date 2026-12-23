@@ -252,6 +252,10 @@ object VaultSnapshotMapper {
         purpose = row.purpose,
         cleanPurpose = row.cleanPurpose,
         merchantName = row.merchantName,
+        // 4.8a: Schlüssel und Domain der Kern-Erkennung; der Schlüssel ist die Eingabe für
+        // `merchant_history`, die Domain steht auf der Händler-Historie-Karte.
+        merchantKey = row.merchant.key,
+        merchantDomain = row.merchant.domain,
         paymentMethod = row.paymentMethod,
         categoryId = row.categoryId?.toString(),
         categoryByRule = row.categorySource == CoreCategorySource.RULE,
@@ -356,6 +360,7 @@ object VaultSnapshotMapper {
             CoreMatchKind.KEYWORD -> MatchKind.Keyword
             CoreMatchKind.REGEX -> MatchKind.Regex
             CoreMatchKind.EXPRESSION -> MatchKind.Expression
+            CoreMatchKind.COUNTER_BOOKING -> MatchKind.CounterBooking
         },
         pattern = row.pattern,
         // 0 means "no category" in the core, not category 0.
@@ -390,6 +395,7 @@ object VaultSnapshotMapper {
             MatchKind.Keyword -> CoreMatchKind.KEYWORD
             MatchKind.Regex -> CoreMatchKind.REGEX
             MatchKind.Expression -> CoreMatchKind.EXPRESSION
+            MatchKind.CounterBooking -> CoreMatchKind.COUNTER_BOOKING
         },
         pattern = rule.pattern,
         caseSensitive = rule.caseSensitive,
