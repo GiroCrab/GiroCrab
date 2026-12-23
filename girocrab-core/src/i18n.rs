@@ -786,6 +786,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Keine Tresor-Datei" => "Not a vault file",
         "Ein Tresor mit diesem Namen existiert bereits" => "A vault with this name already exists",
         "Ungültiger Tresorname" => "Invalid vault name",
+        "Kein Tresor mit dieser Kennung" => "No vault with this id",
         // ------------------------------------------------------------ connectors (catalog, sessions, persist)
         "VR-NetKey oder Alias" => "VR-NetKey or alias",
         "Online-Banking-PIN" => "Online banking PIN",

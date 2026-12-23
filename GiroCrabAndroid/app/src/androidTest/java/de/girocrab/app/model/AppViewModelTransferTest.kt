@@ -463,6 +463,12 @@ class AppViewModelTransferTest {
         var closes = 0
         private var index = 0
 
+        override fun listVaults(): List<de.girocrab.app.security.ManagedVault> = emptyList()
+        override fun createVault(name: String): de.girocrab.app.security.ManagedVault =
+            throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
+        override fun deleteVault(id: String): Unit =
+            throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
+
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun {
             begins += request
             secrets += secret

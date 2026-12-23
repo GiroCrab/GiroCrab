@@ -198,6 +198,12 @@ private class LockVault(
     val codes = mutableListOf<String>()
     private var index = 0
 
+    override fun listVaults(): List<de.girocrab.app.security.ManagedVault> = emptyList()
+    override fun createVault(name: String): de.girocrab.app.security.ManagedVault =
+        throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
+    override fun deleteVault(id: String): Unit =
+        throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
+
     override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun = Run()
 
     override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =

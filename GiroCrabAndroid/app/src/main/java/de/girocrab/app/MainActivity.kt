@@ -111,6 +111,7 @@ import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.Scope
 import de.girocrab.app.security.AndroidCipherPrompt
 import de.girocrab.app.security.ImportResult
+import de.girocrab.app.security.ManagedVault
 import de.girocrab.app.security.NativeVaultOpener
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.UnlockResult
@@ -177,6 +178,11 @@ class MainActivity : FragmentActivity() {
                             )
                         }
                     },
+                    onExportVault = { vault ->
+                        vm.prepareVaultExport(vault)?.let { name ->
+                            launchVaultExportPicker { vaultExportLauncher.launch(name) }
+                        }
+                    },
                     backupBusy = backup.busy,
                 )
                 GiroCrabIntro(skip = intent?.getBooleanExtra("skip_intro", false) == true)
@@ -210,6 +216,10 @@ class MainActivity : FragmentActivity() {
         vm.stageBackupRestore(uri, applicationContext)
     }
 
+    private val vaultExportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        vm.finishVaultExport(uri, applicationContext)
+    }
+
     private val fileImportLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         vm.stageFileImport(uri, applicationContext)
     }
@@ -219,6 +229,14 @@ class MainActivity : FragmentActivity() {
             launch()
         } catch (_: ActivityNotFoundException) {
             vm.backupPickerUnavailable()
+        }
+    }
+
+    private fun launchVaultExportPicker(launch: () -> Unit) {
+        try {
+            launch()
+        } catch (_: ActivityNotFoundException) {
+            vm.vaultExportPickerUnavailable()
         }
     }
 
@@ -266,11 +284,13 @@ fun GiroCrabRoot(
     onExportBackup: (String) -> Unit = {},
     onRestoreBackup: () -> Unit = {},
     onImportFile: () -> Unit = {},
+    onExportVault: (ManagedVault) -> Unit = {},
     backupBusy: Boolean = false,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val visible by vm.visibleBookings.collectAsStateWithLifecycle()
     val fileImport by vm.fileImport.collectAsStateWithLifecycle()
+    val vaultManagement by vm.vaults.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<Booking?>(null) }
     // 4.8a: Händler-Historie der offenen Buchung kommt aus dem Kern; beim Schließen die Karte leeren.
     // `analyticsEpoch` steigt bei Tresorübernahme und nach jedem Bank-Schreibzugriff: eine automatisch
@@ -616,6 +636,11 @@ fun GiroCrabRoot(
                             onOpenSyncLog = { showSyncLog = true },
                             onSaveSetting = vm::setVaultSetting,
                             onRevealSetting = { key -> vm.revealSetting(key) },
+                            vaultManagement = vaultManagement,
+                            onLoadVaults = { vm.loadVaults() },
+                            onCreateVault = { name -> vm.createVault(name) },
+                            onDeleteVault = { vault -> vm.deleteVault(vault) },
+                            onExportVault = onExportVault,
                             merchantEnabled = state.merchantEnabled,
                             merchantBuiltin = state.merchantBuiltin,
                             merchantCustomNames = state.merchantCustomNames,

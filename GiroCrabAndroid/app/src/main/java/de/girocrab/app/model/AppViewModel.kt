@@ -7,6 +7,7 @@ import androidx.annotation.MainThread
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.ManagedVault
 import de.girocrab.app.security.CoreBuiltinMerchant
 import de.girocrab.app.security.CoreFileImportPreview
 import de.girocrab.app.security.CoreRecurringSeries
@@ -310,6 +311,18 @@ data class BackupUiState(
     val restoreFileName: String? = null,
 )
 
+/**
+ * Named vaults in the app-private vault directory (#1472). [activePath] is the file the open
+ * handle came from; that vault is never offered for deletion.
+ */
+data class VaultManagementState(
+    val vaults: List<ManagedVault> = emptyList(),
+    val activePath: String? = null,
+    val loading: Boolean = false,
+    val busy: Boolean = false,
+    val error: String? = null,
+)
+
 /** Zustand des Datei-Imports (CSV/XML/CAMT/MT940) für Vorschau und Ausführung. */
 data class FileImportUiState(
     val open: Boolean = false,
@@ -343,11 +356,15 @@ class AppViewModel(
     private val _fileImport = MutableStateFlow(FileImportUiState())
     val fileImport: StateFlow<FileImportUiState> = _fileImport.asStateFlow()
 
+    private val _vaults = MutableStateFlow(VaultManagementState())
+    val vaults: StateFlow<VaultManagementState> = _vaults.asStateFlow()
+
     private var pendingFileImportBytes: ByteArray? = null
     private var fileImportJob: Job? = null
 
     // Activity results can arrive after a rotation. Keep the password in memory until consumed.
     private var pendingExportPassword: String? = null
+    private var pendingExportVault: ManagedVault? = null
     private var awaitingRestoreDocument = false
     private var pendingRestoreFile: File? = null
 
@@ -356,6 +373,10 @@ class AppViewModel(
 
     /** Das Lesen der Tresor-Einstellungen (#1430); die Tests warten darauf wie auf [demoLoad]. */
     var settingsLoad: Job? = null
+        private set
+
+    /** Das Lesen der benannten Tresore (#1472); die Tests warten darauf wie auf [settingsLoad]. */
+    var vaultsLoad: Job? = null
         private set
 
     /** Das Lesen der Bankzugänge; die Tests warten darauf wie auf [demoLoad]. */
@@ -892,6 +913,11 @@ class AppViewModel(
                     selectedBookingIds = emptySet(),
                 )
             }
+            if (!discard) {
+                // Tresorverwaltung gehört zum vorherigen eigenen Tresor, nicht in die Demo.
+                pendingExportVault = null
+                _vaults.value = VaultManagementState()
+            }
         }
     }
 
@@ -983,6 +1009,186 @@ class AppViewModel(
             // Die Build-Eigenschaft hängt nicht am Tresor: gesperrt bleibt der Status, sonst
             // zeigen Einstellungen und Bank-Dialog nach dem Sperren eine falsche Warnung.
             _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData, fintsBuiltinAvailable = it.fintsBuiltinAvailable, selectedBookingIds = emptySet()) }
+        }
+    }
+
+    // ---- Tresorverwaltung (#1472) ----
+
+    private fun requireOpenVault(what: String): OwnVault? {
+        val vault = ownVault?.takeIf { _state.value.vaultState == VaultState.Own }
+        if (vault == null) {
+            _vaults.update { it.copy(loading = false, error = "$what: kein Tresor geöffnet.") }
+        }
+        return vault
+    }
+
+    /** Reads the named vaults in the open vault's directory; a failure stays visible in [vaults]. */
+    fun loadVaults(): Job? {
+        val vault = requireOpenVault("Tresorliste") ?: return null
+        if (_vaults.value.busy) return vaultsLoad
+        _vaults.update { it.copy(loading = true, error = null, activePath = vault.openVaultPath) }
+        val job = viewModelScope.launch(ioDispatcher) {
+            val listed: Result<List<ManagedVault>> = try {
+                Result.success<List<ManagedVault>>(vault.listVaults())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure<List<ManagedVault>>(e)
+            }
+            if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+            _vaults.update { s ->
+                listed.fold(
+                    onSuccess = { rows ->
+                        s.copy(vaults = rows, activePath = vault.openVaultPath, loading = false, error = null)
+                    },
+                    onFailure = { e -> s.copy(loading = false, error = errorText("Tresore lesen", e)) },
+                )
+            }
+        }
+        vaultsLoad = job
+        return job
+    }
+
+    /** Shared path for create/delete: run on IO, reload the list, and publish any failure. */
+    private fun runVaultAction(what: String, action: (OwnVault) -> String?): Job? {
+        val vault = requireOpenVault(what) ?: return null
+        if (_vaults.value.busy) {
+            _vaults.update { it.copy(error = "Es läuft bereits eine Tresor-Aktion.") }
+            return null
+        }
+        _vaults.update { it.copy(busy = true, error = null, activePath = vault.openVaultPath) }
+        return viewModelScope.launch(ioDispatcher) {
+            val outcome: Result<String?> = try {
+                Result.success<String?>(action(vault))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure<String?>(e)
+            }
+            val listed: Result<List<ManagedVault>> = try {
+                Result.success<List<ManagedVault>>(vault.listVaults())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure<List<ManagedVault>>(e)
+            }
+            if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+            val actionFailure = outcome.exceptionOrNull()
+            val listFailure = listed.exceptionOrNull()
+            _vaults.update { s ->
+                s.copy(
+                    vaults = listed.getOrNull() ?: s.vaults,
+                    activePath = vault.openVaultPath,
+                    busy = false,
+                    loading = false,
+                    error = when {
+                        actionFailure != null -> errorText(what, actionFailure)
+                        listFailure != null -> errorText("Tresorliste lesen", listFailure)
+                        else -> null
+                    },
+                )
+            }
+            val notice = outcome.getOrNull()
+            if (actionFailure == null && notice != null) {
+                val suffix = if (listFailure != null) " Die Liste konnte nicht neu geladen werden." else ""
+                _state.update { it.copy(notice = notice + suffix) }
+            }
+        }
+    }
+
+    /** Creates a named vault; the core owns name validation and duplicate detection. */
+    fun createVault(name: String): Job? = runVaultAction("Tresor anlegen") { vault ->
+        val created = vault.createVault(name)
+        "Tresor „${created.name}“ angelegt."
+    }
+
+    /** Deletes a named vault; the open vault itself is never deleted. */
+    fun deleteVault(vault: ManagedVault): Job? {
+        val active = _vaults.value.activePath ?: ownVault?.openVaultPath
+        if (active != null && sameVaultPath(vault.path, active)) {
+            _vaults.update { it.copy(error = "Der geöffnete Tresor kann nicht gelöscht werden.") }
+            return null
+        }
+        return runVaultAction("Tresor löschen") {
+            it.deleteVault(vault.id)
+            "Tresor „${vault.name}“ gelöscht."
+        }
+    }
+
+    private fun sameVaultPath(a: String, b: String): Boolean = runCatching {
+        File(a).canonicalFile == File(b).canonicalFile
+    }.getOrElse {
+        File(a).absolutePath == File(b).absolutePath
+    }
+
+    @MainThread
+    fun prepareVaultExport(vault: ManagedVault): String? {
+        val open = ownVault?.takeIf { _state.value.vaultState == VaultState.Own }
+        if (open == null) {
+            _vaults.update { it.copy(error = "Export: kein Tresor geöffnet.") }
+            return null
+        }
+        if (_vaults.value.busy) {
+            _vaults.update { it.copy(error = "Es läuft bereits eine Tresor-Aktion.") }
+            return null
+        }
+        if (!File(vault.path).isFile) {
+            _vaults.update { it.copy(error = "Tresordatei nicht gefunden: ${vault.path}") }
+            return null
+        }
+        pendingExportVault = vault
+        _vaults.update { it.copy(busy = true, error = null) }
+        return "${vault.name}.girocrab"
+    }
+
+    @MainThread
+    fun vaultExportPickerUnavailable() {
+        pendingExportVault = null
+        _vaults.update { it.copy(busy = false, error = "Die Dateiauswahl ist nicht verfügbar.") }
+    }
+
+    /** Copies the chosen `.girocrab` file to the SAF URI; cancelling leaves the vault untouched. */
+    @MainThread
+    fun finishVaultExport(uri: Uri?, app: Context): Job? {
+        val vault = pendingExportVault
+        pendingExportVault = null
+        if (vault == null) {
+            if (uri != null) {
+                _vaults.update { it.copy(busy = false, error = "Der Export wurde unterbrochen. Bitte erneut starten.") }
+            }
+            return null
+        }
+        if (uri == null) {
+            _vaults.update { it.copy(busy = false) }
+            return null
+        }
+        val open = ownVault
+        return viewModelScope.launch {
+            var problem: String? = null
+            try {
+                withContext(ioDispatcher) {
+                    // The open vault may still have committed frames in its WAL sidecar; only copy
+                    // after the core flushed them, otherwise the exported file would be stale.
+                    val active = open?.openVaultPath
+                    if (open != null && active != null && sameVaultPath(vault.path, active)) {
+                        open.checkpoint()
+                    }
+                    val source = File(vault.path)
+                    if (!source.isFile) error("Tresordatei wurde nicht gefunden.")
+                    app.contentResolver.openOutputStream(uri)?.use { output ->
+                        source.inputStream().use { input -> input.copyTo(output) }
+                    } ?: error("Zieldatei lässt sich nicht öffnen")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                problem = "Export nicht möglich (${e.javaClass.simpleName}: ${e.message})"
+            }
+            if (cleared) return@launch
+            _vaults.update { it.copy(busy = false, error = problem) }
+            if (problem == null && open === ownVault && _state.value.vaultState == VaultState.Own) {
+                _state.update { it.copy(notice = "Tresor „${vault.name}“ exportiert.") }
+            }
         }
     }
 
@@ -1403,6 +1609,8 @@ class AppViewModel(
             // Die Empfänger gehören zum geschlossenen Tresor (#2401) - nicht in den nächsten zeigen.
             // Dasselbe für wiederkehrende Zahlungen: ein anderer Tresor darf keine Serien erben.
             ++merchantHistoryGen
+            pendingExportVault = null
+            _vaults.value = VaultManagementState()
             _state.update {
                 it.copy(
                     knownRecipients = emptyList(),
@@ -1430,6 +1638,7 @@ class AppViewModel(
         cleared = true
         autoSyncStop()
         pendingExportPassword = null
+        pendingExportVault = null
         pendingRestoreFile?.delete()
         pendingRestoreFile = null
         retireTransfer()

@@ -99,6 +99,8 @@ import de.girocrab.app.model.Announcement
 import de.girocrab.app.model.AppViewModel
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.BankConnection
+import de.girocrab.app.model.VaultManagementState
+import de.girocrab.app.security.ManagedVault
 import de.girocrab.app.model.TanChoice
 import de.girocrab.app.model.TanMethod
 import de.girocrab.app.security.ChallengeKind
@@ -1063,6 +1065,12 @@ fun SettingsScreen(
     onOpenSyncLog: () -> Unit = {},
     onSaveSetting: (key: String, value: String) -> Unit = { _, _ -> },
     onRevealSetting: suspend (key: String) -> String = { "" },
+    /** Benannte Tresore im App-Ordner (#1472): laden, anlegen, löschen, als `.girocrab` exportieren. */
+    vaultManagement: VaultManagementState = VaultManagementState(),
+    onLoadVaults: () -> Unit = {},
+    onCreateVault: (String) -> Unit = {},
+    onDeleteVault: (ManagedVault) -> Unit = {},
+    onExportVault: (ManagedVault) -> Unit = {},
     /** Einstellungen › Händler: Mitgelieferte und eigene Händler, gelesen aus dem Kern. */
     merchantEnabled: Boolean = false,
     merchantBuiltin: List<CoreBuiltinMerchant> = emptyList(),
@@ -1083,10 +1091,14 @@ fun SettingsScreen(
         // auch wenn der Tab über eine Rotation hinweg offen bleibt.
         LaunchedEffect(settingsTab, state.vaultState) {
             if (settingsTab == 3) onLoadMerchants()
+            if (settingsTab == 5 && state.vaultState == VaultState.Own) onLoadVaults()
         }
 
 
         var bankToDelete by remember { mutableStateOf<BankConnection?>(null) }
+        var vaultToDelete by remember { mutableStateOf<ManagedVault?>(null) }
+        var showCreateVault by remember { mutableStateOf(false) }
+        var newVaultName by remember { mutableStateOf("") }
         var bankToEdit by remember { mutableStateOf<BankConnection?>(null) }
         var editName by remember { mutableStateOf("") }
         var editLogin by remember { mutableStateOf("") }
@@ -1097,7 +1109,7 @@ fun SettingsScreen(
         // Der Zustand liegt beim Aufrufer (MainActivity), damit ein Wechsel des Haupt-Tabs den
         // gewählten Einstellungen-Tab bewahrt (CodeRabbit-Review #3224).
         ScrollableTabRow(selectedTabIndex = settingsTab, edgePadding = 0.dp) {
-            listOf("Allgemein", "Darstellung", "Banken", "Händler", "Sicherheit").forEachIndexed { i, title ->
+            listOf("Allgemein", "Darstellung", "Banken", "Händler", "Sicherheit", "Tresore").forEachIndexed { i, title ->
                 Tab(selected = settingsTab == i, onClick = { onSettingsTab(i) }, text = { Text(title, maxLines = 1) })
             }
         }
@@ -1452,6 +1464,125 @@ fun SettingsScreen(
                 if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
             }
             }
+            5 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SettingsSection("Tresore") {
+                    Text(
+                        "Benannte Tresore liegen im App-Ordner und werden über den Kern verwaltet. Der geöffnete Tresor bleibt unverändert; „Exportieren“ kopiert eine .girocrab-Datei an einen selbst gewählten Ort.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Button(
+                        onClick = { newVaultName = ""; showCreateVault = true },
+                        enabled = state.vaultState == VaultState.Own && !state.demoActive && !vaultManagement.busy,
+                    ) { Text("Neuen Tresor anlegen") }
+                    vaultManagement.error?.let { message ->
+                        Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    if (vaultManagement.loading) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("Tresore werden gelesen …", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (vaultManagement.vaults.isEmpty() && !vaultManagement.loading) {
+                        Text("Noch keine benannten Tresore.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    vaultManagement.vaults.forEach { vault ->
+                        val active = vault.path == vaultManagement.activePath
+                        ListItem(
+                            headlineContent = { Text(vault.name) },
+                            supportingContent = {
+                                Text(
+                                    if (active) "Geöffneter Tresor" else "Tresordatei ${vault.path.substringAfterLast('/')}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            },
+                            trailingContent = {
+                                Column(horizontalAlignment = Alignment.End) {
+                                    TextButton(
+                                        onClick = { onExportVault(vault) },
+                                        enabled = state.vaultState == VaultState.Own && !state.demoActive && !vaultManagement.busy,
+                                    ) { Text("Exportieren") }
+                                    TextButton(
+                                        onClick = { vaultToDelete = vault },
+                                        enabled = !active && state.vaultState == VaultState.Own && !state.demoActive && !vaultManagement.busy,
+                                    ) { Text("Löschen") }
+                                }
+                            },
+                        )
+                    }
+                    if (state.demoActive || state.vaultState != VaultState.Own) {
+                        Text(
+                            "Die Tresorverwaltung braucht einen geöffneten eigenen Tresor; in der Demo ist sie nicht verfügbar.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showCreateVault) {
+            AlertDialog(
+                onDismissRequest = { if (!vaultManagement.busy) showCreateVault = false },
+                title = { Text("Neuen Tresor anlegen") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = newVaultName,
+                            onValueChange = { newVaultName = it },
+                            label = { Text("Name") },
+                            singleLine = true,
+                            enabled = !vaultManagement.busy,
+                            supportingText = {
+                                Text("Der Kern prüft den Namen und lehnt leere, zu lange oder doppelte Namen ab.")
+                            },
+                        )
+                        vaultManagement.error?.let { message ->
+                            Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onCreateVault(newVaultName.trim())
+                            showCreateVault = false
+                        },
+                        enabled = newVaultName.isNotBlank() && !vaultManagement.busy,
+                    ) { Text("Anlegen") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showCreateVault = false }, enabled = !vaultManagement.busy) {
+                        Text("Abbrechen")
+                    }
+                },
+            )
+        }
+
+        vaultToDelete?.let { pendingVault ->
+            AlertDialog(
+                onDismissRequest = { if (!vaultManagement.busy) vaultToDelete = null },
+                title = { Text("Tresor löschen?") },
+                text = {
+                    Text(
+                        "„${pendingVault.name}“ und seine Sidecar-Dateien werden aus dem App-Ordner gelöscht. " +
+                            "Das lässt sich nicht rückgängig machen.",
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onDeleteVault(pendingVault)
+                            vaultToDelete = null
+                        },
+                        enabled = !vaultManagement.busy,
+                    ) { Text("Löschen") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { vaultToDelete = null }, enabled = !vaultManagement.busy) {
+                        Text("Abbrechen")
+                    }
+                },
+            )
         }
 
         state.tanChoice?.let { choice ->
