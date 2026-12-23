@@ -283,4 +283,57 @@ final class ConnectionAutoSyncTests: XCTestCase {
                                                     warnings: [], hints: [])), connection: connection)
         XCTAssertFalse(AutoSync.scaBackOffActive(connectionID: id, defaults: AppDefaults.store, now: now))
     }
+
+    /// A locked Mac screen (#3641) holds the scheduled fetch back, so no bank sends an
+    /// approval nobody asked for; the unlock starts the schedule once more (one catch-up),
+    /// and a repeated unlock notice does not restart it again.
+    func testNoScheduledFetchWhileTheScreenIsLockedAndOneCatchUpAfterTheUnlock() throws {
+        let model = AppModel(options: LaunchOptions(arguments: [], environment: [:]))
+        model.bankingPolicy = BankingPolicy(publicKeys: [], store: MemoryBankingPolicyStore(),
+                                            fetcher: nil, bundled: nil, distribution: .developerID,
+                                            bundleVersion: "1")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let vault = try Vault.open(path: folder.appendingPathComponent("test.girocrab").path,
+                                   key: Data(repeating: 0x54, count: 32))
+        let id = try vault.addBankConnection(connector: .hanseaticBank, displayName: "", loginName: "demo")
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let attemptKey = AutoSync.attemptKey(id)
+        let oldAttempt = AppDefaults.store.object(forKey: attemptKey)
+        defer {
+            model.stopAutoSync()
+            model.releaseVaultState()
+            AppDefaults.store.set(oldAttempt, forKey: attemptKey)
+        }
+        model.useVault(vault, demo: true)
+        model.demoActive = false
+        XCTAssertTrue(model.setConnectionPin(id, "12345"))
+        XCTAssertTrue(model.setSyncSchedule(id, 2))
+        let missed = now.timeIntervalSince1970 - 3 * 3600
+        AppDefaults.store.set(missed, forKey: attemptKey)
+        model.startAutoSync()
+        let running = try XCTUnwrap(model.autoSyncTask)
+
+        // locked: the due fetch does not start and no attempt is recorded
+        model.screenLockChanged(locked: true)
+        XCTAssertEqual(model.autoSyncTask, running, "locking does not touch the schedule")
+        model.autoSyncTick(now: now)
+        XCTAssertNil(model.syncingConnectionID)
+        XCTAssertNil(model.quietSyncConnectionID)
+        XCTAssertEqual(AppDefaults.store.double(forKey: attemptKey), missed)
+
+        // unlocked: the schedule starts anew, a second unlock notice does not restart it
+        model.screenLockChanged(locked: false)
+        let restarted = try XCTUnwrap(model.autoSyncTask)
+        XCTAssertNotEqual(restarted, running)
+        model.screenLockChanged(locked: false)
+        XCTAssertEqual(model.autoSyncTask, restarted)
+
+        // its first tick catches the missed fetch up, once
+        model.autoSyncTick(now: now)
+        XCTAssertEqual(model.syncingConnectionID, id)
+        XCTAssertEqual(model.quietSyncConnectionID, id)
+        XCTAssertEqual(AppDefaults.store.double(forKey: attemptKey), now.timeIntervalSince1970)
+    }
 }

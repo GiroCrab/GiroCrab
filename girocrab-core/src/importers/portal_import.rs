@@ -1136,8 +1136,27 @@ fn to_fetch(
     holds: Vec<Parsed>,
     balance: Option<i64>,
 ) -> FetchResult {
-    let (mut account, transactions) = card_account(
+    fetch_into(
         &account_ref(kind, connection_id),
+        name,
+        kind,
+        parsed,
+        holds,
+        balance,
+    )
+}
+
+/// [`to_fetch`] into the account with `account_ref` (see [`stored_account_ref`]).
+fn fetch_into(
+    account_ref: &str,
+    name: &str,
+    kind: ConnectorKind,
+    parsed: Vec<Parsed>,
+    holds: Vec<Parsed>,
+    balance: Option<i64>,
+) -> FetchResult {
+    let (mut account, transactions) = card_account(
+        account_ref,
         name,
         "",
         parsed,
@@ -1232,6 +1251,39 @@ pub(crate) fn account_ref(kind: ConnectorKind, connection_id: i64) -> String {
         kind.as_str().replace(':', "-"),
         connection_id
     )
+}
+
+/// The `external_ref` of the login's portal account as stored. [`account_ref`] holds the
+/// local connection id, which differs on every device: an account created on another
+/// device keeps that device's id when the vault merge brings it here, and a sync here
+/// looking only for its own id would open a second account. Takes this device's own
+/// ref first, then the oldest account of the login with another device's ref, else the
+/// own ref for a new account. Card accounts (`<ref>-<card>`) are not the portal account;
+/// logins with several cards keep their own base (statements and keyed cards build on it).
+fn stored_account_ref(
+    conn: &rusqlite::Connection,
+    kind: ConnectorKind,
+    connection_id: i64,
+) -> Result<String, CoreError> {
+    let own = account_ref(kind, connection_id);
+    let prefix = own.trim_end_matches(|c: char| c.is_ascii_digit());
+    let mut q = conn.prepare(
+        "SELECT external_ref FROM accounts
+          WHERE connection_id = ?1 AND deleted_ms IS NULL AND substr(external_ref, 1, ?2) = ?3
+          ORDER BY external_ref = ?4 DESC, id",
+    )?;
+    let refs = q.query_map(
+        params![connection_id, prefix.len() as i64, prefix, own],
+        |r| r.get::<_, String>(0),
+    )?;
+    for r in refs {
+        let r = r?;
+        let id = &r[prefix.len()..];
+        if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) {
+            return Ok(r);
+        }
+    }
+    Ok(own)
 }
 
 /// Connector of a portal the app reads in its embedded browser (Edenred): a
@@ -2211,10 +2263,11 @@ impl Vault {
         connection_id: i64,
     ) -> Result<Option<i64>, CoreError> {
         let db = self.db()?;
+        let reference = stored_account_ref(&db, kind, connection_id)?;
         Ok(db
             .query_row(
                 "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2 AND deleted_ms IS NULL",
-                params![connection_id, account_ref(kind, connection_id)],
+                params![connection_id, reference],
                 |r| r.get(0),
             )
             .optional()?)
@@ -2306,8 +2359,9 @@ impl Vault {
                 message: tr("Keine Umsätze erkannt.").into(),
             });
         }
-        let mut fetch = to_fetch(connection_id, &name, kind, parsed, holds, balance);
-        credit.add_to(&mut fetch, &account_ref(kind, connection_id));
+        let reference = stored_account_ref(&*self.db()?, kind, connection_id)?;
+        let mut fetch = fetch_into(&reference, &name, kind, parsed, holds, balance);
+        credit.add_to(&mut fetch, &reference);
         let summary =
             store_fetch_with_portal_context(self, kind, connection_id, fetch, unkeyed_capture)?;
         if kind != ConnectorKind::AmazonVisa
@@ -2982,6 +3036,51 @@ mod tests {
             )
             .unwrap();
         assert_eq!((balance, kind.as_str()), (2500, "payment_service"));
+    }
+
+    /// The portal account came from another device through the vault merge: its ref
+    /// holds that device's connection id. A sync here keeps using it instead of
+    /// opening a second account (Edenred fetched on iPad, then on the Mac).
+    #[test]
+    fn a_portal_account_from_another_device_is_reused() {
+        let dir = crate::test_support::TempDir::new("girocrab-edenred-other-device");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![3u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::Edenred, String::new(), "Edenred".into())
+            .unwrap();
+        let capture = |cents: i64| {
+            format!(r#"{{"data":[{{"card_ref":"C1","wallets":[{{"total_balance":{cents}}}]}}]}}"#)
+        };
+        v.clone()
+            .import_portal_capture(conn, vec![capture(2500)], "[]".into())
+            .unwrap();
+        // the same account as the merge brings it from a device where the login has id 57
+        let other = account_ref(ConnectorKind::Edenred, conn + 57);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET external_ref = ?1 WHERE connection_id = ?2",
+                params![other, conn],
+            )
+            .unwrap();
+
+        v.clone()
+            .import_portal_capture(conn, vec![capture(3000)], "[]".into())
+            .unwrap();
+        let rows: Vec<(String, i64)> = v
+            .db()
+            .unwrap()
+            .prepare("SELECT external_ref, balance_cents FROM accounts WHERE deleted_ms IS NULL")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows, vec![(other, 3000)], "one account, updated in place");
     }
 
     #[test]
