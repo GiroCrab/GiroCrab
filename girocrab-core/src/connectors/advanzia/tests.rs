@@ -535,3 +535,19 @@ fn bank_picker_finds_the_supported_portal_without_claiming_all_mastercards() {
             .any(|bank| bank.connector == Some(ConnectorKind::Advanzia))
     );
 }
+
+/// The app keeps a browser data store and, if asked, the password under the profile
+/// of a login. A deleted login lists it for removal, as other portal logins do.
+#[test]
+fn deleted_login_lists_its_profile_for_removal() {
+    let (v, id, _dir) = setup();
+    let profile = v.advanzia_profile(id).unwrap().profile_id;
+    let listed = |v: &Vault| {
+        v.get_setting(crate::vault::accounts::PORTAL_STORES_REMOVED.into())
+            .unwrap()
+            .unwrap_or_default()
+    };
+    assert!(!listed(&v).contains(&profile));
+    v.delete_bank_connection(id).unwrap();
+    assert!(listed(&v).lines().any(|l| l == profile));
+}

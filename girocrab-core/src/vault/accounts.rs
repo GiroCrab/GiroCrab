@@ -184,6 +184,17 @@ impl Vault {
     /// Removes the device-local settings of deleted login `connection_id`: stored
     /// PIN, RAH-10 keys, portal cookies, its Enable Banking application, document
     /// settings and the account choice. Runs for local deletes and for deletions a merge brings in.
+    /// Puts the identifier of a deleted login's browser data store on the list of
+    /// stores the app still has to remove (with what it keeps under that identifier).
+    pub(crate) fn list_removed_store(db: &Connection, store: &str) -> Result<(), CoreError> {
+        let mut removed = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
+        if !removed.lines().any(|l| l == store) {
+            removed.push('\n');
+            removed.push_str(store);
+        }
+        Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &removed)
+    }
+
     pub(crate) fn purge_connection_secrets(
         db: &Connection,
         connection_id: i64,
@@ -206,12 +217,7 @@ impl Vault {
         // moves to the list of stores the app still has to remove
         let store_key = format!("web.portal_store.{connection_id}");
         if let Some(store) = Self::setting_inner(db, &store_key)? {
-            let mut removed = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
-            if !removed.lines().any(|l| l == store) {
-                removed.push('\n');
-                removed.push_str(&store);
-            }
-            Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &removed)?;
+            Self::list_removed_store(db, &store)?;
             db.execute("DELETE FROM settings WHERE key = ?1", [store_key])?;
         }
         // stored secrets of this connection (PIN, portal user name `pin.conn.<id>.login`);

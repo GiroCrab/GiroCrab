@@ -121,6 +121,27 @@ struct State {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     import_aliases: HashMap<String, String>,
 }
+/// Before a deleted login loses its state: its profile names the browser data store
+/// and the stored password the app keeps for it, so it goes on the list of stores
+/// the app removes.
+pub(crate) fn list_profile_for_removal(db: &Connection, id: i64) -> CoreResult<()> {
+    let raw: Option<SecretJson> = db
+        .query_row(
+            "SELECT state_json FROM bank_connections WHERE id=?1 AND connector='advanzia'",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let profile = raw
+        .and_then(|raw| raw.decode::<State>().ok())
+        .map(|state| state.profile_id)
+        .unwrap_or_default();
+    if profile.is_empty() {
+        return Ok(());
+    }
+    Vault::list_removed_store(db, &profile)
+}
+
 fn connection(db: &Connection, id: i64) -> CoreResult<(String, State)> {
     let row: Option<(String, String, SecretJson)> = db.query_row(
         "SELECT connector,display_name,state_json FROM bank_connections WHERE id=?1 AND deleted_ms IS NULL",

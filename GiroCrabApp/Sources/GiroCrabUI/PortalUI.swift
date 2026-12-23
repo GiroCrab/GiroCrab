@@ -324,7 +324,8 @@ extension AppModel {
         } while Self.portalCleanupAgain
     }
 
-    /// Removes the stores of deleted logins and takes them off the list. A store WebKit
+    /// Removes the stores of deleted logins (and a password kept with one) and takes
+    /// them off the list. A store WebKit
     /// still uses, and identifiers listed meanwhile, stay for the next time (after a
     /// deletion and when a vault opens).
     private func removeListedPortalStores() async {
@@ -332,7 +333,13 @@ extension AppModel {
         guard let listed = try? await vaultOffMain({ try $0.getSetting(key: key) }), let listed else { return }
         var done: [String] = []
         for id in listed.split(whereSeparator: \.isNewline).map(String.init) {
-            if let uuid = UUID(uuidString: id), !(await removePortalDataStore(uuid)) { continue }
+            if let uuid = UUID(uuidString: id) {
+                // An Advanzia login keeps its password in the keychain under the same
+                // identifier; for any other login there is none to delete. Unit tests
+                // never touch the user's keychain.
+                guard AppModel.runningUnitTests || (try? AdvanziaLocalSecrets.delete(id)) != nil else { continue }
+                if !(await removePortalDataStore(uuid)) { continue }
+            }
             done.append(id)
         }
         guard !done.isEmpty else { return }
