@@ -1381,6 +1381,7 @@ private fun StandingOrderSheet(
     val accounts = standingOrderAccounts(state)
     val masked = state.privacyMode
     var accountId by remember(initial) { mutableStateOf(initial?.accountId ?: accounts.firstOrNull()?.id) }
+    LaunchedEffect(accounts) { if (accountId == null) accountId = accounts.firstOrNull()?.id }
     var recipient by remember(initial) { mutableStateOf(initial?.recipient.orEmpty()) }
     var iban by remember(initial) { mutableStateOf(initial?.iban?.let(::formatIban).orEmpty()) }
     var bic by remember(initial) { mutableStateOf(initial?.bic.orEmpty()) }

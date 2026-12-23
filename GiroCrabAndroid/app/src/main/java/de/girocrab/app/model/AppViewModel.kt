@@ -2442,7 +2442,7 @@ class AppViewModel(
                 return@launch
             }
             outcome.fold(
-                onSuccess = { rows -> _state.update { it.copy(transferTemplates = rows, error = null) } },
+                onSuccess = { rows -> _state.update { it.copy(transferTemplates = rows) } },
                 onFailure = { e -> _state.update { it.copy(error = errorText("Vorlagen lesen", e)) } },
             )
         }

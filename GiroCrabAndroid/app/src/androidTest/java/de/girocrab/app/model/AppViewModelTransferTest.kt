@@ -826,7 +826,7 @@ class AppViewModelTransferTest {
     private fun awaitTemplates(vm: AppViewModel, timeoutMs: Long = 5_000) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            if (vm.lastTemplates?.isCompleted != false) return
+            if (vm.lastTemplates?.isCompleted == true) return
             Thread.sleep(10)
         }
         throw AssertionError("the template read did not finish within $timeoutMs ms")
