@@ -196,6 +196,9 @@ class AppViewModelMerchantDomainLogoTest {
     fun aFailedDomainWriteShowsTheErrorAndLeavesTheBookingUntouched() {
         val vault = RecordingVault(domainFailure = IllegalStateException("Kern nicht erreichbar"))
         val before = booking()
+        // Der Kern-Snapshot bleibt nach dem fehlgeschlagenen Schreiben unverändert; der
+        // Reload nach Teilschreiben darf die Buchung nicht aus dem State verlieren.
+        vault.snapshotAfterWrite = VaultSnapshot(bookings = listOf(before))
         val vm = AppViewModel()
         vm.adoptOwnVault(VaultSnapshot(bookings = listOf(before)), vault)
 
