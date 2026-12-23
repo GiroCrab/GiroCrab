@@ -1507,6 +1507,47 @@ impl Vault {
         }
         Ok(out)
     }
+
+    /// Daily sum of the values of the given items (empty `item_ids` = all items), oldest
+    /// first, up to today. Same `days` semantics as `balance_history`: `days` days ending
+    /// today, `0` = from the earliest purchase date among the items. An item adds 0 before
+    /// its purchase and after a full sale. Unknown ids are ignored; empty when no item.
+    pub fn asset_items_history(
+        &self,
+        item_ids: Vec<i64>,
+        days: u32,
+    ) -> Result<Vec<DailyBalance>, CoreError> {
+        let db = self.db()?;
+        let prices = Prices::load(&db)?;
+        let mut items = load_items(&db, None, None)?;
+        if !item_ids.is_empty() {
+            items.retain(|i| item_ids.contains(&i.id));
+        }
+        let end = today();
+        let Some(first) = items
+            .iter()
+            .map(|i| parse_iso(&i.purchase_date).unwrap_or(end).min(end))
+            .min()
+        else {
+            return Ok(vec![]);
+        };
+        let mut day = if days == 0 {
+            first
+        } else {
+            end - crate::dates::days(i64::from(days) - 1)
+        };
+        let mut out = Vec::new();
+        while day <= end {
+            let key = iso(day);
+            out.push(DailyBalance {
+                balance_cents: items.iter().map(|i| i.value_at(&key, &prices)).sum(),
+                date: key,
+            });
+            let Ok(next) = day.tomorrow() else { break };
+            day = next;
+        }
+        Ok(out)
+    }
 }
 
 #[uniffi::export(async_runtime = "tokio")]

@@ -912,3 +912,59 @@ fn tangible_account_without_items_stays_zero_in_balance_and_history() {
         vec![0; 5]
     );
 }
+
+#[test]
+fn items_history_sums_items_with_interpolation_and_respects_days() {
+    let (v, _) = temp_vault();
+    let acc = v.create_tangible_account("Sach".into()).unwrap();
+    assert!(v.asset_items_history(vec![], 0).unwrap().is_empty());
+    // manual item bought 4 days ago: 1000 EUR, 1400 EUR today (linear)
+    let a = v
+        .save_asset_item(
+            acc,
+            None,
+            manual("A", &days_ago(4), 1_000_00, AssetInterpolation::Linear),
+        )
+        .unwrap();
+    v.set_asset_value(a, days_ago(0), 1_400_00).unwrap();
+    // second item bought 2 days ago, flat 500 EUR
+    let b = v
+        .save_asset_item(
+            acc,
+            None,
+            manual("B", &days_ago(2), 500_00, AssetInterpolation::Step),
+        )
+        .unwrap();
+
+    let all = v.asset_items_history(vec![], 0).unwrap();
+    let cents: Vec<i64> = all.iter().map(|p| p.balance_cents).collect();
+    assert_eq!(all[0].date, days_ago(4));
+    assert_eq!(
+        cents,
+        vec![1_000_00, 1_100_00, 1_700_00, 1_800_00, 1_900_00]
+    );
+    let last3 = v.asset_items_history(vec![], 3).unwrap();
+    assert_eq!(last3.len(), 3);
+    assert_eq!(last3[0].date, days_ago(2));
+    let only_b = v.asset_items_history(vec![b, 9999], 0).unwrap();
+    assert_eq!(only_b.len(), 3);
+    assert_eq!(only_b[0].balance_cents, 500_00);
+    // days longer than the item: days before the purchase are 0
+    let long = v.asset_items_history(vec![b], 5).unwrap();
+    assert_eq!(long.len(), 5);
+    assert_eq!(long[0].balance_cents, 0);
+    assert_eq!(long[2].balance_cents, 500_00);
+
+    // wealth_history: empty id lists mean none; items land in tangibles
+    assert!(
+        v.wealth_history(vec![], vec![], vec![], vec![], 5)
+            .unwrap()
+            .is_empty()
+    );
+    let w = v
+        .wealth_history(vec![], vec![], vec![a, b], vec![], 5)
+        .unwrap();
+    assert_eq!(w.len(), 5);
+    assert_eq!(w[4].tangibles_cents, 1_900_00);
+    assert_eq!((w[4].cash_cents, w[4].liabilities_cents), (0, 0));
+}

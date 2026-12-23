@@ -1231,6 +1231,18 @@ pub struct DepotValuePoint {
     pub coverage_changed: bool,
 }
 
+/// One day of the total wealth history (`Vault::wealth_history`), split by asset class.
+/// `liabilities_cents` is <= 0 (debt as a negative amount).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct WealthHistoryPoint {
+    pub date: String,
+    pub cash_cents: i64,
+    pub securities_cents: i64,
+    pub tangibles_cents: i64,
+    pub liabilities_cents: i64,
+}
+
 /// An amount in one currency: what a category holds in currencies other than EUR (#1049).
 #[derive(Debug, Clone, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
