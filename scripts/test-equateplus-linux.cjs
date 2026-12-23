@@ -90,8 +90,7 @@ test('the hook stays out of foreign hosts', async () => {
 });
 
 test('a failed fetch names the reason of the core or a fixed cause, never raw text', () => {
-  const functions = ['httpStatus', 'importNotice', 'portalNotice']
-    .map(name => qml.match(new RegExp(`\\n    function ${name}\\([\\s\\S]*?\\n    }`))[0]).join('\n');
+  const functions = qml.match(/\n    function (?:httpStatus|importNotice|portalNotice)\([\s\S]*?\n    }/g).join('');
   const flow = vm.runInNewContext(functions + '\n({importNotice, portalNotice})', {qsTr: text => text});
   assert.equal(flow.importNotice({kind: 'Bank', code: 'EQUATEPLUS_PRICE_MISSING', message: 'Testgrund'}), 'Testgrund');
   assert(!flow.importNotice({kind: '', message: 'geheim'}).includes('geheim'));
