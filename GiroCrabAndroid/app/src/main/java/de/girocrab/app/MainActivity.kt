@@ -483,7 +483,19 @@ fun GiroCrabRoot(
                             onClearSelection = vm::clearSelection,
                             onApplySuggestion = vm::setCategory,
                             onClearScope = vm::selectAll,
-                            onBackToAccounts = { if (!popTab()) tab = MainTab.Accounts },
+                            onBackToAccounts = {
+                                var hist = tabHistory
+                                var cur = tab
+                                var dest: MainTab? = null
+                                while (dest == null) {
+                                    val popped = TabBackStack.pop(hist, cur) ?: break
+                                    hist = popped.second
+                                    cur = popped.first
+                                    if (cur == MainTab.Accounts) dest = cur
+                                }
+                                tab = dest ?: MainTab.Accounts
+                                tabHistory = hist
+                            },
                         )
                         MainTab.Accounts -> Column(Modifier.fillMaxSize()) {
                           // Das Abruf-Ergebnis steht als eigene, benannte Karte oben — nicht
