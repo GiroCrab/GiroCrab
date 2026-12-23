@@ -95,7 +95,8 @@ const AMOUNT_DAYS_SQL: &str = "SELECT amount_cents, julianday(booking_date), id 
 
 /// Of a JSON list of id pairs, those on two own accounts with the same currency (#3510). A loan
 /// account's bookings mirror the instalments; those follow their own category.
-/// As in `pairs_sql`, a payment-service leg next to a purchase of the same amount only funds it.
+/// Third column: a payment-service leg next to a purchase of the same amount only funds it, no
+/// transfer (as in `pairs_sql`).
 fn counter_sql() -> String {
     let funds_purchase = |leg: &str, account: &str| {
         format!(
@@ -106,14 +107,13 @@ fn counter_sql() -> String {
         )
     };
     format!(
-        "SELECT p.id, b.id FROM json_each(?1) pair
+        "SELECT p.id, b.id, {} OR {} FROM json_each(?1) pair
          CROSS JOIN transactions p ON p.id = json_extract(pair.value, '$[0]')
          CROSS JOIN transactions b ON b.id = json_extract(pair.value, '$[1]')
          JOIN accounts pa ON pa.id = p.account_id AND pa.deleted_ms IS NULL AND pa.kind != 'loan'
          JOIN accounts ba ON ba.id = b.account_id AND ba.deleted_ms IS NULL AND ba.kind != 'loan'
          WHERE p.deleted_ms IS NULL AND b.deleted_ms IS NULL
-           AND b.account_id != p.account_id AND b.currency = p.currency
-           AND NOT {} AND NOT {}",
+           AND b.account_id != p.account_id AND b.currency = p.currency",
         funds_purchase("p", "pa"),
         funds_purchase("b", "ba"),
     )
@@ -253,10 +253,11 @@ impl Vault {
 
     /// The possible counter bookings (`counter_sql`) of `ids`, and those of the counter bookings
     /// found: whether one is the only choice depends on its own candidates too.
+    /// `(leg, counter leg, only funds a purchase)`.
     pub(super) fn counter_candidates(
         db: &rusqlite::Connection,
         ids: &HashSet<i64>,
-    ) -> Result<Vec<(i64, i64)>, CoreError> {
+    ) -> Result<Vec<(i64, i64, bool)>, CoreError> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -273,7 +274,7 @@ impl Vault {
         let rows = db
             .prepare(&counter_sql())?
             .query_map([serde_json::to_string(&pairs)?], |r| {
-                Ok((r.get(0)?, r.get(1)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })?
             .collect::<Result<_, _>>()?;
         Ok(rows)

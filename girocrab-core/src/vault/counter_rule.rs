@@ -6,7 +6,7 @@
 //! The rules before it are asked for both sides first, so the order in which bookings are read
 //! does not matter. If the other side has a non-neutral category, nothing is assigned, and an
 //! earlier assignment of the rule is given back (ADR 0003); so it is when a later booking makes
-//! the counter booking ambiguous.
+//! the counter booking ambiguous or turns out to be the purchase it funds.
 
 use std::collections::{HashMap, HashSet};
 
@@ -49,8 +49,11 @@ enum Side {
 struct Leg {
     row: RuleRow,
     side: Side,
-    /// The category is this rule's own from an earlier run: no evidence for itself.
+    /// The category is this rule's own from an earlier run.
     own_earlier: bool,
+    /// So it is, or that of a counter-booking rule further down: a full run would ask this rule
+    /// first, so the category is neither evidence nor one to take over.
+    derived: bool,
     /// Counterparty and own account, normalised.
     counterparty_iban: String,
     account_iban: String,
@@ -187,14 +190,21 @@ fn counter_hits(
     let ids: HashSet<i64> = in_scope.keys().copied().collect();
 
     let mut counter = Pairs::default();
-    for (a, b) in Vault::counter_candidates(conn, &ids)? {
-        counter.add(a, b, false);
+    // both legs of a purchase the bank funds: no transfer, but an earlier run may have seen one
+    let mut funding = HashSet::new();
+    for (a, b, funds_purchase) in Vault::counter_candidates(conn, &ids)? {
+        if funds_purchase {
+            funding.extend([a, b]);
+        } else {
+            counter.add(a, b, false);
+        }
     }
     let services = Pairs::with(Vault::service_candidates(conn, true)?);
     let cards = Pairs::with(Vault::card_candidates(conn, true)?);
     let mut kinds = [counter, services, cards];
 
     let mut needed: HashSet<i64> = kinds.iter().flat_map(|p| p.of.keys().copied()).collect();
+    needed.extend(&funding);
     needed.extend(
         in_scope
             .iter()
@@ -209,6 +219,11 @@ fn counter_hits(
             .find(|r| r.matches(&input))
             .map(|r| r.category_for(&input))
     };
+    let from_here: HashSet<i64> = set.rules()[index..]
+        .iter()
+        .filter(|r| r.rule.match_kind == MatchKind::CounterBooking)
+        .map(|r| r.rule.id)
+        .collect();
     let mut legs = HashMap::new();
     for (row, split, archived) in load_rows(conn, &needed)? {
         let own_earlier = scope.only_uncategorised && row.rule_id == Some(rule.rule.id);
@@ -227,6 +242,8 @@ fn counter_hits(
         let leg = Leg {
             side,
             own_earlier,
+            derived: scope.only_uncategorised
+                && row.rule_id.is_some_and(|id| from_here.contains(&id)),
             counterparty_iban: normalize_iban(&row.counterparty_iban),
             account_iban: normalize_iban(&row.account_iban),
             row,
@@ -249,12 +266,18 @@ fn counter_hits(
             has_candidates && kinds.iter().all(|p| p.eligible(id, &legs).next().is_none());
         if let (Some(category), true) = (leg.row.category_id, leg.own_earlier) {
             // without any candidate (its account was removed) the assignment stays
-            let unclear =
-                has_candidates && transfer_category(rule, leg, &kinds, &legs, &own_ibans).is_none();
-            if blocked || unclear {
-                released.insert(id);
+            let now = if blocked {
+                None
+            } else if has_candidates || funding.contains(&id) {
+                transfer_category(rule, leg, &kinds, &legs, &own_ibans)
             } else {
-                hits.insert(id, category);
+                Some(category)
+            };
+            if let Some(now) = now {
+                hits.insert(id, now);
+            }
+            if now != Some(category) {
+                released.insert(id);
             }
             continue;
         }
@@ -284,16 +307,24 @@ fn transfer_category(
     let id = leg.row.id;
     let evident = |l: &Leg| {
         own_ibans.contains(&l.counterparty_iban)
-            || (matches!(l.side, Side::Neutral(_)) && !l.own_earlier)
+            || (matches!(l.side, Side::Neutral(_)) && !l.derived)
             || rule.has_transfer_words(&l.row.input())
     };
-    let partner = kinds.iter().find_map(|pairs| {
-        let other = pairs.partner(id, legs)?;
-        let proven = pairs.proven.contains(&(id.min(other), id.max(other)));
-        (proven || evident(leg) || evident(&legs[&other])).then_some(&legs[&other])
-    });
-    match partner.map(|p| p.side) {
-        Some(Side::Neutral(category)) => Some(category),
+    // evidence counts for the general pairs only: the others have conditions of their own
+    let [counter, services, cards] = kinds;
+    let partner = [(counter, true), (services, false), (cards, false)]
+        .into_iter()
+        .find_map(|(pairs, general)| {
+            let other = pairs.partner(id, legs)?;
+            let proven = pairs.proven.contains(&(id.min(other), id.max(other)));
+            (proven || general && (evident(leg) || evident(&legs[&other]))).then_some(&legs[&other])
+        });
+    match partner {
+        Some(Leg {
+            side: Side::Neutral(category),
+            derived: false,
+            ..
+        }) => Some(*category),
         Some(_) => Some(rule.rule.category_id),
         None => own_ibans
             .contains(&leg.counterparty_iban)

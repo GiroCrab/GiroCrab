@@ -542,3 +542,87 @@ fn the_smallest_amount_is_skipped() {
     assert!(f.v.preview_rule(rule, 10).unwrap().is_empty());
     assert_eq!([f.cat(one), f.cat(two)], [None; 2]);
 }
+
+/// Another neutral category chosen by hand on one side: the other follows on a fetch, and
+/// goes back to the rule's once that choice is taken back.
+#[test]
+fn follows_a_changed_neutral_category() {
+    let f = fx();
+    let out = f.add(f.giro, 2, -50_00, "Umbuchung", "");
+    let back = f.add(f.savings, 3, 50_00, "", "");
+    f.run();
+    assert_eq!(f.cat(back), Some(f.transfers));
+    f.set_manual(out, f.paypal_transfers);
+    f.run();
+    assert_eq!([f.cat(out), f.cat(back)], [Some(f.paypal_transfers); 2]);
+    f.v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET category_id = NULL, category_source = 'none' WHERE id = ?1",
+            [out],
+        )
+        .unwrap();
+    f.run();
+    assert_eq!([f.cat(out), f.cat(back)], [Some(f.transfers); 2]);
+}
+
+/// The purchase the bank funds arrives after the pair was assigned.
+#[test]
+fn a_later_purchase_releases_its_funding() {
+    let f = fx();
+    let funding = f.add(f.giro, 22, -30_00, "PayPal", "");
+    let top_up = f.add(f.paypal, 22, 30_00, "Bankgutschrift", "");
+    f.run();
+    assert_eq!([f.cat(funding), f.cat(top_up)], [Some(f.transfers); 2]);
+    let shop = f.add(f.paypal, 23, -30_00, "Bestellung", "");
+    f.run();
+    assert_eq!([f.cat(funding), f.cat(top_up), f.cat(shop)], [None; 3]);
+}
+
+/// Card pairs may lie seven days apart, but only with the wording of a settlement.
+#[test]
+fn a_distant_card_pair_needs_settlement_wording() {
+    let f = fx();
+    let credit = f.add(f.card, 10, 45_90, "Erstattung", "");
+    let debit = f.add(f.giro, 16, -45_90, "Umbuchung", "");
+    f.run();
+    assert_eq!([f.cat(credit), f.cat(debit)], [None; 2]);
+}
+
+/// A rule of this kind for one account, before the general one: both sides get its category,
+/// whichever booking arrives first.
+#[test]
+fn a_special_rule_decides_for_both_sides_in_any_order() {
+    for order in ["together", "out first", "back first"] {
+        let f = fx();
+        {
+            let db = f.v.db().unwrap();
+            let special = insert_rule(&db, "counter_booking", "umbuchung", f.paypal_transfers, 1);
+            db.execute(
+                "UPDATE rules SET account_id = ?1 WHERE id = ?2",
+                [f.savings, special],
+            )
+            .unwrap();
+            crate::rules::store_rule_accounts(&db, special, &[f.savings]).unwrap();
+        }
+        let send = || f.add(f.giro, 2, -500_00, "Umbuchung", SAVINGS);
+        let receive = || f.add(f.savings, 2, 500_00, "", GIRO);
+        let (out, back) = match order {
+            "out first" => {
+                let out = send();
+                f.run();
+                assert_eq!(f.cat(out), Some(f.transfers));
+                (out, receive())
+            }
+            "back first" => {
+                let back = receive();
+                f.run();
+                (send(), back)
+            }
+            _ => (send(), receive()),
+        };
+        f.run();
+        let got = [f.cat(out), f.cat(back)];
+        assert_eq!(got, [Some(f.paypal_transfers); 2], "{order}");
+    }
+}

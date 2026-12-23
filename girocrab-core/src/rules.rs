@@ -274,7 +274,7 @@ fn expr_input<'a>(t: &RuleInput<'a>) -> ExprInput<'a> {
 
 pub struct RuleSet {
     rules: Vec<CompiledRule>,
-    /// Bookings a counter-booking rule categorised before and has to give back.
+    /// Bookings a counter-booking rule categorised before and has to give back or change.
     released: HashSet<i64>,
 }
 
