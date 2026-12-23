@@ -30,6 +30,7 @@ pub struct VaultEntry {
 
 /// [`VaultEntry`] as the FFI front ends see it: no `PathBuf` crosses the boundary.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct VaultInfo {
     /// Stable identifier: the file name without the extension.
     pub id: String,
