@@ -1257,6 +1257,11 @@ class AppViewModel(
         val job = viewModelScope.launch {
             try {
                 val name = withContext(ioDispatcher) {
+                    // A cancelled predecessor can resume late; never let it sweep away the
+                    // replacement job's staged file.
+                    if (!isActive || stageGen != mergeStageGen) {
+                        throw CancellationException("Zusammenführen abgebrochen")
+                    }
                     // A killed process can leave an encrypted staged copy behind; no live
                     // staging or merge can be using one at this point.
                     app.cacheDir.listFiles()?.forEach {
@@ -1347,7 +1352,9 @@ class AppViewModel(
             _merge.update { it.copy(error = "Kein Tresor geöffnet — Zusammenführen nicht möglich.") }
             return
         }
-        _merge.update { it.copy(busy = true, error = null, keyNeeded = false) }
+        _merge.update {
+            it.copy(busy = true, error = null, keyNeeded = it.keyNeeded && remoteKey != null)
+        }
         mergeJob = viewModelScope.launch {
             try {
                 writeLock.withLock {
@@ -3529,11 +3536,22 @@ class AppViewModel(
         val center = announcementCenter ?: return
         publishAnnouncements()
         if (!center.enabled) return
-        announcementsLoad = viewModelScope.launch {
-            val changed = withContext(ioDispatcher) { center.refresh() }
-            if (changed) publishAnnouncements()
-        }
+        announcementsLoad = launchAnnouncementsRefresh(center)
     }
+
+    /**
+     * A blocking `center.refresh()` cannot be interrupted by cancelling its coroutine. Publish
+     * once it returns (even after cancellation), reading the current enabled/feed state, so a
+     * quick off/on toggle cannot leave the banner stale.
+     */
+    private fun launchAnnouncementsRefresh(center: AnnouncementCenter): Job =
+        viewModelScope.launch {
+            try {
+                withContext(ioDispatcher) { center.refresh() }
+            } finally {
+                if (!cleared) publishAnnouncements()
+            }
+        }
 
     /** Wendet die aktuelle Systemsprache auf die sichtbaren Mitteilungen an (Konfigurationswechsel). */
     fun refreshAnnouncements() = publishAnnouncements()
@@ -3554,15 +3572,13 @@ class AppViewModel(
     fun setAnnouncementsEnabled(enabled: Boolean) {
         val center = announcementCenter ?: return
         // Cancel a previous fetch before replacing it (or when disabling), so a superseded
-        // refresh cannot publish after the later toggle.
+        // refresh cannot publish after the later toggle. Its blocking refresh still finishes
+        // and publishes in launchAnnouncementsRefresh, so the replacement never loses adoption.
         announcementsLoad?.cancel()
         center.enabled = enabled
         publishAnnouncements()
         if (enabled) {
-            announcementsLoad = viewModelScope.launch {
-                val changed = withContext(ioDispatcher) { center.refresh() }
-                if (changed) publishAnnouncements()
-            }
+            announcementsLoad = launchAnnouncementsRefresh(center)
         } else {
             announcementsLoad = null
         }

@@ -72,6 +72,17 @@ class AnnouncementsTest {
     }
 
     @Test
+    fun missingOrNonNumericSequenceIsRejected() {
+        assertNull(parseAnnouncementFeed("""{"schema":1,"announcements":[]}""".toByteArray()))
+        assertNull(parseAnnouncementFeed("""{"schema":1,"sequence":null,"announcements":[]}""".toByteArray()))
+        assertNull(parseAnnouncementFeed("""{"schema":1,"sequence":"7","announcements":[]}""".toByteArray()))
+        assertNull(parseAnnouncementFeed("""{"schema":1,"sequence":"seven","announcements":[]}""".toByteArray()))
+        assertNull(parseAnnouncementFeed("""{"schema":1,"sequence":-1,"announcements":[]}""".toByteArray()))
+        assertNull(parseAnnouncementFeed("""{"schema":1,"sequence":1.5,"announcements":[]}""".toByteArray()))
+        assertEquals(0L, parseAnnouncementFeed("""{"schema":1,"sequence":0,"announcements":[]}""".toByteArray())!!.sequence)
+    }
+
+    @Test
     fun applicabilityChecksDatesDistributionAndVersionsInclusively() {
         val feed = parseAnnouncementFeed(json)!!
         val day = LocalDate.parse("2026-12-23")

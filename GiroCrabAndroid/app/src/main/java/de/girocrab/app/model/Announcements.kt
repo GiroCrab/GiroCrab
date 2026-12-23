@@ -163,7 +163,14 @@ data class FeedEntry(
 fun parseAnnouncementFeed(raw: ByteArray): Feed? = runCatching {
     val root = JSONObject(String(raw, Charsets.UTF_8))
     if (root.optInt("schema", -1) != 1) return null
-    val sequence = root.optLong("sequence", 0L)
+    // Sequence is a required non-negative integer (schema 1). Missing, null, non-numeric or
+    // fractional values fail closed instead of defaulting to 0 and entering the high-water mark.
+    val sequence = when (val value = root.opt("sequence")) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> return null
+    }
+    if (sequence < 0L) return null
     val arr = root.getJSONArray("announcements")
     val entries = mutableListOf<FeedEntry>()
     for (i in 0 until arr.length()) {
