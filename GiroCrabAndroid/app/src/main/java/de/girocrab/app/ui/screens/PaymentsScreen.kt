@@ -249,6 +249,22 @@ fun isValidIban(raw: String): Boolean {
 
 fun formatIban(raw: String) = raw.filter { !it.isWhitespace() }.uppercase(Locale.ROOT).chunked(4).joinToString(" ")
 
+private const val PURPOSE_MAX_CHARS = 140
+private const val PURPOSE_MAX_LINES = 4
+
+/**
+ * Applies the transfer purpose rules to an edit: at most four lines, overflow lines joined with
+ * spaces (including empty lines), and at most [PURPOSE_MAX_CHARS] characters. An edit that would
+ * grow past the limit is rejected instead of trimming existing text at the end.
+ */
+fun editPurpose(current: String, typed: String): String {
+    val lines = typed.lines()
+    val normalized = if (lines.size > PURPOSE_MAX_LINES) {
+        (lines.take(PURPOSE_MAX_LINES - 1) + lines.drop(PURPOSE_MAX_LINES - 1).joinToString(" ")).joinToString("\n")
+    } else typed
+    return if (normalized.length <= PURPOSE_MAX_CHARS) normalized else current
+}
+
 /**
  * Parses an amount like "12,50", "12.50" or "1.250,00" into cents; null if invalid or ≤ 0.
  * Separators follow the core's `parse_cents` (money.rs): with both `.` and `,` the last one is the
@@ -974,12 +990,10 @@ private fun TransferSheet(
             )
             OutlinedTextField(
                 purpose,
-                { typed ->
-                    val l = typed.lines()
-                    purpose = (if (l.size > 4) (l.take(3) + l.drop(3).joinToString(" ")).joinToString("\n") else typed).take(140)
-                },
+                { typed -> purpose = editPurpose(purpose, typed) },
                 label = { Text("Verwendungszweck") }, modifier = Modifier.fillMaxWidth().onPreviewKeyEvent(tabMovesFocus),
-                minLines = 4, maxLines = 4, supportingText = { Text("${purpose.length}/140") },
+                minLines = PURPOSE_MAX_LINES, maxLines = PURPOSE_MAX_LINES,
+                supportingText = { Text("${purpose.length}/$PURPOSE_MAX_CHARS") },
             )
 
             Row(verticalAlignment = Alignment.CenterVertically) {
