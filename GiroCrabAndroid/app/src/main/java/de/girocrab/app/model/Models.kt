@@ -576,7 +576,7 @@ enum class RuleField { Any, Counterparty, Purpose, BookingText, Iban }
  * them is evaluated here: matching, preview and applying are the core's (`preview_rule`,
  * `apply_rules`), because a second engine in Kotlin would slowly disagree with it (#1880).
  */
-enum class MatchKind { Keyword, Regex, Expression }
+enum class MatchKind { Keyword, Regex, Expression, CounterBooking }
 
 /**
  * A rule in the shape the core stores it (`girocrab_core::Rule`), field for field — no second rule

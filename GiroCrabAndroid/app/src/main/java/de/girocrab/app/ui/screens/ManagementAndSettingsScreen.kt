@@ -492,7 +492,7 @@ fun RuleEditorDialog(
                 EnumDropdown("Feld", field, RuleField.entries) { field = it }
                 // Expression is the core's own search language; the app cannot evaluate it, but the
                 // core can, so a rule that came with one stays editable.
-                EnumDropdown("Vergleich", kind, MatchKind.entries.filter { it != MatchKind.Expression }) { kind = it }
+                EnumDropdown("Vergleich", kind, listOf(MatchKind.Keyword, MatchKind.Regex)) { kind = it }
                 OutlinedTextField(pattern, { pattern = it }, label = { Text("Muster") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 if (kind == MatchKind.Keyword) {
                     Text(

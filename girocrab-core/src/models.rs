@@ -1091,6 +1091,11 @@ pub enum MatchKind {
     /// A search expression: AND/OR/NOT, "phrases", wildcards, /regex/,
     /// field prefixes and amount comparisons (see `search_expr`).
     Expression,
+    /// Transfers between own accounts (#3510): an own IBAN, or the counter booking on another
+    /// own account plus a second piece of evidence. `pattern` holds the transfer words, as
+    /// for `Keyword`. Cannot be saved yet: the starter rule brings the schema step that keeps
+    /// older builds, which would read it as `Keyword`, from merging it.
+    CounterBooking,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
