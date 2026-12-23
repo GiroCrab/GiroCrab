@@ -357,6 +357,11 @@ struct WealthView: View {
     @Environment(\.chartAreaFits) private var chartAreaFits
     private var showsDiagrams: Bool { !diagramHidden && chartAreaFits }
     @State private var history: [DailyBalance] = []
+    /// The Gesamtverlauf of "Alles" and the Sachwerte history of its tab (`Vault.wealthHistory`, `assetItemsHistory`).
+    /// nil until the first load ends (a spinner, not "Keine Daten").
+    @State private var wealthHistory: [WealthHistoryPoint]?
+    @State private var tangiblesHistory: [DailyBalance]?
+    @AppStorage(WealthHistoryStyle.defaultsKey) private var historyStyle = WealthHistoryStyle.total
     /// Value history of the depots shown in the securities tab (`Vault.depotValueHistory`).
     @State private var depotHistory: [DepotValuePoint] = []
     /// Active historical reference date (Stichtag, ISO `YYYY-MM-DD`, nil = today / live).
@@ -470,6 +475,8 @@ struct WealthView: View {
         /// Live + archived `inHistory` accounts driving the historical charts (unaffected by Stichtag snapshots).
         let cashHistory: [Account]
         let depotHistory: [Account]
+        /// What the Gesamtverlauf of "Alles" and the Sachwerte history load (live accounts, not the Stichtag).
+        let historyIds: WealthHistoryIds
     }
     private var derived: Derived {
         let liveAccounts = model.allAccounts
@@ -502,12 +509,16 @@ struct WealthView: View {
         } else {
             []
         }
+        let historyIds = scope == .all || scope == .tangibles
+            ? WealthHistoryIds.make(accounts: liveOwnerAccounts, depots: liveScope.depots, tangibleIds: tangibleIds,
+                                    items: { model.assetItems($0) }, hiddenItems: hiddenPropertyItems(classified))
+            : WealthHistoryIds()
         return Derived(tangibleIds: tangibleIds, allSummary: allSummary, coverageDepotIds: coverageDepotIds,
                        ownerOptions: ownerOptions, activeOwner: activeOwner,
                        fullSummary: fullSummary, selection: selection, summary: summary,
                        positions: WealthPosition.aggregate(depots.map { (selection.assets[$0.id] ?? []).map(\.holding) },
                                                            lacksQuantity: { snapshot?.lacksQuantity(depots[$0].id, $1) ?? false }),
-                       classRows: rows, cashHistory: cashHistory, depotHistory: depotHistory)
+                       classRows: rows, cashHistory: cashHistory, depotHistory: depotHistory, historyIds: historyIds)
     }
     /// The selected donut slice of the account view, applied to the lists below it.
     struct SliceFilter {
@@ -600,6 +611,7 @@ struct WealthView: View {
         .capturableSheet(item: $editingClassification) { request in AssetClassificationSheet(request: request).environment(model) }
         .task(id: historyKey(d.cashHistory)) { await loadHistory(d.cashHistory.map(\.id)) }
         .task(id: depotHistoryKey(d.depotHistory)) { await loadDepotHistory(d.depotHistory.map(\.id)) }
+        .task(id: wealthHistoryKey(d.historyIds)) { await loadWealthHistory(d.historyIds) }
         .task(id: snapshotTaskKey) { await loadSnapshot() }
         .onAppear {
             // (developer) `--demo-filter wealth:<slice id>`: a selected donut slice for screenshots
@@ -617,6 +629,9 @@ struct WealthView: View {
         .onChange(of: storedGrouping) { classFilter = "all" }
         .onChange(of: cashGrouping) { classFilter = "all" }
         .onChange(of: hideDirectProperty) { classFilter = "all" }
+        // "Nur Summe" has no series to pick: a picked one is lifted
+        .onChange(of: historyStyle) { classFilter = WealthHistoryChoice.kept(classFilter, style: historyStyle, includeLiabilities: includeLiabilities) }
+        .onChange(of: includeLiabilities) { classFilter = WealthHistoryChoice.kept(classFilter, style: historyStyle, includeLiabilities: includeLiabilities) }
         .onChange(of: hideUnclassifiedInChart) {
             if hideUnclassifiedInChart && classFilter == Self.unclassifiedKey { classFilter = "all" }
         }
@@ -642,7 +657,8 @@ struct WealthView: View {
         }
         else {
             // "Alles": a slice is a whole section; in a tab it is one account or position
-            let section = { (id: String) in scope != .all || !showsBreakdown || slice.keeps(id) }
+            let debtsOnly = classFilter == WealthHistorySeries.liabilities.rawValue
+            let section = { (id: String) in scope != .all || !showsBreakdown || (slice.keeps(id) && !debtsOnly) }
             if scope == .all || scope == .cash, section("cash") {
                 if showsBreakdown {
                     let missingCash = missingAccounts(in: .cash)
@@ -712,8 +728,9 @@ struct WealthView: View {
     private func historyAndFigures(_ s: WealthSummary, _ d: Derived) -> some View {
         switch scope {
         case .securities: securitiesHistoryCard(d)
+        case .all where !d.historyIds.isEmpty && showsDiagrams: wealthHistoryCard(s, d)
+        case .tangibles where !d.historyIds.items.isEmpty && showsDiagrams: tangiblesHistoryCard
         case .cash where !d.cashHistory.isEmpty && showsDiagrams: cashHistoryCard(s, showsPie: displayMode.showsBreakdown)
-        case .all where !classMode && !d.cashHistory.isEmpty && showsDiagrams: cashHistoryCard(s, showsPie: displayMode.showsBreakdown)
         default: EmptyView()
         }
         if displayMode.showsBreakdown && sharedHoldingsScope && !isHistorical { figureTiles(d) }
@@ -778,7 +795,7 @@ struct WealthView: View {
         escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard event.keyCode == 53,
                   event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
-                  selectedDate != nil,
+                  selectedDate != nil || (scope == .all && classFilter != "all"),
                   editingClassification == nil,
                   !model.chartHasKeyboardFocus,
                   let targetWindow = hostWindow.window,
@@ -790,6 +807,7 @@ struct WealthView: View {
                   !window.className.contains("Popover"),
                   !(window.firstResponder is NSText)
             else { return event }
+            classFilter = "all"
             resetSnapshot()
             return nil
         }
@@ -1662,8 +1680,13 @@ struct WealthView: View {
         return Int64(change)
     }
 
+    /// The items of the direct property while it is hidden.
+    private func hiddenPropertyItems(_ source: [Int64: [ClassifiedAsset]]) -> Set<Int64> {
+        hideDirectProperty ? Set(source.values.flatMap { $0 }.filter(WealthAssetSelection.isDirectProperty).compactMap(\.assetItemId)) : []
+    }
+
     private func tangibleRows(_ s: WealthSummary) -> [TangibleRow] {
-        let hiddenIds = hideDirectProperty ? Set(effectiveClassified.values.flatMap { $0 }.filter(WealthAssetSelection.isDirectProperty).compactMap(\.assetItemId)) : []
+        let hiddenIds = hiddenPropertyItems(effectiveClassified)
         return s.tangibles.flatMap { account in
             effectiveAssetItems(account.id).filter { !$0.sold && !hiddenIds.contains($0.id) }.map { item in
                 TangibleRow(item: item, previousUnitCents: isHistorical ? nil : tangiblePreviousUnit[item.id])
@@ -1985,13 +2008,8 @@ struct WealthView: View {
     }
 
     private func cashHistoryCard(_ s: WealthSummary, showsPie: Bool = true) -> some View {
-        let heading = Text("Cash-Verlauf").appFont(.headline).fixedSize()
-        let range = historyRange
-        return VStack(alignment: .leading, spacing: 10) {
-            ViewThatFits(in: .horizontal) {
-                HStack { heading; Spacer(); range }
-                VStack(alignment: .leading, spacing: 8) { heading; range }
-            }
+        VStack(alignment: .leading, spacing: 10) {
+            historyHead("Cash-Verlauf")
             Text("Aus den Buchungen zurückgerechnet; Depots sind nicht enthalten.")
                 .appFont(.caption).foregroundStyle(Theme.secondary)
             Group {
@@ -2017,17 +2035,99 @@ struct WealthView: View {
                 }
             }
             .frame(height: chartAreaHeight)
-            HeaderChartControls { cashBarUnitMenu }
+            HeaderChartControls { barUnitMenu(dayCount: history.count) }
         }
         .chartArea()
         .card(padding: 18)
     }
 
     @ViewBuilder
-    private var cashBarUnitMenu: some View {
+    private func barUnitMenu(dayCount: Int) -> some View {
         if cashChartStyle == .bars {
             BarUnitMenu(selection: $cashBarUnit, units: BalanceBarUnit.balanceCases,
-                        resolved: cashBarUnit == .automatic ? cashBarUnit.resolved(dayCount: history.count) : nil)
+                        resolved: cashBarUnit == .automatic ? cashBarUnit.resolved(dayCount: dayCount) : nil)
+        }
+    }
+
+    /// Title and period of a history card; narrow (iPhone) the period goes below the title.
+    private func historyHead(_ title: LocalizedStringKey) -> some View {
+        let heading = Text(title).appFont(.headline).fixedSize()
+        let range = historyRange
+        return ViewThatFits(in: .horizontal) {
+            HStack { heading; Spacer(); range }
+            VStack(alignment: .leading, spacing: 8) { heading; range }
+        }
+    }
+
+    /// Spinner until the first load ends (nil), "Keine Daten" below two days, else the chart.
+    @ViewBuilder
+    private func historyBody(_ count: Int?, @ViewBuilder chart: () -> some View) -> some View {
+        switch count {
+        case nil: ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: chartAreaHeight)
+        case let n? where n < 2: Text("Keine Daten").foregroundStyle(Theme.secondary).frame(maxWidth: .infinity, alignment: .leading)
+        default: chart()
+        }
+    }
+
+    /// Gesamtverlauf of "Alles" (`WealthHistoryChart`); the card credit is a series of its own like
+    /// the donut slice "Kartenguthaben". Archived depots count as in the depot history.
+    private func wealthHistoryCard(_ s: WealthSummary, _ d: Derived) -> some View {
+        let points = wealthHistory ?? []
+        let selected = classMode || historyStyle == .total ? "all" : WealthHistorySeries(rawValue: classFilter)?.rawValue ?? "all"
+        let propertyHidden = hideDirectProperty && directPropertyCount(d) > 0
+        return VStack(alignment: .leading, spacing: 10) {
+            historyHead("Gesamtverlauf")
+            historyBody(wealthHistory?.count) {
+                WealthHistoryChart(
+                    points: points, series: WealthHistoryChoice.series(style: historyStyle, selected: selected, includeLiabilities: includeLiabilities, in: points),
+                    lineTitle: scope.totalLabel(includingLiabilities: includeLiabilities, propertyHidden: propertyHidden),
+                    includeLiabilities: includeLiabilities, selected: selected,
+                    onSelectSeries: classMode || historyStyle == .total ? nil : { classFilter = WealthHistoryChoice.toggled($0, current: classFilter) },
+                    selectedDate: selectedDate, onSelectDay: { selectSnapshotRange($0, $0) },
+                    onEscape: hasSelection || selected != "all" ? { classFilter = "all"; resetSnapshot() } : nil)
+            }
+            if let coverage = DepotValueHistory.coverageNote(WealthHistoryChoice.coveragePoints(points)) {
+                Text(coverage).appFont(.caption).foregroundStyle(Theme.secondary)
+            }
+            WealthHistoryStylePicker(style: $historyStyle)
+        }
+        .chartArea()
+        .card(padding: 18)
+    }
+
+    /// The Sachwerte tab: the value of the shown items per day, in the look of the cash card.
+    private var tangiblesHistoryCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            historyHead("Sachwerte-Verlauf")
+            historyBody(tangiblesHistory?.count) {
+                BalanceChart(points: tangiblesHistory ?? [], onSelectRange: { selectSnapshotRange($0, $1) }, selectedDate: selectedDate,
+                             selectAccessibilityHint: Self.stichtagAccessibilityHint, selectAccessibilityAction: "Diesen Tag als Stichtag wählen",
+                             onEscape: hasSelection ? { resetSnapshot() } : nil)
+                    .frame(height: chartAreaHeight)
+            }
+            HeaderChartControls { barUnitMenu(dayCount: tangiblesHistory?.count ?? 0) }
+        }
+        .chartArea()
+        .card(padding: 18)
+    }
+
+    /// Late bookings, new values, archive changes and the switches reload it.
+    private func wealthHistoryKey(_ ids: WealthHistoryIds) -> String {
+        "\(scope)|\(ids)|\(historyDays)|\(hideDirectProperty)|\(includeLiabilities)|\(model.assetClassificationVersion)|"
+            + "\(model.totalsVersion)|\(model.vaultRevision)|\(model.offlineStore.changeRevision)|" + syncStamp
+    }
+
+    /// A failed load shows "Keine Daten" instead of a spinner that never ends.
+    private func loadWealthHistory(_ ids: WealthHistoryIds) async {
+        let days = UInt32(historyDays)
+        if scope == .all {
+            let loaded = ids.isEmpty ? [] : try? await model.vaultOffMain { vault in
+                try vault.wealthHistory(cashIds: ids.cash, depotIds: ids.depots, itemIds: ids.items, liabilityIds: ids.liabilities, days: days)
+            }
+            if !Task.isCancelled { wealthHistory = loaded ?? [] }
+        } else if scope == .tangibles {
+            let loaded = ids.items.isEmpty ? [] : try? await model.vaultOffMain { try $0.assetItemsHistory(itemIds: ids.items, days: days) }
+            if !Task.isCancelled { tangiblesHistory = loaded ?? [] }
         }
     }
 
