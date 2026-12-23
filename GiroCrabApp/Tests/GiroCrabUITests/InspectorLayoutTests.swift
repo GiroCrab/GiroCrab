@@ -15,10 +15,12 @@ final class InspectorLayoutTests: XCTestCase {
         XCTAssertNil(selection.selectedID)
         selection.toggle(7)
         XCTAssertEqual(selection.selectedID, 7)
-        selection.toggle(9)
-        XCTAssertEqual(selection.selectedID, 9)
-        XCTAssertEqual(selection.previewID(first: 7), 9)
-        selection.toggle(9)
+        // A linked receipt has a negative ID. Selecting it must not fall back to the first file.
+        let linkedID: Int64 = -9
+        selection.toggle(linkedID)
+        XCTAssertEqual(selection.selectedID, linkedID)
+        XCTAssertEqual(selection.previewID(first: 7), linkedID)
+        selection.toggle(linkedID)
         XCTAssertNil(selection.selectedID)
         XCTAssertEqual(selection.previewID(first: 7), 7)
     }

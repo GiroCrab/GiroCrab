@@ -865,10 +865,11 @@ fn synced_state(v: &crate::vault::Vault) -> Vec<String> {
     section(
         "booking",
         keyed(
-            "SELECT t.id, CASE WHEN t.category_source = 'manual' THEN c.uuid END, t.note,
+            "SELECT t.id, t.category_source, c.uuid, r.uuid, t.note,
                     t.checked, t.counterparty, t.purpose, t.category_ms, t.note_ms, t.checked_ms,
                     t.text_ms, t.splits_ms, t.advanzia_hold_ms, t.restored_ms, t.deleted_ms
-             FROM transactions t LEFT JOIN categories c ON c.id = t.category_id",
+             FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
+             LEFT JOIN rules r ON r.id = t.rule_id",
             &|id| booking_key(&db, id).unwrap(),
         ),
     );

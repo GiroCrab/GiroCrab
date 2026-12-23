@@ -2764,7 +2764,13 @@ pub(crate) fn store_fetch_with_portal_context(
             imported += super::trade_republic::ensure_saveback_credits(&tx, cash_id)?;
         }
         let categorized = Vault::apply_rules_inner(&tx, true)?;
-        if let Some(state) = &data.state {
+        if let Some(state) = &mut data.state {
+            fints::drop_tan_medium_emptied_meanwhile(
+                &tx,
+                connection_id,
+                data.tan_medium_entered,
+                state,
+            )?;
             crate::vault::connections::store_state(&tx, connection_id, state)?;
         }
         // one account: the others are as old as before (automatic sync, freshness);
@@ -3367,6 +3373,7 @@ impl Vault {
             state,
             ctx_settings,
             since,
+            last_fetch_by_account,
             history,
             bounded_history_from,
             skipped,
@@ -3561,6 +3568,7 @@ impl Vault {
                 .as_deref()
                 .map(|v| super::history::HistoryRange::parse(v).days(kind));
             let since = since_window(today, days, &newest, full_days);
+            let last_fetch_by_account = crate::bank_balance::last_fetch_days(&db, connection_id)?;
             (
                 kind,
                 key_str,
@@ -3568,6 +3576,7 @@ impl Vault {
                 state,
                 settings,
                 since,
+                last_fetch_by_account,
                 history,
                 bounded_history_from,
                 skipped,
@@ -3592,6 +3601,7 @@ impl Vault {
             state,
             since,
             since_by_account,
+            last_fetch_by_account,
             full_fetch: history.is_some(),
             bounded_history_from,
             documents,
