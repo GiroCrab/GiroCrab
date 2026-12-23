@@ -103,6 +103,67 @@ fn a_repetition_counts_and_moves_to_the_top() {
 }
 
 #[test]
+fn a_repetition_in_another_language_is_the_same_event() {
+    let dir = TempDir::new("app-log");
+    let log = log(&dir);
+    log.record(file_code(1));
+    with_language(Lang::En, || log.record(file_code(1)));
+    let entries = log.entries();
+    assert_eq!((entries.len(), entries[0].count), (1, 2));
+    assert!(entries[0].message.starts_with("Vault sync"));
+}
+
+/// The sanitizer also runs over the key: it must not make two events look the same.
+#[test]
+fn different_events_have_different_keys() {
+    let schema = |vault_version| {
+        failed(AppLogCause::SchemaTooNew {
+            vault_version,
+            app_version: 70,
+        })
+    };
+    let events = [
+        schema(71),
+        schema(72),
+        file_code(1),
+        file_code(4354),
+        failed(AppLogCause::File { code: None }),
+        failed(AppLogCause::WrongKey),
+        failed(AppLogCause::Database),
+        failed(AppLogCause::AccessDenied),
+        failed(AppLogCause::NotFound),
+        failed(AppLogCause::Interrupted),
+        failed(AppLogCause::Unknown),
+        AppLogEvent::VaultSyncFailed {
+            step: AppLogSyncStep::WriteSnapshot,
+            cause: AppLogCause::Unknown,
+        },
+    ];
+    let keys: std::collections::HashSet<String> = events.iter().map(AppLogEvent::key).collect();
+    assert_eq!(keys.len(), events.len());
+}
+
+#[test]
+fn a_clock_set_back_keeps_the_latest_first() {
+    let dir = TempDir::new("app-log");
+    let log = log(&dir);
+    log.record_at(file_code(1), NOW);
+    log.record_at(file_code(2), NOW - DAY);
+    log.record_at(file_code(1), NOW - DAY);
+    let entries = log.entries_at(NOW);
+    let seen: Vec<_> = entries.iter().map(|e| (e.last_seen_ms, e.count)).collect();
+    assert_eq!(seen, vec![(NOW, 2), (NOW - DAY, 1)]);
+}
+
+#[test]
+fn opening_removes_what_a_crashed_write_left() {
+    let dir = TempDir::new("app-log");
+    fs::write(dir.join(TMP_NAME), "left over").unwrap();
+    log(&dir);
+    assert!(!dir.join(TMP_NAME).exists());
+}
+
+#[test]
 fn entries_expire_30_days_after_they_last_occurred() {
     let dir = TempDir::new("app-log");
     let log = log(&dir);
@@ -126,12 +187,15 @@ fn entries_expire_30_days_after_they_last_occurred() {
 fn the_longest_unseen_entry_is_evicted_at_the_limit() {
     let dir = TempDir::new("app-log");
     let log = log(&dir);
-    let entry = |i: i64| AppLogEntry {
-        first_seen_ms: NOW - i,
-        last_seen_ms: NOW - i,
-        count: 1,
-        severity: AppLogSeverity::Error,
-        message: format!("m{i}"),
+    let entry = |i: i64| StoredEntry {
+        key: format!("k{i}"),
+        entry: AppLogEntry {
+            first_seen_ms: NOW - i,
+            last_seen_ms: NOW - i,
+            count: 1,
+            severity: AppLogSeverity::Error,
+            message: format!("m{i}"),
+        },
     };
     log.write(&(0..MAX_ENTRIES as i64).map(entry).collect::<Vec<_>>())
         .unwrap();

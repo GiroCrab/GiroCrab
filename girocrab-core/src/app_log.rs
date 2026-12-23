@@ -11,6 +11,7 @@
 //! Works without a vault and never touches one. A log that cannot be read or
 //! written is left out: logging must not change the result of what is logged.
 
+use std::cmp::Reverse;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -86,8 +87,7 @@ pub enum AppLogSeverity {
     Warning,
 }
 
-/// One event, with its repetitions. Also the format of the file: a field added
-/// later needs `#[serde(default)]`, or an update drops the log.
+/// One event, with its repetitions.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record, serde::Serialize, serde::Deserialize)]
 pub struct AppLogEntry {
     pub first_seen_ms: i64,
@@ -95,11 +95,26 @@ pub struct AppLogEntry {
     /// How often it occurred.
     pub count: u32,
     pub severity: AppLogSeverity,
-    /// Rendered and sanitized, in the language the app had then.
+    /// Rendered and sanitized, in the language the app had when it last occurred.
     pub message: String,
 }
 
+/// An entry in the file. A field added later (here or in [`AppLogEntry`]) needs
+/// `#[serde(default)]`, or an update drops the log.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredEntry {
+    /// What makes two events the same, whatever the language: see [`AppLogEvent::key`].
+    key: String,
+    #[serde(flatten)]
+    entry: AppLogEntry,
+}
+
 impl AppLogEvent {
+    /// The names and numbers of the event, sanitized like the message: it is in the file too.
+    fn key(&self) -> String {
+        sanitize_report_text(format!("{self:?}"), Vec::new())
+    }
+
     fn severity(&self) -> AppLogSeverity {
         match self {
             Self::VaultSyncFailed {
@@ -214,6 +229,8 @@ impl AppLog {
 
     fn prune_at(&self, now: i64) {
         let _guard = self.lock();
+        // a copy of the log that a crash left behind would outlive its entries
+        let _ = fs::remove_file(self.dir.join(TMP_NAME));
         let Ok(mut entries) = self.read() else {
             return;
         };
@@ -225,7 +242,7 @@ impl AppLog {
     }
 
     fn record_at(&self, event: AppLogEvent, now: i64) {
-        let severity = event.severity();
+        let key = event.key();
         let message: String = sanitize_report_text(event.message(), Vec::new())
             .chars()
             .take(MAX_MESSAGE_CHARS)
@@ -237,25 +254,25 @@ impl AppLog {
             return;
         };
         prune(&mut entries, now);
-        let entry = match entries
-            .iter()
-            .position(|e| e.severity == severity && e.message == message)
-        {
-            Some(i) => {
-                let mut e = entries.remove(i);
-                e.last_seen_ms = now;
-                e.count = e.count.saturating_add(1);
-                e
+        match entries.iter_mut().find(|e| e.key == key) {
+            Some(StoredEntry { entry, .. }) => {
+                // the clock may have been set back
+                entry.last_seen_ms = entry.last_seen_ms.max(now);
+                entry.count = entry.count.saturating_add(1);
+                entry.message = message;
             }
-            None => AppLogEntry {
-                first_seen_ms: now,
-                last_seen_ms: now,
-                count: 1,
-                severity,
-                message,
-            },
-        };
-        entries.insert(0, entry);
+            None => entries.push(StoredEntry {
+                key,
+                entry: AppLogEntry {
+                    first_seen_ms: now,
+                    last_seen_ms: now,
+                    count: 1,
+                    severity: event.severity(),
+                    message,
+                },
+            }),
+        }
+        entries.sort_by_key(|e| Reverse(e.entry.last_seen_ms));
         entries.truncate(MAX_ENTRIES);
         let _ = self.write(&entries);
     }
@@ -264,11 +281,11 @@ impl AppLog {
         let _guard = self.lock();
         let mut entries = self.read().unwrap_or_default();
         prune(&mut entries, now);
-        entries
+        entries.into_iter().map(|e| e.entry).collect()
     }
 
     /// Empty when there is no log yet or its content is damaged.
-    fn read(&self) -> io::Result<Vec<AppLogEntry>> {
+    fn read(&self) -> io::Result<Vec<StoredEntry>> {
         let path = self.dir.join(FILE_NAME);
         refuse_foreign(&path)?;
         let mut options = fs::OpenOptions::new();
@@ -288,7 +305,7 @@ impl AppLog {
     }
 
     /// Replaces the file in one step, so a crash leaves the old or the new log.
-    fn write(&self, entries: &[AppLogEntry]) -> io::Result<()> {
+    fn write(&self, entries: &[StoredEntry]) -> io::Result<()> {
         let path = self.dir.join(FILE_NAME);
         refuse_foreign(&path)?;
         fs::create_dir_all(&self.dir)?;
@@ -327,8 +344,8 @@ fn refuse_foreign(path: &Path) -> io::Result<()> {
     }
 }
 
-fn prune(entries: &mut Vec<AppLogEntry>, now: i64) {
-    entries.retain(|e| e.last_seen_ms > now - KEEP_MS);
+fn prune(entries: &mut Vec<StoredEntry>, now: i64) {
+    entries.retain(|e| e.entry.last_seen_ms > now - KEEP_MS);
 }
 
 #[cfg(test)]
