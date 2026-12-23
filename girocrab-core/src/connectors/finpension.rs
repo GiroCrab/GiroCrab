@@ -1501,6 +1501,24 @@ IE0000000022;Synthetic Bond Fund;3;49.99;149.97;EUR\n";
         assert_eq!(log[0].outcome, crate::sync_log::SyncLogOutcome::Partial);
         assert_eq!(log[0].imported, 1);
         assert!(log[0].message.contains("later step"));
+
+        // clearing the document catch-up after the commit fails: the import is stored and says so
+        v.db()
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO settings (key, value) VALUES ('documents.fetch.catchup.{conn}', '2026-01-01');
+                 CREATE TEMP TRIGGER keep_catchup BEFORE DELETE ON settings
+                 BEGIN SELECT RAISE(ABORT, 'locked'); END;"
+            ))
+            .unwrap();
+        let third = json.replace("2026-03-15", "2026-05-15").replace("R1", "R3");
+        let stored = v
+            .clone()
+            .import_finpension_export(conn, third.into_bytes())
+            .unwrap();
+        assert_eq!(stored.transactions_imported, 1);
+        let log = v.list_sync_log(Default::default()).unwrap();
+        assert_eq!((log[0].outcome, log[0].imported), (Done, 1));
     }
 
     #[test]

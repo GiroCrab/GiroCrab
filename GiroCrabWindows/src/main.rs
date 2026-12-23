@@ -2327,6 +2327,20 @@ fn pick_import_file() -> Option<PathBuf> {
     std::env::var_os("GIROCRAB_IMPORT_FILE").map(PathBuf::from)
 }
 
+/// Reads the picked export. The core logs only what it is handed, so a file that cannot be
+/// read is noted in the Abrufprotokoll here.
+fn read_export_logged(vault: &Vault, id: i64, path: &std::path::Path) -> Result<Vec<u8>, String> {
+    sync_flow::read_export(path).inspect_err(|e| {
+        let _ = vault.log_sync(
+            Some(id),
+            SyncLogSource::Manual,
+            SyncLogOutcome::Error,
+            e.clone(),
+            0,
+        );
+    })
+}
+
 /// File-import connection (Finpension, #975), called from the sync worker: the user picks the
 /// export, the core imports it into connection `id` and logs it. `Ok(None)` = dialog cancelled (skipped).
 fn import_export_file(
@@ -2337,7 +2351,7 @@ fn import_export_file(
     let Some(path) = pick_export_file(bank) else {
         return Ok(None);
     };
-    let bytes = sync_flow::read_export(&path)?;
+    let bytes = read_export_logged(vault, id, &path)?;
     vault
         .clone()
         .import_finpension_export(id, bytes)
@@ -4121,6 +4135,18 @@ mod tests {
         let conns = vault.list_bank_connections().unwrap();
         assert_eq!(conns.len(), 1);
         assert_eq!(conns[0].bank_code, hit.blz);
+    }
+
+    #[test]
+    fn an_unreadable_export_is_logged() {
+        let db = TempDb::new("unreadable-export");
+        let vault = Vault::open(db.path_string(), vec![5; 32]).unwrap();
+        let missing = db.0.with_extension("missing");
+        let error = read_export_logged(&vault, 1, &missing).unwrap_err();
+        let log = vault.list_sync_log(Default::default()).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].outcome, SyncLogOutcome::Error);
+        assert_eq!(log[0].message, error);
     }
 
     #[test]

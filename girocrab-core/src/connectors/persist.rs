@@ -2900,16 +2900,17 @@ pub(crate) fn store_fetch_with_portal_context(
                 .remove(&connection_id);
         }
         // The catch-up after switching retrieval on again is done once a sync brings no new document
-        // and left none out (a failed request, a limit).
+        // and left none out (a failed request, a limit). Best effort: the fetch is committed, and a
+        // catch-up that stays noted only runs again.
         if documents_stored == 0
             && !documents_incomplete
             && !data.single_account
-            && documents_fetch_on(&db, connection_id)?
+            && documents_fetch_on(&db, connection_id).unwrap_or(false)
         {
-            db.execute(
+            let _ = db.execute(
                 "DELETE FROM settings WHERE key = ?1",
                 [documents_catchup_key(connection_id)],
-            )?;
+            );
         }
         Ok(SyncSummary {
             accounts_updated,
