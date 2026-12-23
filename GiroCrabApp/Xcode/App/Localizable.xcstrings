@@ -21099,13 +21099,13 @@
         }
       }
     },
-    "GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. Nur wenn Sie den Abgleich oben einschalten, liegt der verschlüsselte Tresor in dem Ordner, den Sie dafür wählen (iCloud Drive oder ein eigener Ordner). PINs und TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht." : {
+    "GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. Nur wenn Sie den Abgleich oben einschalten, liegt der verschlüsselte Tresor in dem Ordner, den Sie dafür wählen (iCloud Drive oder ein eigener Ordner). TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht. PINs ebenso, außer Sie schalten beim Zugang „PIN im Tresor speichern“ ein: Dann liegt die PIN verschlüsselt im Tresor." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "GiroCrab connects directly from this device to your banks. There is no GiroCrab server and no tracking. Only when you switch on syncing above does the encrypted vault live in the folder you choose for it (iCloud Drive or a folder of your own). PINs and TANs stay in memory for one fetch and are deleted afterwards."
+            "value" : "GiroCrab connects directly from this device to your banks. There is no GiroCrab server and no tracking. Only when you switch on syncing above does the encrypted vault live in the folder you choose for it (iCloud Drive or a folder of your own). TANs stay in memory for one fetch and are deleted afterwards. So do PINs, unless you turn on “Store PIN in Vault” for a login: the PIN is then stored encrypted in the vault."
           }
         }
       }
