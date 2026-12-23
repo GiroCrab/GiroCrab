@@ -81,6 +81,48 @@ pub(crate) fn drop_triggers_and_views(conn: &Connection, schema: &str) -> CoreRe
     Ok(())
 }
 
+/// The settings in [`DEVICE_SETTINGS_WHERE`] that belong to one login.
+const LOGIN_SETTING_PREFIXES: [&str; 2] = ["pin.conn.", "fints.tan_medium."];
+
+/// `pin.conn.7.login` → (`pin.conn.`, 7, `.login`); `None` for any other key.
+fn split_login_key(key: &str) -> Option<(&'static str, i64, &str)> {
+    let prefix = LOGIN_SETTING_PREFIXES
+        .into_iter()
+        .find(|p| key.starts_with(p))?;
+    let tail = &key[prefix.len()..];
+    let digits = tail
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(tail.len());
+    let rest = &tail[digits..];
+    if !rest.is_empty() && !rest.starts_with('.') {
+        return None;
+    }
+    Some((prefix, tail[..digits].parse().ok()?, rest))
+}
+
+/// The live logins of `conn`'s main database by what makes them the same login
+/// on any device (connector, login name, bank code); `None` where two share it.
+fn login_ids(conn: &Connection) -> CoreResult<std::collections::HashMap<String, Option<i64>>> {
+    let live = if crate::schema::has_column(conn, "main", "bank_connections", "deleted_ms")? {
+        "WHERE deleted_ms IS NULL"
+    } else {
+        ""
+    };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, connector, login_name, bank_code FROM main.bank_connections {live}"
+    ))?;
+    let mut rows = stmt.query([])?;
+    let mut out = std::collections::HashMap::new();
+    while let Some(r) = rows.next()? {
+        let (connector, login, bank): (String, String, String) = (r.get(1)?, r.get(2)?, r.get(3)?);
+        let key = crate::sync_merge::key_of_connection(&connector, &login, &bank);
+        out.entry(key)
+            .and_modify(|id| *id = None)
+            .or_insert(Some(r.get(0)?));
+    }
+    Ok(out)
+}
+
 fn remove_with_sidecars(path: &str) {
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let _ = std::fs::remove_file(format!("{path}{suffix}"));
@@ -245,7 +287,21 @@ impl Vault {
             &format!("DELETE FROM main.settings WHERE {DEVICE_SETTINGS_WHERE}"),
             [],
         )?;
+        // Settings of one login carry its row id, and the backup numbers its logins
+        // itself: they follow their login to its id there, or go with it.
+        let here = login_ids(&*self.db()?)?;
+        let there = login_ids(&tmp)?;
         for (k, v, secret) in device {
+            let k = match split_login_key(&k) {
+                Some((prefix, id, rest)) => {
+                    let login = here.iter().find(|(_, i)| **i == Some(id));
+                    match login.and_then(|(key, _)| there.get(key).copied().flatten()) {
+                        Some(new_id) => format!("{prefix}{new_id}{rest}"),
+                        None => continue,
+                    }
+                }
+                None => k,
+            };
             tmp.execute(
                 "INSERT INTO main.settings(key, value, is_secret) VALUES (?1, ?2, ?3)",
                 params![k, v, secret],

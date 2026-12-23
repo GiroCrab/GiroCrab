@@ -257,6 +257,67 @@ fn restore_keeps_this_devices_endpoints_pins_and_fetch_interval() {
     assert_eq!(get("ui.note").as_deref(), Some("from backup"));
 }
 
+fn add_login(v: &Vault, blz: &str, login: &str) -> i64 {
+    let db = v.db().unwrap();
+    db.execute(
+        "INSERT INTO bank_connections(connector, display_name, login_name, bank_code)
+         VALUES ('fints:' || ?1, 'Bank', ?2, ?1)",
+        [blz, login],
+    )
+    .unwrap();
+    db.last_insert_rowid()
+}
+
+/// The backup numbers its logins itself: a stored PIN and TAN medium stay with
+/// the login they were saved for, and a login the device does not know has none.
+#[test]
+fn restore_keeps_a_stored_pin_with_its_login() {
+    let (src, _) = filled(1);
+    let other_there = add_login(&src, "20050550", "erika");
+    let same_there = add_login(&src, "37050198", "max");
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let (dst, _) = filled(2);
+    let same_here = add_login(&dst, "37050198", "max");
+    let gone_here = add_login(&dst, "70150000", "moni");
+    assert_eq!(same_here, other_there, "the ids must cross for this test");
+    for (id, pin) in [(same_here, "pin-max"), (gone_here, "pin-moni")] {
+        dst.set_connection_pin(id, Some(pin.into())).unwrap();
+        dst.set_setting(format!("pin.conn.{id}.login"), format!("user-{pin}"))
+            .unwrap();
+        dst.set_setting(format!("fints.tan_medium.{id}"), format!("medium-{pin}"))
+            .unwrap();
+    }
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let get = |k: String| dst.get_setting(k).unwrap();
+    assert_eq!(
+        get(format!("pin.conn.{same_there}")).as_deref(),
+        Some("pin-max")
+    );
+    assert_eq!(
+        get(format!("pin.conn.{same_there}.login")).as_deref(),
+        Some("user-pin-max")
+    );
+    assert_eq!(
+        get(format!("fints.tan_medium.{same_there}")).as_deref(),
+        Some("medium-pin-max")
+    );
+    assert!(dst.connection_status(same_there).unwrap().has_pin);
+    assert!(!dst.connection_status(other_there).unwrap().has_pin);
+    assert_eq!(get(format!("fints.tan_medium.{other_there}")), None);
+    let db = dst.db().unwrap();
+    let left: i64 = db
+        .query_row(
+            "SELECT count(*) FROM settings WHERE value LIKE '%pin-moni'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
 #[test]
 fn checkpoint_succeeds_on_an_idle_vault() {
     let (src, _) = filled(1);
