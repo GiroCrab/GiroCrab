@@ -293,18 +293,16 @@ struct EquatePlusWebSheet: View {
                 close()
             } catch is CancellationError {
             } catch {
-                // Never expose WebKit's raw error: it can include token-bearing URLs.
-                let native = error as NSError
-                let exception = native.userInfo["WKJavaScriptExceptionMessage"] as? String ?? ""
-                let status = exception.range(of: "HTTP [0-9]{3}", options: .regularExpression).map { String(exception[$0]) }
-                if stage == "import",
-                   case .Bank("EQUATEPLUS_PROGRAM_MAPPING", let message)? = error as? CoreError {
+                if stage == "import" {
+                    notice = EquatePlusFetchFailure.importNotice(error)
+                    // the core logged its reason itself
+                    model.syncLogVersion &+= 1
+                } else if !Task.isCancelled {
+                    let message = EquatePlusFetchFailure.portalNotice(error)
                     notice = message
-                } else {
-                    notice = stage == "import"
-                        ? String(localized: "EquatePlus: Die gelieferten Bestandsdaten konnten nicht verarbeitet werden. Die bisherigen Bestände bleiben erhalten.")
-                        : String(localized: "EquatePlus: Der Datenabruf ist fehlgeschlagen. Bitte erneut versuchen.")
-                    if let status { notice = (notice ?? "") + " (" + status + ")" }
+                    if model.isCurrent(pin) {
+                        model.logSync(connectionID: connectionId, source: .manual, outcome: .error, message: message)
+                    }
                 }
             }
             await pin.checkpoint()
@@ -405,6 +403,30 @@ struct EquatePlusWebSheet: View {
 }
 
 private enum EquatePlusError: Error { case unreadable }
+
+/// What the sheet says about a failed fetch of the holdings.
+enum EquatePlusFetchFailure {
+    /// The core's own text for a turned-down snapshot, else a general one.
+    static func importNotice(_ error: Error) -> String {
+        if case .Bank(let code, let message)? = error as? CoreError, code.hasPrefix("EQUATEPLUS_") { return message }
+        return String(localized: "EquatePlus: Die gelieferten Bestandsdaten konnten nicht verarbeitet werden. Die bisherigen Bestände bleiben erhalten.")
+    }
+
+    /// Never WebKit's raw error (it can include token-bearing URLs): the page script's message
+    /// only selects a fixed cause.
+    static func portalNotice(_ error: Error) -> String {
+        let exception = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String ?? ""
+        let cause: String? = if let status = exception.range(of: "HTTP [0-9]{3}", options: .regularExpression) {
+            String(exception[status])
+        } else if exception.contains("anmelden") { String(localized: "nicht angemeldet")
+        } else if exception.contains("Programmübersicht") { String(localized: "keine vollständige Programmübersicht")
+        } else if exception.contains("Programmdetails") { String(localized: "unvollständige Programmdetails")
+        } else if exception.contains("Kennung") { String(localized: "Programm ohne eindeutige Kennung")
+        } else if exception.contains("gültigen Bestandsdaten") { String(localized: "ungültige Antwort")
+        } else { nil }
+        return String(localized: "EquatePlus: Der Datenabruf ist fehlgeschlagen. Bitte erneut versuchen.") + (cause.map { " (\($0))" } ?? "")
+    }
+}
 
 /// Counts failed documents of one run. A single document that the portal cannot provide must not
 /// stop the others; only a lost session or a long run of failures in a row does.

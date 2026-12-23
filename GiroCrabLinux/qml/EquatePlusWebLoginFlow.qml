@@ -289,6 +289,23 @@ WebLoginFlow {
         return m ? m[0] : ""
     }
 
+    /// EquatePlusFetchFailure.importNotice: the core's own text for a turned-down snapshot.
+    function importNotice(error) {
+        return error && String(error.code || "").startsWith("EQUATEPLUS_") ? error.message
+            : qsTr("EquatePlus: Die gelieferten Bestandsdaten konnten nicht verarbeitet werden. Die bisherigen Bestände bleiben erhalten.")
+    }
+    /// EquatePlusFetchFailure.portalNotice: the page script's message only selects a fixed cause.
+    function portalNotice(message) {
+        message = message || ""
+        const cause = httpStatus(message)
+            || (message.indexOf("anmelden") >= 0 ? qsTr("nicht angemeldet")
+            : message.indexOf("Programmübersicht") >= 0 ? qsTr("keine vollständige Programmübersicht")
+            : message.indexOf("Programmdetails") >= 0 ? qsTr("unvollständige Programmdetails")
+            : message.indexOf("Kennung") >= 0 ? qsTr("Programm ohne eindeutige Kennung")
+            : message.indexOf("gültigen Bestandsdaten") >= 0 ? qsTr("ungültige Antwort") : "")
+        return qsTr("EquatePlus: Der Datenabruf ist fehlgeschlagen. Bitte erneut versuchen.") + (cause ? " (" + cause + ")" : "")
+    }
+
     /// EquatePlusDocumentFailures.reason(for:): a short reason and whether the session is gone.
     function failureReason(message) {
         message = message || ""
@@ -344,13 +361,14 @@ WebLoginFlow {
                 endRun()
                 if (e !== cancelled) {
                     // never the raw error: it can include token-bearing URLs
-                    const status = stage === "portal" ? httpStatus(e && e.message) : ""
-                    const mapping = stage === "import" && e && e.code === "EQUATEPLUS_PROGRAM_MAPPING"
-                        ? e.message : ""
-                    notice = mapping || (stage === "import"
-                        ? qsTr("EquatePlus: Die gelieferten Bestandsdaten konnten nicht verarbeitet werden. Die bisherigen Bestände bleiben erhalten.")
-                        : qsTr("EquatePlus: Der Datenabruf ist fehlgeschlagen. Bitte erneut versuchen."))
-                        + (status ? " (" + status + ")" : "")
+                    if (stage === "import") {
+                        // the core logged its reason itself
+                        app.syncLogVersion++
+                        notice = importNotice(e)
+                    } else {
+                        notice = portalNotice(e && e.message)
+                        app.logSync(id, "Error", notice, 0, "Manual")
+                    }
                 }
             })
     }

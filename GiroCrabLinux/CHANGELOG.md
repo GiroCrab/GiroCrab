@@ -10,6 +10,12 @@ Funktionsumfang der Oberfläche.
 
 ## Funktionsstand 0.8.6 (in Arbeit)
 
+### EquatePlus: Grund bei abgewiesenen Beständen (#3777)
+
+- Werden die gelieferten Bestandsdaten abgewiesen, nennt die Meldung den genauen Grund (z. B. fehlender
+  Kurs oder abweichende Währung). Er steht auch im Abrufprotokoll und damit in „Problem melden“,
+  ohne Beträge, Stückzahlen oder Namen. Fehlgeschlagene Abrufe im Portal werden ebenfalls protokolliert.
+
 ### Kategorie-Rollen wie in der Mac-App (#931)
 
 - **Rolle in Auswertungen:** Das Kontextmenü einer Kategorie hat das Untermenü **„Rolle in

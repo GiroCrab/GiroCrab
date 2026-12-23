@@ -99,9 +99,7 @@ fn err(e: girocrab_core::CoreError) -> String {
 
 fn equateplus_import_error(error: girocrab_core::CoreError) -> String {
     match error {
-        girocrab_core::CoreError::Bank { code, message }
-            if code == "EQUATEPLUS_PROGRAM_MAPPING" =>
-        {
+        girocrab_core::CoreError::Bank { code, message } if code.starts_with("EQUATEPLUS_") => {
             format!(
                 "\u{1}{}",
                 serde_json::json!({ "kind": "Bank", "code": code, "message": message })

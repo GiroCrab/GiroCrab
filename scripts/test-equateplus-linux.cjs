@@ -88,3 +88,15 @@ test('the hook stays out of foreign hosts', async () => {
     await assert.rejects(runAsync(linux.guard + 'return "x";'), /Bitte erneut anmelden/);
   }
 });
+
+test('a failed fetch names the reason of the core or a fixed cause, never raw text', () => {
+  const functions = ['httpStatus', 'importNotice', 'portalNotice']
+    .map(name => qml.match(new RegExp(`\\n    function ${name}\\([\\s\\S]*?\\n    }`))[0]).join('\n');
+  const flow = vm.runInNewContext(functions + '\n({importNotice, portalNotice})', {qsTr: text => text});
+  assert.equal(flow.importNotice({kind: 'Bank', code: 'EQUATEPLUS_PRICE_MISSING', message: 'Testgrund'}), 'Testgrund');
+  assert(!flow.importNotice({kind: '', message: 'geheim'}).includes('geheim'));
+  const general = flow.portalNotice('');
+  assert.equal(flow.portalNotice('Error: https://portal.example/?csrfpId=geheim'), general);
+  assert.equal(flow.portalNotice('Abruf fehlgeschlagen (HTTP 500). geheim'), general + ' (HTTP 500)');
+  assert.equal(flow.portalNotice('Unvollständige Programmdetails. geheim'), general + ' (unvollständige Programmdetails)');
+});
