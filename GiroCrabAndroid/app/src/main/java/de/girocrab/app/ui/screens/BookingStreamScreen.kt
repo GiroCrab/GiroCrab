@@ -55,6 +55,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -210,18 +211,25 @@ fun BookingStreamScreen(
     val data = state.data
     val uncheckedVisible = shown.filter { !it.checked }
     val fetchableInScope = scopeHasFetchableAccount(state.scope, data.accounts, state.bankConnections.isNotEmpty())
+    // onFetch dispatched async; latch synchronously so a second pull before state.syncBusy
+    // flips cannot start a duplicate fetch.
+    var refreshLatched by remember { mutableStateOf(false) }
+    LaunchedEffect(state.syncBusy) { if (!state.syncBusy) refreshLatched = false }
 
     Column(modifier.fillMaxSize()) {
     PullToRefreshBox(
-        isRefreshing = state.syncBusy,
+        isRefreshing = state.syncBusy || refreshLatched,
         onRefresh = {
-            if (pullToRefreshAllowed(
+            if (!refreshLatched && pullToRefreshAllowed(
                     demoActive = state.demoActive,
                     fetchableInScope = fetchableInScope,
                     syncBusy = state.syncBusy,
                     saving = state.saving,
                 )
-            ) onFetch()
+            ) {
+                refreshLatched = true
+                onFetch()
+            }
         },
         modifier = Modifier.fillMaxWidth().weight(1f),
     ) {
