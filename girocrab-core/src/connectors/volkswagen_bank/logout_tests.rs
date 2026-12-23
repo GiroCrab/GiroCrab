@@ -77,3 +77,19 @@ async fn without_a_session_nothing_is_sent() {
     connector.finish(&ConnectContext::default()).await;
     assert!(log.lock().unwrap().is_empty());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_portal_that_never_answers_does_not_hold_up_the_sync() {
+    // connections are taken, but nobody reads or answers
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut portal = HttpPortal {
+        api: Some(format!("http://{}", listener.local_addr().unwrap())),
+        token: Some("bearer t1".to_string()),
+        ..Default::default()
+    };
+    let started = tokio::time::Instant::now();
+    portal.logout().await;
+    let waited = started.elapsed();
+    assert!(waited < std::time::Duration::from_secs(6), "{waited:?}");
+    assert!(portal.token.is_none());
+}

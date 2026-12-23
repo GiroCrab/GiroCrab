@@ -27,7 +27,7 @@ Portal: `https://banking.volkswagenbank.de/#/login` (React-Single-Page-App) übe
 | 4 | `POST AuthenticationService/authentication/execute` (Header `X-REQUEST-KEY`, leerer Body) | `Status: Success` |
 | 5 | `GET AccountListService/accountlist` | Konten mit IBAN, Kontonummer, Saldo, `Features.CashFlow` |
 | 6 | `POST CashFlowService/cashflow/list/get` `{accountNumber, dateFrom, dateTo}` (Tage wie im Mitschnitt als `YYYY-MM-DDZ`, z. B. `2026-10-23Z` für den 23.10.) | `CashflowList` mit `CreditAmount`/`DebitAmount`, `PaymentNotes`, `ReferenceAccount` |
-| 7 | `POST AuthenticationService/logout` `{}` | `Status: Success` (Mitschnitt in #42); Fehler beim Abmelden ändern am Abruf nichts |
+| 7 | `POST AuthenticationService/logout` `{}` | `Status: Success` (Mitschnitt in #42); Fehler beim Abmelden ändern am Abruf nichts, nach 5 Sekunden ohne Antwort endet der Versuch |
 
 ## Kontoauszüge (PDF)
 

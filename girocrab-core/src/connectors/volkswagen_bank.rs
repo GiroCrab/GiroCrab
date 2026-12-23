@@ -60,6 +60,8 @@ pub(crate) use statements::{SOURCE_PREFIX, forget_missing, forget_missing_for_lo
 
 const BASE: &str = "https://banking.volkswagenbank.de";
 const API: &str = "https://services.banking.volkswagenbank.de";
+/// The fetched data waits for the sign-out: a silent portal must not hold it back.
+const LOGOUT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// What the portal answered to a sign-in step.
 #[derive(Debug)]
@@ -474,13 +476,12 @@ impl Portal for HttpPortal {
     }
 
     /// `POST AuthenticationService/logout` with an empty JSON object (browser
-    /// capture in #42). Without a session nothing is sent; errors are ignored,
-    /// the sync is over.
+    /// capture in #42). Without a session nothing is sent; errors and a missing
+    /// answer are ignored, the sync is over.
     async fn logout(&mut self) {
         if self.token.is_some() || self.request_key.is_some() {
-            let _ = self
-                .call(true, "AuthenticationService/logout", Some(json!({})), None)
-                .await;
+            let request = self.call(true, "AuthenticationService/logout", Some(json!({})), None);
+            let _ = tokio::time::timeout(LOGOUT_TIMEOUT, request).await;
         }
         // also drops the client with its session cookies
         *self = Self {
