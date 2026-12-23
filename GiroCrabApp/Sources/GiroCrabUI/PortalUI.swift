@@ -155,6 +155,18 @@ extension AppModel {
         try? await vaultOffMain { try $0.amazonVisaPortalHistoryCoverage(target: target, pages: pages) }
     }
 
+    /// Restore the original retry bound in the same pinned vault, if it is still active.
+    func retainVisaHistory(_ id: Int64, target: VisaPortalHistory, pin: VaultPin) async -> Bool {
+        guard isCurrent(pin) else { return false }
+        do {
+            try await pin.run { try $0.retainAmazonVisaPortalHistory(connectionId: id, target: target) }
+            return isCurrent(pin)
+        } catch {
+            AppModel.debugLog("portal: Visa history retry could not be saved")
+            return false
+        }
+    }
+
     /// Pending charges the portal no longer lists as open whose posting was not found yet (#629).
     func portalOpenHolds(_ c: BankConnection, bodies: [String]) async -> [PortalHold] {
         let id = c.id
@@ -2219,20 +2231,15 @@ struct PortalWebSheet: View {
     /// Recover the same absolute bound even if the request was just cleared.
     /// The vault checks the request instance, so a newer user choice wins.
     private func saveVisaRetry() async -> Bool {
-        guard let pin = visaVaultPin, let target = visaHistory, model.isCurrent(pin) else { return false }
-        let id = connection.id
-        do {
-            try await pin.run { try $0.retainAmazonVisaPortalHistory(connectionId: id, target: target) }
-            guard model.isCurrent(pin) else { return false }
-            visaRetryNeedsSaving = false
-            visaHistoryComplete = false
-            visaCompleteRevision = nil
-            return true
-        } catch {
-            AppModel.debugLog("portal: Visa history retry could not be saved")
+        guard let pin = visaVaultPin, let target = visaHistory,
+              await model.retainVisaHistory(connection.id, target: target, pin: pin) else {
             visaUnacknowledgedRevision = browser.visaCaptureRevision
             return false
         }
+        visaRetryNeedsSaving = false
+        visaHistoryComplete = false
+        visaCompleteRevision = nil
+        return true
     }
 
     /// Amex / Amazon Visa: downloads the new statement PDFs while the portal session is
