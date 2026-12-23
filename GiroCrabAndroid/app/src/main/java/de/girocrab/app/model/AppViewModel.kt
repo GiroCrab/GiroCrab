@@ -141,6 +141,8 @@ data class AppUiState(
     val error: String? = null,
     /** Erfolgsmeldung (z. B. Korrekturbuchung), die nicht als Fehler gerendert wird. */
     val notice: String? = null,
+    /** Die Domain in [notice], damit der Datenschutzmodus sie noch beim Anzeigen verdecken kann. */
+    val noticeDomain: String? = null,
     /**
      * 4.5a: Ids, die „Alle als gelesen“ im Kern markiert hat — die Snackbar der Buchungsliste
      * bietet damit `set_checked_for_ids(ids, false)` als Rücknahme an.
@@ -1385,6 +1387,7 @@ class AppViewModel(
                                 it.copy(
                                     data = snapshot,
                                     notice = notice,
+                                    noticeDomain = null,
                                     merchantLogo = null,
                                     merchantSettingsRevision = it.merchantSettingsRevision + 1,
                                 )
@@ -1549,8 +1552,8 @@ class AppViewModel(
     }
 
     fun clearError() = _state.update { it.copy(error = null) }
-    fun setNotice(text: String) = _state.update { it.copy(notice = text) }
-    fun clearNotice() = _state.update { it.copy(notice = null) }
+    fun setNotice(text: String) = _state.update { it.copy(notice = text, noticeDomain = null) }
+    fun clearNotice() = _state.update { it.copy(notice = null, noticeDomain = null) }
 
     // ---- Selection / search / filters ----
 
@@ -2028,6 +2031,7 @@ class AppViewModel(
                             it.privacyMode -> "Domain gespeichert"
                             else -> "Domain für $key: $clean"
                         },
+                        noticeDomain = if (clean == null) null else clean,
                     )
                 }
             }
@@ -2036,6 +2040,7 @@ class AppViewModel(
         var stored: String? = null
         queueWriteWithAfter(
             "Händler-Domain speichern",
+            reloadOnFailedWrite = true,
             write = { v -> stored = v.setMerchantDomain(key, clean) },
         ) { outcome ->
             // Der Erfolgspfad des Schreibers hat Cache, laufende Abrufe, das Logo und die
@@ -2062,6 +2067,7 @@ class AppViewModel(
                             it.privacyMode -> "Domain gespeichert"
                             else -> "Domain für $key: $stored – Logo wird geladen"
                         },
+                        noticeDomain = stored,
                     )
                 }
             }
@@ -2228,11 +2234,17 @@ class AppViewModel(
     private fun queueWriteWithAfter(
         what: String,
         write: (OwnVault) -> Unit,
+        reloadOnFailedWrite: Boolean = false,
         after: (WriteOutcome) -> Unit,
     ) {
         val vault = ownVault ?: return
         lastWrite = viewModelScope.launch {
-            val outcome = runWrite(what, vault, write = write)
+            val outcome = runWrite(
+                what,
+                vault,
+                reloadOnFailedWrite = reloadOnFailedWrite,
+                write = write,
+            )
             // Der Kern kann geschrieben haben, während das Snapshot-Lesen scheitert: die
             // Serienliste hat ihren eigenen Lesepfad und darf dann trotzdem neu geladen werden.
             if (outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot) after(outcome)
@@ -5198,36 +5210,35 @@ class AppViewModel(
             withContext(Dispatchers.IO) {
                 try {
                     write(vault)
+                    if (invalidateMerchantLogos) {
+                        // Der Sitzungs-Cache ist nur eine Abkürzung vor `fetch_logo`; ändert
+                        // sich der Online-Logos-Anbieter (insbesondere auf „off"), muss er
+                        // verfallen, sonst überlebt ein altes Logo die Einstellung (#940).
+                        // Das geschieht sofort nach dem erfolgreichen Write und unabhängig
+                        // vom anschließenden Lesen: scheitert `listSettings()`/`fintsProductIdMode()`,
+                        // darf das alte Logo trotzdem nicht im Cache oder Zustand überleben.
+                        synchronized(recipientLock) {
+                            if (ownVault === vault) {
+                                merchantLogoCache.clear()
+                                invalidateMerchantLogoLocked()
+                                _state.update {
+                                    it.copy(
+                                        merchantLogo = null,
+                                        merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     val settings = vault.listSettings().map(VaultSnapshotMapper::setting)
                     val mode = vault.fintsProductIdMode()
                     if (ownVault === vault) {
-                        if (invalidateMerchantLogos) {
-                            // Der Sitzungs-Cache ist nur eine Abkürzung vor `fetch_logo`; ändert
-                            // sich der Online-Logos-Anbieter (insbesondere auf „off"), muss er
-                            // verfallen, sonst überlebt ein altes Logo die Einstellung (#940).
-                            synchronized(recipientLock) {
-                                if (ownVault === vault) {
-                                    merchantLogoCache.clear()
-                                    invalidateMerchantLogoLocked()
-                                    _state.update {
-                                        it.copy(
-                                            saving = false,
-                                            settings = settings,
-                                            useOwnFintsId = mode == FINTS_MODE_OWN,
-                                            merchantLogo = null,
-                                            merchantSettingsRevision = it.merchantSettingsRevision + 1,
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            _state.update {
-                                it.copy(
-                                    saving = false,
-                                    settings = settings,
-                                    useOwnFintsId = mode == FINTS_MODE_OWN,
-                                )
-                            }
+                        _state.update {
+                            it.copy(
+                                saving = false,
+                                settings = settings,
+                                useOwnFintsId = mode == FINTS_MODE_OWN,
+                            )
                         }
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {

@@ -560,19 +560,20 @@ fun MerchantDomainRow(
     // Dekodieren läuft auf `Dispatchers.Default` und höchstens in Anzeigegröße: ein großes oder
     // präpariertes Bild darf weder den Frame blockieren noch einen Riesen-Bitmap allozieren
     // (#928, #938).
-    val logoBitmap by produceState<ImageBitmap?>(initialValue = null, logo) {
-        // Altes Bild sofort verwerfen, sonst steht beim Domainwechsel das vorherige Logo
-        // neben der neuen Domain, bis der neue Abruf dekodiert ist (#957).
+    // Das Ergebnis trägt die Byte-Identität mit, für die es dekodiert wurde: `produceState`
+    // merkt sich seinen Wert ohne den Key (Compose 1.8.3), daher würde während eines
+    // Domain-/Logo-Wechsels sonst kurz das alte Bild unter der neuen Domain erscheinen (#957).
+    val decodedLogo by produceState<Pair<ByteArray, ImageBitmap?>?>(initialValue = null, logo) {
         value = null
-        val data = logo?.bytes
-        value = if (data == null) {
-            null
-        } else {
-            withContext(Dispatchers.Default) {
-                runCatching { decodeLogoBitmap(data) }.getOrNull()
-            }
+        val data = logo?.bytes ?: return@produceState
+        val bitmap = withContext(Dispatchers.Default) {
+            runCatching { decodeLogoBitmap(data) }.getOrNull()
         }
+        value = data to bitmap
     }
+    val logoBitmap = decodedLogo
+        ?.takeIf { it.first === logo?.bytes }
+        ?.second
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (editing) {
             Row(

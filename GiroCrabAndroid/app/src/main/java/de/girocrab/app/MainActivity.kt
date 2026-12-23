@@ -446,9 +446,17 @@ fun GiroCrabRoot(
         snackbarHostState.showSnackbar(message, withDismissAction = true, duration = SnackbarDuration.Indefinite)
         vm.clearError()
     }
-    LaunchedEffect(state.notice, locked) {
+    LaunchedEffect(state.notice, state.noticeDomain, state.privacyMode, locked) {
         if (locked) return@LaunchedEffect
-        val message = state.notice ?: return@LaunchedEffect
+        val notice = state.notice ?: return@LaunchedEffect
+        // Der Datenschutzmodus kann sich noch ändern, während der Hinweis queued oder sichtbar
+        // ist: deshalb erst beim Anzeigen verdecken, nicht nur beim Speichern (CodeRabbit #3741).
+        val domain = state.noticeDomain
+        val message = if (state.privacyMode && !domain.isNullOrEmpty()) {
+            notice.replace(domain, "••••••")
+        } else {
+            notice
+        }
         snackbarHostState.showSnackbar(message, withDismissAction = true)
         vm.clearNotice()
     }
