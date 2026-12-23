@@ -49,8 +49,16 @@ gleich anfühlen:
    (`DepotPlans.page`), und die Zeile darüber nennt die gezeigten Monate und den Zeitraum („Juli 26 – Dez. 26 von
    Jan. 25 – Dez. 26“); ein neuer Zeitraum beginnt wieder bei den neuesten. Anders als „Sparpläne & Investitionen“
    (kontoübergreifend aus den Buchungen der Geldkonten) zeigt der Reiter nur dieses Depot, aus seinen
-   Wertpapier-Aktivitäten. Eine Position mit Wertverlauf hat einen
-   Diagramm-Knopf, der den Tageswert der Position zeigt (`PositionHistorySheet`); Positionen, die nicht mehr im
+   Wertpapier-Aktivitäten. Eine Position, die ein Abruf oder Import gemeldet
+   hat, hat einen Diagramm-Knopf („Kursverlauf anzeigen“, `PriceHistorySheet`): die bekannten Kurse des Wertpapiers im
+   Zeitraum der Chips als Linie in der Akzentfarbe, Käufe und Verkäufe als Marken (`PriceSeriesChart`). Über dem Diagramm
+   steht der letzte Kurs, unter dem Zeiger der Kurs und der Handel dieses Tages. Nach mehr als sieben Tagen ohne Kurs bricht
+   die Linie ab, ein einzelner Kurs ist ein Punkt. Währungen teilen sich keine Achse: Gibt es Kurse in mehreren, wählt der
+   Nutzer eine (vorausgewählt: die häufigste im Zeitraum); ein Handel in anderer Währung steht ohne Kurs am unteren Rand.
+   Ohne ISIN (auch Crypto) gibt es keine Marken, ein Hinweis sagt das. „Max“ beginnt beim ersten Kurs der gezeigten Währung, eine Zeile
+   nennt ältere Käufe und Verkäufe. Ein Klick auf „Kauf“ oder „Verkauf“ in der Legende blendet die Marken aus und ein, solange
+   das Fenster offen ist; die Achsen bleiben dabei gleich. Einen Wertverlauf je Position gibt es nicht
+   (ADR 0015). Positionen, die nicht mehr im
    Bestand sind, aber einen Verlauf haben, stehen eingeklappt unter „Verkaufte Positionen“.
    Im Einzeldepot ist der Stift einer Wertpapierzeile ein Menü: „Stammdaten bearbeiten“ und „Einstandskurs
    bearbeiten …“ (auch im Kontextmenü, #1987). Der Dialog (`PurchasePriceSheet`) setzt den Einstandskurs pro Stück in
@@ -206,7 +214,7 @@ der Depotansicht (`depotPeriodRange`).
 Sheet „Datenlage …“ (nur macOS, ein Diagnosewerkzeug für den Desktop; `.capturableSheet`), erreichbar über die Aktionszeile des Depotkopfs (`DepotDetailView`) und über den
 Titelbereich von Vermögen › Wertpapiere (`WealthView`, alle Depots). Es zeigt je Depot (aufklappbar, bei einem Depot
 offen): den Depotwert je Quelle (Abruf, Import, zusammen) als Mini-Zeitstrahl, Lücken als Liste, die Positionen im
-Bestand, „Im Bestand ohne Verlauf“ und „Verlauf ohne Bestand“ (verkauft oder nicht mehr gemeldet). Alle Zeitstrahlen
+Bestand, „Im Bestand ohne Wertverlauf“ und „Wertverlauf ohne Bestand“ (verkauft oder nicht mehr gemeldet). Alle Zeitstrahlen
 teilen eine Achse (frühester erster Tag bis heute, `CoverageAxis`), Segmente sind die Abschnitte, Marken die Lücken;
 Positionen in anderer Währung haben eine eigene Farbe. Die Lückenregel steht nur im Kern (`docs/DEPOT_DATENMODELL.md`),
 die Ansicht rechnet nichts nach. Depot- und Positionsnamen sind `.sensitive()`. Der Core-Aufruf läuft über

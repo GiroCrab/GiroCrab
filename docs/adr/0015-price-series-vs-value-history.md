@@ -59,7 +59,7 @@ quantity reported earlier stays in the old ones.
 
 ## Consequences
 
-- A position without imported prices has no price line until the user imports some.
+- A position without imported prices shows only the bank's prices (value ÷ quantity of a fetch) on the days it was fetched.
 - Wording matters: *Wert* is a value, *Kurs* a price.
 - Old and new units can still end up in one series without notice if a file shares fewer than two days with the stored
   prices, or through a merge between devices; replacing the series repairs it.

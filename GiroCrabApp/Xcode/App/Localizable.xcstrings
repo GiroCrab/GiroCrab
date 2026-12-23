@@ -19815,6 +19815,17 @@
         }
       }
     },
+    "Für diese Position ist noch kein Kurs bekannt. Werte können vorhanden sein, ohne Stückzahl ergibt sich daraus aber kein Kurs. Ein Kurs entsteht, sobald ein Abruf Wert und Stückzahl liefert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No price is known for this position yet. Values may exist, but without a quantity they give no price. A price appears as soon as a fetch delivers value and quantity."
+          }
+        }
+      }
+    },
     "Für diesen Monat sind keine Ausschüttungen gespeichert." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -22804,13 +22815,13 @@
         }
       }
     },
-    "Im Bestand ohne Verlauf (%lld)" : {
+    "Im Bestand ohne Wertverlauf (%lld)" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Held without history (%lld)"
+            "value" : "Held without value history (%lld)"
           }
         }
       }
@@ -23433,6 +23444,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Checking for updates is unavailable in this build."
+          }
+        }
+      }
+    },
+    "In diesem Zeitraum gibt es keine Kurse in %@. Wählen Sie einen längeren Zeitraum oder eine andere Währung." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "There are no prices in %@ in this period. Choose a longer period or another currency."
+          }
+        }
+      }
+    },
+    "In diesem Zeitraum gibt es keine Kurse in %@. Wählen Sie einen längeren Zeitraum." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "There are no prices in %@ in this period. Choose a longer one."
           }
         }
       }
@@ -24533,6 +24566,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Purchase"
+          }
+        }
+      }
+    },
+    "Kauf am %@ zu %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Purchase on %1$@ at %2$@"
           }
         }
       }
@@ -27275,6 +27319,17 @@
         }
       }
     },
+    "Kurs je Stück, nicht der Wert der Position. Ist länger als eine Woche kein Kurs bekannt, ist die Linie unterbrochen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Price per unit, not the value of the position. The line is broken where no price is known for more than a week."
+          }
+        }
+      }
+    },
     "Kurs vom %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27282,6 +27337,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "price of %@"
+          }
+        }
+      }
+    },
+    "Kurs von %@ am %@ auf %@ am %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Price from %1$@ on %2$@ to %3$@ on %4$@"
           }
         }
       }
@@ -27360,6 +27426,17 @@
         }
       }
     },
+    "Kurse konnten nicht geladen werden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prices could not be loaded"
+          }
+        }
+      }
+    },
     "Kurse konnten nicht geladen werden: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27382,6 +27459,17 @@
         }
       }
     },
+    "Kursverlauf anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show price history"
+          }
+        }
+      }
+    },
     "Kurzfristig verfügbar" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27400,6 +27488,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Purchases"
+          }
+        }
+      }
+    },
+    "Käufe und Verkäufe" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Purchases and sales"
+          }
+        }
+      }
+    },
+    "Käufe und Verkäufe in %@ stehen am unteren Rand: Sie werden nicht in %@ umgerechnet." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Purchases and sales in %1$@ are at the lower edge: they are not converted to %2$@."
+          }
+        }
+      }
+    },
+    "Käufe und Verkäufe ohne Kursverlauf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Purchases and sales without a price history"
+          }
+        }
+      }
+    },
+    "Käufe und Verkäufe werden nur bei Wertpapieren mit ISIN angezeigt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Purchases and sales are only shown for securities with an ISIN."
           }
         }
       }
@@ -31191,6 +31323,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No grouping"
+          }
+        }
+      }
+    },
+    "Nicht im Diagramm, weil vor dem ersten bekannten Kurs: %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not in the chart because it is before the first known price: %@."
+          }
+        }
+      }
+    },
+    "Nicht im Diagramm, weil vor dem ersten bekannten Kurs: %lld Käufe seit %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not in the chart because they are before the first known price: %1$lld purchases since %2$@."
+          }
+        }
+      }
+    },
+    "Nicht im Diagramm, weil vor dem ersten bekannten Kurs: %lld Käufe und Verkäufe seit %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not in the chart because they are before the first known price: %1$lld purchases and sales since %2$@."
           }
         }
       }
@@ -40760,6 +40925,17 @@
         }
       }
     },
+    "Verkauf am %@ zu %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sale on %1$@ at %2$@"
+          }
+        }
+      }
+    },
     "Verkaufen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40979,17 +41155,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The history could not be loaded"
-          }
-        }
-      }
-    },
-    "Verlauf ohne Bestand (%lld)" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "History without holding (%lld)"
           }
         }
       }
@@ -42766,6 +42931,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Value history could not be loaded"
+          }
+        }
+      }
+    },
+    "Wertverlauf ohne Bestand (%lld)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Value history without holding (%lld)"
           }
         }
       }
@@ -45114,6 +45290,17 @@
         }
       }
     },
+    "kein Kurs bekannt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "no price known"
+          }
+        }
+      }
+    },
     "kein PDF" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -46043,6 +46230,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "· %@"
+          }
+        }
+      }
+    },
+    "· Kauf zu %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "· Purchase at %@"
+          }
+        }
+      }
+    },
+    "· Verkauf zu %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "· Sale at %@"
           }
         }
       }

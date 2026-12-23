@@ -34,10 +34,10 @@ struct DepotPositionsTable<RowMenu: View>: View {
     /// Which depot(s) hold a position, where the table spans several (Vermögen).
     private var depotLabelOf: ((DepotPosition) -> String?)?
 
-    /// Positions with a value history (#578) get a chart button and a menu item that call `open`.
+    /// Positions with a price history get a chart button and a menu item that call `open`.
     private var history: (available: (DepotPosition) -> Bool, open: (DepotPosition) -> Void)?
 
-    func valueHistory(available: @escaping (DepotPosition) -> Bool, open: @escaping (DepotPosition) -> Void) -> Self {
+    func priceHistory(available: @escaping (DepotPosition) -> Bool, open: @escaping (DepotPosition) -> Void) -> Self {
         var copy = self
         copy.history = (available, open)
         return copy
@@ -498,7 +498,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
         .padding(.leading, 2)
     }
 
-    /// The chart button (only with a value history) beside the pencil.
+    /// The chart button (only with a price history) beside the pencil.
     private func rowButtons(_ p: DepotPosition) -> some View {
         HStack(spacing: 0) {
             IsinSearchButton(isin: p.holding.isin) {
@@ -514,8 +514,8 @@ struct DepotPositionsTable<RowMenu: View>: View {
                     Image(systemName: "chart.xyaxis.line").appFont(.caption).foregroundStyle(Theme.secondary).padding(4).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Wertverlauf anzeigen")
-                .accessibilityLabel("Wertverlauf anzeigen")
+                .help("Kursverlauf anzeigen")
+                .accessibilityLabel("Kursverlauf anzeigen")
             }
             editButton(p)
         }
@@ -578,7 +578,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
             Button("Einstandskurs bearbeiten …", systemImage: "eurosign") { purchasePriceEdit(p) }
         }
         if let history, history.available(p) {
-            Button("Wertverlauf anzeigen", systemImage: "chart.xyaxis.line") { history.open(p) }
+            Button("Kursverlauf anzeigen", systemImage: "chart.xyaxis.line") { history.open(p) }
         }
         rowMenu(p)
         IsinCopyMenuItem(isin: p.holding.isin)
