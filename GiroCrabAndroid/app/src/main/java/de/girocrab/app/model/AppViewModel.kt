@@ -4077,25 +4077,31 @@ class AppViewModel(
         what: String,
         local: (VaultSnapshot) -> VaultSnapshot,
         reloadOnFailedWrite: Boolean = false,
+        onResult: ((Boolean) -> Unit)? = null,
         write: (OwnVault) -> Unit,
     ) {
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             editData(local)
+            onResult?.invoke(false)
             return
         }
-        queueWrite(what, reloadOnFailedWrite = reloadOnFailedWrite, write = write)
+        queueWrite(what, reloadOnFailedWrite = reloadOnFailedWrite, onResult = onResult, write = write)
     }
 
     /** Queues one core write plus its reload; the next one waits for it. */
     private fun queueWrite(
         what: String,
         reloadOnFailedWrite: Boolean = false,
+        onResult: ((Boolean) -> Unit)? = null,
         write: (OwnVault) -> Unit,
     ) {
         val vault = ownVault ?: return
         lastWrite = viewModelScope.launch {
-            runWrite(what, vault, reloadOnFailedWrite = reloadOnFailedWrite, write = write)
+            val outcome = runWrite(what, vault, reloadOnFailedWrite = reloadOnFailedWrite, write = write)
+            if (isCurrent(vault)) {
+                onResult?.invoke(outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot)
+            }
         }
     }
 
@@ -4540,16 +4546,24 @@ class AppViewModel(
         openingCents: Long,
         note: String = "",
         loanOriginalCents: Long? = null,
+        onResult: (Boolean) -> Unit = {},
     ) {
-        if (_state.value.vaultState != VaultState.Own) return
+        if (_state.value.vaultState != VaultState.Own) {
+            onResult(false)
+            return
+        }
         val cleanName = name.trim()
-        if (cleanName.isEmpty()) return
+        if (cleanName.isEmpty()) {
+            onResult(false)
+            return
+        }
         val cleanCurrency = currency.trim().uppercase(java.util.Locale.ROOT).ifEmpty { "EUR" }
         val cleanNote = note.trim()
         writeThrough(
             "Offline-Konto anlegen",
             local = { it },
             reloadOnFailedWrite = true,
+            onResult = onResult,
         ) { v ->
             val id = if (coreKind == "LOAN") {
                 val original = loanOriginalCents
@@ -4560,7 +4574,10 @@ class AppViewModel(
             }
             try {
                 if (cleanNote.isNotEmpty()) {
-                    v.setAccountNote(id, cleanNote)
+                    runCatching { v.setAccountNote(id, cleanNote) }
+                        .onFailure { e ->
+                            _state.update { it.copy(error = errorText("Notiz speichern", e)) }
+                        }
                 }
             } finally {
                 reloadOfflineAccountIds(v)

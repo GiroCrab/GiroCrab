@@ -1108,9 +1108,13 @@ fun GiroCrabRoot(
                             openingCents = submission.openingCents,
                             note = submission.note,
                             loanOriginalCents = submission.loanOriginalCents,
+                            onResult = { success ->
+                                if (success) {
+                                    showNewOfflineAccount = false
+                                    discardOfflineAccountDraft = true
+                                }
+                            },
                         )
-                        showNewOfflineAccount = false
-                        discardOfflineAccountDraft = true
                     },
                     onDismiss = {
                         showNewOfflineAccount = false

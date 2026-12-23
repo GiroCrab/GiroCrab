@@ -286,7 +286,7 @@ fun OfflineAccountSheet(
     val resolvedCurrency = remember(currencySelection, customCurrency) {
         resolveOfflineCurrency(currencySelection, customCurrency)
     }
-    val displayCurrency = resolvedCurrency ?: "EUR"
+    val displayCurrency = resolvedCurrency ?: "—"
     val parsedOpening = remember(openingText, openingNegative) {
         resolveSignedOpeningCents(openingText, openingNegative)
     }

@@ -256,10 +256,10 @@ fun AccountsAndWealthScreen(
     onSync: (Account) -> Unit = {},
     onEditAccount: (Account) -> Unit = {},
     onNewManualBooking: (String?) -> Unit = {},
-    onNewOfflineAccount: () -> Unit = {},
     onOpenWealth: () -> Unit = {},
     onOpenGroups: () -> Unit = {},
     onImportFile: () -> Unit = {},
+    onNewOfflineAccount: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val masked = state.privacyMode
