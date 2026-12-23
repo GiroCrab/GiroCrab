@@ -1774,3 +1774,43 @@ async fn a_refused_device_starts_over() {
     let (_, installations) = login(401, 401).await;
     assert_eq!(installations, 1);
 }
+
+/// Sends a transfer; `reply` answers the order (`None`: the connection drops).
+async fn send(reply: Option<(u16, &'static str)>) -> (CoreError, bool, usize) {
+    const ACCOUNTS: &str = r#"{"Response":[{"MonetaryAccountBank":{"id":5,"status":"ACTIVE","currency":"EUR","description":"t","balance":{"value":"1.00","currency":"EUR"},"alias":[{"type":"IBAN","value":"NL02ABNA0123456789","name":"t"}]}}]}"#;
+    let (base, seen) = scripted_server(vec![Some((200, ACCOUNTS)), reply, reply]).await;
+    let mut c = BunqConnector::new();
+    c.client = Some(crate::connectors::http_client().unwrap());
+    c.base = base;
+    c.state.user_id = 1;
+    let job = TransferJob {
+        source_iban: "NL02ABNA0123456789".into(),
+        source_owner: "t".into(),
+        recipient_name: "t".into(),
+        recipient_iban: "DE89370400440532013000".into(),
+        recipient_bic: None,
+        amount_cents: 1,
+        purpose: "t".into(),
+        instant: false,
+        execution_date: None,
+        end_to_end_id: "T".into(),
+    };
+    let error = c
+        .send_transfer(&ConnectContext::default(), &job)
+        .await
+        .unwrap_err();
+    let seen = seen.lock().unwrap();
+    let orders = seen.iter().filter(|l| l.starts_with("POST ")).count();
+    (error, c.order_submitted(), orders)
+}
+
+#[tokio::test]
+async fn an_order_without_an_answer_stays_open_and_is_never_sent_again() {
+    let (error, open, orders) = send(None).await;
+    assert!(crate::connectors::transfer_session::error_leaves_outcome_unknown(&error));
+    assert!(matches!(error, CoreError::Network { .. }), "{error:?}");
+    assert_eq!((open, orders), (true, 1));
+    // An answer with an error: bunq created nothing.
+    let (_, open, orders) = send(Some((400, HTTP_ERR))).await;
+    assert_eq!((open, orders), (false, 1));
+}
