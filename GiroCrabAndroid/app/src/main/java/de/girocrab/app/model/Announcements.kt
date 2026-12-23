@@ -2,7 +2,6 @@ package de.girocrab.app.model
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.content.res.Resources
 import java.io.ByteArrayOutputStream
 import javax.net.ssl.HttpsURLConnection
 import java.net.URL
@@ -47,7 +46,7 @@ class AnnouncementCenter(
 
     /** Sprache, die das System für diese App gewählt hat (unabhängig von der App-Wahl). */
     val systemLanguage: String
-        get() = Resources.getSystem().configuration.locales[0].language.ifBlank { "de" }
+        get() = app.resources.configuration.locales[0].language.ifBlank { "de" }
 
     var enabled: Boolean
         get() = prefs.getBoolean("enabled", true)

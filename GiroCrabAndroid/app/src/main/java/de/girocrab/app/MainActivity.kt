@@ -163,6 +163,9 @@ class MainActivity : FragmentActivity() {
     override fun attachBaseContext(newBase: Context) {
         val choice = storedLanguage(newBase)
         if (choice == LanguageChoice.SYSTEM) {
+            // API 33+: switching back to System recreates the activity without resetting the
+            // process-wide default set by an earlier explicit choice; clear it here.
+            Locale.setDefault(newBase.resources.configuration.locales[0])
             super.attachBaseContext(newBase)
             return
         }
@@ -175,9 +178,6 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Die Systemsprache kann sich mit einer neuen Activity-Instanz geändert haben;
-        // materialisierte Mitteilungstexte müssen dann neu aufgelöst werden.
-        vm.refreshAnnouncements()
         setContent {
             GiroCrabTheme {
               val backup by vm.backup.collectAsStateWithLifecycle()
@@ -305,6 +305,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // Beim Start und bei jeder Rückkehr: die Systemsprache kann sich geändert haben oder
+        // ein Gültigkeitszeitraum abgelaufen sein; materialisierte Texte neu auflösen.
+        vm.refreshAnnouncements()
         // Rückkehr aus dem Hintergrund: nach der Frist sperrt das ViewModel die Oberfläche,
         // innerhalb der Frist bleibt sie offen (kurzer Wechsel in die Bank-App und zurück).
         vm.appCameToForeground(SystemClock.elapsedRealtime())

@@ -965,7 +965,15 @@ fun MergeVaultDialogs(
                 }
             },
             confirmButton = {
-                Button(onClick = { onSubmitKey(key) }, enabled = key.isNotBlank() && !state.busy) {
+                Button(
+                    onClick = {
+                        // Den Schlüssel nicht im Textfeld stehen lassen (auch nach Fehlversuch).
+                        val submittedKey = key
+                        key = ""
+                        onSubmitKey(submittedKey)
+                    },
+                    enabled = key.isNotBlank() && !state.busy,
+                ) {
                     Text("Zusammenführen")
                 }
             },

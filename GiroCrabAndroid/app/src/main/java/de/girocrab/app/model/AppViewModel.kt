@@ -355,7 +355,13 @@ fun formatMergeStats(stats: CoreMergeStats): String {
         if (stats.groupsUpdated > 0) add(plural(stats.groupsUpdated, "Gruppe", "Gruppen") + " aktualisiert")
         if (stats.documentsUpdated > 0) add(plural(stats.documentsUpdated, "Dokument", "Dokumente") + " aktualisiert")
     }
-    if (parts.isEmpty()) return "Zusammengeführt — keine Änderungen."
+    if (parts.isEmpty()) {
+        return if (stats.changes > 0) {
+            "Zusammengeführt: ${stats.changes} ${if (stats.changes == 1L) "Änderung" else "Änderungen"} übernommen."
+        } else {
+            "Zusammengeführt — keine Änderungen."
+        }
+    }
     return "Zusammengeführt: " + parts.joinToString(", ") + "."
 }
 
@@ -1217,13 +1223,15 @@ class AppViewModel(
             _merge.value = MergeUiState(error = "Kein Tresor geöffnet — Zusammenführen nicht möglich.")
             return false
         }
-        mergeStageJob?.cancel()
-        mergeStageJob = null
-        ++mergeStageGen
-        pendingMergeFile?.delete()
-        pendingMergeFile = null
-        awaitingMergeDocument = true
-        _merge.value = MergeUiState(busy = true)
+        synchronized(recipientLock) {
+            mergeStageJob?.cancel()
+            mergeStageJob = null
+            ++mergeStageGen
+            pendingMergeFile?.delete()
+            pendingMergeFile = null
+            awaitingMergeDocument = true
+            _merge.value = MergeUiState(busy = true)
+        }
         return true
     }
 
@@ -1257,18 +1265,21 @@ class AppViewModel(
         val job = viewModelScope.launch {
             try {
                 val name = withContext(ioDispatcher) {
-                    // A cancelled predecessor can resume late; never let it sweep away the
-                    // replacement job's staged file.
-                    if (!isActive || stageGen != mergeStageGen) {
-                        throw CancellationException("Zusammenführen abgebrochen")
+                    // Check, sweep and create atomically with respect to prepare/cancel/close:
+                    // a cancelled predecessor must not sweep after a replacement staged its file.
+                    val file = synchronized(recipientLock) {
+                        if (!isActive || stageGen != mergeStageGen) {
+                            throw CancellationException("Zusammenführen abgebrochen")
+                        }
+                        // A killed process can leave an encrypted staged copy behind; no live
+                        // staging or merge can be using one at this point.
+                        app.cacheDir.listFiles()?.forEach {
+                            if (it.name.startsWith("girocrab-merge-")) it.delete()
+                        }
+                        File.createTempFile("girocrab-merge-", ".girocrab", app.cacheDir).also {
+                            staged = it
+                        }
                     }
-                    // A killed process can leave an encrypted staged copy behind; no live
-                    // staging or merge can be using one at this point.
-                    app.cacheDir.listFiles()?.forEach {
-                        if (it.name.startsWith("girocrab-merge-")) it.delete()
-                    }
-                    val file = File.createTempFile("girocrab-merge-", ".girocrab", app.cacheDir)
-                    staged = file
                     app.contentResolver.openInputStream(uri)?.use { input ->
                         file.outputStream().use { output ->
                             val buffer = ByteArray(16 * 1024)
@@ -1423,15 +1434,17 @@ class AppViewModel(
     /** Schließt Bestätigungs-/Schlüssel-/Ergebnisdialog und verwirft die Zwischenkopie. */
     fun cancelMerge() {
         if (_merge.value.busy && mergeJob?.isActive == true) return
-        ++mergeStageGen
-        mergeStageJob?.cancel()
-        mergeStageJob = null
-        mergeJob?.cancel()
-        mergeJob = null
-        pendingMergeFile?.delete()
-        pendingMergeFile = null
-        awaitingMergeDocument = false
-        _merge.value = MergeUiState()
+        synchronized(recipientLock) {
+            ++mergeStageGen
+            mergeStageJob?.cancel()
+            mergeStageJob = null
+            mergeJob?.cancel()
+            mergeJob = null
+            pendingMergeFile?.delete()
+            pendingMergeFile = null
+            awaitingMergeDocument = false
+            _merge.value = MergeUiState()
+        }
     }
 
     // ---- Buchungsimport aus Datei (CSV/XML/CAMT/MT940) ----
