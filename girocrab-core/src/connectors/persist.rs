@@ -1,6 +1,7 @@
 //! Vault side of syncs and transfers: storing fetch results, starting
 //! sessions, statement automation and pending transfers.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -1397,16 +1398,18 @@ use crate::importers::moneymoney_import::{
 use crate::sync_log::{SyncLogOutcome, SyncLogSource};
 
 /// An import into a connection whose outcome will be in the Abrufprotokoll. Only
-/// [`Vault::logged_import`] makes one, and an import stores through it, so none can
-/// store without leaving an entry (#3740).
+/// [`Vault::logged_import`] makes one, and an import that stores through it cannot
+/// forget its entry (#3740).
 pub(crate) struct ImportRun<'a> {
     vault: &'a Vault,
     pub(crate) connection_id: i64,
+    /// New bookings already committed; `None` = nothing stored yet.
+    stored: Cell<Option<u32>>,
 }
 
 impl ImportRun<'_> {
     pub(crate) fn store(&self, kind: ConnectorKind, data: FetchResult) -> CoreResult<SyncSummary> {
-        store_fetch(self.vault, kind, self.connection_id, data)
+        self.store_portal(kind, data, false)
     }
 
     /// See [`store_fetch_with_portal_context`].
@@ -1417,7 +1420,11 @@ impl ImportRun<'_> {
         unkeyed_capture: bool,
     ) -> CoreResult<SyncSummary> {
         let id = self.connection_id;
-        store_fetch_with_portal_context(self.vault, kind, id, data, unkeyed_capture)
+        let summary = store_fetch_with_portal_context(self.vault, kind, id, data, unkeyed_capture)?;
+        let before = self.stored.get().unwrap_or(0);
+        self.stored
+            .set(Some(before + summary.transactions_imported));
+        Ok(summary)
     }
 }
 
@@ -1431,10 +1438,12 @@ impl Vault {
         connection_id: i64,
         import: impl FnOnce(&ImportRun<'_>) -> CoreResult<SyncSummary>,
     ) -> CoreResult<SyncSummary> {
-        let result = import(&ImportRun {
+        let run = ImportRun {
             vault: self,
             connection_id,
-        });
+            stored: Cell::new(None),
+        };
+        let result = import(&run);
         let (outcome, message, imported) = match &result {
             Ok(s) if s.warnings.is_empty() => {
                 (SyncLogOutcome::Ok, String::new(), s.transactions_imported)
@@ -1444,7 +1453,11 @@ impl Vault {
                 s.warnings.join(" / "),
                 s.transactions_imported,
             ),
-            Err(e) => (SyncLogOutcome::Error, e.to_string(), 0),
+            // a step after storing failed: the bookings are in the vault all the same
+            Err(e) => match run.stored.get() {
+                Some(imported) => (SyncLogOutcome::Partial, e.to_string(), imported),
+                None => (SyncLogOutcome::Error, e.to_string(), 0),
+            },
         };
         let _ = self.log_sync(
             Some(connection_id),

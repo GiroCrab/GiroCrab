@@ -1488,6 +1488,19 @@ IE0000000022;Synthetic Bond Fund;3;49.99;149.97;EUR\n";
             ]
         );
         assert!(!log[0].message.is_empty());
+
+        // a step after storing fails: the entry still counts the stored booking
+        let later = json.replace("2026-03-15", "2026-04-15").replace("R1", "R2");
+        let failed = v.logged_import(conn, |run| {
+            let export = parse_export(&later)?;
+            run.store(ConnectorKind::Finpension, to_fetch(conn, "3a", export))?;
+            Err(invalid("later step"))
+        });
+        assert!(failed.is_err());
+        let log = v.list_sync_log(Default::default()).unwrap();
+        assert_eq!(log[0].outcome, crate::sync_log::SyncLogOutcome::Partial);
+        assert_eq!(log[0].imported, 1);
+        assert!(log[0].message.contains("later step"));
     }
 
     #[test]

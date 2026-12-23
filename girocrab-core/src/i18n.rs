@@ -2310,7 +2310,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Datenimport" => "Data import",
         "Datei-Import" => "File import",
         "Datei-Import: {0} neue Buchungen, {1} bereits vorhanden, {2} ergänzt" => {
-            "File import: {0} new bookings, {1} already present, {2} completed"
+            "File import: {0} new bookings, {1} already present, {2} updated"
         }
         "Die Datei wurde nicht übernommen. Den Grund nennt die Meldung beim Import." => {
             "The file was not imported. The message shown during the import gives the reason."

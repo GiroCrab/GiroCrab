@@ -5,8 +5,9 @@
 //! Scope: [`Vault::log_sync`] records what a user or the schedule runs on a bank
 //! connection (fetch, file import, maintenance such as rebuilding the history)
 //! and crypto price fetches; `Vault::log_import` records database and file
-//! imports without a connection. An import into a connection goes through
-//! `Vault::logged_import`, which writes the entry itself. Vault merges (`sync_merge`), internal importer helpers and
+//! imports without a connection. An import into a connection belongs in
+//! `Vault::logged_import`, which writes the entry itself; some browser-based
+//! connections still store directly and log nothing (#3740). Vault merges (`sync_merge`), internal importer helpers and
 //! category/booking mutations do not log here.
 //!
 //! App errors and operational warnings outside that scope (failed vault syncs,
