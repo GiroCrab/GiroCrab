@@ -242,6 +242,10 @@ fn parse_doc(
     let mut stack: Vec<String> = Vec::new();
     let mut entries: Vec<Entry> = Vec::new();
     let mut cur: Option<Entry> = None;
+    // content without any element is no document; an empty answer has nothing to read
+    let mut no_element = !xml.trim().is_empty();
+    // an entry started before the last one ended: that one is lost
+    let mut lost_entry = false;
     let mut report = CamtReport::default();
     // 0 = no closing balance yet, 1 = available, 2 = booked
     let mut closing_rank: u8 = 0;
@@ -256,8 +260,9 @@ fn parse_doc(
     for tok in tokenize(xml) {
         match tok {
             Tok::Start(name, attrs) => {
+                no_element = false;
                 if name == "Ntry" {
-                    cur = Some(Entry::default());
+                    lost_entry |= cur.replace(Entry::default()).is_some();
                 }
                 if name == "Bal" {
                     bal_type.clear();
@@ -395,7 +400,7 @@ fn parse_doc(
         }
     }
     // an element without its end: the document was cut off, or an entry was never closed
-    report.unreadable = cur.is_some() || !stack.is_empty();
+    report.unreadable = no_element || lost_entry || cur.is_some() || !stack.is_empty();
     let mut out = Vec::new();
     let mut seen: std::collections::HashMap<String, u32> = Default::default();
     // Some banks (ING) reuse one `AcctSvcrRef` for several entries: it is an
@@ -781,6 +786,29 @@ mod tokenizer_robustness_tests {
         let xml = "<Document><Rpt><Ntry><Amt Ccy=\"EUR\">1.00</Amt></Rpt></Document>";
         let (txs, report) = super::parse(xml, "acc");
         assert!(txs.is_empty() && report.unreadable);
+    }
+
+    #[test]
+    fn an_entry_that_starts_before_the_last_one_ended_is_not_complete() {
+        let open = "<Ntry><Amt Ccy=\"EUR\">1.00</Amt><CdtDbtInd>CRDT</CdtDbtInd>";
+        for entries in [
+            format!("{open}{open}</Ntry>"),
+            format!("{open}{open}</Ntry></Ntry>"),
+        ] {
+            let xml = format!("<Document><Rpt>{entries}</Rpt></Document>");
+            let (txs, report) = super::parse(&xml, "acc");
+            assert!(txs.len() == 1 && report.unreadable, "{xml}");
+        }
+    }
+
+    #[test]
+    fn content_without_an_element_is_unreadable_but_an_empty_answer_is_not() {
+        for xml in ["<?xml version=\"1.0\"?>", "no document"] {
+            assert!(super::parse(xml, "acc").1.unreadable, "{xml}");
+        }
+        for xml in ["", " \n", "<Document/>", "<Document><Rpt></Rpt></Document>"] {
+            assert!(!super::parse(xml, "acc").1.unreadable, "{xml:?}");
+        }
     }
 
     #[test]
