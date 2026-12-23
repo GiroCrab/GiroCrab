@@ -822,32 +822,46 @@ class NativeVaultOpener {
     private class Handle(private val vault: Any, private val vaultPath: String) : OwnVault {
         override val openVaultPath: String get() = vaultPath
 
+        private val stateLock = Any()
+        @Volatile private var closed = false
+
+        /** Directory-based FFI calls must never run on a handle that was already closed. */
+        private inline fun <T> withOpenHandle(what: String, block: () -> T): T =
+            synchronized(stateLock) {
+                check(!closed) { "Tresor-Handle ist geschlossen ($what)." }
+                block()
+            }
+
         private fun vaultDirectory(): String =
             File(vaultPath).absoluteFile.parentFile?.path
                 ?: throw IllegalStateException("Tresorordner nicht bestimmbar: $vaultPath")
 
-        override fun listVaults(): List<ManagedVault> = try {
-            uniffi.girocrab_core.listVaults(vaultDirectory()).map { info ->
-                ManagedVault(id = info.id, name = info.name, path = info.path)
+        override fun listVaults(): List<ManagedVault> = withOpenHandle("listVaults") {
+            try {
+                uniffi.girocrab_core.listVaults(vaultDirectory()).map { info ->
+                    ManagedVault(id = info.id, name = info.name, path = info.path)
+                }
+            } catch (e: Throwable) {
+                throw IllegalStateException(
+                    "Tresore nicht lesbar (${e.javaClass.simpleName}: ${e.message})",
+                    e,
+                )
             }
-        } catch (e: Throwable) {
-            throw IllegalStateException(
-                "Tresore nicht lesbar (${e.javaClass.simpleName}: ${e.message})",
-                e,
-            )
         }
 
-        override fun createVault(name: String): ManagedVault = try {
-            val info = uniffi.girocrab_core.createVault(vaultDirectory(), name)
-            ManagedVault(id = info.id, name = info.name, path = info.path)
-        } catch (e: Throwable) {
-            throw IllegalStateException(
-                "Tresor nicht angelegt (${e.javaClass.simpleName}: ${e.message})",
-                e,
-            )
+        override fun createVault(name: String): ManagedVault = withOpenHandle("createVault") {
+            try {
+                val info = uniffi.girocrab_core.createVault(vaultDirectory(), name)
+                ManagedVault(id = info.id, name = info.name, path = info.path)
+            } catch (e: Throwable) {
+                throw IllegalStateException(
+                    "Tresor nicht angelegt (${e.javaClass.simpleName}: ${e.message})",
+                    e,
+                )
+            }
         }
 
-        override fun deleteVault(id: String) {
+        override fun deleteVault(id: String) = withOpenHandle("deleteVault") {
             val dir = vaultDirectory()
             val target = File(dir, "$id.girocrab")
             val active = File(vaultPath)
@@ -1088,8 +1102,12 @@ class NativeVaultOpener {
          * otherwise a leaked handle looks exactly like a clean one.
          */
         override fun close() {
-            val close = runCatching { vault.javaClass.getMethod("close") }.getOrNull()
-            invoke(close ?: vault.javaClass.getMethod("destroy"), vault)
+            synchronized(stateLock) {
+                if (closed) return
+                closed = true
+                val close = runCatching { vault.javaClass.getMethod("close") }.getOrNull()
+                invoke(close ?: vault.javaClass.getMethod("destroy"), vault)
+            }
         }
 
         /** `Vault::checkpoint` — a busy checkpoint comes back as a `CoreError` and is rethrown. */

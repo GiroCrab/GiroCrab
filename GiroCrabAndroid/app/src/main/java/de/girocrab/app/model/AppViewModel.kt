@@ -1101,18 +1101,20 @@ class AppViewModel(
         _vaults.update { it.copy(busy = true, error = null, activePath = active) }
         return viewModelScope.launch(ioDispatcher) {
             // The job may have waited behind other core work while the vault was locked or another
-            // one opened. Check the captured handle again immediately before touching the disk.
-            val staleAtStart = synchronized(recipientLock) {
-                cleared || generation != vaultMgmtGen || ownVault !== vault ||
+            // one opened. Check and run the directory-based FFI under the same holder as lock(), so
+            // a handle cannot be closed between the check and the action (#1088). The native
+            // handle also rejects directory calls once closed.
+            val outcome: Result<String?> = synchronized(recipientLock) {
+                val stale = cleared || generation != vaultMgmtGen || ownVault !== vault ||
                     _state.value.vaultState != VaultState.Own
-            }
-            if (staleAtStart) return@launch
-            val outcome: Result<String?> = try {
-                Result.success<String?>(action(vault))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure<String?>(e)
+                if (stale) return@launch
+                try {
+                    Result.success<String?>(action(vault))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure<String?>(e)
+                }
             }
             val staleBeforeReload = synchronized(recipientLock) {
                 cleared || generation != vaultMgmtGen || ownVault !== vault ||
@@ -1258,12 +1260,15 @@ class AppViewModel(
         return viewModelScope.launch {
             var problem: String? = null
             var stale = !stillOpen
+            var staged: File? = null
             try {
                 if (!stale) {
                     stale = withContext(ioDispatcher) {
-                        // Hold the same writer lock as every vault write/sync reload. A checkpoint
-                        // directly before the copy makes the main file self-contained while no
-                        // other write can commit during the read.
+                        // Hold the writer lock only for the checkpoint and the local staged copy:
+                        // the checkpoint makes the main file self-contained, and the provider
+                        // receives the staged copy after the lock is released. Provider I/O then
+                        // cannot stall writers (#1085, #1090), and later vault writes or syncs
+                        // cannot tear the snapshot being exported (#1083).
                         writeLock.withLock {
                             if (open == null || cleared || generation != vaultMgmtGen ||
                                 ownVault !== open || _state.value.vaultState != VaultState.Own
@@ -1274,17 +1279,33 @@ class AppViewModel(
                             }
                             val source = File(vault.path)
                             if (!source.isFile) error("Tresordatei wurde nicht gefunden.")
-                            app.contentResolver.openOutputStream(uri)?.use { output ->
-                                source.inputStream().use { input -> input.copyTo(output) }
-                            } ?: error("Zieldatei lässt sich nicht öffnen")
+                            val file = File.createTempFile(
+                                "girocrab-export-", ".girocrab", app.cacheDir,
+                            )
+                            staged = file
+                            source.copyTo(file, overwrite = true)
                             false
                         }
                     }
                 }
+                if (!stale) {
+                    val file = staged ?: error("Exportdatei wurde nicht vorbereitet.")
+                    withContext(ioDispatcher) {
+                        app.contentResolver.openOutputStream(uri)?.use { output ->
+                            file.inputStream().use { input -> input.copyTo(output) }
+                        } ?: error("Zieldatei lässt sich nicht öffnen")
+                    }
+                }
             } catch (e: CancellationException) {
+                clearExportToken(token)
+                if (!cleared && generation == vaultMgmtGen) {
+                    _vaults.update { it.copy(busy = false) }
+                }
                 throw e
             } catch (e: Throwable) {
                 problem = "Export nicht möglich (${e.javaClass.simpleName}: ${e.message})"
+            } finally {
+                staged?.delete()
             }
             clearExportToken(token)
             synchronized(recipientLock) {

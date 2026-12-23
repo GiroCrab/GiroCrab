@@ -81,6 +81,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.alpha
@@ -114,6 +115,7 @@ import de.girocrab.app.model.Rule
 import de.girocrab.app.model.RuleField
 import de.girocrab.app.model.VaultSetting
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 // ---------------------------------------------------------------------------------------------
@@ -1068,7 +1070,8 @@ fun SettingsScreen(
     /** Benannte Tresore im App-Ordner (#1472): laden, anlegen, löschen, als `.girocrab` exportieren. */
     vaultManagement: VaultManagementState = VaultManagementState(),
     onLoadVaults: () -> Unit = {},
-    onCreateVault: (String) -> Unit = {},
+    /** Creates a vault and returns the running job so the dialog can wait for the core's answer. */
+    onCreateVault: (String) -> Job? = { null },
     onDeleteVault: (ManagedVault) -> Unit = {},
     onExportVault: (ManagedVault) -> Unit = {},
     /** Einstellungen › Händler: Mitgelieferte und eigene Händler, gelesen aus dem Kern. */
@@ -1099,6 +1102,34 @@ fun SettingsScreen(
         var vaultToDelete by remember { mutableStateOf<ManagedVault?>(null) }
         var showCreateVault by remember { mutableStateOf(false) }
         var newVaultName by remember { mutableStateOf("") }
+        // The create dialog waits for the core's answer: a duplicate or invalid name must keep
+        // the dialog and the typed input visible with the error instead of closing on the click.
+        var createJob by remember { mutableStateOf<Job?>(null) }
+        var createResultReady by remember { mutableStateOf(false) }
+        LaunchedEffect(createJob) {
+            val job = createJob ?: return@LaunchedEffect
+            job.join()
+            // Let the collected vault-management state reach this composition first.
+            withFrameNanos { }
+            createJob = null
+            createResultReady = true
+        }
+        LaunchedEffect(
+            createResultReady, showCreateVault,
+            vaultManagement.busy, vaultManagement.loading, vaultManagement.error,
+        ) {
+            if (!createResultReady) return@LaunchedEffect
+            if (!showCreateVault) {
+                createResultReady = false
+                return@LaunchedEffect
+            }
+            if (vaultManagement.busy || vaultManagement.loading) return@LaunchedEffect
+            createResultReady = false
+            if (vaultManagement.error == null) {
+                showCreateVault = false
+                newVaultName = ""
+            }
+        }
         // A list load and a vault action exclude each other; the UI mirrors that lock.
         val vaultActionLocked = vaultManagement.busy || vaultManagement.loading
         var bankToEdit by remember { mutableStateOf<BankConnection?>(null) }
@@ -1524,7 +1555,7 @@ fun SettingsScreen(
 
         if (showCreateVault) {
             AlertDialog(
-                onDismissRequest = { if (!vaultActionLocked) showCreateVault = false },
+                onDismissRequest = { if (!vaultActionLocked && createJob == null) showCreateVault = false },
                 title = { Text("Neuen Tresor anlegen") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1541,21 +1572,28 @@ fun SettingsScreen(
                         vaultManagement.error?.let { message ->
                             Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
+                        if (createJob != null || vaultActionLocked) {
+                            Text("Tresor wird angelegt …", style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 },
                 confirmButton = {
                     Button(
                         onClick = {
-                            onCreateVault(newVaultName.trim())
-                            showCreateVault = false
+                            val requestedName = newVaultName.trim()
+                            val job = onCreateVault(requestedName)
+                            // Keep the dialog open; the effect closes it only after a successful
+                            // core answer. A synchronous rejection leaves the error visible here.
+                            if (job != null) createJob = job
                         },
-                        enabled = newVaultName.isNotBlank() && !vaultActionLocked,
+                        enabled = newVaultName.isNotBlank() && !vaultActionLocked && createJob == null,
                     ) { Text("Anlegen") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showCreateVault = false }, enabled = !vaultActionLocked) {
-                        Text("Abbrechen")
-                    }
+                    TextButton(
+                        onClick = { showCreateVault = false },
+                        enabled = !vaultActionLocked && createJob == null,
+                    ) { Text("Abbrechen") }
                 },
             )
         }
