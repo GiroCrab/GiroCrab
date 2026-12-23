@@ -105,6 +105,14 @@ Greifen mehrere Regeln, gilt die strengste. Leere `rules` = keine Sperre.
   Folge: Ein Gerät, das GitHub nie erreicht, bemerkt eine *neue* Sperre
   nicht; ab Tag 91 hält es den Bankkontakt aber ganz an, bis es aktualisiert
   wird oder GitHub erreicht.
+* **Eine Online-Prüfung zählt 90 Tage.** Der Zeitpunkt der letzten gelungenen
+  Prüfung liegt beim gespeicherten Stand. Ist er älter als 90 Tage, gilt für
+  das Gerät dasselbe wie für eines, das GitHub nie erreicht hat: der
+  gespeicherte Stand (und eine Sperre darin) gilt weiter, ein Build innerhalb
+  seiner 90 Tage ab Build-Datum arbeitet weiter, ein älterer hält den
+  Bankkontakt an, bis eine Prüfung gelingt. Für einen Stand, den eine frühere
+  Version gespeichert hat, beginnen die 90 Tage mit dem ersten Start dieser
+  Version.
 * **Zweite Verteidigungslinie:** Die App gibt die Sperre an den Rust-Core
   weiter (`set_banking_block`). `begin_sync`, `begin_transfer` und das Anlegen
   von Verbindungen brechen dort mit `CoreError::BankingBlocked` ab – auch auf
