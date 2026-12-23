@@ -184,20 +184,76 @@ final class PortalCardsTests: XCTestCase {
         XCTAssertGreaterThan(b.visaBookingRevision, bookingRevision)
     }
 
-    func testVisaDocumentReplacementDoesNotRepairCaptureOverflow() {
+    func testVisaLongHistoryKeepsProofAcrossMultipleBufferFlushes() {
         let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
         defer { b.teardown() }
         let url = "https://kunden.openbankpay.com/api/cards/transactions"
-        for i in 0...300 {
-            b.captured(tx, url: url + "?cursor=\(i)", method: "GET", httpStatus: 200)
+        let count = 650
+        var flushes = 0
+        for i in 0..<count {
+            let next = i + 1 == count ? "null" : "\"\(i + 1)\""
+            let row = #"{"id":"demo-\#(i)","date":"2025-01-01","amount":-12,"transactionStatusCode":"LIQUIDATED"}"#
+            let body = #"{"metadata":{"hasPendingRecords":false,"nextCursor":\#(next)},"hasMultipleCards":false,"elements":[\#(row)]}"#
+            b.captured(body, url: i == 0 ? url : url + "?cursor=\(i)", card: "demo-card",
+                       method: "GET", httpStatus: 200)
+            if b.visaNeedsFlush {
+                flushes += 1
+                b.markVisaBodiesStored(through: b.visaBodySequence)
+                XCTAssertFalse(b.visaNeedsFlush)
+            }
         }
-        XCTAssertTrue(b.visaCaptureTruncated)
-        XCTAssertTrue(b.visaNeedsFlush)
-        XCTAssertEqual(b.bodies.count, 301)
+        XCTAssertEqual(flushes, 2)
+        XCTAssertFalse(b.visaCaptureTruncated)
+        XCTAssertEqual(b.visaBookingPages.count, count)
+        XCTAssertNil(b.visaBookingPages.first?.cursor)
+        XCTAssertEqual(b.visaBookingPages.last?.cursor, String(count - 1))
+        // Retaining the exact bodies also retains card and pending-charge
+        // information needed by the last import, not just cursor metadata.
+        XCTAssertEqual(b.bodies, b.visaBookingPages.map(\.body))
+        XCTAssertEqual(b.bodyCards, Array(repeating: PortalBrowser.cardKey("demo-card"), count: count))
+        b.markVisaBodiesStored(through: b.visaBodySequence)
+        XCTAssertFalse(b.hasUnstoredVisaBookings)
+        // Retired, already stored bodies no longer occupy the proof's space.
         b.visaDocumentReplaced()
-        XCTAssertTrue(b.visaCaptureTruncated)
-        b.captured(tx, url: url, method: "GET", httpStatus: 200)
         XCTAssertTrue(b.visaBookingPages.isEmpty)
+        XCTAssertEqual(b.bodies.count, 300)
+        b.captured(tx, url: url, card: "demo-card", method: "GET", httpStatus: 200)
+        XCTAssertFalse(b.visaCaptureTruncated)
+        XCTAssertEqual(b.visaBookingPages.map(\.body), [tx])
+        XCTAssertEqual(b.bodies.count, 300)
+    }
+
+    func testVisaStoredDuplicateBodiesCanBeEvictedWithoutLosingProof() {
+        let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
+        defer { b.teardown() }
+        let url = "https://kunden.openbankpay.com/api/cards/transactions"
+        let first = #"{"metadata":{"hasPendingRecords":false,"nextCursor":"p2"},"hasMultipleCards":false,"elements":[]}"#
+        let last = #"{"metadata":{"hasPendingRecords":false},"hasMultipleCards":false,"elements":[]}"#
+        b.captured(first, url: url, method: "GET", httpStatus: 200)
+        for _ in 0..<350 {
+            b.captured(first, url: url, method: "GET", httpStatus: 200)
+            if b.visaNeedsFlush { b.markVisaBodiesStored(through: b.visaBodySequence) }
+        }
+        b.markVisaBodiesStored(through: b.visaBodySequence)
+        b.captured(last, url: url + "?cursor=p2", method: "GET", httpStatus: 200)
+        XCTAssertFalse(b.visaCaptureTruncated)
+        XCTAssertFalse(b.visaNeedsFlush)
+        XCTAssertEqual(b.bodies.count, 300)
+        XCTAssertEqual(b.visaBookingPages.map(\.body), [first, last])
+    }
+
+    func testVisaInvalidTrafficStillFailsClosedAfterDocumentReplacement() {
+        let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
+        defer { b.teardown() }
+        let url = "https://kunden.openbankpay.com/api/cards/transactions"
+        b.visaTraffic(event: "begin", id: "invalid-id", body: nil, url: url,
+                      card: "", method: "GET", httpStatus: nil)
+        XCTAssertTrue(b.visaCaptureTruncated)
+        b.visaDocumentReplaced()
+        b.captured(tx, url: url, method: "GET", httpStatus: 200)
+        XCTAssertTrue(b.visaCaptureTruncated)
+        XCTAssertTrue(b.visaBookingPages.isEmpty)
+        XCTAssertEqual(b.bodies, [tx])
     }
 
     func testVisaFreshDocumentCanEstablishIndependentEvidence() {
@@ -337,6 +393,14 @@ final class PortalCardsTests: XCTestCase {
                                                         bookingRevision: 10, latest: 10))
         XCTAssertTrue(PortalWebSheet.visaNeedsFollowUp(fromButton: false, prepared: false,
                                                        bookingRevision: 10, latest: 11))
+        // An SMS dialog opened during statement download blocks either way
+        // of completing a prepared import, even without new bookings.
+        XCTAssertTrue(PortalWebSheet.visaNeedsFollowUp(fromButton: false, prepared: true,
+                                                       bookingRevision: 10, latest: 10, interactionActive: true))
+        XCTAssertTrue(PortalWebSheet.visaNeedsFollowUp(fromButton: true, prepared: true,
+                                                       bookingRevision: 10, latest: 10, interactionActive: true))
+        XCTAssertFalse(PortalWebSheet.visaNeedsFollowUp(fromButton: true, prepared: false,
+                                                        bookingRevision: 10, latest: 10, interactionActive: true))
     }
 
     func testVisaHistoryRequiresTheRequestedBoundaryAndKeepsIncompleteSheetOpen() {
