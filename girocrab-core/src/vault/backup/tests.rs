@@ -31,6 +31,19 @@ fn bookings(v: &Vault) -> i64 {
         .unwrap()
 }
 
+/// `hex::encode` returns a plain `String`: of the vault key it would stay readable in
+/// freed memory. Code that writes the key into SQL uses `secret::raw_key_sql`.
+#[test]
+fn the_vault_key_is_never_hex_encoded_into_a_plain_string() {
+    for (file, source) in [
+        ("vault.rs", include_str!("../../vault.rs")),
+        ("merge.rs", include_str!("../merge.rs")),
+        ("backup.rs", include_str!("../backup.rs")),
+    ] {
+        assert!(!source.contains("hex::encode"), "{file}");
+    }
+}
+
 #[test]
 fn restore_brings_back_accounts_and_bookings_under_the_device_key() {
     let (src, _) = filled(1);
