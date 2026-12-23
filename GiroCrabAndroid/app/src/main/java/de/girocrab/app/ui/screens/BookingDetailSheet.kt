@@ -368,7 +368,7 @@ fun BookingDetailSheet(
                         state = historyState,
                         booking = booking,
                         masked = masked,
-                        currency = booking.currency,
+                        accountCurrency = account?.currency ?: booking.currency,
                     )
                 }
 
@@ -508,11 +508,13 @@ fun MerchantHistoryCard(
     masked: Boolean,
     currency: String = "EUR",
     merchantDomain: String = "",
+    accountCurrency: String = currency,
 ) {
     val all = history.all
     val own = history.account
-    // iOS zeigt die Kontohistorie nur, wenn sie weniger Buchungen hat als alle Konten.
-    val showOwn = own.count > 0 && own.count < all.count
+    val ownCurrency = accountCurrency.ifBlank { currency }
+    // Der Kern summiert „Alle Konten“ in EUR; ein eigenes Konto in anderer Währung wird immer gezeigt.
+    val showOwn = own.count > 0 && (ownCurrency != "EUR" || own.count < all.count)
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Händler-Historie", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -526,10 +528,10 @@ fun MerchantHistoryCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            HistoryRows("Alle Konten", all, masked, currency)
+            HistoryRows("Alle Konten", all, masked, "EUR")
             if (showOwn) {
                 HorizontalDivider()
-                HistoryRows("Dieses Konto", own, masked, currency)
+                HistoryRows("Dieses Konto", own, masked, ownCurrency)
             }
         }
     }
@@ -551,15 +553,16 @@ private fun MerchantHistorySection(
     state: MerchantHistoryState,
     booking: Booking,
     masked: Boolean,
-    currency: String,
+    accountCurrency: String,
 ) {
     val history = state.history
     when {
         history != null -> MerchantHistoryCard(
             history = history,
             masked = masked,
-            currency = currency,
+            currency = "EUR",
             merchantDomain = booking.merchantDomain,
+            accountCurrency = accountCurrency,
         )
         state.error != null -> Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),

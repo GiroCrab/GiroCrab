@@ -236,10 +236,11 @@ fun GiroCrabRoot(
     val state by vm.state.collectAsStateWithLifecycle()
     val visible by vm.visibleBookings.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<Booking?>(null) }
+    // Nach jedem Write ersetzt der Kern den Snapshot; der offene Beleg bleibt über seine Id gebunden.
+    val openBooking = detail?.let { open -> state.data.bookings.firstOrNull { it.id == open.id } }
     // 4.8a: Händler-Historie der offenen Buchung kommt aus dem Kern; beim Schließen die Karte leeren.
-    LaunchedEffect(detail?.id, detail?.merchantKey, state.vaultState) {
-        val booking = detail
-        if (booking == null) vm.clearMerchantHistory() else vm.loadMerchantHistory(booking)
+    LaunchedEffect(openBooking?.id, openBooking?.merchantKey, state.vaultState) {
+        if (openBooking == null) vm.clearMerchantHistory() else vm.loadMerchantHistory(openBooking)
     }
     var showSyncLog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
@@ -254,6 +255,15 @@ fun GiroCrabRoot(
     val scaffoldStateHolder = rememberSaveableStateHolder()
     val accountEditStateHolder = rememberSaveableStateHolder()
     val manualBookingStateHolder = rememberSaveableStateHolder()
+    // Echte Schließwege verwerfen den gemerkten Entwurf; der Lock-Pfad lässt ihn stehen.
+    val closeManualBooking: () -> Unit = {
+        manualBooking = null
+        manualBookingStateHolder.removeState("manual-booking")
+    }
+    val closeAccountEdit: () -> Unit = {
+        editingAccount = null
+        accountEditStateHolder.removeState("account-edit")
+    }
     var tab by rememberSaveable { mutableStateOf(MainTab.Bookings) }
     var tabHistory by rememberSaveable(
         stateSaver = listSaver(
@@ -626,12 +636,12 @@ fun GiroCrabRoot(
     // ModalBottomSheet opens its own window, which would draw ABOVE the lock overlay — gate it
     // like the AlertDialogs; `detail` stays set, so the sheet returns right after the unlock.
     if (!locked) {
-        detail?.let {
+        openBooking?.let { booking ->
             BookingDetailSheet(
-                it, state, vm,
+                booking, state, vm,
                 onDismiss = { detail = null },
-                onEditManualBooking = { booking ->
-                    manualBooking = ManualBookingRequest(booking.accountId, booking)
+                onEditManualBooking = { edited ->
+                    manualBooking = ManualBookingRequest(edited.accountId, edited)
                     detail = null
                 },
             )
@@ -642,17 +652,17 @@ fun GiroCrabRoot(
                     ManualBookingSheet(
                         request = request,
                         state = state,
-                        onDismiss = { manualBooking = null },
+                        onDismiss = closeManualBooking,
                         onClearError = vm::clearError,
                         onSave = { accountId, bookingId, date, cents, counterparty, purpose, categoryId, note ->
                             vm.saveManualBooking(
                                 accountId, bookingId, date, cents, counterparty, purpose, categoryId, note,
                             )
-                            manualBooking = null
+                            closeManualBooking()
                         },
                         onDelete = { id ->
                             vm.deleteManualBooking(id)
-                            manualBooking = null
+                            closeManualBooking()
                         },
                     )
                 }
@@ -681,7 +691,7 @@ fun GiroCrabRoot(
                     AccountEditSheet(
                         account = acc,
                         privacyMode = state.privacyMode,
-                        onDismiss = { editingAccount = null },
+                        onDismiss = closeAccountEdit,
                         onSave = { draft -> vm.saveAccountAll(acc, draft) },
                         onCorrect = { cents -> vm.correctOfflineBalance(acc, cents) },
                     )

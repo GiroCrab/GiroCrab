@@ -121,7 +121,7 @@ class AppViewModelMerchantHistoryTest {
             val call = historyCallCount.incrementAndGet()
             if (gate != null && call == gateOnCall) {
                 gate.first.countDown()
-                gate.second.await(5, TimeUnit.SECONDS)
+                gate.second.await()
             }
             failure?.let { throw it }
             return historyFor(merchantKey)
@@ -199,23 +199,27 @@ class AppViewModelMerchantHistoryTest {
         val vm = AppViewModel()
         vm.adoptOwnVault(VaultSnapshot(), vault)
 
-        vm.loadMerchantHistory(booking(id = "b1", merchantKey = "rewe"))
-        val first = vm.merchantHistoryLoad
-        assertTrue("die erste Abfrage hängt am Gate", started.await(5, TimeUnit.SECONDS))
+        try {
+            vm.loadMerchantHistory(booking(id = "b1", merchantKey = "rewe"))
+            val first = vm.merchantHistoryLoad
+            assertTrue("die erste Abfrage hängt am Gate", started.await(5, TimeUnit.SECONDS))
 
-        vm.loadMerchantHistory(booking(id = "b2", merchantKey = "lidl"))
-        await(vm.merchantHistoryLoad)
-        release.countDown()
-        await(first)
+            vm.loadMerchantHistory(booking(id = "b2", merchantKey = "lidl"))
+            await(vm.merchantHistoryLoad)
+            release.countDown()
+            await(first)
 
-        val state = vm.state.value.merchantHistory
-        assertEquals("die späte Antwort der alten Buchung darf nicht gewinnen", "b2", state?.bookingId)
-        assertEquals("lidl", state?.merchantKey)
-        assertEquals(9, state?.history?.all?.count)
-        assertEquals(
-            listOf("rewe" to 7L, "lidl" to 7L),
-            vault.historyCalls,
-        )
+            val state = vm.state.value.merchantHistory
+            assertEquals("die späte Antwort der alten Buchung darf nicht gewinnen", "b2", state?.bookingId)
+            assertEquals("lidl", state?.merchantKey)
+            assertEquals(9, state?.history?.all?.count)
+            assertEquals(
+                listOf("rewe" to 7L, "lidl" to 7L),
+                vault.historyCalls,
+            )
+        } finally {
+            release.countDown()
+        }
     }
 
     @Test
@@ -229,22 +233,26 @@ class AppViewModelMerchantHistoryTest {
         val vm = AppViewModel()
         vm.adoptOwnVault(VaultSnapshot(), oldVault)
 
-        vm.loadMerchantHistory(booking())
-        val oldJob = vm.merchantHistoryLoad
-        assertTrue("die Abfrage des alten Handles hängt am Gate", started.await(5, TimeUnit.SECONDS))
+        try {
+            vm.loadMerchantHistory(booking())
+            val oldJob = vm.merchantHistoryLoad
+            assertTrue("die Abfrage des alten Handles hängt am Gate", started.await(5, TimeUnit.SECONDS))
 
-        // Ein anderer Tresor ersetzt den Handle; die alte Antwort gehört niemandem mehr.
-        val newVault = RecordingVault(historyFor = { MerchantHistory(all = tally(9, -9_000), account = tally(9, -9_000)) })
-        vm.adoptOwnVault(VaultSnapshot(), newVault)
-        release.countDown()
-        await(oldJob)
+            // Ein anderer Tresor ersetzt den Handle; die alte Antwort gehört niemandem mehr.
+            val newVault = RecordingVault(historyFor = { MerchantHistory(all = tally(9, -9_000), account = tally(9, -9_000)) })
+            vm.adoptOwnVault(VaultSnapshot(), newVault)
+            release.countDown()
+            await(oldJob)
 
-        assertNull("der Handwechsel verwirft die alte Antwort", vm.state.value.merchantHistory)
+            assertNull("der Handwechsel verwirft die alte Antwort", vm.state.value.merchantHistory)
 
-        vm.loadMerchantHistory(booking())
-        await(vm.merchantHistoryLoad)
-        assertEquals("nur der neue Handle wird gefragt", listOf("rewe" to 7L), newVault.historyCalls)
-        assertEquals(9, vm.state.value.merchantHistory?.history?.all?.count)
+            vm.loadMerchantHistory(booking())
+            await(vm.merchantHistoryLoad)
+            assertEquals("nur der neue Handle wird gefragt", listOf("rewe" to 7L), newVault.historyCalls)
+            assertEquals(9, vm.state.value.merchantHistory?.history?.all?.count)
+        } finally {
+            release.countDown()
+        }
     }
 
     @Test

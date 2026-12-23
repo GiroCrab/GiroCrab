@@ -1720,6 +1720,7 @@ class AppViewModel(
                     },
                 )
             },
+            reloadOnFailedWrite = true,
         ) { v ->
             val id = coreId(account.id)
             changes.note?.let { v.setAccountNote(id, it) }
@@ -1768,6 +1769,7 @@ class AppViewModel(
                     },
                 )
             },
+            reloadOnFailedWrite = true,
         ) { v ->
             val id = coreId(account.id)
             basic.name?.let { v.renameAccount(id, it) }
@@ -4261,8 +4263,25 @@ class AppViewModel(
         outcome: CoreSyncLogOutcome, message: String, imported: Int,
     ) {
         if (vault == null || connectionId == null) return
-        withContext(Dispatchers.IO) {
+        val logged = withContext(Dispatchers.IO) {
             runCatching { vault.logSync(connectionId, source, outcome, message, imported) }
+        }
+        if (logged.isFailure) return
+        // Eine offene Protokollansicht soll den neuen Eintrag sofort sehen, ohne Neuöffnen.
+        val read = withContext(Dispatchers.IO) {
+            runCatching {
+                vault.listSyncLog(
+                    CoreSyncLogFilter(connectionId = null, onlyErrors = false, search = null, limit = 0u),
+                ).map(VaultSnapshotMapper::syncLogEntry)
+            }
+        }
+        synchronized(recipientLock) {
+            if (ownVault !== vault || _state.value.vaultState != VaultState.Own) return@synchronized
+            read.onSuccess { entries ->
+                _state.update { it.copy(syncLog = entries, syncLogError = null) }
+            }.onFailure { e ->
+                _state.update { it.copy(syncLogError = errorText("Abrufprotokoll lesen", e)) }
+            }
         }
     }
 

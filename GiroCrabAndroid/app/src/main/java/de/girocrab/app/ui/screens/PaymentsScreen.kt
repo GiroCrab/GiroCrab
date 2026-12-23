@@ -246,9 +246,30 @@ fun formatIban(raw: String) = raw.filter { !it.isWhitespace() }.uppercase(Locale
  * decimal separator. A single kind is a thousands separator only when it repeats in groups of three,
  * or appears once with exactly three digits after 1–3 digits without a leading zero ("1.250").
  */
-fun parseCents(text: String): Long? {
-    val t = text.trim().removePrefix("+")
-    if (t.startsWith('+') || t.startsWith('-')) return null
+fun parseCents(text: String): Long? = parseCentsInternal(text, allowSign = false)?.takeIf { it > 0 }
+
+/**
+ * Parses a signed balance like "0,00" or "-25,50" into cents; blank or malformed is null.
+ * Unlike [parseCents], zero and negative amounts are real balances, not rejected payments.
+ */
+fun parseSignedCents(text: String): Long? = parseCentsInternal(text, allowSign = true)
+
+private fun parseCentsInternal(text: String, allowSign: Boolean): Long? {
+    var t = text.trim()
+    if (t.isEmpty()) return null
+    var negative = false
+    if (allowSign) {
+        when {
+            t.startsWith('-') -> {
+                negative = true
+                t = t.removePrefix("-").trimStart()
+            }
+            t.startsWith('+') -> t = t.removePrefix("+").trimStart()
+        }
+    } else {
+        t = t.removePrefix("+")
+    }
+    if (t.isEmpty() || t.startsWith('+') || t.startsWith('-')) return null
     val lastDot = t.lastIndexOf('.')
     val lastComma = t.lastIndexOf(',')
     val normalized = when {
@@ -274,8 +295,10 @@ fun parseCents(text: String): Long? {
         else -> t
     }
     val v = normalized.toBigDecimalOrNull() ?: return null
-    val c = v.movePointRight(2).setScale(0, java.math.RoundingMode.HALF_UP).toLong()
-    return c.takeIf { it > 0 }
+    val c = runCatching {
+        v.movePointRight(2).setScale(0, java.math.RoundingMode.HALF_UP).longValueExact()
+    }.getOrNull() ?: return null
+    return if (negative) -c else c
 }
 
 /** True if [s] has no [sep] or is "1–3 digits" followed by groups of exactly three digits. */

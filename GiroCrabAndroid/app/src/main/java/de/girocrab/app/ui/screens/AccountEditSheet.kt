@@ -4,14 +4,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -43,7 +47,7 @@ import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.Account
 import de.girocrab.app.model.AccountEditDraft
 import de.girocrab.app.model.AccountKind
-import java.util.Locale
+import java.math.BigInteger
 
 /** Die zwölf Farben aus `ACCOUNT_COLOR_PALETTE` im Kern (`user_groups.rs`), in derselben Reihenfolge. */
 private val ACCOUNT_COLORS = listOf(
@@ -53,14 +57,19 @@ private val ACCOUNT_COLORS = listOf(
 
 private fun argb(hex: String): Long = 0xFF000000L or hex.removePrefix("#").toLongOrNull(16)!!
 
-private fun centsInput(cents: Long): String = String.format(Locale.GERMANY, "%.2f", cents / 100.0)
+private fun centsInput(cents: Long): String {
+    val magnitude = BigInteger.valueOf(cents).abs()
+    val hundred = BigInteger.valueOf(100)
+    val sign = if (cents < 0) "-" else ""
+    return "$sign${magnitude.divide(hundred)},${magnitude.mod(hundred).toString().padStart(2, '0')}"
+}
 
 /**
  * 4.2 Konten pflegen: Stammdaten eines Kontos, gespiegelt an iOS `SidebarView`/`AccountSettingsView`.
  * Der eigene Tresor schreibt über den Kern, die Demo ändert lokal. Fehler erscheinen im
  * bestehenden Snackbar der Activity, nicht still im Sheet.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AccountEditSheet(
     account: Account,
@@ -89,13 +98,17 @@ fun AccountEditSheet(
     // Der Kern prüft selbst; wir blenden den Knopf nur dort ein, wo er nicht sicher scheitert.
     val canCorrect = account.connectionId == null && !account.archived &&
         account.kind != AccountKind.Depot && account.kind != AccountKind.Loan
-    val openingCents = parseCents(opening)
-    val correctionCents = parseCents(correctionTarget)
+    val openingCents = parseSignedCents(opening)
+    val correctionCents = parseSignedCents(correctionTarget)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp),
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text("Konto bearbeiten", style = MaterialTheme.typography.titleLarge)
@@ -128,12 +141,16 @@ fun AccountEditSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
-                value = iban,
-                onValueChange = { iban = it },
+                value = if (privacyMode) "••••••" else iban,
+                onValueChange = { if (!privacyMode) iban = it },
                 label = { Text("IBAN") },
                 singleLine = true,
-                readOnly = !account.ibanEditable,
-                supportingText = if (!account.ibanEditable) { { Text("Die IBAN kommt von der Bank.") } } else null,
+                readOnly = privacyMode || !account.ibanEditable,
+                supportingText = when {
+                    privacyMode -> hiddenHint
+                    !account.ibanEditable -> { { Text("Die IBAN kommt von der Bank.") } }
+                    else -> null
+                },
                 visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -151,34 +168,41 @@ fun AccountEditSheet(
             )
             if (showOpening) {
                 OutlinedTextField(
-                    value = opening,
-                    onValueChange = { opening = it },
+                    value = if (privacyMode) "••••••" else opening,
+                    onValueChange = { if (!privacyMode) opening = it },
                     label = { Text("Startsaldo") },
-                    supportingText = { Text("Leer löscht das Startsaldo.") },
-                    isError = opening.isNotBlank() && openingCents == null,
+                    supportingText = if (privacyMode) hiddenHint else { { Text("Leer löscht das Startsaldo.") } },
+                    isError = !privacyMode && opening.isNotBlank() && openingCents == null,
                     singleLine = true,
+                    readOnly = privacyMode,
+                    visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
             if (canCorrect) {
                 Text("Saldo korrigieren", style = MaterialTheme.typography.titleSmall)
                 OutlinedTextField(
-                    value = correctionTarget,
-                    onValueChange = { correctionTarget = it },
+                    value = if (privacyMode) "••••••" else correctionTarget,
+                    onValueChange = { if (!privacyMode) correctionTarget = it },
                     label = { Text("Neuer Saldo") },
-                    supportingText = { Text("Die Differenz wird als eigene Buchung angelegt.") },
-                    isError = correctionTarget.isNotBlank() && correctionCents == null,
+                    supportingText = if (privacyMode) hiddenHint else { { Text("Die Differenz wird als eigene Buchung angelegt.") } },
+                    isError = !privacyMode && correctionTarget.isNotBlank() && correctionCents == null,
                     singleLine = true,
+                    readOnly = privacyMode,
+                    visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 TextButton(
-                    enabled = correctionCents != null,
+                    enabled = !privacyMode && correctionCents != null,
                     onClick = { confirmCorrection = true },
                 ) { Text("Korrekturbuchung anlegen") }
             }
 
             Text("Farbe", style = MaterialTheme.typography.titleSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 ACCOUNT_COLORS.forEach { hex ->
                     val value = argb(hex)
                     Box(

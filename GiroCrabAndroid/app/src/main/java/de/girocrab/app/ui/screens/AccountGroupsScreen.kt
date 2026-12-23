@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -49,6 +50,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -152,22 +156,10 @@ fun AccountGroupsSheet(
                         onToggleTotal = { onUpdate(group, null, null, !group.includeInTotal) },
                         onDelete = { deleteTarget = group },
                         onMoveUp = {
-                            val index = named.indexOfFirst { it.uuid == group.uuid }
-                            if (index > 0) {
-                                val order = named.map { it.uuid }.toMutableList()
-                                val item = order.removeAt(index)
-                                order.add(index - 1, item)
-                                onReorderGroups(order)
-                            }
+                            moveGroupOrder(named, group.uuid, -1)?.let(onReorderGroups)
                         },
                         onMoveDown = {
-                            val index = named.indexOfFirst { it.uuid == group.uuid }
-                            if (index >= 0 && index < named.lastIndex) {
-                                val order = named.map { it.uuid }.toMutableList()
-                                val item = order.removeAt(index)
-                                order.add(index + 1, item)
-                                onReorderGroups(order)
-                            }
+                            moveGroupOrder(named, group.uuid, 1)?.let(onReorderGroups)
                         },
                     )
                     if (selectedUuid == group.uuid) {
@@ -175,6 +167,7 @@ fun AccountGroupsSheet(
                             group = group,
                             groups = groups,
                             accounts = state.data.accounts,
+                            privacyMode = state.privacyMode,
                             onMoveAccount = onMoveAccount,
                             onReorderAccounts = onReorderAccounts,
                         )
@@ -340,7 +333,11 @@ fun AccountGroupsSheet(
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 shape = CircleShape,
                                             )
-                                            .clickable { onColor(live, hex) },
+                                            .selectable(selected = chosen, onClick = { onColor(live, hex) })
+                                            .semantics(mergeDescendants = true) {
+                                                contentDescription = "Farbe $hex"
+                                                stateDescription = if (chosen) "ausgewählt" else "nicht ausgewählt"
+                                            },
                                     )
                                 }
                             }
@@ -494,6 +491,7 @@ private fun GroupAccountsEditor(
     group: UserGroup,
     groups: List<UserGroup>,
     accounts: List<Account>,
+    privacyMode: Boolean,
     onMoveAccount: (String, String?) -> Unit,
     onReorderAccounts: (String?, List<String>) -> Unit,
 ) {
@@ -519,6 +517,7 @@ private fun GroupAccountsEditor(
                 account = account,
                 groups = groups,
                 currentGroupUuid = group.uuid,
+                privacyMode = privacyMode,
                 canMoveUp = index > 0,
                 canMoveDown = index < members.lastIndex,
                 onMoveTo = { targetUuid -> onMoveAccount(account.id, targetUuid) },
@@ -545,7 +544,7 @@ private fun GroupAccountsEditor(
             DropdownMenu(expanded = addOpen, onDismissRequest = { addOpen = false }) {
                 addable.forEach { account ->
                     DropdownMenuItem(
-                        text = { Text(account.name) },
+                        text = { Text(if (privacyMode) "••••••" else account.name) },
                         onClick = {
                             addOpen = false
                             onMoveAccount(account.id, target)
@@ -562,6 +561,7 @@ private fun GroupAccountRow(
     account: Account,
     groups: List<UserGroup>,
     currentGroupUuid: String,
+    privacyMode: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onMoveTo: (String?) -> Unit,
@@ -571,11 +571,14 @@ private fun GroupAccountRow(
     var moveOpen by remember(account.id) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(account.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (privacyMode) "••••••" else account.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val detail = listOf(account.bankName, account.iban ?: "").filter { it.isNotBlank() }.joinToString(" · ")
             if (detail.isNotBlank()) {
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    if (privacyMode) "•••• ••••" else detail,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
             }
         }
         IconButton(onClick = onMoveUp, enabled = canMoveUp) {
@@ -602,4 +605,36 @@ private fun GroupAccountRow(
             }
         }
     }
+}
+
+/**
+ * The core stores sibling order and rebuilds the tree parent-first. Moving a group therefore has
+ * to move its whole visible subtree past the neighbouring sibling's subtree, not one flat entry.
+ */
+private fun moveGroupOrder(named: List<UserGroup>, uuid: String, delta: Int): List<String>? {
+    val index = named.indexOfFirst { it.uuid == uuid }
+    if (index < 0) return null
+    val depth = named[index].depth
+    if (delta != -1 && delta != 1) return null
+    fun subtreeEnd(start: Int): Int {
+        var end = start
+        while (end + 1 < named.size && named[end + 1].depth > depth) end++
+        return end
+    }
+    val aStart = index
+    val aEnd = subtreeEnd(aStart)
+    val ids = named.map { it.uuid }
+    if (delta == 1) {
+        val bStart = aEnd + 1
+        if (bStart >= ids.size || named[bStart].depth != depth) return null
+        val bEnd = subtreeEnd(bStart)
+        return ids.subList(0, aStart) + ids.subList(bStart, bEnd + 1) +
+            ids.subList(aStart, aEnd + 1) + ids.subList(bEnd + 1, ids.size)
+    }
+    var bStart = aStart - 1
+    if (bStart < 0) return null
+    while (bStart >= 0 && named[bStart].depth > depth) bStart--
+    if (bStart < 0 || named[bStart].depth != depth) return null
+    return ids.subList(0, bStart) + ids.subList(aStart, aEnd + 1) +
+        ids.subList(bStart, aStart) + ids.subList(aEnd + 1, ids.size)
 }

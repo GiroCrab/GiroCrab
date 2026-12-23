@@ -632,6 +632,11 @@ fun TagManagerDialog(
     var renameText by remember { mutableStateOf("") }
     var colorFor by remember { mutableStateOf<String?>(null) }
     var mergeFrom by remember { mutableStateOf<String?>(null) }
+    // Solange eine absolute Reihenfolge geschrieben wird, keine weitere aus dem alten Snapshot.
+    var reorderPending by remember { mutableStateOf(false) }
+    LaunchedEffect(state.saving, state.data.tags, state.error) {
+        if (reorderPending && !state.saving) reorderPending = false
+    }
     val shown = state.data.tags.filter { t -> !onlyNoRule || state.data.rules.none { t.id in it.tagIds } }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -671,12 +676,22 @@ fun TagManagerDialog(
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                         IconButton(
-                                            enabled = tagIndex > 0,
-                                            onClick = { onReorder(allIds.swapped(tagIndex, tagIndex - 1)) },
+                                            enabled = tagIndex > 0 && !reorderPending && !state.saving,
+                                            onClick = {
+                                                if (!reorderPending && !state.saving) {
+                                                    reorderPending = true
+                                                    onReorder(allIds.swapped(tagIndex, tagIndex - 1))
+                                                }
+                                            },
                                         ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben") }
                                         IconButton(
-                                            enabled = tagIndex in 0 until allIds.lastIndex,
-                                            onClick = { onReorder(allIds.swapped(tagIndex, tagIndex + 1)) },
+                                            enabled = tagIndex in 0 until allIds.lastIndex && !reorderPending && !state.saving,
+                                            onClick = {
+                                                if (!reorderPending && !state.saving) {
+                                                    reorderPending = true
+                                                    onReorder(allIds.swapped(tagIndex, tagIndex + 1))
+                                                }
+                                            },
                                         ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten") }
                                         TextButton(onClick = { renameFor = t.id; renameText = t.name }) { Text("Umbenennen") }
                                         TextButton(onClick = { colorFor = t.id }) { Text("Farbe") }
@@ -766,6 +781,11 @@ fun CategoryManagerDialog(
     var name by remember { mutableStateOf("") }
     var parent by remember { mutableStateOf<String?>(null) }
     var roleFor by remember { mutableStateOf<Category?>(null) }
+    // Wie bei den Tags: die nächste Verschiebung wartet auf den Kern-Rücklesestand.
+    var reorderPending by remember { mutableStateOf(false) }
+    LaunchedEffect(state.saving, state.data.categories, state.error) {
+        if (reorderPending && !state.saving) reorderPending = false
+    }
     val roots = state.data.categories.filter { it.parentId == null }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -791,12 +811,23 @@ fun CategoryManagerDialog(
                             trailingContent = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(
-                                        enabled = siblingIndex > 0,
-                                        onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex - 1)) },
+                                        enabled = siblingIndex > 0 && !reorderPending && !state.saving,
+                                        onClick = {
+                                            if (!reorderPending && !state.saving) {
+                                                reorderPending = true
+                                                onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex - 1))
+                                            }
+                                        },
                                     ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben") }
                                     IconButton(
-                                        enabled = siblingIndex in 0 until siblings.lastIndex,
-                                        onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex + 1)) },
+                                        enabled = siblingIndex in 0 until siblings.lastIndex &&
+                                            !reorderPending && !state.saving,
+                                        onClick = {
+                                            if (!reorderPending && !state.saving) {
+                                                reorderPending = true
+                                                onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex + 1))
+                                            }
+                                        },
                                     ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten") }
                                     // Rollen gibt es nur mit Kern-Handle: im Demo-Modus kämen die
                                     // Beschriftungen aus Kotlin statt aus dem Kern, und schreiben

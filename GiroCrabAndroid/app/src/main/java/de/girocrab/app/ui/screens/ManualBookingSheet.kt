@@ -45,11 +45,10 @@ import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.Booking
 import de.girocrab.app.model.Category
 import de.girocrab.app.model.manualBookingAccounts
+import java.math.BigInteger
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
-import java.util.Locale
-import kotlin.math.abs
 
 /** Welche manuelle Buchung der Editor öffnet: neu (`booking == null`) oder bearbeiten. */
 data class ManualBookingRequest(
@@ -57,8 +56,13 @@ data class ManualBookingRequest(
     val booking: Booking? = null,
 )
 
-private fun manualCentsInput(cents: Long): String =
-    String.format(Locale.GERMANY, "%.2f", abs(cents) / 100.0)
+private fun manualCentsInput(cents: Long): String {
+    val magnitude = BigInteger.valueOf(cents).abs()
+    val hundred = BigInteger.valueOf(100)
+    return "${magnitude.divide(hundred)},${magnitude.mod(hundred).toString().padStart(2, '0')}"
+}
+
+private val MANUAL_PICKER_YEARS = 1900..2100
 
 /**
  * Block 4.5b: manuelle Buchung in einem Offline-Konto anlegen oder bearbeiten — die Android-Fassung
@@ -93,12 +97,17 @@ fun ManualBookingSheet(
     val initialAccount = request.accountId?.takeIf { id -> accounts.any { it.id == id } }
         ?: booking?.accountId?.takeIf { id -> accounts.any { it.id == id } }
         ?: accounts.first().id
+    val initialIsLoan = accounts.firstOrNull { it.id == initialAccount }?.kind == AccountKind.Loan
     val masked = state.privacyMode
     var accountId by rememberSaveable(booking?.id, request.accountId) { mutableStateOf(initialAccount) }
     var date by rememberSaveable(booking?.id) {
         mutableStateOf(booking?.bookingDate?.toString() ?: LocalDate.now().toString())
     }
-    var income by rememberSaveable(booking?.id) { mutableStateOf((booking?.amountCents ?: 0) > 0) }
+    // Nur der frische Entwurf setzt die Richtung aus der Kontoart; ein wiederhergestellter bleibt.
+    var income by rememberSaveable(booking?.id) {
+        mutableStateOf(booking?.let { it.amountCents > 0 } ?: initialIsLoan)
+    }
+    var defaultDirection by rememberSaveable(booking?.id) { mutableStateOf(initialIsLoan) }
     var amountText by rememberSaveable(booking?.id) {
         mutableStateOf(booking?.let { manualCentsInput(it.amountCents) } ?: "")
     }
@@ -117,7 +126,10 @@ fun ManualBookingSheet(
     val splitLock = booking != null && booking.splits.isNotEmpty()
 
     LaunchedEffect(isLoan, booking?.id) {
-        if (booking == null) income = isLoan
+        if (booking == null && isLoan != defaultDirection) {
+            income = isLoan
+            defaultDirection = isLoan
+        }
     }
 
     val parsedCents: Long? = if (splitLock) {
@@ -302,9 +314,18 @@ fun ManualBookingSheet(
     }
 
     if (pickDate) {
-        val initial = runCatching { LocalDate.parse(date.trim()) }.getOrNull() ?: LocalDate.now()
+        val parsed = runCatching { LocalDate.parse(date.trim()) }.getOrNull()
+        // Material 3 1.3.2 supports 1900..2100; an out-of-range typed date must not crash the picker.
+        val initial = parsed?.let { d ->
+            when {
+                d.year < MANUAL_PICKER_YEARS.first -> LocalDate.of(MANUAL_PICKER_YEARS.first, 1, 1)
+                d.year > MANUAL_PICKER_YEARS.last -> LocalDate.of(MANUAL_PICKER_YEARS.last, 12, 31)
+                else -> d
+            }
+        } ?: LocalDate.now()
         val st = rememberDatePickerState(
             initialSelectedDateMillis = initial.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli(),
+            yearRange = MANUAL_PICKER_YEARS,
         )
         AlertDialog(
             onDismissRequest = { pickDate = false },
