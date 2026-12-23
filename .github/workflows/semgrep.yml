@@ -11,6 +11,10 @@ jobs:
   semgrep:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # Never let a PR-supplied root-level module shadow the Python stdlib
+      # when the scan script runs from the checked-out PR tree.
+      PYTHONSAFEPATH: "1"
     container:
       image: semgrep/semgrep:1.190.0
     defaults:
@@ -49,7 +53,7 @@ jobs:
               sys.exit(0)
           print(chr(10).join(f.decode("utf-8", "replace") for f in files))
           rc = subprocess.call(["semgrep", "scan", "--config", "p/default", "--metrics", "off", "--jobs", "4",
-                                "--baseline-commit", merge_base, "--error", "--json", "--output", "semgrep.json", "--"] + files)
+                                "--disable-nosem", "--baseline-commit", merge_base, "--error", "--json", "--output", "semgrep.json", "--"] + files)
           if rc != 0:
               try:
                   d = json.load(open("semgrep.json"))
