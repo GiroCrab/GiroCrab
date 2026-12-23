@@ -1142,6 +1142,7 @@ class AppViewModel(
     @MainThread
     fun stageFileImport(uri: Uri?, app: Context): Job? {
         if (uri == null) return null
+        if (_fileImport.value.importing) return null
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             _fileImport.value = FileImportUiState(
@@ -1178,7 +1179,7 @@ class AppViewModel(
                     }
                     Triple(name, bytes, initialTarget to effectivePreview)
                 }
-                if (!isCurrent(vault) || !_fileImport.value.open) return@launch
+                if (!isActive || !isCurrent(vault) || !_fileImport.value.open) return@launch
                 val (name, bytes, targetAndPreview) = staged
                 pendingFileImportBytes = bytes
                 _fileImport.value = FileImportUiState(
@@ -1191,7 +1192,7 @@ class AppViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (!isCurrent(vault) || !_fileImport.value.open) return@launch
+                if (!isActive || !isCurrent(vault) || !_fileImport.value.open) return@launch
                 // Die Bytes bleiben, damit die Zielkontowahl trotz Vorschaufehler möglich ist.
                 pendingFileImportBytes = loadedBytes
                 _fileImport.update {
@@ -1229,12 +1230,12 @@ class AppViewModel(
                 val preview = withContext(ioDispatcher) {
                     vault.previewFileImport(bytes, fileName, accountId)
                 }
-                if (!isCurrent(vault) || !_fileImport.value.open) return@launch
+                if (!isActive || !isCurrent(vault) || !_fileImport.value.open) return@launch
                 _fileImport.update { it.copy(preview = preview, loading = false, error = null) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (!isCurrent(vault) || !_fileImport.value.open) return@launch
+                if (!isActive || !isCurrent(vault) || !_fileImport.value.open) return@launch
                 _fileImport.update { it.copy(loading = false, error = errorText("Datei-Vorschau", e)) }
             }
         }
@@ -1243,7 +1244,7 @@ class AppViewModel(
     @MainThread
     fun runFileImport(preserveCategories: Boolean, preserveNotes: Boolean): Job? {
         val current = _fileImport.value
-        if (!current.open || current.importing || current.loading) return null
+        if (!current.open || current.importing || current.loading || current.preview == null) return null
         val bytes = pendingFileImportBytes ?: return null
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
