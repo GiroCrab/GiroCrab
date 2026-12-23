@@ -968,3 +968,30 @@ fn items_history_sums_items_with_interpolation_and_respects_days() {
     assert_eq!(w[4].tangibles_cents, 1_900_00);
     assert_eq!((w[4].cash_cents, w[4].liabilities_cents), (0, 0));
 }
+
+#[test]
+fn wealth_history_does_not_count_a_tangible_account_as_cash() {
+    let (v, _) = temp_vault();
+    let acc = v.create_tangible_account("Sach".into()).unwrap();
+    let a = v
+        .save_asset_item(
+            acc,
+            None,
+            manual("A", &days_ago(2), 1_000_00, AssetInterpolation::Step),
+        )
+        .unwrap();
+    // the Sachwerte account in cash_ids and liability_ids is dropped; its items come once
+    let w = v
+        .wealth_history(vec![acc], vec![], vec![a], vec![acc], 0)
+        .unwrap();
+    assert_eq!(w.len(), 1);
+    assert_eq!(w[0].date, days_ago(0));
+    assert_eq!(
+        (
+            w[0].cash_cents,
+            w[0].tangibles_cents,
+            w[0].liabilities_cents
+        ),
+        (0, 1_000_00, 0)
+    );
+}
