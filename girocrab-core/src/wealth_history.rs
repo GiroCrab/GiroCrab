@@ -14,7 +14,9 @@ use std::collections::HashMap;
 use jiff::civil::Date;
 
 use crate::error::CoreError;
-use crate::models::{Account, AccountKind, DailyBalance, DepotValuePoint, WealthHistoryPoint};
+use crate::models::{
+    Account, AccountKind, CurrencyWealthHistory, DailyBalance, DepotValuePoint, WealthHistoryPoint,
+};
 use crate::vault::Vault;
 
 /// Upper bound of the range of `days == 0` (100 years), used to find the first depot value.
@@ -49,7 +51,45 @@ impl Vault {
         let db = self.db()?;
         let accounts = Self::list_accounts_locked(&db)?;
         let lists = Lists::new(cash_ids, depot_ids, item_ids, liability_ids);
-        wealth_history_in(&db, &accounts, &lists, days)
+        wealth_history_in(&db, &accounts, "EUR", &lists, days)
+    }
+
+    /// [`Vault::wealth_history`] for every currency except EUR (#569): one entry per currency,
+    /// sorted by code, none for a currency without a matching account. Each series sums only
+    /// its own currency (nothing is converted). With `days == 0` each currency starts on its
+    /// own first known day. `item_ids` are ignored: a Sachwerte account is always EUR.
+    pub fn wealth_history_other_currencies(
+        &self,
+        cash_ids: Vec<i64>,
+        depot_ids: Vec<i64>,
+        item_ids: Vec<i64>,
+        liability_ids: Vec<i64>,
+        days: u32,
+    ) -> Result<Vec<CurrencyWealthHistory>, CoreError> {
+        let db = self.db()?;
+        let accounts = Self::list_accounts_locked(&db)?;
+        let lists = Lists::new(cash_ids, depot_ids, item_ids, liability_ids);
+        let currencies: std::collections::BTreeSet<&str> = accounts
+            .iter()
+            .filter(|a| a.currency != "EUR")
+            .filter(|a| {
+                [&lists.cash, &lists.depots, &lists.liabilities]
+                    .iter()
+                    .any(|l| l.contains(&a.id))
+            })
+            .map(|a| a.currency.as_str())
+            .collect();
+        let mut out = Vec::new();
+        for currency in currencies {
+            let points = wealth_history_in(&db, &accounts, currency, &lists, days)?;
+            if !points.is_empty() {
+                out.push(CurrencyWealthHistory {
+                    currency: currency.to_string(),
+                    points,
+                });
+            }
+        }
+        Ok(out)
     }
 
     /// Daily sum of the values of the Sachwerte `item_ids` (EUR; `value_at` per item with its own
@@ -113,14 +153,14 @@ impl Lists {
     }
 }
 
-/// [`Vault::wealth_history`] under the caller's lock, over its account list.
+/// [`Vault::wealth_history`] of the accounts in `currency`, under the caller's lock.
 fn wealth_history_in(
     db: &rusqlite::Connection,
     accounts: &[Account],
+    currency: &str,
     lists: &Lists,
     days: u32,
 ) -> Result<Vec<WealthHistoryPoint>, CoreError> {
-    let currency = "EUR";
     let tangible = crate::assets::tangible_account_ids(db)?;
     let pick = |ids: &[i64], keep: &dyn Fn(&Account) -> bool| -> Vec<i64> {
         accounts
@@ -141,9 +181,11 @@ fn wealth_history_in(
     let liabilities = pick(&lists.liabilities, &|a| {
         matches!(a.kind, AccountKind::CreditCard | AccountKind::Loan)
     });
+    // a Sachwerte account is always EUR: another currency has no items
+    let item_ids: &[i64] = if currency == "EUR" { &lists.items } else { &[] };
     let item_accounts = tangible_in(accounts, &tangible, currency);
-    // like the other lists: only items that exist in an EUR Sachwerte account count
-    let item_ids = &crate::assets::live_item_ids(db, &item_accounts, &lists.items)?;
+    // like the other lists: only items that exist in a Sachwerte account of `currency` count
+    let item_ids = &crate::assets::live_item_ids(db, &item_accounts, item_ids)?;
     let first_item = crate::assets::items_first_day(db, &item_accounts, item_ids)?;
     if cash.is_empty() && depots.is_empty() && liabilities.is_empty() && item_ids.is_empty() {
         return Ok(vec![]);
@@ -212,7 +254,7 @@ fn wealth_history_in(
     // The histories read the clock themselves. If midnight passed meanwhile, their windows no
     // longer match `dates`: read again on the new day (all under the same lock).
     if crate::dates::today() != today {
-        return wealth_history_in(db, accounts, lists, days);
+        return wealth_history_in(db, accounts, currency, lists, days);
     }
     let mut depot_at = DepotCursor::new(&depot_points);
 
@@ -732,13 +774,16 @@ mod tests {
     }
 
     #[test]
-    fn foreign_currency_and_misplaced_accounts_do_not_count() {
+    fn other_currencies_are_listed_apart_and_never_mixed_into_eur() {
         let (_dir, v) = open("wealth-history");
         let c = conn(&v);
         let giro = account(&v, AccountKind::Checking, "EUR", 100_000, c);
         let usd = account(&v, AccountKind::Checking, "USD", 90_000, c);
-        let depot = account(&v, AccountKind::Brokerage, "EUR", 0, c);
-        depot_value(&v, depot, &day_ago(1), 40_000);
+        let usd2 = account(&v, AccountKind::Savings, "USD", 10_000, c);
+        let chf = account(&v, AccountKind::Brokerage, "CHF", 0, c);
+        depot_value(&v, chf, &day_ago(1), 40_000);
+        let eur_depot = account(&v, AccountKind::Brokerage, "EUR", 0, c);
+        depot_value(&v, eur_depot, &day_ago(1), 40_000);
         let tangible = v.create_tangible_account("Sachwerte".into()).unwrap();
         let bild = item(
             &v,
@@ -748,17 +793,18 @@ mod tests {
             200_000,
             AssetInterpolation::Linear,
         );
-        // the depot and the Sachwerte account in the cash list, the giro in the depot list
-        let h = v
-            .wealth_history(
-                vec![giro, usd, depot, tangible],
-                vec![giro, usd, depot],
-                vec![bild],
-                vec![giro],
-                3,
-            )
+        let eur_before = v
+            .wealth_history(vec![giro], vec![eur_depot], vec![bild], vec![], 3)
             .unwrap();
-        let last = h.last().unwrap();
+        // foreign and misplaced ids in every list: depots and the Sachwerte account in the cash list,
+        // the giro in the depot list
+        let cash = vec![giro, usd, usd2, chf, eur_depot, tangible];
+        let depots = vec![chf, giro, usd, eur_depot];
+        let eur = v
+            .wealth_history(cash.clone(), depots.clone(), vec![bild], vec![giro], 3)
+            .unwrap();
+        assert_eq!(eur, eur_before);
+        let last = eur.last().unwrap();
         assert_eq!(
             (last.cash_cents, last.securities_cents, last.tangibles_cents),
             (100_000, 40_000, 200_000)
@@ -766,6 +812,76 @@ mod tests {
         assert_eq!((last.card_credit_cents, last.liabilities_cents), (0, 0));
         assert_eq!(last.gross_cents, 340_000);
         assert_eq!((last.covered_depots, last.total_depots), (1, 1));
+
+        let other = v
+            .wealth_history_other_currencies(cash, depots, vec![bild], vec![], 3)
+            .unwrap();
+        let codes: Vec<&str> = other.iter().map(|h| h.currency.as_str()).collect();
+        assert_eq!(codes, vec!["CHF", "USD"]);
+        let (chf_last, usd_last) = (
+            other[0].points.last().unwrap(),
+            other[1].points.last().unwrap(),
+        );
+        // the Sachwerte items are EUR: no value in another currency
+        assert_eq!(
+            (
+                chf_last.securities_cents,
+                chf_last.cash_cents,
+                chf_last.tangibles_cents
+            ),
+            (40_000, 0, 0)
+        );
+        assert_eq!((chf_last.covered_depots, chf_last.total_depots), (1, 1));
+        assert_eq!(
+            (usd_last.cash_cents, usd_last.net_cents),
+            (100_000, 100_000)
+        );
+        assert_eq!(other[1].points.len(), 3);
+        // no foreign account in the lists: no entry
+        assert!(
+            v.wealth_history_other_currencies(vec![giro], vec![], vec![bild], vec![], 3)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn other_currencies_with_a_loan_the_whole_history_and_an_archived_account() {
+        let (_dir, v) = open("wealth-history");
+        let c = conn(&v);
+        let usd = account(&v, AccountKind::Checking, "USD", 90_000, c);
+        insert_tx(&v, usd, &day_ago(5), 10_000, "USD", false);
+        let old = account(&v, AccountKind::Savings, "USD", 10_000, c);
+        archive(&v, old, 2);
+        let card = account(&v, AccountKind::CreditCard, "USD", -20_000, c);
+        insert_tx(&v, card, &day_ago(3), -5_000, "USD", false);
+        let cash = vec![usd, old];
+        let h = v
+            .wealth_history_other_currencies(cash, vec![], vec![], vec![card], 0)
+            .unwrap();
+        assert_eq!(h.len(), 1);
+        let p = &h[0].points;
+        // the day before the oldest booking up to today
+        assert_eq!(p.len(), 7);
+        assert_eq!(p[0].date, day_ago(6));
+        let rows: Vec<(i64, i64, i64)> = p
+            .iter()
+            .map(|p| (p.cash_cents, p.liabilities_cents, p.net_cents))
+            .collect();
+        // the archived account ends the day before its archive day (day -2), the card was
+        // 5_000 less in debt before its booking
+        assert_eq!(
+            rows,
+            vec![
+                (90_000, -15_000, 75_000),
+                (100_000, -15_000, 85_000),
+                (100_000, -15_000, 85_000),
+                (100_000, -20_000, 80_000),
+                (90_000, -20_000, 70_000),
+                (90_000, -20_000, 70_000),
+                (90_000, -20_000, 70_000),
+            ]
+        );
     }
 
     #[test]
