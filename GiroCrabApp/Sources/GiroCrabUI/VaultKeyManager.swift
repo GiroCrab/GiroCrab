@@ -100,8 +100,14 @@ public final class VaultKeyManager: @unchecked Sendable {
     /// "access key de.girocrab.vault" password prompt would reappear every time).
     /// The vault then uses a separate file (`AppModel.vaultURL`) with a fixed throw-away key,
     /// so the real vault is neither opened nor modified.
+    /// `GIROCRAB_NO_KEYCHAIN` is for development builds only: a release build would open an
+    /// empty vault under that fixed key that looks like the user's own. The demo seed
+    /// stays (its vault is a temporary file with invented data).
     public static var keychainBypassed: Bool {
-        envFlag("GIROCRAB_NO_KEYCHAIN") || envFlag("GIROCRAB_DEMO_SEED")
+        #if DEBUG
+        if envFlag("GIROCRAB_NO_KEYCHAIN") { return true }
+        #endif
+        return envFlag("GIROCRAB_DEMO_SEED")
     }
 
     /// In bypass mode the real Touch ID check still runs, except for demo seed runs
