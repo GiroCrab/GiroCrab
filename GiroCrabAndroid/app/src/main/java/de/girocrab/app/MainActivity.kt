@@ -292,7 +292,8 @@ fun GiroCrabRoot(
         if (tab == MainTab.Payments && state.vaultState == VaultState.Own) vm.loadRecurring()
     }
     // 4.1a: Das Ungelesen-Abzeichen am Einstieg „Mehr“ kommt aus dem Kern, nur im eigenen Tresor.
-    LaunchedEffect(state.vaultState) {
+    // `documentsEpoch` stößt nach einem Bank-Sync neu an, der Dokumente importieren kann.
+    LaunchedEffect(state.vaultState, state.documentsEpoch) {
         if (state.vaultState == VaultState.Own) vm.loadDocumentBadge()
     }
 

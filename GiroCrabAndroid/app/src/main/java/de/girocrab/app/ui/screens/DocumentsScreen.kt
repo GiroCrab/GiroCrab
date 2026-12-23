@@ -32,6 +32,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -72,21 +74,43 @@ fun DocumentsScreen(
         connectionId = connectionId,
     )
 
-    LaunchedEffect(filter, state.vaultState) {
+    // `documentsEpoch` stößt nach einem Bank-Sync neu an, der Dokumente importiert, ohne dass
+    // sich `vaultState` oder der Filter ändert (#3602 review).
+    LaunchedEffect(filter, state.vaultState, state.documentsEpoch) {
         if (state.vaultState == VaultState.Own) onLoad(filter)
     }
 
     val visible = filterDocumentsForUi(state.documents, scope, unseenOnly)
-    val accounts = remember(state.data.accounts, state.documentAccountIds) {
+    val accounts = remember(
+        state.data.accounts, state.documentAccountIds, state.documentConnectionAccountIds,
+        connectionId, state.documentsLoading,
+    ) {
         state.data.accounts.filter { account ->
-            state.documentAccountIds.isEmpty() ||
-                account.id.toLongOrNull() in state.documentAccountIds
+            val id = account.id.toLongOrNull()
+            val hasDocs = state.documentAccountIds.isEmpty() || id in state.documentAccountIds
+            // Bevor der erste Leselauf zur gewählten Verbindung zurückkam, ist die
+            // Verbindungs-Menge noch nicht bekannt; danach schränkt sie die Auswahl ein.
+            val pending = state.documentsLoading && state.documentConnectionAccountIds.isEmpty()
+            val inConnection = connectionId == null || pending || id in state.documentConnectionAccountIds
+            hasDocs && inConnection
+        }
+    }
+    // Ein Konto, das nicht zur neu gewählten Verbindung gehört, darf nicht als Filter stehen
+    // bleiben (iOS `selectDocumentsConnection`); eines aus der connectionId-Menge bleibt erhalten.
+    LaunchedEffect(connectionId, state.documentConnectionAccountIds, state.documentsLoading) {
+        if (connectionId != null && !state.documentsLoading &&
+            accountId != null && accountId !in state.documentConnectionAccountIds
+        ) {
+            accountId = null
         }
     }
     val connections = state.bankConnections
-    val accountLabel = accounts.firstOrNull { it.id.toLongOrNull() == accountId }?.name ?: "Alle Konten"
-    val connectionLabel = connections.firstOrNull { it.id == connectionId }?.let { connectionLabel(it) }
-        ?: "Alle Verbindungen"
+    val masked = state.privacyMode
+    val accountLabel = if (masked && accountId != null) "••••"
+        else (accounts.firstOrNull { it.id.toLongOrNull() == accountId }?.name ?: "Alle Konten")
+    val connectionLabel = if (masked && connectionId != null) "••••"
+        else (connections.firstOrNull { it.id == connectionId }?.let(::connectionLabel)
+            ?: "Alle Verbindungen")
 
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -117,10 +141,12 @@ fun DocumentsScreen(
         }
 
         OutlinedTextField(
-            value = search,
-            onValueChange = { search = it },
+            value = if (masked) "••••••" else search,
+            onValueChange = { if (!masked) search = it },
             label = { Text("Suchen") },
             singleLine = true,
+            readOnly = masked,
+            visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
             modifier = Modifier.fillMaxWidth().testTag("document-search"),
         )
 
@@ -130,7 +156,7 @@ fun DocumentsScreen(
                 active = accountId != null,
                 modifier = Modifier.weight(1f),
                 options = listOf<Pair<Long?, String>>(null to "Alle Konten") +
-                    accounts.map { account -> account.id.toLongOrNull() to account.name },
+                    accounts.map { account -> account.id.toLongOrNull() to maskOr(account.name, masked) },
                 onSelect = { accountId = it },
             )
             FilterMenu(
@@ -138,7 +164,7 @@ fun DocumentsScreen(
                 active = connectionId != null,
                 modifier = Modifier.weight(1f),
                 options = listOf<Pair<Long?, String>>(null to "Alle Verbindungen") +
-                    connections.map { connection -> connection.id to connectionLabel(connection) },
+                    connections.map { connection -> connection.id to maskOr(connectionLabel(connection), masked) },
                 onSelect = { connectionId = it },
             )
         }
@@ -172,7 +198,7 @@ fun DocumentsScreen(
             )
         }
         visible.forEach { doc ->
-            DocumentRow(doc = doc, onMarkSeen = onMarkSeen, onOpen = onOpen)
+            DocumentRow(doc = doc, privacyMode = masked, onMarkSeen = onMarkSeen, onOpen = onOpen)
         }
     }
 }
@@ -209,19 +235,20 @@ private fun FilterMenu(
 @Composable
 private fun DocumentRow(
     doc: DocumentInfo,
+    privacyMode: Boolean,
     onMarkSeen: (List<Long>, Boolean) -> Unit,
     onOpen: (DocumentInfo) -> Unit,
 ) {
     val rowModifier = Modifier
         .fillMaxWidth()
-        .let { if (doc.canPreview) it.clickable { onOpen(doc) } else it }
+        .let { if (doc.canPreview && !privacyMode) it.clickable { onOpen(doc) } else it }
     Card(
         modifier = rowModifier,
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = doc.title.ifBlank { doc.fileName.ifBlank { "Dokument" } },
+                    text = if (privacyMode) "••••••" else doc.title.ifBlank { doc.fileName.ifBlank { "Dokument" } },
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.weight(1f),
                     maxLines = 2,
@@ -236,14 +263,21 @@ private fun DocumentRow(
                 }
             }
             val details = listOfNotNull(
-                doc.originLabel,
+                maskOr(doc.originLabel, privacyMode),
                 doc.docType.takeIf { it.isNotBlank() },
                 doc.docDate.takeIf { it.isNotBlank() },
-                doc.accountName.takeIf { it.isNotBlank() },
-                doc.bookingLabel.takeIf { it.isNotBlank() },
+                maskOr(doc.accountName, privacyMode),
+                maskOr(doc.bookingLabel, privacyMode),
             ).joinToString(" · ")
             if (details.isNotBlank()) {
                 Text(details, style = MaterialTheme.typography.bodySmall)
+            }
+            if (doc.isLinkReceipt) {
+                Text(
+                    "Link-Beleg ohne gespeicherte Datei",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             if (!doc.isLinkReceipt) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -282,6 +316,9 @@ fun filterDocumentsForUi(
 ): List<DocumentInfo> = docs.filter { doc ->
     scope.includes(doc) && (!unseenOnly || (!doc.seen && !doc.isLinkReceipt))
 }
+
+private fun maskOr(value: String, privacyMode: Boolean): String =
+    if (value.isBlank()) "" else if (privacyMode) "••••••" else value
 
 private fun connectionLabel(connection: BankConnection): String =
     connection.displayName.ifBlank { connection.loginName }.ifBlank { "Zugang ${connection.id}" }

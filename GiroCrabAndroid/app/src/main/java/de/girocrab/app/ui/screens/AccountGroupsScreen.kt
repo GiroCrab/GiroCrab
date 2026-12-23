@@ -142,7 +142,8 @@ fun AccountGroupsSheet(
                 groups.forEach { group ->
                     GroupManagerRow(
                         group = group,
-                        named = named,
+                        canMoveUp = movedGroupOrder(groups, group.uuid, down = false) != null,
+                        canMoveDown = movedGroupOrder(groups, group.uuid, down = true) != null,
                         selected = selectedUuid == group.uuid,
                         onSelect = { selectedUuid = if (selectedUuid == group.uuid) null else group.uuid },
                         onCreateSubgroup = { createParent = group; createText = ""; showCreate = true },
@@ -152,22 +153,10 @@ fun AccountGroupsSheet(
                         onToggleTotal = { onUpdate(group, null, null, !group.includeInTotal) },
                         onDelete = { deleteTarget = group },
                         onMoveUp = {
-                            val index = named.indexOfFirst { it.uuid == group.uuid }
-                            if (index > 0) {
-                                val order = named.map { it.uuid }.toMutableList()
-                                val item = order.removeAt(index)
-                                order.add(index - 1, item)
-                                onReorderGroups(order)
-                            }
+                            movedGroupOrder(groups, group.uuid, down = false)?.let(onReorderGroups)
                         },
                         onMoveDown = {
-                            val index = named.indexOfFirst { it.uuid == group.uuid }
-                            if (index >= 0 && index < named.lastIndex) {
-                                val order = named.map { it.uuid }.toMutableList()
-                                val item = order.removeAt(index)
-                                order.add(index + 1, item)
-                                onReorderGroups(order)
-                            }
+                            movedGroupOrder(groups, group.uuid, down = true)?.let(onReorderGroups)
                         },
                     )
                     if (selectedUuid == group.uuid) {
@@ -175,6 +164,7 @@ fun AccountGroupsSheet(
                             group = group,
                             groups = groups,
                             accounts = state.data.accounts,
+                            privacyMode = state.privacyMode,
                             onMoveAccount = onMoveAccount,
                             onReorderAccounts = onReorderAccounts,
                         )
@@ -381,6 +371,40 @@ fun AccountGroupsSheet(
     }
 }
 
+/**
+ * Verschiebt [uuid] samt Untergruppen gegen den nächsten Geschwistereintrag in der flachen Liste.
+ * Der Kern behält die Elternbeziehungen und baut die flache Reihenfolge neu auf, deshalb muss der
+ * ganze Untergruppenblock als Einheit wandern (#3602 review); `null` = kein solcher Geschwister.
+ */
+private fun movedGroupOrder(groups: List<UserGroup>, uuid: String, down: Boolean): List<String>? {
+    val index = groups.indexOfFirst { it.uuid == uuid }
+    if (index < 0 || groups[index].isUngrouped) return null
+    val group = groups[index]
+    val subtree = groups.userGroupSubtree(uuid)
+    val blockStart = index
+    val blockEnd = blockStart + subtree.size
+    if (down) {
+        if (blockEnd >= groups.size) return null
+        val next = groups[blockEnd]
+        if (next.isUngrouped || next.depth != group.depth || next.parentUuid != group.parentUuid) return null
+        val neighbor = groups.userGroupSubtree(next.uuid)
+        return (groups.subList(0, blockStart) + neighbor + subtree +
+            groups.subList(blockEnd + neighbor.size, groups.size)).map { it.uuid }
+    }
+    // Rückwärts über die Tiefer-Eingerückten hinweg zum vorigen Geschwister; dessen Teilbaum
+    // endet unmittelbar vor diesem Block.
+    var prevIndex = blockStart - 1
+    while (prevIndex >= 0 && groups[prevIndex].depth > group.depth) prevIndex--
+    if (prevIndex < 0) return null
+    val prev = groups[prevIndex]
+    if (prev.isUngrouped || prev.depth != group.depth || prev.parentUuid != group.parentUuid) return null
+    val neighbor = groups.userGroupSubtree(prev.uuid)
+    val prevStart = blockStart - neighbor.size
+    if (prevStart < 0) return null
+    return (groups.subList(0, prevStart) + subtree + neighbor +
+        groups.subList(blockStart, groups.size)).map { it.uuid }
+}
+
 /** „Ohne Gruppe“, wenn der Kern keinen Eintrag liefert (keine gruppenlosen Konten). */
 private fun syntheticUngrouped(state: AppUiState, named: List<UserGroup>): UserGroup {
     val known = named.map { it.uuid }.toSet()
@@ -398,7 +422,8 @@ private fun syntheticUngrouped(state: AppUiState, named: List<UserGroup>): UserG
 @Composable
 private fun GroupManagerRow(
     group: UserGroup,
-    named: List<UserGroup>,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
     selected: Boolean,
     onSelect: () -> Unit,
     onCreateSubgroup: () -> Unit,
@@ -411,7 +436,6 @@ private fun GroupManagerRow(
     onMoveDown: () -> Unit,
 ) {
     var menuOpen by remember(group.uuid) { mutableStateOf(false) }
-    val index = named.indexOfFirst { it.uuid == group.uuid }
     Row(
         Modifier.fillMaxWidth()
             .background(
@@ -464,14 +488,14 @@ private fun GroupManagerRow(
                             if (group.includeInTotal) Icon(Icons.Default.Check, contentDescription = null)
                         },
                     )
-                    if (index > 0) {
+                    if (canMoveUp) {
                         DropdownMenuItem(
                             text = { Text("Nach oben") },
                             onClick = { menuOpen = false; onMoveUp() },
                             leadingIcon = { Icon(Icons.Default.ExpandLess, contentDescription = null) },
                         )
                     }
-                    if (index >= 0 && index < named.lastIndex) {
+                    if (canMoveDown) {
                         DropdownMenuItem(
                             text = { Text("Nach unten") },
                             onClick = { menuOpen = false; onMoveDown() },
@@ -494,6 +518,7 @@ private fun GroupAccountsEditor(
     group: UserGroup,
     groups: List<UserGroup>,
     accounts: List<Account>,
+    privacyMode: Boolean,
     onMoveAccount: (String, String?) -> Unit,
     onReorderAccounts: (String?, List<String>) -> Unit,
 ) {
@@ -519,6 +544,7 @@ private fun GroupAccountsEditor(
                 account = account,
                 groups = groups,
                 currentGroupUuid = group.uuid,
+                privacyMode = privacyMode,
                 canMoveUp = index > 0,
                 canMoveDown = index < members.lastIndex,
                 onMoveTo = { targetUuid -> onMoveAccount(account.id, targetUuid) },
@@ -545,7 +571,7 @@ private fun GroupAccountsEditor(
             DropdownMenu(expanded = addOpen, onDismissRequest = { addOpen = false }) {
                 addable.forEach { account ->
                     DropdownMenuItem(
-                        text = { Text(account.name) },
+                        text = { Text(if (privacyMode) "••••••" else account.name) },
                         onClick = {
                             addOpen = false
                             onMoveAccount(account.id, target)
@@ -562,6 +588,7 @@ private fun GroupAccountRow(
     account: Account,
     groups: List<UserGroup>,
     currentGroupUuid: String,
+    privacyMode: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onMoveTo: (String?) -> Unit,
@@ -571,10 +598,11 @@ private fun GroupAccountRow(
     var moveOpen by remember(account.id) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(account.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (privacyMode) "••••••" else account.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val detail = listOf(account.bankName, account.iban ?: "").filter { it.isNotBlank() }.joinToString(" · ")
             if (detail.isNotBlank()) {
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Text(if (privacyMode) "••••••" else detail, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }

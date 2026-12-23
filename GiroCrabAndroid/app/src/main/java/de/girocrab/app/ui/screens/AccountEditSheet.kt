@@ -3,7 +3,9 @@ package de.girocrab.app.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +13,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
@@ -89,13 +93,15 @@ fun AccountEditSheet(
     // Der Kern prüft selbst; wir blenden den Knopf nur dort ein, wo er nicht sicher scheitert.
     val canCorrect = account.connectionId == null && !account.archived &&
         account.kind != AccountKind.Depot && account.kind != AccountKind.Loan
-    val openingCents = parseCents(opening)
-    val correctionCents = parseCents(correctionTarget)
+    // Startsaldo und Korrekturziel dürfen negativ oder 0 sein; Zahlungen bleiben positiv-only.
+    val openingCents = parseBalanceCents(opening)
+    val correctionCents = parseBalanceCents(correctionTarget)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding()
+                .padding(horizontal = 16.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text("Konto bearbeiten", style = MaterialTheme.typography.titleLarge)
@@ -128,12 +134,16 @@ fun AccountEditSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
-                value = iban,
-                onValueChange = { iban = it },
+                value = if (privacyMode) "••••••" else iban,
+                onValueChange = { if (!privacyMode && account.ibanEditable) iban = it },
                 label = { Text("IBAN") },
                 singleLine = true,
-                readOnly = !account.ibanEditable,
-                supportingText = if (!account.ibanEditable) { { Text("Die IBAN kommt von der Bank.") } } else null,
+                readOnly = privacyMode || !account.ibanEditable,
+                supportingText = when {
+                    privacyMode -> hiddenHint
+                    !account.ibanEditable -> { { Text("Die IBAN kommt von der Bank.") } }
+                    else -> null
+                },
                 visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -142,43 +152,53 @@ fun AccountEditSheet(
                 Text("In Gesamtsummen einbeziehen", style = MaterialTheme.typography.bodyMedium)
             }
             OutlinedTextField(
-                value = note,
-                onValueChange = { note = it },
+                value = if (privacyMode) "••••••" else note,
+                onValueChange = { if (!privacyMode) note = it },
                 label = { Text("Notiz") },
-                supportingText = { Text("Erscheint unter dem Kontonamen.") },
+                supportingText = if (privacyMode) hiddenHint else { { Text("Erscheint unter dem Kontonamen.") } },
                 maxLines = 3,
+                readOnly = privacyMode,
+                visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth(),
             )
             if (showOpening) {
                 OutlinedTextField(
-                    value = opening,
-                    onValueChange = { opening = it },
+                    value = if (privacyMode) "••••••" else opening,
+                    onValueChange = { if (!privacyMode) opening = it },
                     label = { Text("Startsaldo") },
-                    supportingText = { Text("Leer löscht das Startsaldo.") },
-                    isError = opening.isNotBlank() && openingCents == null,
+                    supportingText = if (privacyMode) hiddenHint else { { Text("Leer löscht das Startsaldo.") } },
+                    isError = !privacyMode && opening.isNotBlank() && openingCents == null,
                     singleLine = true,
+                    readOnly = privacyMode,
+                    visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
             if (canCorrect) {
                 Text("Saldo korrigieren", style = MaterialTheme.typography.titleSmall)
                 OutlinedTextField(
-                    value = correctionTarget,
-                    onValueChange = { correctionTarget = it },
+                    value = if (privacyMode) "••••••" else correctionTarget,
+                    onValueChange = { if (!privacyMode) correctionTarget = it },
                     label = { Text("Neuer Saldo") },
-                    supportingText = { Text("Die Differenz wird als eigene Buchung angelegt.") },
-                    isError = correctionTarget.isNotBlank() && correctionCents == null,
+                    supportingText = if (privacyMode) hiddenHint else { { Text("Die Differenz wird als eigene Buchung angelegt.") } },
+                    isError = !privacyMode && correctionTarget.isNotBlank() && correctionCents == null,
                     singleLine = true,
+                    readOnly = privacyMode,
+                    visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 TextButton(
-                    enabled = correctionCents != null,
+                    enabled = correctionCents != null && !privacyMode,
                     onClick = { confirmCorrection = true },
                 ) { Text("Korrekturbuchung anlegen") }
             }
 
             Text("Farbe", style = MaterialTheme.typography.titleSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 ACCOUNT_COLORS.forEach { hex ->
                     val value = argb(hex)
                     Box(

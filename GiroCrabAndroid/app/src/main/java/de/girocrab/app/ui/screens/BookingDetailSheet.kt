@@ -511,8 +511,10 @@ fun MerchantHistoryCard(
 ) {
     val all = history.all
     val own = history.account
-    // iOS zeigt die Kontohistorie nur, wenn sie weniger Buchungen hat als alle Konten.
-    val showOwn = own.count > 0 && own.count < all.count
+    // iOS zeigt die Kontohistorie nur, wenn sie weniger Buchungen hat als alle Konten. Der
+    // All-Konten-Zähler ist EUR-only: bei einer anderen Währung sind die Zahlen nicht vergleichbar.
+    val comparable = currency.equals("EUR", ignoreCase = true)
+    val showOwn = own.count > 0 && (!comparable || own.count < all.count)
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Händler-Historie", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -526,7 +528,9 @@ fun MerchantHistoryCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            HistoryRows("Alle Konten", all, masked, currency)
+            // `history.all` ist EUR-only (girocrab-core/src/insights.rs); die Kontohistorie nutzt
+            // die Währung des Kontos, sonst würde ein EUR-Betrag als USD ausgegeben.
+            HistoryRows("Alle Konten", all, masked, "EUR")
             if (showOwn) {
                 HorizontalDivider()
                 HistoryRows("Dieses Konto", own, masked, currency)

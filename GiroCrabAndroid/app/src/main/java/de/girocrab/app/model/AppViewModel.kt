@@ -264,6 +264,8 @@ data class AppUiState(
     val analyticsLoading: Boolean = false,
     /** Steigt bei Tresorübernahme und nach jedem Bank-Schreibzugriff; der Screen-Effekt lädt neu. */
     val analyticsEpoch: Int = 0,
+    /** Steigt nach jedem Bank-Schreibzugriff: ein Sync kann Dokumente importieren, ohne dass sich [vaultState] ändert. */
+    val documentsEpoch: Int = 0,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /** Why that apply left matching bookings alone ("3 gesplittet, …", #2376); null = nothing or not asked. */
@@ -382,6 +384,12 @@ class AppViewModel(
     var documentPreviewLoad: Job? = null
         private set
 
+    /** Bricht eine laufende Dokumentvorschau ab (Tresorwechsel, Sperre, Datenschutzmodus). */
+    private fun cancelDocumentPreview() {
+        documentPreviewLoad?.cancel()
+        documentPreviewLoad = null
+    }
+
     /** Bookings after scope, search and filter, newest first. */
     val visibleBookings: StateFlow<List<Booking>> = _state
         .map { filterBookings(it) }
@@ -495,6 +503,9 @@ class AppViewModel(
                 retireSync()
                 closeOwnVault()
             }
+            // Eine laufende Dokumentvorschau gehört zum vorherigen Tresor; ihr Handle darf nicht
+            // in den neuen Tresor schreiben oder eine Datei freigeben (#3602 review).
+            cancelDocumentPreview()
             ownVault = vault
             ownSnapshot = snapshot
             // Bankzugänge führt der Kern in einer eigenen Tabelle; sie kommen nicht mit dem Snapshot.
@@ -519,6 +530,7 @@ class AppViewModel(
                     // (# CodeRabbit #3189 review). `analyticsEpoch` stößt den Screen-Effekt
                     // an, auch wenn Modus, Scope und Monate gleich bleiben.
                     analyticsEpoch = it.analyticsEpoch + 1,
+                    documentsEpoch = it.documentsEpoch + 1,
                     analyticsLoading = false,
                     analyticsCashflow = emptyList(), analyticsTagTotals = emptyList(), analyticsCategoryAmounts = emptyList(),
                     analyticsBudgetUsage = emptyMap(),
@@ -840,6 +852,8 @@ class AppViewModel(
                 // Demo → Own nicht wieder auftauchen.
                 ++selectionKpiGen
                 ++merchantHistoryGen
+                ++documentsGen
+                cancelDocumentPreview()
             }
             _state.update {
                 if (discard) it.copy(loading = false)
@@ -871,6 +885,13 @@ class AppViewModel(
                     flowTotals = null, flowTotalsLoading = false,
                     splitShownCents = null,
                     merchantHistory = null,
+                    // 4.1a: Dokumente gehören zum eigenen Tresor, nicht in die Demo (#3602 review).
+                    documents = emptyList(),
+                    unseenDocuments = 0,
+                    documentsLoading = false,
+                    documentsError = null,
+                    documentAccountIds = emptyList(),
+                    documentConnectionAccountIds = emptyList(),
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                 )
             }
@@ -931,6 +952,7 @@ class AppViewModel(
             return
         }
         _state.update { it.copy(backgroundLocked = true) }
+        cancelDocumentPreview()
     }
 
     fun clearBackgroundLock() {
@@ -955,6 +977,8 @@ class AppViewModel(
         // gesperrte Liste nicht wieder füllt.
         synchronized(recipientLock) {
             ++splitShownGen
+            ++documentsGen
+            cancelDocumentPreview()
             closeOwnVault()
             ownSnapshot = null
             pendingBackgroundLock = false
@@ -1166,6 +1190,8 @@ class AppViewModel(
             // Die Empfänger gehören zum geschlossenen Tresor (#2401) - nicht in den nächsten zeigen.
             // Dasselbe für wiederkehrende Zahlungen: ein anderer Tresor darf keine Serien erben.
             ++merchantHistoryGen
+            ++documentsGen
+            cancelDocumentPreview()
             _state.update {
                 it.copy(
                     knownRecipients = emptyList(),
@@ -1207,7 +1233,11 @@ class AppViewModel(
 
     // ---- Selection / search / filters ----
 
-    fun togglePrivacy() = _state.update { it.copy(privacyMode = !it.privacyMode) }
+    fun togglePrivacy() {
+        val enabled = !_state.value.privacyMode
+        if (enabled) cancelDocumentPreview()
+        _state.update { it.copy(privacyMode = enabled) }
+    }
     fun setSearch(text: String) = _state.update { it.copy(search = text) }
     fun setRecoveryKey(key: String?) = _state.update { it.copy(recoveryKey = key) }
 
@@ -1560,19 +1590,25 @@ class AppViewModel(
             }
             return null
         }
+        val state = _state.value
+        // Kein Export entschlüsselter Bytes, solange Datenschutzmodus oder Hintergrundsperre aktiv
+        // ist (#3602 review, CWE-863). Die Sperr-Overlay der Activity schützt keine laufende Vorschau.
+        if (state.privacyMode || state.backgroundLocked) return null
         val vault = ownVault
-        if (vault == null || _state.value.vaultState != VaultState.Own) return null
+        if (vault == null || state.vaultState != VaultState.Own) return null
         val job = viewModelScope.launch {
             val stored = try {
                 withContext(ioDispatcher) {
                     val bytes = vault.getDocumentBytes(doc.id)
                     if (bytes.isEmpty()) return@withContext null
                     val dir = File(app.cacheDir, "documents").apply { mkdirs() }
-                    val rawName = doc.fileName.ifBlank { "beleg-${doc.id}" }
-                    val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                    val withExt = if (safeName.substringAfterLast('.', "").isNotBlank()) safeName
-                        else "$safeName.${extensionFor(doc)}"
-                    File(dir, withExt).also { it.writeBytes(bytes) }
+                    val safeName = doc.fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val ext = safeName.substringAfterLast('.', "")
+                        .takeIf { it.length in 1..10 && it.all(Char::isLetterOrDigit) }
+                        ?: extensionFor(doc)
+                    // Eindeutiger Pfad je Vorschau: zwei Dokumente können denselben Anzeigenamen
+                    // haben, und überlappende Jobs würden sich sonst gegenseitig überschreiben.
+                    File.createTempFile("beleg-${doc.id}-", ".$ext", dir).also { it.writeBytes(bytes) }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1584,6 +1620,17 @@ class AppViewModel(
                 _state.update { it.copy(notice = "Dieses Dokument hat keine gespeicherte Datei.") }
                 return@launch
             }
+            // Zweite Prüfung direkt vor der URI-Freigabe: Sperre, Datenschutzmodus oder ein
+            // Tresorwechsel kann während des IO-Leses eingetreten sein. Gestagte Bytes löschen.
+            val allowed = synchronized(recipientLock) {
+                val current = _state.value
+                !cleared && ownVault === vault && current.vaultState == VaultState.Own &&
+                    !current.privacyMode && !current.backgroundLocked
+            }
+            if (!allowed) {
+                stored.delete()
+                return@launch
+            }
             try {
                 val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", stored)
                 val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -1592,8 +1639,17 @@ class AppViewModel(
                 }
                 app.startActivity(intent)
             } catch (e: Exception) {
+                stored.delete()
                 _state.update { it.copy(notice = "Keine App zum Öffnen dieses Dokuments gefunden.") }
                 return@launch
+            }
+            // Nur als gelesen markieren, solange genau der Tresor noch offen ist, der die Bytes
+            // gelesen hat (#3602 review): sonst könnte eine späte Fortsetzung ein Dokument des
+            // vorherigen Tresors im neuen Tresor markieren.
+            synchronized(recipientLock) {
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                    return@launch
+                }
             }
             if (!doc.seen) markDocumentsSeen(listOf(doc.id), true)
         }
@@ -1936,6 +1992,7 @@ class AppViewModel(
         val changes = accountMoreChanges(account, note, colorHex, archived, kind)
         writeThrough(
             "Kontodaten speichern",
+            reloadOnFailedWrite = true,
             local = { d ->
                 d.copy(
                     accounts = d.accounts.map { a ->
@@ -1978,6 +2035,7 @@ class AppViewModel(
             draft.openingCents != account.openingBalanceCents
         writeThrough(
             "Kontodaten speichern",
+            reloadOnFailedWrite = true,
             local = { d ->
                 d.copy(
                     accounts = d.accounts.map { a ->
@@ -2597,11 +2655,16 @@ class AppViewModel(
     /**
      * 4.6a: die vollständige Tag-Reihenfolge in einem Kernaufruf (`reorder_tags`). Wie in iOS
      * (`applyTagOrder`) schreibt eine unveränderte Reihenfolge nichts. Der sichtbare Stand kommt
-     * danach aus dem Kern-Rücklesen, nicht aus einem optimistischen Wert.
+     * danach aus dem Kern-Rücklesen, nicht aus einem optimistischen Wert; im Demo-Modus (ohne
+     * Kern-Handle) sortiert [writeThrough] lokal.
      */
     fun reorderTags(ids: List<String>) {
-        if (ids == _state.value.data.tags.map { it.id }) return
-        writeThrough("Tag-Reihenfolge speichern", local = { it }) { v ->
+        val current = _state.value.data.tags.map { it.id }
+        if (ids.size != current.size || ids.toSet() != current.toSet() || ids == current) return
+        writeThrough(
+            "Tag-Reihenfolge speichern",
+            local = { d -> d.copy(tags = reorderLocal(d.tags, { it.id }, ids)) },
+        ) { v ->
             v.reorderTags(ids.map(::coreId))
         }
     }
@@ -2668,17 +2731,28 @@ class AppViewModel(
         },
     ) { v -> v.deleteCategory(coreId(categoryId)) }
 
+    /** Ersetzt die Plätze von [ids] in [items] durch die neue Reihenfolge (Demo ohne Kern-Handle). */
+    private fun <T> reorderLocal(items: List<T>, idOf: (T) -> String, ids: List<String>): List<T> {
+        val byId = items.associateBy(idOf)
+        val reordered = ids.mapNotNull(byId::get).iterator()
+        return items.map { item -> if (idOf(item) in ids) reordered.next() else item }
+    }
+
     /**
      * 4.6a: tauscht nur innerhalb der Geschwister (`reorder_categories` mit dem unveränderten
      * `parentId`). Wie in iOS (`shiftCategory`) wird die vollständige Geschwisterliste in einem
      * Kernaufruf geschrieben; eine Liste, die nicht genau die aktuellen Geschwister sind, wird
-     * verworfen, damit eine Kategorie nie die übergeordnete wechselt.
+     * verworfen, damit eine Kategorie nie die übergeordnete wechselt. Im Demo-Modus sortiert
+     * [writeThrough] lokal.
      */
     fun reorderCategories(parentId: String?, ids: List<String>) {
         val siblings = _state.value.data.categories.filter { it.parentId == parentId }.map { it.id }
         if (ids.size != siblings.size || ids.toSet() != siblings.toSet()) return
         if (ids == siblings) return
-        writeThrough("Kategorie-Reihenfolge speichern", local = { it }) { v ->
+        writeThrough(
+            "Kategorie-Reihenfolge speichern",
+            local = { d -> d.copy(categories = reorderLocal(d.categories, { it.id }, ids)) },
+        ) { v ->
             v.reorderCategories(parentId?.let(::coreId), ids.map(::coreId))
         }
     }
@@ -3531,6 +3605,7 @@ class AppViewModel(
                             it.copy(
                                 data = lists.snapshot, bankConnections = lists.connections,
                                 analyticsEpoch = it.analyticsEpoch + 1,
+                                documentsEpoch = it.documentsEpoch + 1,
                             )
                         } else {
                             it

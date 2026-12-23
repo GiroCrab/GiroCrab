@@ -241,13 +241,18 @@ fun isValidIban(raw: String): Boolean {
 fun formatIban(raw: String) = raw.filter { !it.isWhitespace() }.uppercase(Locale.ROOT).chunked(4).joinToString(" ")
 
 /**
- * Parses an amount like "12,50", "12.50" or "1.250,00" into cents; null if invalid or ≤ 0.
+ * Parses an amount like "12,50", "12.50" or "1.250,00" into cents.
  * Separators follow the core's `parse_cents` (money.rs): with both `.` and `,` the last one is the
  * decimal separator. A single kind is a thousands separator only when it repeats in groups of three,
  * or appears once with exactly three digits after 1–3 digits without a leading zero ("1.250").
+ * Payments stay positive-only ([allowSigned] = false); balances use [parseBalanceCents].
  */
-fun parseCents(text: String): Long? {
-    val t = text.trim().removePrefix("+")
+fun parseCents(text: String, allowSigned: Boolean = false): Long? {
+    val raw = text.trim()
+    val sign = if (allowSigned && (raw.startsWith('+') || raw.startsWith('-'))) {
+        if (raw.startsWith('-')) -1 else 1
+    } else 1
+    val t = if (allowSigned) raw.drop(1).trimStart() else raw.removePrefix("+")
     if (t.startsWith('+') || t.startsWith('-')) return null
     val lastDot = t.lastIndexOf('.')
     val lastComma = t.lastIndexOf(',')
@@ -274,9 +279,14 @@ fun parseCents(text: String): Long? {
         else -> t
     }
     val v = normalized.toBigDecimalOrNull() ?: return null
-    val c = v.movePointRight(2).setScale(0, java.math.RoundingMode.HALF_UP).toLong()
-    return c.takeIf { it > 0 }
+    val c = runCatching {
+        v.movePointRight(2).setScale(0, java.math.RoundingMode.HALF_UP).toLong()
+    }.getOrNull() ?: return null
+    return if (allowSigned) sign * c else c.takeIf { it > 0 }
 }
+
+/** Balances may be negative or zero (opening balance, correction target); payments may not. */
+fun parseBalanceCents(text: String): Long? = parseCents(text, allowSigned = true)
 
 /** True if [s] has no [sep] or is "1–3 digits" followed by groups of exactly three digits. */
 private fun isDigitGrouped(s: String, sep: Char): Boolean {

@@ -60,6 +60,16 @@ data class ManualBookingRequest(
 private fun manualCentsInput(cents: Long): String =
     String.format(Locale.GERMANY, "%.2f", abs(cents) / 100.0)
 
+// Die Grenzen aus `girocrab-core/src/offline.rs` (MAX_TEXT_CHARS / MAX_NOTE_CHARS): abgelehnt
+// wird anhand der Zeichenanzahl nach `trim()`, gezählt in Unicode-Codepoints wie im Kern.
+private const val MANUAL_MAX_TEXT_CHARS = 500
+private const val MANUAL_MAX_NOTE_CHARS = 5000
+
+private fun tooLong(text: String, max: Int): Boolean {
+    val trimmed = text.trim()
+    return trimmed.codePointCount(0, trimmed.length) > max
+}
+
 /**
  * Block 4.5b: manuelle Buchung in einem Offline-Konto anlegen oder bearbeiten — die Android-Fassung
  * von iOS `ManualBookingSheet` (`OfflineAccountsUI.swift`). Der Kern ist die Wahrheit: gespeichert
@@ -126,7 +136,11 @@ fun ManualBookingSheet(
         parseCents(amountText)?.let { if (income) it else -it }
     }
     val dateValid = runCatching { LocalDate.parse(date.trim()) }.isSuccess
-    val canSave = parsedCents != null && dateValid && !state.saving
+    val counterpartyTooLong = !masked && tooLong(counterparty, MANUAL_MAX_TEXT_CHARS)
+    val purposeTooLong = !masked && tooLong(purpose, MANUAL_MAX_TEXT_CHARS)
+    val noteTooLong = !masked && tooLong(note, MANUAL_MAX_NOTE_CHARS)
+    val canSave = parsedCents != null && dateValid && !state.saving &&
+        !counterpartyTooLong && !purposeTooLong && !noteTooLong
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -226,6 +240,8 @@ fun ManualBookingSheet(
                 label = { Text("Name oder Empfänger") },
                 singleLine = true,
                 readOnly = masked,
+                isError = counterpartyTooLong,
+                supportingText = if (counterpartyTooLong) { { Text("Höchstens $MANUAL_MAX_TEXT_CHARS Zeichen.") } } else null,
                 visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -234,6 +250,8 @@ fun ManualBookingSheet(
                 onValueChange = { if (!masked) purpose = it },
                 label = { Text("Verwendungszweck") },
                 readOnly = masked,
+                isError = purposeTooLong,
+                supportingText = if (purposeTooLong) { { Text("Höchstens $MANUAL_MAX_TEXT_CHARS Zeichen.") } } else null,
                 visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -269,6 +287,8 @@ fun ManualBookingSheet(
                 label = { Text("Notiz") },
                 maxLines = 4,
                 readOnly = masked,
+                isError = noteTooLong,
+                supportingText = if (noteTooLong) { { Text("Höchstens $MANUAL_MAX_NOTE_CHARS Zeichen.") } } else null,
                 visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth(),
             )
