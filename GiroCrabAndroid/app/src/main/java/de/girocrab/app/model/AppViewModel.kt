@@ -1781,7 +1781,7 @@ class AppViewModel(
             _state.update { it.copy(error = "Die IBAN ist ungültig.") }
             return
         }
-        val openingChanged = account.balanceDerived && !account.archived &&
+        val openingChanged = account.balanceDerived && !draft.archived &&
             draft.openingCents != account.openingBalanceCents
         writeThrough(
             "Kontodaten speichern",
@@ -1806,6 +1806,9 @@ class AppViewModel(
                     },
                 )
             },
+            // Ein späterer Setter kann nach einem früheren scheitern; der Kern wird dann neu
+            // gelesen und die abhängigen Summen/Auswertungen werden wie beim Erfolg aktualisiert.
+            reloadOnFailedWrite = true,
         ) { v ->
             val id = coreId(account.id)
             basic.name?.let { v.renameAccount(id, it) }

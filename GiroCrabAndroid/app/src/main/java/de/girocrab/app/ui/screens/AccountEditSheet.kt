@@ -91,12 +91,12 @@ fun AccountEditSheet(
     }
     var correctionTarget by remember(account.id) { mutableStateOf("") }
     var confirmCorrection by remember(account.id) { mutableStateOf(false) }
-    val showOpening = account.balanceDerived && !account.archived
+    val showOpening = account.balanceDerived && !archived
     // Der Kern prüft selbst; wir blenden den Knopf nur dort ein, wo er nicht sicher scheitert.
     val canCorrect = account.connectionId == null && !account.archived &&
         account.kind != AccountKind.Depot && account.kind != AccountKind.Loan
-    val openingCents = parseCents(opening)
-    val correctionCents = parseCents(correctionTarget)
+    val openingCents = parseSignedCents(opening)
+    val correctionCents = parseSignedCents(correctionTarget)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -261,7 +261,9 @@ fun AccountEditSheet(
                                 colorHex = color,
                                 archived = archived,
                                 kind = kind,
-                                openingCents = if (showOpening) openingCents else null,
+                                // Ein ausgeblendetes Feld ist kein ausdrückliches Leeren: den
+                                // gespeicherten Wert weiterreichen, statt null zu senden.
+                                openingCents = if (showOpening) openingCents else account.openingBalanceCents,
                             ),
                         )
                         onDismiss()

@@ -54,6 +54,22 @@ class ParseCentsTest {
     }
 
     @Test
+    fun signedParsingPreservesSeparatorsAndAllowsZeroAndNegative() {
+        assertEquals(1250L, parseSignedCents("12.50"))
+        assertEquals(1250L, parseSignedCents("12,50"))
+        assertEquals(125000L, parseSignedCents("1.250,00"))
+        assertEquals(125000L, parseSignedCents("-1.250,00"))
+        assertEquals(-1250L, parseSignedCents("-12.50"))
+        assertEquals(-1250L, parseSignedCents("-12,50"))
+        assertEquals(0L, parseSignedCents("0"))
+        assertEquals(0L, parseSignedCents("0,00"))
+        assertNull(parseSignedCents("--12,50"))
+        assertNull(parseSignedCents("+-12,50"))
+        assertNull(parseSignedCents("-+12,50"))
+        assertNull(parseSignedCents("++12,50"))
+    }
+
+    @Test
     fun epcFallbackKeepsDotDecimalAmount() {
         // Public example IBAN, no real account data.
         val payload = listOf("BCD", "002", "1", "SCT", "", "Beispiel GmbH", "DE89370400440532013000", "EUR12.50").joinToString("\n")
