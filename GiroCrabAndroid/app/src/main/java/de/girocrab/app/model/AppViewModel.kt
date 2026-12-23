@@ -588,6 +588,8 @@ class AppViewModel(
                     vaultState = VaultState.Own, vaultMayHoldRealData = true, loading = false,
                     data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                     selectedBookingIds = emptySet(),
+                    // Ein anderer Tresor-Handle beginnt mit einem leeren Beleg-Abzeichen.
+                    unseenDocuments = if (sameHandle) it.unseenDocuments else 0,
                     backgroundLocked = locked || it.backgroundLocked,
                     bankConnections = if (sameHandle) it.bankConnections else emptyList(),
                     offlineAccountIds = if (sameHandle) it.offlineAccountIds else emptySet(),
@@ -1757,7 +1759,10 @@ class AppViewModel(
                     // Ein Hintergrund-Refresh nach einem Bank-Abruf darf die sichtbare Liste nicht
                     // kurz leeren oder das Ladezeichen aufblenden.
                     documents = if (!own) emptyList() else if (silent) it.documents else emptyList(),
-                    unseenDocuments = if (!own) 0 else if (silent) it.unseenDocuments else 0,
+                    // Ein fehlgeschlagener Filter-Reload im selben eigenen Tresor darf das
+                    // Ungelesen-Abzeichen nicht löschen; der Erfolgspfad ersetzt den Zähler,
+                    // ein Tresor- oder Moduswechsel setzt ihn zurück.
+                    unseenDocuments = if (own) it.unseenDocuments else 0,
                     documentAccountIds = if (!own) emptyList() else if (silent) it.documentAccountIds else emptyList(),
                     documentConnectionAccountIds = if (own && silent) it.documentConnectionAccountIds else emptyList(),
                 )
@@ -2034,13 +2039,10 @@ class AppViewModel(
                         attachedCacheDir = app.cacheDir
                         previewDir = dir
                     }
-                    val rawName = doc.fileName.ifBlank { "beleg-${doc.id}" }
-                    val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                    val withExt = if (safeName.substringAfterLast('.', "").isNotBlank()) safeName
-                        else "$safeName.${extensionFor(doc)}"
                     // Id und laufbezogene UUID im Namen: gleichnamige Belege und parallele
                     // Vorschau-Jobs überschreiben sich nicht gegenseitig.
-                    val target = File(dir, "${doc.id}-${java.util.UUID.randomUUID()}-$withExt")
+                    val uuid = java.util.UUID.randomUUID().toString()
+                    val target = File(dir, previewDocumentFileName(doc.id, doc.fileName, doc.mimeType, uuid))
                     writePreviewFile(target) { it.writeBytes(bytes) }
                     // Erst nach erfolgreichem Schreiben als erzeugt merken; ein Fehlerpfad im
                     // Helfer löscht die angefangene Datei selbst.
@@ -2303,14 +2305,6 @@ class AppViewModel(
             previewFiles.add(file)
         }
         if (restored.isEmpty()) runCatching { sidecar.delete() } else persistPreviewLeasesLocked()
-    }
-
-    private fun extensionFor(doc: DocumentInfo): String = when {
-        doc.mimeType == "application/pdf" -> "pdf"
-        doc.mimeType == "image/png" -> "png"
-        doc.mimeType == "image/jpeg" || doc.mimeType == "image/jpg" -> "jpg"
-        doc.mimeType == "image/webp" -> "webp"
-        else -> "bin"
     }
 
     /**
@@ -5742,6 +5736,41 @@ internal fun computeDemoCategorySuggestions(bookings: List<Booking>): Map<String
         )
     }
     return result
+}
+
+
+/** Maximale Länge eines Dateinamen-Segments auf ext4/F2FS/APFS/NTFS in Bytes. */
+private const val MAX_PREVIEW_FILE_NAME_BYTES = 255
+
+internal fun extensionForMime(mimeType: String): String = when {
+    mimeType == "application/pdf" -> "pdf"
+    mimeType == "image/png" -> "png"
+    mimeType == "image/jpeg" || mimeType == "image/jpg" -> "jpg"
+    mimeType == "image/webp" -> "webp"
+    else -> "bin"
+}
+
+/**
+ * Baut den Vorschau-Dateinamen mit Id, laufbezogener UUID und bereinigtem Basenamen. Der
+ * Basename wird so gekürzt, dass der vollständige Name 255 Bytes nicht überschreitet: sonst
+ * scheitert das Anlegen im Cache mit `ENAMETOOLONG`. Alle Bestandteile sind ASCII, daher
+ * entspricht die Zeichenlänge der Byte-Länge. Die UUID bleibt erhalten, damit parallele
+ * Vorschauen sich nicht gegenseitig überschreiben.
+ */
+internal fun previewDocumentFileName(
+    docId: Long,
+    fileName: String,
+    mimeType: String,
+    uuid: String,
+): String {
+    val safeName = fileName.ifBlank { "beleg-$docId" }.replace(Regex("[^A-Za-z0-9._-]"), "_")
+    val extension = safeName.substringAfterLast('.', "").takeIf { it.isNotBlank() }
+        ?: extensionForMime(mimeType)
+    val ext = extension.take(16)
+    val prefix = "$docId-$uuid-"
+    val maxBase = (MAX_PREVIEW_FILE_NAME_BYTES - prefix.length - 1 - ext.length).coerceAtLeast(1)
+    val base = safeName.substringBeforeLast('.').take(maxBase).trimEnd('.').ifEmpty { "beleg" }
+    return "$prefix$base.$ext"
 }
 
 

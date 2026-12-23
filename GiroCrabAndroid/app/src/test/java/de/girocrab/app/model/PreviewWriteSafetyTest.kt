@@ -5,6 +5,7 @@ import java.io.IOException
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -98,6 +99,36 @@ class PreviewWriteSafetyTest {
             decodePreviewLeases(text),
         )
         assertTrue(decodePreviewLeases("kaputte-zeile\n\tnope").isEmpty())
+    }
+
+    @Test
+    fun previewFileNameStaysWithinFilesystemComponentLimit() {
+        val uuid = "123e4567-e89b-12d3-a456-426614174000"
+        val longName = "a".repeat(220) + ".pdf"
+        val bounded = previewDocumentFileName(1L, longName, "application/pdf", uuid)
+
+        assertTrue(
+            "Dateiname muss in ein 255-Byte-Segment passen (war ${bounded.toByteArray().size})",
+            bounded.toByteArray().size <= 255,
+        )
+        assertTrue(bounded.startsWith("1-$uuid-"))
+        assertTrue(bounded.endsWith(".pdf"))
+        assertNotEquals(
+            "parallele Vorschauen dürfen sich nicht überschreiben",
+            bounded,
+            previewDocumentFileName(1L, longName, "application/pdf", "123e4567-e89b-12d3-a456-426614174001"),
+        )
+        assertEquals(
+            "kurze Namen bleiben unverändert",
+            "42-$uuid-Kassenbeleg.pdf",
+            previewDocumentFileName(42L, "Kassenbeleg.pdf", "application/pdf", uuid),
+        )
+        assertTrue(
+            "auch ohne Endung im Namen bleibt das Ergebnis kurz und mit MIME-Endung",
+            previewDocumentFileName(1L, "ä".repeat(300), "image/png", uuid).let {
+                it.toByteArray().size <= 255 && it.endsWith(".png") && it.startsWith("1-$uuid-")
+            },
+        )
     }
 
     private fun accepted(

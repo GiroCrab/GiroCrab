@@ -56,7 +56,7 @@ class AppViewModelDocumentsTest {
         private val unseen: Int = 0,
         private val accountIds: List<Long> = emptyList(),
         private val connectionIds: List<Long> = emptyList(),
-        private val failure: Exception? = null,
+        var failure: Exception? = null,
         private val writeFailure: Exception? = null,
         private val matchSummary: String? = null,
         private val failDeleteOnId: Long? = null,
@@ -335,6 +335,24 @@ class AppViewModelDocumentsTest {
             state.documentsError?.contains("Dokumente") == true,
         )
         assertEquals(false, state.documentsLoading)
+    }
+
+    @Test
+    fun failedFilterReloadKeepsTheUnreadBadgeOfTheSameVault() {
+        val vm = AppViewModel()
+        val vault = RecordingVault(docs = listOf(doc(1, "Beleg")), unseen = 3)
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        vm.loadDocuments()
+        await(vm.documentsLoad)
+        assertEquals(3, vm.state.value.unseenDocuments)
+
+        vault.failure = IllegalStateException("Kern nicht erreichbar")
+        vm.loadDocuments(DocumentFilter(search = "beleg"))
+        await(vm.documentsLoad)
+
+        assertEquals("das Abzeichen bleibt beim fehlgeschlagenen Reload erhalten", 3, vm.state.value.unseenDocuments)
+        assertNotNull(vm.state.value.documentsError)
+        assertEquals(false, vm.state.value.documentsLoading)
     }
 
     @Test
