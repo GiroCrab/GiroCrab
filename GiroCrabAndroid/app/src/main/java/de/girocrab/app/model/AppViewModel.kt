@@ -4354,6 +4354,12 @@ class AppViewModel(
                     writeOne = { id -> v.setTransactionCategory(coreId(id), coreCategoryId) },
                 )
             }
+            // Ein teilweise fehlgeschlagener Batch hat den Kern bereits für die erfolgreichen Ids
+            // geändert; der Failure-Zweig von runWrite lädt den Snapshot, aber nicht die
+            // Kategorieauswertung neu (# CodeRabbit #3680 review). Der Fehlertext bleibt erhalten.
+            if (outcome == WriteOutcome.Failed) {
+                reloadAnalytics(_state.value.analyticsMonths)
+            }
             if (outcome != WriteOutcome.Dropped && writtenIds.isNotEmpty()) {
                 _state.update { s ->
                     val (remainingSelected, updatedSuggestions) = applyBatchCategoryOutcome(

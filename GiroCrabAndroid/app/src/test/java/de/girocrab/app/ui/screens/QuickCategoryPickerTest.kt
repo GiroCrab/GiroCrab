@@ -60,36 +60,44 @@ class QuickCategoryPickerTest {
 
     @Test
     fun resolveTargetsKeepsSheetOpenDuringTransientEmptyReload() {
-        val resolution = resolveCategoryPickerTargets(listOf("1", "2"), emptyList())
+        val resolution = resolveCategoryPickerTargets(listOf("1", "2"), emptyList(), loading = true)
         assertEquals(CategoryPickerResolution.Loading, resolution)
+    }
+
+    @Test
+    fun resolveTargetsReturnsEmptyForCompletedEmptySnapshot() {
+        val resolution = resolveCategoryPickerTargets(listOf("1", "2"), emptyList(), loading = false)
+        assertEquals(CategoryPickerResolution.Empty, resolution)
     }
 
     @Test
     fun resolveTargetsExcludesNewlySplitBookingsInMultiSelect() {
         val b1 = booking("1")
         val b2Split = booking("2", splits = listOf(SplitPart("1", -1500)))
-        val resolution = resolveCategoryPickerTargets(listOf("1", "2"), listOf(b1, b2Split))
+        val resolution = resolveCategoryPickerTargets(listOf("1", "2"), listOf(b1, b2Split), loading = false)
         assertEquals(CategoryPickerResolution.Ready(listOf(b1)), resolution)
     }
 
     @Test
     fun resolveTargetsRoutesSingleNewlySplitBookingToDetailConfirmation() {
         val b1Split = booking("1", splits = listOf(SplitPart("1", -1500)))
-        val resolution = resolveCategoryPickerTargets(listOf("1"), listOf(b1Split))
+        val resolution = resolveCategoryPickerTargets(listOf("1"), listOf(b1Split), loading = false)
         assertEquals(CategoryPickerResolution.RedirectToSplitDetail(b1Split), resolution)
     }
 
     @Test
     fun resolveTargetsReturnsEmptyWhenMultiTargetsAllBecomeSplitOrDisappear() {
+        // Ursprüngliche Mehrfachauswahl (z. B. ["1", "2"], wovon nur "1" ungesplittet war):
+        // wird auch "1" gesplittet, schließt das Sheet, statt zur Detailansicht zu springen.
         val b1Split = booking("1", splits = listOf(SplitPart("1", -1500)))
         val b2Split = booking("2", splits = listOf(SplitPart("2", -1500)))
         assertEquals(
             CategoryPickerResolution.Empty,
-            resolveCategoryPickerTargets(listOf("1", "2"), listOf(b1Split, b2Split)),
+            resolveCategoryPickerTargets(listOf("1", "2"), listOf(b1Split, b2Split), loading = false),
         )
         assertEquals(
             CategoryPickerResolution.Empty,
-            resolveCategoryPickerTargets(listOf("99"), listOf(b1Split)),
+            resolveCategoryPickerTargets(listOf("99"), listOf(b1Split), loading = false),
         )
     }
 

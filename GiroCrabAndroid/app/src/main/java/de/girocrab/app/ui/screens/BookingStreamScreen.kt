@@ -387,13 +387,16 @@ fun BookingStreamScreen(
             onClearSelection = onClearSelection,
             categorizeLabel = categorizeLabel,
             onCategorizeSelection = if (eligibleForCategory.isNotEmpty()) {
-                { categoryPickerBookingIds = eligibleForCategory }
+                // Die ursprüngliche Auswahl behalten: wird ein zuvor ungesplittetes Mitglied
+                // während des offenen Pickers gesplittet, erkennt die Auflösung die
+                // Mehrfachauswahl und schließt das Sheet, statt zur Detailansicht zu springen.
+                { categoryPickerBookingIds = selectedIds.toList() }
             } else null,
             modifier = Modifier,
         )
     }
     val pickerResolution = if (categoryPickerBookingIds.isNotEmpty()) {
-        resolveCategoryPickerTargets(categoryPickerBookingIds, data.bookings)
+        resolveCategoryPickerTargets(categoryPickerBookingIds, data.bookings, state.loading)
     } else null
 
     LaunchedEffect(pickerResolution) {

@@ -70,9 +70,12 @@ internal sealed interface CategoryPickerResolution {
 internal fun resolveCategoryPickerTargets(
     pickerBookingIds: List<String>,
     bookings: List<Booking>,
+    loading: Boolean,
 ): CategoryPickerResolution {
     if (pickerBookingIds.isEmpty()) return CategoryPickerResolution.Empty
-    if (bookings.isEmpty()) return CategoryPickerResolution.Loading
+    // Nur ein echter Ladezustand hält das Sheet bei einem leeren Snapshot offen; ein
+    // abgeschlossener Snapshot ohne Buchungen (z. B. gelöschte letzte Buchung) schließt es.
+    if (bookings.isEmpty()) return if (loading) CategoryPickerResolution.Loading else CategoryPickerResolution.Empty
     val idSet = pickerBookingIds.toSet()
     val matched = bookings.filter { it.id in idSet }
     val eligible = matched.filter { it.splits.isEmpty() }
