@@ -2113,6 +2113,23 @@ export component MainWindow inherits Window {
                     }
                     Rectangle { horizontal-stretch: 2; }
                 }
+                if root.view-mode == 1: HorizontalLayout {
+                    spacing: 10px;
+                    for k in root.kpis: KpiCard { k: k; }
+                }
+                if (root.view-mode == 1 || root.view-mode == 2) && root.shares.length > 0: Rectangle {
+                    height: 44px + root.shares.length * 26px;
+                    background: Theme.surface;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 4px;
+                        Text { text: "Zusammensetzung"; color: Theme.muted; font-size: 11px; font-weight: 700; }
+                        for s in root.shares: ShareBarLine { s: s; }
+                    }
+                }
                 if root.view-mode == 2 && root.wealth-chart-shown: Rectangle {
                     height: root.wealth-chart-extra != "" ? 236px : 220px;
                     background: Theme.surface;
@@ -2174,23 +2191,6 @@ export component MainWindow inherits Window {
                         }
                         Text { text: root.wealth-chart-readout; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
                         if root.wealth-chart-extra != "": Text { text: root.wealth-chart-extra; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
-                    }
-                }
-                if root.view-mode == 1: HorizontalLayout {
-                    spacing: 10px;
-                    for k in root.kpis: KpiCard { k: k; }
-                }
-                if (root.view-mode == 1 || root.view-mode == 2) && root.shares.length > 0: Rectangle {
-                    height: 44px + root.shares.length * 26px;
-                    background: Theme.surface;
-                    border-radius: 8px;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    VerticalLayout {
-                        padding: 14px;
-                        spacing: 4px;
-                        Text { text: "Zusammensetzung"; color: Theme.muted; font-size: 11px; font-weight: 700; }
-                        for s in root.shares: ShareBarLine { s: s; }
                     }
                 }
                 // Shrinks with the window so Positionen/Aktivitäten stay reachable at the 600px minimum height:
