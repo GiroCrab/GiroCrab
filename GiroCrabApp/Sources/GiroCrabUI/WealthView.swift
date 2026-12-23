@@ -322,8 +322,6 @@ struct WealthView: View {
     /// Wide enough for the table layouts.
     @State private var wide = false
     @State private var viewportHeight: CGFloat = 0
-    @State private var bandHeight: CGFloat = 0
-    @State private var filterHeight: CGFloat = 0
     @State private var compositionHeight: CGFloat = .infinity
     // Mobile chart controls have larger touch targets. Leave their space before sizing the ring.
     #if os(iOS)
@@ -547,7 +545,6 @@ struct WealthView: View {
             VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
                 band(s, d, distributions: distributions?.bandFigure(using: model))
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bandHeight = $0 }
                 #if os(iOS)
                 WealthScopePicker().padding(.horizontal, 12)
                 #endif
@@ -556,11 +553,10 @@ struct WealthView: View {
                         .padding(.horizontal, 20).padding(.vertical, ViewLayout.sectionSpacing)
                 }
             }
-            headDiagram(s, d)
             VStack(spacing: 0) {
                 filterStrip(s, d)
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { filterHeight = $0 }
+            // order on every page: head, history, figures, composition, list (#3728)
             VStack(alignment: .leading, spacing: 16) {
                 if displayMode.showsBreakdown && !showsDistributions && offersPropertyToggle(d) {
                     let properties = directPropertyCount(d)
@@ -570,6 +566,14 @@ struct WealthView: View {
                 if case .failedHistorical(let message) = displayMode {
                     snapshotFailedCard(message)
                 }
+                if !showsDistributions {
+                    historyAndFigures(s, d)
+                }
+            }
+            .padding(.horizontal, 20).padding(.top, ViewLayout.sectionSpacing)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            headDiagram(s, d)
+            VStack(alignment: .leading, spacing: 16) {
                 if !showsDistributions {
                     wealthContent(s, d, slice: slice, showsBreakdown: displayMode.showsBreakdown)
                 } else if displayMode.showsBreakdown {
@@ -621,14 +625,8 @@ struct WealthView: View {
     @ViewBuilder
     private func wealthContent(_ s: WealthSummary, _ d: Derived, slice: SliceFilter, showsBreakdown: Bool) -> some View {
         let staleOpacity: Double = (showSlowLoading && displayMode.isStale) ? 0.75 : 1
-        if scope == .securities {
-            securitiesHistoryCard(d)
-        }
         if classMode {
             if showsBreakdown {
-                // income and costs come from the depots: next to them in the securities tab,
-                // after the classes where cash and property are listed too
-                if sharedHoldingsScope && !isHistorical { figureTiles(d) }
                 HStack {
                     Text(classHeading)
                         .appFont(.subheadline, weight: .semibold)
@@ -646,7 +644,6 @@ struct WealthView: View {
             // "Alles": a slice is a whole section; in a tab it is one account or position
             let section = { (id: String) in scope != .all || !showsBreakdown || slice.keeps(id) }
             if scope == .all || scope == .cash, section("cash") {
-                if !d.cashHistory.isEmpty && showsDiagrams { cashHistoryCard(s, showsPie: showsBreakdown) }
                 if showsBreakdown {
                     let missingCash = missingAccounts(in: .cash)
                     if scope == .cash && grouping == .accountKind {
@@ -666,7 +663,6 @@ struct WealthView: View {
                 }
             }
             if showsBreakdown, scope == .all || scope == .securities, section("\(WealthBucket.securities)") {
-                if scope == .securities && !isHistorical { figureTiles(d) }
                 listCard(Text(WealthBucket.securities.title), total: s.cents(.securities), accounts: s.depots,
                          missingAccounts: missingAccounts(in: .securities), tint: Theme.invest, showsTotal: scope != .securities)
                     .opacity(staleOpacity)
@@ -686,7 +682,6 @@ struct WealthView: View {
                     .opacity(staleOpacity)
             }
             if showsBreakdown, scope == .tangibles {
-                if !isHistorical { figureTiles(d) }
                 tangiblesTable(s, totalInBand: bandTotal(s, d))
                     .opacity(staleOpacity)
             }
@@ -710,6 +705,18 @@ struct WealthView: View {
                     .opacity(staleOpacity)
             }
         }
+    }
+
+    /// The history card and the figure tiles of the tab, above the composition.
+    @ViewBuilder
+    private func historyAndFigures(_ s: WealthSummary, _ d: Derived) -> some View {
+        switch scope {
+        case .securities: securitiesHistoryCard(d)
+        case .cash where !d.cashHistory.isEmpty && showsDiagrams: cashHistoryCard(s, showsPie: displayMode.showsBreakdown)
+        case .all where !classMode && !d.cashHistory.isEmpty && showsDiagrams: cashHistoryCard(s, showsPie: displayMode.showsBreakdown)
+        default: EmptyView()
+        }
+        if displayMode.showsBreakdown && sharedHoldingsScope && !isHistorical { figureTiles(d) }
     }
 
     private func snapshotFailedCard(_ message: String) -> some View {
@@ -1219,12 +1226,13 @@ struct WealthView: View {
         showsDiagrams && !d.depotHistory.isEmpty
     }
 
-    /// The band, chart and filters share half the viewport. The view switches keep their own space.
+    /// The composition takes up to half the viewport. The view switches keep their own space.
     @ViewBuilder
     private func headDiagram(_ s: WealthSummary, _ d: Derived) -> some View {
         if displayMode.showsBreakdown && showsDiagrams && !showsDistributions && scope != .tangibles {
             let inset = ViewLayout.sectionSpacing
-            let available = max(0, (viewportHeight / 2).rounded(.down) - bandHeight - filterHeight - inset)
+            // below the history and the figures it no longer shares the first screen with the head
+            let available = max(0, (viewportHeight / 2).rounded(.down) - inset)
             let maximum = chartAreaHeight
             ScrollView {
                 compositionColumn(s, d)
