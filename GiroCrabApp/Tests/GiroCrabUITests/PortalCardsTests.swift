@@ -216,6 +216,59 @@ final class PortalCardsTests: XCTestCase {
         XCTAssertEqual(b.bodies, [tx, tx, tx])
     }
 
+    func testVisaFreshProofSurvivesEvictionOfOldAndSideResponses() {
+        let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
+        defer { b.teardown() }
+        let url = "https://kunden.openbankpay.com/api/cards/transactions"
+        let side = "https://kunden.openbankpay.com/api/cards/balance"
+        // A previous document and unrelated side responses fill the raw buffer.
+        for i in 0..<150 {
+            b.captured(tx, url: url + "?cursor=old-\(i)", method: "GET", httpStatus: 200)
+        }
+        b.visaDocumentReplaced()
+        for _ in 0..<160 { b.captured(#"{"currentBalance":0}"#, url: side) }
+        XCTAssertFalse(b.visaCaptureTruncated)
+        let first = #"{"metadata":{"hasPendingRecords":false,"nextCursor":"fresh"},"hasMultipleCards":false,"elements":[]}"#
+        let last = #"{"metadata":{"hasPendingRecords":false},"hasMultipleCards":false,"elements":[]}"#
+        b.captured(first, url: url, method: "GET", httpStatus: 200)
+        b.captured(last, url: url + "?cursor=fresh", method: "GET", httpStatus: 200)
+        XCTAssertFalse(b.visaCaptureTruncated)
+        XCTAssertEqual(b.bodies.count, 300)
+        XCTAssertEqual(b.visaBookingPages.map(\.body), [first, last])
+        // Evicting a body from the current proof must still fail closed.
+        for _ in 0..<300 { b.captured(#"{"currentBalance":0}"#, url: side) }
+        XCTAssertTrue(b.visaCaptureTruncated)
+        XCTAssertTrue(b.visaBookingPages.isEmpty)
+    }
+
+    func testVisaEvictionDoesNotForgetAnotherCard() {
+        let b = PortalBrowser(url: URL(string: "about:blank")!, domains: PortalDomains(kind: .amazonVisa))
+        defer { b.teardown() }
+        let url = "https://kunden.openbankpay.com/api/cards/transactions"
+        b.captured(tx, url: url, card: "old-card", method: "GET", httpStatus: 200)
+        b.visaDocumentReplaced()
+        for _ in 0..<300 {
+            b.captured(tx, url: url, card: "fresh-card", method: "GET", httpStatus: 200)
+        }
+        XCTAssertFalse(b.visaCaptureTruncated)
+        XCTAssertEqual(b.cardKeys.count, 2)
+    }
+
+    func testVisaEmptyImportAndLateBookingCloseRules() {
+        XCTAssertFalse(PortalWebSheet.canImport(recognized: 0, visaComplete: false, visaRetryNeedsSaving: false))
+        XCTAssertTrue(PortalWebSheet.canImport(recognized: 0, visaComplete: true, visaRetryNeedsSaving: false))
+        XCTAssertTrue(PortalWebSheet.canImport(recognized: 0, visaComplete: false, visaRetryNeedsSaving: true))
+        XCTAssertTrue(PortalWebSheet.canImport(recognized: 1, visaComplete: false, visaRetryNeedsSaving: false))
+        XCTAssertTrue(PortalWebSheet.visaNeedsFollowUp(fromButton: true, acknowledged: true,
+                                                       bookingRevision: 10, latest: 11))
+        XCTAssertFalse(PortalWebSheet.visaNeedsFollowUp(fromButton: true, acknowledged: false,
+                                                        bookingRevision: 10, latest: 11))
+        XCTAssertFalse(PortalWebSheet.visaNeedsFollowUp(fromButton: true, acknowledged: true,
+                                                        bookingRevision: 10, latest: 10))
+        XCTAssertTrue(PortalWebSheet.visaNeedsFollowUp(fromButton: false, acknowledged: false,
+                                                       bookingRevision: 10, latest: 11))
+    }
+
     func testVisaHistoryRequiresTheRequestedBoundaryAndKeepsIncompleteSheetOpen() {
         var pager = PortalBrowser.Pager()
         pager.readable = true
