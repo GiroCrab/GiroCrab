@@ -1017,8 +1017,54 @@ Rectangle {
                 Layout.fillWidth: true
             }
 
-            // Order of all four tabs (#3728): header, history, figures, composition, list. The history of the
-            // securities tab sits in SummaryCard; this one stays mounted during snapshot loading/error.
+            ColumnLayout {
+                visible: wv.showMainContent && !wv.showsDistributions
+                opacity: wv.showSlowLoading && wv.snapshotStale ? 0.75 : 1.0
+                Behavior on opacity { NumberAnimation { duration: 150 } }
+                Layout.fillWidth: true
+                spacing: 16
+
+                CompositionCard { visible: !wv.sharedHoldingsScope; Layout.fillWidth: true }
+                AssetCompositionCard {
+                    visible: wv.sharedHoldingsScope
+                    Layout.fillWidth: true
+                    assets: wv.heldAssets
+                    currency: "EUR"
+                    modes: wv.scope === "securities" ? ["position", "assetClass", "instrument"] : ["position", "assetClass"]
+                    mode: wv.compositionMode
+                    filter: wv.holdingsFilter
+                    expandedKey: wv.scope === "securities" ? "wealthSecuritiesCompositionExpanded" : "wealthTangiblesCompositionExpanded"
+                    displayKey: wv.scope === "securities" ? "wealthSecuritiesCompositionDisplay" : "wealthTangiblesCompositionDisplay"
+                    onModeRequested: m => prefs.grouping = m === "position" ? "account" : m
+                    onFilterRequested: keys => wv.requestHoldingsFilter(keys)
+                }
+
+                // the four figures of the securities and Sachwerte tabs: before the classes, the depot list or the table
+                DepotMetricGrid {
+                    visible: !wv.isHistorical && wv.sharedHoldingsScope && (wv.classMode || wv.scope === "tangibles" || wv.showSecurities)
+                    Layout.fillWidth: true
+                    wide: wv.wide
+                    tiles: wv.figureTiles
+                }
+
+                // MARK: grouped by class or instrument
+                RowLayout {
+                    visible: wv.classMode
+                    Layout.fillWidth: true
+                    Text { text: wv.grouping === "instrument" ? qsTr("Instrumente · Vermögenswerte (brutto)")
+                               : wv.grouping === "liquidity" ? qsTr("Liquiditätsgrade · Vermögenswerte (brutto)") : qsTr("Anlageklassen · Vermögenswerte (brutto)")
+                           font.pixelSize: Theme.subheadline + 1; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true; elide: Text.ElideRight }
+                    Text { readonly property var cents: wv.knownCents(wv.classRows, wv.lacksAllData)
+                           text: wv.totalText(cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }
+                           color: cents === null ? Theme.secondary : Theme.text; Sensitive { amounts: true } }
+                }
+                ClassCards { visible: wv.classMode; Layout.fillWidth: true }
+                // after the classes, where cash and property are listed too
+                IncomeCard { visible: wv.classMode && wv.scope === "all" && !wv.incomeEmpty; Layout.fillWidth: true }
+            }
+
+            // MARK: history — the cash history (the Gesamtverlauf on Alles) stays mounted during snapshot loading/error;
+            // the securities tab's depot history sits in SummaryCard
             CashHistoryCard {
                 visible: !wv.classMode && wv.scope === "cash" && (!wv.showMainContent || wv.section("cash")) && wv.cashHistoryAccounts.length > 0
                 Layout.fillWidth: true
@@ -1038,51 +1084,6 @@ Rectangle {
                 title: qsTr("Sachwerte-Verlauf")
                 note: qsTr("Aus den Käufen, Mengen und Bewertungen der Sachwerte.")
                 values: wv.tangibleHistory
-            }
-
-            ColumnLayout {
-                visible: wv.showMainContent && !wv.showsDistributions
-                opacity: wv.showSlowLoading && wv.snapshotStale ? 0.75 : 1.0
-                Behavior on opacity { NumberAnimation { duration: 150 } }
-                Layout.fillWidth: true
-                spacing: 16
-
-                // the four figures of the securities and Sachwerte tabs: after the history, before the composition
-                DepotMetricGrid {
-                    visible: !wv.isHistorical && wv.sharedHoldingsScope && (wv.classMode || wv.scope === "tangibles" || wv.showSecurities)
-                    Layout.fillWidth: true
-                    wide: wv.wide
-                    tiles: wv.figureTiles
-                }
-                CompositionCard { visible: !wv.sharedHoldingsScope; Layout.fillWidth: true }
-                AssetCompositionCard {
-                    visible: wv.sharedHoldingsScope
-                    Layout.fillWidth: true
-                    assets: wv.heldAssets
-                    currency: "EUR"
-                    modes: wv.scope === "securities" ? ["position", "assetClass", "instrument"] : ["position", "assetClass"]
-                    mode: wv.compositionMode
-                    filter: wv.holdingsFilter
-                    expandedKey: wv.scope === "securities" ? "wealthSecuritiesCompositionExpanded" : "wealthTangiblesCompositionExpanded"
-                    displayKey: wv.scope === "securities" ? "wealthSecuritiesCompositionDisplay" : "wealthTangiblesCompositionDisplay"
-                    onModeRequested: m => prefs.grouping = m === "position" ? "account" : m
-                    onFilterRequested: keys => wv.requestHoldingsFilter(keys)
-                }
-
-                // MARK: grouped by class or instrument
-                RowLayout {
-                    visible: wv.classMode
-                    Layout.fillWidth: true
-                    Text { text: wv.grouping === "instrument" ? qsTr("Instrumente · Vermögenswerte (brutto)")
-                               : wv.grouping === "liquidity" ? qsTr("Liquiditätsgrade · Vermögenswerte (brutto)") : qsTr("Anlageklassen · Vermögenswerte (brutto)")
-                           font.pixelSize: Theme.subheadline + 1; font.weight: Font.DemiBold; color: Theme.text; Layout.fillWidth: true; elide: Text.ElideRight }
-                    Text { readonly property var cents: wv.knownCents(wv.classRows, wv.lacksAllData)
-                           text: wv.totalText(cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }
-                           color: cents === null ? Theme.secondary : Theme.text; Sensitive { amounts: true } }
-                }
-                ClassCards { visible: wv.classMode; Layout.fillWidth: true }
-                // after the classes, where cash and property are listed too
-                IncomeCard { visible: wv.classMode && wv.scope === "all" && !wv.incomeEmpty; Layout.fillWidth: true }
             }
 
             ColumnLayout {
