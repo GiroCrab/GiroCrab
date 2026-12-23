@@ -8924,12 +8924,18 @@ internal fun writeBatchCategoriesCollecting(
     isSplit: (String) -> Boolean,
     writeOne: (String) -> Unit,
 ) {
+    var firstFailure: Throwable? = null
     for (id in uniqueIds) {
-        if (!isSplit(id)) {
-            writeOne(id)
-            writtenIds += id
+        try {
+            if (!isSplit(id)) {
+                writeOne(id)
+                writtenIds += id
+            }
+        } catch (e: Throwable) {
+            if (firstFailure == null) firstFailure = e
         }
     }
+    firstFailure?.let { throw it }
 }
 
 /**

@@ -57,7 +57,9 @@ class BatchCategoryTest {
             )
         }
         assertTrue(failed.isFailure)
-        assertEquals(setOf("1"), written)
+        // One stale ID fails, but the remaining eligible ID is still written before the
+        // first failure is rethrown so runWrite surfaces it and reloads.
+        assertEquals(setOf("1", "4"), written)
 
         val suggestions = mapOf(
             "1" to BookingCategorySuggestion("1", "cat-a", CategorySuggestionBasis.Merchant, 2, 2),
@@ -70,8 +72,8 @@ class BatchCategoryTest {
             writtenIds = written,
             categoryId = "cat-a",
         )
-        // Split booking "2", failed "3", and unwritten "4" stay selected for retry.
-        assertEquals(setOf("2", "3", "4"), remainingSelected)
+        // Split booking "2" and failed "3" stay selected for retry; "1" and "4" were written.
+        assertEquals(setOf("2", "3"), remainingSelected)
         assertEquals(setOf("2", "3"), remainingSuggestions.keys)
     }
 

@@ -200,6 +200,9 @@ fun BookingStreamScreen(
     var analytics by rememberSaveable { mutableStateOf(false) }
     var compact by rememberSaveable { mutableStateOf(false) }
     var categoryPickerBookingIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    // Keep the last resolved targets across a transient Loading snapshot so the sheet is not
+    // removed from composition (which would reset its saveable search query).
+    var lastReadyPickerTargets by remember { mutableStateOf<List<Booking>>(emptyList()) }
 
     val shown = bookings
         .filter { b ->
@@ -393,21 +396,30 @@ fun BookingStreamScreen(
     LaunchedEffect(pickerResolution) {
         when (pickerResolution) {
             is CategoryPickerResolution.RedirectToSplitDetail -> {
+                lastReadyPickerTargets = emptyList()
                 categoryPickerBookingIds = emptyList()
                 onOpenBooking(pickerResolution.booking)
             }
             CategoryPickerResolution.Empty -> {
+                lastReadyPickerTargets = emptyList()
                 categoryPickerBookingIds = emptyList()
             }
+            is CategoryPickerResolution.Ready -> {
+                lastReadyPickerTargets = pickerResolution.targets
+            }
             CategoryPickerResolution.Loading,
-            is CategoryPickerResolution.Ready,
             null,
             -> Unit
         }
     }
 
-    if (pickerResolution is CategoryPickerResolution.Ready) {
-        val targets = pickerResolution.targets
+    val sheetTargets = when (val r = pickerResolution) {
+        is CategoryPickerResolution.Ready -> r.targets
+        CategoryPickerResolution.Loading -> lastReadyPickerTargets
+        else -> emptyList()
+    }
+    if (sheetTargets.isNotEmpty()) {
+        val targets = sheetTargets
         val distinctAssigned = targets.map { it.categoryId }.toSet()
         val single = targets.singleOrNull()
         val suggested = if (single != null && single.categoryId == null) {
@@ -423,9 +435,13 @@ fun BookingStreamScreen(
             canRemove = targets.any { it.categoryId != null },
             onPick = { picked ->
                 onSetCategory(targets.map { it.id }, picked)
+                lastReadyPickerTargets = emptyList()
                 categoryPickerBookingIds = emptyList()
             },
-            onDismiss = { categoryPickerBookingIds = emptyList() },
+            onDismiss = {
+                lastReadyPickerTargets = emptyList()
+                categoryPickerBookingIds = emptyList()
+            },
         )
     }
     }
