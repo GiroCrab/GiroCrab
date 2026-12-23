@@ -2442,7 +2442,7 @@ class AppViewModel(
                 return@launch
             }
             outcome.fold(
-                onSuccess = { rows -> _state.update { it.copy(transferTemplates = rows) } },
+                onSuccess = { rows -> _state.update { it.copy(transferTemplates = rows, error = null) } },
                 onFailure = { e -> _state.update { it.copy(error = errorText("Vorlagen lesen", e)) } },
             )
         }
@@ -2491,6 +2491,12 @@ class AppViewModel(
                 // returning before setting `saving` also keeps that flag from sticking when the
                 // identity check later skips the finally reset.
                 if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                    return@withLock
+                }
+                // Privacy mode may have been switched on while this write waited behind another
+                // core write; template writes must stay blocked in masked mode.
+                if (_state.value.privacyMode) {
+                    _state.update { it.copy(error = "Im Datenschutzmodus lassen sich keine Vorlagen ändern.") }
                     return@withLock
                 }
                 // A retry must not keep showing the previous attempt's failure: clear the stale
@@ -2576,13 +2582,34 @@ class AppViewModel(
         }
         val generation = ++transferGeneration
         lastTransfer = viewModelScope.launch {
+            var pendingRun: TransferRun? = null
             try {
-                val run = withContext(Dispatchers.IO) { vault.beginStandingOrder(request, pin, demo = false) }
+                if (generation != transferGeneration || cleared || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                val run = withContext(Dispatchers.IO) {
+                    vault.beginStandingOrder(request, pin, demo = false).also { pendingRun = it }
+                }
+                // A slow bank session can outlive an auto-lock or vault replacement: close the
+                // run and drop it before it becomes active or triggers a bank dialogue/TAN for a
+                // vault this app no longer owns.
+                if (generation != transferGeneration || cleared || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    pendingRun = null
+                    runCatching { run.close() }
+                    return@launch
+                }
+                pendingRun = null
                 activeTransfer = run
                 activeTransferIsStanding = true
                 _state.update { it.copy(transferCancelNotice = null) }
                 driveTransfer(run, withContext(Dispatchers.IO) { run.start() }, vault, generation)
             } catch (e: kotlinx.coroutines.CancellationException) {
+                // A lock cancels this job while the core may already have created the session.
+                pendingRun?.let { runCatching { it.close() } }
                 throw e
             } catch (e: Exception) {
                 if (generation == transferGeneration) failTransfer(e)
