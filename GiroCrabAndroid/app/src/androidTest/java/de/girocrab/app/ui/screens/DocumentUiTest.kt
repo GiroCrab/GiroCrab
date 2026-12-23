@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -11,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.model.Account
 import de.girocrab.app.model.AccountKind
@@ -43,8 +45,10 @@ class DocumentUiTest {
         bank: Boolean = false,
         seen: Boolean = false,
         linkUrl: String = "",
+        bookingId: Long? = null,
     ) = DocumentInfo(
         id = id,
+        bookingId = bookingId,
         title = title,
         docType = if (bank) "kontoauszug" else "beleg",
         mimeType = if (linkUrl.isBlank()) "application/pdf" else "",
@@ -126,8 +130,12 @@ class DocumentUiTest {
         compose.onNodeWithText("Als ungelesen").performClick()
         assertEquals(listOf(listOf(1L) to true, listOf(2L) to false), marks)
 
-        // Der Link-Beleg mit negativer Id/ohne Bytes hat keine Klick-Aktion und wird nicht geöffnet.
-        compose.onNodeWithText("Link-Beleg").assertHasNoClickAction()
+        // Der Link-Beleg mit negativer Id/ohne Bytes hat keine Klick-Semantik und wird nicht geöffnet.
+        // Auf HEAD setzt DocumentRow den Modifier nur bei canPreview (kein disabled-Semantics-Knoten),
+        // daher `assertHasNoClickAction` plus ein echter Touch-Klick als Callback-Prüfung.
+        compose.onNodeWithText("Link-Beleg").performScrollTo().assertHasNoClickAction()
+        compose.onNodeWithText("Link-Beleg").performTouchInput { click(center) }
+        compose.waitForIdle()
         assertEquals("der Link-Beleg bleibt zu", 0, opened.size)
     }
 
@@ -186,8 +194,8 @@ class DocumentUiTest {
         val state = AppUiState(
             vaultState = VaultState.Own,
             documents = listOf(
-                doc(1L, "Erster Beleg"),
-                doc(2L, "Zweiter Beleg"),
+                doc(1L, "Erster Beleg", bookingId = 99L),
+                doc(2L, "Zweiter Beleg", bookingId = 99L),
                 doc(3L, "Dritter Beleg", seen = true),
             ),
             data = VaultSnapshot(accounts = listOf(account), bookings = listOf(booking)),
@@ -243,6 +251,45 @@ class DocumentUiTest {
         compose.onNodeWithTag("document-delete-confirm").performClick()
         compose.waitForIdle()
         assertEquals(listOf(listOf(1L, 2L)), deleted)
+    }
+
+    @Test
+    fun privacyModeMasksDocumentContentAndBlocksPreview() {
+        val opened = mutableListOf<DocumentInfo>()
+        val state = AppUiState(
+            vaultState = VaultState.Own,
+            privacyMode = true,
+            documents = listOf(
+                doc(1L, "Kassenbeleg", bookingId = 99L).copy(
+                    accountName = "Girokonto", bookingLabel = "REWE · −2,00 EUR", sizeBytes = 128L,
+                ),
+            ),
+            data = VaultSnapshot(
+                accounts = listOf(
+                    Account("7", "g1", "Testbank", "Testkonto", null, AccountKind.Giro, 0L),
+                ),
+            ),
+            documentAccountIds = listOf(7L),
+        )
+        compose.setContent {
+            MaterialTheme {
+                DocumentsScreen(
+                    state = state,
+                    onLoad = {},
+                    onMarkSeen = { _, _ -> },
+                    onMarkAllSeen = {},
+                    onOpen = { opened += it },
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Kassenbeleg").assertDoesNotExist()
+        compose.onNodeWithText("Girokonto").assertDoesNotExist()
+        compose.onNodeWithText("REWE · −2,00 EUR").assertDoesNotExist()
+        compose.onNodeWithText("••••••••••••").assertExists()
+        compose.onNodeWithText("••••••••••••").performTouchInput { click(center) }
+        compose.waitForIdle()
+        assertEquals("Datenschutzmodus öffnet keine Vorschau", 0, opened.size)
     }
 
     @Test

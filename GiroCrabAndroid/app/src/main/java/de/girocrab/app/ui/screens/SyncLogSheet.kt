@@ -85,7 +85,7 @@ internal fun syncLogMessageLabel(entry: SyncLogEntry, privacyMode: Boolean): Str
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SyncLogSheet(state: AppUiState, vm: AppViewModel, onDismiss: () -> Unit) {
-    LaunchedEffect(Unit) { vm.loadSyncLog() }
+    LaunchedEffect(state.syncLogEpoch) { vm.loadSyncLog() }
 
     var search by remember { mutableStateOf("") }
     var onlyErrors by remember { mutableStateOf(false) }

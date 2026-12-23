@@ -72,6 +72,16 @@ class BookingDisplayTest {
     }
 
     @Test
+    fun aLongEcReferenceMerchantNameIsNotShownAsTitle() {
+        val b = booking(
+            purpose = "EC 60161381 4711",
+            merchantName = "EC 60161381 4711",
+            bookingText = "Kartenzahlung",
+        )
+        assertEquals("Kartenzahlung", bookingListTitle(b))
+    }
+
+    @Test
     fun thePurposeLinePrefersTheCleanedText() {
         val b = booking(
             purpose = "EREF+123 MREF+M1 SVWZ+Beitrag November 2026",

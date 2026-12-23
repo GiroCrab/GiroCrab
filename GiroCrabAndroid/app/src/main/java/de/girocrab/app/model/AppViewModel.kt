@@ -148,6 +148,8 @@ data class AppUiState(
     /** Abrufprotokoll aus dem eigenen Tresor (#238); leer in der Demo. Meldungen sind kernbereinigt. */
     val syncLog: List<SyncLogEntry> = emptyList(),
     val syncLogError: String? = null,
+    /** Steigt nach jedem geschriebenen Protokolleintrag; öffnete Protokolle laden dann neu. */
+    val syncLogEpoch: Int = 0,
     /**
      * Der laufende Abruf (Stufe 3.2): Bank-Roundtrip, TAN-Warten oder eine Frage während des
      * Abrufs. Getrennt von [saving], weil ein Abruf auch auf eine Freigabe in der Bank-App wartet.
@@ -794,6 +796,10 @@ class AppViewModel(
             if (!discard) {
                 ++flowTotalsGen
                 ++merchantHistoryGen
+                ++documentsGen
+                documentFilter = DocumentFilter()
+                documentPreviewLoad?.cancel()
+                documentsLoad?.cancel()
             }
             _state.update {
                 if (discard) it.copy(loading = false)
@@ -814,6 +820,10 @@ class AppViewModel(
                     // Das Protokoll liegt ebenfalls im eigenen Tresor, nicht in der Demo (#238).
                     syncLog = emptyList(), syncLogError = null,
                     recurring = emptyList(), recurringError = null,
+                    // 4.1a/4.1b: eigene Dokumente und Filtermetadaten gehören nicht unter die Demo.
+                    documents = emptyList(), unseenDocuments = 0,
+                    documentsLoading = false, documentsError = null,
+                    documentAccountIds = emptyList(), documentConnectionAccountIds = emptyList(),
                     // Die Auswertung gehört zum Tresor/dem Modus, nicht in den nächsten
                     // (# CodeRabbit #3189 review).
                     analyticsEpoch = it.analyticsEpoch + 1,
@@ -884,6 +894,8 @@ class AppViewModel(
             return
         }
         _state.update { it.copy(backgroundLocked = true) }
+        // Eine laufende Vorschau darf nach dem Sperren des Fensters nicht mehr geöffnet werden.
+        documentPreviewLoad?.cancel()
     }
 
     fun clearBackgroundLock() {
@@ -909,6 +921,7 @@ class AppViewModel(
         synchronized(recipientLock) {
             closeOwnVault()
             ownSnapshot = null
+            documentPreviewLoad?.cancel()
             pendingBackgroundLock = false
             backgroundedAtMs = null
             // Die Build-Eigenschaft hängt nicht am Tresor: gesperrt bleibt der Status, sonst
@@ -1554,11 +1567,17 @@ class AppViewModel(
         val targetAccount = accountId ?: documentFilter.accountId
         lastWrite = viewModelScope.launch {
             var summary: String? = null
-            val outcome = runWrite("Beleg ablegen", vault) { v ->
-                val bytes = File(stagedPath).readBytes()
-                summary = v.autoMatchDocumentForAccount(fileName, bytes, null, targetAccount)
+            val outcome = try {
+                runWrite("Beleg ablegen", vault) { v ->
+                    val bytes = File(stagedPath).readBytes()
+                    summary = v.autoMatchDocumentForAccount(fileName, bytes, null, targetAccount)
+                }
+            } finally {
+                // Auch bei Abbruch (ViewModel-Cleared während writeLock/Import) darf die
+                // zwischengespeicherte Datei nicht liegen bleiben: MainActivity hat handedOff
+                // bereits gesetzt und räumt dann nicht mehr auf.
+                withContext(NonCancellable + Dispatchers.IO) { runCatching { File(stagedPath).delete() } }
             }
-            withContext(Dispatchers.IO) { runCatching { File(stagedPath).delete() } }
             if (outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot) {
                 val message = summary?.let { "Beleg zugeordnet: $it" }
                     ?: if (targetAccount != null) {
@@ -1580,6 +1599,8 @@ class AppViewModel(
      */
     @MainThread
     fun openDocument(app: Context, doc: DocumentInfo): Job? {
+        // Datenschutzmodus darf nie eine unmaskierte externe Vorschau öffnen.
+        if (_state.value.privacyMode) return null
         if (!doc.canPreview) {
             _state.update {
                 it.copy(
@@ -1600,11 +1621,15 @@ class AppViewModel(
                     val bytes = vault.getDocumentBytes(doc.id)
                     if (bytes.isEmpty()) return@withContext null
                     val dir = File(app.cacheDir, "documents").apply { mkdirs() }
+                    // Jede Vorschau bekommt ein eigenes Verzeichnis: gleiche bereinigte Dateinamen
+                    // dürfen sich nicht überschreiben und einer erteilten URI grant die Bytes
+                    // eines anderen Dokuments unterschieben.
+                    val previewDir = java.nio.file.Files.createTempDirectory(dir.toPath(), "preview-").toFile()
                     val rawName = doc.fileName.ifBlank { "beleg-${doc.id}" }
                     val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
                     val withExt = if (safeName.substringAfterLast('.', "").isNotBlank()) safeName
                         else "$safeName.${extensionFor(doc)}"
-                    File(dir, withExt).also { it.writeBytes(bytes) }
+                    File(previewDir, withExt).also { it.writeBytes(bytes) }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1616,6 +1641,16 @@ class AppViewModel(
                 _state.update { it.copy(notice = "Dieses Dokument hat keine gespeicherte Datei.") }
                 return@launch
             }
+            // Erst unmittelbar vor dem URI-Grant prüfen: lock()/lockForBackground()cancelten die
+            // Koroutine, aber ein bereits gestagter IO-Abschnitt darf danach nicht mehr öffnen.
+            val allowed = synchronized(recipientLock) {
+                !cleared && ownVault === vault &&
+                    _state.value.vaultState == VaultState.Own && !_state.value.backgroundLocked
+            }
+            if (!allowed) {
+                runCatching { stored.delete(); stored.parentFile?.delete() }
+                return@launch
+            }
             try {
                 val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", stored)
                 val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -1624,6 +1659,7 @@ class AppViewModel(
                 }
                 app.startActivity(intent)
             } catch (e: Exception) {
+                runCatching { stored.delete(); stored.parentFile?.delete() }
                 _state.update { it.copy(notice = "Keine App zum Öffnen dieses Dokuments gefunden.") }
                 return@launch
             }
@@ -1982,6 +2018,7 @@ class AppViewModel(
                     },
                 )
             },
+            reloadOnFailedWrite = true,
         ) { v ->
             val id = coreId(account.id)
             changes.note?.let { v.setAccountNote(id, it) }
@@ -2030,6 +2067,7 @@ class AppViewModel(
                     },
                 )
             },
+            reloadOnFailedWrite = true,
         ) { v ->
             val id = coreId(account.id)
             basic.name?.let { v.renameAccount(id, it) }
@@ -2543,7 +2581,11 @@ class AppViewModel(
         local = { d ->
             d.copy(
                 bookings = d.bookings.map {
-                    if (it.id == bookingId) it.copy(counterparty = counterparty, purpose = purpose) else it
+                    // Demo-Buchungen (inkl. Überweisungen) setzen merchantName aus der Gegenpartei;
+                    // ohne Mitnahme zeigt die Liste nach einer Textkorrektur den alten Namen.
+                    if (it.id == bookingId) it.copy(
+                        counterparty = counterparty, merchantName = counterparty, purpose = purpose,
+                    ) else it
                 },
             )
         },
@@ -4522,8 +4564,16 @@ class AppViewModel(
         outcome: CoreSyncLogOutcome, message: String, imported: Int,
     ) {
         if (vault == null || connectionId == null) return
-        withContext(Dispatchers.IO) {
+        val written = withContext(Dispatchers.IO) {
             runCatching { vault.logSync(connectionId, source, outcome, message, imported) }
+        }
+        // Ein offenes Abrufprotokoll soll den neuen Eintrag sehen, ohne neu geöffnet zu werden.
+        if (written.isSuccess) {
+            synchronized(recipientLock) {
+                if (!cleared && ownVault === vault && _state.value.vaultState == VaultState.Own) {
+                    _state.update { it.copy(syncLogEpoch = it.syncLogEpoch + 1) }
+                }
+            }
         }
     }
 

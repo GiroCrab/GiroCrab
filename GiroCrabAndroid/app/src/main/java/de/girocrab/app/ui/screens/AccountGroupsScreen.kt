@@ -77,6 +77,47 @@ private fun groupColor(hex: String): Color {
     return Color(0xFF000000L or rgb)
 }
 
+/** Index des Wurzel-Eintrags des benachbarten Geschwister-Teilbaums im flachen parent-first-Baum. */
+private fun siblingRootIndex(groups: List<UserGroup>, index: Int, up: Boolean): Int? {
+    val group = groups.getOrNull(index) ?: return null
+    var cursor = if (up) index - 1 else index + 1
+    while (cursor in groups.indices && groups[cursor].depth > group.depth) {
+        cursor += if (up) -1 else 1
+    }
+    val sibling = groups.getOrNull(cursor) ?: return null
+    return if (sibling.depth == group.depth && sibling.parentUuid == group.parentUuid) cursor else null
+}
+
+/** End-Index (exklusiv) des Teilbaums, der beim Eintrag [start] beginnt. */
+private fun subtreeEnd(groups: List<UserGroup>, start: Int): Int {
+    val depth = groups[start].depth
+    var end = start + 1
+    while (end < groups.size && !groups[end].isUngrouped && groups[end].depth > depth) end++
+    return end
+}
+
+/** Tauscht zwei benachbarte Geschwister-Teilbäume samt aller Untergruppen. */
+private fun swapSiblingSubtrees(groups: List<UserGroup>, first: Int, second: Int): List<UserGroup> {
+    val a = minOf(first, second)
+    val b = maxOf(first, second)
+    val aEnd = subtreeEnd(groups, a)
+    val bEnd = subtreeEnd(groups, b)
+    return groups.take(a) + groups.subList(b, bEnd) + groups.subList(a, aEnd) + groups.drop(bEnd)
+}
+
+private fun maskedGroupName(name: String, privacyMode: Boolean): String =
+    if (privacyMode && name.isNotBlank()) "••••••" else name
+
+private fun maskedGroupAccountDetail(account: Account, privacyMode: Boolean): String =
+    if (!privacyMode) {
+        listOf(account.bankName, account.iban ?: "").filter { it.isNotBlank() }.joinToString(" · ")
+    } else {
+        buildList {
+            if (account.bankName.isNotBlank()) add("••••••")
+            if (!account.iban.isNullOrBlank()) add("••••••••••••")
+        }.joinToString(" · ")
+    }
+
 /**
  * 4.3 Konto-Gruppen pflegen, gespiegelt an iOS `GroupManagerSheet`/`AccountGroupsSettings`:
  * flache Gruppenliste mit Einrückung nach `depth`, alle Aktionen je Gruppe, dazu die Konten der
@@ -152,22 +193,22 @@ fun AccountGroupsSheet(
                         onToggleTotal = { onUpdate(group, null, null, !group.includeInTotal) },
                         onDelete = { deleteTarget = group },
                         onMoveUp = {
-                            val index = named.indexOfFirst { it.uuid == group.uuid }
-                            if (index > 0) {
-                                val order = named.map { it.uuid }.toMutableList()
-                                val item = order.removeAt(index)
-                                order.add(index - 1, item)
-                                onReorderGroups(order)
-                            }
+                            siblingRootIndex(named, named.indexOfFirst { it.uuid == group.uuid }, up = true)
+                                ?.let { sibling ->
+                                    onReorderGroups(
+                                        swapSiblingSubtrees(named, named.indexOfFirst { it.uuid == group.uuid }, sibling)
+                                            .map { it.uuid },
+                                    )
+                                }
                         },
                         onMoveDown = {
-                            val index = named.indexOfFirst { it.uuid == group.uuid }
-                            if (index >= 0 && index < named.lastIndex) {
-                                val order = named.map { it.uuid }.toMutableList()
-                                val item = order.removeAt(index)
-                                order.add(index + 1, item)
-                                onReorderGroups(order)
-                            }
+                            siblingRootIndex(named, named.indexOfFirst { it.uuid == group.uuid }, up = false)
+                                ?.let { sibling ->
+                                    onReorderGroups(
+                                        swapSiblingSubtrees(named, named.indexOfFirst { it.uuid == group.uuid }, sibling)
+                                            .map { it.uuid },
+                                    )
+                                }
                         },
                     )
                     if (selectedUuid == group.uuid) {
@@ -175,6 +216,7 @@ fun AccountGroupsSheet(
                             group = group,
                             groups = groups,
                             accounts = state.data.accounts,
+                            privacyMode = state.privacyMode,
                             onMoveAccount = onMoveAccount,
                             onReorderAccounts = onReorderAccounts,
                         )
@@ -464,14 +506,14 @@ private fun GroupManagerRow(
                             if (group.includeInTotal) Icon(Icons.Default.Check, contentDescription = null)
                         },
                     )
-                    if (index > 0) {
+                    if (siblingRootIndex(named, index, up = true) != null) {
                         DropdownMenuItem(
                             text = { Text("Nach oben") },
                             onClick = { menuOpen = false; onMoveUp() },
                             leadingIcon = { Icon(Icons.Default.ExpandLess, contentDescription = null) },
                         )
                     }
-                    if (index >= 0 && index < named.lastIndex) {
+                    if (siblingRootIndex(named, index, up = false) != null) {
                         DropdownMenuItem(
                             text = { Text("Nach unten") },
                             onClick = { menuOpen = false; onMoveDown() },
@@ -494,6 +536,7 @@ private fun GroupAccountsEditor(
     group: UserGroup,
     groups: List<UserGroup>,
     accounts: List<Account>,
+    privacyMode: Boolean,
     onMoveAccount: (String, String?) -> Unit,
     onReorderAccounts: (String?, List<String>) -> Unit,
 ) {
@@ -519,6 +562,7 @@ private fun GroupAccountsEditor(
                 account = account,
                 groups = groups,
                 currentGroupUuid = group.uuid,
+                privacyMode = privacyMode,
                 canMoveUp = index > 0,
                 canMoveDown = index < members.lastIndex,
                 onMoveTo = { targetUuid -> onMoveAccount(account.id, targetUuid) },
@@ -545,7 +589,7 @@ private fun GroupAccountsEditor(
             DropdownMenu(expanded = addOpen, onDismissRequest = { addOpen = false }) {
                 addable.forEach { account ->
                     DropdownMenuItem(
-                        text = { Text(account.name) },
+                        text = { Text(maskedGroupName(account.name, privacyMode)) },
                         onClick = {
                             addOpen = false
                             onMoveAccount(account.id, target)
@@ -562,6 +606,7 @@ private fun GroupAccountRow(
     account: Account,
     groups: List<UserGroup>,
     currentGroupUuid: String,
+    privacyMode: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onMoveTo: (String?) -> Unit,
@@ -571,8 +616,8 @@ private fun GroupAccountRow(
     var moveOpen by remember(account.id) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(account.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val detail = listOf(account.bankName, account.iban ?: "").filter { it.isNotBlank() }.joinToString(" · ")
+            Text(maskedGroupName(account.name, privacyMode), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val detail = maskedGroupAccountDetail(account, privacyMode)
             if (detail.isNotBlank()) {
                 Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)

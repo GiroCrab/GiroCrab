@@ -46,6 +46,9 @@ import de.girocrab.app.model.DocumentInfo
 import de.girocrab.app.model.DocumentScope
 import de.girocrab.app.model.VaultState
 
+private fun maskPrivate(value: String, privacyMode: Boolean, dots: String = "••••••"): String =
+    if (privacyMode && value.isNotBlank()) dots else value
+
 /**
  * 4.1a: „Belege & Postbox“ — Dokumente aus dem Kern (`list_all_documents`). Scope (Alle/Belege/
  * Postbox) und Ungelesen-Filter sind lokal, wie iOS; Suche, Konto-, Verbindungs- und
@@ -104,8 +107,11 @@ fun DocumentsScreen(
         }
     }
     val connections = state.bankConnections
-    val accountLabel = accounts.firstOrNull { it.id.toLongOrNull() == accountId }?.name ?: "Alle Konten"
-    val connectionLabel = connections.firstOrNull { it.id == connectionId }?.let { connectionLabel(it) }
+    val privacyMode = state.privacyMode
+    val accountLabel = accounts.firstOrNull { it.id.toLongOrNull() == accountId }
+        ?.let { maskPrivate(it.name, privacyMode) } ?: "Alle Konten"
+    val connectionLabel = connections.firstOrNull { it.id == connectionId }
+        ?.let { maskPrivate(connectionLabel(it), privacyMode) }
         ?: "Alle Verbindungen"
 
     Column(
@@ -150,7 +156,7 @@ fun DocumentsScreen(
                 active = accountId != null,
                 modifier = Modifier.weight(1f),
                 options = listOf<Pair<Long?, String>>(null to "Alle Konten") +
-                    accounts.map { account -> account.id.toLongOrNull() to account.name },
+                    accounts.map { account -> account.id.toLongOrNull() to maskPrivate(account.name, privacyMode) },
                 onSelect = { accountId = it },
             )
             FilterMenu(
@@ -158,7 +164,7 @@ fun DocumentsScreen(
                 active = connectionId != null,
                 modifier = Modifier.weight(1f),
                 options = listOf<Pair<Long?, String>>(null to "Alle Verbindungen") +
-                    connections.map { connection -> connection.id to connectionLabel(connection) },
+                    connections.map { connection -> connection.id to maskPrivate(connectionLabel(connection), privacyMode) },
                 onSelect = { connectionId = it },
             )
         }
@@ -221,7 +227,7 @@ fun DocumentsScreen(
                                 allAccounts.forEach { account ->
                                     val target = account.id.toLongOrNull() ?: return@forEach
                                     DropdownMenuItem(
-                                        text = { Text(account.name) },
+                                        text = { Text(maskPrivate(account.name, privacyMode)) },
                                         onClick = {
                                             accountMenuOpen = false
                                             onSetAccount(selectedIdList, target)
@@ -270,6 +276,7 @@ fun DocumentsScreen(
             DocumentRow(
                 doc = doc,
                 selected = doc.id in selectedIds,
+                privacyMode = privacyMode,
                 onToggleSelect = {
                     selectedIds = if (doc.id in selectedIds) selectedIds - doc.id else selectedIds + doc.id
                 },
@@ -304,7 +311,11 @@ fun DocumentsScreen(
                             Text(
                                 listOf(
                                     booking.bookingDate.toString(),
-                                    booking.counterparty.ifBlank { booking.purpose }.ifBlank { booking.id },
+                                    maskPrivate(
+                                        booking.counterparty.ifBlank { booking.purpose }.ifBlank { booking.id },
+                                        privacyMode,
+                                        "••••••••••••",
+                                    ),
                                 ).joinToString(" · "),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -327,7 +338,7 @@ fun DocumentsScreen(
             text = {
                 Text(
                     if (count == 1) {
-                        "„${deleting.first().title}“ wird unwiderruflich gelöscht."
+                        "„${maskPrivate(deleting.first().title, privacyMode)}“ wird unwiderruflich gelöscht."
                     } else {
                         "$count Belege werden unwiderruflich gelöscht."
                     },
@@ -384,13 +395,14 @@ private fun FilterMenu(
 private fun DocumentRow(
     doc: DocumentInfo,
     selected: Boolean,
+    privacyMode: Boolean,
     onToggleSelect: () -> Unit,
     onMarkSeen: (List<Long>, Boolean) -> Unit,
     onOpen: (DocumentInfo) -> Unit,
 ) {
     val rowModifier = Modifier
         .fillMaxWidth()
-        .let { if (doc.canPreview) it.clickable { onOpen(doc) } else it }
+        .let { if (doc.canPreview && !privacyMode) it.clickable { onOpen(doc) } else it }
     Card(
         modifier = rowModifier,
     ) {
@@ -409,7 +421,11 @@ private fun DocumentRow(
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = doc.title.ifBlank { doc.fileName.ifBlank { "Dokument" } },
+                        text = maskPrivate(
+                            doc.title.ifBlank { doc.fileName.ifBlank { "Dokument" } },
+                            privacyMode,
+                            "••••••••••••",
+                        ),
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.weight(1f),
                         maxLines = 2,
@@ -427,8 +443,8 @@ private fun DocumentRow(
                     doc.originLabel,
                     doc.docType.takeIf { it.isNotBlank() },
                     doc.docDate.takeIf { it.isNotBlank() },
-                    doc.accountName.takeIf { it.isNotBlank() },
-                    doc.bookingLabel.takeIf { it.isNotBlank() },
+                    maskPrivate(doc.accountName, privacyMode).takeIf { it.isNotBlank() },
+                    maskPrivate(doc.bookingLabel, privacyMode, "••••••••••••").takeIf { it.isNotBlank() },
                 ).joinToString(" · ")
                 if (details.isNotBlank()) {
                     Text(details, style = MaterialTheme.typography.bodySmall)

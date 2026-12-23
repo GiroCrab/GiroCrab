@@ -129,12 +129,15 @@ private fun copyToClipboard(ctx: Context, label: String, text: String) {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BookingDetailSheet(
-    booking: Booking,
+    detailBooking: Booking,
     state: AppUiState,
     vm: AppViewModel,
     onDismiss: () -> Unit,
     onEditManualBooking: ((Booking) -> Unit)? = null,
 ) {
+    // MainActivity hält die Sheet-Buchung über Writes hinweg; Anzeige, Entwürfe und Aktionen
+    // lesen den aktuellen Stand aus dem nach dem Write neu geladenen Snapshot (#3603 review).
+    val booking = state.data.bookings.firstOrNull { it.id == detailBooking.id } ?: detailBooking
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val ctx = LocalContext.current
     val masked = state.privacyMode
