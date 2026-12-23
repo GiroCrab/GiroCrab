@@ -1390,7 +1390,15 @@ class AppViewModel(
                                 )
                             }
                         } else if (isCurrent(vault)) {
-                            _merge.update { it.copy(busy = false, error = errorText("Zusammenführen", e)) }
+                            // A failed retry with the other vault's key must keep the key entry
+                            // available; otherwise the next dialog retry runs without a key.
+                            _merge.update {
+                                it.copy(
+                                    busy = false,
+                                    keyNeeded = remoteKey != null,
+                                    error = errorText("Zusammenführen", e),
+                                )
+                            }
                         }
                     }
                 }

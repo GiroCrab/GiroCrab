@@ -61,6 +61,9 @@ class AnnouncementCenter(
     @Volatile
     private var feed: Feed? = loadStored()
 
+    /** Serialisiert Vergleich und Übernahme signierter Feeds gegen gleichzeitige Refreshes. */
+    private val feedLock = Any()
+
     /** Die aktuell geltenden, bereits verifizierten Einträge in Dateireihenfolge. */
     fun visible(language: String): List<Announcement> {
         if (!enabled) return emptyList()
@@ -90,15 +93,22 @@ class AnnouncementCenter(
         prefs.edit().putLong("lastCheck", nowMs()).apply()
         if (!verifyAnnouncements(json, signature)) return false
         val parsed = parseAnnouncementFeed(json) ?: return false
-        val current = feed
-        if (current != null && parsed.sequence < current.sequence) return false
-        feed = parsed
-        prefs.edit()
-            .putString("jsonB64", Base64.getEncoder().encodeToString(json))
-            .putString("sigB64", Base64.getEncoder().encodeToString(signature))
-            .putLong("sequence", parsed.sequence)
-            .apply()
-        return true
+        // Compare-and-set under one lock: two concurrent refreshes can both pass the check
+        // against the old feed, and without serializing adoption + persistence the slower
+        // older response would overwrite the newer signed feed (and its stored sequence).
+        return synchronized(feedLock) {
+            val current = feed
+            if (current != null && parsed.sequence < current.sequence) return@synchronized false
+            // Persist before publishing so a crash cannot leave the in-memory feed ahead of
+            // the stored copy. commit() keeps the stored sequence ordered under this lock.
+            prefs.edit()
+                .putString("jsonB64", Base64.getEncoder().encodeToString(json))
+                .putString("sigB64", Base64.getEncoder().encodeToString(signature))
+                .putLong("sequence", parsed.sequence)
+                .commit()
+            feed = parsed
+            true
+        }
     }
 
     private fun loadStored(): Feed? {
