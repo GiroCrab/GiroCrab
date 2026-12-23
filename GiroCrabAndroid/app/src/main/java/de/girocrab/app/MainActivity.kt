@@ -152,6 +152,7 @@ class MainActivity : FragmentActivity() {
                     hasLocalVault = VaultUnlocker.hasLocalVault(applicationContext.filesDir),
                     initialLanguage = storedLanguage(applicationContext),
                     announcementCenter = AnnouncementCenter(applicationContext),
+                    cacheDir = applicationContext.cacheDir,
                 ) as T
         }
     }
@@ -805,6 +806,7 @@ fun GiroCrabRoot(
         if (showSyncLog) SyncLogSheet(state = state, vm = vm, onDismiss = { showSyncLog = false })
         MergeVaultDialogs(
             state = merge,
+            privacyMode = state.privacyMode,
             onConfirm = vm::confirmMerge,
             onSubmitKey = vm::submitMergeKey,
             onCancel = vm::cancelMerge,

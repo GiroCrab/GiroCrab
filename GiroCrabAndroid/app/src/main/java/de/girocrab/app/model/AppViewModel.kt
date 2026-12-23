@@ -381,6 +381,8 @@ class AppViewModel(
     initialLanguage: String = "de",
     /** Signierte Projekt-Mitteilungen; null in Tests, die keine Ablage/Netz brauchen. */
     private val announcementCenter: AnnouncementCenter? = null,
+    /** Cache-Verzeichnis für die Startbereinigung alter Merge-Zwischenkopien; null in Tests. */
+    private val cacheDir: File? = null,
 ) : ViewModel() {
     private val _state = MutableStateFlow(AppUiState(language = LanguageChoice.normalize(initialLanguage)))
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -409,6 +411,12 @@ class AppViewModel(
     private var mergeStageJob: Job? = null
     /** Ungültig macht ein noch laufendes Staging, sobald der Tresor oder die Auswahl wechselt. */
     private var mergeStageGen = 0L
+    /**
+     * Die gerade geschriebene Zwischenkopie samt Generation, solange sie noch nicht als
+     * [pendingMergeFile] veröffentlicht ist. Unter [recipientLock] lesen/schreiben.
+     */
+    private var activeMergeStageFile: File? = null
+    private var activeMergeStageGen = -1L
     /** Der laufende Zusammenführen-Lauf; Tests warten darauf statt zu schlafen. */
     var mergeJob: Job? = null
         private set
@@ -524,8 +532,20 @@ class AppViewModel(
     private val writeLock = Mutex()
 
     init {
+        // A killed process can leave an encrypted staged merge copy in the cache; no live
+        // staging or merge can own one yet, so sweep before any picker/staging can start.
+        sweepStaleMergeCopies()
         bootstrap()
         startAnnouncements()
+    }
+
+    private fun sweepStaleMergeCopies() {
+        val dir = cacheDir ?: return
+        synchronized(recipientLock) {
+            dir.listFiles()?.forEach { file ->
+                if (file.name.startsWith("girocrab-merge-")) file.delete()
+            }
+        }
     }
 
     // ---- Vault lifecycle ----
@@ -899,6 +919,21 @@ class AppViewModel(
 
     fun showDemo() {
         autoSyncStop()
+        // Switching to demo abandons a pending/staging own-vault merge: delete its copy and
+        // release the reservation; an older staging completion must not touch newer state.
+        synchronized(recipientLock) {
+            ++mergeStageGen
+            mergeStageJob?.cancel()
+            mergeStageJob = null
+            discardActiveMergeStage()
+            pendingMergeFile?.delete()
+            pendingMergeFile = null
+            awaitingMergeDocument = false
+            if (mergeJob?.isActive != true) {
+                mergeJob = null
+                _merge.value = MergeUiState()
+            }
+        }
         demoLoad = viewModelScope.launch { loadDemo(onlyWhileNoRealData = false) }
     }
 
@@ -1212,6 +1247,21 @@ class AppViewModel(
 
     // ---- Weiteren Tresor zusammenführen (Block 4.8, iOS SyncFolder.merge) ----
 
+    /** Muss unter [recipientLock] laufen; entfernt nur die eigene aktive Zwischenkopie. */
+    private fun clearActiveMergeStage(file: File?, gen: Long) {
+        if (file != null && activeMergeStageFile === file && activeMergeStageGen == gen) {
+            activeMergeStageFile = null
+            activeMergeStageGen = -1L
+        }
+    }
+
+    /** Muss unter [recipientLock] laufen; gibt die laufende Zwischenkopie zum Löschen frei. */
+    private fun discardActiveMergeStage() {
+        activeMergeStageFile?.delete()
+        activeMergeStageFile = null
+        activeMergeStageGen = -1L
+    }
+
     /** Aktiviert die Dateiauswahl (SAF) für eine andere Tresordatei. */
     @MainThread
     fun prepareMerge(): Boolean {
@@ -1227,6 +1277,7 @@ class AppViewModel(
             mergeStageJob?.cancel()
             mergeStageJob = null
             ++mergeStageGen
+            discardActiveMergeStage()
             pendingMergeFile?.delete()
             pendingMergeFile = null
             awaitingMergeDocument = true
@@ -1265,19 +1316,16 @@ class AppViewModel(
         val job = viewModelScope.launch {
             try {
                 val name = withContext(ioDispatcher) {
-                    // Check, sweep and create atomically with respect to prepare/cancel/close:
+                    // Check and create atomically with respect to prepare/cancel/close:
                     // a cancelled predecessor must not sweep after a replacement staged its file.
                     val file = synchronized(recipientLock) {
                         if (!isActive || stageGen != mergeStageGen) {
                             throw CancellationException("Zusammenführen abgebrochen")
                         }
-                        // A killed process can leave an encrypted staged copy behind; no live
-                        // staging or merge can be using one at this point.
-                        app.cacheDir.listFiles()?.forEach {
-                            if (it.name.startsWith("girocrab-merge-")) it.delete()
-                        }
                         File.createTempFile("girocrab-merge-", ".girocrab", app.cacheDir).also {
                             staged = it
+                            activeMergeStageFile = it
+                            activeMergeStageGen = stageGen
                         }
                     }
                     app.contentResolver.openInputStream(uri)?.use { input ->
@@ -1303,17 +1351,27 @@ class AppViewModel(
                     if (cleared || stageGen != mergeStageGen || ownVault !== vault ||
                         _state.value.vaultState != VaultState.Own) {
                         staged?.delete()
+                        clearActiveMergeStage(staged, stageGen)
+                        // The staging operation was discarded by a mode/lock change. Its
+                        // generation still owns the reservation, so release it; an older job
+                        // must not clear a newer selection's busy state.
+                        if (!cleared && stageGen == mergeStageGen && _merge.value.busy) {
+                            _merge.value = MergeUiState()
+                        }
                         return@launch
                     }
                     pendingMergeFile?.delete()
                     pendingMergeFile = staged
+                    clearActiveMergeStage(staged, stageGen)
                     _merge.value = MergeUiState(fileName = name)
                 }
             } catch (e: CancellationException) {
                 staged?.delete()
+                synchronized(recipientLock) { clearActiveMergeStage(staged, stageGen) }
                 throw e
             } catch (e: Exception) {
                 staged?.delete()
+                synchronized(recipientLock) { clearActiveMergeStage(staged, stageGen) }
                 if (stageGen == mergeStageGen && !cleared) {
                     _merge.value = MergeUiState(
                         error = "Datei nicht gelesen (${e.javaClass.simpleName}: ${e.message}).",
@@ -1355,6 +1413,22 @@ class AppViewModel(
         }
         if (_merge.value.busy) {
             remoteKey?.fill(0)
+            return
+        }
+        if (!staged.exists() || staged.length() <= 0L) {
+            // The core would open a missing path as a new, empty vault and report "keine
+            // Änderungen" after merging nothing; require the staged copy to still be there.
+            remoteKey?.fill(0)
+            pendingMergeFile = null
+            _merge.update {
+                it.copy(
+                    busy = false,
+                    error = "Die ausgewählte Tresordatei ist nicht mehr verfügbar. " +
+                        "Bitte wähle die Datei erneut aus.",
+                    // Keep the key-entry state when this was a retry with the other key.
+                    fileName = if (it.keyNeeded) it.fileName else null,
+                )
+            }
             return
         }
         val vault = ownVault
@@ -1440,6 +1514,7 @@ class AppViewModel(
             mergeStageJob = null
             mergeJob?.cancel()
             mergeJob = null
+            discardActiveMergeStage()
             pendingMergeFile?.delete()
             pendingMergeFile = null
             awaitingMergeDocument = false
@@ -1721,6 +1796,7 @@ class AppViewModel(
             mergeStageJob = null
             mergeJob?.cancel()
             mergeJob = null
+            discardActiveMergeStage()
             pendingMergeFile?.delete()
             pendingMergeFile = null
             awaitingMergeDocument = false
@@ -1759,6 +1835,7 @@ class AppViewModel(
         pendingRestoreFile = null
         pendingMergeFile?.delete()
         pendingMergeFile = null
+        synchronized(recipientLock) { discardActiveMergeStage() }
         retireTransfer()
         retireSync()
         closeOwnVault()
@@ -3566,8 +3643,18 @@ class AppViewModel(
             }
         }
 
-    /** Wendet die aktuelle Systemsprache auf die sichtbaren Mitteilungen an (Konfigurationswechsel). */
-    fun refreshAnnouncements() = publishAnnouncements()
+    /**
+     * Wendet die aktuelle Systemsprache auf die sichtbaren Mitteilungen an (Konfigurationswechsel)
+     * und startet bei jeder Rückkehr in den Vordergrund einen Abruf, solange Mitteilungen an sind
+     * und kein Abruf läuft. `refresh()` erzwingt selbst die Sechs-Stunden-Frist.
+     */
+    fun refreshAnnouncements() {
+        val center = announcementCenter ?: return
+        if (center.enabled && announcementsLoad?.isActive != true) {
+            announcementsLoad = launchAnnouncementsRefresh(center)
+        }
+        publishAnnouncements()
+    }
 
     private fun publishAnnouncements() {
         val center = announcementCenter ?: return

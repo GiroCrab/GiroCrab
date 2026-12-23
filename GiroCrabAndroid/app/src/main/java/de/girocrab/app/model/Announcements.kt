@@ -60,6 +60,14 @@ class AnnouncementCenter(
     @Volatile
     private var feed: Feed? = loadStored()
 
+    /**
+     * Highest sequence whose preference commit succeeded. `SharedPreferences.commit()` updates
+     * memory before reporting a failed disk write, so the stored sequence alone would make a
+     * later retry of the same signed feed look like a replay and skip persistence.
+     */
+    @Volatile
+    private var committedSequence: Long = maxOf(feed?.sequence ?: -1L, prefs.getLong("sequence", -1L))
+
     /** Serialisiert Vergleich und Übernahme signierter Feeds gegen gleichzeitige Refreshes. */
     private val feedLock = Any()
 
@@ -89,6 +97,9 @@ class AnnouncementCenter(
         // Record the attempt even when a download or verification fails, so a broken feed is not hammered.
         prefs.edit().putLong("lastCheck", nowMs()).apply()
         val json = httpGet(URL, MAX_BYTES) ?: return false
+        // The user can switch announcements off while the JSON download is pending; don't
+        // start the separate signature request for a feed that must not be shown.
+        if (!enabled) return false
         val signature = httpGet("$URL.sig", 4096) ?: return false
         if (!verifyAnnouncements(json, signature)) return false
         val parsed = parseAnnouncementFeed(json) ?: return false
@@ -97,9 +108,10 @@ class AnnouncementCenter(
         // older response would overwrite the newer signed feed (and its stored sequence).
         return synchronized(feedLock) {
             val current = feed
-            // The stored sequence is the high-water mark even when the stored document was
-            // rejected (feed == null), so a replayed older signed feed cannot roll it back.
-            val highWater = maxOf(current?.sequence ?: -1L, prefs.getLong("sequence", -1L))
+            // The committed high-water mark is separate from the stored preference: a failed
+            // commit leaves the preference at the new sequence in memory, but must not block a
+            // retry of that same sequence from being persisted.
+            val highWater = maxOf(current?.sequence ?: -1L, committedSequence)
             if (parsed.sequence < 0L || parsed.sequence <= highWater) return@synchronized false
             // Persist before publishing so a crash or failed write cannot leave the in-memory
             // feed ahead of the stored copy; only adopt when the write succeeded.
@@ -109,6 +121,7 @@ class AnnouncementCenter(
                 .putLong("sequence", parsed.sequence)
                 .commit()
             if (!committed) return@synchronized false
+            committedSequence = parsed.sequence
             feed = parsed
             true
         }
@@ -177,8 +190,10 @@ fun parseAnnouncementFeed(raw: ByteArray): Feed? = runCatching {
         val id = o.optString("id").trim()
         val titles = textMap(o.optJSONObject("title"))
         if (id.isEmpty() || titles.isEmpty()) continue
-        val fromRaw = o.optString("from")
-        val untilRaw = o.optString("until")
+        // JSONObject.optString turns an explicit JSON null into the literal "null"; normalize
+        // null optional bounds to absent before parsing so they do not drop valid entries.
+        val fromRaw = o.optNullableString("from").orEmpty()
+        val untilRaw = o.optNullableString("until").orEmpty()
         val from = dateOrNull(fromRaw)
         val until = dateOrNull(untilRaw)
         // A non-blank but malformed date drops the entry fail-closed instead of turning it
@@ -192,8 +207,8 @@ fun parseAnnouncementFeed(raw: ByteArray): Feed? = runCatching {
             distributions = o.optJSONArray("distribution")?.let { list ->
                 (0 until list.length()).mapNotNull { j -> list.optString(j).takeIf { it.isNotBlank() } }
             },
-            minVersion = o.optString("minVersion").takeIf { it.isNotBlank() },
-            maxVersion = o.optString("maxVersion").takeIf { it.isNotBlank() },
+            minVersion = o.optNullableString("minVersion")?.takeIf { it.isNotBlank() },
+            maxVersion = o.optNullableString("maxVersion")?.takeIf { it.isNotBlank() },
             titles = titles,
             summaries = textMap(o.optJSONObject("summary")),
             bodies = textMap(o.optJSONObject("body")),
@@ -249,6 +264,9 @@ private fun textMap(obj: JSONObject?): Map<String, String> {
     }
     return out
 }
+
+private fun JSONObject.optNullableString(key: String): String? =
+    if (isNull(key)) null else optString(key)
 
 private fun dateOrNull(value: String): LocalDate? =
     value.takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }

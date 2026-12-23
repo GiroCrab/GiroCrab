@@ -927,9 +927,11 @@ fun MergeVaultDialogs(
     onConfirm: () -> Unit,
     onSubmitKey: (String) -> Unit,
     onCancel: () -> Unit,
+    privacyMode: Boolean = false,
 ) {
     val error = state.error
     val fileName = state.fileName
+    val shownFileName = if (privacyMode) "••••" else fileName.orEmpty()
     if (!state.keyNeeded && state.result != null) {
         AlertDialog(
             onDismissRequest = onCancel,
@@ -947,7 +949,7 @@ fun MergeVaultDialogs(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "„${fileName.orEmpty()}\" wurde mit einem anderen Geräteschlüssel verschlüsselt. " +
+                        "„$shownFileName\" wurde mit einem anderen Geräteschlüssel verschlüsselt. " +
                             "Gib den Base64-Schlüssel dieses Geräts ein.",
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -988,8 +990,9 @@ fun MergeVaultDialogs(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "„$fileName\" wird in diesen Tresor übernommen. Fehlende Konten, Buchungen und " +
-                            "Regeln werden ergänzt; nichts wird gelöscht.",
+                        "„$shownFileName\" wird in diesen Tresor übernommen. Fehlende Konten, Buchungen und " +
+                            "Regeln werden ergänzt; Löschungen aus der anderen Tresordatei werden ebenfalls " +
+                            "übernommen und können auch hier vorhandene Einträge entfernen.",
                     )
                     if (state.busy) {
                         Text("Zusammenführen läuft …", style = MaterialTheme.typography.bodySmall)
@@ -1620,8 +1623,9 @@ fun SettingsScreen(
             SettingsSection("Tresor zusammenführen") {
                 Text(
                     "Fehlende Konten, Buchungen, Regeln und Kategorien aus einer anderen Tresordatei " +
-                        "übernehmen (z. B. dem Sync-Ordner eines zweiten Geräts). Nichts wird gelöscht; " +
-                        "vorhandene Buchungen behalten den neueren Stand.",
+                        "übernehmen (z. B. dem Sync-Ordner eines zweiten Geräts). Löschungen aus der " +
+                        "anderen Datei werden ebenfalls übernommen und können auch hier vorhandene " +
+                        "Einträge entfernen; vorhandene Buchungen behalten den neueren Stand.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 OutlinedButton(
