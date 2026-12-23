@@ -89,16 +89,21 @@ genau einmal je Anfrage; der Prompt ist strikt biometrisch. `VaultMissing` und `
 führen zum Import statt in eine Sackgasse. Der Sperrbildschirm fragt also nicht mehr nur Biometrie ab,
 sondern schaltet über das `CryptoObject` einen lesbaren Schlüssel frei. Seit #3465 erzwingt der
 Pflicht-Dialog die Schlüsselkopie (Base64, sensitiver Clip mit 60-s-Löschung); nach Keystore-Verlust
-stellt `VaultUnlocker.importKey` den Schlüssel wieder her. Bei vorhandener lokaler Tresordatei
+stellt `VaultUnlocker.importKey` den Schlüssel wieder her. Die 60-s-Löschung des sensitiven Clips
+greift nur ab Android 9 (API 28, `clearPrimaryClip`) und nur, wenn der Clip beim Ablauf noch
+lesbar ist — ein Hintergrund-Lesefehler lässt ihn stehen. Bei vorhandener lokaler Tresordatei
 startet die App direkt auf dem Biometrie-Gate (#3673).
 
-**Tresor anlegen und Import.** Der erste Unlock mit leerer Tresordatei erzeugt Schlüssel und
+**Tresor anlegen und Import.** Der lokale Anlege-Weg `VaultUnlocker.setup` erzeugt Schlüssel und
 Tresor (`generate_master_key`, Wrapping-Cipher, `Vault.open` mit Starterkategorien, #3465/#3593);
-ein bestehender, nicht leerer Tresor wird nie überschrieben (`VaultMissing` → Sicherungsweg),
-ein vorhandener Geräteschlüssel nie ersetzt (`KeyInvalidated`). Zusätzlich lässt sich eine
-passwortgeschützte **Desktop-Sicherung** über SAF einspielen: mit eigener Cachekopie je Auswahl,
-Rollback bei Abbruch und dem umhüllten Schlüssel als letztem Schreibzugriff. Ein Null-Byte-Tresor
-zählt als fehlend (der Kern würde sonst eine leere Datenbank anlegen). Historische Buchungen
+`VaultUnlocker.unlock` legt nie selbst an, sondern meldet bei fehlender oder Null-Byte-Tresordatei
+`VaultMissing` (Sicherungsweg). Der lokale Anlege-Weg überschreibt keinen bestehenden, nicht leeren
+Tresor und keinen vorhandenen Geräteschlüssel (`KeyInvalidated`). Eine passwortgeschützte
+**Desktop-Sicherung** lässt sich zusätzlich über SAF einspielen: mit eigener Cachekopie je Auswahl,
+Rollback bei Abbruch und dem umhüllten Schlüssel als letztem Schreibzugriff. Die No-Overwrite-Regel
+gilt für den lokalen Anlege-Weg; der Backup-Import ersetzt eine vorhandene Tresordatei nur, wenn der
+Geräteschlüssel ungültig ist oder kein Schlüssel zur Datei passt (`VaultImporter.kt:95-101`, `:226`).
+Ein Null-Byte-Tresor zählt als fehlend (der Kern würde sonst eine leere Datenbank anlegen). Historische Buchungen
 lassen sich seit #3671 aus CSV/XML/CAMT/MT940-Dateien importieren. Offen bleibt die
 Tresor-Verwaltung über `vault_manager` (`list_vaults`, `create_vault`, `delete_vault`) und der
 Exportweg zurück zum Desktop (#1472).
@@ -309,10 +314,10 @@ Base64-Kopie, sensiter Clip mit 60-s-Löschung, Import über `VaultUnlocker.impo
 Keystore-Invalidierung). Bewusst **kein** Geräte-PIN-Fallback. #3032 bleibt für den Apple-Teil
 (Gerätecode als Rückfall, Schlüsselkopie nur optional) zunächst offen.
 
-**Wiederherstellung für einen auf dem Gerät angelegten Tresor.** Der Import deckt nur Tresore, deren
-Schlüssel auf dem Desktop liegt; Android legt keinen eigenen an. Die beim Einrichten erzeugte
-Schlüsselkopie ist seit #3465 die gewählte Antwort; der Import nach Keystore-Verlust ist damit
-vorhanden, der Exportweg zurück zum Desktop bleibt offen (#1472).
+**Wiederherstellung für einen auf dem Gerät angelegten Tresor.** Der Import deckt auch auf dem
+Gerät angelegte Tresore über die beim Einrichten erzeugte Schlüsselkopie (#3465): nach
+Keystore-Verlust stellt `VaultUnlocker.importKey`/`VaultImporter` den Schlüssel wieder her und
+ersetzt die unbrauchbare Datei. Der **Exportweg zurück zum Desktop** bleibt offen (#1472).
 
 **Keystore-Invalidierung.** Zwei getrennte Auslöser: `setInvalidatedByBiometricEnrollment(true)`
 verwirft den Schlüssel bei **neuer Biometrie** (weiterer Finger, neues Gesicht).
