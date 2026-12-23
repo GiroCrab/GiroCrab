@@ -129,11 +129,8 @@ fn is_current(vault: &Arc<Vault>) -> bool {
 }
 
 fn replace_session(win: &MainWindow, vault: Option<&Arc<Vault>>) {
-    let prompt = take_prompt(win);
+    drop(take_import_prompt(win));
     SESSION.store(vault.map_or(0, session_id), Ordering::SeqCst);
-    if let Some(Prompt::Bank(owner)) = prompt {
-        let _ = owner.reply.send(None);
-    }
 }
 
 fn open_vault(demo: bool) -> Result<Arc<Vault>, String> {
@@ -418,7 +415,7 @@ struct State {
     selected_booking: Option<i64>,
     reveal_limit: u32,
     pending_category: Option<category_edit::Pending>,
-    prompt: Option<Prompt>,
+    pending_db_import: Option<(Arc<Vault>, PathBuf)>,
     /// Bookings ticked for a batch action.
     marked: std::collections::HashSet<i64>,
     /// The marked export writes one fixed filename, so only one job may run.
@@ -1295,92 +1292,32 @@ fn reload_with(win: &MainWindow, vault: Arc<Vault>, amount: amount_filter::Amoun
     });
 }
 
-/// The shared overlay has exactly one reply destination, set on the UI thread.
-enum Prompt {
-    Import(Arc<Vault>, PathBuf),
-    Bank(Arc<BankPrompt>),
-}
-
-/// One per sync or transfer. A late worker must never consume another job's answer.
-struct BankPrompt {
-    vault: Arc<Vault>,
-    reply: Sender<Option<String>>,
-}
-
-impl BankPrompt {
-    fn owns_dialog(self: &Arc<Self>) -> bool {
-        with_state(|st| matches!(&st.prompt, Some(Prompt::Bank(owner)) if Arc::ptr_eq(owner, self)))
-    }
-
-    fn display(
-        self: &Arc<Self>,
-        w: &MainWindow,
-        mode: &'static str,
-        title: String,
-        message: String,
-        image: Option<Vec<u8>>,
-    ) {
-        // A push poll can refresh its own prompt. Reject other jobs and unblock their callers.
-        if !is_current(&self.vault) || (w.get_tan_open() && !self.owns_dialog()) {
-            let _ = self.reply.send(None);
-            return;
-        }
-        with_state(|st| st.prompt = Some(Prompt::Bank(self.clone())));
-        let img = image.as_deref().and_then(decode_image);
-        w.set_tan_has_image(img.is_some());
-        w.set_tan_image(img.unwrap_or_default());
-        w.set_tan_mode(mode.into());
-        w.set_tan_title(title.into());
-        w.set_tan_message(message.into());
-        clear_tan_comparison(w);
-        w.set_tan_open(true);
-    }
-
-    fn hide(self: &Arc<Self>, win: &MainWindow) {
-        if self.owns_dialog() {
-            drop(take_prompt(win));
-        }
-    }
-}
-
+/// Bridges the sync worker thread to the Slint dialog. The worker blocks on `replies` until the
+/// user answers (`Some(text)`) or cancels (`None`); PIN / TAN pass through here only.
 struct DialogBridge {
     win: slint::Weak<MainWindow>,
-    owner: Arc<BankPrompt>,
     replies: Mutex<Receiver<Option<String>>>,
 }
 
 impl DialogBridge {
-    fn new(win: &MainWindow, vault: &Arc<Vault>) -> Self {
-        let (reply, replies) = std::sync::mpsc::channel();
-        Self {
-            win: win.as_weak(),
-            owner: Arc::new(BankPrompt {
-                vault: vault.clone(),
-                reply,
-            }),
-            replies: Mutex::new(replies),
-        }
-    }
-
     fn show(&self, mode: &'static str, title: String, message: String, image: Option<Vec<u8>>) {
-        let owner = self.owner.clone();
-        if self
-            .win
-            .upgrade_in_event_loop(move |w| {
-                owner.display(&w, mode, title, message, image);
-            })
-            .is_err()
-        {
-            let _ = self.owner.reply.send(None);
-        }
+        let _ = self.win.upgrade_in_event_loop(move |w| {
+            let img = image.as_deref().and_then(decode_image);
+            w.set_tan_has_image(img.is_some());
+            w.set_tan_image(img.unwrap_or_default());
+            w.set_tan_mode(mode.into());
+            w.set_tan_title(title.into());
+            w.set_tan_message(message.into());
+            clear_tan_comparison(&w);
+            w.set_tan_open(true);
+        });
     }
 
     /// Order comparison (#949); queued after `show`, so it lands on the same dialog.
     fn show_comparison(&self, cmp: tan_comparison_ui::TanComparison) {
-        let owner = self.owner.clone();
         let _ = self.win.upgrade_in_event_loop(move |w| {
             // a queued event may land after the vault was locked: no amounts then
-            if !w.get_unlocked() || !owner.owns_dialog() {
+            if !w.get_unlocked() {
                 return;
             }
             w.set_tan_cmp_amount(cmp.amount.into());
@@ -1391,8 +1328,14 @@ impl DialogBridge {
     }
 
     fn hide(&self) {
-        let owner = self.owner.clone();
-        let _ = self.win.upgrade_in_event_loop(move |w| owner.hide(&w));
+        let _ = self.win.upgrade_in_event_loop(|w| Self::hide_prompt(&w));
+    }
+
+    fn hide_prompt(w: &MainWindow) {
+        w.set_tan_open(false);
+        w.set_tan_image(Default::default());
+        w.set_tan_has_image(false);
+        clear_tan_comparison(w);
     }
 
     fn drain(&self) {
@@ -2388,27 +2331,41 @@ fn checked_import_path(win: &MainWindow, path: Option<PathBuf>) -> Option<PathBu
     None
 }
 
-fn take_prompt(win: &MainWindow) -> Option<Prompt> {
-    let pending = with_state(|st| st.prompt.take())?;
-    win.set_tan_open(false);
+// The native picker and a bank worker can outlive a lock. Count bank jobs on the
+// UI thread, outside the per-vault state, until their queued dialogs have drained.
+// The direct import may only borrow the PIN overlay between bank jobs.
+thread_local! {
+    static BANK_JOBS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn begin_bank_job() -> bool {
+    if with_state(|st| st.pending_db_import.is_some()) {
+        return false;
+    }
+    BANK_JOBS.set(BANK_JOBS.get() + 1);
+    true
+}
+
+fn finish_bank_job() {
+    BANK_JOBS.set(BANK_JOBS.get() - 1);
+}
+
+/// Only the UI thread owns an import prompt. Retire it on reply or session
+/// change, never from a worker that might finish in a different session.
+fn take_import_prompt(win: &MainWindow) -> Option<(Arc<Vault>, PathBuf)> {
+    let pending = with_state(|st| st.pending_db_import.take())?;
     win.set_tan_text(SharedString::new());
-    win.set_tan_image(Default::default());
-    win.set_tan_has_image(false);
-    clear_tan_comparison(win);
+    DialogBridge::hide_prompt(win);
     Some(pending)
 }
 
-fn wire_prompt_replies(win: &MainWindow) {
+fn wire_prompt_replies(win: &MainWindow, tx: Sender<Option<String>>) {
     let weak = win.as_weak();
     let reply = move |text: Option<SharedString>| {
         let Some(win) = weak.upgrade() else { return };
-        let (vault, path) = match take_prompt(&win) {
-            Some(Prompt::Import(vault, path)) => (vault, path),
-            Some(Prompt::Bank(owner)) => {
-                let _ = owner.reply.send(text.map(|s| s.to_string()));
-                return;
-            }
-            None => return,
+        let Some((vault, path)) = take_import_prompt(&win) else {
+            let _ = tx.send(text.map(|s| s.to_string()));
+            return;
         };
         if !is_current(&vault) {
             return;
@@ -2439,15 +2396,24 @@ fn import_picked_file(
     path: Option<PathBuf>,
     target: Option<i64>,
 ) {
-    if !is_current(&vault) || win.get_tan_open() {
+    if !is_current(&vault) {
         return;
     }
     let Some(path) = checked_import_path(win, path) else {
         return;
     };
     if daily::import_kind(&path) == Some(daily::ImportKind::MoneyMoneyDb) {
+        if BANK_JOBS.get() != 0 || win.get_tan_open() {
+            // A previously started bank job still owns the dialog, even if its next
+            // prompt has not yet reached the UI thread.
+            win.set_busy(false);
+            win.set_sync_status(
+                "Bitte den Bankvorgang abwarten und die Datenbank erneut auswählen.".into(),
+            );
+            return;
+        }
         // Show synchronously with the session check, before starting the worker.
-        with_state(|st| st.prompt = Some(Prompt::Import(vault, path)));
+        with_state(|st| st.pending_db_import = Some((vault, path)));
         win.set_tan_text(SharedString::new());
         win.set_tan_mode("pin".into());
         win.set_tan_title("Passwort der Datenbank".into());
@@ -2911,7 +2877,12 @@ fn main() -> Result<(), slint::PlatformError> {
     let demo_mode = vault_key::demo_seed_requested();
     let vault: Arc<Mutex<Option<Arc<Vault>>>> = Arc::new(Mutex::new(None));
     let demo_active = Arc::new(Mutex::new(demo_mode));
-    wire_prompt_replies(&win);
+    let (reply_tx, reply_rx): (Sender<Option<String>>, _) = std::sync::mpsc::channel();
+    let bridge = Arc::new(DialogBridge {
+        win: win.as_weak(),
+        replies: Mutex::new(reply_rx),
+    });
+    wire_prompt_replies(&win, reply_tx);
     win.set_first_run(std::fs::metadata(vault_path()).map_or(true, |m| m.len() == 0));
 
     let open = {
@@ -3198,13 +3169,21 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
     {
-        let (weak, vault, demo_active) = (win.as_weak(), vault.clone(), demo_active.clone());
+        let (weak, vault, demo_active, bridge) = (
+            win.as_weak(),
+            vault.clone(),
+            demo_active.clone(),
+            bridge.clone(),
+        );
         win.on_sync(move || {
             let (Some(win), Some(v)) = (weak.upgrade(), vault.lock().unwrap().clone()) else {
                 return;
             };
             let demo = *demo_active.lock().unwrap();
-            let bridge = DialogBridge::new(&win, &v);
+            if !begin_bank_job() {
+                return;
+            }
+            let bridge = bridge.clone();
             win.set_busy(true);
             win.set_sync_status("Abruf läuft …".into());
             let weak = win.as_weak();
@@ -3212,9 +3191,7 @@ fn main() -> Result<(), slint::PlatformError> {
             std::thread::spawn(move || {
                 let result = run_sync(v.clone(), demo, &bridge);
                 let _ = weak.upgrade_in_event_loop(move |win| {
-                    if !is_current(&v) {
-                        return;
-                    }
+                    finish_bank_job();
                     let selected = Some(win.get_selected() as i64).filter(|s| *s >= 0);
                     views_ui::invalidate_planned_count();
                     show(&win, &v, selected);
@@ -3665,7 +3642,12 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
     {
-        let (weak, vault, demo_active) = (win.as_weak(), vault.clone(), demo_active.clone());
+        let (weak, vault, demo_active, bridge) = (
+            win.as_weak(),
+            vault.clone(),
+            demo_active.clone(),
+            bridge.clone(),
+        );
         win.on_transfer_submit(move |index, name, iban, amount, purpose, instant, date| {
             let (Some(win), Some(v)) = (weak.upgrade(), vault.lock().unwrap().clone()) else {
                 return;
@@ -3694,6 +3676,9 @@ fn main() -> Result<(), slint::PlatformError> {
                     return;
                 }
             };
+            if !begin_bank_job() {
+                return;
+            }
             // Frozen now (#949): later form edits never change what the TAN dialog asks to compare.
             let comparison = tan_comparison_ui::TanComparison::new(
                 &request.recipient_iban,
@@ -3704,14 +3689,12 @@ fn main() -> Result<(), slint::PlatformError> {
             win.set_transfer_open(false);
             win.set_busy(true);
             win.set_sync_status("Überweisung läuft …".into());
-            let (weak, bridge) = (win.as_weak(), DialogBridge::new(&win, &v));
+            let (weak, bridge) = (win.as_weak(), bridge.clone());
             std::thread::spawn(move || {
                 let result = run_transfer(v.clone(), demo, request, comparison, &bank, &bridge);
                 bridge.hide();
                 let _ = weak.upgrade_in_event_loop(move |win| {
-                    if !is_current(&v) {
-                        return;
-                    }
+                    finish_bank_job();
                     let sel = Some(win.get_selected() as i64).filter(|s| *s >= 0);
                     views_ui::invalidate_planned_count();
                     show(&win, &v, sel);
@@ -4079,16 +4062,10 @@ mod tests {
     #[test]
     fn import_password_prompt_belongs_to_the_current_session() {
         let win = settings_import_ui::tests::test_window();
-        wire_prompt_replies(&win);
+        let (tx, rx) = std::sync::mpsc::channel();
+        wire_prompt_replies(&win, tx);
         let db = TempDb::new("import-prompt");
         let vault = Vault::open(db.path_string(), vec![7; 32]).unwrap();
-        let old = DialogBridge::new(&win, &vault);
-        let display = |bridge: &DialogBridge| {
-            bridge
-                .owner
-                .display(&win, "pin", "Bank".into(), String::new(), None);
-        };
-        let answer = |bridge: &DialogBridge| bridge.replies.lock().unwrap().try_recv();
         let pick = || {
             import_picked_file(&win, vault.clone(), Some("demo.moneymoney".into()), None);
         };
@@ -4105,10 +4082,12 @@ mod tests {
                 win.invoke_tan_submit(SharedString::new());
             }
             assert!(!win.get_tan_open() && !win.get_busy());
-            assert!(answer(&old).is_err());
+            assert!(rx.try_recv().is_err());
         }
 
         pick();
+        // A bank job must not start while the import owns the overlay.
+        assert!(!begin_bank_job());
         win.set_tan_text("demo".into());
         replace_session(&win, None);
         assert!(!win.get_tan_open() && win.get_tan_text().is_empty());
@@ -4121,43 +4100,35 @@ mod tests {
         let next = Vault::open(next_db.path_string(), vec![8; 32]).unwrap();
         replace_session(&win, Some(&next));
         assert!(!win.get_tan_open());
-        // A delayed bank prompt must wake its own waiter, leaving the import intact.
-        import_picked_file(&win, next.clone(), Some("next.moneymoney".into()), None);
-        display(&old);
-        assert_eq!(answer(&old), Ok(None));
-        old.owner.hide(&win);
-        assert!(win.get_tan_open());
-        assert_eq!(win.get_tan_title(), "Passwort der Datenbank");
-        win.invoke_tan_cancel();
-        assert!(!win.get_tan_open());
-        assert!(answer(&old).is_err());
-
-        // A picker cannot replace a bank prompt. Only its own job may refresh it.
-        let bank = DialogBridge::new(&win, &next);
-        let other = DialogBridge::new(&win, &next);
-        display(&bank);
-        display(&bank);
-        display(&other);
-        assert_eq!(answer(&other), Ok(None));
-        other.owner.hide(&win);
-        import_picked_file(&win, next.clone(), Some("next.moneymoney".into()), None);
+        // Both workers can still have queued shows or hides after switching vaults.
+        assert!(begin_bank_job());
+        replace_session(&win, None);
+        replace_session(&win, Some(&next));
+        assert!(begin_bank_job());
+        let next_pick = || {
+            win.set_busy(true);
+            import_picked_file(&win, next.clone(), Some("next.moneymoney".into()), None);
+        };
+        next_pick();
+        assert!(!win.get_tan_open() && !win.get_busy());
+        finish_bank_job();
+        next_pick();
+        assert!(!win.get_tan_open() && !win.get_busy());
+        win.set_tan_title("Neue Sitzung".into());
+        win.set_tan_open(true);
         pick();
         assert!(win.get_tan_open());
-        assert_eq!(win.get_tan_title(), "Bank");
+        assert_eq!(win.get_tan_title(), "Neue Sitzung");
         win.invoke_tan_submit("test".into());
-        assert_eq!(answer(&bank).unwrap().as_deref(), Some("test"));
-        assert!(answer(&other).is_err() && answer(&old).is_err());
-        display(&bank);
+        assert_eq!(rx.try_recv().unwrap().as_deref(), Some("test"));
+        DialogBridge::hide_prompt(&win);
+        finish_bank_job();
+        next_pick();
+        assert_eq!(win.get_tan_title(), "Passwort der Datenbank");
         win.invoke_tan_cancel();
-        assert_eq!(answer(&bank), Ok(None));
-        display(&bank);
-        win.set_tan_text("demo".into());
+        assert!(!win.get_tan_open() && !win.get_busy());
+        assert!(rx.try_recv().is_err());
         replace_session(&win, None);
-        assert_eq!(answer(&bank), Ok(None));
-        assert!(!win.get_tan_open() && win.get_tan_text().is_empty());
-        display(&bank);
-        assert_eq!(answer(&bank), Ok(None));
-        assert!(!win.get_tan_open());
     }
 
     #[test]
