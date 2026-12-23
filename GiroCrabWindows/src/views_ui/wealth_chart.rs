@@ -5,9 +5,10 @@
 use std::fmt::Write;
 use std::sync::Mutex;
 
-use girocrab_core::{DailyBalance, DepotValuePoint, WealthHistoryPoint};
+use girocrab_core::{CurrencyWealthHistory, DailyBalance, DepotValuePoint, WealthHistoryPoint};
 use slint::{ModelRc, SharedString, VecModel};
 
+use crate::daily::mask;
 use crate::portfolio::{WealthTab, today_iso};
 use crate::views_ui::depot_chart::range_period;
 use crate::{MainWindow, WealthLayer, hex_color};
@@ -90,6 +91,8 @@ pub struct History {
     pub cash: Vec<Day>,
     pub securities: Vec<Day>,
     pub tangibles: Vec<Day>,
+    /// Net value of the last day per foreign currency (cents of that currency, never summed).
+    pub other: Vec<(String, i64)>,
 }
 
 impl Day {
@@ -111,6 +114,7 @@ impl History {
         cash: Vec<DailyBalance>,
         securities: Vec<DepotValuePoint>,
         tangibles: Vec<DailyBalance>,
+        other: Vec<CurrencyWealthHistory>,
     ) -> Self {
         let balances = |v: Vec<DailyBalance>, set: fn(&mut Day, i64)| -> Vec<Day> {
             v.into_iter()
@@ -130,6 +134,10 @@ impl History {
             cash: balances(cash, |d, v| d.cash = v),
             securities,
             tangibles: balances(tangibles, |d, v| d.tangibles = v),
+            other: other
+                .into_iter()
+                .filter_map(|c| Some((c.currency, c.points.last()?.net_cents)))
+                .collect(),
         }
     }
 }
@@ -321,6 +329,23 @@ pub fn readout(
     s
 }
 
+/// `Zusätzlich: 1.200,00 $ · 300,00 CHF`: the net value per other currency, "" when there is
+/// none; masked in privacy mode like the other amounts.
+pub fn extra_line(
+    other: &[(String, i64)],
+    money: &dyn Fn(i64, &str) -> String,
+    privacy: bool,
+) -> String {
+    if other.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = other
+        .iter()
+        .map(|(cur, cents)| mask(&money(*cents, cur), privacy))
+        .collect();
+    format!("Zusätzlich: {}", parts.join(" · "))
+}
+
 /// Draws the series of `tab` (with the legend selection `series` on "Alles"); amounts go
 /// through `money` (masked in privacy mode).
 pub fn render(
@@ -329,6 +354,7 @@ pub fn render(
     series: i32,
     money: &dyn Fn(i64) -> String,
     date: &dyn Fn(&str) -> String,
+    privacy: bool,
 ) {
     let guard = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
     let all: &[Day] = match (tab, guard.as_ref()) {
@@ -367,6 +393,11 @@ pub fn render(
     win.set_wealth_layers(ModelRc::new(VecModel::from(layers)));
     win.set_wealth_chart_ticks(ModelRc::new(VecModel::from(ticks)));
     win.set_wealth_chart_readout(readout(days, only, money, date).into());
+    let extra = match (tab, guard.as_ref()) {
+        (WealthTab::All, Some(h)) => extra_line(&h.other, &crate::money, privacy),
+        _ => String::new(),
+    };
+    win.set_wealth_chart_extra(extra.into());
 }
 
 /// Forgets the series and empties the chart (after locking).
@@ -376,6 +407,7 @@ pub fn reset(win: &MainWindow) {
     win.set_wealth_layers(ModelRc::default());
     win.set_wealth_chart_ticks(ModelRc::default());
     win.set_wealth_chart_readout(SharedString::new());
+    win.set_wealth_chart_extra(SharedString::new());
 }
 
 #[cfg(test)]
@@ -442,6 +474,7 @@ mod tests {
                 coverage_changed: false,
             }],
             vec![],
+            vec![],
         );
         let money = |c: i64| c.to_string();
         let r = readout(&h.cash, Some(Class::Cash), &money, &|d| d.to_string());
@@ -457,6 +490,15 @@ mod tests {
             700
         );
         assert!(chart(&h.tangibles, Some(Class::Tangibles)).is_none());
+    }
+
+    #[test]
+    fn extra_line_lists_currencies_and_masks() {
+        let m = |c: i64, cur: &str| format!("{c} {cur}");
+        assert_eq!(extra_line(&[], &m, false), "");
+        let o = [("CHF".to_string(), 300), ("USD".to_string(), 120)];
+        assert_eq!(extra_line(&o, &m, false), "Zusätzlich: 300 CHF · 120 USD");
+        assert!(!extra_line(&o, &m, true).contains("300"));
     }
 
     #[test]

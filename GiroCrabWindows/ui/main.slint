@@ -1071,6 +1071,7 @@ export component MainWindow inherits Window {
     in property <[WealthLayer]> wealth-layers;
     in property <[string]> wealth-chart-ticks;
     in property <string> wealth-chart-readout;
+    in property <string> wealth-chart-extra;
     in-out property <int> wealth-chart-range: 1;
     in-out property <int> wealth-series: -1;
     in-out property <int> interval-index: 0;
@@ -2111,7 +2112,7 @@ export component MainWindow inherits Window {
                     Rectangle { horizontal-stretch: 2; }
                 }
                 if root.view-mode == 2 && root.wealth-chart-shown: Rectangle {
-                    height: 190px;
+                    height: root.wealth-chart-extra != "" ? 206px : 190px;
                     background: Theme.surface;
                     border-radius: 8px;
                     border-width: 1px;
@@ -2158,6 +2159,7 @@ export component MainWindow inherits Window {
                             }
                         }
                         Text { text: root.wealth-chart-readout; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+                        if root.wealth-chart-extra != "": Text { text: root.wealth-chart-extra; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
                     }
                 }
                 if root.view-mode == 1: HorizontalLayout {

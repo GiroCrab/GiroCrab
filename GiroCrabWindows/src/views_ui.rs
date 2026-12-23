@@ -478,30 +478,37 @@ fn depot_data(
     ))
 }
 
-/// Value history of all EUR accounts that count towards the total, the same set as
-/// `portfolio::wealth_view` (foreign currencies are never summed, #569). The core sorts the
-/// accounts into its classes. A failing history leaves the chart empty, not the view.
+/// Value history of all EUR accounts with `in_history`, archived ones included (the core cuts
+/// them at the archive day, #2781); other currencies are never summed in (#569) but listed
+/// separately. The core sorts the accounts into its classes. A failing history leaves the chart
+/// empty, not the view.
 fn wealth_history(vault: &Vault, accounts: &[Account], tangible: &[i64]) -> wealth_chart::History {
-    let counted: Vec<&Account> = accounts
-        .iter()
-        .filter(|a| a.in_total && a.currency == "EUR" && a.archived_unix.is_none())
-        .collect();
-    let ids = |keep: &dyn Fn(&Account) -> bool| -> Vec<i64> {
-        counted.iter().filter(|a| keep(a)).map(|a| a.id).collect()
+    let items = vault.list_all_asset_items().unwrap_or_default();
+    // (cash, liabilities, depots, items) of the accounts with `in_history` of EUR or of the
+    // other currencies; the same rules for both, nothing is summed across currencies (#569).
+    let lists = |eur: bool| {
+        let own: Vec<&Account> = accounts
+            .iter()
+            .filter(|a| a.in_history && (a.currency == "EUR") == eur)
+            .collect();
+        let ids = |keep: &dyn Fn(&Account) -> bool| -> Vec<i64> {
+            own.iter().filter(|a| keep(a)).map(|a| a.id).collect()
+        };
+        let is_debt = |a: &Account| matches!(a.kind, AccountKind::Loan | AccountKind::CreditCard);
+        let held = |a: &Account| tangible.contains(&a.id);
+        (
+            ids(&|a| a.kind != AccountKind::Brokerage && !is_debt(a) && !held(a)),
+            ids(&|a| is_debt(a)),
+            ids(&|a| a.kind == AccountKind::Brokerage && !held(a)),
+            items
+                .iter()
+                .filter(|i| own.iter().any(|a| a.id == i.account_id))
+                .map(|i| i.id)
+                .collect::<Vec<i64>>(),
+        )
     };
-    let is_tangible = |a: &Account| tangible.contains(&a.id);
-    let is_debt = |a: &Account| matches!(a.kind, AccountKind::Loan | AccountKind::CreditCard);
-    let cash = ids(&|a| a.kind != AccountKind::Brokerage && !is_debt(a) && !is_tangible(a));
-    let liabilities = ids(&|a| is_debt(a));
-    let depots = ids(&|a| a.kind == AccountKind::Brokerage && !is_tangible(a));
-    let items: Vec<i64> = vault
-        .list_all_asset_items()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|i| counted.iter().any(|a| a.id == i.account_id))
-        .map(|i| i.id)
-        .collect();
     let days = depot_chart::MAX_DAYS;
+    let (cash, liabilities, depots, items) = lists(true);
     let all = vault
         .wealth_history(
             cash.clone(),
@@ -518,7 +525,11 @@ fn wealth_history(vault: &Vault, accounts: &[Account], tangible: &[i64]) -> weal
         .depot_value_history_aggregate(depots, days)
         .unwrap_or_default();
     let tangibles = vault.asset_items_history(items, days).unwrap_or_default();
-    wealth_chart::History::from_core(all, cash_series, securities, tangibles)
+    let (cash, liabilities, depots, items) = lists(false);
+    let other = vault
+        .wealth_history_other_currencies(cash, depots, items, liabilities, days)
+        .unwrap_or_default();
+    wealth_chart::History::from_core(all, cash_series, securities, tangibles, other)
 }
 
 fn load(
@@ -719,7 +730,7 @@ pub fn render_view(win: &MainWindow) {
             // A selected class of the chart shows only its rows, like the composition does.
             let view =
                 portfolio::wealth_view(&data, wealth_chart::effective_tab(tab, series), &eur);
-            wealth_chart::render(win, tab, series, &eur, &date);
+            wealth_chart::render(win, tab, series, &eur, &date, privacy);
             win.set_view_title("Vermögen".into());
             win.set_view_total(view.net_worth.clone().into());
             win.set_view_note(view.note.clone().into());
