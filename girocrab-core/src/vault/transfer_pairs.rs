@@ -40,8 +40,18 @@ fn has_indicator(bank_text: &str, pp_text: &str) -> bool {
 /// Candidate pairs: every uncategorised payment-service booking with each
 /// bank booking of the opposite amount in the window. CROSS JOIN keeps the
 /// payment-service accounts outermost, so `p` is read by account.
-/// `any_category`: also categorised bookings, for the counter-booking rule (#3510).
+/// `any_category`: also categorised bookings, for the counter-booking rule (#3510), which sorts
+/// out purchases itself (`funded_purchases`).
 fn pairs_sql(any_category: bool) -> String {
+    let no_purchase = if any_category {
+        String::new()
+    } else {
+        format!(
+            "AND NOT EXISTS (SELECT 1 FROM transactions m WHERE m.account_id = p.account_id \
+             AND m.id != p.id AND m.deleted_ms IS NULL AND {})",
+            opposite_near("m", "p", WINDOW_DAYS)
+        )
+    };
     format!(
         "SELECT p.id, b.id, b.counterparty || ' ' || b.purpose, p.counterparty || ' ' || p.purpose \
          FROM accounts pa CROSS JOIN transactions p ON p.account_id = pa.id \
@@ -52,11 +62,9 @@ fn pairs_sql(any_category: bool) -> String {
            AND p.deleted_ms IS NULL AND b.deleted_ms IS NULL \
            {open} AND p.amount_cents != 0 \
            AND NOT (ba.kind = 'payment_service' AND ba.iban = '' AND b.id < p.id) \
-           AND NOT EXISTS (SELECT 1 FROM transactions m WHERE m.account_id = p.account_id \
-                AND m.id != p.id AND m.deleted_ms IS NULL AND {m})",
+           {no_purchase}",
         open = open_sql(any_category),
         b = opposite_near("b", "p", WINDOW_DAYS),
-        m = opposite_near("m", "p", WINDOW_DAYS),
     )
 }
 
@@ -80,9 +88,11 @@ fn card_pairs_sql(any_category: bool) -> String {
     )
 }
 
+/// Which pairs count: open ones for the detection on reading, for the rule those of any category
+/// in the same currency.
 fn open_sql(any_category: bool) -> &'static str {
     if any_category {
-        ""
+        "AND b.currency = p.currency"
     } else {
         "AND p.category_id IS NULL AND b.category_id IS NULL"
     }
@@ -95,27 +105,26 @@ const AMOUNT_DAYS_SQL: &str = "SELECT amount_cents, julianday(booking_date), id 
 
 /// Of a JSON list of id pairs, those on two own accounts with the same currency (#3510). A loan
 /// account's bookings mirror the instalments; those follow their own category.
-/// Third column: a payment-service leg next to a purchase of the same amount only funds it, no
-/// transfer (as in `pairs_sql`).
-fn counter_sql() -> String {
-    let funds_purchase = |leg: &str, account: &str| {
-        format!(
-            "({account}.kind = 'payment_service' AND {account}.iban = '' AND EXISTS (
-                SELECT 1 FROM transactions m WHERE m.account_id = {leg}.account_id
-                AND m.id != {leg}.id AND m.deleted_ms IS NULL AND {}))",
-            opposite_near("m", leg, WINDOW_DAYS)
-        )
-    };
+const COUNTER_SQL: &str = "SELECT p.id, b.id FROM json_each(?1) pair
+     CROSS JOIN transactions p ON p.id = json_extract(pair.value, '$[0]')
+     CROSS JOIN transactions b ON b.id = json_extract(pair.value, '$[1]')
+     JOIN accounts pa ON pa.id = p.account_id AND pa.deleted_ms IS NULL AND pa.kind != 'loan'
+     JOIN accounts ba ON ba.id = b.account_id AND ba.deleted_ms IS NULL AND ba.kind != 'loan'
+     WHERE p.deleted_ms IS NULL AND b.deleted_ms IS NULL
+       AND b.account_id != p.account_id AND b.currency = p.currency";
+
+/// Credits on a payment service with each debit of the same amount near it: the credit funds
+/// that purchase. With the debit's counterparty IBAN and its category if set by hand.
+fn purchases_sql() -> String {
     format!(
-        "SELECT p.id, b.id, {} OR {} FROM json_each(?1) pair
-         CROSS JOIN transactions p ON p.id = json_extract(pair.value, '$[0]')
-         CROSS JOIN transactions b ON b.id = json_extract(pair.value, '$[1]')
-         JOIN accounts pa ON pa.id = p.account_id AND pa.deleted_ms IS NULL AND pa.kind != 'loan'
-         JOIN accounts ba ON ba.id = b.account_id AND ba.deleted_ms IS NULL AND ba.kind != 'loan'
-         WHERE p.deleted_ms IS NULL AND b.deleted_ms IS NULL
-           AND b.account_id != p.account_id AND b.currency = p.currency",
-        funds_purchase("p", "pa"),
-        funds_purchase("b", "ba"),
+        "SELECT p.id, m.id, m.counterparty_iban,
+                CASE WHEN m.category_source = 'manual' THEN m.category_id END
+         FROM accounts pa
+         CROSS JOIN transactions p ON p.account_id = pa.id
+         JOIN transactions m ON m.account_id = p.account_id AND m.currency = p.currency AND {}
+         WHERE pa.kind = 'payment_service' AND pa.iban = '' AND pa.deleted_ms IS NULL
+           AND p.deleted_ms IS NULL AND m.deleted_ms IS NULL AND p.amount_cents > 0",
+        opposite_near("m", "p", WINDOW_DAYS)
     )
 }
 
@@ -251,13 +260,32 @@ impl Vault {
         Ok(rows)
     }
 
-    /// The possible counter bookings (`counter_sql`) of `ids`, and those of the counter bookings
+    /// Both bookings of every purchase on a payment service and the credit that funds it. A debit
+    /// `is_payout` (counterparty IBAN, category set by hand) knows as a transfer is no purchase.
+    pub(super) fn funded_purchases(
+        db: &rusqlite::Connection,
+        is_payout: impl Fn(&str, Option<i64>) -> bool,
+    ) -> Result<HashSet<i64>, CoreError> {
+        let mut ids = HashSet::new();
+        if !any_account(db, "kind = 'payment_service' AND iban = ''")? {
+            return Ok(ids);
+        }
+        let mut st = db.prepare(&purchases_sql())?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            if !is_payout(&r.get::<_, String>(2)?, r.get(3)?) {
+                ids.extend([r.get::<_, i64>(0)?, r.get(1)?]);
+            }
+        }
+        Ok(ids)
+    }
+
+    /// The possible counter bookings (`COUNTER_SQL`) of `ids`, and those of the counter bookings
     /// found: whether one is the only choice depends on its own candidates too.
-    /// `(leg, counter leg, only funds a purchase)`.
     pub(super) fn counter_candidates(
         db: &rusqlite::Connection,
         ids: &HashSet<i64>,
-    ) -> Result<Vec<(i64, i64, bool)>, CoreError> {
+    ) -> Result<Vec<(i64, i64)>, CoreError> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -272,9 +300,9 @@ impl Vault {
             .filter(|(a, b)| near.contains(a) || near.contains(b))
             .collect();
         let rows = db
-            .prepare(&counter_sql())?
+            .prepare(COUNTER_SQL)?
             .query_map([serde_json::to_string(&pairs)?], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                Ok((r.get(0)?, r.get(1)?))
             })?
             .collect::<Result<_, _>>()?;
         Ok(rows)
@@ -310,11 +338,12 @@ mod tests {
         assert_eq!(by_amount, 1, "{plan}");
         let plan = crate::test_support::query_plan(&db, super::AMOUNT_DAYS_SQL, []);
         assert!(plan.contains("COVERING INDEX tx_amount_date"), "{plan}");
-        let plan = crate::test_support::query_plan(&db, &super::counter_sql(), ["[]"]);
-        let by_amount = plan
-            .matches("USING INDEX tx_amount_date (amount_cents=?")
-            .count();
-        assert_eq!(by_amount, 2, "{plan}");
+        let plan = crate::test_support::query_plan(&db, &super::purchases_sql(), []);
+        assert!(plan.contains("SEARCH p USING INDEX"), "{plan}");
+        assert!(
+            plan.contains("SEARCH m USING INDEX tx_account_date (account_id=? AND booking_date>?"),
+            "{plan}"
+        );
     }
 
     struct Fx {

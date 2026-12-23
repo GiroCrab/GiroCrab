@@ -121,6 +121,24 @@ impl Fx {
         insert_rule(&self.v.db().unwrap(), "keyword", pattern, cat, prio)
     }
 
+    /// A rule of this kind before the general one, only for the savings account.
+    fn special_rule_for_savings(&self) {
+        let db = self.v.db().unwrap();
+        let special = insert_rule(
+            &db,
+            "counter_booking",
+            "umbuchung",
+            self.paypal_transfers,
+            1,
+        );
+        db.execute(
+            "UPDATE rules SET account_id = ?1 WHERE id = ?2",
+            [self.savings, special],
+        )
+        .unwrap();
+        crate::rules::store_rule_accounts(&db, special, &[self.savings]).unwrap();
+    }
+
     fn cat(&self, id: i64) -> Option<i64> {
         self.v
             .db()
@@ -595,16 +613,7 @@ fn a_distant_card_pair_needs_settlement_wording() {
 fn a_special_rule_decides_for_both_sides_in_any_order() {
     for order in ["together", "out first", "back first"] {
         let f = fx();
-        {
-            let db = f.v.db().unwrap();
-            let special = insert_rule(&db, "counter_booking", "umbuchung", f.paypal_transfers, 1);
-            db.execute(
-                "UPDATE rules SET account_id = ?1 WHERE id = ?2",
-                [f.savings, special],
-            )
-            .unwrap();
-            crate::rules::store_rule_accounts(&db, special, &[f.savings]).unwrap();
-        }
+        f.special_rule_for_savings();
         let send = || f.add(f.giro, 2, -500_00, "Umbuchung", SAVINGS);
         let receive = || f.add(f.savings, 2, 500_00, "", GIRO);
         let (out, back) = match order {
@@ -625,4 +634,115 @@ fn a_special_rule_decides_for_both_sides_in_any_order() {
         let got = [f.cat(out), f.cat(back)];
         assert_eq!(got, [Some(f.paypal_transfers); 2], "{order}");
     }
+}
+
+/// A purchase the bank funds is no transfer, not even with an own IBAN on the top-up, and
+/// whether the purchase arrives with it, later, or without the bank's debit.
+#[test]
+fn funding_of_a_purchase_is_no_transfer_despite_an_own_iban() {
+    for later in [false, true] {
+        for with_debit in [false, true] {
+            let f = fx();
+            let top_up = f.add(f.paypal, 22, 30_00, "Bankgutschrift", GIRO);
+            let funding = with_debit.then(|| f.add(f.giro, 22, -30_00, "PayPal", ""));
+            if later {
+                f.run();
+                assert_eq!(f.cat(top_up), Some(f.transfers));
+            }
+            let shop = f.add(f.paypal, 23, -30_00, "Bestellung", "");
+            f.run();
+            for id in [Some(top_up), Some(shop), funding].into_iter().flatten() {
+                assert_eq!(f.cat(id), None, "later {later}, debit {with_debit}");
+            }
+        }
+    }
+}
+
+/// Money moved on to another own account, known by its IBAN or by hand: that is no purchase, so
+/// both sides of the top-up are a transfer.
+#[test]
+fn a_payout_is_no_purchase() {
+    for by_hand in [false, true] {
+        let f = fx();
+        let sent = f.add(f.giro, 22, -30_00, "PayPal", "");
+        let top_up = f.add(f.paypal, 22, 30_00, "Bankgutschrift", GIRO);
+        let iban = if by_hand { "" } else { SAVINGS };
+        let payout = f.add(f.paypal, 23, -30_00, "Weiter", iban);
+        if by_hand {
+            f.run();
+            assert_eq!([f.cat(sent), f.cat(top_up)], [None; 2]);
+            f.set_manual(payout, f.transfers);
+        }
+        f.run();
+        for id in [sent, top_up, payout] {
+            assert_eq!(f.cat(id), Some(f.transfers), "by hand {by_hand}");
+        }
+    }
+}
+
+#[test]
+fn service_and_card_pairs_need_the_same_currency() {
+    let f = fx();
+    let payout = f.add(f.paypal, 2, -20_00, "Auszahlung", "");
+    let credit = f.add(f.giro, 3, 20_00, "PayPal", "");
+    let settled = f.add(f.card, 10, 45_90, "AUSGLEICH", "");
+    let debit = f.add(f.giro, 12, -45_90, "Karte 03", "");
+    f.v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET currency = 'USD' WHERE id IN (?1, ?2)",
+            [payout, settled],
+        )
+        .unwrap();
+    f.run();
+    for id in [payout, credit, settled, debit] {
+        assert_eq!(f.cat(id), None);
+    }
+}
+
+/// One search finds a counter booking on the savings account, another one on the card.
+#[test]
+fn different_partners_in_two_searches_are_ambiguous() {
+    let f = fx();
+    let debit = f.add(f.giro, 16, -45_90, "", "");
+    let settled = f.add(f.card, 10, 45_90, "AUSGLEICH", "");
+    f.run();
+    assert_eq!([f.cat(debit), f.cat(settled)], [Some(f.transfers); 2]);
+    let savings = f.add(f.savings, 17, 45_90, "", "");
+    f.set_manual(savings, f.paypal_transfers);
+    f.run();
+    assert_eq!([f.cat(debit), f.cat(settled)], [None; 2]);
+}
+
+/// The purchase arrives later, and the payout names an IBAN that is no own one: the bank's side
+/// is given back all the same.
+#[test]
+fn a_later_credit_releases_a_pair_with_a_foreign_iban() {
+    let f = fx();
+    let received = f.add(f.giro, 8, 10_00, "", "");
+    let sent = f.add(f.paypal, 5, -10_00, "Auszahlung", FOREIGN);
+    f.run();
+    assert_eq!([f.cat(received), f.cat(sent)], [Some(f.transfers); 2]);
+    f.add(f.paypal, 5, 10_00, "Einzahlung", GIRO);
+    f.run();
+    assert_eq!([f.cat(received), f.cat(sent)], [None; 2]);
+}
+
+/// What the first of two rules gives back is open to the second in the same run.
+#[test]
+fn a_booking_given_back_is_open_to_the_next_rule() {
+    let f = fx();
+    f.special_rule_for_savings();
+    let bank = f.add(f.giro, 7, -10_00, "Einzahlung", "");
+    let savings = f.add(f.savings, 7, 10_00, "PayPal", "");
+    let service = f.add(f.paypal, 8, -10_00, "", "");
+    f.run();
+    assert_eq!(
+        [f.cat(savings), f.cat(service)],
+        [Some(f.paypal_transfers); 2]
+    );
+    f.add(f.paypal, 7, 10_00, "", "");
+    f.run();
+    assert_eq!([f.cat(bank), f.cat(savings)], [Some(f.transfers); 2]);
+    assert_eq!(f.cat(service), None);
 }
