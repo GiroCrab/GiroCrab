@@ -8,6 +8,11 @@ import javax.net.ssl.HttpsURLConnection
 import java.net.URL
 import java.time.LocalDate
 import java.util.Base64
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
@@ -68,8 +73,29 @@ class AnnouncementCenter(
     private val prefs: SharedPreferences = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val feedFile = File(app.filesDir, FEED_FILE)
 
+    /** Notified on the main thread once the persisted feed has been loaded off the main thread. */
+    private var loadedListener: (() -> Unit)? = null
+
     init {
-        synchronized(feedLock) { loadPersistedStateOnce() }
+        // Reading and verifying the persisted feed must not block the main thread at cold start.
+        CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
+            val listener = synchronized(feedLock) {
+                loadPersistedStateOnce()
+                loadedListener
+            }
+            withContext(Dispatchers.Main) { listener?.invoke() }
+        }
+    }
+
+    /** Runs [action] once the persisted state is loaded (immediately when already loaded). */
+    fun onLoaded(action: () -> Unit) {
+        val runNow = synchronized(feedLock) {
+            if (stateLoaded) true else {
+                loadedListener = action
+                false
+            }
+        }
+        if (runNow) action()
     }
 
     /**
@@ -82,8 +108,11 @@ class AnnouncementCenter(
             if (file.name.startsWith("announcements-") && file.name.endsWith(".tmp")) file.delete()
         }
         val stored = loadStored(feedFile)
-        committedFeed = stored
-        committedSequence = stored?.sequence ?: -1L
+        // A refresh may have committed a newer feed while this IO load was queued.
+        if (stored != null && stored.sequence >= committedSequence) {
+            committedFeed = stored
+            committedSequence = stored.sequence
+        }
         // Earlier builds kept the feed in PREFS, where a failed commit could leave an
         // unproven candidate that a later lastCheck.apply() flushed. Discard those keys and
         // reset the timestamp so the next refresh fetches a freshly verified signed feed.
@@ -148,6 +177,7 @@ class AnnouncementCenter(
         // different center/Activity) cannot both pass the check against an old sequence, and
         // the committed high-water mark is never lowered by a stale center.
         return synchronized(feedLock) {
+            loadPersistedStateOnce()
             if (parsed.sequence < 0L || parsed.sequence <= committedSequence) return@synchronized false
             // Persist atomically before publishing: a failed write leaves the persisted feed
             // and committedSequence untouched, so a retry of the same sequence is allowed.
@@ -225,7 +255,10 @@ data class FeedEntry(
 /** Parses the exact signed bytes; entries without id or title are dropped. */
 fun parseAnnouncementFeed(raw: ByteArray): Feed? = runCatching {
     val root = JSONObject(String(raw, Charsets.UTF_8))
-    if (root.optInt("schema", -1) != 1) return null
+    // Schema must be the exact integer 1: optInt coerces "1" or 1.9 to 1 and would accept
+    // malformed or future feeds that the fail-closed versioning must reject.
+    val schema = root.opt("schema")
+    if (schema !is Int || schema != 1) return null
     // Sequence is a required non-negative integer (schema 1). Missing, null, non-numeric or
     // fractional values fail closed instead of defaulting to 0 and entering the high-water mark.
     val sequence = when (val value = root.opt("sequence")) {
@@ -238,7 +271,7 @@ fun parseAnnouncementFeed(raw: ByteArray): Feed? = runCatching {
     val entries = mutableListOf<FeedEntry>()
     for (i in 0 until arr.length()) {
         val o = arr.optJSONObject(i) ?: continue
-        val id = o.optString("id").trim()
+        val id = o.optNullableString("id")?.trim().orEmpty()
         val titles = textMap(o.optJSONObject("title"))
         if (id.isEmpty() || titles.isEmpty()) continue
         // JSONObject.optString turns an explicit JSON null into the literal "null"; normalize
@@ -256,14 +289,16 @@ fun parseAnnouncementFeed(raw: ByteArray): Feed? = runCatching {
             from = from,
             until = until,
             distributions = o.optJSONArray("distribution")?.let { list ->
-                (0 until list.length()).mapNotNull { j -> list.optString(j).takeIf { it.isNotBlank() } }
+                (0 until list.length()).mapNotNull { j ->
+                    if (list.isNull(j)) null else list.optString(j).takeIf { it.isNotBlank() }
+                }
             },
             minVersion = o.optNullableString("minVersion")?.takeIf { it.isNotBlank() },
             maxVersion = o.optNullableString("maxVersion")?.takeIf { it.isNotBlank() },
             titles = titles,
             summaries = textMap(o.optJSONObject("summary")),
             bodies = textMap(o.optJSONObject("body")),
-            link = o.optString("link").takeIf { it.isNotBlank() }
+            link = o.optNullableString("link")?.takeIf { it.isNotBlank() }
                 ?.let { runCatching { URL(it) }.getOrNull() }
                 ?.takeIf { it.protocol == "https" }
                 ?.toString(),
@@ -282,6 +317,8 @@ fun applicableAnnouncements(
     if (e.from != null && today.isBefore(e.from)) return@filter false
     if (e.until != null && today.isAfter(e.until)) return@filter false
     if (e.distributions != null && distribution !in e.distributions) return@filter false
+    // Fail closed: with an unreadable build version we cannot prove a version-bound entry applies.
+    if (version.isBlank() && (e.minVersion != null || e.maxVersion != null)) return@filter false
     if (version.isNotBlank()) {
         if (e.minVersion != null && compareVersions(version, e.minVersion) < 0) return@filter false
         if (e.maxVersion != null && compareVersions(version, e.maxVersion) > 0) return@filter false
@@ -310,7 +347,7 @@ private fun textMap(obj: JSONObject?): Map<String, String> {
     val keys = obj.keys()
     while (keys.hasNext()) {
         val key = keys.next()
-        val value = obj.optString(key)
+        val value = if (obj.isNull(key)) continue else obj.optString(key)
         if (value.isNotBlank()) out[key] = value
     }
     return out

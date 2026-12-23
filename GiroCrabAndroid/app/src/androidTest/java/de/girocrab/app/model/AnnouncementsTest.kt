@@ -68,7 +68,45 @@ class AnnouncementsTest {
     @Test
     fun unknownSchemaIsRejected() {
         assertNull(parseAnnouncementFeed("""{"schema":2,"sequence":1,"announcements":[]}""".toByteArray()))
+        assertNull(parseAnnouncementFeed("""{"schema":"1","sequence":1,"announcements":[]}""".toByteArray()))
+        assertNull(parseAnnouncementFeed("""{"schema":1.9,"sequence":1,"announcements":[]}""".toByteArray()))
         assertNull(parseAnnouncementFeed("kein json".toByteArray()))
+    }
+
+    @Test
+    fun explicitNullIdAndLocalizedTextsAreNotTreatedAsLiteralNull() {
+        val feed = parseAnnouncementFeed(
+            """
+            {
+              "schema": 1,
+              "sequence": 1,
+              "announcements": [
+                {
+                  "id": null,
+                  "title": { "de": "Titel" }
+                },
+                {
+                  "id": "null-text",
+                  "title": { "de": null, "en": null },
+                  "summary": { "de": null },
+                  "distribution": [null, "android"],
+                  "link": null
+                },
+                {
+                  "id": "valid",
+                  "title": { "de": null, "en": "Real title" },
+                  "distribution": [null, "android"],
+                  "link": null
+                }
+              ]
+            }
+            """.trimIndent().toByteArray(),
+        )!!
+        assertEquals(listOf("valid"), feed.entries.map { it.id })
+        assertEquals(mapOf("en" to "Real title"), feed.entries[0].titles)
+        assertEquals(emptyMap(), feed.entries[0].summaries)
+        assertEquals(listOf("android"), feed.entries[0].distributions)
+        assertNull(feed.entries[0].link)
     }
 
     @Test
@@ -103,6 +141,9 @@ class AnnouncementsTest {
             .any { it.id == "first" })
         assertTrue("maxVersion is inclusive", applicableAnnouncements(feed, day, "0.9.99", "android")
             .any { it.id == "first" })
+        assertFalse("blank version fails closed for version-bound entries",
+            applicableAnnouncements(feed, day, "", "android").any { it.id == "first" })
+        assertEquals(listOf("bad-link"), applicableAnnouncements(feed, day, "", "android").map { it.id })
     }
 
     @Test

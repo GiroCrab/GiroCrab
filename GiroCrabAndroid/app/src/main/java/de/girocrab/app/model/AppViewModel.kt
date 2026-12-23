@@ -915,10 +915,9 @@ class AppViewModel(
             pendingMergeFile?.delete()
             pendingMergeFile = null
             awaitingMergeDocument = false
-            if (mergeJob?.isActive != true) {
-                mergeJob = null
-                _merge.value = MergeUiState()
-            }
+            mergeJob?.cancel()
+            mergeJob = null
+            _merge.value = MergeUiState()
         }
         demoLoad = viewModelScope.launch { loadDemo(onlyWhileNoRealData = false) }
     }
@@ -3610,7 +3609,7 @@ class AppViewModel(
     /** Lädt den gespeicherten (bereits geprüften) Stand und holt höchstens alle 6 Stunden neu. */
     private fun startAnnouncements() {
         val center = announcementCenter ?: return
-        publishAnnouncements()
+        center.onLoaded { if (!cleared) publishAnnouncements() }
         if (!center.enabled) return
         announcementsLoad = launchAnnouncementsRefresh(center)
     }
