@@ -1099,6 +1099,8 @@ fun SettingsScreen(
         var vaultToDelete by remember { mutableStateOf<ManagedVault?>(null) }
         var showCreateVault by remember { mutableStateOf(false) }
         var newVaultName by remember { mutableStateOf("") }
+        // A list load and a vault action exclude each other; the UI mirrors that lock.
+        val vaultActionLocked = vaultManagement.busy || vaultManagement.loading
         var bankToEdit by remember { mutableStateOf<BankConnection?>(null) }
         var editName by remember { mutableStateOf("") }
         var editLogin by remember { mutableStateOf("") }
@@ -1472,7 +1474,7 @@ fun SettingsScreen(
                     )
                     Button(
                         onClick = { newVaultName = ""; showCreateVault = true },
-                        enabled = state.vaultState == VaultState.Own && !state.demoActive && !vaultManagement.busy,
+                        enabled = state.vaultState == VaultState.Own && !state.demoActive && !vaultActionLocked,
                     ) { Text("Neuen Tresor anlegen") }
                     vaultManagement.error?.let { message ->
                         Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -1500,11 +1502,11 @@ fun SettingsScreen(
                                 Column(horizontalAlignment = Alignment.End) {
                                     TextButton(
                                         onClick = { onExportVault(vault) },
-                                        enabled = state.vaultState == VaultState.Own && !state.demoActive && !vaultManagement.busy,
+                                        enabled = state.vaultState == VaultState.Own && !state.demoActive && !vaultActionLocked,
                                     ) { Text("Exportieren") }
                                     TextButton(
                                         onClick = { vaultToDelete = vault },
-                                        enabled = !active && state.vaultState == VaultState.Own && !state.demoActive && !vaultManagement.busy,
+                                        enabled = !active && state.vaultState == VaultState.Own && !state.demoActive && !vaultActionLocked,
                                     ) { Text("Löschen") }
                                 }
                             },
@@ -1522,7 +1524,7 @@ fun SettingsScreen(
 
         if (showCreateVault) {
             AlertDialog(
-                onDismissRequest = { if (!vaultManagement.busy) showCreateVault = false },
+                onDismissRequest = { if (!vaultActionLocked) showCreateVault = false },
                 title = { Text("Neuen Tresor anlegen") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1531,7 +1533,7 @@ fun SettingsScreen(
                             onValueChange = { newVaultName = it },
                             label = { Text("Name") },
                             singleLine = true,
-                            enabled = !vaultManagement.busy,
+                            enabled = !vaultActionLocked,
                             supportingText = {
                                 Text("Der Kern prüft den Namen und lehnt leere, zu lange oder doppelte Namen ab.")
                             },
@@ -1547,11 +1549,11 @@ fun SettingsScreen(
                             onCreateVault(newVaultName.trim())
                             showCreateVault = false
                         },
-                        enabled = newVaultName.isNotBlank() && !vaultManagement.busy,
+                        enabled = newVaultName.isNotBlank() && !vaultActionLocked,
                     ) { Text("Anlegen") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showCreateVault = false }, enabled = !vaultManagement.busy) {
+                    TextButton(onClick = { showCreateVault = false }, enabled = !vaultActionLocked) {
                         Text("Abbrechen")
                     }
                 },
@@ -1560,7 +1562,7 @@ fun SettingsScreen(
 
         vaultToDelete?.let { pendingVault ->
             AlertDialog(
-                onDismissRequest = { if (!vaultManagement.busy) vaultToDelete = null },
+                onDismissRequest = { if (!vaultActionLocked) vaultToDelete = null },
                 title = { Text("Tresor löschen?") },
                 text = {
                     Text(
@@ -1574,11 +1576,11 @@ fun SettingsScreen(
                             onDeleteVault(pendingVault)
                             vaultToDelete = null
                         },
-                        enabled = !vaultManagement.busy,
+                        enabled = !vaultActionLocked,
                     ) { Text("Löschen") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { vaultToDelete = null }, enabled = !vaultManagement.busy) {
+                    TextButton(onClick = { vaultToDelete = null }, enabled = !vaultActionLocked) {
                         Text("Abbrechen")
                     }
                 },

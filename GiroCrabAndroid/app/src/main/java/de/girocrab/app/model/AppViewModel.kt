@@ -365,6 +365,13 @@ class AppViewModel(
     // Activity results can arrive after a rotation. Keep the password in memory until consumed.
     private var pendingExportPassword: String? = null
     private var pendingExportVault: ManagedVault? = null
+    private var pendingExportToken: Int = 0
+    private var pendingExportGen: Int = 0
+    private var exportTokenSeq: Int = 0
+    /** Non-zero while a vault export owns the writer exclusion; sync must not start then. */
+    @Volatile private var activeExportToken: Int = 0
+    /** Zählt Tresorlisten- und -aktionen; ein später Abschluss darf keinen neueren Stand überschreiben. */
+    @Volatile private var vaultMgmtGen: Int = 0
     private var awaitingRestoreDocument = false
     private var pendingRestoreFile: File? = null
 
@@ -915,8 +922,7 @@ class AppViewModel(
             }
             if (!discard) {
                 // Tresorverwaltung gehört zum vorherigen eigenen Tresor, nicht in die Demo.
-                pendingExportVault = null
-                _vaults.value = VaultManagementState()
+                resetVaultManagement()
             }
         }
     }
@@ -1022,27 +1028,60 @@ class AppViewModel(
         return vault
     }
 
+    /** One canonical spelling for the open path and every listed path, so the UI can compare them. */
+    private fun canonicalVaultPath(path: String): String =
+        runCatching { File(path).canonicalPath }.getOrElse {
+            runCatching { File(path).absolutePath }.getOrDefault(path)
+        }
+
+    private fun activeVaultPath(vault: OwnVault): String? =
+        vault.openVaultPath?.let(::canonicalVaultPath)
+
+    private fun canonicalVaults(rows: List<ManagedVault>): List<ManagedVault> =
+        rows.map { it.copy(path = canonicalVaultPath(it.path)) }
+
+    /** Drops the vault list and invalidates every in-flight list/action of the old session. */
+    private fun resetVaultManagement() {
+        ++vaultMgmtGen
+        pendingExportVault = null
+        pendingExportToken = 0
+        pendingExportGen = 0
+        activeExportToken = 0
+        _vaults.value = VaultManagementState()
+    }
+
+    private fun clearExportToken(token: Int) {
+        if (token != 0 && activeExportToken == token) activeExportToken = 0
+    }
+
     /** Reads the named vaults in the open vault's directory; a failure stays visible in [vaults]. */
     fun loadVaults(): Job? {
         val vault = requireOpenVault("Tresorliste") ?: return null
-        if (_vaults.value.busy) return vaultsLoad
-        _vaults.update { it.copy(loading = true, error = null, activePath = vault.openVaultPath) }
+        val current = _vaults.value
+        if (current.busy || current.loading) return vaultsLoad
+        val generation = ++vaultMgmtGen
+        val active = activeVaultPath(vault)
+        _vaults.update { it.copy(loading = true, error = null, activePath = active) }
         val job = viewModelScope.launch(ioDispatcher) {
             val listed: Result<List<ManagedVault>> = try {
-                Result.success<List<ManagedVault>>(vault.listVaults())
+                Result.success<List<ManagedVault>>(canonicalVaults(vault.listVaults()))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Result.failure<List<ManagedVault>>(e)
             }
-            if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
-            _vaults.update { s ->
-                listed.fold(
-                    onSuccess = { rows ->
-                        s.copy(vaults = rows, activePath = vault.openVaultPath, loading = false, error = null)
-                    },
-                    onFailure = { e -> s.copy(loading = false, error = errorText("Tresore lesen", e)) },
-                )
+            synchronized(recipientLock) {
+                if (cleared || generation != vaultMgmtGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) return@launch
+                _vaults.update { s ->
+                    listed.fold(
+                        onSuccess = { rows ->
+                            s.copy(vaults = rows, activePath = active, loading = false, error = null)
+                        },
+                        onFailure = { e -> s.copy(loading = false, error = errorText("Tresore lesen", e)) },
+                    )
+                }
             }
         }
         vaultsLoad = job
@@ -1052,12 +1091,22 @@ class AppViewModel(
     /** Shared path for create/delete: run on IO, reload the list, and publish any failure. */
     private fun runVaultAction(what: String, action: (OwnVault) -> String?): Job? {
         val vault = requireOpenVault(what) ?: return null
-        if (_vaults.value.busy) {
+        val current = _vaults.value
+        if (current.busy || current.loading) {
             _vaults.update { it.copy(error = "Es läuft bereits eine Tresor-Aktion.") }
             return null
         }
-        _vaults.update { it.copy(busy = true, error = null, activePath = vault.openVaultPath) }
+        val generation = ++vaultMgmtGen
+        val active = activeVaultPath(vault)
+        _vaults.update { it.copy(busy = true, error = null, activePath = active) }
         return viewModelScope.launch(ioDispatcher) {
+            // The job may have waited behind other core work while the vault was locked or another
+            // one opened. Check the captured handle again immediately before touching the disk.
+            val staleAtStart = synchronized(recipientLock) {
+                cleared || generation != vaultMgmtGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+            }
+            if (staleAtStart) return@launch
             val outcome: Result<String?> = try {
                 Result.success<String?>(action(vault))
             } catch (e: CancellationException) {
@@ -1065,33 +1114,42 @@ class AppViewModel(
             } catch (e: Exception) {
                 Result.failure<String?>(e)
             }
+            val staleBeforeReload = synchronized(recipientLock) {
+                cleared || generation != vaultMgmtGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+            }
+            if (staleBeforeReload) return@launch
             val listed: Result<List<ManagedVault>> = try {
-                Result.success<List<ManagedVault>>(vault.listVaults())
+                Result.success<List<ManagedVault>>(canonicalVaults(vault.listVaults()))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Result.failure<List<ManagedVault>>(e)
             }
-            if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
-            val actionFailure = outcome.exceptionOrNull()
-            val listFailure = listed.exceptionOrNull()
-            _vaults.update { s ->
-                s.copy(
-                    vaults = listed.getOrNull() ?: s.vaults,
-                    activePath = vault.openVaultPath,
-                    busy = false,
-                    loading = false,
-                    error = when {
-                        actionFailure != null -> errorText(what, actionFailure)
-                        listFailure != null -> errorText("Tresorliste lesen", listFailure)
-                        else -> null
-                    },
-                )
-            }
-            val notice = outcome.getOrNull()
-            if (actionFailure == null && notice != null) {
-                val suffix = if (listFailure != null) " Die Liste konnte nicht neu geladen werden." else ""
-                _state.update { it.copy(notice = notice + suffix) }
+            synchronized(recipientLock) {
+                if (cleared || generation != vaultMgmtGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) return@launch
+                val actionFailure = outcome.exceptionOrNull()
+                val listFailure = listed.exceptionOrNull()
+                _vaults.update { s ->
+                    s.copy(
+                        vaults = listed.getOrNull() ?: s.vaults,
+                        activePath = active,
+                        busy = false,
+                        loading = false,
+                        error = when {
+                            actionFailure != null -> errorText(what, actionFailure)
+                            listFailure != null -> errorText("Tresorliste lesen", listFailure)
+                            else -> null
+                        },
+                    )
+                }
+                val notice = outcome.getOrNull()
+                if (actionFailure == null && notice != null) {
+                    val suffix = if (listFailure != null) " Die Liste konnte nicht neu geladen werden." else ""
+                    _state.update { it.copy(notice = notice + suffix) }
+                }
             }
         }
     }
@@ -1104,7 +1162,7 @@ class AppViewModel(
 
     /** Deletes a named vault; the open vault itself is never deleted. */
     fun deleteVault(vault: ManagedVault): Job? {
-        val active = _vaults.value.activePath ?: ownVault?.openVaultPath
+        val active = _vaults.value.activePath ?: ownVault?.let(::activeVaultPath)
         if (active != null && sameVaultPath(vault.path, active)) {
             _vaults.update { it.copy(error = "Der geöffnete Tresor kann nicht gelöscht werden.") }
             return null
@@ -1115,10 +1173,15 @@ class AppViewModel(
         }
     }
 
-    private fun sameVaultPath(a: String, b: String): Boolean = runCatching {
-        File(a).canonicalFile == File(b).canonicalFile
-    }.getOrElse {
-        File(a).absolutePath == File(b).absolutePath
+    /** Fail closed: an unresolvable comparison counts as the same vault, never as distinct. */
+    private fun sameVaultPath(a: String, b: String): Boolean {
+        val left = runCatching { File(a).canonicalFile }.getOrNull()
+        val right = runCatching { File(b).canonicalFile }.getOrNull()
+        if (left != null && right != null) return left == right
+        val absLeft = runCatching { File(a).absoluteFile }.getOrNull()
+        val absRight = runCatching { File(b).absoluteFile }.getOrNull()
+        if (absLeft != null && absRight != null) return absLeft == absRight
+        return true
     }
 
     @MainThread
@@ -1128,22 +1191,42 @@ class AppViewModel(
             _vaults.update { it.copy(error = "Export: kein Tresor geöffnet.") }
             return null
         }
-        if (_vaults.value.busy) {
+        val current = _vaults.value
+        if (current.busy || current.loading) {
             _vaults.update { it.copy(error = "Es läuft bereits eine Tresor-Aktion.") }
+            return null
+        }
+        // A sync writes through the same handle outside the write lock; exports need it quiet.
+        if (activeSync != null || syncStarting || _state.value.syncBusy ||
+            lastSync?.isActive == true || autoSyncTickJob?.isActive == true
+        ) {
+            _vaults.update { it.copy(error = "Export: während eines Abrufs nicht möglich.") }
             return null
         }
         if (!File(vault.path).isFile) {
             _vaults.update { it.copy(error = "Tresordatei nicht gefunden: ${vault.path}") }
             return null
         }
+        autoSyncStop()
+        val generation = ++vaultMgmtGen
+        val token = ++exportTokenSeq
         pendingExportVault = vault
-        _vaults.update { it.copy(busy = true, error = null) }
+        pendingExportToken = token
+        pendingExportGen = generation
+        activeExportToken = token
+        _vaults.update { it.copy(busy = true, error = null, activePath = activeVaultPath(open)) }
         return "${vault.name}.girocrab"
     }
 
     @MainThread
     fun vaultExportPickerUnavailable() {
+        val token = pendingExportToken
+        val generation = pendingExportGen
         pendingExportVault = null
+        pendingExportToken = 0
+        pendingExportGen = 0
+        clearExportToken(token)
+        if (cleared || generation != vaultMgmtGen) return
         _vaults.update { it.copy(busy = false, error = "Die Dateiauswahl ist nicht verfügbar.") }
     }
 
@@ -1151,43 +1234,67 @@ class AppViewModel(
     @MainThread
     fun finishVaultExport(uri: Uri?, app: Context): Job? {
         val vault = pendingExportVault
+        val token = pendingExportToken
+        val generation = pendingExportGen
         pendingExportVault = null
+        pendingExportToken = 0
+        pendingExportGen = 0
         if (vault == null) {
-            if (uri != null) {
+            clearExportToken(token)
+            if (uri != null && !cleared && generation == vaultMgmtGen) {
                 _vaults.update { it.copy(busy = false, error = "Der Export wurde unterbrochen. Bitte erneut starten.") }
             }
             return null
         }
         if (uri == null) {
-            _vaults.update { it.copy(busy = false) }
+            clearExportToken(token)
+            if (!cleared && generation == vaultMgmtGen) {
+                _vaults.update { it.copy(busy = false) }
+            }
             return null
         }
         val open = ownVault
+        val stillOpen = open != null && _state.value.vaultState == VaultState.Own && open === ownVault
         return viewModelScope.launch {
             var problem: String? = null
+            var stale = !stillOpen
             try {
-                withContext(ioDispatcher) {
-                    // The open vault may still have committed frames in its WAL sidecar; only copy
-                    // after the core flushed them, otherwise the exported file would be stale.
-                    val active = open?.openVaultPath
-                    if (open != null && active != null && sameVaultPath(vault.path, active)) {
-                        open.checkpoint()
+                if (!stale) {
+                    stale = withContext(ioDispatcher) {
+                        // Hold the same writer lock as every vault write/sync reload. A checkpoint
+                        // directly before the copy makes the main file self-contained while no
+                        // other write can commit during the read.
+                        writeLock.withLock {
+                            if (open == null || cleared || generation != vaultMgmtGen ||
+                                ownVault !== open || _state.value.vaultState != VaultState.Own
+                            ) return@withLock true
+                            val active = open.openVaultPath
+                            if (active != null && sameVaultPath(vault.path, active)) {
+                                open.checkpoint()
+                            }
+                            val source = File(vault.path)
+                            if (!source.isFile) error("Tresordatei wurde nicht gefunden.")
+                            app.contentResolver.openOutputStream(uri)?.use { output ->
+                                source.inputStream().use { input -> input.copyTo(output) }
+                            } ?: error("Zieldatei lässt sich nicht öffnen")
+                            false
+                        }
                     }
-                    val source = File(vault.path)
-                    if (!source.isFile) error("Tresordatei wurde nicht gefunden.")
-                    app.contentResolver.openOutputStream(uri)?.use { output ->
-                        source.inputStream().use { input -> input.copyTo(output) }
-                    } ?: error("Zieldatei lässt sich nicht öffnen")
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 problem = "Export nicht möglich (${e.javaClass.simpleName}: ${e.message})"
             }
-            if (cleared) return@launch
-            _vaults.update { it.copy(busy = false, error = problem) }
-            if (problem == null && open === ownVault && _state.value.vaultState == VaultState.Own) {
-                _state.update { it.copy(notice = "Tresor „${vault.name}“ exportiert.") }
+            clearExportToken(token)
+            synchronized(recipientLock) {
+                if (cleared || generation != vaultMgmtGen || open == null || ownVault !== open ||
+                    _state.value.vaultState != VaultState.Own
+                ) return@launch
+                _vaults.update { it.copy(busy = false, error = problem) }
+                if (problem == null && !stale) {
+                    _state.update { it.copy(notice = "Tresor „${vault.name}“ exportiert.") }
+                }
             }
         }
     }
@@ -1247,19 +1354,30 @@ class AppViewModel(
             return null
         }
         return runBackup("Sicherung nicht erstellt") {
-            withContext(ioDispatcher) {
-                checkpointVault(vault)?.let { return@withContext it }
-                // Copy only after the core finished writing the portable encrypted backup (#2687).
-                val staged = File.createTempFile("girocrab-backup-", ".girocrab-backup", app.cacheDir)
-                try {
-                    vault.writeBackup(staged.path, password)
+            var staged: File? = null
+            try {
+                // Same writer exclusion as the vault export: the checkpoint and backup read must
+                // not race a vault write or a simultaneous raw export. The SAF copy happens after
+                // the lock is released, from the closed temporary file.
+                val problem = writeLock.withLock {
+                    withContext(ioDispatcher) {
+                        checkpointVault(vault)?.let { return@withContext it }
+                        val file = File.createTempFile("girocrab-backup-", ".girocrab-backup", app.cacheDir)
+                        staged = file
+                        vault.writeBackup(file.path, password)
+                        null
+                    }
+                }
+                if (problem != null) return@runBackup problem
+                val file = staged ?: error("Sicherung wurde nicht erstellt")
+                withContext(ioDispatcher) {
                     app.contentResolver.openOutputStream(uri)?.use { output ->
-                        staged.inputStream().use { it.copyTo(output) }
+                        file.inputStream().use { it.copyTo(output) }
                     } ?: error("Zieldatei lässt sich nicht öffnen")
-                } finally {
-                    staged.delete()
                 }
                 null
+            } finally {
+                staged?.delete()
             }
         }
     }
@@ -1323,7 +1441,9 @@ class AppViewModel(
             try {
                 if (vault == null) return@runBackup "Kein Tresor geöffnet — Wiederherstellen nicht möglich."
                 try {
-                    withContext(ioDispatcher) { vault.restoreBackup(staged.path, password) }
+                    writeLock.withLock {
+                        withContext(ioDispatcher) { vault.restoreBackup(staged.path, password) }
+                    }
                 } finally {
                     // Der Kern kann die Datenbank bereits verändert haben, wenn er einen Fehler
                     // meldet (#2706). Den betroffenen Tresor schließen und beim Entsperren neu lesen.
@@ -1609,8 +1729,7 @@ class AppViewModel(
             // Die Empfänger gehören zum geschlossenen Tresor (#2401) - nicht in den nächsten zeigen.
             // Dasselbe für wiederkehrende Zahlungen: ein anderer Tresor darf keine Serien erben.
             ++merchantHistoryGen
-            pendingExportVault = null
-            _vaults.value = VaultManagementState()
+            resetVaultManagement()
             _state.update {
                 it.copy(
                     knownRecipients = emptyList(),
@@ -3978,6 +4097,10 @@ class AppViewModel(
 
     /** Öffnet die PIN-Abfrage für einen Zugang. Die PIN geht je Lauf an die Bank, nicht in den Tresor. */
     fun requestSync(connection: BankConnection) {
+        if (activeExportToken != 0) {
+            _state.update { it.copy(error = "Während des Tresor-Exports ist kein Abruf möglich.") }
+            return
+        }
         if (activeSync != null || syncStarting) {
             _state.update { it.copy(error = "Es läuft bereits ein Abruf.") }
             return
@@ -4071,6 +4194,7 @@ class AppViewModel(
      * gemeinsamen SQLCipher-DB blockieren.
      */
     fun autoSyncTick(nowUnix: Long = System.currentTimeMillis() / 1000) {
+        if (activeExportToken != 0) return
         if (autoSyncTickJob?.isActive == true) return
         // Ein laufender Abruf besitzt `lastSync`; der Tick darf ihn nicht überschreiben, sonst
         // träfe ein späteres `cancelSync`/`retireSync` den falschen Job.
@@ -4078,6 +4202,7 @@ class AppViewModel(
         val job = viewModelScope.launch {
             try {
                 val lookup = withContext(Dispatchers.IO) { findDueAutoSyncConnection(nowUnix) }
+                if (activeExportToken != 0) return@launch
                 val due = lookup.connection ?: return@launch
                 // Zwischen IO-Lookup und Start konnte ein Transfer, Dialog, Abruf oder eine
                 // Sperre dazukommen: Blocker vor dem Start erneut prüfen (Review-Befund).
@@ -4128,7 +4253,7 @@ class AppViewModel(
     )
 
     /** Prüft alle Blocker des Zeitplans gegen den aktuellen Zustand; auch nach der IO-Suspension. */
-    private fun autoSyncCanRun(state: AppUiState): Boolean = AutoSync.canRunTick(
+    private fun autoSyncCanRun(state: AppUiState): Boolean = activeExportToken == 0 && AutoSync.canRunTick(
         vaultUnlocked = state.vaultState == VaultState.Own && !state.demoActive,
         backgroundLocked = state.backgroundLocked,
         syncActive = activeSync != null || syncStarting || state.syncBusy,
@@ -4141,6 +4266,7 @@ class AppViewModel(
 
     /** Läuft auf IO; alle Tresoraufrufe hier sind synchron und teilen sich den DB-Mutex. */
     private fun findDueAutoSyncConnection(nowUnix: Long): AutoSyncLookup {
+        if (activeExportToken != 0) return AutoSyncLookup(null)
         val vault = ownVault ?: return AutoSyncLookup(null)
         val state = _state.value
         if (!autoSyncCanRun(state)) return AutoSyncLookup(null)
@@ -4195,6 +4321,10 @@ class AppViewModel(
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             _state.update { it.copy(error = "Ein Abruf braucht einen offenen Tresor.") }
+            return
+        }
+        if (activeExportToken != 0) {
+            _state.update { it.copy(error = "Während des Tresor-Exports ist kein Abruf möglich.") }
             return
         }
         if (activeSync != null || syncStarting) {
@@ -4431,6 +4561,12 @@ class AppViewModel(
 
     /** Gemeinsamer Start: Zugangsprüfung, Aufräumen der Meldungen, Maschine des Kerns fahren. */
     private fun launchSync(connectionId: Long? = null, open: (OwnVault) -> SyncRun) {
+        if (activeExportToken != 0) {
+            _state.update {
+                it.copy(syncPinFor = null, error = "Während des Tresor-Exports ist kein Abruf möglich.")
+            }
+            return
+        }
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             _state.update {
@@ -5048,9 +5184,11 @@ class AppViewModel(
         // laufender Abruf/Schreibzugriff bleibt über `activeSync`/`saving` sichtbar.
         lastWrite = viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    vault.setSetting("fints.product_id", value)
-                    vault.setFintsProductIdMode("own")
+                writeLock.withLock {
+                    withContext(Dispatchers.IO) {
+                        vault.setSetting("fints.product_id", value)
+                        vault.setFintsProductIdMode("own")
+                    }
                 }
                 // iOS `OwnProductIDField`: das getippte Feld wird geleert — die Nummer wird nie
                 // im Klartext angezeigt, auch nicht nach dem Speichern.

@@ -851,7 +851,9 @@ class NativeVaultOpener {
             val dir = vaultDirectory()
             val target = File(dir, "$id.girocrab")
             val active = File(vaultPath)
-            if (runCatching { target.canonicalFile == active.canonicalFile }.getOrDefault(false)) {
+            // Fail closed: if either path cannot be resolved, treat it as the open vault and
+            // refuse the deletion instead of letting the core remove the active file.
+            if (runCatching { target.canonicalFile == active.canonicalFile }.getOrElse { true }) {
                 throw IllegalStateException("Der geöffnete Tresor kann nicht gelöscht werden.")
             }
             try {
