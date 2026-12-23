@@ -102,7 +102,9 @@ Tresor und keinen vorhandenen Geräteschlüssel (`KeyInvalidated`). Eine passwor
 **Desktop-Sicherung** lässt sich zusätzlich über SAF einspielen: mit eigener Cachekopie je Auswahl,
 Rollback bei Abbruch und dem umhüllten Schlüssel als letztem Schreibzugriff. Die No-Overwrite-Regel
 gilt für den lokalen Anlege-Weg; der Backup-Import ersetzt eine vorhandene Tresordatei nur, wenn der
-Geräteschlüssel ungültig ist oder kein Schlüssel zur Datei passt (`VaultImporter.kt:95-101`, `:226`).
+Geräteschlüssel ungültig ist oder kein Schlüssel zur Datei passt (`VaultImporter.kt:95-101`, `:226`),
+und löscht die vorherige Datei nach erfolgreichem Wiederherstellen. Mit der gesicherten
+Schlüsselkopie lässt sich die bestehende Datei über `importKey` wiederherstellen.
 Ein Null-Byte-Tresor zählt als fehlend (der Kern würde sonst eine leere Datenbank anlegen). Historische Buchungen
 lassen sich seit #3671 aus CSV/XML/CAMT/MT940-Dateien importieren. Offen bleibt die
 Tresor-Verwaltung über `vault_manager` (`list_vaults`, `create_vault`, `delete_vault`) und der
