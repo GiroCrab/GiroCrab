@@ -20,7 +20,8 @@ pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
 
 /// Settings that belong to this device, not to the data: where logins are sent,
 /// stored PINs, the unattended-fetch interval and the local API share (#136). A
-/// restore keeps this device's values and drops the backup's, so a backup file can
+/// backup is written without them, and a restore keeps this device's values and
+/// drops what an older backup still holds, so a backup file can
 /// never repoint a bank endpoint that later receives a PIN, nor bring back a local
 /// API key that was revoked or replaced after the backup was written.
 const DEVICE_SETTINGS_WHERE: &str = "key LIKE 'fints.url.%' OR key LIKE 'fints.tan_medium.%' \
@@ -105,7 +106,17 @@ impl Vault {
                 "Das Passwort für die Sicherung muss mindestens 8 Zeichen lang sein.",
             )));
         }
-        self.export_to(&dest_path, &password)
+        // What belongs to this device stays here: a restore keeps the device's own
+        // values and drops the backup's (`restore_via`), so the copy needs none of
+        // them. `secure_delete` overwrites the removed rows in the file.
+        self.export_to(
+            &dest_path,
+            &password,
+            &format!(
+                "PRAGMA snap.secure_delete = ON; \
+                 DELETE FROM snap.settings WHERE {DEVICE_SETTINGS_WHERE};"
+            ),
+        )
     }
 
     /// Replaces this vault's contents with the backup at `backup_path`
