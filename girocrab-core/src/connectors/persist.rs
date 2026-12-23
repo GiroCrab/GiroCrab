@@ -1730,7 +1730,7 @@ pub(crate) fn store_fetch_with_portal_context(
                         }
                         if keep {
                             tx.execute(
-                                "UPDATE accounts SET currency = ?1 WHERE id = ?2",
+                                "UPDATE accounts SET currency = ?1 WHERE id = ?2 AND ?1 <> ''",
                                 params![acc.currency, id],
                             )?;
                         } else {
@@ -1815,7 +1815,7 @@ pub(crate) fn store_fetch_with_portal_context(
                     tx.execute(
                         "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, owner, iban, account_number, currency, kind,
                                               balance_cents, balance_date, sf_symbol, sort_order, created_ms, include_in_total, total_ms)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?14, ?15, 0)",
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, IFNULL(NULLIF(?9, ''), 'EUR'), ?10, ?11, ?12, ?13, (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?14, ?15, 0)",
                         params![connection_id, gid, acc.external_ref, acc.name, bank_name, acc.owner, acc.iban, acc.account_number,
                                 acc.currency, acc.kind.as_str(), acc.balance_cents, acc.balance_date, acc.kind.sf_symbol(),
                                 crate::dates::now_ms().max(retired_after), include_in_total],

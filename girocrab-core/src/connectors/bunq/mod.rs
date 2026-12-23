@@ -107,8 +107,9 @@ pub struct BunqConnector {
     result: TransferResult,
     /// Account id -> local creation date (statements start there).
     account_created: BTreeMap<i64, String>,
-    /// Accounts whose balance could not be read in the last listing.
-    balance_unknown: BTreeSet<i64>,
+    /// Accounts whose balance could not be read in the last listing, and whether
+    /// bunq left out the currency as well.
+    balance_unknown: BTreeMap<i64, bool>,
 }
 
 /// A draft payment the user still has to accept in the bunq app.
@@ -165,7 +166,7 @@ impl BunqConnector {
             order_submitted: false,
             result: TransferResult::default(),
             account_created: BTreeMap::new(),
-            balance_unknown: BTreeSet::new(),
+            balance_unknown: BTreeMap::new(),
         }
     }
 
@@ -183,7 +184,8 @@ impl BunqConnector {
                     self.account_created.insert(id, c);
                 }
                 if crate::money::json_number_to_cents(&raw["balance"]["value"]).is_err() {
-                    self.balance_unknown.insert(id);
+                    self.balance_unknown
+                        .insert(id, raw["currency"].as_str().is_none());
                 }
                 out.push((id, acc));
             }
@@ -962,7 +964,7 @@ impl BankConnector for BunqConnector {
         let receipt_since =
             crate::dates::iso(crate::dates::today() - crate::dates::days(receipt_window));
         let list_since = receipt_since.as_str().min(ctx.since.as_str()).to_string();
-        for (id, account) in self.accounts().await? {
+        for (id, mut account) in self.accounts().await? {
             let raw = self.raw_payments(id, &list_since).await?;
             // Bookings keep the sync's own range (pending-transfer matching
             // in `store_fetch` must not see older look-alike payments).
@@ -1000,7 +1002,11 @@ impl BankConnector for BunqConnector {
             };
             out.transactions.extend(txs);
             out.transactions.extend(holds);
-            if self.balance_unknown.contains(&id) {
+            if let Some(no_currency) = self.balance_unknown.get(&id) {
+                if *no_currency {
+                    // The stored balance stays, so its currency has to stay too.
+                    account.currency.clear();
+                }
                 out.balances_unknown.push(account.external_ref.clone());
             }
             out.accounts.push(account);

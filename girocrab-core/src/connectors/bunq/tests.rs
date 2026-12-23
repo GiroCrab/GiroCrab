@@ -1755,7 +1755,7 @@ async fn login(check: u16, session: u16) -> (CoreResult<()>, usize) {
 
 #[tokio::test]
 async fn a_disturbance_at_bunq_registers_no_new_device() {
-    for (check, session) in [(503, 200), (401, 503)] {
+    for (check, session) in [(503, 200), (408, 200), (409, 200), (401, 503), (401, 409)] {
         let (result, installations) = login(check, session).await;
         assert!(result.is_err(), "{check} {session}");
         assert_eq!(installations, 0, "{check} {session}");

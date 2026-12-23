@@ -173,6 +173,36 @@ async fn an_unreadable_balance_keeps_the_stored_one() {
 }
 
 #[tokio::test]
+async fn a_balance_without_currency_keeps_the_stored_amount_and_currency() {
+    let bare = list(vec![
+        json!({"MonetaryAccountBank": {"id": 7, "status": "ACTIVE"}}),
+    ]);
+    let (mut c, mock) = serve(vec![
+        ("/mastercard-action?", 200, list(vec![])),
+        ("/payment?", 200, list(vec![])),
+        ("/monetary-account?", 200, bare.clone()),
+    ])
+    .await;
+    let (_dir, v, conn) = vault();
+    // A new account without any details, the full record, then without details again.
+    let full = account("94.45").replace("EUR", "USD");
+    for (answer, cents, currency) in [
+        (&bare, 0, "EUR"),
+        (&full, 9_445, "USD"),
+        (&bare, 9_445, "USD"),
+    ] {
+        mock.answer("/monetary-account?", answer.clone());
+        let fetched = c.fetch(&ctx(Documents::Off)).await.unwrap();
+        store_fetch(&v, ConnectorKind::Bunq, conn, fetched).unwrap();
+        let stored = &v.list_accounts().unwrap()[0];
+        assert_eq!(
+            (stored.balance_cents, stored.currency.as_str()),
+            (cents, currency)
+        );
+    }
+}
+
+#[tokio::test]
 async fn statements_of_a_switched_off_account_wait_until_it_is_on_again() {
     let (mut c, mock) = serve(vec![
         ("DELETE ", 200, "{}".into()),

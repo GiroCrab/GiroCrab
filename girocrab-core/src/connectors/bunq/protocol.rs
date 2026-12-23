@@ -41,7 +41,7 @@ impl ApiError {
     /// bunq was not reachable or is having trouble: says nothing about the
     /// session, the device or the key, so the login must not start over.
     pub(super) fn is_disturbance(&self) -> bool {
-        self.network || self.status == 429 || self.status >= 500
+        self.network || matches!(self.status, 408 | 409 | 429 | 500..)
     }
 
     pub(super) fn into_core(self) -> CoreError {
