@@ -587,6 +587,7 @@ final class PortalBrowser {
     /// A failed GET may be replaced only by an immediate successful retry of
     /// the identical, explicitly paged request for the same card. Memory only.
     @ObservationIgnored private var visaFailedGet: Data?
+    @ObservationIgnored private var visaLastSuccessfulGet: Data?
     /// Labels of the card keys seen so far (Amex card switcher, #243).
     private(set) var cards: [PortalCard] = []
     /// The card the portal is being switched to, and the card shown before the switch.
@@ -808,6 +809,7 @@ final class PortalBrowser {
     private func truncateVisaEvidence() {
         visaCaptureTruncated = true
         visaFailedGet = nil
+        visaLastSuccessfulGet = nil
         visaBookingPages.removeAll()
         visaInFlight.removeAll()
         visaCaptureRevision += 1
@@ -822,6 +824,7 @@ final class PortalBrowser {
         } else {
             visaBookingPages.removeAll()
             visaFailedGet = nil
+            visaLastSuccessfulGet = nil
             visaCaptureRevision += 1
         }
     }
@@ -841,6 +844,13 @@ final class PortalBrowser {
         visaFailedGet = failed ? retryKey : nil
         let page = VisaPortalPage(body: success && cursor.valid && !body.isEmpty ? body : "{}",
                                   cursor: cursor.cursor)
+        let pageKey = success && cursor.valid && !body.isEmpty
+            ? Data(SHA256.hash(data: Data((url + "\n" + card).utf8))) : nil
+        let repeated = pageKey != nil && pageKey == visaLastSuccessfulGet
+            && visaBookingPages.last?.body == page.body
+            && visaBookingPages.last?.cursor == page.cursor
+        visaLastSuccessfulGet = pageKey
+        if repeated { return }
         if success && samePage {
             visaBookingPages[visaBookingPages.count - 1] = page
         } else if !failed || !samePage {
@@ -1746,6 +1756,10 @@ struct PortalWebSheet: View {
         if holdsToCheck > 0 {
             return String(localized: "\(holdsToCheck) vorgemerkte Umsätze sind nicht mehr offen. „Umsätze übernehmen“ gleicht sie mit den Buchungen ab – liegt eine Buchung in einem früheren Abrechnungszeitraum, öffnen Sie diesen vorher im Portal.")
         }
+        if connection.connector == .amazonVisa && visaUnacknowledgedRevision == browser.visaCaptureRevision {
+            return String(localized: "Erneut versuchen") + ": "
+                + String(localized: "Umsätze übernehmen (\(recognized) erkannt)")
+        }
         if browsingHistory {
             return String(localized: "Öffnen Sie im Portal frühere Abrechnungszeiträume. „Umsätze übernehmen“ übernimmt alle erkannten Umsätze und schließt das Fenster.")
         }
@@ -2018,7 +2032,9 @@ struct PortalWebSheet: View {
                              pager: PortalBrowser.Pager) -> Bool {
         guard let target, let coverage, pager.readable,
               !pager.interaction.active, !pager.trafficPending else { return false }
-        return coverage.reached || (target.maximum && target.since == nil && coverage.exhausted && !pager.more && !pager.older)
+        let bootstrap = target.singleAccount && target.request == nil && target.knownAccount != nil
+        return coverage.reached || ((target.maximum || bootstrap) && target.since == nil
+            && coverage.exhausted && !pager.more && !pager.older)
     }
 
     static func keepsPortalOpen(isVisa: Bool, visaComplete: Bool, older: Bool,
@@ -2054,7 +2070,7 @@ struct PortalWebSheet: View {
                 && visaCompleteRevision == browser.visaCaptureRevision
                 && browser.onPortal && browser.currentURL?.path == connection.connector.portalTransactionsURL?.path
                 && check.readable && !check.interaction.active && !check.trafficPending
-                && (visaHistory?.maximum != true || (!check.more && !check.older))
+                && (visaHistory?.since != nil || (!check.more && !check.older))
             if stable {
                 complete = true
             } else {
@@ -2097,6 +2113,11 @@ struct PortalWebSheet: View {
         }
         if closing {
             await loadStatements()
+            // Statement downloads suspend the task; a new booking response
+            // may have arrived after the first revision check.
+            if connection.connector == .amazonVisa && !fromButton && revision != browser.visaCaptureRevision {
+                return false
+            }
             close()
         }
         return true

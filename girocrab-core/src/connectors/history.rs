@@ -269,16 +269,53 @@ pub(crate) fn visa_retry_snapshot(
     Vault::setting_inner(db, &visa_retry_key(connection_id))
 }
 
+// A legacy login without a proven listing has no date boundary yet. Its
+// retry is distinct from an explicitly requested maximum.
 fn visa_cutoff(since: &str) -> &str {
-    if since.len() == 10 && crate::dates::parse_iso(since).is_some() {
+    if since == "max" || (since.len() == 10 && crate::dates::parse_iso(since).is_some()) {
         since
     } else {
-        "max"
+        "unverified"
     }
 }
 
 pub(crate) fn visa_retry_bound(value: &str) -> &str {
     visa_cutoff(value.split_once('|').map_or("", |(cutoff, _)| cutoff))
+}
+
+// Only an acknowledged portal listing may advance this checkpoint. The
+// account's creation stamp prevents a replacement from inheriting it.
+fn visa_verified_key(connection_id: i64) -> String {
+    format!("sync.history.visa_verified.{connection_id}")
+}
+
+pub(crate) fn visa_verified_on(
+    db: &Connection,
+    connection_id: i64,
+    account: (i64, i64),
+) -> CoreResult<Option<jiff::civil::Date>> {
+    let prefix = format!("{}|{}|", account.0, account.1);
+    Ok(Vault::setting_inner(db, &visa_verified_key(connection_id))?
+        .as_deref()
+        .and_then(|value| value.strip_prefix(&prefix))
+        .and_then(crate::dates::parse_iso)
+        .filter(|date| *date <= crate::dates::today()))
+}
+
+pub(crate) fn record_visa_verified(
+    db: &Connection,
+    connection_id: i64,
+    account: (i64, i64),
+    started_on: &str,
+) -> CoreResult<()> {
+    let date = crate::dates::parse_iso(started_on)
+        .filter(|date| *date <= crate::dates::today())
+        .ok_or_else(|| CoreError::InvalidInput {
+            message: "Invalid Visa listing date".into(),
+        })?;
+    let date = crate::dates::iso(date);
+    let value = format!("{}|{}|{date}", account.0, account.1);
+    Vault::set_setting_inner(db, &visa_verified_key(connection_id), &value)
 }
 
 fn visa_choice_matches(
@@ -327,7 +364,10 @@ pub(crate) fn remember_visa_cutoff(
         // A newly saved range (including cancellation) supersedes this sheet.
         return Ok(None);
     }
-    let requested = visa_cutoff(since.unwrap_or("max"));
+    let Some(bound) = since else {
+        return Ok(None);
+    };
+    let requested = visa_cutoff(bound);
     let prior = visa_retry_snapshot(db, connection_id)?;
     let own = prior.is_none()
         || prior.as_deref() == starting_marker
@@ -338,6 +378,8 @@ pub(crate) fn remember_visa_cutoff(
     let cutoff = match prior.as_deref().map(visa_retry_bound) {
         Some("max") => "max",
         Some(_) if requested == "max" => "max",
+        Some("unverified") => "unverified",
+        Some(_) if requested == "unverified" => "unverified",
         Some(prior) => prior.min(requested),
         None => requested,
     };
@@ -520,11 +562,12 @@ pub(crate) fn state_for_full_fetch(state: SecretJson) -> CoreResult<SecretJson> 
 /// Forgets the pending full fetch of a deleted login.
 pub(crate) fn clear(db: &Connection, connection_id: i64) -> CoreResult<()> {
     db.execute(
-        "DELETE FROM settings WHERE key IN (?1, ?2, ?3)",
+        "DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4)",
         params![
             key(connection_id),
             instance_key(connection_id),
-            visa_retry_key(connection_id)
+            visa_retry_key(connection_id),
+            visa_verified_key(connection_id)
         ],
     )?;
     Ok(())
