@@ -194,10 +194,19 @@ pub(super) struct StandingTail {
 }
 
 impl StandingTail {
+    /// HKCSA / HKCSL (scheduled transfers): the order id alone follows the pain.001.
+    pub(super) fn order_id_only(id: &str) -> Self {
+        Self {
+            order_id: Some(id.trim().to_string()),
+            schedule: Vec::new(),
+        }
+    }
+
     /// The elements after the binary pain.001.
     pub(super) fn append(&self, seg: SegmentBuilder) -> SegmentBuilder {
         let refs: Vec<&str> = self.schedule.iter().map(String::as_str).collect();
         match &self.order_id {
+            Some(id) if self.schedule.is_empty() => seg.de(&[id]),
             // date (not used), order id, schedule
             Some(id) => seg.raw("").de(&[id]).de(&refs),
             None => seg.de(&refs),

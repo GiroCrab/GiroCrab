@@ -805,6 +805,7 @@ impl FinTsConnector {
         self.transferring = true;
         self.result = TransferResult::default();
         self.order_submitted = false;
+        self.new_order_id = None;
         self.order = None;
         self.vop_id = None;
         self.vop_with_tan = false;
@@ -1069,6 +1070,7 @@ impl FinTsConnector {
         if let Some(p) = self.challenge_from(reply)? {
             return Ok(p);
         }
+        self.note_new_order_id(reply);
         let instant = self.order.as_ref().is_some_and(|o| o.instant);
         self.result = TransferResult::Executed { instant };
         Ok(Phase::Ready)
@@ -1113,6 +1115,7 @@ impl FinTsConnector {
         let instant = self.order.as_ref().is_some_and(|o| o.instant);
         match classify_approval_reply(&reply, instant) {
             OrderReply::Accepted => {
+                self.note_new_order_id(&reply);
                 self.result = TransferResult::Executed { instant };
             }
             OrderReply::Rejected => {
