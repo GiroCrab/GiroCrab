@@ -4369,6 +4369,12 @@ class AppViewModel(
                 }
                 refreshSelectionKpi()
             }
+            // Beim Entfernen einer Kategorie: `Written` lädt die Vorschläge bereits in runWrite,
+            // aber Failed/WrittenStaleSnapshot lassen den Kernbestand ungeladen (wie der
+            // Demo-Zweig ihn nach dem Entfernen neu berechnet).
+            if (categoryId == null && outcome != WriteOutcome.Written) {
+                reloadCategorySuggestions()
+            }
         }
     }
 
@@ -8924,14 +8930,16 @@ internal fun writeBatchCategoriesCollecting(
     isSplit: (String) -> Boolean,
     writeOne: (String) -> Unit,
 ) {
-    var firstFailure: Throwable? = null
+    var firstFailure: Exception? = null
     for (id in uniqueIds) {
         try {
             if (!isSplit(id)) {
                 writeOne(id)
                 writtenIds += id
             }
-        } catch (e: Throwable) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             if (firstFailure == null) firstFailure = e
         }
     }

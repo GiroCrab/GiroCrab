@@ -60,6 +60,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -199,7 +200,9 @@ fun BookingStreamScreen(
     var docsOnly by rememberSaveable { mutableStateOf(false) }
     var analytics by rememberSaveable { mutableStateOf(false) }
     var compact by rememberSaveable { mutableStateOf(false) }
-    var categoryPickerBookingIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    var categoryPickerBookingIds by rememberSaveable(
+        stateSaver = listSaver(save = { ids: List<String> -> ids }, restore = { it }),
+    ) { mutableStateOf<List<String>>(emptyList()) }
     // Keep the last resolved targets across a transient Loading snapshot so the sheet is not
     // removed from composition (which would reset its saveable search query).
     var lastReadyPickerTargets by remember { mutableStateOf<List<Booking>>(emptyList()) }
