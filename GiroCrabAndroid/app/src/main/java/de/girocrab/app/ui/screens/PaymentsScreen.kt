@@ -66,11 +66,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import de.girocrab.app.ui.theme.amountTextStyle
 import de.girocrab.app.model.Account
 import de.girocrab.app.security.CoreRecurringSeries
 import de.girocrab.app.security.DebitFile
@@ -880,12 +883,32 @@ private fun PlannedTab(state: AppUiState, today: LocalDate, masked: Boolean) {
         }
         byMonth.forEach { (month, list) ->
             item(key = "h-$month") {
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(
-                        month.format(DateTimeFormatter.ofPattern("LLLL yyyy", Locale.GERMANY)),
-                        style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(formatMoney(list.sumOf { it.amountCents }, masked = masked), style = MaterialTheme.typography.labelLarge)
+                val monthLabel = month.format(DateTimeFormatter.ofPattern("LLLL yyyy", Locale.GERMANY))
+                val monthSum = formatMoney(list.sumOf { it.amountCents }, masked = masked)
+                if (LocalDensity.current.fontScale >= 1.3f) {
+                    Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(monthLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(monthSum, style = amountTextStyle(MaterialTheme.typography.labelLarge))
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            monthLabel,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            monthSum,
+                            style = amountTextStyle(MaterialTheme.typography.labelLarge),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             items(list, key = { it.id }) { p ->
@@ -955,8 +978,21 @@ private fun StandingOrdersTab(state: AppUiState, today: LocalDate, masked: Boole
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(if (masked) "••••••" else o.recipient, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)
-                        Text(formatMoney(-abs(o.amountCents), masked = masked), fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (masked) "••••••" else o.recipient,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            formatMoney(-abs(o.amountCents), masked = masked),
+                            style = amountTextStyle(MaterialTheme.typography.bodyMedium),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     Text(if (masked) "••••" else formatIban(o.iban), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (o.purpose.isNotBlank() && !masked) Text(o.purpose, style = MaterialTheme.typography.bodySmall)
@@ -2082,8 +2118,21 @@ private fun SubscriptionsTab(
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(if (masked) "••••••" else r.name, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)
-                        Text(formatMoney(r.amountCents, currency, masked), fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (masked) "••••••" else r.name,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            formatMoney(r.amountCents, currency, masked),
+                            style = amountTextStyle(MaterialTheme.typography.bodyMedium),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     Text(
                         listOfNotNull(
