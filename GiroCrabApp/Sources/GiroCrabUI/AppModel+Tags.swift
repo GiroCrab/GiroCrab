@@ -219,7 +219,7 @@ extension AppModel {
             return
         }
         if !change.skippedSplit.isEmpty {
-            toast = Self.splitSkippedNotice(skipped: change.skippedSplit.count, total: bookingIDs.count)
+            showToast(Self.splitSkippedNotice(skipped: change.skippedSplit.count, total: bookingIDs.count), notice: true)
         }
         let changed = change.changed
         guard let tagID = change.tagId, !changed.isEmpty else { return }
@@ -259,7 +259,7 @@ extension AppModel {
     /// The toast when a change for whole bookings left `skipped` of `total` split bookings out.
     static func splitSkippedNotice(skipped: Int, total: Int) -> String {
         if total == 1 {
-            return String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Tags. Ändern Sie sie in der Detailansicht an den Teilen.")
+            return String(localized: "Nicht geändert: Bei Splitbuchungen gehören Tags an die Teile.")
         }
         if skipped == 1 { return String(localized: "1 aufgeteilte Buchung übersprungen: Ihre Teile haben eigene Tags.") }
         return String(localized: "\(skipped) aufgeteilte Buchungen übersprungen: Ihre Teile haben eigene Tags.")

@@ -14306,17 +14306,6 @@
         }
       }
     },
-    "Die Buchung ist aufgeteilt, ihre Teile haben eigene Tags. Ändern Sie sie in der Detailansicht an den Teilen." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The booking is split, its parts have their own tags. Change them on the parts in the detail view."
-          }
-        }
-      }
-    },
     "Die Buchung ist einem Darlehen zugeordnet. Heben Sie die Zuordnung auf, bevor Sie sie aufteilen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31114,6 +31103,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Not started: %@"
+          }
+        }
+      }
+    },
+    "Nicht geändert: Bei Splitbuchungen gehören Tags an die Teile." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not changed: tags on split bookings belong to the parts."
           }
         }
       }

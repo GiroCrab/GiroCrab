@@ -165,6 +165,20 @@ final class TagsModelTests: XCTestCase {
         XCTAssertFalse(try stored(split.id).contains("Auto"))
     }
 
+    /// Nothing was tagged: the toast has no success checkmark, and it names nobody, so
+    /// hidden personal data leaves it readable.
+    func testTheSkippedSplitToastIsANoticeAndStaysReadableWhenRedacted() throws {
+        let split = try splitRow()
+        let auto = try XCTUnwrap(model.tags.first { $0.name == "Auto" })
+        model.addTag(auto.id, to: [split.id])
+        let toast = try XCTUnwrap(model.toast)
+        XCTAssertEqual(model.toastSymbol, "info.circle.fill")
+        XCTAssertEqual(ToastText.shown(toast, hiding: model.toastHiding, redaction: .personal), toast)
+
+        model.toast = "Gespeichert"
+        XCTAssertEqual(model.toastSymbol, "checkmark.circle.fill", "the next toast is a success again")
+    }
+
     func testAPartTagShowsOnThatPartAndOnTheBooking() throws {
         let split = try splitRow()
         let part = split.parts[0]
