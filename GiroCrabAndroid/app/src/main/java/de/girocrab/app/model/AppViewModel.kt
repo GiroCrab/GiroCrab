@@ -288,6 +288,12 @@ data class AppUiState(
     /** One line about the last finished transfer. */
     val transferDone: String? = null,
     /**
+     * Monotonic counter for finished payments. The demo reuses the same constant [transferDone]
+     * string synchronously, so the screen keys its draft-clearing effect on this instead and a
+     * repeated identical demo transfer still clears the retained draft.
+     */
+    val transferDoneSeq: Int = 0,
+    /**
      * Whether [transferDone] belongs to a standing order. The screen clears only that kind's
      * retained draft, so finishing one payment does not discard the other's unfinished draft.
      */
@@ -2417,6 +2423,11 @@ class AppViewModel(
             // The read shares the write lock: a template write committed on IO must not be
             // overtaken by a list that was read just before it and lands afterwards.
             val outcome = writeLock.withLock {
+                // Waiting behind another core write can span a lock or vault replacement. Do not
+                // touch the old handle or let a stale read through (mirrors templateWrite).
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                    return@withLock Result.success(emptyList<TransferTemplate>())
+                }
                 try {
                     Result.success(withContext(Dispatchers.IO) { vault.listTransferTemplates() })
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -2592,6 +2603,7 @@ class AppViewModel(
                 it.copy(
                     transferIsStanding = false,
                     transferDone = "Demo-Tresor: Überweisung nur vorgemerkt — es wurde nichts gesendet.",
+                    transferDoneSeq = it.transferDoneSeq + 1,
                     transferDoneIsStanding = false,
                 )
             }
@@ -2718,6 +2730,7 @@ class AppViewModel(
                                 } else {
                                     "Überweisung abgebrochen — es wurde nichts gesendet."
                                 },
+                                transferDoneSeq = it.transferDoneSeq + 1,
                                 transferDoneIsStanding = standing,
                             )
                         }
@@ -2854,6 +2867,7 @@ class AppViewModel(
                     outcome.instant -> "Echtzeitüberweisung freigegeben und vorgemerkt"
                     else -> "Überweisung freigegeben und vorgemerkt"
                 },
+                transferDoneSeq = it.transferDoneSeq + (if (booked) 1 else 0),
                 transferDoneIsStanding = standing && booked,
                 // The order went out but storing it failed: no booking exists, and it must not be sent
                 // again — the core says so in `record_error`. Own field, because the reload below

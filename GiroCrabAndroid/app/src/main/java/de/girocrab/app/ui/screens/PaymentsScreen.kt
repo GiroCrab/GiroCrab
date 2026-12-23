@@ -553,7 +553,7 @@ fun PaymentsScreen(
     var pasteRevision by remember { mutableStateOf(0) }
     val masked = state.privacyMode
 
-    LaunchedEffect(state.transferDone, state.transferDoneIsStanding) {
+    LaunchedEffect(state.transferDoneSeq, state.transferDone, state.transferDoneIsStanding) {
         if (state.transferDone != null) {
             if (state.transferDoneIsStanding) retainedStanding = null else retained = null
         }
