@@ -928,8 +928,19 @@ private fun PlannedTab(state: AppUiState, today: LocalDate, masked: Boolean) {
                             Text(p.kindText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text(formatMoney(p.amountCents, masked = masked), fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            Text(p.date.format(dateFmt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                formatMoney(p.amountCents, masked = masked),
+                                style = amountTextStyle(MaterialTheme.typography.bodyMedium),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                p.date.format(dateFmt),
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
