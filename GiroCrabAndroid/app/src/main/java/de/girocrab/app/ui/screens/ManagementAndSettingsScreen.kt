@@ -860,6 +860,7 @@ fun CategoryManagerDialog(
     var parentMenuOpen by remember { mutableStateOf(false) }
     var roleFor by remember { mutableStateOf<Category?>(null) }
     val roots = state.data.categories.filter { it.parentId == null }
+    val parentIsStale = parent != null && roots.none { it.id == parent }
     val selectedParentLabel = if (parent == null) "Oberste Ebene" else roots.firstOrNull { it.id == parent }?.name ?: "Gelöschte Kategorie"
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -876,7 +877,7 @@ fun CategoryManagerDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedTextField(name, { name = it }, label = { Text("Neue Kategorie") }, singleLine = true, modifier = Modifier.weight(1f))
-                    TextButton(enabled = name.isNotBlank(), onClick = { onAdd(name, parent); name = "" }) { Text("Hinzufügen") }
+                    TextButton(enabled = name.isNotBlank() && !parentIsStale, onClick = { onAdd(name, parent); name = "" }) { Text("Hinzufügen") }
                 }
                 ExposedDropdownMenuBox(
                     expanded = parentMenuOpen,
