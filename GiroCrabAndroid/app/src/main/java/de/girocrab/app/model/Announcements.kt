@@ -98,7 +98,7 @@ class AnnouncementCenter(
         // older response would overwrite the newer signed feed (and its stored sequence).
         return synchronized(feedLock) {
             val current = feed
-            if (current != null && parsed.sequence < current.sequence) return@synchronized false
+            if (current != null && parsed.sequence <= current.sequence) return@synchronized false
             // Persist before publishing so a crash cannot leave the in-memory feed ahead of
             // the stored copy. commit() keeps the stored sequence ordered under this lock.
             prefs.edit()

@@ -1210,7 +1210,7 @@ class AppViewModel(
     @MainThread
     fun prepareMerge(): Boolean {
         if (_merge.value.busy) {
-            _merge.value = MergeUiState(error = "Es läuft bereits ein Zusammenführen.")
+            _merge.update { it.copy(error = "Es läuft bereits ein Zusammenführen.") }
             return false
         }
         if (_state.value.vaultState != VaultState.Own || ownVault == null) {
@@ -1257,6 +1257,11 @@ class AppViewModel(
         val job = viewModelScope.launch {
             try {
                 val name = withContext(ioDispatcher) {
+                    // A killed process can leave an encrypted staged copy behind; no live
+                    // staging or merge can be using one at this point.
+                    app.cacheDir.listFiles()?.forEach {
+                        if (it.name.startsWith("girocrab-merge-")) it.delete()
+                    }
                     val file = File.createTempFile("girocrab-merge-", ".girocrab", app.cacheDir)
                     staged = file
                     app.contentResolver.openInputStream(uri)?.use { input ->
