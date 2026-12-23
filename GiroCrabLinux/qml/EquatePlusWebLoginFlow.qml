@@ -269,6 +269,9 @@ WebLoginFlow {
         }
     }
 
+    // a vault switch closes the sheet (AppModel.endWebLoginForSwitch); a run under way ends with it
+    Connections { target: AppModel; function onVaultGenerationChanged() { flow.generation++ } }
+
     function close(success) {
         generation++
         if (success) AppModel.closeWebLogin()
@@ -336,6 +339,7 @@ WebLoginFlow {
 
     /// „Programme und Bestände abrufen“
     function start() {
+        if (AppModel.webLoginConnection === null) return   // closed, e.g. by a vault switch
         running = true
         notice = ""
         progress = ""
@@ -386,6 +390,7 @@ WebLoginFlow {
 
     /// „Dokumente laden …“: the PDFs of the portal's library, only those not stored yet.
     function startDocuments() {
+        if (AppModel.webLoginConnection === null) return
         running = true
         notice = ""
         progress = qsTr("Dokumentenliste abrufen …")

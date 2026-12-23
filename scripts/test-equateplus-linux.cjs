@@ -102,12 +102,14 @@ test('a failed fetch names the reason of the core or a fixed cause, never raw te
 
 // The functions of the QML flow with a stand-in for AppModel; `calls` records what reaches a vault.
 function flow(result, AppModel = {}) {
-  const functions = qml.match(/\n    function (?:importNotice|portalNotice|start|endRun)\([\s\S]*?\n    }/g).join('');
+  const functions = qml.match(/\n    function (?:importNotice|portalNotice|start|startDocuments|endRun)\([\s\S]*?\n    }/g).join('');
   const calls = [];
   Object.assign(AppModel, {vaultGeneration: 1, syncLogVersion: 0, core() {}, reloadAll() {}, checkPendingAccountSelection() {},
     parseCoreError: e => e, logSync: (...a) => calls.push(['log', ...a]),
     coreAsync: (method, args, done, failed) => { calls.push([method]); failed({code: 'EQUATEPLUS_STORE', message: 'Testgrund'}); }});
-  const context = vm.createContext({AppModel, calls, qsTr: text => text, generation: 0, connection: {id: 7}, cancelled: {},
+  const connection = {id: 7};
+  AppModel.webLoginConnection = connection;
+  const context = vm.createContext({AppModel, calls, qsTr: text => text, generation: 0, connection, cancelled: {},
     guard: '', collect: '', running: false, notice: '', progress: '', run: () => result});
   vm.runInContext(functions, context);
   return context;
@@ -129,5 +131,24 @@ test('a failed fetch is logged once, and never in another vault', async () => {
     switched.start(); AppModel.vaultGeneration++; await settle();
     assert.deepEqual(switched.calls, [], 'neither logged nor imported');
     assert(switched.notice !== '' && !switched.running);
+  }
+});
+
+test('a vault switch closes the login first, and a later click does nothing', async () => {
+  const model = read('../GiroCrabLinux/qml/AppModel.qml');
+  const functions = model.match(/\n    function (?:openDemo|useVault|endWebLoginForSwitch|cancelWebLogin|skipPrompt|resetSyncBatch)\([^\n]*(?:\}|\{[\s\S]*?\n    \})(?=\n)/g).join('');
+  for (const change of ['openDemo()', 'useVault(false)']) {
+    const AppModel = {}, app = flow(Promise.resolve('failure:http-500'), AppModel), order = [];
+    const context = vm.createContext({order, webLoginConnection: AppModel.webLoginConnection, syncBatchTotal: 2, syncQueue: [{id: 8}],
+      syncNextInQueue: () => order.push('next login'), run: f => f(), reloadAll() {},
+      core: method => order.push(method + (context.webLoginConnection === null ? ' after closing' : ' with open login')),
+      vaultSwitched: () => { AppModel.vaultGeneration++; }});
+    vm.runInContext(functions + '\n' + change, context);
+    assert.deepEqual(order, [change === 'openDemo()' ? 'open_demo after closing' : 'use_own after closing']);
+    assert.equal(context.syncQueue.length, 0, 'the rest of the batch belongs to the old vault');
+    AppModel.webLoginConnection = context.webLoginConnection;
+    app.start(); app.startDocuments(); await settle();
+    assert.deepEqual(app.calls, []);
+    assert(!app.running);
   }
 });
