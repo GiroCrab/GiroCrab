@@ -423,6 +423,7 @@ class AppViewModel(
         private set
 
     /** 4.8b: das Laden des Händler-Logos; Tests warten darauf statt zu schlafen. */
+    @Volatile
     var merchantLogoLoad: Job? = null
         private set
 
@@ -1890,7 +1891,7 @@ class AppViewModel(
             }
         }
         val vault = fetchVault ?: return
-        merchantLogoLoad = viewModelScope.launch(ioDispatcher) {
+        val job = viewModelScope.launch(ioDispatcher) {
             var outcome: Result<ByteArray?>? = null
             try {
                 // Zwischen Sperre und Coroutinenstart kann gesperrt oder umgeschaltet worden
@@ -1915,38 +1916,56 @@ class AppViewModel(
                         Result.failure(e)
                     }
                 }
+                val result = outcome ?: return@launch
+                synchronized(recipientLock) {
+                    // In-Flight-Eintrag atomar mit Cache und Zustand entfernen (#1028): sonst
+                    // startet ein Aufruf zwischen `finally` und Ergebnispfad einen zweiten
+                    // `fetchLogo` und dieses Ergebnis verfällt.
+                    if (merchantLogoInFlight[clean] == gen) merchantLogoInFlight.remove(clean)
+                    if (
+                        cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                        merchantLogoGen != gen
+                    ) {
+                        return@launch
+                    }
+                    result.fold(
+                        onSuccess = { bytes ->
+                            if (bytes != null) merchantLogoCache[clean] = bytes
+                            _state.update {
+                                it.copy(merchantLogo = MerchantLogoState(domain = clean, bytes = bytes))
+                            }
+                        },
+                        onFailure = { e ->
+                            _state.update {
+                                it.copy(
+                                    merchantLogo = MerchantLogoState(
+                                        domain = clean,
+                                        error = errorText("Logo laden", e),
+                                    ),
+                                )
+                            }
+                        },
+                    )
+                }
             } finally {
                 // Egal ob Erfolg, Fehler oder Abbruch: dieser laufende Auftrag ist beendet (#942).
+                // Auf dem Ergebnis-/Fehlerpfad wurde der Eintrag schon oben atomar entfernt (#1028).
                 synchronized(recipientLock) {
                     if (merchantLogoInFlight[clean] == gen) merchantLogoInFlight.remove(clean)
                 }
             }
-            val result = outcome ?: return@launch
-            synchronized(recipientLock) {
-                if (
-                    cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
-                    merchantLogoGen != gen
-                ) {
-                    return@launch
-                }
-                result.fold(
-                    onSuccess = { bytes ->
-                        if (bytes != null) merchantLogoCache[clean] = bytes
-                        _state.update {
-                            it.copy(merchantLogo = MerchantLogoState(domain = clean, bytes = bytes))
-                        }
-                    },
-                    onFailure = { e ->
-                        _state.update {
-                            it.copy(
-                                merchantLogo = MerchantLogoState(
-                                    domain = clean,
-                                    error = errorText("Logo laden", e),
-                                ),
-                            )
-                        }
-                    },
-                )
+        }
+        synchronized(recipientLock) {
+            // Die Referenz nur halten, solange die Generation noch gilt (#1030): sonst kann
+            // eine Invalidierung zwischen Start und Zuweisung den alten Job treffen und diese
+            // Zuweisung einen neueren überschreiben.
+            if (
+                cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                merchantLogoGen != gen
+            ) {
+                job.cancel()
+            } else {
+                merchantLogoLoad = job
             }
         }
     }
@@ -1976,8 +1995,14 @@ class AppViewModel(
             return
         }
         val clean = domain?.trim()?.takeIf { it.isNotEmpty() }
-        val vault = ownVault
-        if (vault == null || _state.value.vaultState != VaultState.Own) {
+        // Demo-vs-Kern atomar unter `recipientLock` entscheiden (#1015): sonst kann ein
+        // gleichzeitiger Lock/Adopt zwischen Lesen und Zweig den Demo-Pfad für einen zuvor
+        // eigenen Tresor wählen oder den Kern-Pfad für ein gerade geschlossenes Handle.
+        val vault = synchronized(recipientLock) {
+            val current = ownVault
+            if (current != null && _state.value.vaultState == VaultState.Own) current else null
+        }
+        if (vault == null) {
             editData { d ->
                 d.copy(
                     bookings = d.bookings.map { b ->
@@ -2012,14 +2037,26 @@ class AppViewModel(
         queueWriteWithAfter(
             "Händler-Domain speichern",
             write = { v -> stored = v.setMerchantDomain(key, clean) },
-        ) {
+        ) { outcome ->
+            // Der Erfolgspfad des Schreibers hat Cache, laufende Abrufe, das Logo und die
+            // Revision bereits invalidiert (#1002). Eine zweite Invalidierung hier würde einen
+            // schon gestarteten Abruf der neuen Domain abbrechen und die Revision doppelt
+            // erhöhen (#1032) — nur wenn der Snapshot nach dem Schreiben nicht gelesen werden
+            // konnte, wird die Invalidierung hier nachgeholt.
+            val staleSnapshot = outcome == WriteOutcome.WrittenStaleSnapshot
             synchronized(recipientLock) {
-                merchantLogoCache.clear()
-                invalidateMerchantLogoLocked()
+                if (staleSnapshot) {
+                    merchantLogoCache.clear()
+                    invalidateMerchantLogoLocked()
+                }
                 _state.update {
                     it.copy(
-                        merchantLogo = null,
-                        merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                        merchantLogo = if (staleSnapshot) null else it.merchantLogo,
+                        merchantSettingsRevision = if (staleSnapshot) {
+                            it.merchantSettingsRevision + 1
+                        } else {
+                            it.merchantSettingsRevision
+                        },
                         notice = when {
                             stored == null -> "Domain-Zuordnung entfernt"
                             it.privacyMode -> "Domain gespeichert"
@@ -2191,14 +2228,14 @@ class AppViewModel(
     private fun queueWriteWithAfter(
         what: String,
         write: (OwnVault) -> Unit,
-        after: () -> Unit,
+        after: (WriteOutcome) -> Unit,
     ) {
         val vault = ownVault ?: return
         lastWrite = viewModelScope.launch {
             val outcome = runWrite(what, vault, write = write)
             // Der Kern kann geschrieben haben, während das Snapshot-Lesen scheitert: die
             // Serienliste hat ihren eigenen Lesepfad und darf dann trotzdem neu geladen werden.
-            if (outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot) after()
+            if (outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot) after(outcome)
         }
     }
 
@@ -2654,7 +2691,7 @@ class AppViewModel(
         queueWriteWithAfter(
             "Alle als gelesen",
             write = { v -> v.setCheckedForIds(coreIds, true) },
-            after = { _state.update { it.copy(undoCheckedIds = ids) } },
+            after = { _ -> _state.update { it.copy(undoCheckedIds = ids) } },
         )
     }
 
@@ -2675,7 +2712,7 @@ class AppViewModel(
         queueWriteWithAfter(
             "Alle als gelesen zurücknehmen",
             write = { v -> v.setCheckedForIds(coreIds, false) },
-            after = { _state.update { it.copy(undoCheckedIds = emptyList()) } },
+            after = { _ -> _state.update { it.copy(undoCheckedIds = emptyList()) } },
         )
     }
 
@@ -4043,6 +4080,10 @@ class AppViewModel(
                         // Eine laufende Händler-Historie gehört zu den alten Daten; der Effekt lädt
                         // sie über `analyticsEpoch` neu, sobald eine Buchung offen ist.
                         ++merchantHistoryGen
+                        // Auch dieser volle Snapshot-Reload kann Einstellungen wie die
+                        // Online-Logos mitgebracht haben; der Sitzungs-Cache darf die Kernprüfung
+                        // nicht umgehen (#1013).
+                        merchantLogoCache.clear()
                         invalidateMerchantLogoLocked()
                         _state.update {
                             if (it.vaultState == VaultState.Own) {
@@ -4905,7 +4946,7 @@ class AppViewModel(
      * Schreiben deshalb gezielt neu lesen (unter demselben Mutex wie der Schreibzugriff).
      */
     private fun recurringWrite(what: String, write: (OwnVault) -> Unit) {
-        queueWriteWithAfter(what, write, after = { loadRecurring() })
+        queueWriteWithAfter(what, write, after = { _ -> loadRecurring() })
     }
 
     fun ignoreRecurring(seriesKey: String) =
