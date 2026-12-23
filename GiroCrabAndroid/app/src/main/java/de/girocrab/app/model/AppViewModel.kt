@@ -470,8 +470,11 @@ class AppViewModel(
     @Volatile private var merchantHistoryGen = 0
     /** 4.8b: Generationszähler des Logo-Ladens; späte Antworten verfallen. */
     @Volatile private var merchantLogoGen = 0
-    /** 4.8b: Logos je Domain für die Dauer der Sitzung (wie `logoCache` in iOS). */
-    private val merchantLogoCache = HashMap<String, ByteArray>()
+    /** 4.8b: Sitzungs-Cache je Domain; begrenzt, damit lange Lesesitzungen keinen Speicher füllen. */
+    private val merchantLogoCache = object : LinkedHashMap<String, ByteArray>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean =
+            size > 64
+    }
     /** 4.8b: laufender Abruf je Domain → Generation; ein zweiter Aufruf tritt dem ersten bei (#942). */
     private val merchantLogoInFlight = HashMap<String, Int>()
     /** Die letzte Analyse-Ladung; Tests warten darauf, statt zu schlafen. */
@@ -1336,12 +1339,24 @@ class AppViewModel(
                         return@withLock
                     }
                     ownSnapshot = snapshot
+                    val notice = formatFileImportNotice(result)
                     // Auch der Import ersetzt den ganzen Snapshot; gespeicherte Einstellungen
                     // können sich geändert haben, die Logo-Abkürzung gilt nicht mehr (#940).
-                    synchronized(recipientLock) { merchantLogoCache.clear() }
-                    val notice = formatFileImportNotice(result)
-                    _state.update {
-                        if (it.vaultState == VaultState.Own) it.copy(data = snapshot, notice = notice) else it
+                    // Laufende Abrufe werden abgebrochen und eine späte Antwort verfällt über
+                    // die Generation; Revision und Zustand stoßen das Neuladen an (#972, #981).
+                    synchronized(recipientLock) {
+                        merchantLogoCache.clear()
+                        invalidateMerchantLogoLocked()
+                        _state.update {
+                            if (it.vaultState == VaultState.Own) {
+                                it.copy(
+                                    data = snapshot,
+                                    notice = notice,
+                                    merchantLogo = null,
+                                    merchantSettingsRevision = it.merchantSettingsRevision + 1,
+                                )
+                            } else it
+                        }
                     }
                     pruneSelection()
                     reloadOfflineAccountIds(vault)
@@ -1784,6 +1799,8 @@ class AppViewModel(
      */
     private fun invalidateMerchantLogoLocked(): Int {
         merchantLogoInFlight.clear()
+        merchantLogoLoad?.cancel()
+        merchantLogoLoad = null
         return ++merchantLogoGen
     }
 

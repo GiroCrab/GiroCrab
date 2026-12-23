@@ -283,6 +283,7 @@ fun GiroCrabRoot(
     LaunchedEffect(
         openBooking?.id,
         openBooking?.merchantKey,
+        openBooking?.merchantDomain,
         state.vaultState,
         state.analyticsEpoch,
         state.merchantSettingsRevision,

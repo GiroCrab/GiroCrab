@@ -561,6 +561,9 @@ fun MerchantDomainRow(
     // präpariertes Bild darf weder den Frame blockieren noch einen Riesen-Bitmap allozieren
     // (#928, #938).
     val logoBitmap by produceState<ImageBitmap?>(initialValue = null, logo) {
+        // Altes Bild sofort verwerfen, sonst steht beim Domainwechsel das vorherige Logo
+        // neben der neuen Domain, bis der neue Abruf dekodiert ist (#957).
+        value = null
         val data = logo?.bytes
         value = if (data == null) {
             null
@@ -632,14 +635,16 @@ fun MerchantDomainRow(
                 }
                 Text(
                     text = when {
+                        // Im Datenschutzmodus darf auch die Person-Kennzeichnung einer leeren
+                        // Domain nicht verraten, wie die Gegenpartei eingeordnet ist (#977).
+                        masked -> "••••••"
                         domain.isBlank() ->
                             if (isPerson) "Privatperson – kein Logo" else "Domain festlegen"
-                        masked -> "••••••"
                         else -> domain
                     },
                     style = MaterialTheme.typography.bodySmall,
                 )
-                if (domain.isNotBlank()) {
+                if (!masked && domain.isNotBlank()) {
                     Text(
                         "· ${merchantDomainSourceLabel(domainSource)}",
                         style = MaterialTheme.typography.bodySmall,
