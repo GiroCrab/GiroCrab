@@ -28,6 +28,7 @@ import de.girocrab.app.ui.screens.SepaTransferDraft
 import de.girocrab.app.ui.screens.isValidIban
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -215,6 +216,12 @@ data class AppUiState(
      * und solange nichts gelesen wurde.
      */
     val documents: List<DocumentInfo> = emptyList(),
+    /**
+     * Der Filter, zu dem [documents] zuletzt erfolgreich aus dem Kern gelesen wurde; `null` bei
+     * laufendem oder fehlgeschlagenem Load und im Demo-Modus. Die Exportbuttons nutzen ihn, damit
+     * kein Listenstand aus Konto A in den Unterordner von Konto B geschrieben wird (4.1c).
+     */
+    val documentsFilter: DocumentFilter? = null,
     /** Ungelesene Dokumente für das Abzeichen (`unseen_document_count`), 0 im Demo. */
     val unseenDocuments: Int = 0,
     /** Wahr, solange der Kern die Dokumentliste liest. */
@@ -417,6 +424,20 @@ class AppViewModel(
     @Volatile private var documentsGen = 0
     /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
     @Volatile private var documentFilter = DocumentFilter()
+    /**
+     * 4.1c: ausstehender Export-Auftrag zwischen dem Klick im Screen und dem SAF-Picker-Result.
+     * Im ViewModel statt per `remember` in der Activity, damit eine Rotation während des Pickers
+     * die Auswahl nicht verliert (wie `pendingExportPassword` beim Backup).
+     */
+    private var pendingDocumentExportIds: List<Long>? = null
+    private var pendingDocumentExportSubfolder: String? = null
+    /**
+     * Verzeichnis mit entschlüsselten Beleg-Vorschauen und die Generation, die einen Schreiblauf
+     * berechtigt. Bei Sperre/Wechsel/Teardown wird die Generation erhöht, damit ein noch laufender
+     * Preview keine Datei mehr anlegt, und das Verzeichnis geleert.
+     */
+    private var documentPreviewDir: File? = null
+    private var documentPreviewGen = 0
     /** Die letzte Analyse-Ladung; Tests warten darauf, statt zu schlafen. */
     var analyticsLoad: Job? = null
         private set
@@ -800,11 +821,22 @@ class AppViewModel(
             if (!discard) {
                 ++flowTotalsGen
                 ++merchantHistoryGen
+                // Eine laufende Dokument-/Abzeichenabfrage des eigenen Tresors darf keine
+                // Ergebnisse mehr in den Demo-Zustand schreiben.
+                ++documentsGen
+                clearDocumentPreviews()
+                pendingDocumentExportIds = null
+                pendingDocumentExportSubfolder = null
             }
             _state.update {
                 if (discard) it.copy(loading = false)
                 else it.copy(
                     vaultState = VaultState.Demo, loading = false, data = demo,
+                    // Die Dokumente gehören zum eigenen Tresor, nicht in die Demo (#3604 review).
+                    documents = emptyList(), documentsFilter = null,
+                    unseenDocuments = 0, documentsLoading = false, documentsError = null,
+                    documentsExporting = false, documentsExportMessage = null,
+                    documentAccountIds = emptyList(), documentConnectionAccountIds = emptyList(),
                     // Bankzugänge gehören zum eigenen Tresor (#1431), nicht in die Demo.
                     bankConnections = emptyList(), tanChoice = null, syncSchedule = null,
                     // 4.5b: Offline-Konten gehören zum eigenen Tresor, nicht in die Demo.
@@ -917,6 +949,9 @@ class AppViewModel(
             ownSnapshot = null
             pendingBackgroundLock = false
             backgroundedAtMs = null
+            pendingDocumentExportIds = null
+            pendingDocumentExportSubfolder = null
+            ++documentsGen
             // Die Build-Eigenschaft hängt nicht am Tresor: gesperrt bleibt der Status, sonst
             // zeigen Einstellungen und Bank-Dialog nach dem Sperren eine falsche Warnung.
             _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData, fintsBuiltinAvailable = it.fintsBuiltinAvailable) }
@@ -1115,6 +1150,7 @@ class AppViewModel(
      * (the screen it belonged to is already gone) and must not keep the lock from happening.
      */
     private fun closeOwnVault() {
+        clearDocumentPreviews()
         synchronized(recipientLock) {
             val vault = ownVault
             ownVault = null
@@ -1148,6 +1184,8 @@ class AppViewModel(
         cleared = true
         autoSyncStop()
         pendingExportPassword = null
+        pendingDocumentExportIds = null
+        pendingDocumentExportSubfolder = null
         pendingRestoreFile?.delete()
         pendingRestoreFile = null
         retireTransfer()
@@ -1329,6 +1367,9 @@ class AppViewModel(
      */
     fun loadDocumentBadge() {
         val vault = ownVault
+        // An die Dokument-Generation gebunden: ein Badge-Read, der vor einem Gelesen-Schreiben
+        // startet, darf danach nicht den neueren Zähler aus loadDocuments zurücksetzen.
+        val gen = synchronized(recipientLock) { documentsGen }
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             _state.update { it.copy(unseenDocuments = 0) }
             return
@@ -1342,7 +1383,10 @@ class AppViewModel(
                 return@launch
             }
             synchronized(recipientLock) {
-                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                if (
+                    cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                    documentsGen != gen
+                ) {
                     return@launch
                 }
                 _state.update { it.copy(unseenDocuments = count) }
@@ -1368,6 +1412,7 @@ class AppViewModel(
                     documentsLoading = own,
                     documentsError = null,
                     documents = if (own) it.documents else emptyList(),
+                    documentsFilter = null,
                     unseenDocuments = if (own) it.unseenDocuments else 0,
                     documentAccountIds = if (own) it.documentAccountIds else emptyList(),
                     documentConnectionAccountIds = emptyList(),
@@ -1401,6 +1446,7 @@ class AppViewModel(
                         _state.update {
                             it.copy(
                                 documents = read.documents,
+                                documentsFilter = filter,
                                 unseenDocuments = read.unseen,
                                 documentsLoading = false,
                                 documentsError = null,
@@ -1452,11 +1498,15 @@ class AppViewModel(
      * Nichts wird optimistisch geändert; der Kern ist die Wahrheit. Auch nach einem Fehler wird
      * neu gelesen, weil ein Mehrfachzugriff schon vorher geschriebene Dokumente haben kann.
      */
-    private fun queueDocumentWrite(what: String, write: (OwnVault) -> Unit) {
+    private fun queueDocumentWrite(
+        what: String,
+        reloadOnFailedWrite: Boolean = false,
+        write: (OwnVault) -> Unit,
+    ) {
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) return
         lastWrite = viewModelScope.launch {
-            runWrite(what, vault, write = write)
+            runWrite(what, vault, reloadOnFailedWrite = reloadOnFailedWrite, write = write)
             loadDocuments(documentFilter)
         }
     }
@@ -1464,10 +1514,12 @@ class AppViewModel(
     /**
      * Mehrere Dokumente einzeln ändern: ein Fehler hält die übrigen nicht auf, der erste wird
      * danach gemeldet (wie iOS `changeDocuments`). Der Reload folgt in [queueDocumentWrite].
+     * Ein teilweise fehlgeschlagener Batch kann trotzdem Dokumente geändert haben; deshalb muss
+     * `runWrite` auch im Fehlerfall den Snapshot (und damit `Booking.documentCount`) auffrischen.
      */
     private fun queueDocumentBatch(what: String, docIds: List<Long>, change: (OwnVault, Long) -> Unit) {
         if (docIds.isEmpty()) return
-        queueDocumentWrite(what) { v ->
+        queueDocumentWrite(what, reloadOnFailedWrite = true) { v ->
             var failure: Throwable? = null
             for (id in docIds) {
                 try {
@@ -1560,11 +1612,18 @@ class AppViewModel(
         val targetAccount = accountId ?: documentFilter.accountId
         lastWrite = viewModelScope.launch {
             var summary: String? = null
-            val outcome = runWrite("Beleg ablegen", vault) { v ->
-                val bytes = File(stagedPath).readBytes()
-                summary = v.autoMatchDocumentForAccount(fileName, bytes, null, targetAccount)
+            val outcome = try {
+                runWrite("Beleg ablegen", vault) { v ->
+                    val bytes = File(stagedPath).readBytes()
+                    summary = v.autoMatchDocumentForAccount(fileName, bytes, null, targetAccount)
+                }
+            } finally {
+                // MainActivity hat die Datei übergeben; kein anderer Pfad räumt sie auf.
+                // `NonCancellable`: auch ein Abbruch während des Writes darf die Kopie nicht liegen lassen.
+                withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { File(stagedPath).delete() }
+                }
             }
-            withContext(Dispatchers.IO) { runCatching { File(stagedPath).delete() } }
             if (outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot) {
                 val message = summary?.let { "Beleg zugeordnet: $it" }
                     ?: if (targetAccount != null) {
@@ -1576,6 +1635,30 @@ class AppViewModel(
             }
             loadDocuments(documentFilter)
         }
+    }
+
+    // Der Picker läuft über die Activity, der Auftrag lebt im ViewModel: Rotation während des
+    // Pickers darf Ids und Unterordner nicht verlieren (wie `pendingExportPassword` beim Backup).
+    @MainThread
+    fun beginDocumentExport(ids: List<Long>, subfolder: String?) {
+        pendingDocumentExportIds = ids
+        pendingDocumentExportSubfolder = subfolder
+    }
+
+    /** Konsumiert den ausstehenden Auftrag genau einmal, auch bei abgebrochenem Picker. */
+    @MainThread
+    fun consumeDocumentExportRequest(): Pair<List<Long>, String?>? {
+        val ids = pendingDocumentExportIds ?: return null
+        val subfolder = pendingDocumentExportSubfolder
+        pendingDocumentExportIds = null
+        pendingDocumentExportSubfolder = null
+        return ids to subfolder
+    }
+
+    @MainThread
+    fun cancelDocumentExportRequest() {
+        pendingDocumentExportIds = null
+        pendingDocumentExportSubfolder = null
     }
 
     /**
@@ -1669,18 +1752,45 @@ class AppViewModel(
             return null
         }
         val vault = ownVault
-        if (vault == null || _state.value.vaultState != VaultState.Own) return null
+        // Generation unter demselben Halter wie die Vorschau-Schreibwege und die Bereinigung
+        // erfassen, damit ein nach Sperre/Wechsel endender Lauf keine Datei mehr anlegt.
+        val gen = synchronized(recipientLock) {
+            if (cleared || vault == null || ownVault !== vault ||
+                _state.value.vaultState != VaultState.Own
+            ) {
+                -1
+            } else {
+                documentPreviewDir = File(app.cacheDir, "documents")
+                documentPreviewGen
+            }
+        }
+        if (gen < 0) return null
         val job = viewModelScope.launch {
             val stored = try {
                 withContext(ioDispatcher) {
-                    val bytes = vault.getDocumentBytes(doc.id)
+                    val bytes = vault?.getDocumentBytes(doc.id) ?: return@withContext null
                     if (bytes.isEmpty()) return@withContext null
                     val dir = File(app.cacheDir, "documents").apply { mkdirs() }
                     val rawName = doc.fileName.ifBlank { "beleg-${doc.id}" }
                     val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                    val withExt = if (safeName.substringAfterLast('.', "").isNotBlank()) safeName
-                        else "$safeName.${extensionFor(doc)}"
-                    File(dir, withExt).also { it.writeBytes(bytes) }
+                    val dot = safeName.lastIndexOf('.')
+                    val (stem, ext) = if (dot > 0 && dot < safeName.length - 1) {
+                        safeName.substring(0, dot) to safeName.substring(dot)
+                    } else safeName to ".${extensionFor(doc)}"
+                    // Eindeutiger Name je Anfrage: zwei Belege mit demselben Dateinamen dürfen
+                    // sich nicht gegenseitig überschreiben, sonst liest eine ältere
+                    // FileProvider-URI plötzlich den anderen Beleg.
+                    val withExt = "${stem}-${doc.id}-${UUID.randomUUID()}$ext"
+                    synchronized(recipientLock) {
+                        if (cleared || ownVault !== vault ||
+                            _state.value.vaultState != VaultState.Own ||
+                            documentPreviewGen != gen
+                        ) {
+                            null
+                        } else {
+                            File(dir, withExt).also { it.writeBytes(bytes) }
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1692,6 +1802,16 @@ class AppViewModel(
                 _state.update { it.copy(notice = "Dieses Dokument hat keine gespeicherte Datei.") }
                 return@launch
             }
+            // Nach dem IO-Schreiben kann lock(), ein Tresorwechsel oder onCleared() gelaufen sein:
+            // unmittelbar vor dem Start des Viewers nochmals gegen Handle, Modus und Generation prüfen.
+            val allowed = synchronized(recipientLock) {
+                !cleared && ownVault === vault && _state.value.vaultState == VaultState.Own &&
+                    documentPreviewGen == gen && stored.parentFile == documentPreviewDir
+            }
+            if (!allowed) {
+                runCatching { stored.delete() }
+                return@launch
+            }
             try {
                 val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", stored)
                 val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -1700,6 +1820,7 @@ class AppViewModel(
                 }
                 app.startActivity(intent)
             } catch (e: Exception) {
+                runCatching { stored.delete() }
                 _state.update { it.copy(notice = "Keine App zum Öffnen dieses Dokuments gefunden.") }
                 return@launch
             }
@@ -1707,6 +1828,23 @@ class AppViewModel(
         }
         documentPreviewLoad = job
         return job
+    }
+
+    /**
+     * Entschlüsselte Beleg-Vorschauen gehören nur zum entsperrten eigenen Tresor. Bei Sperre,
+     * Tresorwechsel und Teardown wird die Generation erhöht (laufende Schreibläufe dürfen dann
+     * keine Datei mehr anlegen) und das Verzeichnis geleert. Nicht vor jedem Preview leeren: ein
+     * früherer Viewer kann seine gewährte Datei noch brauchen. Die Löschung läuft synchron und
+     * damit cancel-sicher, auch in [onCleared], wo `viewModelScope` bereits abgebrochen ist.
+     */
+    private fun clearDocumentPreviews() {
+        val dir = synchronized(recipientLock) {
+            ++documentPreviewGen
+            val current = documentPreviewDir
+            documentPreviewDir = null
+            current
+        }
+        if (dir != null) runCatching { dir.listFiles()?.forEach { it.delete() } }
     }
 
     private fun extensionFor(doc: DocumentInfo): String = when {

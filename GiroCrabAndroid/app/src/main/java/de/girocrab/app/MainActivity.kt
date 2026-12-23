@@ -391,18 +391,14 @@ fun GiroCrabRoot(
     }
 
     // 4.1c: SAF-Export für Dokumente. Der Ordner-Picker wählt einen Baum; die Ids und der
-    // Konto-Unterordner stammen aus dem Klick auf „Alle sichtbaren“ bzw. „Auswahl exportieren“.
-    var pendingDocumentExportIds by remember { mutableStateOf<List<Long>?>(null) }
-    var pendingDocumentExportSubfolder by remember { mutableStateOf<String?>(null) }
+    // Konto-Unterordner liegen im ViewModel, damit eine Rotation während des Pickers den
+    // Auftrag nicht verliert.
     val pickDocumentExportTree = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
-        val ids = pendingDocumentExportIds
-        val subfolder = pendingDocumentExportSubfolder
-        pendingDocumentExportIds = null
-        pendingDocumentExportSubfolder = null
-        if (uri != null && ids != null) {
-            vm.exportDocuments(context.applicationContext, uri, ids, subfolder)
+        val request = vm.consumeDocumentExportRequest()
+        if (uri != null && request != null) {
+            vm.exportDocuments(context.applicationContext, uri, request.first, request.second)
         }
     }
 
@@ -621,12 +617,10 @@ fun GiroCrabRoot(
                                 onDeleteDocuments = vm::deleteDocuments,
                                 onExport = { ids, subfolder ->
                                     if (ids.isNotEmpty()) {
-                                        pendingDocumentExportIds = ids
-                                        pendingDocumentExportSubfolder = subfolder
+                                        vm.beginDocumentExport(ids, subfolder)
                                         runCatching { pickDocumentExportTree.launch(null) }
                                             .onFailure {
-                                                pendingDocumentExportIds = null
-                                                pendingDocumentExportSubfolder = null
+                                                vm.cancelDocumentExportRequest()
                                                 vm.setNotice("Keine Ordnerauswahl verfügbar.")
                                             }
                                     }

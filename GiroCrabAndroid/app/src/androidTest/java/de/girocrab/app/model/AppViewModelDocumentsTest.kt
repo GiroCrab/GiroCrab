@@ -78,7 +78,7 @@ class AppViewModelDocumentsTest {
         val deleteCalls = mutableListOf<Long>()
         val autoMatchCalls = mutableListOf<AutoMatchCall>()
         val exportCalls = mutableListOf<ExportCall>()
-        private var stored = VaultSnapshot()
+        @Volatile var snapshotValue: VaultSnapshot = VaultSnapshot()
         private var nextId = 100L
 
         override val accountCount: Int get() = 0
@@ -100,7 +100,7 @@ class AppViewModelDocumentsTest {
         override fun listSettings(): List<CoreSettingEntry> = emptyList()
         override fun listBankConnections(): List<uniffi.girocrab_core.BankConnection> = emptyList()
         override fun seedDemoData(): Int = 0
-        override fun snapshot(): VaultSnapshot = stored
+        override fun snapshot(): VaultSnapshot = snapshotValue
 
         private fun notWired(): Nothing = throw UnsupportedOperationException("not part of this test")
 
@@ -560,5 +560,80 @@ class AppViewModelDocumentsTest {
         assertTrue("die Meldung nennt den Vorgang", state.error?.contains("Belege exportieren") == true)
         assertTrue("die Kernursache steht darin", state.error?.contains("Ziel nicht beschreibbar") == true)
         assertFalse(state.documentsExporting)
+    }
+
+    @Test
+    fun pendingDocumentExportRequestLivesInTheViewModelUntilConsumed() {
+        val vm = AppViewModel()
+        vm.beginDocumentExport(listOf(4L, 5L), "Girokonto")
+        assertEquals(listOf(4L, 5L) to "Girokonto", vm.consumeDocumentExportRequest())
+        assertNull("ein zweites Picker-Result darf nicht erneut exportieren", vm.consumeDocumentExportRequest())
+
+        vm.beginDocumentExport(listOf(7L), null)
+        vm.cancelDocumentExportRequest()
+        assertNull(vm.consumeDocumentExportRequest())
+    }
+
+    @Test
+    fun showDemoClearsTheOwnVaultDocumentStateAndBadge() {
+        val core = object : CoreBridge {
+            override val nativeAvailable: Boolean get() = false
+            override fun openOwnVault(path: String, key: ByteArray): OwnVault? = null
+            override fun demoSnapshot(): VaultSnapshot = VaultSnapshot()
+        }
+        val vm = AppViewModel(core = core)
+        val vault = RecordingVault(
+            docs = listOf(doc(1, "Beleg")),
+            unseen = 4,
+            accountIds = listOf(7L),
+            connectionIds = listOf(7L),
+        )
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        vm.loadDocuments(DocumentFilter())
+        await(vm.documentsLoad)
+        assertEquals(4, vm.state.value.unseenDocuments)
+
+        vm.showDemo()
+        val deadline = System.currentTimeMillis() + 5_000
+        while (vm.state.value.vaultState != VaultState.Demo && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20)
+        }
+        val state = vm.state.value
+        assertEquals(VaultState.Demo, state.vaultState)
+        assertTrue("die eigenen Dokumente verschwinden aus der Demo", state.documents.isEmpty())
+        assertNull(state.documentsFilter)
+        assertEquals("das eigene Ungelesen-Abzeichen darf nicht in der Demo stehen", 0, state.unseenDocuments)
+        assertFalse(state.documentsLoading)
+        assertNull(state.documentsError)
+        assertTrue(state.documentAccountIds.isEmpty())
+        assertTrue(state.documentConnectionAccountIds.isEmpty())
+    }
+
+    @Test
+    fun partialBatchFailureRefreshesTheBookingSnapshotAndKeepsTheError() {
+        val vm = AppViewModel()
+        val vault = RecordingVault(docs = listOf(doc(1, "Beleg")), failDeleteOnId = 1L)
+        vault.snapshotValue = VaultSnapshot(
+            bookings = listOf(
+                Booking(
+                    id = "99",
+                    accountId = "7",
+                    bookingDate = LocalDate.of(2026, 12, 18),
+                    amountCents = -500L,
+                    counterparty = "REWE",
+                    purpose = "Einkauf",
+                    documentCount = 1,
+                ),
+            ),
+        )
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+
+        vm.deleteDocuments(listOf(1L, 2L))
+        await(vm.lastWrite)
+        await(vm.documentsLoad)
+
+        assertEquals("der Snapshot wird trotz des Batch-Fehlers neu gelesen", 1, vm.state.value.data.bookings.size)
+        assertEquals(1, vm.state.value.data.bookings.single().documentCount)
+        assertTrue(vm.state.value.error?.contains("Dokumente löschen") == true)
     }
 }

@@ -39,10 +39,18 @@ fun copyExportedDocumentsToTree(
                     exportMimeType(child.name),
                     child.name,
                 ) ?: throw IOException("Datei „${child.name}“ lässt sich im Ziel nicht anlegen")
-                val output = resolver.openOutputStream(created)
-                    ?: throw IOException("Datei „${child.name}“ lässt sich im Ziel nicht öffnen")
-                output.use { out ->
-                    child.inputStream().use { input -> input.copyTo(out) }
+                // Eine halb geschriebene Zieldatei darf nicht im gewählten Ordner bleiben: ein
+                // erneuter Export erzeugt sonst eine umbenannte Kopie statt eines sauberen Retrys.
+                try {
+                    val output = resolver.openOutputStream(created)
+                        ?: throw IOException("Datei „${child.name}“ lässt sich im Ziel nicht öffnen")
+                    output.use { out ->
+                        child.inputStream().use { input -> input.copyTo(out) }
+                    }
+                } catch (e: Exception) {
+                    runCatching { DocumentsContract.deleteDocument(resolver, created) }
+                        .onFailure { cleanup -> e.addSuppressed(cleanup) }
+                    throw e
                 }
                 copied++
             }

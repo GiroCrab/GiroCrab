@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -18,6 +20,7 @@ import de.girocrab.app.model.Account
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.Booking
+import de.girocrab.app.model.BankConnection
 import de.girocrab.app.model.DocumentFilter
 import de.girocrab.app.model.DocumentInfo
 import de.girocrab.app.model.VaultSnapshot
@@ -46,8 +49,10 @@ class DocumentUiTest {
         bank: Boolean = false,
         seen: Boolean = false,
         linkUrl: String = "",
+        bookingId: Long? = null,
     ) = DocumentInfo(
         id = id,
+        bookingId = bookingId,
         title = title,
         docType = if (bank) "kontoauszug" else "beleg",
         mimeType = if (linkUrl.isBlank()) "application/pdf" else "",
@@ -189,8 +194,8 @@ class DocumentUiTest {
         val state = AppUiState(
             vaultState = VaultState.Own,
             documents = listOf(
-                doc(1L, "Erster Beleg"),
-                doc(2L, "Zweiter Beleg"),
+                doc(1L, "Erster Beleg", bookingId = 99L),
+                doc(2L, "Zweiter Beleg", bookingId = 99L),
                 doc(3L, "Dritter Beleg", seen = true),
             ),
             data = VaultSnapshot(accounts = listOf(account), bookings = listOf(booking)),
@@ -259,6 +264,7 @@ class DocumentUiTest {
                     doc(2L, "Zweiter Beleg"),
                     doc(3L, "Dritter Beleg", seen = true),
                 ),
+                documentsFilter = DocumentFilter(),
             ),
         )
         compose.setContent {
@@ -327,5 +333,122 @@ class DocumentUiTest {
         }
         compose.onNodeWithText("Dokumente").assertExists()
         compose.onNodeWithText("0").assertDoesNotExist()
+    }
+
+    @Test
+    fun privacyModeRedactsDocumentTitlesLabelsAndChoices() {
+        val account = Account(
+            id = "7",
+            groupId = "g1",
+            bankName = "Testbank",
+            name = "Geheimkonto",
+            iban = null,
+            kind = AccountKind.Giro,
+            balanceCents = 0L,
+        )
+        val booking = Booking(
+            id = "99",
+            accountId = "7",
+            bookingDate = LocalDate.of(2026, 12, 18),
+            amountCents = -500L,
+            counterparty = "REWE",
+            purpose = "Einkauf",
+        )
+        val connection = BankConnection(
+            id = 3L,
+            connector = null,
+            connectorLabel = "FinTS",
+            displayName = "Geheime Bank",
+            loginName = "geheim",
+        )
+        compose.setContent {
+            MaterialTheme {
+                DocumentsScreen(
+                    state = AppUiState(
+                        vaultState = VaultState.Own,
+                        privacyMode = true,
+                        documents = listOf(doc(1L, "Geheimer Beleg", bookingId = 99L)),
+                        data = VaultSnapshot(accounts = listOf(account), bookings = listOf(booking)),
+                        bankConnections = listOf(connection),
+                        documentAccountIds = listOf(7L),
+                    ),
+                    onLoad = {},
+                    onMarkSeen = { _, _ -> },
+                    onMarkAllSeen = {},
+                    onOpen = {},
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Geheimer Beleg").assertDoesNotExist()
+        compose.onNodeWithText("REWE · −2,00 EUR").assertDoesNotExist()
+        compose.onNodeWithText("Geheimkonto").assertDoesNotExist()
+        compose.onNodeWithText("Girokonto").assertDoesNotExist()
+        compose.onNodeWithText("Geheime Bank").assertDoesNotExist()
+        compose.onNodeWithText("••••••").assertExists()
+
+        compose.onNodeWithTag("document-select-1").performScrollTo().performClick()
+        compose.onNodeWithTag("document-set-booking").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("REWE").assertDoesNotExist()
+        compose.onNodeWithText("Buchung 1").assertExists()
+    }
+
+    @Test
+    fun exportActionsRequireTheLoadedResultToMatchTheActiveFilter() {
+        val exports = mutableListOf<Pair<List<Long>, String?>>()
+        val account = Account(
+            id = "7",
+            groupId = "g1",
+            bankName = "Testbank",
+            name = "Testkonto",
+            iban = null,
+            kind = AccountKind.Giro,
+            balanceCents = 0L,
+        )
+        val state = mutableStateOf(
+            AppUiState(
+                vaultState = VaultState.Own,
+                documents = listOf(doc(1L, "Erster Beleg", bookingId = 99L)),
+                documentsFilter = DocumentFilter(),
+                data = VaultSnapshot(accounts = listOf(account)),
+                documentAccountIds = listOf(7L),
+            ),
+        )
+        compose.setContent {
+            MaterialTheme {
+                DocumentsScreen(
+                    state = state.value,
+                    onLoad = {},
+                    onMarkSeen = { _, _ -> },
+                    onMarkAllSeen = {},
+                    onOpen = {},
+                    onExport = { ids, subfolder -> exports += ids to subfolder },
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("document-export-visible").assertIsEnabled()
+
+        // Konto B wählen, während der Load noch aussteht / fehlgeschlagen ist:
+        // keine Exportaktion darf A's Dokumente in B's Ordner schreiben.
+        compose.onNodeWithText("Alle Konten").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Testkonto").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("document-export-visible").assertIsNotEnabled()
+        compose.onNodeWithTag("document-select-1").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("document-export-selected").assertIsNotEnabled()
+
+        compose.runOnUiThread {
+            state.value = state.value.copy(documentsFilter = DocumentFilter(accountId = 7L))
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("document-export-visible").assertIsEnabled()
+        compose.onNodeWithTag("document-export-visible").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(1L), exports.last().first)
+        assertEquals("Testkonto", exports.last().second)
     }
 }

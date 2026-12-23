@@ -104,12 +104,20 @@ fun DocumentsScreen(
                 account.id.toLongOrNull() in state.documentAccountIds
         }
     }
+    val privacyMode = state.privacyMode
     val connections = state.bankConnections
     val accountLabel = accounts.firstOrNull { it.id.toLongOrNull() == accountId }?.name ?: "Alle Konten"
     val connectionLabel = connections.firstOrNull { it.id == connectionId }?.let { connectionLabel(it) }
         ?: "Alle Verbindungen"
     // iOS `exportSubfolder`: der Kontoordner nur, wenn die Liste auf ein Konto eingeengt ist.
-    val exportSubfolder = accounts.firstOrNull { it.id.toLongOrNull() == accountId }?.name
+    // Im Datenschutzmodus darf der Kontoname nicht als Zielordner in den SAF-Baum geschrieben werden.
+    val exportSubfolder = if (privacyMode) null else
+        accounts.firstOrNull { it.id.toLongOrNull() == accountId }?.name
+    // 4.1c: Export nur, wenn der geladene Stand zum aktiven Filter passt. Bei laufendem oder
+    // fehlgeschlagenem Load bleibt `documentsFilter` null, damit keine Dokumente aus Konto A
+    // in den Unterordner von Konto B geschrieben werden.
+    val exportEnabled = state.documentsFilter == filter &&
+        !state.documentsLoading && state.documentsError == null && !state.documentsExporting
 
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -149,19 +157,23 @@ fun DocumentsScreen(
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterMenu(
-                label = accountLabel,
+                label = if (privacyMode && accountId != null) "••••" else accountLabel,
                 active = accountId != null,
                 modifier = Modifier.weight(1f),
                 options = listOf<Pair<Long?, String>>(null to "Alle Konten") +
-                    accounts.map { account -> account.id.toLongOrNull() to account.name },
+                    accounts.mapIndexed { index, account ->
+                        account.id.toLongOrNull() to (if (privacyMode) "Konto ${index + 1}" else account.name)
+                    },
                 onSelect = { accountId = it },
             )
             FilterMenu(
-                label = connectionLabel,
+                label = if (privacyMode && connectionId != null) "••••" else connectionLabel,
                 active = connectionId != null,
                 modifier = Modifier.weight(1f),
                 options = listOf<Pair<Long?, String>>(null to "Alle Verbindungen") +
-                    connections.map { connection -> connection.id to connectionLabel(connection) },
+                    connections.mapIndexed { index, connection ->
+                        connection.id to (if (privacyMode) "Zugang ${index + 1}" else connectionLabel(connection))
+                    },
                 onSelect = { connectionId = it },
             )
         }
@@ -192,7 +204,7 @@ fun DocumentsScreen(
         ) {
             TextButton(
                 onClick = { onExport(visible.map { it.id }, exportSubfolder) },
-                enabled = visible.isNotEmpty() && !state.documentsExporting,
+                enabled = exportEnabled && visible.isNotEmpty(),
                 modifier = Modifier.weight(1f).testTag("document-export-visible"),
             ) {
                 Text(
@@ -252,10 +264,12 @@ fun DocumentsScreen(
                                         onSetAccount(selectedIdList, null)
                                     },
                                 )
-                                allAccounts.forEach { account ->
-                                    val target = account.id.toLongOrNull() ?: return@forEach
+                                allAccounts.forEachIndexed { index, account ->
+                                    val target = account.id.toLongOrNull() ?: return@forEachIndexed
                                     DropdownMenuItem(
-                                        text = { Text(account.name) },
+                                        text = {
+                                            Text(if (privacyMode) "Konto ${index + 1}" else account.name)
+                                        },
                                         onClick = {
                                             accountMenuOpen = false
                                             onSetAccount(selectedIdList, target)
@@ -289,7 +303,7 @@ fun DocumentsScreen(
                     ) {
                         TextButton(
                             onClick = { onExport(selectedIdList, exportSubfolder) },
-                            enabled = selectedIdList.isNotEmpty() && !state.documentsExporting,
+                            enabled = exportEnabled && selectedIdList.isNotEmpty(),
                             modifier = Modifier.testTag("document-export-selected"),
                         ) { Text("Auswahl exportieren …") }
                     }
@@ -314,6 +328,7 @@ fun DocumentsScreen(
             DocumentRow(
                 doc = doc,
                 selected = doc.id in selectedIds,
+                privacyMode = privacyMode,
                 onToggleSelect = {
                     selectedIds = if (doc.id in selectedIds) selectedIds - doc.id else selectedIds + doc.id
                 },
@@ -337,7 +352,7 @@ fun DocumentsScreen(
                     if (choices.isEmpty()) {
                         Text("Keine Buchung vorhanden.")
                     }
-                    choices.forEach { (booking, bookingId) ->
+                    choices.forEachIndexed { index, (booking, bookingId) ->
                         TextButton(
                             onClick = {
                                 assigningBooking = false
@@ -346,7 +361,7 @@ fun DocumentsScreen(
                             modifier = Modifier.fillMaxWidth().testTag("document-booking-${booking.id}"),
                         ) {
                             Text(
-                                listOf(
+                                if (privacyMode) "Buchung ${index + 1}" else listOf(
                                     booking.bookingDate.toString(),
                                     booking.counterparty.ifBlank { booking.purpose }.ifBlank { booking.id },
                                 ).joinToString(" · "),
@@ -371,7 +386,7 @@ fun DocumentsScreen(
             text = {
                 Text(
                     if (count == 1) {
-                        "„${deleting.first().title}“ wird unwiderruflich gelöscht."
+                        "„${if (privacyMode) "••••••" else deleting.first().title}“ wird unwiderruflich gelöscht."
                     } else {
                         "$count Belege werden unwiderruflich gelöscht."
                     },
@@ -428,6 +443,7 @@ private fun FilterMenu(
 private fun DocumentRow(
     doc: DocumentInfo,
     selected: Boolean,
+    privacyMode: Boolean,
     onToggleSelect: () -> Unit,
     onMarkSeen: (List<Long>, Boolean) -> Unit,
     onOpen: (DocumentInfo) -> Unit,
@@ -453,7 +469,11 @@ private fun DocumentRow(
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = doc.title.ifBlank { doc.fileName.ifBlank { "Dokument" } },
+                        text = if (privacyMode && (doc.title.isNotBlank() || doc.fileName.isNotBlank())) {
+                            "••••••"
+                        } else {
+                            doc.title.ifBlank { doc.fileName.ifBlank { "Dokument" } }
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.weight(1f),
                         maxLines = 2,
@@ -467,12 +487,15 @@ private fun DocumentRow(
                         )
                     }
                 }
+                // Titel, Konto und Buchungsauswahl sind im Datenschutzmodus sensibel (iOS
+                // `DocumentsUI.swift`: `.sensitive([.personal, .amounts])`) — Buchungsetikett
+                // enthält auch den Betrag und darf nicht erscheinen.
                 val details = listOfNotNull(
                     doc.originLabel,
                     doc.docType.takeIf { it.isNotBlank() },
                     doc.docDate.takeIf { it.isNotBlank() },
-                    doc.accountName.takeIf { it.isNotBlank() },
-                    doc.bookingLabel.takeIf { it.isNotBlank() },
+                    if (privacyMode) null else doc.accountName.takeIf { it.isNotBlank() },
+                    if (privacyMode) null else doc.bookingLabel.takeIf { it.isNotBlank() },
                 ).joinToString(" · ")
                 if (details.isNotBlank()) {
                     Text(details, style = MaterialTheme.typography.bodySmall)
