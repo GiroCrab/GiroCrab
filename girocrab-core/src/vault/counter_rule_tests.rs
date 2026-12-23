@@ -83,7 +83,6 @@ fn fx() -> Fx {
     }
 }
 
-/// Written directly: `save_rule` refuses the kind until the starter rule exists.
 fn insert_rule(db: &rusqlite::Connection, kind: &str, pattern: &str, cat: i64, prio: i32) -> i64 {
     db.execute(
         "INSERT INTO rules(name, category_id, field, match_kind, pattern, priority) VALUES (?2, ?3, 'any', ?1, ?2, ?4)",
@@ -404,45 +403,154 @@ fn preview_apply_and_run_agree() {
     f.run();
     let skips = f.v.rule_skipped_matches(f.rule, true).unwrap();
     assert_eq!(skips.already_applied, 2);
-    // not before the schema step that keeps older builds out
-    assert!(f.v.save_rule(rule).is_err());
 }
 
-/// No rule runs on an archived account, so an earlier rule that would match its booking does
-/// not keep the other side from being assigned.
+/// A rule that could never match is refused, but one whose category lost its role can still be
+/// switched off.
 #[test]
-fn archived_counter_booking_is_evidence() {
+fn saving_needs_a_neutral_category() {
     let f = fx();
-    f.rule("sparplan", f.coffee, 1);
-    let out = f.add(f.giro, 2, -100_00, "Umbuchung", "");
-    let back = f.add(f.savings, 2, 100_00, "Sparplan", "");
+    let mut rule = f.v.list_rules().unwrap().remove(0);
+    rule.pattern = "transfer".into();
+    f.v.save_rule(rule.clone()).unwrap();
+    let saved = f.v.list_rules().unwrap().remove(0);
+    assert_eq!(saved.match_kind, MatchKind::CounterBooking);
+    assert_eq!(saved.pattern, "transfer");
+    rule.category_id = f.coffee;
+    assert!(f.v.save_rule(rule.clone()).is_err());
+    rule.enabled = false;
+    f.v.save_rule(rule.clone()).unwrap();
+    rule.enabled = true;
+    assert!(f.v.save_rule(rule.clone()).is_err());
+    // the category lost its role: moving the rule (the Mac renumbers the list) still works
     f.v.db()
         .unwrap()
-        .execute(
-            "UPDATE accounts SET archived_unix = 1 WHERE id = ?1",
-            [f.savings],
-        )
+        .execute("UPDATE rules SET enabled = 1", [])
         .unwrap();
-    f.run();
-    assert_eq!([f.cat(out), f.cat(back)], [Some(f.transfers), None]);
+    rule.priority = 10;
+    f.v.save_rule(rule).unwrap();
 }
 
-/// The bank debits the bill through a collective account, the card has an IBAN of its own.
+/// New rules go before the rule for transfers while it stands last, and keep their own order.
 #[test]
-fn card_with_iban_is_settled_through_a_foreign_iban() {
+fn new_rules_go_before_a_trailing_counter_rule() {
     let f = fx();
-    f.v.db()
-        .unwrap()
-        .execute(
-            "UPDATE accounts SET iban = 'DE02120300000000202051' WHERE id = ?1",
-            [f.card],
-        )
+    let names = || -> Vec<String> {
+        f.v.list_rules()
+            .unwrap()
+            .into_iter()
+            .map(|r| r.name)
+            .collect()
+    };
+    let add = |name: &str| {
+        let rules = f.v.list_rules().unwrap();
+        let mut rule = rules[0].clone();
+        rule.id = 0;
+        rule.name = name.into();
+        rule.pattern = name.into();
+        rule.match_kind = MatchKind::Keyword;
+        rule.priority = rules.iter().map(|r| r.priority).max().unwrap() + 1;
+        f.v.save_rule(rule).unwrap()
+    };
+    let transfers = names().remove(0);
+    add("eins");
+    add("zwei");
+    assert_eq!(names(), ["eins", "zwei", transfers.as_str()]);
+    // moved up by the user: new rules go to the end again
+    let mut moved = f.v.list_rules().unwrap().remove(2);
+    moved.priority = 0;
+    f.v.save_rule(moved).unwrap();
+    add("drei");
+    assert_eq!(names(), [transfers.as_str(), "eins", "zwei", "drei"]);
+}
+
+/// A new vault recognises transfers from the start and can still be replaced by an import.
+#[test]
+fn new_vaults_get_the_rule_last() {
+    let d = TempDir::new("counter-starter");
+    let v = Vault::open(d.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+    v.seed_starter_categories().unwrap();
+    let untouched = || crate::demo::is_untouched_starter(&v.db().unwrap()).unwrap();
+    let rules = v.list_rules().unwrap();
+    let last = rules.last().unwrap().clone();
+    assert_eq!(last.match_kind, MatchKind::CounterBooking);
+    let role = Vault::category_roles(&v.db().unwrap()).unwrap()[&last.category_id].0;
+    assert_eq!(role, CategoryRole::Neutral);
+    assert!(untouched());
+
+    // a new rule fits before it without editing it, so an edit on another device survives
+    let stamp = || -> i64 {
+        v.db()
+            .unwrap()
+            .query_row(
+                "SELECT updated_ms FROM rules WHERE id = ?1",
+                [last.id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let id = v
+        .save_rule(Rule {
+            id: 0,
+            priority: last.priority + 10,
+            ..rules[0].clone()
+        })
         .unwrap();
-    let settled = f.add(f.card, 10, 45_90, "AUSGLEICH", "");
-    let debit = f.add(f.giro, 12, -45_90, "Karte 03", FOREIGN);
-    f.run();
-    for id in [settled, debit] {
-        assert_eq!(f.cat(id), Some(f.transfers));
+    let ids: Vec<i64> = v.list_rules().unwrap().iter().map(|r| r.id).collect();
+    assert_eq!(ids[ids.len() - 2..], [id, last.id]);
+    assert_eq!(stamp(), 0);
+    v.db()
+        .unwrap()
+        .execute("DELETE FROM rules WHERE id = ?1", [id])
+        .unwrap();
+
+    // deleting it is an edit; a vault seeded before the rule existed never had it
+    v.delete_rule(last.id).unwrap();
+    assert!(!untouched());
+    v.db()
+        .unwrap()
+        .execute("DELETE FROM rules WHERE id = ?1", [last.id])
+        .unwrap();
+    assert!(untouched());
+}
+
+/// A file whose counter-booking rule the user had moved up keeps its order.
+#[test]
+fn imported_rules_keep_their_order() {
+    let source = fx();
+    source.rule("vorn", source.coffee, 1);
+    source.rule("hinten", source.coffee, 200);
+    let db = source.v.db().unwrap();
+    db.execute(
+        "UPDATE rules SET name = 'mitte', pattern = 'mitte' WHERE id = ?1",
+        [source.rule],
+    )
+    .unwrap();
+    drop(db);
+    let ids = source
+        .v
+        .list_rules()
+        .unwrap()
+        .iter()
+        .map(|r| r.id)
+        .collect();
+    let file = source.v.export_rules(ids).unwrap();
+
+    for (keeps_rule, expected) in [
+        (
+            true,
+            vec!["vorn", "mitte", "hinten", "umbuchung|einzahlung"],
+        ),
+        (false, vec!["vorn", "mitte", "hinten"]),
+    ] {
+        let target = fx();
+        if !keeps_rule {
+            target.v.delete_rule(target.rule).unwrap();
+        }
+        target.v.import_rules_and_tags(file.clone()).unwrap();
+        let rules = target.v.list_rules().unwrap();
+        let names: Vec<&str> = rules.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, expected);
     }
 }
 

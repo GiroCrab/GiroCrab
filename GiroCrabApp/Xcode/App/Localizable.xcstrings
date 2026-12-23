@@ -18388,6 +18388,17 @@
         }
       }
     },
+    "Erkennt Umbuchungen an der IBAN eines eigenen Kontos. Ohne IBAN braucht es eine eindeutige Gegenbuchung auf einem eigenen Konto und eines dieser Wörter. Kreditkartenabrechnungen (bis 7 Tage Abstand) und Buchungen von Zahlungsdiensten wie PayPal erkennt sie auch ohne diese Wörter." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recognises transfers by the IBAN of one of your own accounts. Without an IBAN it needs a single matching booking on another of your accounts and one of these words. It also recognises credit card settlements (up to 7 days apart) and bookings of payment services such as PayPal without these words."
+          }
+        }
+      }
+    },
     "Erkennt den Händler einer Buchung aus Gegenseite und Verwendungszweck und zeigt seinen Namen und sein Zeichen. Ausgeschaltet zeigen Buchungen die Gegenseite (ohne Gegenseite den Anfang des Verwendungszwecks), ohne Händlernamen und Logo. Was als Konsum, Investition oder wiederkehrende Zahlung zählt, ändert sich dadurch nicht." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40819,6 +40830,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Transfer detected: transfer between your account and a payment service."
+          }
+        }
+      }
+    },
+    "Umbuchungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfers"
           }
         }
       }

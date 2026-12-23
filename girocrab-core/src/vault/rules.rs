@@ -41,6 +41,45 @@ impl Vault {
         Ok(Self::resolved_set(conn, list, scope)?.split_last())
     }
 
+    /// The counter-booking rule that stands last in `rules`: new rules go before it (#3510), so a
+    /// rule the user adds wins over the starter rule for transfers.
+    pub(crate) fn trailing_counter_rule(rules: &[Rule]) -> Option<i64> {
+        rules
+            .last()
+            .filter(|r| r.match_kind == MatchKind::CounterBooking)
+            .map(|r| r.id)
+    }
+
+    /// Where a new rule meant for the end of the list goes when it has to stay before `trailing`.
+    /// That one moves only when no number is free before it: moving is an edit and would win a
+    /// merge over one made on another device, such as switching the rule off.
+    fn priority_before(conn: &Connection, trailing: i64, priority: i32) -> CoreResult<i32> {
+        let rules = Self::load_rules(conn)?;
+        let Some((last, others)) = rules
+            .split_last()
+            .filter(|(r, _)| r.id == trailing && r.priority <= priority)
+        else {
+            return Ok(priority);
+        };
+        let before = others.last().map_or(0, |r| r.priority);
+        if let Some(free) = [10, 1]
+            .into_iter()
+            .map(|step| before.saturating_add(step))
+            .find(|p| *p < last.priority)
+        {
+            return Ok(free);
+        }
+        conn.execute(
+            "UPDATE rules SET priority = ?2, updated_ms = ?3 WHERE id = ?1",
+            params![
+                last.id,
+                priority.max(last.priority.saturating_add(1)),
+                crate::dates::now_ms()
+            ],
+        )?;
+        Ok(last.priority)
+    }
+
     pub(crate) fn load_rules(conn: &Connection) -> CoreResult<Vec<Rule>> {
         let mut stmt = conn.prepare(&format!(
             "SELECT r.id, r.name, IFNULL(r.category_id, 0), r.field, r.match_kind, r.pattern, r.case_sensitive,
@@ -274,6 +313,16 @@ impl Vault {
 
     /// Creates (id == 0) or updates a rule. Validates the pattern first.
     pub fn save_rule(&self, rule: Rule) -> Result<i64, CoreError> {
+        let trailing = Self::trailing_counter_rule(&Self::load_rules(&*self.db()?)?);
+        self.save_rule_before(rule, trailing)
+    }
+
+    /// `save_rule`; a new rule stays before the rule `trailing` if that one is last.
+    pub(crate) fn save_rule_before(
+        &self,
+        rule: Rule,
+        trailing: Option<i64>,
+    ) -> Result<i64, CoreError> {
         let rule = crate::rules::CompiledRule::compile_supported(rule)?.rule;
         if rule.pattern.trim().is_empty() {
             return Err(CoreError::invalid(tr("Das Suchmuster ist leer.")));
@@ -294,13 +343,31 @@ impl Vault {
             MatchKind::Keyword => "keyword",
             MatchKind::Regex => "regex",
             MatchKind::Expression => "expression",
-            // needs the schema step of the starter rule first (`MatchKind::CounterBooking`)
-            MatchKind::CounterBooking => {
-                return Err(CoreError::invalid(tr(
-                    "Diese Regelart lässt sich noch nicht speichern.",
-                )));
-            }
+            MatchKind::CounterBooking => "counter_booking",
         };
+        // Else it would silently match nothing. One whose category lost the role later can still
+        // be switched off, renamed or moved.
+        if rule.match_kind == MatchKind::CounterBooking
+            && rule.enabled
+            && Self::category_roles(&tx)?
+                .get(&rule.category_id)
+                .map(|r| r.0)
+                != Some(CategoryRole::Neutral)
+            && !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM rules WHERE id = ?1 AND category_id IS ?2
+                                AND match_kind = 'counter_booking' AND enabled = 1)",
+                params![rule.id, category],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Err(CoreError::invalid(tr(
+                "Diese Regel braucht eine Kategorie mit der Rolle Neutral.",
+            )));
+        }
+        let mut rule = rule;
+        if let (0, Some(trailing)) = (rule.id, trailing) {
+            rule.priority = Self::priority_before(&tx, trailing, rule.priority)?;
+        }
         let id = if rule.id == 0 {
             tx.execute(
                 "INSERT INTO rules(name, category_id, field, match_kind, pattern, case_sensitive, min_amount_cents, max_amount_cents, account_id, priority, enabled, updated_ms, tag_uuids)

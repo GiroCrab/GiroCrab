@@ -1103,8 +1103,8 @@ pub enum MatchKind {
     Expression,
     /// Transfers between own accounts (#3510): an own IBAN, or the counter booking on another
     /// own account plus a second piece of evidence. `pattern` holds the transfer words, as
-    /// for `Keyword`. Cannot be saved yet: the starter rule brings the schema step that keeps
-    /// older builds, which would read it as `Keyword`, from merging it.
+    /// for `Keyword`. Builds before schema 81 would read it as `Keyword`; that step keeps them from
+    /// merging it.
     CounterBooking,
 }
 

@@ -192,7 +192,8 @@ Nach einer Änderung lädt GiroCrab die Anzeige neu.
 `rules` braucht keinen Schalter. Jede Regel nennt `id`, `name`, `category_id` (`null`: die Regel vergibt
 nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `counterparty`, `purpose`,
 `booking_text`, `counterparty_iban`), `match_kind` (`keyword` = Wörter getrennt durch `|`, `regex`,
-`expression` = Suchausdruck), `pattern`, `case_sensitive`, `min_amount_cents`, `max_amount_cents`,
+`expression` = Suchausdruck, `counter_booking` = Umbuchungen zwischen eigenen Konten, nur lesbar),
+`pattern`, `case_sensitive`, `min_amount_cents`, `max_amount_cents`,
 `account_ids`, `priority` (kleiner = früher), `enabled`, `match_count` und `tags` (Namen).
 
 - Aufgeführt wird eine Regel, die ein geteiltes Konto erreicht: ohne Kontobeschränkung (`account_ids`
@@ -203,6 +204,11 @@ nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `coun
   nicht geteilt ist (`any` braucht Empfänger und Verwendungszweck, ein Suchausdruck wie die Suche alle vier
   Felder), und wird sonst wie Buchungstexte unkenntlich gemacht. `name` ist oft der Name eines Empfängers
   und wird nur mit Empfänger und Verwendungszweck geteilt, sonst `null`.
+
+- Umbuchungsregeln (`counter_booking`) berücksichtigen alle eigenen Konten, auch nicht geteilte. An
+  Kategorie und `flow` einer geteilten Buchung lässt sich deshalb erkennen, dass es eine Gegenbuchung
+  auf einem eigenen Konto gibt, nicht auf welchem. Eine geänderte Kategorie kann beim nächsten Abruf
+  auch die Zuordnung der Gegenbuchung zurücknehmen.
 
 `create_rule` nur mit „Regeln anlegen erlauben“, sonst `read_only`:
 
@@ -215,8 +221,9 @@ nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `coun
   Zeichen. Ein ungültiges Muster, eine unbekannte Kategorie, ein unbekannter Tag (`tags` nennt
   vorhandene Tags; anders als `set_tags` legt `create_rule` keine an) oder eine Regel ohne Kategorie und
   ohne Tags ergibt `invalid_params`.
-- Die Regel ist eingeschaltet und greift nach allen vorhandenen Regeln, also nie vor einer des Nutzers;
-  sie gilt auch für künftig abgerufene Buchungen.
+- Die Regel ist eingeschaltet und greift nach allen vorhandenen Regeln, also nie vor einer des Nutzers.
+  Nur die Startregel „Umbuchungen erkennen“ bleibt dahinter, solange sie am Ende der Liste steht.
+  Die neue Regel gilt auch für künftig abgerufene Buchungen.
 - `apply`: `none` (Standard) oder `uncategorized`: Die Regel ordnet dann sofort die passenden Buchungen
   ohne Kategorie zu und vergibt ihre Tags, wie „Regeln jetzt anwenden“; gesetzte Kategorien bleiben.
   `changed_transactions` nennt, wie viele Buchungen sich geändert haben.

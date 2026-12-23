@@ -178,7 +178,6 @@ fn match_kind_str(kind: MatchKind) -> &'static str {
         MatchKind::Keyword => "keyword",
         MatchKind::Regex => "regex",
         MatchKind::Expression => "expression",
-        // not read back yet (`match_kind_from`), like `save_rule`
         MatchKind::CounterBooking => "counter_booking",
     }
 }
@@ -188,6 +187,7 @@ fn match_kind_from(s: &str) -> Option<MatchKind> {
         "keyword" => Some(MatchKind::Keyword),
         "regex" => Some(MatchKind::Regex),
         "expression" => Some(MatchKind::Expression),
+        "counter_booking" => Some(MatchKind::CounterBooking),
         _ => None,
     }
 }
@@ -876,7 +876,9 @@ impl Vault {
         let mut known = resolved;
         known.extend(tag_ids.iter().map(|(name, id)| (name.clone(), *id)));
 
-        // Rules: after the existing ones, in the file's order.
+        // Rules: after the existing ones, in the file's order. Only a counter-booking rule that
+        // was last before the import stays last, not one from the file.
+        let trailing = Vault::trailing_counter_rule(&existing);
         for e in chosen {
             let name = rule_name(e);
             let (category_id, field, match_kind, account_ids, missing) =
@@ -920,7 +922,7 @@ impl Vault {
                 match_count: 0,
                 tag_ids: rule_tags,
             };
-            match self.save_rule(rule.clone()) {
+            match self.save_rule_before(rule.clone(), trailing) {
                 Ok(id) => {
                     report.rules_imported += 1;
                     report.rules_imported_lines.push(if missing.is_empty() {
