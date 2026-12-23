@@ -281,6 +281,34 @@ pub(crate) fn visa_retry_bound(value: &str) -> &str {
     visa_cutoff(value.split_once('|').map_or("", |(cutoff, _)| cutoff))
 }
 
+fn visa_choice_matches(
+    db: &Connection,
+    connection_id: i64,
+    instance: Option<&str>,
+) -> CoreResult<bool> {
+    let connector: Option<String> = db
+        .query_row(
+            "SELECT connector FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+            [connection_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if connector.as_deref().and_then(ConnectorKind::from_str) != Some(ConnectorKind::AmazonVisa) {
+        return Ok(false);
+    }
+    Ok(pending_instance(db, connection_id)?.as_deref() == instance)
+}
+
+fn visa_request_matches(
+    db: &Connection,
+    connection_id: i64,
+    request: Option<&str>,
+    instance: Option<&str>,
+) -> CoreResult<bool> {
+    let choice_matches = visa_choice_matches(db, connection_id, instance)?;
+    Ok(choice_matches && pending(db, connection_id)?.as_deref() == request)
+}
+
 /// Remember the earlier of the requested and outstanding bounds before
 /// importing anything. Only a capture covering that bound may retire it.
 /// A newer, different sheet's partial import must not be retired by an
@@ -291,7 +319,14 @@ pub(crate) fn remember_visa_cutoff(
     since: Option<&str>,
     starting_marker: Option<&str>,
     session: &str,
+    choice: (Option<&str>, Option<&str>),
 ) -> CoreResult<Option<String>> {
+    let current = pending(db, connection_id)?;
+    let compatible = current.is_none() || current.as_deref() == choice.0;
+    if !compatible || !visa_choice_matches(db, connection_id, choice.1)? {
+        // A newly saved range (including cancellation) supersedes this sheet.
+        return Ok(None);
+    }
     let requested = visa_cutoff(since.unwrap_or("max"));
     let prior = visa_retry_snapshot(db, connection_id)?;
     let own = prior.is_none()
@@ -322,18 +357,26 @@ pub(crate) fn finish_visa_cutoff(
     receipt: &str,
     request: Option<&str>,
     instance: Option<&str>,
-) -> CoreResult<()> {
-    if visa_retry_snapshot(db, connection_id)?.as_deref() != Some(receipt) {
-        return Ok(());
+) -> CoreResult<bool> {
+    if visa_retry_snapshot(db, connection_id)?.as_deref() != Some(receipt)
+        || !visa_choice_matches(db, connection_id, instance)?
+    {
+        return Ok(false);
     }
-    if let Some(request) = request {
-        finish_visa(db, connection_id, request, instance)?;
+    if let Some(current) = pending(db, connection_id)? {
+        return if Some(current.as_str()) == request {
+            finish_visa(db, connection_id, &current, instance)
+        } else {
+            Ok(false)
+        };
     }
+    // The same choice may already have completed while this sheet was open.
+    // Its generation still agrees; no later selection can be retired here.
     db.execute(
         "DELETE FROM settings WHERE key = ?1 AND value = ?2",
         params![visa_retry_key(connection_id), receipt],
     )?;
-    Ok(())
+    Ok(true)
 }
 
 /// The days the first fetch of an account without bookings reaches back
@@ -363,6 +406,24 @@ pub(crate) fn request_default(db: &Connection, connection_id: i64) -> CoreResult
     request_first_fetch(db, connection_id, None)
 }
 
+/// A deliberate next-fetch selection supersedes its earlier retry obligation.
+/// An empty range is the explicit choice to continue from the newest booking.
+/// Keep the generation even in that case, to reject a stale sheet's writes.
+fn replace_visa_request(db: &Connection, connection_id: i64, range: &str) -> CoreResult<()> {
+    db.execute(
+        "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, 0), (?3, ?4, 0), (?5, '', 0)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, is_secret = excluded.is_secret",
+        params![
+            key(connection_id),
+            range,
+            instance_key(connection_id),
+            uuid::Uuid::new_v4().to_string(),
+            visa_retry_key(connection_id)
+        ],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn request_first_fetch(
     db: &Connection,
     connection_id: i64,
@@ -380,19 +441,7 @@ pub(crate) fn request_first_fetch(
         )
         .optional()?;
     if connector.as_deref().and_then(ConnectorKind::from_str) == Some(ConnectorKind::AmazonVisa) {
-        // One statement, under the vault lock: even saving the same range gets
-        // a new identity, without a schema migration or a changed range format.
-        db.execute(
-            "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, 0), (?3, ?4, 0)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, is_secret = excluded.is_secret",
-            params![
-                key(connection_id),
-                range.setting_value(),
-                instance_key(connection_id),
-                uuid::Uuid::new_v4().to_string()
-            ],
-        )?;
-        Ok(())
+        replace_visa_request(db, connection_id, &range.setting_value())
     } else {
         Vault::set_setting_inner(db, &key(connection_id), &range.setting_value())
     }
@@ -432,21 +481,18 @@ pub(crate) fn finish_visa(
     connection_id: i64,
     value: &str,
     instance: Option<&str>,
-) -> CoreResult<()> {
-    let connector: Option<String> = db
-        .query_row(
-            "SELECT connector FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
-            [connection_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if connector.as_deref().and_then(ConnectorKind::from_str) == Some(ConnectorKind::AmazonVisa)
-        && pending(db, connection_id)?.as_deref() == Some(value)
-        && pending_instance(db, connection_id)?.as_deref() == instance
-    {
-        clear(db, connection_id)?;
+) -> CoreResult<bool> {
+    if !visa_request_matches(db, connection_id, Some(value), instance)? {
+        return Ok(false);
     }
-    Ok(())
+    // Keep the selection generation after completion as well. A sheet that
+    // started before a completed fetch can still pin its own partial cutoff,
+    // but it cannot revive a deliberately replaced or cancelled choice.
+    db.execute(
+        "DELETE FROM settings WHERE key IN (?1, ?2)",
+        params![key(connection_id), visa_retry_key(connection_id)],
+    )?;
+    Ok(true)
 }
 
 /// The connector state a full fetch starts from: a connector that remembers
@@ -474,8 +520,12 @@ pub(crate) fn state_for_full_fetch(state: SecretJson) -> CoreResult<SecretJson> 
 /// Forgets the pending full fetch of a deleted login.
 pub(crate) fn clear(db: &Connection, connection_id: i64) -> CoreResult<()> {
     db.execute(
-        "DELETE FROM settings WHERE key IN (?1, ?2)",
-        params![key(connection_id), instance_key(connection_id)],
+        "DELETE FROM settings WHERE key IN (?1, ?2, ?3)",
+        params![
+            key(connection_id),
+            instance_key(connection_id),
+            visa_retry_key(connection_id)
+        ],
     )?;
     Ok(())
 }
@@ -511,7 +561,17 @@ impl Vault {
     /// account's newest booking.
     pub fn cancel_full_history(&self, connection_id: i64) -> Result<(), CoreError> {
         let db = self.db()?;
-        clear(&db, connection_id)
+        let connector: Option<String> = db
+            .query_row(
+                "SELECT connector FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+                [connection_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match connector.as_deref().and_then(ConnectorKind::from_str) {
+            Some(ConnectorKind::AmazonVisa) => replace_visa_request(&db, connection_id, ""),
+            _ => clear(&db, connection_id),
+        }
     }
 
     /// The period the next full sync of this login reaches back, while that
