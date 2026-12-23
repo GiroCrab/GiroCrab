@@ -910,6 +910,13 @@ Rectangle {
                 Layout.fillWidth: true
             }
 
+            // Order of all four tabs (#3728): header, history, figures, composition, list. The history of the
+            // securities tab sits in SummaryCard; this one stays mounted during snapshot loading/error.
+            CashHistoryCard {
+                visible: !wv.classMode && (wv.scope === "all" || wv.scope === "cash") && (!wv.showMainContent || wv.section("cash")) && wv.cashHistoryAccounts.length > 0
+                Layout.fillWidth: true
+            }
+
             ColumnLayout {
                 visible: wv.showMainContent && !wv.showsDistributions
                 opacity: wv.showSlowLoading && wv.snapshotStale ? 0.75 : 1.0
@@ -917,6 +924,13 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 16
 
+                // the four figures of the securities and Sachwerte tabs: after the history, before the composition
+                DepotMetricGrid {
+                    visible: !wv.isHistorical && wv.sharedHoldingsScope && (wv.classMode || wv.scope === "tangibles" || wv.showSecurities)
+                    Layout.fillWidth: true
+                    wide: wv.wide
+                    tiles: wv.figureTiles
+                }
                 CompositionCard { visible: !wv.sharedHoldingsScope; Layout.fillWidth: true }
                 AssetCompositionCard {
                     visible: wv.sharedHoldingsScope
@@ -930,13 +944,6 @@ Rectangle {
                     displayKey: wv.scope === "securities" ? "wealthSecuritiesCompositionDisplay" : "wealthTangiblesCompositionDisplay"
                     onModeRequested: m => prefs.grouping = m === "position" ? "account" : m
                     onFilterRequested: keys => wv.requestHoldingsFilter(keys)
-                }
-                // the four figures of the securities and Sachwerte tabs: before the classes, the depot list or the table
-                DepotMetricGrid {
-                    visible: !wv.isHistorical && wv.sharedHoldingsScope && (wv.classMode || wv.scope === "tangibles" || wv.showSecurities)
-                    Layout.fillWidth: true
-                    wide: wv.wide
-                    tiles: wv.figureTiles
                 }
 
                 // MARK: grouped by class or instrument
@@ -953,12 +960,6 @@ Rectangle {
                 ClassCards { visible: wv.classMode; Layout.fillWidth: true }
                 // after the classes, where cash and property are listed too
                 IncomeCard { visible: wv.classMode && wv.scope === "all" && !wv.incomeEmpty; Layout.fillWidth: true }
-            }
-
-            // MARK: by account — single persistent CashHistoryCard stays mounted during snapshot loading/error
-            CashHistoryCard {
-                visible: !wv.classMode && (wv.scope === "all" || wv.scope === "cash") && (!wv.showMainContent || wv.section("cash")) && wv.cashHistoryAccounts.length > 0
-                Layout.fillWidth: true
             }
 
             ColumnLayout {
