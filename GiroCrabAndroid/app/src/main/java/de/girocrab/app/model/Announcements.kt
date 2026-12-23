@@ -1,0 +1,275 @@
+package de.girocrab.app.model
+
+import android.content.Context
+import android.content.SharedPreferences
+import java.io.ByteArrayOutputStream
+import javax.net.ssl.HttpsURLConnection
+import java.net.URL
+import java.time.LocalDate
+import java.util.Base64
+import org.json.JSONObject
+
+/**
+ * Signierte Projekt-Mitteilungen (Block 4.8, docs/announcements.md).
+ *
+ * Dieselbe Datei und derselbe Ed25519-Schlüssel wie die Banking-Policy:
+ * `policy/announcements.json` plus `policy/announcements.json.sig`. Die Prüfung läuft über den
+ * Kern (`verify_hybrid_policy_signature`), nicht über eine eigene Krypto-Implementierung.
+ * Nur geprüfte Bytes werden gespeichert oder angezeigt; Abruf höchstens alle sechs Stunden,
+ * ohne Cookies/Cache und nur solange der Schalter in den Einstellungen an ist. Fehler bleiben
+ * still, weil Mitteilungen optional sind.
+ */
+class AnnouncementCenter(
+    private val app: Context,
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val today: () -> LocalDate = { LocalDate.now() },
+    private val appVersion: () -> String = { AnnouncementCenter.versionName(app) },
+    private val httpGet: (String, Int) -> ByteArray? = { url, max -> httpsGet(url, max) },
+) {
+    companion object {
+        /** `AnnouncementCenter.defaultURL`: next to the banking policy, independent of releases. */
+        const val URL = "https://raw.githubusercontent.com/GiroCrab/GiroCrab/main/policy/announcements.json"
+        /** At most one download in this interval (iOS `freshness`). */
+        const val FRESHNESS_MS = 6L * 60L * 60L * 1000L
+        const val MAX_BYTES = 64 * 1024
+        /** `BankingPolicy.publicKeys` (raw 32-byte Ed25519 key, Base64), identical to Linux/Windows. */
+        const val ED25519_PUBLIC_KEY = "sy8puSCv1QXXl0hU5cYaPaaShIltXDIXiKLRXLuNW+A="
+
+        private const val PREFS = "girocrab_announcements"
+
+        private fun versionName(app: Context): String = runCatching {
+            app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
+        }.getOrDefault("")
+    }
+
+    private val prefs: SharedPreferences = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** Sprache, die das System für diese App gewählt hat (unabhängig von der App-Wahl). */
+    val systemLanguage: String
+        get() = app.resources.configuration.locales[0].language.ifBlank { "de" }
+
+    var enabled: Boolean
+        get() = prefs.getBoolean("enabled", true)
+        set(value) {
+            prefs.edit().putBoolean("enabled", value).apply()
+        }
+
+    val dismissed: Set<String>
+        get() = prefs.getStringSet("dismissed", emptySet())?.toSet().orEmpty()
+
+    @Volatile
+    private var feed: Feed? = loadStored()
+
+    /** Die aktuell geltenden, bereits verifizierten Einträge in Dateireihenfolge. */
+    fun visible(language: String): List<Announcement> {
+        if (!enabled) return emptyList()
+        val doc = feed ?: return emptyList()
+        val day = today()
+        return applicableAnnouncements(doc, day, appVersion(), "android").map {
+            it.toAnnouncement(language, day)
+        }
+    }
+
+    fun dismiss(id: String) {
+        prefs.edit().putStringSet("dismissed", (dismissed + id)).apply()
+    }
+
+    /**
+     * Blocking fetch + verification, called off the main thread. Returns true when a document
+     * with a new enough sequence was adopted. Failures are silent.
+     */
+    fun refresh(force: Boolean = false): Boolean {
+        if (!enabled) return false
+        val last = prefs.getLong("lastCheck", 0L)
+        val elapsed = nowMs() - last
+        if (!force && last > 0L && elapsed >= 0L && elapsed < FRESHNESS_MS) return false
+        val json = httpGet(URL, MAX_BYTES) ?: return false
+        val signature = httpGet("$URL.sig", 4096) ?: return false
+        // Record the attempt even when verification fails, so a broken feed is not hammered.
+        prefs.edit().putLong("lastCheck", nowMs()).apply()
+        if (!verifyAnnouncements(json, signature)) return false
+        val parsed = parseAnnouncementFeed(json) ?: return false
+        val current = feed
+        if (current != null && parsed.sequence < current.sequence) return false
+        feed = parsed
+        prefs.edit()
+            .putString("jsonB64", Base64.getEncoder().encodeToString(json))
+            .putString("sigB64", Base64.getEncoder().encodeToString(signature))
+            .putLong("sequence", parsed.sequence)
+            .apply()
+        return true
+    }
+
+    private fun loadStored(): Feed? {
+        val json = prefs.getString("jsonB64", null)
+            ?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() } ?: return null
+        val signature = prefs.getString("sigB64", null)
+            ?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() } ?: return null
+        val storedSeq = prefs.getLong("sequence", -1L)
+        if (storedSeq < 0L || !verifyAnnouncements(json, signature)) return null
+        val parsed = parseAnnouncementFeed(json) ?: return null
+        if (parsed.sequence < storedSeq) return null
+        return parsed
+    }
+}
+
+/** Verified feed document (parsed values only; schema != 1 is rejected before this). */
+data class Feed(val sequence: Long, val entries: List<FeedEntry>)
+
+/** One applicable-able announcement with every language map intact. */
+data class FeedEntry(
+    val id: String,
+    val important: Boolean,
+    val from: LocalDate?,
+    val until: LocalDate?,
+    val distributions: List<String>?,
+    val minVersion: String?,
+    val maxVersion: String?,
+    val titles: Map<String, String>,
+    val summaries: Map<String, String>,
+    val bodies: Map<String, String>,
+    val link: String?,
+) {
+    fun localized(field: Map<String, String>, language: String): String =
+        field[language] ?: field["en"] ?: field.toSortedMap().values.firstOrNull().orEmpty()
+
+    fun toAnnouncement(language: String, today: LocalDate): Announcement = Announcement(
+        id = id,
+        title = localized(titles, language),
+        body = localized(bodies, language).ifBlank { localized(summaries, language) },
+        date = from ?: today,
+        url = link,
+        summary = localized(summaries, language),
+        important = important,
+    )
+}
+
+/** Parses the exact signed bytes; entries without id or title are dropped. */
+fun parseAnnouncementFeed(raw: ByteArray): Feed? = runCatching {
+    val root = JSONObject(String(raw, Charsets.UTF_8))
+    if (root.optInt("schema", -1) != 1) return null
+    val sequence = root.optLong("sequence", 0L)
+    val arr = root.getJSONArray("announcements")
+    val entries = mutableListOf<FeedEntry>()
+    for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        val id = o.optString("id").trim()
+        val titles = textMap(o.optJSONObject("title"))
+        if (id.isEmpty() || titles.isEmpty()) continue
+        entries += FeedEntry(
+            id = id,
+            important = o.optString("severity") == "important",
+            from = dateOrNull(o.optString("from")),
+            until = dateOrNull(o.optString("until")),
+            distributions = o.optJSONArray("distribution")?.let { list ->
+                (0 until list.length()).mapNotNull { j -> list.optString(j).takeIf { it.isNotBlank() } }
+            },
+            minVersion = o.optString("minVersion").takeIf { it.isNotBlank() },
+            maxVersion = o.optString("maxVersion").takeIf { it.isNotBlank() },
+            titles = titles,
+            summaries = textMap(o.optJSONObject("summary")),
+            bodies = textMap(o.optJSONObject("body")),
+            link = o.optString("link").takeIf { it.isNotBlank() }
+                ?.let { runCatching { URL(it) }.getOrNull() }
+                ?.takeIf { it.protocol == "https" }
+                ?.toString(),
+        )
+    }
+    Feed(sequence, entries)
+}.getOrNull()
+
+/** Entries that apply to this build right now, in file order (the first is the banner). */
+fun applicableAnnouncements(
+    feed: Feed,
+    today: LocalDate,
+    version: String,
+    distribution: String,
+): List<FeedEntry> = feed.entries.filter { e ->
+    if (e.from != null && today.isBefore(e.from)) return@filter false
+    if (e.until != null && today.isAfter(e.until)) return@filter false
+    if (e.distributions != null && distribution !in e.distributions) return@filter false
+    if (version.isNotBlank()) {
+        if (e.minVersion != null && compareVersions(version, e.minVersion) < 0) return@filter false
+        if (e.maxVersion != null && compareVersions(version, e.maxVersion) > 0) return@filter false
+    }
+    true
+}
+
+/** Numeric component comparison like Sparkle/iOS `BankingVersion.compare`. */
+fun compareVersions(a: String, b: String): Int {
+    fun parts(s: String): List<Int> =
+        s.trim().trimStart('v', 'V').split('.').map { part ->
+            part.takeWhile { it.isDigit() }.toIntOrNull() ?: 0
+        }
+    val pa = parts(a)
+    val pb = parts(b)
+    for (i in 0 until maxOf(pa.size, pb.size)) {
+        val cmp = pa.getOrElse(i) { 0 }.compareTo(pb.getOrElse(i) { 0 })
+        if (cmp != 0) return cmp
+    }
+    return 0
+}
+
+private fun textMap(obj: JSONObject?): Map<String, String> {
+    if (obj == null) return emptyMap()
+    val out = mutableMapOf<String, String>()
+    val keys = obj.keys()
+    while (keys.hasNext()) {
+        val key = keys.next()
+        val value = obj.optString(key)
+        if (value.isNotBlank()) out[key] = value
+    }
+    return out
+}
+
+private fun dateOrNull(value: String): LocalDate? =
+    value.takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+
+/**
+ * Signature check through the core's UniFFI export (`verify_hybrid_policy_signature`). Without
+ * the native library nothing is trusted: an unverified announcement is never shown.
+ */
+fun verifyAnnouncements(payload: ByteArray, signature: ByteArray): Boolean = runCatching {
+    val bindings = Class.forName("uniffi.girocrab_core.Girocrab_coreKt")
+    val method = bindings.getMethod(
+        "verifyHybridPolicySignature",
+        ByteArray::class.java,
+        ByteArray::class.java,
+        List::class.java,
+        ByteArray::class.java,
+        List::class.java,
+    )
+    val edKeys = listOf(AnnouncementCenter.ED25519_PUBLIC_KEY)
+    val pqKeys = emptyList<String>()
+    val result = method.invoke(null, payload, signature, edKeys, null, pqKeys) as? Boolean
+    result ?: false
+}.getOrDefault(false)
+
+/** Plain HTTPS GET without cookies, cache or identifier fields. */
+private fun httpsGet(url: String, maxBytes: Int): ByteArray? = runCatching {
+    val parsed = URL(url)
+    require(parsed.protocol == "https")
+    val connection = parsed.openConnection() as HttpsURLConnection
+    try {
+        connection.connectTimeout = 10_000
+        connection.readTimeout = 10_000
+        connection.useCaches = false
+        connection.instanceFollowRedirects = false
+        connection.setRequestProperty("Accept", "application/octet-stream")
+        connection.inputStream.use { input ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(8 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) error("response too large")
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        }
+    } finally {
+        connection.disconnect()
+    }
+}.getOrNull()

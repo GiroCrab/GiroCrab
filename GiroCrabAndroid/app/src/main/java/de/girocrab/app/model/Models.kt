@@ -818,6 +818,8 @@ data class Announcement(
     val body: String,
     val date: LocalDate,
     val url: String? = null,
+    val summary: String = "",
+    val important: Boolean = false,
 )
 
 /** What the booking list / dashboard is scoped to (sidebar selection). */
@@ -899,5 +901,4 @@ data class VaultSnapshot(
     val holdings: List<Holding> = emptyList(),
     val loans: List<ManualLoan> = emptyList(),
     val assets: List<TangibleAsset> = emptyList(),
-    val announcements: List<Announcement> = emptyList(),
 )

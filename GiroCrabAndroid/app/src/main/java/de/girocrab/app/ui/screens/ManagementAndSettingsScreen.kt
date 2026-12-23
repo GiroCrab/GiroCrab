@@ -36,6 +36,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -60,6 +61,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -97,6 +99,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.Announcement
 import de.girocrab.app.model.AppViewModel
+import de.girocrab.app.model.LanguageChoice
+import de.girocrab.app.model.MergeUiState
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.BankConnection
 import de.girocrab.app.model.TanChoice
@@ -856,28 +860,151 @@ fun CategoryManagerDialog(
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Announcements come from the signed `policy/announcements.json`. [announcements] must already
- * be signature-verified by the caller; unverified content is never passed in.
+ * One quiet banner for the first verified announcement the user has not dismissed yet.
+ * Everything shown here was signature-verified by [de.girocrab.app.model.AnnouncementCenter];
+ * unverified content is never passed in.
  */
 @Composable
-fun AnnouncementsBanner(announcements: List<Announcement>, modifier: Modifier = Modifier) {
-    var open by remember { mutableStateOf<Announcement?>(null) }
-    val latest = announcements.maxByOrNull { it.date } ?: return
+fun AnnouncementsBanner(
+    announcements: List<Announcement>,
+    dismissedIds: Set<String>,
+    onDismiss: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val a = announcements.firstOrNull { it.id !in dismissedIds } ?: return
+    val context = LocalContext.current
+    var open by remember(a.id) { mutableStateOf(false) }
     Card(
-        modifier.fillMaxWidth().clickable { open = latest },
+        modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
     ) {
-        Column(Modifier.padding(12.dp)) {
-            Text(latest.title, style = MaterialTheme.typography.titleSmall)
-            Text(latest.date.format(DateTimeFormatter.ISO_LOCAL_DATE), style = MaterialTheme.typography.bodySmall)
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                Modifier.weight(1f).clickable { open = true }.padding(end = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(a.title, style = MaterialTheme.typography.titleSmall)
+                val text = a.summary.ifBlank { a.body }
+                if (text.isNotBlank()) {
+                    Text(text, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            IconButton(onClick = { onDismiss(a.id) }) {
+                Icon(Icons.Default.Close, contentDescription = "Mitteilung ausblenden")
+            }
         }
     }
-    open?.let { a ->
+    if (open) {
         AlertDialog(
-            onDismissRequest = { open = null },
+            onDismissRequest = { open = false },
             title = { Text(a.title) },
-            text = { Text(a.body) },
-            confirmButton = { TextButton(onClick = { open = null }) { Text("Schließen") } },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val body = a.body.ifBlank { a.summary }
+                    if (body.isNotBlank()) Text(body)
+                    a.url?.let { url ->
+                        TextButton(onClick = {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        }) { Text("Mehr erfahren") }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { open = false }) { Text("OK") } },
+        )
+    }
+}
+
+/**
+ * Block 4.8: Bestätigung, Schlüsselabfrage und Ergebnis des Zusammenführens eines anderen
+ * Tresors. Der ViewModel-Zustand trägt die Zwischenkopie; Abbrechen verwirft sie.
+ */
+@Composable
+fun MergeVaultDialogs(
+    state: MergeUiState,
+    onConfirm: () -> Unit,
+    onSubmitKey: (String) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val error = state.error
+    val fileName = state.fileName
+    if (!state.keyNeeded && state.result != null) {
+        AlertDialog(
+            onDismissRequest = onCancel,
+            title = { Text("Zusammengeführt") },
+            text = { Text(state.result) },
+            confirmButton = { TextButton(onClick = onCancel) { Text("OK") } },
+        )
+        return
+    }
+    if (state.keyNeeded) {
+        var key by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = onCancel,
+            title = { Text("Schlüssel des anderen Tresors") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "„${fileName.orEmpty()}\" wurde mit einem anderen Geräteschlüssel verschlüsselt. " +
+                            "Gib den Base64-Schlüssel dieses Geräts ein.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = key,
+                        onValueChange = { key = it },
+                        label = { Text("Base64-Schlüssel") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (error != null) {
+                        Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { onSubmitKey(key) }, enabled = key.isNotBlank() && !state.busy) {
+                    Text("Zusammenführen")
+                }
+            },
+            dismissButton = { TextButton(onClick = onCancel, enabled = !state.busy) { Text("Abbrechen") } },
+        )
+        return
+    }
+    if (!state.keyNeeded && fileName != null) {
+        AlertDialog(
+            onDismissRequest = onCancel,
+            title = { Text("Tresor zusammenführen?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "„$fileName\" wird in diesen Tresor übernommen. Fehlende Konten, Buchungen und " +
+                            "Regeln werden ergänzt; nichts wird gelöscht.",
+                    )
+                    if (state.busy) {
+                        Text("Zusammenführen läuft …", style = MaterialTheme.typography.bodySmall)
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    if (error != null) {
+                        Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = onConfirm, enabled = !state.busy) { Text("Zusammenführen") }
+            },
+            dismissButton = { TextButton(onClick = onCancel, enabled = !state.busy) { Text("Abbrechen") } },
+        )
+        return
+    }
+    if (error != null && fileName == null && state.result == null) {
+        AlertDialog(
+            onDismissRequest = onCancel,
+            title = { Text("Zusammenführen") },
+            text = { Text(error) },
+            confirmButton = { TextButton(onClick = onCancel) { Text("OK") } },
         )
     }
 }
@@ -1036,6 +1163,8 @@ fun SettingsScreen(
     onExportBackup: (String) -> Unit,
     onRestoreBackup: () -> Unit,
     onImportFile: () -> Unit = {},
+    /** Block 4.8: weitere Tresordatei wählen und zusammenführen (iOS `SyncFolder.merge`). */
+    onMergeVault: () -> Unit = {},
     onOpenRules: () -> Unit,
     onOpenTags: () -> Unit,
     onOpenCategories: () -> Unit,
@@ -1071,14 +1200,15 @@ fun SettingsScreen(
     onLoadMerchants: () -> Unit = {},
     onToggleMerchant: (Boolean) -> Unit = {},
     onToggleBuiltinMerchant: (String, Boolean) -> Unit = { _, _ -> },
-    verifiedAnnouncements: List<Announcement> = state.data.announcements,
+    verifiedAnnouncements: List<Announcement> = state.announcements,
+    announcementsEnabled: Boolean = state.announcementsEnabled,
+    onToggleAnnouncements: (Boolean) -> Unit = {},
+    onDismissAnnouncement: (String) -> Unit = {},
     /** True while the core writes or reads a backup; the section shows it instead of a progress lie. */
     backupBusy: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        AnnouncementsBanner(verifiedAnnouncements)
-
         // Händlerliste beim Öffnen des Tabs und nach einem Tresorwechsel aus dem Kern lesen —
         // auch wenn der Tab über eine Rotation hinweg offen bleibt.
         LaunchedEffect(settingsTab, state.vaultState) {
@@ -1110,12 +1240,36 @@ fun SettingsScreen(
             SettingsSection("Allgemein") {
                 Text("Sprache", style = MaterialTheme.typography.labelMedium)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf("de" to "Deutsch", "en" to "English").forEachIndexed { i, (code, label) ->
+                    val labels = mapOf(
+                        LanguageChoice.SYSTEM to "System",
+                        LanguageChoice.GERMAN to "Deutsch",
+                        LanguageChoice.ENGLISH to "English",
+                    )
+                    LanguageChoice.CHOICES.forEachIndexed { i, code ->
                         SegmentedButton(
                             selected = state.language == code, onClick = { onLanguage(code) },
-                            shape = SegmentedButtonDefaults.itemShape(i, 2),
-                        ) { Text(label) }
+                            shape = SegmentedButtonDefaults.itemShape(i, LanguageChoice.CHOICES.size),
+                        ) { Text(labels[code] ?: code, maxLines = 1) }
                     }
+                }
+                Text(
+                    "Die Wahl wird gespeichert und sofort auf die App angewandt; „System\" folgt Android.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Mitteilungen")
+                        Text(
+                            "Signierte Projektneuigkeiten prüfen und als Banner zeigen. Abschalten stoppt " +
+                                "die Abfrage; Sicherheitssperren bleiben unabhängig davon.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Switch(checked = announcementsEnabled, onCheckedChange = onToggleAnnouncements)
                 }
             }
             SettingsSection("Verwalten") {
@@ -1130,6 +1284,24 @@ fun SettingsScreen(
                     supportingContent = { Text("Abrufe, Fehler und bereinigte Meldungen aus diesem Tresor.") },
                     modifier = Modifier.clickable(onClick = onOpenSyncLog),
                 )
+            }
+            if (verifiedAnnouncements.isNotEmpty()) {
+                SettingsSection("Mitteilungen") {
+                    verifiedAnnouncements.forEach { a ->
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .semantics(mergeDescendants = true) {}
+                                .padding(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(a.title, style = MaterialTheme.typography.titleSmall)
+                            val text = a.body.ifBlank { a.summary }
+                            if (text.isNotBlank()) {
+                                Text(text, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
             }
             }
             1 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1435,6 +1607,22 @@ fun SettingsScreen(
                 }
                 if (backupBusy) Text("Sicherung läuft …", style = MaterialTheme.typography.bodySmall)
                 Text("Hinweis: Beim Wiederherstellen auf einem neuen Gerät werden Geräteeinstellungen (Privatsphäre, FinTS-ID, Sync-Ordner) nicht übernommen und müssen neu gesetzt werden.", style = MaterialTheme.typography.bodySmall)
+                if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
+            }
+            SettingsSection("Tresor zusammenführen") {
+                Text(
+                    "Fehlende Konten, Buchungen, Regeln und Kategorien aus einer anderen Tresordatei " +
+                        "übernehmen (z. B. dem Sync-Ordner eines zweiten Geräts). Nichts wird gelöscht; " +
+                        "vorhandene Buchungen behalten den neueren Stand.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedButton(
+                    onClick = onMergeVault,
+                    enabled = !state.demoActive && !backupBusy,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Tresordatei auswählen")
+                }
                 if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
             }
             SettingsSection("Buchungen aus Datei importieren") {

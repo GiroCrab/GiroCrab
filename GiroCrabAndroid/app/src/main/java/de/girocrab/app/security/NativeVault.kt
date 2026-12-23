@@ -71,6 +71,7 @@ import uniffi.girocrab_core.SyncStep as CoreSyncStep
 import uniffi.girocrab_core.SyncSummary as CoreSyncSummary
 import uniffi.girocrab_core.MerchantHistory as CoreMerchantHistory
 import uniffi.girocrab_core.MerchantStats as CoreMerchantStats
+import uniffi.girocrab_core.MergeStats as CoreMergeStatsRecord
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -148,6 +149,18 @@ data class CoreFileImportResult(
     val balanceCents: Long,
 )
 
+/** Was ein Zusammenführen eines anderen Tresors ergänzt oder aktualisiert hat (`MergeStats`). */
+data class CoreMergeStats(
+    val accountsAdded: Int = 0,
+    val categoriesAdded: Int = 0,
+    val rulesAdded: Int = 0,
+    val bookingsAdded: Int = 0,
+    val bookingsUpdated: Int = 0,
+    val groupsUpdated: Int = 0,
+    val documentsUpdated: Int = 0,
+    val changes: Long = 0,
+)
+
 interface OwnVault : AutoCloseable {
     /**
      * Kategorie für eine Splitbuchung setzen und die Teile in einem Schritt entfernen (#1662,
@@ -177,6 +190,20 @@ interface OwnVault : AutoCloseable {
 
     /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
     fun restoreBackup(backupPath: String, password: String)
+
+    /**
+     * Merges another device's sync snapshot that uses this vault's own key
+     * (`Vault::merge_peer_snapshot`). Returns what was added or updated.
+     */
+    fun mergePeerSnapshot(otherPath: String): CoreMergeStats =
+        throw UnsupportedOperationException("mergePeerSnapshot läuft hier nicht über den Kern")
+
+    /**
+     * Merges another vault file that may use a different key (`Vault::merge_other_vault`).
+     * [key] is the other vault's raw 32-byte master key.
+     */
+    fun mergeOtherVault(otherPath: String, key: ByteArray): CoreMergeStats =
+        throw UnsupportedOperationException("mergeOtherVault läuft hier nicht über den Kern")
 
     /** Trockenlauf für den Buchungsimport aus Datei (CSV/XML/CAMT/MT940). */
     fun previewFileImport(
@@ -844,6 +871,27 @@ class NativeVaultOpener {
 
         override fun restoreBackup(backupPath: String, password: String) {
             callWith("restoreBackup", backupPath, password)
+        }
+
+        override fun mergePeerSnapshot(otherPath: String): CoreMergeStats =
+            mergeStats(callWith("mergePeerSnapshot", otherPath))
+
+        override fun mergeOtherVault(otherPath: String, key: ByteArray): CoreMergeStats =
+            mergeStats(callWith("mergeOtherVault", otherPath, key))
+
+        private fun mergeStats(raw: Any?): CoreMergeStats {
+            val record = raw as? CoreMergeStatsRecord
+                ?: throw IllegalStateException("merge did not return stats")
+            return CoreMergeStats(
+                accountsAdded = record.accountsAdded.toInt(),
+                categoriesAdded = record.categoriesAdded.toInt(),
+                rulesAdded = record.rulesAdded.toInt(),
+                bookingsAdded = record.bookingsAdded.toInt(),
+                bookingsUpdated = record.bookingsUpdated.toInt(),
+                groupsUpdated = record.groupsUpdated.toInt(),
+                documentsUpdated = record.documentsUpdated.toInt(),
+                changes = record.changes.toLong(),
+            )
         }
 
         override fun setSetting(key: String, value: String) {

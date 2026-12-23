@@ -9,6 +9,8 @@ import androidx.lifecycle.viewModelScope
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.CoreBuiltinMerchant
 import de.girocrab.app.security.CoreFileImportPreview
+import de.girocrab.app.security.CoreMergeStats
+import de.girocrab.app.security.NativeVaultOpener
 import de.girocrab.app.security.CoreRecurringSeries
 import de.girocrab.app.security.CoreTagTotal
 import de.girocrab.app.security.ChallengeKind
@@ -32,6 +34,7 @@ import de.girocrab.app.ui.screens.resolveInitialImportTarget
 import de.girocrab.app.ui.screens.validateFileImportSize
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.Base64
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -118,6 +121,10 @@ data class AppUiState(
      */
     val undoCheckedIds: List<String> = emptyList(),
     val language: String = "de",
+    /** Signierte, geprüfte Projekt-Mitteilungen, die für diesen Bau gerade gelten. */
+    val announcements: List<Announcement> = emptyList(),
+    val announcementsEnabled: Boolean = true,
+    val dismissedAnnouncementIds: Set<String> = emptySet(),
     /** #789: false = GiroCrab's built-in FinTS registration (no product ID asked). */
     val useOwnFintsId: Boolean = false,
     /**
@@ -321,6 +328,35 @@ data class FileImportUiState(
     val error: String? = null,
 )
 
+/**
+ * Zustand von „Tresor zusammenführen\" (Block 4.8, iOS `SyncFolder.merge`):
+ * Datei gewählt → Bestätigung → ggf. Schlüssel des anderen Tresors → Ergebnis/Fehler.
+ */
+data class MergeUiState(
+    val busy: Boolean = false,
+    /** Anzeigename der gewählten Datei; null = noch nichts gewählt/abgebrochen. */
+    val fileName: String? = null,
+    /** Die Datei öffnet ein anderer Schlüssel; der Dialog fragt ihn ab. */
+    val keyNeeded: Boolean = false,
+    val error: String? = null,
+    /** Kurzbericht nach erfolgreichem Zusammenführen. */
+    val result: String? = null,
+)
+
+/** Kurzbericht der Kernstatistik (`MergeStats`), sichtbar nach dem Zusammenführen. */
+fun formatMergeStats(stats: CoreMergeStats): String {
+    fun plural(n: Int, one: String, many: String) = "$n ${if (n == 1) one else many}"
+    val parts = buildList {
+        if (stats.accountsAdded > 0) add(plural(stats.accountsAdded, "Konto", "Konten") + " ergänzt")
+        if (stats.categoriesAdded > 0) add(plural(stats.categoriesAdded, "Kategorie", "Kategorien") + " ergänzt")
+        if (stats.rulesAdded > 0) add(plural(stats.rulesAdded, "Regel", "Regeln") + " ergänzt")
+        if (stats.bookingsAdded > 0) add(plural(stats.bookingsAdded, "Buchung", "Buchungen") + " ergänzt")
+        if (stats.bookingsUpdated > 0) add(plural(stats.bookingsUpdated, "Buchung", "Buchungen") + " aktualisiert")
+    }
+    if (parts.isEmpty()) return "Zusammengeführt — keine Änderungen."
+    return "Zusammengeführt: " + parts.joinToString(", ") + "."
+}
+
 /** Zugangsarten, die der Kern unter einem gemeinsamen Schlüssel führt (siehe [AppViewModel.addBankConnection]). */
 private val SHARED_KEY_CONNECTORS = setOf(ConnectorKind.FinTS, ConnectorKind.EnableBanking)
 
@@ -333,8 +369,12 @@ class AppViewModel(
      * launch starts on the biometric lock screen instead of loading the demo app.
      */
     private val hasLocalVault: Boolean = false,
+    /** Gespeicherte Sprachwahl (`system`, `de`, `en`), aus den Geräte-Einstellungen der Activity. */
+    initialLanguage: String = "de",
+    /** Signierte Projekt-Mitteilungen; null in Tests, die keine Ablage/Netz brauchen. */
+    private val announcementCenter: AnnouncementCenter? = null,
 ) : ViewModel() {
-    private val _state = MutableStateFlow(AppUiState())
+    private val _state = MutableStateFlow(AppUiState(language = LanguageChoice.normalize(initialLanguage)))
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
     private val _backup = MutableStateFlow(BackupUiState())
@@ -343,6 +383,9 @@ class AppViewModel(
     private val _fileImport = MutableStateFlow(FileImportUiState())
     val fileImport: StateFlow<FileImportUiState> = _fileImport.asStateFlow()
 
+    private val _merge = MutableStateFlow(MergeUiState())
+    val merge: StateFlow<MergeUiState> = _merge.asStateFlow()
+
     private var pendingFileImportBytes: ByteArray? = null
     private var fileImportJob: Job? = null
 
@@ -350,6 +393,13 @@ class AppViewModel(
     private var pendingExportPassword: String? = null
     private var awaitingRestoreDocument = false
     private var pendingRestoreFile: File? = null
+
+    /** Zwischenkopie der ausgewählten Tresordatei; der Kern migriert sie beim Öffnen in place. */
+    private var pendingMergeFile: File? = null
+    private var awaitingMergeDocument = false
+    /** Der laufende Zusammenführen-Lauf; Tests warten darauf statt zu schlafen. */
+    var mergeJob: Job? = null
+        private set
 
     /** The demo load in flight; tests wait for it instead of guessing at timing. */
     var demoLoad: Job? = null
@@ -457,7 +507,10 @@ class AppViewModel(
      */
     private val writeLock = Mutex()
 
-    init { bootstrap() }
+    init {
+        bootstrap()
+        startAnnouncements()
+    }
 
     // ---- Vault lifecycle ----
 
@@ -982,7 +1035,16 @@ class AppViewModel(
             ++selectionKpiGen
             // Die Build-Eigenschaft hängt nicht am Tresor: gesperrt bleibt der Status, sonst
             // zeigen Einstellungen und Bank-Dialog nach dem Sperren eine falsche Warnung.
-            _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData, fintsBuiltinAvailable = it.fintsBuiltinAvailable, selectedBookingIds = emptySet()) }
+            _state.update { AppUiState(
+                privacyMode = it.privacyMode,
+                vaultMayHoldRealData = it.vaultMayHoldRealData,
+                fintsBuiltinAvailable = it.fintsBuiltinAvailable,
+                selectedBookingIds = emptySet(),
+                language = it.language,
+                announcements = it.announcements,
+                announcementsEnabled = it.announcementsEnabled,
+                dismissedAnnouncementIds = it.dismissedAnnouncementIds,
+            ) }
         }
     }
 
@@ -1131,6 +1193,184 @@ class AppViewModel(
     }
 
     fun clearBackupProblem() = _backup.update { it.copy(problem = null) }
+
+    // ---- Weiteren Tresor zusammenführen (Block 4.8, iOS SyncFolder.merge) ----
+
+    /** Aktiviert die Dateiauswahl (SAF) für eine andere Tresordatei. */
+    @MainThread
+    fun prepareMerge(): Boolean {
+        if (_merge.value.busy) {
+            _merge.value = MergeUiState(error = "Es läuft bereits ein Zusammenführen.")
+            return false
+        }
+        if (_state.value.vaultState != VaultState.Own || ownVault == null) {
+            _merge.value = MergeUiState(error = "Kein Tresor geöffnet — Zusammenführen nicht möglich.")
+            return false
+        }
+        pendingMergeFile?.delete()
+        pendingMergeFile = null
+        awaitingMergeDocument = true
+        _merge.value = MergeUiState(busy = true)
+        return true
+    }
+
+    @MainThread
+    fun mergePickerUnavailable() {
+        awaitingMergeDocument = false
+        _merge.value = MergeUiState(error = "Die Dateiauswahl ist nicht verfügbar.")
+    }
+
+    /**
+     * Kopiert die gewählte Datei in den privaten Zwischenspeicher: der Kern öffnet und migriert
+     * sie beim Zusammenführen in place, die SAF-Quelle darf er nicht schreiben. Danach steht die
+     * Bestätigung an ([MergeUiState.fileName]); erst [confirmMerge] schreibt in den eigenen Tresor.
+     */
+    @MainThread
+    fun stageMergeDocument(uri: Uri?, app: Context): Job? {
+        if (!awaitingMergeDocument) return null
+        awaitingMergeDocument = false
+        if (uri == null) {
+            _merge.value = MergeUiState()
+            return null
+        }
+        return viewModelScope.launch {
+            var staged: File? = null
+            try {
+                val name = withContext(ioDispatcher) {
+                    val file = File.createTempFile("girocrab-merge-", ".girocrab", app.cacheDir)
+                    staged = file
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        file.outputStream().use { input.copyTo(it) }
+                    } ?: error("Quelldatei lässt sich nicht öffnen")
+                    require(file.length() > 0L) { "Die gewählte Datei ist leer" }
+                    restoreDisplayName(app, uri)
+                }
+                if (cleared) {
+                    staged?.delete()
+                    return@launch
+                }
+                pendingMergeFile?.delete()
+                pendingMergeFile = staged
+                _merge.value = MergeUiState(fileName = name)
+            } catch (e: CancellationException) {
+                staged?.delete()
+                throw e
+            } catch (e: Exception) {
+                staged?.delete()
+                _merge.value = MergeUiState(
+                    error = "Datei nicht gelesen (${e.javaClass.simpleName}: ${e.message}).",
+                )
+            }
+        }
+    }
+
+    /** Bestätigt das Zusammenführen mit dem eigenen Schlüssel; bei fremdem Schlüssel fragt der Dialog. */
+    fun confirmMerge() = runMerge(remoteKey = null)
+
+    /**
+     * Zweiter Versuch mit dem Base64-Schlüssel des anderen Geräts (wie iOS `remoteKey`).
+     * Der Schlüssel bleibt nur im Aufruf; der Puffer wird danach genullt.
+     */
+    fun submitMergeKey(keyBase64: String) {
+        val key = try {
+            Base64.getDecoder().decode(keyBase64.trim())
+        } catch (_: IllegalArgumentException) {
+            _merge.update { it.copy(error = "Der Schlüssel ist kein gültiger Base64-Text.") }
+            return
+        }
+        if (key.size != NativeVaultOpener.MASTER_KEY_BYTES) {
+            key.fill(0)
+            _merge.update { it.copy(error = "Der Schlüssel muss 32 Byte lang sein.") }
+            return
+        }
+        runMerge(key)
+    }
+
+    private fun runMerge(remoteKey: ByteArray?) {
+        val staged = pendingMergeFile
+        if (staged == null) {
+            remoteKey?.fill(0)
+            return
+        }
+        if (_merge.value.busy) {
+            remoteKey?.fill(0)
+            return
+        }
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            remoteKey?.fill(0)
+            _merge.update { it.copy(error = "Kein Tresor geöffnet — Zusammenführen nicht möglich.") }
+            return
+        }
+        _merge.update { it.copy(busy = true, error = null, keyNeeded = false) }
+        mergeJob = viewModelScope.launch {
+            try {
+                writeLock.withLock {
+                    var committed = false
+                    try {
+                        val stats = withContext(ioDispatcher) {
+                            if (remoteKey == null) vault.mergePeerSnapshot(staged.path)
+                            else vault.mergeOtherVault(staged.path, remoteKey)
+                        }
+                        committed = true
+                        val snapshot = withContext(ioDispatcher) { vault.snapshot() }
+                        if (!isCurrent(vault) || _state.value.vaultState != VaultState.Own) return@withLock
+                        // Same handle: adoptOwn re-reads settings/banks and resets the view state
+                        // to the merged content without closing the vault.
+                        adoptOwn(snapshot, vault)
+                        pendingMergeFile = null
+                        staged.delete()
+                        _merge.value = MergeUiState(result = formatMergeStats(stats))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: CoreException.WrongKey) {
+                        if (!isCurrent(vault)) return@withLock
+                        _merge.update {
+                            it.copy(
+                                busy = false,
+                                keyNeeded = true,
+                                error = if (remoteKey == null) {
+                                    "Die Datei lässt sich mit dem Schlüssel dieses Geräts nicht öffnen. " +
+                                        "Bitte den Base64-Schlüssel des anderen Geräts eingeben."
+                                } else {
+                                    "Der eingegebene Schlüssel öffnet die Datei nicht."
+                                },
+                            )
+                        }
+                    } catch (e: Exception) {
+                        if (committed) {
+                            // The merge is in the vault; only the reload failed. Retrying would
+                            // merge new data again, so report the stale view instead.
+                            if (isCurrent(vault)) {
+                                _merge.update {
+                                    it.copy(
+                                        busy = false,
+                                        error = "Zusammengeführt, aber die Anzeige ließ sich nicht neu laden " +
+                                            "(${e.javaClass.simpleName}: ${e.message}).",
+                                    )
+                                }
+                            }
+                        } else if (isCurrent(vault)) {
+                            _merge.update { it.copy(busy = false, error = errorText("Zusammenführen", e)) }
+                        }
+                    }
+                }
+            } finally {
+                remoteKey?.fill(0)
+            }
+        }
+    }
+
+    /** Schließt Bestätigungs-/Schlüssel-/Ergebnisdialog und verwirft die Zwischenkopie. */
+    fun cancelMerge() {
+        if (_merge.value.busy) return
+        mergeJob?.cancel()
+        mergeJob = null
+        pendingMergeFile?.delete()
+        pendingMergeFile = null
+        awaitingMergeDocument = false
+        _merge.value = MergeUiState()
+    }
 
     // ---- Buchungsimport aus Datei (CSV/XML/CAMT/MT940) ----
 
@@ -1400,6 +1640,13 @@ class AppViewModel(
             fileImportJob = null
             pendingFileImportBytes = null
             _fileImport.value = FileImportUiState()
+            // Eine Zwischenkopie eines fremden Tresors gehört nicht auf ein gesperrtes Gerät.
+            mergeJob?.cancel()
+            mergeJob = null
+            pendingMergeFile?.delete()
+            pendingMergeFile = null
+            awaitingMergeDocument = false
+            _merge.value = MergeUiState()
             // Die Empfänger gehören zum geschlossenen Tresor (#2401) - nicht in den nächsten zeigen.
             // Dasselbe für wiederkehrende Zahlungen: ein anderer Tresor darf keine Serien erben.
             ++merchantHistoryGen
@@ -1432,6 +1679,8 @@ class AppViewModel(
         pendingExportPassword = null
         pendingRestoreFile?.delete()
         pendingRestoreFile = null
+        pendingMergeFile?.delete()
+        pendingMergeFile = null
         retireTransfer()
         retireSync()
         closeOwnVault()
@@ -3210,7 +3459,58 @@ class AppViewModel(
 
     // ---- Settings ----
 
-    fun setLanguage(lang: String) = _state.update { it.copy(language = lang) }
+    fun setLanguage(lang: String) {
+        _state.update { it.copy(language = LanguageChoice.normalize(lang)) }
+        publishAnnouncements()
+    }
+
+    // ---- Projekt-Mitteilungen (Block 4.8, docs/announcements.md) ----
+
+    /** Lädt den gespeicherten (bereits geprüften) Stand und holt höchstens alle 6 Stunden neu. */
+    private fun startAnnouncements() {
+        val center = announcementCenter ?: return
+        publishAnnouncements()
+        if (!center.enabled) return
+        announcementsLoad = viewModelScope.launch {
+            val changed = withContext(ioDispatcher) { center.refresh() }
+            if (changed) publishAnnouncements()
+        }
+    }
+
+    /** Das Netz-Update; Tests warten darauf statt zu schlafen. */
+    var announcementsLoad: Job? = null
+        private set
+
+    private fun publishAnnouncements() {
+        val center = announcementCenter ?: return
+        val language = LanguageChoice.resolve(_state.value.language, center.systemLanguage)
+        _state.update {
+            it.copy(
+                announcements = center.visible(language),
+                announcementsEnabled = center.enabled,
+                dismissedAnnouncementIds = center.dismissed,
+            )
+        }
+    }
+
+    /** Einstellungen › Allgemein: ein Schalter stoppt Anzeige und Abruf. */
+    fun setAnnouncementsEnabled(enabled: Boolean) {
+        val center = announcementCenter ?: return
+        center.enabled = enabled
+        publishAnnouncements()
+        if (enabled) {
+            announcementsLoad = viewModelScope.launch {
+                val changed = withContext(ioDispatcher) { center.refresh() }
+                if (changed) publishAnnouncements()
+            }
+        }
+    }
+
+    fun dismissAnnouncement(id: String) {
+        val center = announcementCenter ?: return
+        center.dismiss(id)
+        publishAnnouncements()
+    }
 
     /**
      * Legt einen Bankzugang an (`add_bank_connection`). Die PIN aus dem Dialog wird nicht

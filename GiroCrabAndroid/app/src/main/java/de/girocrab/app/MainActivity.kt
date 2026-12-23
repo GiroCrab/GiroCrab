@@ -9,9 +9,12 @@ import androidx.compose.foundation.background
 
 import android.app.LocaleManager
 import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.res.Configuration
 import android.os.Build
 import android.os.SystemClock
 import android.os.Bundle
+import java.util.Locale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import android.os.LocaleList
@@ -106,7 +109,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.girocrab.app.model.Account
+import de.girocrab.app.model.AnnouncementCenter
 import de.girocrab.app.model.AppViewModel
+import de.girocrab.app.model.LanguageChoice
 import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.Scope
 import de.girocrab.app.security.AndroidCipherPrompt
@@ -118,6 +123,8 @@ import de.girocrab.app.security.VaultKeyStore
 import de.girocrab.app.security.VaultImporter
 import de.girocrab.app.security.VaultUnlocker
 import de.girocrab.app.ui.screens.BiometricLockScreen
+import de.girocrab.app.ui.screens.AnnouncementsBanner
+import de.girocrab.app.ui.screens.MergeVaultDialogs
 import de.girocrab.app.ui.screens.DemoBanner
 import de.girocrab.app.ui.screens.EmptyVaultCard
 import de.girocrab.app.ui.theme.GiroCrabTheme
@@ -140,8 +147,29 @@ class MainActivity : FragmentActivity() {
         object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                AppViewModel(hasLocalVault = VaultUnlocker.hasLocalVault(applicationContext.filesDir)) as T
+                AppViewModel(
+                    hasLocalVault = VaultUnlocker.hasLocalVault(applicationContext.filesDir),
+                    initialLanguage = storedLanguage(applicationContext),
+                    announcementCenter = AnnouncementCenter(applicationContext),
+                ) as T
         }
+    }
+
+    /**
+     * Die Sprachwahl liegt in den App-Einstellungen (wie iOS `AppleLanguages` im eigenen
+     * Defaults-Bereich) und wird beim Aufbau der Activity auf die Ressourcen angewandt.
+     */
+    override fun attachBaseContext(newBase: Context) {
+        val choice = storedLanguage(newBase)
+        if (choice == LanguageChoice.SYSTEM) {
+            super.attachBaseContext(newBase)
+            return
+        }
+        val locale = Locale.forLanguageTag(choice)
+        Locale.setDefault(locale)
+        val config = Configuration(newBase.resources.configuration)
+        config.setLocale(locale)
+        super.attachBaseContext(newBase.createConfigurationContext(config))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -176,6 +204,9 @@ class MainActivity : FragmentActivity() {
                                 ),
                             )
                         }
+                    },
+                    onMergeVault = {
+                        if (vm.prepareMerge()) launchMergePicker { mergeLauncher.launch(arrayOf("*/*")) }
                     },
                     backupBusy = backup.busy,
                 )
@@ -214,6 +245,10 @@ class MainActivity : FragmentActivity() {
         vm.stageFileImport(uri, applicationContext)
     }
 
+    private val mergeLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        vm.stageMergeDocument(uri, applicationContext)
+    }
+
     private fun launchBackupPicker(launch: () -> Unit) {
         try {
             launch()
@@ -230,9 +265,28 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun launchMergePicker(launch: () -> Unit) {
+        try {
+            launch()
+        } catch (_: ActivityNotFoundException) {
+            vm.mergePickerUnavailable()
+        }
+    }
+
     private fun applyLanguage(code: String) {
+        val choice = LanguageChoice.normalize(code)
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(LANGUAGE_KEY, choice).apply()
         if (Build.VERSION.SDK_INT >= 33) {
-            getSystemService(LocaleManager::class.java)?.applicationLocales = LocaleList.forLanguageTags(code)
+            val locales = if (choice == LanguageChoice.SYSTEM) LocaleList.getEmptyLocaleList()
+            else LocaleList.forLanguageTags(choice)
+            getSystemService(LocaleManager::class.java)?.applicationLocales = locales
+        } else {
+            // attachBaseContext applies the stored choice on the next instance.
+            if (choice != LanguageChoice.SYSTEM) Locale.setDefault(Locale.forLanguageTag(choice))
+            else Locale.setDefault(
+                resources.configuration.locales[0].let { Locale.forLanguageTag(it.language) },
+            )
+            recreate()
         }
     }
 
@@ -256,6 +310,16 @@ class MainActivity : FragmentActivity() {
         // Gesperrt wird erst, wenn die Rückkehr nach der Frist kommt (appCameToForeground).
         if (!isChangingConfigurations) vm.appWentToBackground(SystemClock.elapsedRealtime())
     }
+
+    private companion object {
+        const val PREFS = "girocrab_preferences"
+        const val LANGUAGE_KEY = "language"
+
+        fun storedLanguage(context: Context): String = LanguageChoice.normalize(
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(LANGUAGE_KEY, LanguageChoice.SYSTEM),
+        )
+    }
 }
 
 @Composable
@@ -266,11 +330,13 @@ fun GiroCrabRoot(
     onExportBackup: (String) -> Unit = {},
     onRestoreBackup: () -> Unit = {},
     onImportFile: () -> Unit = {},
+    onMergeVault: () -> Unit = {},
     backupBusy: Boolean = false,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val visible by vm.visibleBookings.collectAsStateWithLifecycle()
     val fileImport by vm.fileImport.collectAsStateWithLifecycle()
+    val merge by vm.merge.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<Booking?>(null) }
     // 4.8a: Händler-Historie der offenen Buchung kommt aus dem Kern; beim Schließen die Karte leeren.
     // `analyticsEpoch` steigt bei Tresorübernahme und nach jedem Bank-Schreibzugriff: eine automatisch
@@ -501,7 +567,13 @@ fun GiroCrabRoot(
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
                     else -> when (tab) {
-                        MainTab.Bookings -> BookingStreamScreen(
+                        MainTab.Bookings -> Column(Modifier.fillMaxSize()) {
+                          AnnouncementsBanner(
+                            announcements = state.announcements,
+                            dismissedIds = state.dismissedAnnouncementIds,
+                            onDismiss = vm::dismissAnnouncement,
+                          )
+                          BookingStreamScreen(
                             state = state,
                             bookings = visible,
                             onSearch = vm::setSearch,
@@ -518,7 +590,9 @@ fun GiroCrabRoot(
                             onToggleSelection = vm::toggleBookingSelection,
                             onClearSelection = vm::clearSelection,
                             onApplySuggestion = vm::setCategory,
-                        )
+                            modifier = Modifier.weight(1f),
+                          )
+                        }
                         MainTab.Accounts -> Column(Modifier.fillMaxSize()) {
                           // Das Abruf-Ergebnis steht als eigene, benannte Karte oben — nicht
                           // beziehungslos unter der Kontenliste. Im Privatsphäre-Modus bleibt es
@@ -612,6 +686,9 @@ fun GiroCrabRoot(
                             onExportBackup = onExportBackup,
                             onRestoreBackup = onRestoreBackup,
                             onImportFile = onImportFile,
+                            onMergeVault = onMergeVault,
+                            onToggleAnnouncements = vm::setAnnouncementsEnabled,
+                            onDismissAnnouncement = vm::dismissAnnouncement,
                             onStartQuietSync = vm::startQuietSyncAll,
                             onOpenSyncLog = { showSyncLog = true },
                             onSaveSetting = vm::setVaultSetting,
@@ -707,6 +784,12 @@ fun GiroCrabRoot(
             }
         }
         if (showSyncLog) SyncLogSheet(state = state, vm = vm, onDismiss = { showSyncLog = false })
+        MergeVaultDialogs(
+            state = merge,
+            onConfirm = vm::confirmMerge,
+            onSubmitKey = vm::submitMergeKey,
+            onCancel = vm::cancelMerge,
+        )
         if (fileImport.open) {
             fileImportStateHolder.SaveableStateProvider("file-import") {
                 FileImportSheet(
