@@ -300,10 +300,15 @@ pub struct ConnectContext {
     /// Per-account start (account external ref → YYYY-MM-DD): the account's
     /// own newest booking minus 10 days. Accounts not listed use `since`.
     pub since_by_account: HashMap<String, String>,
+    /// Account external ref → day (YYYY-MM-DD) of its last stored fetch. Accounts
+    /// not listed: unknown.
+    pub last_fetch_by_account: HashMap<String, String>,
     /// This sync runs the login's pending full fetch (#1043): `since` was set
     /// by the period the user chose. Only then may a connector try a start
     /// date the bank refuses again with a shorter one: in an ordinary sync
-    /// the bookings between would be skipped for good.
+    /// the bookings between would be skipped for good. Exception: the bank
+    /// says that the date is too far back, and the sync warns of a possible
+    /// gap (Volkswagen Bank, [`last_fetch_by_account`](Self::last_fetch_by_account)).
     pub full_fetch: bool,
     /// Lower date bound while a finite Enable Banking history fetch is pending.
     pub bounded_history_from: Option<String>,
