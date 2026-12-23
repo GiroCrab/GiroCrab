@@ -734,8 +734,21 @@ struct WealthView: View {
     }
 
     /// The history card and the figure tiles of the tab, below the composition and the filters, above the list.
+    /// Below the composition the history no longer shares the upper half of the window with the head.
+    private static let historyMaxHeight: CGFloat = 220
+    private var historyChartHeight: CGFloat {
+        max(ChartArea.minHeight, min(Self.historyMaxHeight, ((viewportHeight / 2) - ChartArea.reserved * textScale).rounded(.down)))
+    }
+
     @ViewBuilder
     private func historyAndFigures(_ s: WealthSummary, _ d: Derived) -> some View {
+        Group { historyCards(s, d) }
+            .environment(\.chartAreaHeight, historyChartHeight)
+        if displayMode.showsBreakdown && sharedHoldingsScope && !isHistorical { figureTiles(d) }
+    }
+
+    @ViewBuilder
+    private func historyCards(_ s: WealthSummary, _ d: Derived) -> some View {
         switch scope {
         case .securities: securitiesHistoryCard(d)
         case .all where !d.historyIds.isEmpty && showsDiagrams: wealthHistoryCard(s, d)
@@ -743,7 +756,6 @@ struct WealthView: View {
         case .cash where !d.cashHistory.isEmpty && showsDiagrams: cashHistoryCard(s, showsPie: displayMode.showsBreakdown)
         default: EmptyView()
         }
-        if displayMode.showsBreakdown && sharedHoldingsScope && !isHistorical { figureTiles(d) }
     }
 
     private func snapshotFailedCard(_ message: String) -> some View {
@@ -2043,7 +2055,7 @@ struct WealthView: View {
                     )
                 }
             }
-            .frame(height: chartAreaHeight)
+            .frame(height: historyChartHeight)
             HeaderChartControls { barUnitMenu(dayCount: history.count) }
         }
         .chartArea()
@@ -2072,7 +2084,7 @@ struct WealthView: View {
     @ViewBuilder
     private func historyBody(_ count: Int?, @ViewBuilder chart: () -> some View) -> some View {
         switch count {
-        case nil: ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: chartAreaHeight)
+        case nil: ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: historyChartHeight)
         case let n? where n < 2: Text("Keine Daten").foregroundStyle(Theme.secondary).frame(maxWidth: .infinity, alignment: .leading)
         default: chart()
         }
@@ -2123,7 +2135,7 @@ struct WealthView: View {
                 BalanceChart(points: tangiblesHistory ?? [], onSelectRange: { selectSnapshotRange($0, $1) }, selectedDate: selectedDate,
                              selectAccessibilityHint: Self.stichtagAccessibilityHint, selectAccessibilityAction: "Diesen Tag als Stichtag wählen",
                              onEscape: hasSelection ? { resetSnapshot() } : nil)
-                    .frame(height: chartAreaHeight)
+                    .frame(height: historyChartHeight)
             }
             HeaderChartControls { barUnitMenu(dayCount: tangiblesHistory?.count ?? 0) }
         }
