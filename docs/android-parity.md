@@ -96,7 +96,8 @@ startet die App direkt auf dem Biometrie-Gate (#3673).
 
 **Tresor anlegen und Import.** Der lokale Anlege-Weg `VaultUnlocker.setup` erzeugt Schlüssel und
 Tresor (`generate_master_key`, Wrapping-Cipher, `Vault.open` mit Starterkategorien, #3465/#3593);
-`VaultUnlocker.unlock` legt nie selbst an, sondern meldet bei fehlender oder Null-Byte-Tresordatei
+`VaultUnlocker.unlock` legt nie selbst an: auf einem frischen Gerät meldet es bei
+`NotSetUp` `NoVaultOnDevice` (Setup-Weg), bei `Ready` mit fehlender oder Null-Byte-Tresordatei
 `VaultMissing` (Sicherungsweg). Der lokale Anlege-Weg überschreibt keinen bestehenden, nicht leeren
 Tresor und keinen vorhandenen Geräteschlüssel (`KeyInvalidated`). Eine passwortgeschützte
 **Desktop-Sicherung** lässt sich zusätzlich über SAF einspielen: mit eigener Cachekopie je Auswahl,
@@ -316,10 +317,13 @@ Base64-Kopie, sensiter Clip mit 60-s-Löschung, Import über `VaultUnlocker.impo
 Keystore-Invalidierung). Bewusst **kein** Geräte-PIN-Fallback. #3032 bleibt für den Apple-Teil
 (Gerätecode als Rückfall, Schlüsselkopie nur optional) zunächst offen.
 
-**Wiederherstellung für einen auf dem Gerät angelegten Tresor.** Der Import deckt auch auf dem
-Gerät angelegte Tresore über die beim Einrichten erzeugte Schlüsselkopie (#3465): nach
-Keystore-Verlust stellt `VaultUnlocker.importKey`/`VaultImporter` den Schlüssel wieder her und
-ersetzt die unbrauchbare Datei. Der **Exportweg zurück zum Desktop** bleibt offen (#1472).
+**Wiederherstellung für einen auf dem Gerät angelegten Tresor.** Zwei getrennte Wege: Die beim
+Einrichten erzeugte Schlüsselkopie (#3465) wird über `VaultUnlocker.importKey` als Base64-Schlüssel
+eingegeben und öffnet die **bestehende** Tresordatei am selben Pfad neu (kein Dateiersatz), nachdem
+der ungültige Geräteschlüssel ersetzt wurde. Der **Backup-Import** über `VaultImporter.import`
+nimmt dagegen Sicherungsdatei und Passwort (keine Schlüsseleingabe), verschiebt eine vorhandene
+Tresordatei nach `.replaced` und spielt die Sicherung ein. Der **Exportweg zurück zum Desktop**
+bleibt offen (#1472).
 
 **Keystore-Invalidierung.** Zwei getrennte Auslöser: `setInvalidatedByBiometricEnrollment(true)`
 verwirft den Schlüssel bei **neuer Biometrie** (weiterer Finger, neues Gesicht).
