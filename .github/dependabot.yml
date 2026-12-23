@@ -14,6 +14,11 @@ updates:
       - dependency-type: indirect
         update-types: ["version-update:semver-patch"]
     open-pull-requests-limit: 5
+    # Neue Versionen erst nach einer Woche: zurückgezogene oder gleich wieder
+    # korrigierte Veröffentlichungen kommen so nicht in den nächtlichen Lauf.
+    # Sicherheitsupdates sind davon ausgenommen.
+    cooldown:
+      default-days: 7
     groups:
       cargo-patch:
         update-types: ["patch"]
@@ -30,6 +35,8 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
