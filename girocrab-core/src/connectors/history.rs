@@ -103,7 +103,7 @@ fn max_days(kind: ConnectorKind) -> i64 {
         | ConnectorKind::ScalableCapital
         | ConnectorKind::Trading212 => LONGEST_DAYS,
         // The start date goes to the bank; a refusal in the full fetch is tried
-        // again with 90 days ([`retry_since`]).
+        // again with 90 days ([`retry_since`], Volkswagen Bank: its own check).
         ConnectorKind::Comdirect
         | ConnectorKind::Kontist
         | ConnectorKind::VolkswagenBank
@@ -148,7 +148,8 @@ fn max_days(kind: ConnectorKind) -> i64 {
 /// about the failure (a GraphQL error without a status of its own). Only for
 /// the login's full fetch (`full_fetch`): the first fetch must not fail on its
 /// period, while an ordinary sync that fetched only the last 90 days would
-/// skip the bookings between its newest one and them for good.
+/// skip the bookings between its newest one and them for good. Volkswagen Bank
+/// has its own check, which also covers an ordinary sync.
 pub(crate) fn retry_since(since: &str, full_fetch: bool, err: CoreError) -> CoreResult<String> {
     let shorter = crate::dates::iso(crate::dates::today() - crate::dates::days(QUIET_MAX_DAYS));
     let refused = match &err {
