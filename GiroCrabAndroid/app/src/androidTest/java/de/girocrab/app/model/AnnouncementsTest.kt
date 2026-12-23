@@ -104,7 +104,7 @@ class AnnouncementsTest {
         )!!
         assertEquals(listOf("valid"), feed.entries.map { it.id })
         assertEquals(mapOf("en" to "Real title"), feed.entries[0].titles)
-        assertEquals(emptyMap(), feed.entries[0].summaries)
+        assertEquals(emptyMap<String, String>(), feed.entries[0].summaries)
         assertEquals(listOf("android"), feed.entries[0].distributions)
         assertNull(feed.entries[0].link)
     }
