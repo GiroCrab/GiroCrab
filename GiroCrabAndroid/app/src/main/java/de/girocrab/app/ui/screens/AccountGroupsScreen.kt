@@ -584,6 +584,7 @@ internal fun GroupAccountsEditor(
                 addable.forEach { account ->
                     DropdownMenuItem(
                         text = { Text(if (masked) "••••••" else account.name) },
+                        enabled = !masked,
                         onClick = {
                             addOpen = false
                             onMoveAccount(account.id, target)

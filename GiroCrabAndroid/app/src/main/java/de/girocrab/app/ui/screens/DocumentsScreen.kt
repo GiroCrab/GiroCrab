@@ -242,7 +242,7 @@ fun DocumentsScreen(
                         ) {
                             TextButton(
                                 onClick = { onUnlinkDocuments(linkedSelectedIds) },
-                                enabled = linkedSelectedIds.isNotEmpty(),
+                                enabled = linkedSelectedIds.isNotEmpty() && !masked,
                                 modifier = Modifier.testTag("document-unlink"),
                             ) { Text("Zuordnung aufheben") }
                             Box {
@@ -256,6 +256,7 @@ fun DocumentsScreen(
                                 ) {
                                     DropdownMenuItem(
                                         text = { Text("Ohne Konto") },
+                                        enabled = !masked,
                                         onClick = {
                                             accountMenuOpen = false
                                             onSetAccount(selectedIdList, null)
@@ -289,6 +290,7 @@ fun DocumentsScreen(
                             ) { Text("Buchung zuordnen") }
                             TextButton(
                                 onClick = { deleting = selectedDocs },
+                                enabled = !masked,
                                 modifier = Modifier.testTag("document-delete"),
                             ) { Text("Löschen") }
                             TextButton(
@@ -489,6 +491,7 @@ private fun DocumentRow(
             Checkbox(
                 checked = selected,
                 onCheckedChange = { onToggleSelect() },
+                enabled = !doc.isLinkReceipt,
                 modifier = Modifier.testTag("document-select-${doc.id}"),
             )
             Column(

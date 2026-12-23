@@ -588,6 +588,13 @@ class AppViewModel(
                     vaultState = VaultState.Own, vaultMayHoldRealData = true, loading = false,
                     data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                     selectedBookingIds = emptySet(),
+                    // Ein anderer Tresor-Handle beginnt mit leerem Belegzustand; entschlüsselte
+                    // Metadaten des vorherigen Tresors dürfen nicht stehen bleiben (#3669 review).
+                    documents = if (sameHandle) it.documents else emptyList(),
+                    documentsLoading = if (sameHandle) it.documentsLoading else false,
+                    documentsError = if (sameHandle) it.documentsError else null,
+                    documentAccountIds = if (sameHandle) it.documentAccountIds else emptyList(),
+                    documentConnectionAccountIds = if (sameHandle) it.documentConnectionAccountIds else emptyList(),
                     // Ein anderer Tresor-Handle beginnt mit einem leeren Beleg-Abzeichen.
                     unseenDocuments = if (sameHandle) it.unseenDocuments else 0,
                     backgroundLocked = locked || it.backgroundLocked,
@@ -2032,6 +2039,11 @@ class AppViewModel(
             var produced: File? = null
             val stored = try {
                 withContext(ioDispatcher) {
+                    // Vorschauen dürfen nicht größer sein als ein Import; sonst lädt der Kern
+                    // eine beliebig große Bankdatei vollständig in den Heap (#3669 review).
+                    if (doc.sizeBytes > MAX_FILE_IMPORT_BYTES) {
+                        throw IllegalArgumentException("Die Datei ist zu groß (maximal 25 MB).")
+                    }
                     val bytes = vault.getDocumentBytes(doc.id)
                     if (bytes.isEmpty()) return@withContext null
                     val dir = File(app.cacheDir, "documents").apply { mkdirs() }
