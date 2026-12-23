@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -31,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -87,6 +89,9 @@ fun DepotDetailContent(
 ) {
     val masked = state.privacyMode
     val currency = account.currency.ifBlank { "EUR" }
+    // Leere Listen eines laufenden oder fehlgeschlagenen Reads dürfen nicht wie „keine Daten“
+    // aussehen; die Leertexte werden erst nach einem erfolgreichen Read gezeigt.
+    val dataReady = !read.loading && read.error == null
     val hasPlans = read.plans?.plans?.isNotEmpty() == true
     val titles = buildList {
         add("Positionen")
@@ -125,9 +130,9 @@ fun DepotDetailContent(
             }
         }
         when (titles[selected]) {
-            "Positionen" -> PositionsTab(read, currency, masked, account, onOpenPositionHistory)
-            "Aktivitäten" -> ActivitiesTab(read, masked)
-            "Verlauf" -> HistoryTab(read, account, masked)
+            "Positionen" -> PositionsTab(read, currency, masked, dataReady, account, onOpenPositionHistory)
+            "Aktivitäten" -> ActivitiesTab(read, masked, dataReady)
+            "Verlauf" -> HistoryTab(read, account, masked, dataReady)
             else -> PlansTab(read.plans ?: InvestmentDashboard(), currency, masked)
         }
     }
@@ -144,6 +149,7 @@ private fun PositionsTab(
     read: DepotReadState,
     currency: String,
     masked: Boolean,
+    dataReady: Boolean,
     account: Account,
     onOpenPositionHistory: (Long, ValuePosition) -> Unit,
 ) {
@@ -186,7 +192,9 @@ private fun PositionsTab(
                 )
             }
         }
-        if (holdings.isEmpty()) {
+        if (!dataReady) {
+            item { Text("Daten nicht geladen.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        } else if (holdings.isEmpty()) {
             item { Text("Keine Positionen.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         items(holdings.sortedByDescending { it.valueCents }) { h ->
@@ -383,7 +391,7 @@ private fun SoldPositionRow(
 // ---------------------------------------------------------------- Aktivitäten
 
 @Composable
-private fun ActivitiesTab(read: DepotReadState, masked: Boolean) {
+private fun ActivitiesTab(read: DepotReadState, masked: Boolean, dataReady: Boolean) {
     var filter by rememberSaveable { mutableStateOf(DepotActivityFilter.All) }
     val items = remember(read.transactions, filter) {
         DepotActivities.filtered(read.transactions, read.accountId, filter)
@@ -407,7 +415,9 @@ private fun ActivitiesTab(read: DepotReadState, masked: Boolean) {
                 }
             }
         }
-        if (items.isEmpty()) {
+        if (!dataReady) {
+            item { Text("Daten nicht geladen.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        } else if (items.isEmpty()) {
             item {
                 Text(
                     "Keine Aktivitäten im Zeitraum erfasst.",
@@ -472,7 +482,7 @@ private fun DepotActivityRow(t: SecurityTransaction, masked: Boolean) {
 // ---------------------------------------------------------------- Verlauf
 
 @Composable
-private fun HistoryTab(read: DepotReadState, account: Account, masked: Boolean) {
+private fun HistoryTab(read: DepotReadState, account: Account, masked: Boolean, dataReady: Boolean) {
     val currency = account.currency.ifBlank { "EUR" }
     val points = read.valuePoints
     val coverageNote = DepotValueHistory.coverageNote(points)
@@ -484,13 +494,21 @@ private fun HistoryTab(read: DepotReadState, account: Account, masked: Boolean) 
         item {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Wertverlauf", style = MaterialTheme.typography.titleSmall)
-                if (points.isEmpty()) {
+                if (!dataReady) {
+                    Text("Daten nicht geladen.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else if (points.isEmpty()) {
                     Text(
                         "Noch kein Verlauf: der Wert wird ab dem ersten Abruf festgehalten.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    DepotValueChart(points, Modifier.fillMaxWidth().height(180.dp))
+                    if (masked) {
+                        // Die Kurve verriete auch ohne Beschriftung Anstiege, Abfälle und den
+                        // Sprung auf null; im Datenschutzmodus nur ein Platzhalter (CWE-200).
+                        DepotChartPlaceholder()
+                    } else {
+                        DepotValueChart(points, Modifier.fillMaxWidth().height(180.dp))
+                    }
                     coverageNote?.let {
                         Text(
                             it,
@@ -517,7 +535,15 @@ private fun HistoryTab(read: DepotReadState, account: Account, masked: Boolean) 
         item {
             Text("Datenlage", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp))
         }
-        if (read.coverage.isEmpty()) {
+        if (!dataReady) {
+            item {
+                Text(
+                    "Daten nicht geladen.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else if (read.coverage.isEmpty()) {
             item {
                 Text(
                     "Keine Wertpapierdepots.",
@@ -531,11 +557,25 @@ private fun HistoryTab(read: DepotReadState, account: Account, masked: Boolean) 
 }
 
 @Composable
+private fun DepotChartPlaceholder() {
+    Box(
+        Modifier.fillMaxWidth().height(180.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            DEPOT_MASK,
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
 private fun DepotCoverageCard(d: DepotCoverage, masked: Boolean) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                d.name.ifBlank { "Depot" },
+                if (masked) DEPOT_MASK else d.name.ifBlank { "Depot" },
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -810,7 +850,13 @@ private fun PositionHistoryDialog(state: PositionHistoryState, masked: Boolean, 
     val currency = state.currency.ifBlank { "EUR" }
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text(state.name.ifBlank { state.position }, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        title = {
+            Text(
+                if (masked) DEPOT_MASK else state.name.ifBlank { state.position },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
@@ -828,7 +874,8 @@ private fun PositionHistoryDialog(state: PositionHistoryState, masked: Boolean, 
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     else -> {
-                        DepotValueChart(state.points, Modifier.fillMaxWidth().height(180.dp))
+                        if (masked) DepotChartPlaceholder()
+                        else DepotValueChart(state.points, Modifier.fillMaxWidth().height(180.dp))
                         val first = state.points.first()
                         val last = state.points.last()
                         Text(

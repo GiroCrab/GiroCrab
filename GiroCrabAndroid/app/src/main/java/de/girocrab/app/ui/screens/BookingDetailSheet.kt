@@ -129,12 +129,17 @@ private fun copyToClipboard(ctx: Context, label: String, text: String) {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BookingDetailSheet(
-    booking: Booking,
+    snapshot: Booking,
     state: AppUiState,
     vm: AppViewModel,
     onDismiss: () -> Unit,
     onEditManualBooking: ((Booking) -> Unit)? = null,
 ) {
+    // Die Sheet-Buchung ist der Ursprungsstand beim Öffnen; nach einem erfolgreichen
+    // `updateTransactionText` steht der aktuelle Text im ViewModel. Einmalig aus dem
+    // aktuellen Stand auflösen, damit Kopf, Entwürfe und Bearbeiten nicht den alten Stand
+    // zurückschreiben (#3605 review; gleiches Muster wie bei den Kategorien unten).
+    val booking = state.data.bookings.firstOrNull { it.id == snapshot.id } ?: snapshot
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val ctx = LocalContext.current
     val masked = state.privacyMode
@@ -150,10 +155,7 @@ fun BookingDetailSheet(
     var confirmDelete by remember(booking.id) { mutableStateOf(false) }
     val manuallyEditable = vm.isManuallyEditable(booking)
     val chooseCategory: (String?) -> Unit = { id ->
-        // Die Sheet-Buchung ist der Ursprungsstand; nach dem Speichern einer Aufteilung steht
-        // der aktuelle Stand im ViewModel (#3471 review).
-        val current = state.data.bookings.firstOrNull { it.id == booking.id } ?: booking
-        if (current.splits.isEmpty()) vm.setCategory(booking.id, id)
+        if (booking.splits.isEmpty()) vm.setCategory(booking.id, id)
         else pendingSplitCategory = PendingSplitCategory(id)
     }
 
@@ -369,6 +371,7 @@ fun BookingDetailSheet(
                         booking = booking,
                         masked = masked,
                         currency = booking.currency,
+                        accountCurrency = account?.currency?.ifBlank { booking.currency } ?: booking.currency,
                     )
                 }
 
@@ -507,6 +510,7 @@ fun MerchantHistoryCard(
     history: MerchantHistory,
     masked: Boolean,
     currency: String = "EUR",
+    accountCurrency: String = currency,
     merchantDomain: String = "",
 ) {
     val all = history.all
@@ -526,10 +530,11 @@ fun MerchantHistoryCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            HistoryRows("Alle Konten", all, masked, currency)
+            // Der Kern zählt „Alle Konten“ nur in EUR, „Dieses Konto“ in der Konto-Währung.
+            HistoryRows("Alle Konten", all, masked, "EUR")
             if (showOwn) {
                 HorizontalDivider()
-                HistoryRows("Dieses Konto", own, masked, currency)
+                HistoryRows("Dieses Konto", own, masked, accountCurrency)
             }
         }
     }
@@ -552,6 +557,7 @@ private fun MerchantHistorySection(
     booking: Booking,
     masked: Boolean,
     currency: String,
+    accountCurrency: String = currency,
 ) {
     val history = state.history
     when {
@@ -559,6 +565,7 @@ private fun MerchantHistorySection(
             history = history,
             masked = masked,
             currency = currency,
+            accountCurrency = accountCurrency,
             merchantDomain = booking.merchantDomain,
         )
         state.error != null -> Card(

@@ -104,10 +104,13 @@ fun DocumentsScreen(
                 account.id.toLongOrNull() in state.documentAccountIds
         }
     }
+    val privacyMode = state.privacyMode
+    val maskLabel: (String) -> String = { value -> if (privacyMode) "••••••" else value }
     val connections = state.bankConnections
-    val accountLabel = accounts.firstOrNull { it.id.toLongOrNull() == accountId }?.name ?: "Alle Konten"
-    val connectionLabel = connections.firstOrNull { it.id == connectionId }?.let { connectionLabel(it) }
-        ?: "Alle Verbindungen"
+    val accountLabel = accounts.firstOrNull { it.id.toLongOrNull() == accountId }
+        ?.name?.let(maskLabel) ?: "Alle Konten"
+    val connectionLabel = connections.firstOrNull { it.id == connectionId }
+        ?.let { maskLabel(connectionLabel(it)) } ?: "Alle Verbindungen"
     // iOS `exportSubfolder`: der Kontoordner nur, wenn die Liste auf ein Konto eingeengt ist.
     val exportSubfolder = accounts.firstOrNull { it.id.toLongOrNull() == accountId }?.name
 
@@ -153,7 +156,7 @@ fun DocumentsScreen(
                 active = accountId != null,
                 modifier = Modifier.weight(1f),
                 options = listOf<Pair<Long?, String>>(null to "Alle Konten") +
-                    accounts.map { account -> account.id.toLongOrNull() to account.name },
+                    accounts.map { account -> account.id.toLongOrNull() to maskLabel(account.name) },
                 onSelect = { accountId = it },
             )
             FilterMenu(
@@ -161,7 +164,7 @@ fun DocumentsScreen(
                 active = connectionId != null,
                 modifier = Modifier.weight(1f),
                 options = listOf<Pair<Long?, String>>(null to "Alle Verbindungen") +
-                    connections.map { connection -> connection.id to connectionLabel(connection) },
+                    connections.map { connection -> connection.id to maskLabel(connectionLabel(connection)) },
                 onSelect = { connectionId = it },
             )
         }
@@ -255,7 +258,7 @@ fun DocumentsScreen(
                                 allAccounts.forEach { account ->
                                     val target = account.id.toLongOrNull() ?: return@forEach
                                     DropdownMenuItem(
-                                        text = { Text(account.name) },
+                                        text = { Text(maskLabel(account.name)) },
                                         onClick = {
                                             accountMenuOpen = false
                                             onSetAccount(selectedIdList, target)
@@ -314,6 +317,7 @@ fun DocumentsScreen(
             DocumentRow(
                 doc = doc,
                 selected = doc.id in selectedIds,
+                privacyMode = privacyMode,
                 onToggleSelect = {
                     selectedIds = if (doc.id in selectedIds) selectedIds - doc.id else selectedIds + doc.id
                 },
@@ -348,7 +352,9 @@ fun DocumentsScreen(
                             Text(
                                 listOf(
                                     booking.bookingDate.toString(),
-                                    booking.counterparty.ifBlank { booking.purpose }.ifBlank { booking.id },
+                                    maskLabel(
+                                        booking.counterparty.ifBlank { booking.purpose }.ifBlank { booking.id },
+                                    ),
                                 ).joinToString(" · "),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -371,7 +377,7 @@ fun DocumentsScreen(
             text = {
                 Text(
                     if (count == 1) {
-                        "„${deleting.first().title}“ wird unwiderruflich gelöscht."
+                        "„${maskLabel(deleting.first().title)}“ wird unwiderruflich gelöscht."
                     } else {
                         "$count Belege werden unwiderruflich gelöscht."
                     },
@@ -428,6 +434,7 @@ private fun FilterMenu(
 private fun DocumentRow(
     doc: DocumentInfo,
     selected: Boolean,
+    privacyMode: Boolean,
     onToggleSelect: () -> Unit,
     onMarkSeen: (List<Long>, Boolean) -> Unit,
     onOpen: (DocumentInfo) -> Unit,
@@ -471,8 +478,10 @@ private fun DocumentRow(
                     doc.originLabel,
                     doc.docType.takeIf { it.isNotBlank() },
                     doc.docDate.takeIf { it.isNotBlank() },
-                    doc.accountName.takeIf { it.isNotBlank() },
-                    doc.bookingLabel.takeIf { it.isNotBlank() },
+                    doc.accountName.takeIf { it.isNotBlank() }
+                        ?.let { if (privacyMode) "••••••" else it },
+                    doc.bookingLabel.takeIf { it.isNotBlank() }
+                        ?.let { if (privacyMode) "••••••" else it },
                 ).joinToString(" · ")
                 if (details.isNotBlank()) {
                     Text(details, style = MaterialTheme.typography.bodySmall)

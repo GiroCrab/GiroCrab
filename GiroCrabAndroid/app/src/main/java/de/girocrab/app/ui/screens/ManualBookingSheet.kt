@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -116,8 +117,17 @@ fun ManualBookingSheet(
     // Eine Splitbuchung trägt ihre Beträge und Kategorien in den Teilen (wie iOS).
     val splitLock = booking != null && booking.splits.isNotEmpty()
 
-    LaunchedEffect(isLoan, booking?.id) {
-        if (booking == null) income = isLoan
+    // Die Richtung wird einmalig aus der Buchung/ dem Konto initialisiert und nur bei einem
+    // echten Kontoart-Wechsel zurückgesetzt. Ein Recomposition oder das Wiederherstellen des
+    // gespeicherten Entwurfs nach Background-Unlock darf sie nicht überschreiben (#3605 review).
+    var lastAccountKind by rememberSaveable(booking?.id, request.accountId) {
+        mutableStateOf(selectedAccount.kind)
+    }
+    LaunchedEffect(selectedAccount.kind, booking?.id) {
+        if (booking == null && selectedAccount.kind != lastAccountKind) {
+            lastAccountKind = selectedAccount.kind
+            income = isLoan
+        }
     }
 
     val parsedCents: Long? = if (splitLock) {
@@ -302,7 +312,11 @@ fun ManualBookingSheet(
     }
 
     if (pickDate) {
-        val initial = runCatching { LocalDate.parse(date.trim()) }.getOrNull() ?: LocalDate.now()
+        // DatePickerDefaults.YearRange ist 1900..2100; ein getippter Jahrgang außerhalb
+        // ließe `rememberDatePickerState` sonst beim Komponieren crashen (#3605 review).
+        val range = DatePickerDefaults.YearRange
+        val parsed = runCatching { LocalDate.parse(date.trim()) }.getOrNull() ?: LocalDate.now()
+        val initial = parsed.withYear(parsed.year.coerceIn(range.start, range.endInclusive))
         val st = rememberDatePickerState(
             initialSelectedDateMillis = initial.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli(),
         )

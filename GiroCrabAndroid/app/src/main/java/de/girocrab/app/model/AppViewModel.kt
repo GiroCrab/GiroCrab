@@ -447,6 +447,9 @@ class AppViewModel(
     /** Set in [onCleared]; a late import result must never resurrect a dead owner. */
     private var cleared = false
 
+    /** Application context for staged document previews/exports; never kept past the activity. */
+    private var appContext: Context? = null
+
     /** The last write queued through the core; tests wait on it instead of guessing at timing. */
     var lastWrite: Job? = null
         private set
@@ -494,6 +497,8 @@ class AppViewModel(
             val sameHandle = ownVault === vault
             // Eine laufende Händler-Historie gehört zur vorherigen Buchung/Tresor.
             ++merchantHistoryGen
+            // 4.1a: ein laufender Dokument-Read gehört zum vorherigen Tresor.
+            if (!sameHandle) ++documentsGen
             // 4.7a: ein laufender Depot-Read gehört zum vorherigen Tresor.
             ++depotGen
             ++positionHistoryGen
@@ -538,6 +543,14 @@ class AppViewModel(
                     selectionKpi = null,
                     flowTotals = null,
                     merchantHistory = null,
+                    // Die Belege gehören zum vorherigen Tresor: kein Titel, Dateiname oder
+                    // Kontoname darf im neuen Tresor stehen bleiben (CWE-359).
+                    documents = if (sameHandle) it.documents else emptyList(),
+                    unseenDocuments = if (sameHandle) it.unseenDocuments else 0,
+                    documentsLoading = false,
+                    documentsError = null,
+                    documentAccountIds = if (sameHandle) it.documentAccountIds else emptyList(),
+                    documentConnectionAccountIds = emptyList(),
                     depotRead = null,
                     positionHistory = null,
                 )
@@ -854,6 +867,13 @@ class AppViewModel(
                     selectionKpi = null,
                     flowTotals = null, flowTotalsLoading = false,
                     merchantHistory = null,
+                    // Die eigenen Belege dürfen nicht unter dem Demo-Banner stehen bleiben
+                    // (CWE-359). `documentsGen` bleibt unangetastet: `loadDocuments` verwirft
+                    // einen laufenden Read bereits über den Modus.
+                    documents = emptyList(), unseenDocuments = 0,
+                    documentsLoading = false, documentsError = null,
+                    documentAccountIds = emptyList(), documentConnectionAccountIds = emptyList(),
+                    documentsExporting = false, documentsExportMessage = null,
                     depotRead = null, positionHistory = null,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                 )
@@ -915,6 +935,19 @@ class AppViewModel(
             return
         }
         _state.update { it.copy(backgroundLocked = true) }
+        cancelDocumentHandoffs(deleteStaged = true)
+    }
+
+    /** Bricht laufende Beleg-Weitergaben ab und entfernt gestagte Bytes bei Sperre/Datenschutzmodus. */
+    private fun cancelDocumentHandoffs(deleteStaged: Boolean) {
+        documentPreviewLoad?.cancel()
+        documentExportJob?.cancel()
+        if (deleteStaged) {
+            appContext?.cacheDir?.let { cache ->
+                runCatching { File(cache, "documents").deleteRecursively() }
+                runCatching { File(cache, "documents-export").deleteRecursively() }
+            }
+        }
     }
 
     fun clearBackgroundLock() {
@@ -1148,10 +1181,18 @@ class AppViewModel(
             ++merchantHistoryGen
             ++depotGen
             ++positionHistoryGen
+            // Gestagte Beleg-Bytes gehören zum geschlossenen Tresor: keine Vorschau-Datei und
+            // kein FileProvider-Ziel darf nach dem Sperren/Wechsel im Cache liegen bleiben.
+            cancelDocumentHandoffs(deleteStaged = true)
             _state.update {
                 it.copy(
                     knownRecipients = emptyList(),
                     merchantHistory = null,
+                    documents = emptyList(),
+                    unseenDocuments = 0,
+                    documentsLoading = false,
+                    documentAccountIds = emptyList(),
+                    documentConnectionAccountIds = emptyList(),
                     depotRead = null,
                     positionHistory = null,
                     recurring = emptyList(),
@@ -1191,7 +1232,11 @@ class AppViewModel(
 
     // ---- Selection / search / filters ----
 
-    fun togglePrivacy() = _state.update { it.copy(privacyMode = !it.privacyMode) }
+    fun togglePrivacy() {
+        val enabling = !_state.value.privacyMode
+        _state.update { it.copy(privacyMode = enabling) }
+        if (enabling) cancelDocumentHandoffs(deleteStaged = true)
+    }
     fun setSearch(text: String) = _state.update { it.copy(search = text) }
     fun setRecoveryKey(key: String?) = _state.update { it.copy(recoveryKey = key) }
 
@@ -1533,11 +1578,13 @@ class AppViewModel(
         }
     }
 
-    /** 4.7a: verwirft den Depotstand und eine offene Positionshistorie (Scope-Wechsel). */
+    /** 4.7a: verwirft den Depotstand und eine offene Positionshistorie (Scope-Wechsel / Vault-Write). */
     private fun clearDepotRead() {
         synchronized(recipientLock) {
             ++depotGen
             ++positionHistoryGen
+            depotLoad?.cancel()
+            positionHistoryLoad?.cancel()
             if (_state.value.depotRead != null || _state.value.positionHistory != null) {
                 _state.update { it.copy(depotRead = null, positionHistory = null) }
             }
@@ -1797,19 +1844,31 @@ class AppViewModel(
         docIds: List<Long>,
         subfolder: String?,
     ): Job? {
+        appContext = app.applicationContext
         if (docIds.isEmpty()) {
             _state.update { it.copy(documentsExportMessage = "Keine Belege zum Exportieren.") }
             return null
         }
         val vault = ownVault
-        if (vault == null || _state.value.vaultState != VaultState.Own) {
-            _state.update { it.copy(documentsExportMessage = "Kein Tresor geöffnet — Belege nicht exportiert.") }
+        val current = _state.value
+        if (
+            vault == null || current.vaultState != VaultState.Own ||
+            current.privacyMode || current.backgroundLocked
+        ) {
+            _state.update {
+                it.copy(documentsExportMessage = "Kein Tresor geöffnet — Belege nicht exportiert.")
+            }
             return null
         }
         _state.update { it.copy(documentsExporting = true, documentsExportMessage = null) }
         val job = viewModelScope.launch {
             val count = try {
                 withContext(ioDispatcher) {
+                    // Datenschutzmodus oder Sperre kann zwischen Klick und IO-Arbeit aktiv werden;
+                    // vor dem Kern-Export und vor dem Kopieren nach außen erneut prüfen (CWE-359).
+                    fun blocked() = _state.value.privacyMode || _state.value.backgroundLocked ||
+                        cleared || ownVault !== vault
+                    if (blocked()) throw IOException("Belegexport ist im Datenschutzmodus oder bei gesperrtem Tresor nicht erlaubt")
                     val dir = File(app.cacheDir, "documents-export")
                     if (dir.exists()) dir.deleteRecursively()
                     if (!dir.mkdirs()) throw IOException("Zwischenspeicher lässt sich nicht anlegen")
@@ -1818,6 +1877,7 @@ class AppViewModel(
                         if (treeUri == null) {
                             written
                         } else {
+                            if (blocked()) throw IOException("Belegexport wurde vor dem Kopieren abgebrochen")
                             val copied = copyExportedDocumentsToTree(app.contentResolver, treeUri, dir)
                             if (copied != written) {
                                 throw IOException("$written Belege geschrieben, aber $copied kopiert")
@@ -1860,6 +1920,7 @@ class AppViewModel(
      */
     @MainThread
     fun openDocument(app: Context, doc: DocumentInfo): Job? {
+        appContext = app.applicationContext
         if (!doc.canPreview) {
             _state.update {
                 it.copy(
@@ -1873,13 +1934,22 @@ class AppViewModel(
             return null
         }
         val vault = ownVault
-        if (vault == null || _state.value.vaultState != VaultState.Own) return null
+        val current = _state.value
+        if (vault == null || current.vaultState != VaultState.Own ||
+            current.privacyMode || current.backgroundLocked
+        ) return null
         val job = viewModelScope.launch {
             val stored = try {
                 withContext(ioDispatcher) {
+                    if (cleared || ownVault !== vault ||
+                        _state.value.privacyMode || _state.value.backgroundLocked
+                    ) return@withContext null
                     val bytes = vault.getDocumentBytes(doc.id)
                     if (bytes.isEmpty()) return@withContext null
-                    val dir = File(app.cacheDir, "documents").apply { mkdirs() }
+                    // Eigene Vorschau je Dokument-Id: gleiche Dateinamen dürfen sich nicht
+                    // gegenseitig überschreiben und keine alte FileProvider-URI umfunktionieren
+                    // (CWE-668). Der Cache wird beim Sperren/Tresorwechsel geleert.
+                    val dir = File(File(app.cacheDir, "documents"), "doc-${doc.id}").apply { mkdirs() }
                     val rawName = doc.fileName.ifBlank { "beleg-${doc.id}" }
                     val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
                     val withExt = if (safeName.substringAfterLast('.', "").isNotBlank()) safeName
@@ -1892,8 +1962,18 @@ class AppViewModel(
                 _state.update { it.copy(notice = errorText("Dokument öffnen", e)) }
                 return@launch
             }
+            // Nach dem IO-Warten erneut prüfen: zwischenzeitlich aktiv gewordener
+            // Datenschutzmodus oder Sperre darf keine Vorschau nach außen geben.
+            val blockedAfterIo = cleared || ownVault !== vault ||
+                _state.value.privacyMode || _state.value.backgroundLocked
             if (stored == null) {
-                _state.update { it.copy(notice = "Dieses Dokument hat keine gespeicherte Datei.") }
+                if (!blockedAfterIo) {
+                    _state.update { it.copy(notice = "Dieses Dokument hat keine gespeicherte Datei.") }
+                }
+                return@launch
+            }
+            if (blockedAfterIo) {
+                runCatching { stored.deleteRecursively() }
                 return@launch
             }
             try {
@@ -2082,11 +2162,15 @@ class AppViewModel(
                             reloadAnalytics(_state.value.analyticsMonths)
                         }
                         reloadFlowTotals()
+                        // 4.7a: der Depot-Read hält Positionen, Aktivitäten und Verlauf des
+                        // vorherigen Snapshots; nach einem Write muss der Kern neu gelesen werden.
+                        clearDepotRead()
                         WriteOutcome.Written
                     },
                     onFailure = { e ->
                         if (committed) {
                             _state.update { it.copy(error = staleText(what, e)) }
+                            clearDepotRead()
                             WriteOutcome.WrittenStaleSnapshot
                         } else {
                             // Ein späterer Setter kann scheitern, nachdem ein früherer schon
@@ -2105,6 +2189,7 @@ class AppViewModel(
                                             st.copy(data = refreshed, error = errorText(what, e))
                                         } else st.copy(error = errorText(what, e))
                                     }
+                                    clearDepotRead()
                                 } else {
                                     _state.update { it.copy(error = errorText(what, e)) }
                                 }
@@ -2247,6 +2332,7 @@ class AppViewModel(
         val changes = accountMoreChanges(account, note, colorHex, archived, kind)
         writeThrough(
             "Kontodaten speichern",
+            reloadOnFailedWrite = true,
             local = { d ->
                 d.copy(
                     accounts = d.accounts.map { a ->
@@ -2289,6 +2375,7 @@ class AppViewModel(
             draft.openingCents != account.openingBalanceCents
         writeThrough(
             "Kontodaten speichern",
+            reloadOnFailedWrite = true,
             local = { d ->
                 d.copy(
                     accounts = d.accounts.map { a ->
@@ -3848,6 +3935,8 @@ class AppViewModel(
                         }
                     }
                     reloadFlowTotals()
+                    // 4.7a: nach einem Bankabruf/Write sind Depotstand und Positionshistorie alt.
+                    clearDepotRead()
                     WriteOutcome.Written
                 },
                 onFailure = { e ->
@@ -3857,6 +3946,7 @@ class AppViewModel(
                         // Geschrieben, nur die Anzeige hängt hinterher — nicht "fehlgeschlagen".
                         committed -> {
                             _state.update { it.copy(error = staleText(what, e)) }
+                            clearDepotRead()
                             WriteOutcome.WrittenStaleSnapshot
                         }
                         else -> {

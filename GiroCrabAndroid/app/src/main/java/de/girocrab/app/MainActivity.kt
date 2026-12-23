@@ -256,6 +256,24 @@ fun GiroCrabRoot(
     val scaffoldStateHolder = rememberSaveableStateHolder()
     val accountEditStateHolder = rememberSaveableStateHolder()
     val manualBookingStateHolder = rememberSaveableStateHolder()
+    // Fixed holder keys restore saved sheet content after a close (#3605 review). A per-open
+    // session counter gives each new sheet a fresh key; the counter is itself saveable so
+    // recreation cannot resurrect a closed sheet, while lock/unlock keeps the same key.
+    var manualBookingSession by rememberSaveable { mutableStateOf(0) }
+    var accountEditSession by rememberSaveable { mutableStateOf(0) }
+    // Nach dem Schließen (Provider ist aus der Komposition) den gespeicherten Entwurf des
+    // vorherigen Sessions entfernen, damit keine sensitiven Texte im Holder zurückbleiben.
+    // Beim erneuten Öffnen ist der alte Provider garantiert disposed und sein Stand gespeichert.
+    LaunchedEffect(manualBooking != null, manualBookingSession) {
+        if (manualBooking != null && manualBookingSession > 0) {
+            manualBookingStateHolder.removeState("manual-booking-${manualBookingSession - 1}")
+        }
+    }
+    LaunchedEffect(editingAccount != null, accountEditSession) {
+        if (editingAccount != null && accountEditSession > 0) {
+            accountEditStateHolder.removeState("account-edit-${accountEditSession - 1}")
+        }
+    }
     var tab by rememberSaveable { mutableStateOf(MainTab.Bookings) }
     // Aktiver Tab im „Mehr"-Screen; hier gehalten, damit ein Wechsel des Haupt-Tabs ihn bewahrt.
     var settingsTab by rememberSaveable { mutableStateOf(0) }
@@ -392,8 +410,10 @@ fun GiroCrabRoot(
 
     // 4.1c: SAF-Export für Dokumente. Der Ordner-Picker wählt einen Baum; die Ids und der
     // Konto-Unterordner stammen aus dem Klick auf „Alle sichtbaren“ bzw. „Auswahl exportieren“.
-    var pendingDocumentExportIds by remember { mutableStateOf<List<Long>?>(null) }
-    var pendingDocumentExportSubfolder by remember { mutableStateOf<String?>(null) }
+    // Saveable: der Picker läuft in einer eigenen Activity; bei Recreation der App-Activity muss
+    // der ausstehende Auftrag das Ergebnis noch annehmen können.
+    var pendingDocumentExportIds by rememberSaveable { mutableStateOf<List<Long>?>(null) }
+    var pendingDocumentExportSubfolder by rememberSaveable { mutableStateOf<String?>(null) }
     val pickDocumentExportTree = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
@@ -401,7 +421,7 @@ fun GiroCrabRoot(
         val subfolder = pendingDocumentExportSubfolder
         pendingDocumentExportIds = null
         pendingDocumentExportSubfolder = null
-        if (uri != null && ids != null) {
+        if (uri != null && ids != null && !state.privacyMode && !state.backgroundLocked) {
             vm.exportDocuments(context.applicationContext, uri, ids, subfolder)
         }
     }
@@ -612,7 +632,11 @@ fun GiroCrabRoot(
                                 onLoad = vm::loadDocuments,
                                 onMarkSeen = vm::markDocumentsSeen,
                                 onMarkAllSeen = vm::markAllDocumentsSeen,
-                                onOpen = { vm.openDocument(context, it) },
+                                onOpen = { doc ->
+                                    if (!state.privacyMode && !state.backgroundLocked) {
+                                        vm.openDocument(context, doc)
+                                    }
+                                },
                                 onBack = { showDocuments = false },
                                 onImport = {
                                     runCatching { pickDocument.launch("*/*") }
@@ -624,14 +648,18 @@ fun GiroCrabRoot(
                                 onDeleteDocuments = vm::deleteDocuments,
                                 onExport = { ids, subfolder ->
                                     if (ids.isNotEmpty()) {
-                                        pendingDocumentExportIds = ids
-                                        pendingDocumentExportSubfolder = subfolder
-                                        runCatching { pickDocumentExportTree.launch(null) }
-                                            .onFailure {
-                                                pendingDocumentExportIds = null
-                                                pendingDocumentExportSubfolder = null
-                                                vm.setNotice("Keine Ordnerauswahl verfügbar.")
-                                            }
+                                        if (state.privacyMode || state.backgroundLocked) {
+                                            vm.setNotice("Belege sind im Datenschutzmodus oder bei gesperrtem Tresor nicht exportierbar.")
+                                        } else {
+                                            pendingDocumentExportIds = ids
+                                            pendingDocumentExportSubfolder = subfolder
+                                            runCatching { pickDocumentExportTree.launch(null) }
+                                                .onFailure {
+                                                    pendingDocumentExportIds = null
+                                                    pendingDocumentExportSubfolder = null
+                                                    vm.setNotice("Keine Ordnerauswahl verfügbar.")
+                                                }
+                                        }
                                     }
                                 },
                             )
@@ -720,22 +748,24 @@ fun GiroCrabRoot(
             )
         }
         manualBooking?.let { request ->
-            manualBookingStateHolder.SaveableStateProvider("manual-booking") {
+            manualBookingStateHolder.SaveableStateProvider("manual-booking-$manualBookingSession") {
                 key(request.booking?.id ?: request.accountId) {
                     ManualBookingSheet(
                         request = request,
                         state = state,
-                        onDismiss = { manualBooking = null },
+                        onDismiss = { manualBooking = null; manualBookingSession += 1 },
                         onClearError = vm::clearError,
                         onSave = { accountId, bookingId, date, cents, counterparty, purpose, categoryId, note ->
                             vm.saveManualBooking(
                                 accountId, bookingId, date, cents, counterparty, purpose, categoryId, note,
                             )
                             manualBooking = null
+                            manualBookingSession += 1
                         },
                         onDelete = { id ->
                             vm.deleteManualBooking(id)
                             manualBooking = null
+                            manualBookingSession += 1
                         },
                     )
                 }
@@ -759,12 +789,12 @@ fun GiroCrabRoot(
             )
         }
         editingAccount?.let { acc ->
-            accountEditStateHolder.SaveableStateProvider("account-edit") {
+            accountEditStateHolder.SaveableStateProvider("account-edit-$accountEditSession") {
                 key(acc.id) {
                     AccountEditSheet(
                         account = acc,
                         privacyMode = state.privacyMode,
-                        onDismiss = { editingAccount = null },
+                        onDismiss = { editingAccount = null; accountEditSession += 1 },
                         onSave = { draft -> vm.saveAccountAll(acc, draft) },
                         onCorrect = { cents -> vm.correctOfflineBalance(acc, cents) },
                     )

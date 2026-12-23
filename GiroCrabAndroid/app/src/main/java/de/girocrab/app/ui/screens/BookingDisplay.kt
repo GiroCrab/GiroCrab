@@ -24,7 +24,7 @@ private val REFERENCE_MARKERS = listOf("EREF+", "MREF+", "CRED+", "KREF+", "COAM
 /** Der Kern kann aus einer reinen Referenz einen Händlernamen ableiten; das ist keiner (#3581 review). */
 private fun isReferenceDerived(name: String): Boolean {
     val upper = name.trim().uppercase(Locale.ROOT)
-    return REFERENCE_MARKERS.any(upper::contains) || Regex("^EC\\s+\\d").matches(upper)
+    return REFERENCE_MARKERS.any(upper::contains) || Regex("^EC\\s+\\d").containsMatchIn(upper)
 }
 
 fun bookingListTitle(booking: Booking): String {

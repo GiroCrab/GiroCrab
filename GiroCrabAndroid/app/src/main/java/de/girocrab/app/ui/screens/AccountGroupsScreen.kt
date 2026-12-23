@@ -152,18 +152,22 @@ fun AccountGroupsSheet(
                         onToggleTotal = { onUpdate(group, null, null, !group.includeInTotal) },
                         onDelete = { deleteTarget = group },
                         onMoveUp = {
-                            val index = named.indexOfFirst { it.uuid == group.uuid }
+                            // Nur Geschwister mit demselben Elternteil sortieren: der Kern baut
+                            // die Liste Parent-zuerst, danach die Kinder nach sort_order.
+                            val siblings = named.filter { it.parentUuid == group.parentUuid }
+                            val index = siblings.indexOfFirst { it.uuid == group.uuid }
                             if (index > 0) {
-                                val order = named.map { it.uuid }.toMutableList()
+                                val order = siblings.map { it.uuid }.toMutableList()
                                 val item = order.removeAt(index)
                                 order.add(index - 1, item)
                                 onReorderGroups(order)
                             }
                         },
                         onMoveDown = {
-                            val index = named.indexOfFirst { it.uuid == group.uuid }
-                            if (index >= 0 && index < named.lastIndex) {
-                                val order = named.map { it.uuid }.toMutableList()
+                            val siblings = named.filter { it.parentUuid == group.parentUuid }
+                            val index = siblings.indexOfFirst { it.uuid == group.uuid }
+                            if (index >= 0 && index < siblings.lastIndex) {
+                                val order = siblings.map { it.uuid }.toMutableList()
                                 val item = order.removeAt(index)
                                 order.add(index + 1, item)
                                 onReorderGroups(order)
@@ -175,6 +179,7 @@ fun AccountGroupsSheet(
                             group = group,
                             groups = groups,
                             accounts = state.data.accounts,
+                            masked = state.privacyMode,
                             onMoveAccount = onMoveAccount,
                             onReorderAccounts = onReorderAccounts,
                         )
@@ -411,7 +416,8 @@ private fun GroupManagerRow(
     onMoveDown: () -> Unit,
 ) {
     var menuOpen by remember(group.uuid) { mutableStateOf(false) }
-    val index = named.indexOfFirst { it.uuid == group.uuid }
+    val siblings = remember(named, group.parentUuid) { named.filter { it.parentUuid == group.parentUuid } }
+    val siblingIndex = siblings.indexOfFirst { it.uuid == group.uuid }
     Row(
         Modifier.fillMaxWidth()
             .background(
@@ -464,14 +470,14 @@ private fun GroupManagerRow(
                             if (group.includeInTotal) Icon(Icons.Default.Check, contentDescription = null)
                         },
                     )
-                    if (index > 0) {
+                    if (siblingIndex > 0) {
                         DropdownMenuItem(
                             text = { Text("Nach oben") },
                             onClick = { menuOpen = false; onMoveUp() },
                             leadingIcon = { Icon(Icons.Default.ExpandLess, contentDescription = null) },
                         )
                     }
-                    if (index >= 0 && index < named.lastIndex) {
+                    if (siblingIndex >= 0 && siblingIndex < siblings.lastIndex) {
                         DropdownMenuItem(
                             text = { Text("Nach unten") },
                             onClick = { menuOpen = false; onMoveDown() },
@@ -494,6 +500,7 @@ private fun GroupAccountsEditor(
     group: UserGroup,
     groups: List<UserGroup>,
     accounts: List<Account>,
+    masked: Boolean,
     onMoveAccount: (String, String?) -> Unit,
     onReorderAccounts: (String?, List<String>) -> Unit,
 ) {
@@ -519,6 +526,7 @@ private fun GroupAccountsEditor(
                 account = account,
                 groups = groups,
                 currentGroupUuid = group.uuid,
+                masked = masked,
                 canMoveUp = index > 0,
                 canMoveDown = index < members.lastIndex,
                 onMoveTo = { targetUuid -> onMoveAccount(account.id, targetUuid) },
@@ -545,7 +553,7 @@ private fun GroupAccountsEditor(
             DropdownMenu(expanded = addOpen, onDismissRequest = { addOpen = false }) {
                 addable.forEach { account ->
                     DropdownMenuItem(
-                        text = { Text(account.name) },
+                        text = { Text(if (masked) "••••••" else account.name) },
                         onClick = {
                             addOpen = false
                             onMoveAccount(account.id, target)
@@ -562,6 +570,7 @@ private fun GroupAccountRow(
     account: Account,
     groups: List<UserGroup>,
     currentGroupUuid: String,
+    masked: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onMoveTo: (String?) -> Unit,
@@ -571,8 +580,13 @@ private fun GroupAccountRow(
     var moveOpen by remember(account.id) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(account.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val detail = listOf(account.bankName, account.iban ?: "").filter { it.isNotBlank() }.joinToString(" · ")
+            Text(
+                if (masked) "••••••" else account.name,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val detail = if (masked) "•••• •••• ••••" else
+                listOf(account.bankName, account.iban ?: "").filter { it.isNotBlank() }.joinToString(" · ")
             if (detail.isNotBlank()) {
                 Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)

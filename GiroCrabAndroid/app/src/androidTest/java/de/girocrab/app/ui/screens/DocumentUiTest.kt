@@ -46,8 +46,10 @@ class DocumentUiTest {
         bank: Boolean = false,
         seen: Boolean = false,
         linkUrl: String = "",
+        bookingId: Long? = null,
     ) = DocumentInfo(
         id = id,
+        bookingId = bookingId,
         title = title,
         docType = if (bank) "kontoauszug" else "beleg",
         mimeType = if (linkUrl.isBlank()) "application/pdf" else "",
@@ -189,8 +191,8 @@ class DocumentUiTest {
         val state = AppUiState(
             vaultState = VaultState.Own,
             documents = listOf(
-                doc(1L, "Erster Beleg"),
-                doc(2L, "Zweiter Beleg"),
+                doc(1L, "Erster Beleg", bookingId = 55L),
+                doc(2L, "Zweiter Beleg", bookingId = 56L),
                 doc(3L, "Dritter Beleg", seen = true),
             ),
             data = VaultSnapshot(accounts = listOf(account), bookings = listOf(booking)),

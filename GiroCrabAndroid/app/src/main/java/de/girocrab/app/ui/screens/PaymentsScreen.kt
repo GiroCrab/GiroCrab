@@ -246,7 +246,22 @@ fun formatIban(raw: String) = raw.filter { !it.isWhitespace() }.uppercase(Locale
  * decimal separator. A single kind is a thousands separator only when it repeats in groups of three,
  * or appears once with exactly three digits after 1–3 digits without a leading zero ("1.250").
  */
-fun parseCents(text: String): Long? {
+fun parseCents(text: String): Long? = parseCentsAllowZero(text)?.takeIf { it > 0 }
+
+/**
+ * Like [parseCents], but also accepts zero and an optional leading `-` (opening balances and
+ * offline balance corrections): the core accepts both (`correct_offline_balance`, negative
+ * opening balances).
+ */
+fun parseSignedCents(text: String): Long? {
+    val t = text.trim()
+    val negative = t.startsWith('-')
+    val cents = parseCentsAllowZero(t.removePrefix("-")) ?: return null
+    return if (negative) -cents else cents
+}
+
+/** Shared amount parser; returns cents ≥ 0 (including 0), or null if invalid. */
+private fun parseCentsAllowZero(text: String): Long? {
     val t = text.trim().removePrefix("+")
     if (t.startsWith('+') || t.startsWith('-')) return null
     val lastDot = t.lastIndexOf('.')
@@ -275,7 +290,7 @@ fun parseCents(text: String): Long? {
     }
     val v = normalized.toBigDecimalOrNull() ?: return null
     val c = v.movePointRight(2).setScale(0, java.math.RoundingMode.HALF_UP).toLong()
-    return c.takeIf { it > 0 }
+    return c
 }
 
 /** True if [s] has no [sep] or is "1–3 digits" followed by groups of exactly three digits. */
