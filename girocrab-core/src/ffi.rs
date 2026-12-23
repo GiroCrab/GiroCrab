@@ -18,6 +18,7 @@ use crate::models::{
 };
 use crate::payment_input::{GiroCodeMatrix, PaymentDetails};
 use crate::planning::SplitDraft;
+use crate::privacy::{PrivacyLevel, ShownData};
 use crate::security_symbols::SecuritySymbolHit;
 use crate::{BankDescriptor, CoreError};
 
@@ -51,6 +52,11 @@ fn category_role_choices(
 #[uniffi::export]
 fn loan_schedule_for(input: LoanScheduleInput) -> Result<LoanSchedule, CoreError> {
     crate::loans::loan_schedule_for(input)
+}
+
+#[uniffi::export]
+fn privacy_level(data: ShownData) -> PrivacyLevel {
+    crate::privacy::privacy_level(data)
 }
 
 #[uniffi::export]
