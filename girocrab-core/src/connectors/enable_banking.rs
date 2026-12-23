@@ -1311,7 +1311,9 @@ fn consent_error(code: &str, description: &str) -> CoreError {
     CoreError::Authentication { message }
 }
 
-/// Accepts a full redirect URL ("https://…/callback?code=…&state=…") or a bare code.
+/// Accepts a full redirect URL ("https://…/callback?code=…&state=…"). A bare code
+/// is taken only where no state was handed out: it cannot show which consent it
+/// belongs to.
 fn extract_code(input: &str, expected_state: &str) -> CoreResult<String> {
     let input = input.trim();
     if let Ok(u) = url::Url::parse(input) {
@@ -1342,7 +1344,7 @@ fn extract_code(input: &str, expected_state: &str) -> CoreResult<String> {
         return code
             .ok_or_else(|| CoreError::invalid(tr("Kein „code“ in der eingefügten Adresse")));
     }
-    if input.is_empty() {
+    if input.is_empty() || !expected_state.is_empty() {
         return Err(CoreError::invalid(tr(
             "Bitte die Adresse einfügen, auf die Sie weitergeleitet wurden",
         )));
@@ -3420,7 +3422,9 @@ mod tests {
             super::extract_code("https://localhost/cb?code=abc", "").unwrap(),
             "abc"
         );
-        assert_eq!(super::extract_code(" xyz ", "s1").unwrap(), "xyz");
+        assert_eq!(super::extract_code(" xyz ", "").unwrap(), "xyz");
+        // with a state handed out, only the address carries it
+        assert!(super::extract_code(" xyz ", "s1").is_err());
     }
 
     #[test]
