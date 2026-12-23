@@ -997,6 +997,9 @@ class AppViewModel(
         // gesperrte Liste nicht wieder füllt.
         synchronized(recipientLock) {
             ++splitShownGen
+            // In-flight template reads/writes belong to the vault being closed; the full state
+            // reset below also clears `transferTemplates` (recipient names and IBANs).
+            ++templateGeneration
             closeOwnVault()
             ownSnapshot = null
             pendingBackgroundLock = false
@@ -2504,19 +2507,42 @@ class AppViewModel(
                 // save cannot still read as failed in the sheet or templates dialog.
                 _state.update { it.copy(saving = true, error = null) }
                 try {
-                    val rows = withContext(Dispatchers.IO) {
-                        write(vault)
-                        vault.listTransferTemplates()
+                    // Write and reload are separate steps (mirrors runWrite): once the core has
+                    // committed, a failed reload must not read as a failed save/delete, and a retry
+                    // of the write would duplicate the template.
+                    var committed = false
+                    val outcome: Result<List<TransferTemplate>> = withContext(Dispatchers.IO) {
+                        try {
+                            write(vault)
+                            committed = true
+                            Result.success(vault.listTransferTemplates())
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Result.failure(e)
+                        }
                     }
                     if (generation == templateGeneration && !cleared && ownVault === vault &&
                         _state.value.vaultState == VaultState.Own
                     ) {
-                        _state.update { it.copy(transferTemplates = rows) }
+                        outcome.fold(
+                            onSuccess = { rows -> _state.update { it.copy(transferTemplates = rows) } },
+                            onFailure = { e ->
+                                if (committed) {
+                                    _state.update { it.copy(error = staleText(what, e)) }
+                                    loadTransferTemplates()
+                                } else {
+                                    _state.update { it.copy(error = errorText(what, e)) }
+                                }
+                            },
+                        )
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (!cleared && ownVault === vault) {
+                    if (generation == templateGeneration && !cleared && ownVault === vault &&
+                        _state.value.vaultState == VaultState.Own
+                    ) {
                         _state.update { it.copy(error = errorText(what, e)) }
                     }
                 } finally {

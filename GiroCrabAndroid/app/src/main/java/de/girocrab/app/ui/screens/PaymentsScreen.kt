@@ -1006,10 +1006,7 @@ private fun TransferTemplatesControl(
             onDismissRequest = { open = false },
             title = { Text("Vorlagen") },
             text = {
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     errorMessage?.let { message ->
                         Row(
                             Modifier.fillMaxWidth(),
@@ -1034,37 +1031,43 @@ private fun TransferTemplatesControl(
                     }
                     if (templates.isEmpty()) {
                         Text("Noch keine Vorlagen gespeichert.", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    templates.forEach { t ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = !masked) {
-                                    onApply(t)
-                                    open = false
-                                },
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    } else {
+                        LazyColumn(
+                            Modifier.weight(1f, fill = false),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    if (masked) "••••••" else "${t.name} · ${t.recipientName}",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    maxLines = 1,
-                                )
-                                Text(
-                                    if (masked) {
-                                        "•••• •••• ${t.recipientIban.filter { !it.isWhitespace() }.takeLast(4)}"
-                                    } else {
-                                        formatIban(t.recipientIban)
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                )
-                            }
-                            IconButton(onClick = { deleting = t }, enabled = !masked) {
-                                Icon(Icons.Default.Delete, contentDescription = "Vorlage löschen")
+                            items(templates, key = { it.id }) { t ->
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = !masked) {
+                                            onApply(t)
+                                            open = false
+                                        },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            if (masked) "••••••" else "${t.name} · ${t.recipientName}",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            maxLines = 1,
+                                        )
+                                        Text(
+                                            if (masked) {
+                                                "•••• •••• ${t.recipientIban.filter { !it.isWhitespace() }.takeLast(4)}"
+                                            } else {
+                                                formatIban(t.recipientIban)
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    IconButton(onClick = { deleting = t }, enabled = !masked) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Vorlage löschen")
+                                    }
+                                }
                             }
                         }
                     }
