@@ -6,7 +6,7 @@ package de.girocrab.app.model
  */
 internal fun VaultSnapshot.reorderTagsLocal(ids: List<String>): VaultSnapshot {
     val byId = tags.associateBy { it.id }
-    val ordered = ids.mapNotNull { byId[it] }
+    val ordered = ids.distinct().mapNotNull { byId[it] }
     val seen = ordered.mapTo(HashSet()) { it.id }
     val rest = tags.filterNot { it.id in seen }
     return copy(tags = ordered + rest)
@@ -67,15 +67,23 @@ internal fun VaultSnapshot.reorderUserGroupsLocal(uuids: List<String>): VaultSna
 
 internal fun VaultSnapshot.reorderAccountsInGroupLocal(groupUuid: String?, accountIds: List<String>): VaultSnapshot {
     val target = groupUuid?.takeIf { it.isNotEmpty() }
+    val validIds = accounts.mapTo(HashSet()) { it.id }
     val updatedGroups = userGroups.map { g ->
         val matches = if (target == null) g.isUngrouped else g.uuid == target
-        if (matches) g.copy(accountIds = accountIds) else g
+        if (matches) {
+            val current = g.accountIds.filter { it in validIds }.distinct()
+            val requested = accountIds.distinct().filter { it in current.toSet() }
+            g.copy(accountIds = requested + current.filterNot { it in requested.toSet() })
+        } else g
     }
     return copy(userGroups = updatedGroups)
 }
 
 internal fun VaultSnapshot.moveAccountToGroupLocal(accountId: String, groupUuid: String?): VaultSnapshot {
     val target = groupUuid?.takeIf { it.isNotEmpty() }
+    if (accounts.none { it.id == accountId }) return this
+    val destExists = if (target == null) userGroups.any { it.isUngrouped } else userGroups.any { it.uuid == target }
+    if (!destExists) return this
     val updatedGroups = userGroups.map { g ->
         val without = g.accountIds.filterNot { it == accountId }
         val isDest = if (target == null) g.isUngrouped else g.uuid == target

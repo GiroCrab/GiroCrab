@@ -2,6 +2,7 @@ package de.girocrab.app.model
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 class DemoReorderTest {
@@ -12,6 +13,15 @@ class DemoReorderTest {
             tags = listOf(Tag("1", "A"), Tag("2", "B"), Tag("3", "C")),
         )
         val next = snap.reorderTagsLocal(listOf("2", "1", "3"))
+        assertEquals(listOf("2", "1", "3"), next.tags.map { it.id })
+    }
+
+    @Test
+    fun reorderTagsLocalDeduplicatesIds() {
+        val snap = VaultSnapshot(
+            tags = listOf(Tag("1", "A"), Tag("2", "B"), Tag("3", "C")),
+        )
+        val next = snap.reorderTagsLocal(listOf("2", "1", "2", "3", "1"))
         assertEquals(listOf("2", "1", "3"), next.tags.map { it.id })
     }
 
@@ -88,5 +98,40 @@ class DemoReorderTest {
         val ungroupedA2 = ungrouped.accounts.first { it.id == "a2" }
         assertNull(ungroupedA2.userGroupUuid)
         assertEquals("bank1", ungroupedA2.groupId)
+    }
+
+    @Test
+    fun reorderAccountsInGroupLocalIgnoresGhostDuplicateAndForeignIds() {
+        val snap = VaultSnapshot(
+            accounts = listOf(
+                Account(id = "a1", groupId = "bank1", name = "K1", bankName = "B", iban = null, kind = AccountKind.Giro, balanceCents = 0, userGroupUuid = "g1"),
+                Account(id = "a2", groupId = "bank1", name = "K2", bankName = "B", iban = null, kind = AccountKind.Giro, balanceCents = 0, userGroupUuid = "g1"),
+                Account(id = "a3", groupId = "bank1", name = "K3", bankName = "B", iban = null, kind = AccountKind.Giro, balanceCents = 0, userGroupUuid = "g2"),
+            ),
+            userGroups = listOf(
+                UserGroup(uuid = "g1", name = "G1", accountIds = listOf("a1", "a2")),
+                UserGroup(uuid = "g2", name = "G2", accountIds = listOf("a3")),
+                UserGroup(uuid = "", name = "Ohne Gruppe", isUngrouped = true, accountIds = emptyList()),
+            ),
+        )
+        val next = snap.reorderAccountsInGroupLocal("g1", listOf("a2", "ghost", "a2", "a3"))
+        assertEquals(listOf("a2", "a1"), next.userGroups.first().accountIds)
+        assertEquals(listOf("a3"), next.userGroups[1].accountIds)
+    }
+
+    @Test
+    fun moveAccountToGroupLocalIgnoresMissingAccountOrDestination() {
+        val snap = VaultSnapshot(
+            accounts = listOf(
+                Account(id = "a1", groupId = "bank1", name = "K1", bankName = "B", iban = null, kind = AccountKind.Giro, balanceCents = 0, userGroupUuid = "g1"),
+            ),
+            userGroups = listOf(
+                UserGroup(uuid = "g1", name = "G1", accountIds = listOf("a1")),
+                UserGroup(uuid = "g2", name = "G2", accountIds = emptyList()),
+            ),
+        )
+        assertSame(snap, snap.moveAccountToGroupLocal("ghost", "g2"))
+        assertSame(snap, snap.moveAccountToGroupLocal("a1", "deleted"))
+        assertSame(snap, snap.moveAccountToGroupLocal("a1", null))
     }
 }
