@@ -429,3 +429,29 @@ fn card_with_iban_is_settled_through_a_foreign_iban() {
         assert_eq!(f.cat(id), Some(f.transfers));
     }
 }
+
+/// The tag counts of the rule list include a counter-booking rule that adds tags.
+#[test]
+fn counts_tags_of_a_counter_booking_rule() {
+    let f = fx();
+    f.add(f.giro, 2, -500_00, "Rücklage", SAVINGS);
+    let tag = f.v.create_tag("intern".into(), String::new()).unwrap().id;
+    let keyword = f.rule("rücklage", f.coffee, 200);
+    let tagged = |rule: i64| {
+        f.v.db()
+            .unwrap()
+            .execute(
+                "UPDATE rules SET tag_uuids = CASE WHEN id = ?1 THEN (SELECT json_array(uuid) FROM tags WHERE id = ?2) ELSE '' END",
+                [rule, tag],
+            )
+            .unwrap();
+        f.v.apply_rules(false).unwrap();
+        let counts = f.v.rule_tag_counts().unwrap();
+        counts
+            .iter()
+            .map(|c| (c.rule_id, c.booking_count))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tagged(f.rule), [(f.rule, 1)]);
+    assert_eq!(tagged(keyword), [(keyword, 1)]);
+}

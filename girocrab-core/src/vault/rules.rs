@@ -372,11 +372,18 @@ impl Vault {
     /// bookings that carry at least one of those tags.
     pub fn rule_tag_counts(&self) -> Result<Vec<RuleTagCount>, CoreError> {
         let db = self.db()?;
-        let set = Self::rule_set(&db, RuleScope::new(true, None))?;
-        let mut counts: Vec<(i64, u32)> = set.tag_rules().map(|r| (r.id, 0)).collect();
-        if counts.is_empty() {
+        let mut rules = Self::load_rules(&db)?;
+        rules.retain(|r| r.enabled);
+        if rules.iter().all(|r| r.tag_ids.is_empty()) {
             return Ok(Vec::new());
         }
+        // looking for counter bookings is slow on a large vault: only for one that adds tags
+        let is_counter = |r: &Rule| r.match_kind == MatchKind::CounterBooking;
+        if !rules.iter().any(|r| is_counter(r) && !r.tag_ids.is_empty()) {
+            rules.retain(|r| !is_counter(r));
+        }
+        let set = Self::resolved_set(&db, rules, RuleScope::new(true, None))?;
+        let mut counts: Vec<(i64, u32)> = set.tag_rules().map(|r| (r.id, 0)).collect();
         let mut tag_ids: Vec<i64> = set
             .tag_rules()
             .flat_map(|r| r.tag_ids.iter().copied())
