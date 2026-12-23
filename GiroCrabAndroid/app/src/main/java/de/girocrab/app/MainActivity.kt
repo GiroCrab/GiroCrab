@@ -152,7 +152,6 @@ class MainActivity : FragmentActivity() {
                     hasLocalVault = VaultUnlocker.hasLocalVault(applicationContext.filesDir),
                     initialLanguage = storedLanguage(applicationContext),
                     announcementCenter = AnnouncementCenter(applicationContext),
-                    cacheDir = applicationContext.cacheDir,
                 ) as T
         }
     }

@@ -3,6 +3,7 @@ package de.girocrab.app.model
 import android.content.Context
 import android.content.SharedPreferences
 import java.io.ByteArrayOutputStream
+import java.io.File
 import javax.net.ssl.HttpsURLConnection
 import java.net.URL
 import java.time.LocalDate
@@ -36,6 +37,28 @@ class AnnouncementCenter(
         const val ED25519_PUBLIC_KEY = "sy8puSCv1QXXl0hU5cYaPaaShIltXDIXiKLRXLuNW+A="
 
         private const val PREFS = "girocrab_announcements"
+        /** Committed feed bytes, written atomically; never holds an uncommitted candidate. */
+        private const val FEED_FILE = "announcements_feed.json"
+
+        /**
+         * Shared across every Activity-scoped center: each Activity gets its own ViewModel and
+         * therefore its own AnnouncementCenter, while the manifest permits multiple Activities.
+         * An instance-local lock or high-water mark lets a stale center adopt an older signed
+         * sequence after another center already persisted a newer one.
+         */
+        private val feedLock = Any()
+
+        /** Highest sequence whose persisted feed write succeeded. */
+        @Volatile
+        private var committedSequence: Long = -1L
+
+        /** The verified feed corresponding to [committedSequence], shared by all centers. */
+        @Volatile
+        private var committedFeed: Feed? = null
+
+        /** [committedFeed] and [committedSequence] are loaded from disk once per process. */
+        @Volatile
+        private var stateLoaded = false
 
         private fun versionName(app: Context): String = runCatching {
             app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
@@ -43,6 +66,37 @@ class AnnouncementCenter(
     }
 
     private val prefs: SharedPreferences = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val feedFile = File(app.filesDir, FEED_FILE)
+
+    init {
+        synchronized(feedLock) { loadPersistedStateOnce() }
+    }
+
+    /**
+     * Initializes the shared state only from a feed that was fully persisted, never from
+     * SharedPreferences memory (where a failed `commit()` leaves its candidate behind).
+     */
+    private fun loadPersistedStateOnce() {
+        if (stateLoaded) return
+        feedFile.parentFile?.listFiles()?.forEach { file ->
+            if (file.name.startsWith("announcements-") && file.name.endsWith(".tmp")) file.delete()
+        }
+        val stored = loadStored(feedFile)
+        committedFeed = stored
+        committedSequence = stored?.sequence ?: -1L
+        // Earlier builds kept the feed in PREFS, where a failed commit could leave an
+        // unproven candidate that a later lastCheck.apply() flushed. Discard those keys and
+        // reset the timestamp so the next refresh fetches a freshly verified signed feed.
+        if (prefs.contains("jsonB64") || prefs.contains("sigB64") || prefs.contains("sequence")) {
+            prefs.edit()
+                .remove("jsonB64")
+                .remove("sigB64")
+                .remove("sequence")
+                .remove("lastCheck")
+                .commit()
+        }
+        stateLoaded = true
+    }
 
     /** Sprache, die das System für diese App gewählt hat (unabhängig von der App-Wahl). */
     val systemLanguage: String
@@ -57,24 +111,10 @@ class AnnouncementCenter(
     val dismissed: Set<String>
         get() = prefs.getStringSet("dismissed", emptySet())?.toSet().orEmpty()
 
-    @Volatile
-    private var feed: Feed? = loadStored()
-
-    /**
-     * Highest sequence whose preference commit succeeded. `SharedPreferences.commit()` updates
-     * memory before reporting a failed disk write, so the stored sequence alone would make a
-     * later retry of the same signed feed look like a replay and skip persistence.
-     */
-    @Volatile
-    private var committedSequence: Long = maxOf(feed?.sequence ?: -1L, prefs.getLong("sequence", -1L))
-
-    /** Serialisiert Vergleich und Übernahme signierter Feeds gegen gleichzeitige Refreshes. */
-    private val feedLock = Any()
-
     /** Die aktuell geltenden, bereits verifizierten Einträge in Dateireihenfolge. */
     fun visible(language: String): List<Announcement> {
         if (!enabled) return emptyList()
-        val doc = feed ?: return emptyList()
+        val doc = committedFeed ?: return emptyList()
         val day = today()
         return applicableAnnouncements(doc, day, appVersion(), "android").map {
             it.toAnnouncement(language, day)
@@ -95,6 +135,7 @@ class AnnouncementCenter(
         val elapsed = nowMs() - last
         if (!force && last > 0L && elapsed >= 0L && elapsed < FRESHNESS_MS) return false
         // Record the attempt even when a download or verification fails, so a broken feed is not hammered.
+        // Feed candidates never enter this preference map; lastCheck.apply() cannot flush one.
         prefs.edit().putLong("lastCheck", nowMs()).apply()
         val json = httpGet(URL, MAX_BYTES) ?: return false
         // The user can switch announcements off while the JSON download is pending; don't
@@ -103,41 +144,51 @@ class AnnouncementCenter(
         val signature = httpGet("$URL.sig", 4096) ?: return false
         if (!verifyAnnouncements(json, signature)) return false
         val parsed = parseAnnouncementFeed(json) ?: return false
-        // Compare-and-set under one lock: two concurrent refreshes can both pass the check
-        // against the old feed, and without serializing adoption + persistence the slower
-        // older response would overwrite the newer signed feed (and its stored sequence).
+        // Compare-and-set under the shared lock: concurrent refreshes (including from a
+        // different center/Activity) cannot both pass the check against an old sequence, and
+        // the committed high-water mark is never lowered by a stale center.
         return synchronized(feedLock) {
-            val current = feed
-            // The committed high-water mark is separate from the stored preference: a failed
-            // commit leaves the preference at the new sequence in memory, but must not block a
-            // retry of that same sequence from being persisted.
-            val highWater = maxOf(current?.sequence ?: -1L, committedSequence)
-            if (parsed.sequence < 0L || parsed.sequence <= highWater) return@synchronized false
-            // Persist before publishing so a crash or failed write cannot leave the in-memory
-            // feed ahead of the stored copy; only adopt when the write succeeded.
-            val committed = prefs.edit()
-                .putString("jsonB64", Base64.getEncoder().encodeToString(json))
-                .putString("sigB64", Base64.getEncoder().encodeToString(signature))
-                .putLong("sequence", parsed.sequence)
-                .commit()
-            if (!committed) return@synchronized false
+            if (parsed.sequence < 0L || parsed.sequence <= committedSequence) return@synchronized false
+            // Persist atomically before publishing: a failed write leaves the persisted feed
+            // and committedSequence untouched, so a retry of the same sequence is allowed.
+            if (!persistFeed(json, signature, parsed.sequence)) return@synchronized false
             committedSequence = parsed.sequence
-            feed = parsed
+            committedFeed = parsed
             true
         }
     }
 
-    private fun loadStored(): Feed? {
-        val json = prefs.getString("jsonB64", null)
-            ?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() } ?: return null
-        val signature = prefs.getString("sigB64", null)
-            ?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() } ?: return null
-        val storedSeq = prefs.getLong("sequence", -1L)
+    /** Writes the committed feed to a temp file and atomically replaces [feedFile]. */
+    private fun persistFeed(json: ByteArray, signature: ByteArray, sequence: Long): Boolean {
+        val payload = JSONObject()
+            .put("jsonB64", Base64.getEncoder().encodeToString(json))
+            .put("sigB64", Base64.getEncoder().encodeToString(signature))
+            .put("sequence", sequence)
+            .toString()
+        val tmp = runCatching {
+            File.createTempFile("announcements-", ".tmp", feedFile.parentFile)
+        }.getOrNull() ?: return false
+        return try {
+            tmp.writeText(payload)
+            tmp.renameTo(feedFile)
+        } catch (_: Exception) {
+            false
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }
+
+    private fun loadStored(file: File): Feed? = runCatching {
+        if (!file.exists()) return null
+        val root = JSONObject(file.readText())
+        val json = Base64.getDecoder().decode(root.getString("jsonB64"))
+        val signature = Base64.getDecoder().decode(root.getString("sigB64"))
+        val storedSeq = root.optLong("sequence", -1L)
         if (storedSeq < 0L || !verifyAnnouncements(json, signature)) return null
         val parsed = parseAnnouncementFeed(json) ?: return null
-        if (parsed.sequence < storedSeq) return null
-        return parsed
-    }
+        if (parsed.sequence != storedSeq) return null
+        parsed
+    }.getOrNull()
 }
 
 /** Verified feed document (parsed values only; schema != 1 is rejected before this). */

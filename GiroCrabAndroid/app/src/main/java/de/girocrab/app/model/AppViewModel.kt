@@ -381,8 +381,6 @@ class AppViewModel(
     initialLanguage: String = "de",
     /** Signierte Projekt-Mitteilungen; null in Tests, die keine Ablage/Netz brauchen. */
     private val announcementCenter: AnnouncementCenter? = null,
-    /** Cache-Verzeichnis für die Startbereinigung alter Merge-Zwischenkopien; null in Tests. */
-    private val cacheDir: File? = null,
 ) : ViewModel() {
     private val _state = MutableStateFlow(AppUiState(language = LanguageChoice.normalize(initialLanguage)))
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -532,20 +530,8 @@ class AppViewModel(
     private val writeLock = Mutex()
 
     init {
-        // A killed process can leave an encrypted staged merge copy in the cache; no live
-        // staging or merge can own one yet, so sweep before any picker/staging can start.
-        sweepStaleMergeCopies()
         bootstrap()
         startAnnouncements()
-    }
-
-    private fun sweepStaleMergeCopies() {
-        val dir = cacheDir ?: return
-        synchronized(recipientLock) {
-            dir.listFiles()?.forEach { file ->
-                if (file.name.startsWith("girocrab-merge-")) file.delete()
-            }
-        }
     }
 
     // ---- Vault lifecycle ----
