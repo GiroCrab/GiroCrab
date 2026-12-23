@@ -2493,7 +2493,10 @@ impl Vault {
                 target.since.as_deref(),
                 target.retry_marker.as_deref(),
                 &target.session_id,
-                (target.request.as_deref(), target.request_instance.as_deref()),
+                (
+                    target.request.as_deref(),
+                    target.request_instance.as_deref(),
+                ),
             )?
         };
         let check_holds = complete
