@@ -5,6 +5,7 @@
 //! user hands over; results reach the vault through the same `store_fetch`
 //! / merge pipeline.
 
+mod account_export;
 pub mod amazon_orders;
 pub mod moneymoney_db;
 pub mod moneymoney_import;

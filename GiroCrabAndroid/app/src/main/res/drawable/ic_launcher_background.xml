@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Brand icon plate token (DESIGN.md colors.icon-plate; shared with scripts/make-app-icon.swift) -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="#F8F9FB" />
+    <solid android:color="@color/ic_launcher_background" />
 </shape>

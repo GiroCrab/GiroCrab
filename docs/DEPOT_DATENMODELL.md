@@ -13,6 +13,8 @@ accounts (kind = 'brokerage')
   └── depot_values             Wert des Depots je Tag und Quelle (abgeleitet)
 
 security_classifications       Nutzerwahl je Wertpapier (security_key), unabhängig vom Konto
+security_symbols               Tickersymbol je ISIN (Schritt 76), unabhängig vom Konto
+security_prices                Tageskurse je ISIN und Quelle (Schritt 77), unabhängig vom Konto
 ```
 
 Sachwerte (`kind` mit `assets::is_tangible`) haben ein eigenes Modell: `asset_items`, `asset_quantities`,
@@ -80,13 +82,60 @@ aktuelle Gesamtwert des Kontos. Die historischen Werte stehen getrennt davon in 
 | `security_transactions` | `connectors/persist.rs` (`security_transactions::upsert` beim Abruf); ein Import schreibt keine Umsätze | Aktivitäten im Depot, Kennzahlen |
 | `security_classifications` | `set_asset_class_override`, `set_instrument_override` (Kontextmenü) | Zusammensetzung (`classified_assets`) |
 
+## Tickersymbole (`security_symbols`, Schritt 76)
+
+`security_symbols(isin, symbol, exchange, currency, source, changed_ms)`, Schlüssel `isin`: je Wertpapier ein Symbol, für
+alle Depots des Tresors. Ein Abruf ersetzt Positionen, diese Tabelle fasst er nicht an. Von Hand eingetragene Symbole haben
+`source = user`; `exchange` und `currency` bleiben dabei leer. Ein entferntes Symbol steht als leerer `symbol` in der Zeile,
+damit das Entfernen die anderen Geräte erreicht. Beim Abgleich gewinnt je ISIN die neuere Änderung (`changed_ms`); bei gleicher Zeitmarke entscheiden Symbol, Quelle, Börse
+und Währung (der größere Wert), ein Entfernen verliert also den Gleichstand.
+Pflege: „Stammdaten bearbeiten“. Sachwerte und direkt gehaltene Coins haben kein Symbol.
+
+„Ermitteln“ (`security_symbols/lookup.rs`, nur auf Klick): OpenFIGI nennt die Börsenplätze zur ISIN, Ticker plus
+Börsen-Suffix ergibt das Symbol, und der Chart bei Yahoo Finance muss die Währung der Position bestätigen (höchstens zwei
+Anfragen). Sonst fragt die App die Yahoo-Suche (höchstens drei weitere Anfragen); dort zählt nur ein Treffer, dessen Name
+dieselben unterscheidenden Wörter hat wie der der Position. Weiterleitungen und Wiederholungen sind abgeschaltet. Verlangt wird die Währung der
+angeklickten Position (Handelswährung, sonst Kontowährung); ist keine bekannt, wird nichts angefragt. Der Treffer ist ein
+Vorschlag im Feld, bei belegtem Feld erst nach Rückfrage. Erst „Speichern“ schreibt ihn (`source = auto` mit Börse und
+Währung); ein inzwischen von Hand geändertes oder entferntes Symbol bleibt. Gesendet werden die ISIN und die gefundenen
+Ticker, nie Namen, Beträge oder Bestände.
+
+## Tageskurse eines Wertpapiers (`security_prices`, Schritt 77)
+
+Kurse sind andere Daten als der Wertverlauf unten und füllen dessen Lücken nicht: [ADR 0015](adr/0015-price-series-vs-value-history.md).
+Sie kommen aus einem **manuellen** Import je Position; die App ruft dafür nichts ab.
+
+- **Tabelle:** `security_prices(key, date, price_micros, currency, source, units_date, imported_ms)`, Schlüssel
+  `(key, date, source)`. `key` ist die ISIN, `price_micros` der Kurs in Millionstel der Währungseinheit, `units_date` der Tag, in
+  dessen Stückelung der Kurs gilt (Chart-Antwort: `meta.regularMarketTime`; CSV: leer). Zehn Jahre Tageskurse eines Wertpapiers
+  brauchen etwa 180 kB.
+- **Quellen und Vorrang** je Tag: `manual` > `import` > `service` > `bank`. Bisher schreibt nur der Dateiimport (`import`).
+  Bankkurse stehen am Ende, weil sie nach einem Split nicht umgerechnet werden.
+- **Korrigieren und löschen:** Ein erneuter Import ersetzt den Kurs des Tages in seiner Quelle. Ein gelöschter Kurs bleibt als
+  Zeile mit `price_micros = 0`, damit die Löschung andere Geräte erreicht. Im Abgleich gewinnt der neuere `imported_ms`, bei
+  Gleichstand der größere Kurs, dann Währung und `units_date`.
+- **CSV** (`security_prices/csv.rs`): `Datum;Kurs(;Währung)` oder die Historie eines Kursportals (`Close` zählt, nicht `Adj Close`).
+  `a/b/JJJJ` wird nur gelesen, wenn die Datei Tag oder Monat beweist. Ob `1.234` Tausender enthält, entscheiden die übrigen Kurse
+  der Datei; geben sie keinen Hinweis, wird die Datei abgelehnt.
+- **Chart-Antwort** (`chart_json.rs`, als Datei gesichertes JSON): nur mit `dataGranularity` = `1d`; es gilt der Tag an der Börse
+  (`exchangeTimezoneName`, sonst wird die Datei abgelehnt). `GBp`, `ZAc` und
+  `ILA` werden in die Hauptwährung umgerechnet. Der letzte Kurs kann von einem noch offenen Handelstag stammen; der nächste Import
+  ersetzt ihn.
+- **Währung:** aus der Datei oder vom Nutzer gewählt, nie geraten und nie umgerechnet (#569). Weicht sie von der Währung der
+  Position ab, meldet die Vorschau das; der Import bleibt möglich.
+- **Aktiensplits:** Kursportale rechnen alte Kurse nach einem Split um. Weichen alle gemeinsamen Tage (mindestens zwei) um denselben
+  Faktor von 1,4 oder mehr ab, lehnt der Import die Datei ab und die Vorschau meldet `other_units`. Mit `replace_series` ersetzt sie
+  die ganze importierte Reihe; Tage ohne Kurs in der Datei werden gelöscht, deshalb darf sie dafür keine fehlerhaften Zeilen
+  enthalten. Kurse der Quelle `manual` bleiben.
+- **Symbol:** Die Vorschau nennt das Symbol der Datei zum Vergleich, gespeichert wird es nicht.
+
 ## Wertverlauf eines Depots (`depot_observations` → `depot_values`, Schritt 28)
 
 **Umfang:** Gespeichert werden die **Werte** von Depots und ihren Positionen, so wie eine Quelle sie gemeldet hat:
 keine Kurse je Stück (außer Menge und Kurs eines Abrufs), keine berechneten Werte. Ein Depot hat keine Buchungen, über
 die man den Wert zurückrechnen könnte, und die angebundenen Banken melden nur den aktuellen Wert. Der Verlauf entsteht
 deshalb aus Punkten: je Abruf der gemeldete Depotwert mit seinem Stichtag, dazu die Historie eines Datenbank-Imports.
-Eine Kursquelle gibt es nicht und ist nicht geplant (ein Verlauf aus Kursen bräuchte Kursserien je Handelsplatz und
+Eine automatische Kursquelle gibt es nicht und ist nicht geplant (ein Verlauf aus Kursen bräuchte Kursserien je Handelsplatz und
 Währung, die Menge je Tag und eine Weitergabe von Kennungen an Dritte; Ausnahme: das Nachladen von Krypto-Kursen, unten).
 
 Zwei Schichten (`girocrab-core/src/depot_values.rs`, `depot_values/`):

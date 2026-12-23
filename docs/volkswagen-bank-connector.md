@@ -58,6 +58,9 @@ ebenfalls mit Ende beim ersten leeren älteren Jahr).
   Kategorien sind erraten (Giro, Kreditkarte, Darlehen) und fallen sonst auf Sparkonto zurück.
 - `external_id` bleibt leer (Inhalts-ID aus `store_fetch`), weil `DocumentNumber` nicht je Buchung
   eindeutig sein muss.
+- Ein zu weit zurückliegendes `dateFrom` lehnt die Bank mit HTTP 400 ab („The DateFrom is too far in
+  the past“, #1081). Der Connector fragt dann einmal mit 90 Tagen nach, auch im normalen Abruf, und
+  warnt, wenn dadurch ältere Umsätze fehlen können.
 
 ## Offen
 
