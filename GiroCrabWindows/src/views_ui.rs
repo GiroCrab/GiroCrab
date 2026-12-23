@@ -45,7 +45,8 @@ const MODE_DOCUMENTS: i32 = 5;
 enum Loaded {
     /// The depot and its value history; the history is published only when the load is accepted.
     Depot(Box<DepotData>, Vec<depot_chart::Point>),
-    Wealth(WealthData),
+    /// The Vermögen data and its history; the history is published only when the load is accepted.
+    Wealth(WealthData, wealth_chart::History),
     Planned(Vec<RecurringSeries>),
     Mandates(Vec<Mandate>),
     Documents(Vec<DocumentInfo>),
@@ -396,7 +397,10 @@ pub fn apply_view(win: &MainWindow, vault: &Arc<Vault>) {
                             depot_chart::store(d.account.id, history);
                             u.depot = Some(*d);
                         }
-                        Loaded::Wealth(w) => u.wealth = Some(w),
+                        Loaded::Wealth(w, history) => {
+                            wealth_chart::store(history);
+                            u.wealth = Some(w);
+                        }
                         Loaded::Planned(s) => u.series = s,
                         Loaded::Mandates(m) => u.mandates = m,
                         Loaded::Documents(d) => u.docs = d,
@@ -418,6 +422,7 @@ pub fn apply_view(win: &MainWindow, vault: &Arc<Vault>) {
 }
 
 mod depot_chart;
+mod wealth_chart;
 
 fn depot_data(
     vault: &Vault,
@@ -473,6 +478,35 @@ fn depot_data(
     ))
 }
 
+/// Value history of all EUR accounts that count towards the total, the same set as
+/// `portfolio::wealth_view` (foreign currencies are never summed, #569). The core sorts the
+/// accounts into its classes. A failing history leaves the chart empty, not the view.
+fn wealth_history(vault: &Vault, accounts: &[Account], tangible: &[i64]) -> wealth_chart::History {
+    let counted: Vec<&Account> = accounts
+        .iter()
+        .filter(|a| a.in_total && a.currency == "EUR" && a.archived_unix.is_none())
+        .collect();
+    let ids = |keep: &dyn Fn(&Account) -> bool| -> Vec<i64> {
+        counted.iter().filter(|a| keep(a)).map(|a| a.id).collect()
+    };
+    let is_tangible = |a: &Account| tangible.contains(&a.id);
+    let cash = ids(&|a| a.kind != AccountKind::Brokerage && !is_tangible(a));
+    let depots = ids(&|a| a.kind == AccountKind::Brokerage && !is_tangible(a));
+    let items: Vec<i64> = vault
+        .list_all_asset_items()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| counted.iter().any(|a| a.id == i.account_id))
+        .map(|i| i.id)
+        .collect();
+    let days = depot_chart::MAX_DAYS;
+    // Cash and liabilities share the list: the core takes cards and loans as liabilities.
+    let all = vault
+        .wealth_history(cash.clone(), depots, items, cash, days)
+        .unwrap_or_default();
+    wealth_chart::History::from_core(all)
+}
+
 fn load(
     vault: &Vault,
     target: Target,
@@ -507,11 +541,15 @@ fn load(
                     ));
                 }
             }
-            Ok(Loaded::Wealth(WealthData {
-                accounts: accounts.to_vec(),
-                tangible_account_ids: tangible.to_vec(),
-                positions,
-            }))
+            let history = wealth_history(vault, accounts, tangible);
+            Ok(Loaded::Wealth(
+                WealthData {
+                    accounts: accounts.to_vec(),
+                    tangible_account_ids: tangible.to_vec(),
+                    positions,
+                },
+                history,
+            ))
         }
         Target::Planned | Target::Subscriptions => vault
             .list_recurring(Vec::new())
@@ -663,7 +701,11 @@ pub fn render_view(win: &MainWindow) {
                 return;
             };
             let tab = WealthTab::from_index(win.get_wealth_tab());
-            let view = portfolio::wealth_view(&data, tab, &eur);
+            let series = win.get_wealth_series();
+            // A selected class of the chart shows only its rows, like the composition does.
+            let view =
+                portfolio::wealth_view(&data, wealth_chart::effective_tab(tab, series), &eur);
+            wealth_chart::render(win, tab, series, &eur, &date);
             win.set_view_title("Vermögen".into());
             win.set_view_total(view.net_worth.clone().into());
             win.set_view_note(view.note.clone().into());
@@ -906,6 +948,7 @@ pub fn on_lock(win: &MainWindow) {
     clear_table(win, "");
     // Drops the cached value series and empties the chart properties.
     depot_chart::reset(win);
+    wealth_chart::reset(win);
 }
 
 // ------------------------------------------------------------------------------ documents
@@ -1644,7 +1687,7 @@ mod tests {
         // Documents without a ticket from the UI thread is refused, not loaded unguarded.
         assert!(load(&vault, Target::Documents, &accounts, &tangible, None).is_err());
         match load(&vault, Target::Wealth, &accounts, &tangible, None).unwrap() {
-            Loaded::Wealth(w) => {
+            Loaded::Wealth(w, _) => {
                 let v = portfolio::wealth_view(&w, WealthTab::All, &eur);
                 assert!(!v.net_worth.is_empty());
                 assert!(!v.rows.is_empty());
