@@ -249,10 +249,11 @@ fn reconcile(conn: &Connection, mut pair: Pair, collision: bool) -> CoreResult<(
     if may_write {
         // A note-only link can still carry a category supplied by an offline peer.
         let source: Option<(Option<String>, i64)> = conn.query_row(
-            "SELECT c.uuid,h.category_ms FROM transactions h
+            "SELECT CASE WHEN h.category_source='manual' THEN c.uuid END,h.category_ms
+             FROM transactions h
              LEFT JOIN categories c ON c.id=h.category_id AND c.deleted_ms IS NULL
              WHERE h.id=?1 AND ((h.category_source='manual' AND c.uuid IS NOT NULL)
-                   OR (h.category_source='none' AND h.category_id IS NULL
+                   OR (h.category_source IN ('none','rule')
                        AND h.advanzia_category_clear_ms>0 AND h.advanzia_category_clear_ms=h.category_ms))
                 AND (h.deleted_ms IS NULL OR (h.advanzia_hold_ms<0 AND h.deleted_ms=-h.advanzia_hold_ms))",
             [pair.hold], |r| Ok((r.get(0)?, r.get(1)?)),

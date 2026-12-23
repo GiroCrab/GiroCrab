@@ -141,9 +141,10 @@ zugeordnet, nimmt der Abgleich nur seine eigenen, unbearbeiteten Änderungen
 zurück. Unterschiedliche Advanzia-Bankkennungen bleiben auch beim
 Tresor-Merge getrennte Umsätze.
 
-Wird die Kategorie auf einem zweiten Gerät ausdrücklich von der Vormerkung
-entfernt, entfernt die Synchronisierung auch die unveränderte automatische
-Kopie. Eine direkt an der Buchung gesetzte Kategorie bleibt erhalten.
+Beim Synchronisieren zählt die neueste manuelle Änderung der Kategorie an der
+Vormerkung. Wurde sie ausdrücklich gelöscht, entfernt GiroCrab die unveränderte
+automatische Kopie auf der Buchung, auch wenn eine Regel die Vormerkung inzwischen
+wieder kategorisiert hat. Eine direkt an der Buchung gesetzte Kategorie bleibt erhalten.
 
 Ist die Vormerkung bereits bei einem früheren Abruf verschwunden, findet keine
 automatische Übernahme statt. Der Buchungsinspektor bietet eine eindeutig

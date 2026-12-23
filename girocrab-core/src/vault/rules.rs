@@ -107,8 +107,7 @@ impl Vault {
         Ok((changed, tagged))
     }
 
-    /// Runs the rules over the uncategorised bookings in `ids` (a merge lets
-    /// rules refill the bookings whose category it cleared); their tags as on a fetch.
+    /// Runs the rules over the uncategorised bookings in `ids`; their tags as on a fetch.
     pub(crate) fn apply_rules_to(conn: &Connection, ids: &HashSet<i64>) -> CoreResult<u32> {
         let set = Self::rule_set(conn)?;
         let changed = Self::categorise_by_rules(conn, &set, true, Some(ids))?;
@@ -165,7 +164,9 @@ impl Vault {
     }
 
     /// `only`: restricts the run to these bookings. Returns the bookings whose
-    /// category changed.
+    /// category changed. A run over all bookings raises the stamp of a rule result it replaces
+    /// or removes by one: that outranks the copy on the other devices, but no category set
+    /// there by hand (#2957). `refresh_rule_categories` leaves the stamp to its caller.
     fn categorise_by_rules(
         conn: &Connection,
         set: &RuleSet,
@@ -209,19 +210,20 @@ impl Vault {
         let rows: Vec<RuleRow> = stmt
             .query_map(params_from_iter(ids_json), RuleRow::read)?
             .collect::<Result<_, _>>()?;
-        let mut upd_rule = conn.prepare("UPDATE transactions SET category_id = ?1, rule_id = ?2, category_source = 'rule' WHERE id = ?3")?;
-        let mut upd_none = conn.prepare("UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none' WHERE id = ?1")?;
+        let bump = i64::from(only.is_none());
+        let mut upd_rule = conn.prepare("UPDATE transactions SET category_id = ?1, rule_id = ?2, category_source = 'rule', category_ms = category_ms + ?4 * (category_source = 'rule') WHERE id = ?3")?;
+        let mut upd_none = conn.prepare("UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none', category_ms = category_ms + ?2 WHERE id = ?1")?;
         for row in rows {
             match set.categorise(&row.input()) {
                 Some((rule_id, cat_id)) => {
                     if row.category_id != Some(cat_id) || row.rule_id != Some(rule_id) {
-                        upd_rule.execute(params![cat_id, rule_id, row.id])?;
+                        upd_rule.execute(params![cat_id, rule_id, row.id, bump])?;
                         changed.insert(row.id);
                     }
                 }
                 None => {
                     if row.rule_id.is_some() {
-                        upd_none.execute(params![row.id])?;
+                        upd_none.execute(params![row.id, bump])?;
                         changed.insert(row.id);
                     }
                 }

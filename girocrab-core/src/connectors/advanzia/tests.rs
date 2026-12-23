@@ -619,6 +619,8 @@ fn advanzia_copies_edits_while_hold_is_open_but_never_to_a_later_duplicate() {
     assert_eq!(csv.booking_count, 1);
     v.update_transaction_text(first, "Fictional shop".into(), "Edited bank purpose".into())
         .unwrap();
+    v.apply_rules(true).unwrap();
+    assert_eq!(transaction_edits(&v, hold_id).0, None);
     v.apply_rule(rule, true).unwrap();
     sync_entries(&[hold, booking]);
     assert_eq!(transaction_edits(&v, hold_id), (None, "test note".into()));
@@ -840,9 +842,35 @@ fn advanzia_sync_keeps_the_initial_copy_consumed_after_a_note_only_replica_merge
     }
 }
 
+fn apply_hold_rule(v: &Vault, category: i64) {
+    v.save_rule(crate::models::Rule {
+        id: 0,
+        name: "Test rule".into(),
+        category_id: category,
+        field: crate::models::RuleField::Purpose,
+        match_kind: crate::models::MatchKind::Keyword,
+        pattern: TRANSFER_HOLD.2.into(),
+        case_sensitive: true,
+        min_amount_cents: None,
+        max_amount_cents: None,
+        account_ids: vec![],
+        priority: 0,
+        enabled: true,
+        match_count: 0,
+        tag_ids: vec![],
+    })
+    .unwrap();
+    v.apply_rules(true).unwrap();
+}
+
 #[test]
 fn advanzia_sync_distinguishes_explicit_hold_clears_from_other_empty_categories() {
-    for (explicit, direct) in [(true, false), (true, true), (false, false)] {
+    for (explicit, direct, refill) in [
+        (true, false, false),
+        (true, true, false),
+        (false, false, false),
+        (true, false, true),
+    ] {
         let (a, id, dir) = setup();
         sync_matching(&a, id, &[TRANSFER_HOLD]);
         let hold = rows(&a)[0].0;
@@ -868,13 +896,17 @@ fn advanzia_sync_distinguishes_explicit_hold_clears_from_other_empty_categories(
                 )
                 .unwrap();
         }
+        if refill {
+            apply_hold_rule(&a, manual);
+            assert_eq!(transaction_edits(&a, hold).0, Some(manual));
+        }
         if direct {
             b.set_transaction_category(posting, Some(manual)).unwrap();
         }
         b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
         a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
         for replica in [&a, &b] {
-            assert_eq!(transaction_edits(replica, hold).0, None);
+            assert_eq!(transaction_edits(replica, hold).0, refill.then_some(manual));
             assert_eq!(
                 transaction_edits(replica, posting).0,
                 if direct {
@@ -1011,23 +1043,6 @@ fn advanzia_rules_do_not_mistake_a_manual_clear_and_a_deleted_posting_for_a_tran
     v.set_transaction_category(hold, Some(category)).unwrap();
     v.set_transaction_category(hold, None).unwrap();
     v.delete_bookings(vec![booking]).unwrap();
-    v.save_rule(crate::models::Rule {
-        id: 0,
-        name: "Test rule".into(),
-        category_id: category,
-        field: crate::models::RuleField::Purpose,
-        match_kind: crate::models::MatchKind::Keyword,
-        pattern: TRANSFER_HOLD.2.into(),
-        case_sensitive: true,
-        min_amount_cents: None,
-        max_amount_cents: None,
-        account_ids: vec![],
-        priority: 0,
-        enabled: true,
-        match_count: 0,
-        tag_ids: vec![],
-    })
-    .unwrap();
-    v.apply_rules(true).unwrap();
+    apply_hold_rule(&v, category);
     assert_eq!(transaction_edits(&v, hold).0, Some(category));
 }

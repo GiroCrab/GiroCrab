@@ -248,6 +248,72 @@ fn default_name_en(de: &str) -> Option<&'static str> {
 /// English text for a German source string; `None` = no translation.
 fn english(de: &str) -> Option<&'static str> {
     Some(match de {
+        "Die Datei ist zu groß (mehr als 5 MB)." => "The file is too large (more than 5 MB).",
+        "Die Datei ist leer." => "The file is empty.",
+        "Die erste Zeile braucht Spalten für Datum und Kurs (z. B. „Datum;Kurs;Währung“ oder „Date,Close“)." => {
+            "The first row needs columns for date and price (e.g. “Datum;Kurs;Währung” or “Date,Close”)."
+        }
+        "Die Währung muss ein Code aus drei Großbuchstaben sein, z. B. EUR." => {
+            "The currency must be a code of three capital letters, e.g. EUR."
+        }
+        "Die Zeile gehört nicht zu diesem Wertpapier" => {
+            "The row does not belong to this security"
+        }
+        "ISIN fehlt oder ist ungültig" => "ISIN missing or invalid",
+        "Währung fehlt" => "Currency missing",
+        "Währung ist kein Code aus drei Großbuchstaben" => {
+            "Currency is not a code of three capital letters"
+        }
+        "Kurs fehlt oder ist nicht lesbar" => "Price missing or unreadable",
+        "Kurs muss größer als 0 sein" => "Price must be greater than 0",
+        "Die Währung fehlt. Es wurde nichts importiert." => {
+            "The currency is missing. Nothing was imported."
+        }
+        "Die Datei ist keine gültige Kursantwort (JSON nicht lesbar)." => {
+            "The file is not a valid price answer (JSON unreadable)."
+        }
+        "Die Datei enthält keine Kursdaten („chart“ fehlt)." => {
+            "The file contains no price data (“chart” is missing)."
+        }
+        "Der Kursdienst meldet einen Fehler statt Kursen (z. B. Symbol unbekannt). Prüfen Sie das Symbol und laden Sie die Datei neu." => {
+            "The price service reports an error instead of prices (e.g. unknown symbol). Check the symbol and download the file again."
+        }
+        "Die Datei enthält keine Kursdaten (leere Antwort)." => {
+            "The file contains no price data (empty answer)."
+        }
+        "Die Datei enthält keine Kurse für den Zeitraum." => {
+            "The file contains no prices for the period."
+        }
+        "Die Kursdaten sind unvollständig (Tage und Kurse passen nicht zusammen)." => {
+            "The price data is incomplete (days and prices do not match)."
+        }
+        "In der Datei fehlt die Zeitzone der Börse; die Tage ließen sich nicht sicher zuordnen." => {
+            "The file lacks the exchange’s time zone; the days could not be assigned reliably."
+        }
+        "Die gewählte Währung weicht von der Währung in der Datei ab." => {
+            "The chosen currency differs from the currency in the file."
+        }
+        "Datum nicht lesbar" => "Date unreadable",
+        "Datum liegt in der Zukunft" => "Date is in the future",
+        "Datumsformat nicht eindeutig (Tag/Monat oder Monat/Tag)" => {
+            "Date format ambiguous (day/month or month/day)"
+        }
+        "Kein Schlusskurs für diesen Tag" => "No closing price for this day",
+        "Die Datei enthält keine Tageskurse. Laden Sie sie mit dem Intervall „1d“ und einem festen Zeitraum statt „max“ neu." => {
+            "The file contains no daily prices. Download it again with the interval “1d” and a fixed period instead of “max”."
+        }
+        "Die Datei hat eine andere Stückelung als die gespeicherten Kurse, z. B. nach einem Aktiensplit. Sie kann die importierten Kurse nur vollständig ersetzen." => {
+            "The file has other units than the stored prices, e.g. after a stock split. It can only replace all imported prices."
+        }
+        "In der Datei ist nicht erkennbar, ob Punkt oder Komma die Nachkommastellen trennt (z. B. bei „1.234“). Es wurde nichts importiert." => {
+            "The file does not show whether a point or a comma separates the decimals (e.g. in “1.234”). Nothing was imported."
+        }
+        "Die Datei enthält fehlerhafte Zeilen und kann die gespeicherten Kurse deshalb nicht ersetzen." => {
+            "The file contains faulty rows and can therefore not replace the stored prices."
+        }
+        "Falsche Zahl von Feldern oder fehlerhafte Anführungszeichen" => {
+            "Wrong number of fields or faulty quotation marks"
+        }
         "Die ISIN ist ungültig (Prüfziffer stimmt nicht)." => {
             "The ISIN is invalid (check digit does not match)."
         }
@@ -2217,6 +2283,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         // ------------------------------------------------------------ importers/portal_import.rs
         "Keine Umsätze erkannt." => "No transactions found.",
+        "Die Datei gehört zu einem anderen Konto (IBAN endet auf {0}). Es wurde nichts importiert." => {
+            "The file belongs to another account (IBAN ends in {0}). Nothing was imported."
+        }
         "Kartenzuordnung nicht eindeutig. Keine Daten übernommen." => {
             "The card could not be identified unambiguously. No data was imported."
         }
