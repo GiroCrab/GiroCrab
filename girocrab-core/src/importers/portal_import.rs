@@ -3139,9 +3139,9 @@ impl Vault {
             ));
             let base_ref = account_ref(kind, connection_id);
             let empty = verified_empty_visa
-                && per_card.iter().all(|c| {
-                    c.posted.is_empty() && c.pending.is_empty() && c.balance.is_none()
-                });
+                && per_card
+                    .iter()
+                    .all(|c| c.posted.is_empty() && c.pending.is_empty() && c.balance.is_none());
             let fetch = cards_fetch(&base_ref, &name, per_card, &cards, &stored, visa);
             if empty
                 && let Some(account) = stored.first()
