@@ -103,6 +103,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -388,6 +389,8 @@ class MainActivity : FragmentActivity() {
     }
 }
 
+private const val OFFLINE_ACCOUNT_SHEET_KEY = "offline-account"
+
 @Composable
 fun GiroCrabRoot(
     vm: AppViewModel,
@@ -447,6 +450,9 @@ fun GiroCrabRoot(
     // 4.5b: der offene Editor für eine manuelle Buchung (neu oder bearbeiten); null = zu.
     var manualBooking by remember { mutableStateOf<ManualBookingRequest?>(null) }
     var showNewOfflineAccount by rememberSaveable { mutableStateOf(false) }
+    // The sheet's draft is kept in the holder while the lock hides it. Closing it on purpose
+    // (cancel or create) must drop that draft; only the temporary lock keeps it.
+    var discardOfflineAccountDraft by remember { mutableStateOf(false) }
     // Saveable: a process kill in the background must not lose which dialog was open — the
     // user returns from a password safe into the same flow (#2886 report). The dialog CONTENT
     // state (steps, query) is kept by the holder below, not by the process.
@@ -523,6 +529,14 @@ fun GiroCrabRoot(
     // ablegen kann, ohne den Tresorzustand zu ändern (#3670 review).
     LaunchedEffect(state.vaultState, state.analyticsEpoch) {
         if (state.vaultState == VaultState.Own) vm.loadDocumentBadge()
+    }
+    // Runs after the provider has left the composition and saved its state, so the removal
+    // cannot be overwritten by that disposal.
+    SideEffect {
+        if (discardOfflineAccountDraft) {
+            offlineAccountStateHolder.removeState(OFFLINE_ACCOUNT_SHEET_KEY)
+            discardOfflineAccountDraft = false
+        }
     }
 
     // The unlocker owns the Keystore cipher: without an authenticated prompt nothing is unwrapped.
@@ -1081,8 +1095,8 @@ fun GiroCrabRoot(
                 }
             }
         }
-        if (showNewOfflineAccount) {
-            offlineAccountStateHolder.SaveableStateProvider("offline-account") {
+        if (showNewOfflineAccount && state.vaultState == VaultState.Own) {
+            offlineAccountStateHolder.SaveableStateProvider(OFFLINE_ACCOUNT_SHEET_KEY) {
                 OfflineAccountSheet(
                     masked = state.privacyMode,
                     saving = state.saving,
@@ -1096,8 +1110,12 @@ fun GiroCrabRoot(
                             loanOriginalCents = submission.loanOriginalCents,
                         )
                         showNewOfflineAccount = false
+                        discardOfflineAccountDraft = true
                     },
-                    onDismiss = { showNewOfflineAccount = false },
+                    onDismiss = {
+                        showNewOfflineAccount = false
+                        discardOfflineAccountDraft = true
+                    },
                 )
             }
         }

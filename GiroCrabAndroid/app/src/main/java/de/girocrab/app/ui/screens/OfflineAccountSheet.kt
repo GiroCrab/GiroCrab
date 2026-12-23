@@ -183,6 +183,25 @@ fun resolveSignedOpeningCents(raw: String, negative: Boolean): Long? {
     return if (negative && parsed > 0L) -parsed else parsed
 }
 
+/**
+ * Removes one leading sign from an amount without parsing or reformatting it, so overflow
+ * validation is untouched. A leading `€` may stand before the sign (`€ -50,00`); keep it there.
+ */
+internal fun stripLeadingAmountSign(raw: String, vararg signs: Char): String {
+    val trimmed = raw.trimStart()
+    if (trimmed.isEmpty()) return raw
+    if (trimmed.startsWith('€')) {
+        val afterCurrency = trimmed.substring(1).trimStart()
+        if (afterCurrency.isNotEmpty() && afterCurrency[0] in signs) {
+            val rest = afterCurrency.substring(1).trimStart()
+            return if (rest.isEmpty()) "€" else "€ $rest"
+        }
+        return raw
+    }
+    if (trimmed[0] in signs) return trimmed.substring(1).trimStart()
+    return raw
+}
+
 /** Validated payload produced by [OfflineAccountSheet] when the user taps "Anlegen". */
 data class OfflineAccountSubmission(
     val name: String,
@@ -448,10 +467,7 @@ fun OfflineAccountSheet(
                         selected = !openingNegative,
                         onClick = {
                             openingNegative = false
-                            val stripped = openingText.trimStart()
-                            if (stripped.startsWith('-') || stripped.startsWith('\u2212')) {
-                                openingText = stripped.substring(1).trimStart()
-                            }
+                            openingText = stripLeadingAmountSign(openingText, '-', '\u2212')
                         },
                         enabled = !masked,
                         label = { Text("+ Guthaben") },
@@ -460,10 +476,7 @@ fun OfflineAccountSheet(
                         selected = openingNegative,
                         onClick = {
                             openingNegative = true
-                            val stripped = openingText.trimStart()
-                            if (stripped.startsWith('+')) {
-                                openingText = stripped.substring(1).trimStart()
-                            }
+                            openingText = stripLeadingAmountSign(openingText, '+')
                         },
                         enabled = !masked,
                         label = { Text("− Negativ") },

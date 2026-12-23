@@ -7222,32 +7222,38 @@ class AppViewModel(
     }
 
     /**
-     * 4.5b: Liest die Ids der Offline-Konten (`list_offline_account_ids`). Der Lesevorgang läuft
-     * auf `Dispatchers.IO`; veröffentlicht wird nur in den eigenen Modus und nur für denselben
-     * Handle. Ein Fehler blendet den Editor aus und wird sichtbar gemeldet — eine stille leere
-     * Liste sähe aus wie „keine Offline-Konten“.
+     * 4.5b: Liest die Ids der Offline-Konten (`list_offline_account_ids`). Lesen und
+     * Veröffentlichen laufen zusammen unter [writeLock]: eine ältere Adoption darf die Ids
+     * nicht erst nach dem Reload eines gerade angelegten Offline-Kontos veröffentlichen und damit
+     * den neuen Stand überschreiben. Ein Fehler blendet den Editor aus und wird sichtbar
+     * gemeldet — eine stille leere Liste sähe aus wie „keine Offline-Konten“.
      */
     private fun reloadOfflineAccountIds(vault: OwnVault) {
         offlineAccountsLoad = viewModelScope.launch(ioDispatcher) {
-            val outcome = try {
-                Result.success(vault.listOfflineAccountIds().toSet())
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-            synchronized(recipientLock) {
-                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
-                    return@launch
+            writeLock.withLock {
+                val outcome = try {
+                    Result.success(vault.listOfflineAccountIds().toSet())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
                 }
-                outcome.fold(
-                    onSuccess = { ids -> _state.update { it.copy(offlineAccountIds = ids) } },
-                    onFailure = { e ->
-                        _state.update {
-                            it.copy(offlineAccountIds = emptySet(), error = errorText("Offline-Konten lesen", e))
-                        }
-                    },
-                )
+                synchronized(recipientLock) {
+                    if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                        return@withLock
+                    }
+                    outcome.fold(
+                        onSuccess = { ids -> _state.update { it.copy(offlineAccountIds = ids) } },
+                        onFailure = { e ->
+                            _state.update {
+                                it.copy(
+                                    offlineAccountIds = emptySet(),
+                                    error = errorText("Offline-Konten lesen", e),
+                                )
+                            }
+                        },
+                    )
+                }
             }
         }
     }

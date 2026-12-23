@@ -60,6 +60,17 @@ class OfflineAccountSheetTest {
     }
 
     @Test
+    fun stripsSignAcrossAcceptedCurrencyArrangementsWithoutParsing() {
+        assertEquals("€ 50,00", stripLeadingAmountSign("€ -50,00", '-', '\u2212'))
+        assertEquals("€ 50,00", stripLeadingAmountSign("€ −50,00", '-', '\u2212'))
+        assertEquals("€ 50,00", stripLeadingAmountSign("€ - 50,00", '-', '\u2212'))
+        assertEquals("€ 50,00", stripLeadingAmountSign("€ +50,00", '+'))
+        assertEquals("50,00 €", stripLeadingAmountSign("-50,00 €", '-', '\u2212'))
+        assertEquals("€50,00", stripLeadingAmountSign("-€50,00", '-', '\u2212'))
+        assertNull(parseSignedAmountCents(stripLeadingAmountSign("€ -100000000000000000000", '-', '\u2212')))
+    }
+
+    @Test
     fun validatesIosCurrenciesAndCustomIsoCode() {
         assertEquals(
             listOf("EUR", "USD", "CHF", "GBP", "SEK", "DKK", "NOK", "PLN", "CZK"),
