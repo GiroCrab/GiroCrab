@@ -447,6 +447,18 @@ fn has_more_pages(html: &str) -> bool {
     })
 }
 
+/// Does the list say that it is empty? Only then no rows are a result: without this notice
+/// the bank may have changed its page, and nothing on it was understood.
+fn says_empty(html: &str) -> bool {
+    static EMPTY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)\bkeine\s+(?:[a-zäöüß]+\s+){0,2}(?:dokumente?|nachrichten?|mitteilung(?:en)?|einträge|post|ergebnisse|treffer)\b|\bpost-?box\s+ist\s+(?:[a-zäöüß]+\s+)?leer\b",
+        )
+        .expect("valid regex")
+    });
+    !html.contains("ibbr-table-row") && EMPTY.is_match(&text(html))
+}
+
 /// Why the answer to the range request is not the whole list since `since`, if so.
 /// `shown` = the rows of the page before (its default period).
 fn incomplete_listing(
@@ -458,6 +470,9 @@ fn incomplete_listing(
     let wanted = |r: &Row| since.is_empty() || r.date.as_str() >= since;
     if rows.is_empty() && shown.iter().any(wanted) {
         return Some("no readable rows in the answer, the page had some");
+    }
+    if rows.is_empty() && !says_empty(fragment) {
+        return Some("no readable rows and no notice that the list is empty");
     }
     // newest first: a page that reaches back before `since` holds everything asked for
     let covered = !since.is_empty()
@@ -943,6 +958,11 @@ impl IngPostbox {
         if self.box_count == 0 {
             self.box_count = chips.len().max(1);
             Self::log(&format!("{} post-box(es)", self.box_count));
+            let labels: HashSet<&str> = chips.iter().map(|(_, l)| l.as_str()).collect();
+            if labels.len() < chips.len() {
+                // equal rows without an account number get the same key in both
+                Self::log("post-boxes with the same label");
+            }
         }
         let mut scope = self.login.clone();
         if !chips.is_empty() {

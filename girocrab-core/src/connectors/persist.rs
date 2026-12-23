@@ -3781,10 +3781,6 @@ impl Vault {
         Ok(out)
     }
 
-    /// Keys of the ING Post-Box documents already stored (from `source_url`,
-    /// #1465). They are not downloaded again, which would mark them read.
-    /// A joint account's document is the same in every owner's login, so the
-    /// keys of all logins count.
     /// Counts another try for each document in `failed` and tells whether the PostBox is
     /// done, i.e. no document is worth waiting for: a copy is stored already, or it
     /// failed [`POSTBOX_TRIES`] times.
@@ -3820,6 +3816,10 @@ impl Vault {
         Ok(tries.values().all(|n| *n >= POSTBOX_TRIES))
     }
 
+    /// Keys of the ING Post-Box documents already stored (from `source_url`,
+    /// #1465). They are not downloaded again, which would mark them read.
+    /// A joint account's document is the same in every owner's login, so the
+    /// keys of all logins count.
     pub(crate) fn ing_known_documents(&self) -> CoreResult<std::collections::HashSet<String>> {
         let db = self.db()?;
         let prefix = super::ing_postbox::SOURCE_PREFIX;

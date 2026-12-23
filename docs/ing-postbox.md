@@ -29,7 +29,7 @@ zu der für FinTS.
 - Zeigt die Bank nach der Anmeldung eine Zustimmungsseite, bricht der Abruf ab. GiroCrab bestätigt sie nie. Einmal im
   Browser anmelden, dann erneut abrufen.
 - Verteilt die Bank eine lange Liste auf mehrere Seiten, bricht der Abruf ab, statt Dokumente auszulassen. Blättern ist
-  noch nicht umgesetzt.
+  noch nicht umgesetzt. Dasselbe gilt, wenn GiroCrab keine Zeile erkennt und die Seite nicht sagt, dass sie leer ist.
 - Lässt sich ein Dokument nicht laden, versucht GiroCrab es bei den nächsten Abrufen erneut. Nach drei Fehlversuchen
   gilt die Post-Box auch ohne dieses Dokument als abgerufen.
 - Scheitert die Post-Box, laufen Umsätze und Salden per FinTS trotzdem. Der Grund steht als Warnung am Abruf.

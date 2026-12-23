@@ -559,8 +559,9 @@ fn a_list_with_more_pages_or_without_its_rows_is_incomplete() {
     let shown = parse_rows(&list(""));
     assert!(incomplete_listing(&shown, &[], "<div></div>", "").is_some());
     assert!(incomplete_listing(&shown, &[], "<div></div>", "2026-11-20").is_some());
-    assert!(incomplete_listing(&shown, &[], "<div></div>", "2026-12-10").is_none());
-    assert!(incomplete_listing(&[], &[], "<div></div>", "").is_none());
+    let empty = "<div><p>Es liegen keine neuen Dokumente vor.</p></div>";
+    assert!(incomplete_listing(&shown, &[], empty, "2026-11-20").is_some());
+    assert!(incomplete_listing(&shown, &[], empty, "2026-12-10").is_none());
 }
 
 #[test]
@@ -577,4 +578,23 @@ fn logged_shapes_hold_no_names() {
         !shape.contains("1234567890") && !shape.contains("Muster"),
         "{shape}"
     );
+}
+
+#[test]
+fn no_rows_are_a_result_only_when_the_page_says_so() {
+    let result = |html: &str| incomplete_listing(&[], &parse_rows(html), html, "").is_none();
+    for notice in [
+        "Keine Dokumente vorhanden",
+        "Im gewählten Zeitraum gibt es keine Nachrichten.",
+        "Ihre Post-Box ist leer",
+    ] {
+        assert!(result(&format!("<div><p>{notice}</p></div>")), "{notice}");
+    }
+    // a changed layout: documents are there, but no row is recognized
+    let unknown = r#"<ul><li class="new-row">Kontoauszug 02.12.2026 <a href="./postbox?x=a">Download</a></li></ul>"#;
+    assert!(!result(unknown));
+    assert!(!result("<div></div>"));
+    // rows without a readable link next to a notice for another part of the page
+    let broken = r#"<tr class="ibbr-table-row"><td>Kontoauszug</td><td>02.12.2026</td></tr><p>Keine Nachrichten</p>"#;
+    assert!(!result(broken));
 }
