@@ -1070,6 +1070,8 @@ fun SettingsScreen(
     /** Benannte Tresore im App-Ordner (#1472): laden, anlegen, löschen, als `.girocrab` exportieren. */
     vaultManagement: VaultManagementState = VaultManagementState(),
     onLoadVaults: () -> Unit = {},
+    /** Clears a create-dialog error from an earlier attempt when the dialog is reopened. */
+    onClearVaultCreateError: () -> Unit = {},
     /** Creates a vault and returns the running job so the dialog can wait for the core's answer. */
     onCreateVault: (String) -> Job? = { null },
     onDeleteVault: (ManagedVault) -> Unit = {},
@@ -1116,7 +1118,7 @@ fun SettingsScreen(
         }
         LaunchedEffect(
             createResultReady, showCreateVault,
-            vaultManagement.busy, vaultManagement.loading, vaultManagement.error,
+            vaultManagement.busy, vaultManagement.loading, vaultManagement.createError,
         ) {
             if (!createResultReady) return@LaunchedEffect
             if (!showCreateVault) {
@@ -1125,7 +1127,9 @@ fun SettingsScreen(
             }
             if (vaultManagement.busy || vaultManagement.loading) return@LaunchedEffect
             createResultReady = false
-            if (vaultManagement.error == null) {
+            // Only the create action decides the dialog; a failed follow-up list reload must not
+            // keep it open and invite a duplicate-name retry.
+            if (vaultManagement.createError == null) {
                 showCreateVault = false
                 newVaultName = ""
             }
@@ -1504,7 +1508,11 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Button(
-                        onClick = { newVaultName = ""; showCreateVault = true },
+                        onClick = {
+                            onClearVaultCreateError()
+                            newVaultName = ""
+                            showCreateVault = true
+                        },
                         enabled = state.vaultState == VaultState.Own && !state.demoActive && !vaultActionLocked,
                     ) { Text("Neuen Tresor anlegen") }
                     vaultManagement.error?.let { message ->
@@ -1569,7 +1577,7 @@ fun SettingsScreen(
                                 Text("Der Kern prüft den Namen und lehnt leere, zu lange oder doppelte Namen ab.")
                             },
                         )
-                        vaultManagement.error?.let { message ->
+                        vaultManagement.createError?.let { message ->
                             Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
                         if (createJob != null || vaultActionLocked) {

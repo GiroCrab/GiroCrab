@@ -321,6 +321,8 @@ data class VaultManagementState(
     val loading: Boolean = false,
     val busy: Boolean = false,
     val error: String? = null,
+    /** Error of the create action alone, so a list-reload failure never keeps its dialog open. */
+    val createError: String? = null,
 )
 
 /** Zustand des Datei-Imports (CSV/XML/CAMT/MT940) für Vorschau und Ausführung. */
@@ -1020,10 +1022,17 @@ class AppViewModel(
 
     // ---- Tresorverwaltung (#1472) ----
 
-    private fun requireOpenVault(what: String): OwnVault? {
+    private fun requireOpenVault(what: String, isCreate: Boolean = false): OwnVault? {
         val vault = ownVault?.takeIf { _state.value.vaultState == VaultState.Own }
         if (vault == null) {
-            _vaults.update { it.copy(loading = false, error = "$what: kein Tresor geöffnet.") }
+            val message = "$what: kein Tresor geöffnet."
+            _vaults.update {
+                it.copy(
+                    loading = false,
+                    error = message,
+                    createError = if (isCreate) message else it.createError,
+                )
+            }
         }
         return vault
     }
@@ -1088,17 +1097,39 @@ class AppViewModel(
         return job
     }
 
+    /** Clears any earlier create failure so reopening the dialog starts with a clean error state. */
+    fun clearVaultCreateError() {
+        _vaults.update { it.copy(error = null, createError = null) }
+    }
+
     /** Shared path for create/delete: run on IO, reload the list, and publish any failure. */
-    private fun runVaultAction(what: String, action: (OwnVault) -> String?): Job? {
-        val vault = requireOpenVault(what) ?: return null
+    private fun runVaultAction(
+        what: String,
+        isCreate: Boolean = false,
+        action: (OwnVault) -> String?,
+    ): Job? {
+        val vault = requireOpenVault(what, isCreate) ?: return null
         val current = _vaults.value
         if (current.busy || current.loading) {
-            _vaults.update { it.copy(error = "Es läuft bereits eine Tresor-Aktion.") }
+            val message = "Es läuft bereits eine Tresor-Aktion."
+            _vaults.update {
+                it.copy(
+                    error = message,
+                    createError = if (isCreate) message else it.createError,
+                )
+            }
             return null
         }
         val generation = ++vaultMgmtGen
         val active = activeVaultPath(vault)
-        _vaults.update { it.copy(busy = true, error = null, activePath = active) }
+        _vaults.update {
+            it.copy(
+                busy = true,
+                error = null,
+                activePath = active,
+                createError = if (isCreate) null else it.createError,
+            )
+        }
         return viewModelScope.launch(ioDispatcher) {
             // The job may have waited behind other core work while the vault was locked or another
             // one opened. Check and run the directory-based FFI under the same holder as lock(), so
@@ -1134,6 +1165,7 @@ class AppViewModel(
                 ) return@launch
                 val actionFailure = outcome.exceptionOrNull()
                 val listFailure = listed.exceptionOrNull()
+                val actionError = actionFailure?.let { errorText(what, it) }
                 _vaults.update { s ->
                     s.copy(
                         vaults = listed.getOrNull() ?: s.vaults,
@@ -1141,10 +1173,11 @@ class AppViewModel(
                         busy = false,
                         loading = false,
                         error = when {
-                            actionFailure != null -> errorText(what, actionFailure)
+                            actionError != null -> actionError
                             listFailure != null -> errorText("Tresorliste lesen", listFailure)
                             else -> null
                         },
+                        createError = if (isCreate) actionError else s.createError,
                     )
                 }
                 val notice = outcome.getOrNull()
@@ -1157,7 +1190,7 @@ class AppViewModel(
     }
 
     /** Creates a named vault; the core owns name validation and duplicate detection. */
-    fun createVault(name: String): Job? = runVaultAction("Tresor anlegen") { vault ->
+    fun createVault(name: String): Job? = runVaultAction("Tresor anlegen", isCreate = true) { vault ->
         val created = vault.createVault(name)
         "Tresor „${created.name}“ angelegt."
     }
@@ -1286,6 +1319,14 @@ class AppViewModel(
                             source.copyTo(file, overwrite = true)
                             false
                         }
+                    }
+                }
+                // The vault can be locked or replaced while the staged copy is written: re-check
+                // the generation, handle and state before opening the picked destination (#1100).
+                if (!stale) {
+                    stale = synchronized(recipientLock) {
+                        cleared || generation != vaultMgmtGen || open == null ||
+                            ownVault !== open || _state.value.vaultState != VaultState.Own
                     }
                 }
                 if (!stale) {

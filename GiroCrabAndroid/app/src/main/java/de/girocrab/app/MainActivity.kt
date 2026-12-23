@@ -638,6 +638,7 @@ fun GiroCrabRoot(
                             onRevealSetting = { key -> vm.revealSetting(key) },
                             vaultManagement = vaultManagement,
                             onLoadVaults = { vm.loadVaults() },
+                            onClearVaultCreateError = vm::clearVaultCreateError,
                             onCreateVault = { name -> vm.createVault(name) },
                             onDeleteVault = { vault -> vm.deleteVault(vault) },
                             onExportVault = onExportVault,
