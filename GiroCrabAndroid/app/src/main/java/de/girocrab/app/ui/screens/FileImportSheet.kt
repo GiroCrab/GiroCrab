@@ -24,8 +24,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -33,6 +35,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import de.girocrab.app.model.Account
 import de.girocrab.app.model.FileImportUiState
 import de.girocrab.app.security.CoreFileImportPreview
@@ -163,10 +168,18 @@ fun FileImportSheet(
     var preserveCategories by rememberSaveable(importState.fileName) { mutableStateOf(true) }
     var preserveNotes by rememberSaveable(importState.fileName) { mutableStateOf(true) }
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isImporting by rememberUpdatedState(importState.importing)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { target -> !isImporting || target != SheetValue.Hidden },
+    )
+    val scope = rememberCoroutineScope()
     ModalBottomSheet(
-        onDismissRequest = { if (!importState.importing) onDismiss() },
+        onDismissRequest = {
+            if (!isImporting) onDismiss() else scope.launch { sheetState.show() }
+        },
         sheetState = sheetState,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !isImporting),
     ) {
         Column(
             modifier = Modifier

@@ -40,5 +40,6 @@ sheet	category-manager	CategoryManager.swift	--demo-settings categories	macos,io
 sheet	add-bank	AddBankAssistant.swift	--demo-sheet add-bank	macos,ios,ipados	-	2	Bank hinzufügen	window
 helper	command-palette	CommandPalette.swift	--demo-sheet palette	macos,ios,ipados	-	3	Befehlspalette	window
 helper	icon-color	AccountGroupsUI.swift	--demo-sheet icon-color	macos,ipados	-	3	Symbol & Farbe wählen	window
+helper	price-history	PriceHistorySheet.swift	--select welt-depot --demo-sheet position-history	macos,ios,ipados	-	3	Kursverlauf einer Position	window
 state	pending-booking	BookingListView.swift	--view alle --pick pending	macos,ios,ipados	-	2	Vorgemerkte Buchung	window
 state	split-booking	BookingListView.swift	--view alle --pick split	macos,ios,ipados	-	2	Aufgeteilte Buchung	window

@@ -1,0 +1,308 @@
+import SwiftUI
+import GiroCrabCore
+
+/// Which security the price history sheet shows. A price belongs to the security, not to a depot.
+struct PriceHistoryRequest: Identifiable {
+    /// ISIN, or the key of a position without one (`ValuePosition.position`).
+    let key: String
+    let name: String
+    var id: String { key }
+    /// Trades are only known by ISIN; matching them by name could show those of another security.
+    var hasTrades: Bool { !key.hasPrefix("name:") }
+
+    /// nil for the cash of a depot: it has no price.
+    init?(position: ValuePosition) {
+        guard position.position != "cash" else { return nil }
+        key = position.position
+        name = position.name
+    }
+}
+
+extension ValuePosition {
+    /// A security the depot no longer holds. Its cash is none: it has no price to open.
+    var isSoldSecurity: Bool { !held && position != "cash" }
+}
+
+/// The known prices of one security over the app's period, with its purchases and sales. A position
+/// shows no value history of its own: between two fetches it would rest on assumptions
+/// (`docs/adr/0015-price-series-vs-value-history.md`). Design: `docs/DEPOT_UND_VERMOEGEN_UI.md`.
+struct PriceHistorySheet: View {
+    private enum Load {
+        case loading
+        case failed(String)
+        case loaded(PriceSeries)
+    }
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.textScale) private var textScale
+    let request: PriceHistoryRequest
+    @State private var load = Load.loading
+    /// The currency the user picked (nil: `preselectedCurrency`).
+    @State private var pickedCurrency: String?
+    @State private var hover = PriceChartHover()
+    /// Directions (`SecurityTradeMark.buy`) hidden by a click on the legend, as long as the sheet is open.
+    @State private var hiddenTrades: Set<Bool> = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(request.name.isEmpty ? request.key : request.name).sensitive(.labels).appFont(.headline).lineLimit(2)
+            content
+            HStack {
+                Spacer()
+                Button("Fertig") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        #if os(macOS)
+        .frame(width: 640 * textScale)
+        #endif
+        .task { await reload() }
+        // the request names a position of this vault: another vault (demo / own) closes the sheet
+        .onChange(of: model.vaultRevision) { dismiss() }
+        // changed from the keyboard, the pointer still rests on a day of the old chart
+        .onChange(of: pickedCurrency) { hover.day = nil }
+        .onChange(of: [model.depotPeriodRange.0, model.depotPeriodRange.1]) { hover.day = nil }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch load {
+        case .loading:
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 260)
+        case .failed(let message):
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Kurse konnten nicht geladen werden", systemImage: "exclamationmark.triangle")
+                    .appFont(.caption, weight: .semibold).foregroundStyle(Theme.warning)
+                Text(message).appFont(.caption2).foregroundStyle(Theme.tertiary).lineLimit(3)
+                Button("Erneut versuchen") { Task { await reload() } }.buttonStyle(.borderless).appFont(.caption)
+            }
+        case .loaded(let all):
+            let currencies = all.currencies
+            let (from, to) = model.depotPeriodRange
+            let shown = all.cut(from: from, to: to)
+            if let currency = pickedCurrency.flatMap({ currencies.contains($0) ? $0 : nil }) ?? all.preselectedCurrency(in: shown) {
+                let (drawn, older) = from == nil ? shown.fromFirstPrice(in: currency) : (shown, [])
+                chart(drawn, older: older, period: (from, to), currency: currency, currencies: currencies)
+            }
+            if all.prices.isEmpty {
+                note("Für diese Position ist noch kein Kurs bekannt. Werte können vorhanden sein, ohne Stückzahl ergibt sich daraus aber kein Kurs. Ein Kurs entsteht, sobald ein Abruf Wert und Stückzahl liefert.")
+            }
+            if !request.hasTrades {
+                note("Käufe und Verkäufe werden nur bei Wertpapieren mit ISIN angezeigt.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func chart(_ shown: PriceSeries, older: [SecurityTradeMark], period: (String?, String?), currency: String,
+                       currencies: [String]) -> some View {
+        // rows of their own: the readout grows under the pointer and must not move the chips or the chart
+        HStack(alignment: .top) {
+            PriceReadout(prices: shown.prices(in: currency), trades: shown.hiding(hiddenTrades).trades, currency: currency, hover: hover)
+            Spacer(minLength: 8)
+            currencyPicker(currencies, selected: currency)
+        }
+        ChartPeriodChips(forDepot: true)
+        if shown.isEmpty(in: currency) {
+            note(currencies.count > 1
+                ? "In diesem Zeitraum gibt es keine Kurse in \(currency). Wählen Sie einen längeren Zeitraum oder eine andere Währung."
+                : "In diesem Zeitraum gibt es keine Kurse in \(currency). Wählen Sie einen längeren Zeitraum.")
+                .frame(maxWidth: .infinity, minHeight: 260)
+        } else {
+            PriceSeriesChart(series: shown, currency: currency, period: period, hiddenTrades: hiddenTrades, hover: hover)
+                .frame(height: 260).sensitive(.amounts)
+            legend(shown.trades, currency: currency)
+        }
+        olderTrades(older)
+        note("Kurs je Stück, nicht der Wert der Position. Ist länger als eine Woche kein Kurs bekannt, ist die Linie unterbrochen.")
+    }
+
+    /// Only with prices in several currencies: they never share an axis.
+    @ViewBuilder
+    private func currencyPicker(_ currencies: [String], selected: String) -> some View {
+        if currencies.count > 1 {
+            Picker("Währung", selection: Binding(get: { selected }, set: { pickedCurrency = $0 })) {
+                ForEach(currencies, id: \.self) { Text(verbatim: $0).tag($0) }
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+        }
+    }
+
+    @ViewBuilder
+    private func legend(_ trades: [SecurityTradeMark], currency: String) -> some View {
+        if !trades.isEmpty {
+            HStack(spacing: 8) {
+                if trades.contains(where: \.buy) { toggle("Kauf", "triangle.fill", buy: true) }
+                if trades.contains(where: { !$0.buy }) { toggle("Verkauf", "diamond.fill", buy: false) }
+            }
+        }
+        let others = Set(trades.filter { !hiddenTrades.contains($0.buy) }.map(\.currency)).subtracting([currency]).sorted()
+        if !others.isEmpty {
+            note("Käufe und Verkäufe in \(others.joined(separator: ", ")) stehen am unteren Rand: Sie werden nicht in \(currency) umgerechnet.")
+        }
+    }
+
+    /// The trades before the first price, which "Max" leaves out.
+    @ViewBuilder
+    private func olderTrades(_ older: [SecurityTradeMark]) -> some View {
+        if let first = older.first {
+            let since = DateText.medium(first.date)
+            Group {
+                if older.count == 1 {
+                    note("Nicht im Diagramm, weil vor dem ersten bekannten Kurs: \(PriceSeries.description(first)).")
+                } else if older.allSatisfy(\.buy) {
+                    note("Nicht im Diagramm, weil vor dem ersten bekannten Kurs: \(older.count) Käufe seit \(since).")
+                } else {
+                    note("Nicht im Diagramm, weil vor dem ersten bekannten Kurs: \(older.count) Käufe und Verkäufe seit \(since).")
+                }
+            }
+            .sensitive(.amounts)
+        }
+    }
+
+    /// A legend entry that hides and shows its marks, like the years of the distributions chart.
+    private func toggle(_ title: LocalizedStringResource, _ symbol: String, buy: Bool) -> some View {
+        let on = !hiddenTrades.contains(buy)
+        let shown = Binding(get: { on }, set: { if $0 { hiddenTrades.remove(buy) } else { hiddenTrades.insert(buy) } })
+        return Button { shown.wrappedValue.toggle() } label: {
+            HStack(spacing: 5) {
+                Image(systemName: symbol).font(.system(size: 10))
+                    .foregroundStyle(on ? PriceSeriesChart.color(buy: buy) : Theme.tertiary.opacity(0.4))
+                Text(title).appFont(.caption, weight: .medium).foregroundStyle(on ? Theme.text : Theme.tertiary.opacity(0.55))
+            }
+            .padding(.horizontal, 9).padding(.vertical, 4)
+            .background(Capsule().fill(Theme.rowAlternate).opacity(on ? 1 : 0))
+            .overlay(Capsule().strokeBorder(Theme.tertiary.opacity(on ? 0.5 : 0.3), lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(on ? "„\(String(localized: title))“ ausblenden" : "„\(String(localized: title))“ einblenden")
+        .accessibilityRepresentation { Toggle(isOn: shown) { Text(title) } }
+    }
+
+    private func note(_ text: LocalizedStringKey) -> some View {
+        Text(text).appFont(.caption).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func reload() async {
+        let key = request.key
+        do {
+            let loaded = try await model.vaultOffMain {
+                PriceSeries(prices: try $0.securityPriceSeries(key: key), trades: try $0.securityTradeMarks(key: key))
+            }
+            // nil: locked or swapped meanwhile
+            guard !Task.isCancelled, let loaded else { return }
+            load = .loaded(loaded)
+        } catch {
+            guard !Task.isCancelled else { return }
+            load = .failed(describe(error))
+        }
+    }
+}
+
+/// A position no longer held, with the depot it was in (`depot`: named where a list spans several).
+struct SoldPosition: Identifiable {
+    let accountId: Int64
+    var depot: String?
+    let value: ValuePosition
+    var id: String { "\(accountId)-\(value.position)" }
+
+    /// The search of the tables: every word in the name or the key (ISIN).
+    func matches(_ query: String) -> Bool {
+        DepotMetrics.matches(query: query, fields: [value.name, value.position])
+    }
+}
+
+/// Positions of a depot that are no longer held but have a value history (#578), collapsed below
+/// the positions table; each opens its price history.
+struct SoldPositionsSection: View {
+    let positions: [SoldPosition]
+    let open: (SoldPosition) -> Void
+    @AppStorage("depotSoldPositionsExpanded") private var expanded = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(spacing: 0) {
+                ForEach(positions) { p in
+                    Button { open(p) } label: { row(p) }
+                        .buttonStyle(.plain)
+                        .help("Kursverlauf anzeigen")
+                    if p.id != positions.last?.id { Divider() }
+                }
+            }
+            .padding(.top, 6)
+        } label: {
+            Text("Verkaufte Positionen (\(positions.count))").appFont(.callout, weight: .semibold)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private func row(_ sold: SoldPosition) -> some View {
+        let p = sold.value
+        return HStack(spacing: 10) {
+            Text(p.name.isEmpty ? p.position : p.name).sensitive(.labels).lineLimit(1)
+            if let depot = sold.depot { Text(depot).sensitive().foregroundStyle(Theme.tertiary).lineLimit(1) }
+            Spacer(minLength: 8)
+            Text(soldText(p)).foregroundStyle(Theme.secondary).lineLimit(1).fixedSize()
+            Image(systemName: "chart.xyaxis.line").foregroundStyle(Theme.secondary)
+        }
+        .appFont(.callout, monospacedDigit: true)
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(Text("Kursverlauf anzeigen"))
+    }
+
+    /// "verkauft 12.03.2025" after a closing 0, else "zuletzt 12.03.2025" (no longer reported).
+    private func soldText(_ p: ValuePosition) -> String {
+        p.lastValueCents == 0
+            ? String(localized: "verkauft \(DateText.medium(p.lastDate))")
+            : String(localized: "zuletzt \(DateText.medium(p.lastDate))")
+    }
+}
+
+/// The last known price of the period, or what is known on the day under the pointer.
+private struct PriceReadout: View {
+    let prices: [SecurityPricePoint]
+    let trades: [SecurityTradeMark]
+    let currency: String
+    let hover: PriceChartHover
+
+    var body: some View {
+        let hoveredDay = hover.day
+        let price = hoveredDay.map { day in prices.first { $0.date == day } } ?? prices.last
+        return VStack(alignment: .leading, spacing: 2) {
+            Group {
+                if let price {
+                    Text(PriceSeries.format(price.priceMicros, currency)).sensitive(.amounts)
+                } else {
+                    Text("kein Kurs bekannt").foregroundStyle(Theme.secondary)
+                }
+            }
+            .appFont(.title3, weight: .semibold, monospacedDigit: true)
+            if let day = hoveredDay ?? price?.date {
+                HStack(spacing: 4) {
+                    Text(DateText.medium(day))
+                    if let source = price.flatMap({ Self.title(source: $0.source) }) { Text(verbatim: "· \(source)") }
+                    if hoveredDay != nil {
+                        ForEach(Array(trades.filter { $0.date == day }.enumerated()), id: \.offset) { _, trade in
+                            let at = PriceSeries.format(trade.priceMicros, trade.currency)
+                            Text(trade.buy ? "· Kauf zu \(at)" : "· Verkauf zu \(at)").sensitive(.amounts)
+                                .foregroundStyle(PriceSeriesChart.color(buy: trade.buy))
+                        }
+                    }
+                }
+                .appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary).lineLimit(1)
+            }
+        }
+    }
+
+    private static func title(source: String) -> String? {
+        switch source {
+        case "bank": String(localized: "Abruf")
+        case "import": String(localized: "Import")
+        default: nil
+        }
+    }
+}

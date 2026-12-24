@@ -13,7 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::syntax::{Segment, SegmentBuilder};
-use super::{FinTsConnector, PreparedOrder, SepaAccount, Vop, sepa};
+use super::{FinTsConnector, PreparedOrder, SepaAccount, sepa};
 use crate::connectors::{ConnectContext, Phase, StandingOrderJob};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
@@ -194,10 +194,19 @@ pub(super) struct StandingTail {
 }
 
 impl StandingTail {
+    /// HKCSA / HKCSL (scheduled transfers): the order id alone follows the pain.001.
+    pub(super) fn order_id_only(id: &str) -> Self {
+        Self {
+            order_id: Some(id.trim().to_string()),
+            schedule: Vec::new(),
+        }
+    }
+
     /// The elements after the binary pain.001.
     pub(super) fn append(&self, seg: SegmentBuilder) -> SegmentBuilder {
         let refs: Vec<&str> = self.schedule.iter().map(String::as_str).collect();
         match &self.order_id {
+            Some(id) if self.schedule.is_empty() => seg.de(&[id]),
             // date (not used), order id, schedule
             Some(id) => seg.raw("").de(&[id]).de(&refs),
             None => seg.de(&refs),
@@ -206,8 +215,8 @@ impl StandingTail {
 }
 
 impl FinTsConnector {
-    /// Sends HKCDE / HKCDN / HKCDL + HKTAN process 4. No name check: standing
-    /// orders are not among the orders the name check covers.
+    /// Sends HKCDE / HKCDN / HKCDL + HKTAN process 4, with the name check (VoP) in front when
+    /// the bank asks for it (`submit_order`).
     pub(super) async fn start_standing_order(
         &mut self,
         ctx: &ConnectContext,
@@ -249,8 +258,7 @@ impl FinTsConnector {
         let version = self.pain_version(seg_id).unwrap_or(sepa::PainVersion::V03);
         let with_time = seg_id == "HKCDL" && self.version(seg_id) >= 2;
         self.order = Some(standing_order(job, &acc, seg_id, version, with_time)?);
-        let reply = self.send_order(ctx, Vop::None).await?;
-        self.finish_submit(&reply)
+        self.submit_order(ctx, seg_id).await
     }
 }
 
