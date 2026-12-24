@@ -1620,12 +1620,16 @@ pub(crate) fn store_fetch_with_portal_context(
             .map(|a| a.account_number.as_str())
             .collect();
         for acc in &data.accounts {
-            let fetched_scalable: Vec<&str> = data
+            let mut fetched_scalable: Vec<&str> = data
                 .accounts
                 .iter()
                 .filter(|other| other.kind == acc.kind)
                 .map(|other| other.external_ref.as_str())
                 .collect();
+            if data.depots_incomplete && acc.kind == AccountKind::Brokerage {
+                // stands for the depots that could not be listed
+                fetched_scalable.push("");
+            }
             if blocked_refs.contains(&acc.external_ref) {
                 continue;
             }
@@ -1682,11 +1686,6 @@ pub(crate) fn store_fetch_with_portal_context(
                 {
                     let replacement =
                         if acc.external_ref.starts_with("sc:") && acc.iban.trim().is_empty() {
-                            let count = data
-                                .accounts
-                                .iter()
-                                .filter(|other| other.kind == acc.kind)
-                                .count();
                             crate::importers::moneymoney_db::adopt_deleted_scalable(
                                 &tx,
                                 connection_id,
@@ -1694,7 +1693,7 @@ pub(crate) fn store_fetch_with_portal_context(
                                 &acc.external_ref,
                                 &acc.currency,
                                 acc.kind,
-                                count,
+                                fetched_scalable.len(),
                             )?
                         } else {
                             adopt_past_deleted_twin(&tx, connection_id, id, acc)?

@@ -637,6 +637,9 @@ pub struct FetchResult {
     pub balances_unknown: Vec<String>,
     /// Explicit bank-reported balances, including zero; never derive a replacement.
     pub balances_reported: Vec<String>,
+    /// The login may have more depots than `accounts` lists (their list could not be read): a
+    /// single fetched one does not show that the only imported depot is the same.
+    pub depots_incomplete: bool,
     /// Credit line (cents, positive) of accounts (external ref) whose issuer reports one (#1143).
     pub credit_limits: Vec<(String, i64)>,
     /// Amount the bank reports as still available (cents) of accounts (external ref) (#2626).
