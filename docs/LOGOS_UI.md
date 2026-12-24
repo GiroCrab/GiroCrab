@@ -41,7 +41,7 @@ Der Schalter hängt nicht an der Händlererkennung: Auch bei ausgeschalteter Erk
 Immer über eine stabile Kennung, nie über den Namen, den der Nutzer sieht. In dieser Reihenfolge (Kern,
 `institution_domain`):
 
-1. **Konnektor des Kontos** (Broker, Direktbanken, Bausparkassen, Zahlungsdienste). Eine Kartenanmeldung zählt nur für
+1. **Konnektor des Kontos** (Broker, Direktbanken, Bausparkassen, Zahlungsdienste; Bitcoin-Wallets bekommen das Logo von bitcoin.org). Eine Kartenanmeldung zählt nur für
    Karten; PayPal und Amazon hinter einem fremden Login werden bei Zahlungsdiensten über den genauen Bankname erkannt.
 2. **BIC-Institutscode:** Aus der BIC, die zur IBAN des Kontos gehört (nachgeschlagen im Bundesbank-Verzeichnis), zählen die ersten vier Zeichen der BIC. Das gilt nur für Institute, deren Code ihnen allein gehört.
 3. **Marke einer Gruppe**, wenn die Bank im Bundesbank-Verzeichnis „Sparkasse“ oder „Volksbank“ / „Raiffeisenbank“ /

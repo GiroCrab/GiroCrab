@@ -980,14 +980,15 @@ enum AssetSymbols {
 
 /// The 36 pt tile of a position row, also the editor's icon button.
 struct AssetSymbolTile: View {
+    @Environment(\.selectedPositionPalette) private var selection
     let symbol: String
     var size: CGFloat = 36
 
     var body: some View {
         RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-            .fill(Theme.accent.opacity(0.12))
+            .fill(selection?.tagFill ?? Theme.accent.opacity(0.12))
             .frame(width: size, height: size)
-            .overlay(AssetSymbolImage(symbol: symbol, size: size * 0.42).foregroundStyle(Theme.accent))
+            .overlay(AssetSymbolImage(symbol: symbol, size: size * 0.42).foregroundStyle(selection?.primary ?? Theme.accent))
     }
 }
 

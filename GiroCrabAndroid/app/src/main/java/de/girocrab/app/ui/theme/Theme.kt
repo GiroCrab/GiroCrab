@@ -23,30 +23,37 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** 1:1 port of `Theme` in GiroCrabApp/Sources/GiroCrabUI/Formatting.swift (+ AccentColor asset). */
+/** 1:1 port of `Theme` in GiroCrabApp/Sources/GiroCrabUI/Formatting.swift + DESIGN.md. */
 object GiroColors {
     val Accent = Color(0xFF2563EB)          // AccentColor light
-    val AccentDark = Color(0xFF3B82F6)      // AccentColor dark
-    val Inflow = Color(0xFF047857)          // Theme.inflowSpec light
-    val InflowDark = Color(0xFF34D399)
-    val Negative = Color(0xFFB91C1C)        // Theme.negativeSpec / chargeSpec
-    val NegativeDark = Color(0xFFF87171)
+    val AccentDark = Color(0xFF60A5FA)      // AccentColor dark (>= 4.5:1 on CanvasDark & CardDark; mirrors Linux Theme.qml)
+    val Inflow = Color(0xFF047655)          // DESIGN.md inflow / Theme.inflowSpec light
+    val InflowDark = Color(0xFF34D399)      // DESIGN.md inflow-dark
+    val Negative = Color(0xFFB91C1C)        // DESIGN.md negative / Theme.negativeSpec
+    val NegativeDark = Color(0xFFF87171)    // DESIGN.md negative-dark
+    val Warning = Color(0xFFA84D08)         // DESIGN.md warning
+    val WarningDark = Color(0xFFF59E0B)     // DESIGN.md warning-dark
+    val Invest = Color(0xFF1D7457)          // DESIGN.md invest
+    val InvestDark = Color(0xFF5EC79F)      // DESIGN.md invest-dark
+    val Loan = Color(0xFF5A697E)            // DESIGN.md loan
+    val LoanDark = Color(0xFF94A3B8)        // DESIGN.md loan-dark
     val Outflow = Color(0xFF0F172A)         // Theme.outflowSpec (expense bars)
     val OutflowDark = Color(0xFFF1F5F9)
-    val Canvas = Color(0xFFF8FAFC)
-    val CanvasDark = Color(0xFF0F172A)
-    val Sidebar = Color(0xFFF3F4F6)
-    val SidebarDark = Color(0xFF0B1220)
-    val Card = Color(0xFFFFFFFF)
-    val CardDark = Color(0xFF1E293B)
-    val Border = Color(0xFFE2E8F0)
-    val BorderDark = Color(0xFF334155)
-    val Text = Color(0xFF0F172A)
-    val TextDark = Color(0xFFF1F5F9)
-    val Secondary = Color(0xFF4B5A70)
-    val SecondaryDark = Color(0xFFA3B1C4)
-    val Tertiary = Color(0xFF64748B)
-    val TertiaryDark = Color(0xFF8494AA)
+    val Canvas = Color(0xFFF8FAFC)          // DESIGN.md canvas
+    val CanvasDark = Color(0xFF0F172A)      // DESIGN.md canvas-dark
+    val Sidebar = Color(0xFFEEF2F7)         // DESIGN.md sidebar
+    val SidebarDark = Color(0xFF121B2D)     // DESIGN.md sidebar-dark
+    val Card = Color(0xFFFFFFFF)            // DESIGN.md card
+    val CardDark = Color(0xFF1E293B)        // DESIGN.md card-dark
+    val CardElevatedDark = Color(0xFF263348)
+    val Border = Color(0xFFE2E8F0)          // DESIGN.md border
+    val BorderDark = Color(0xFF334155)      // DESIGN.md border-dark
+    val Text = Color(0xFF0F172A)            // DESIGN.md text
+    val TextDark = Color(0xFFF1F5F9)        // DESIGN.md text-dark
+    val Secondary = Color(0xFF4B5A70)       // DESIGN.md secondary
+    val SecondaryDark = Color(0xFFA3B1C4)   // DESIGN.md secondary-dark
+    val Tertiary = Color(0xFF5A697E)        // DESIGN.md tertiary (>= 4.5:1 on canvas & card)
+    val TertiaryDark = Color(0xFF8A99AE)    // DESIGN.md tertiary-dark (>= 4.5:1 on canvas & card)
     val InflowBadge = Color(0xFFECFDF5)
     val InflowBadgeDark = Color(0xFF064E3B)
     val OutflowBadge = Color(0xFFFEF2F2)
@@ -57,12 +64,41 @@ object GiroColors {
     val WealthCash = Color(0xFF1976D2)
     val WealthDepot = Color(0xFF7B1FA2)
     val WealthTangible = Color(0xFFF9A825)
+    // Category chart fallback palettes (light & dark mode adapted).
+    val ChartPaletteLight = listOf(
+        Color(0xFF2563EB),
+        Color(0xFF5856D6),
+        Color(0xFF047655),
+        Color(0xFFD97706),
+        Color(0xFF9333EA),
+        Color(0xFF0284C7),
+    )
+    val ChartPaletteDark = listOf(
+        Color(0xFF60A5FA),
+        Color(0xFF818CF8),
+        Color(0xFF34D399),
+        Color(0xFFFBBF24),
+        Color(0xFFC084FC),
+        Color(0xFF38BDF8),
+    )
     /** Chart bar opacity (CategorySumChart / BalanceHeaderView: `.opacity(0.85)`, corner radius 1.5). */
     const val BarAlpha = 0.85f
     /** `Theme.selection` on iOS: accent.opacity(0.15); demo-banner stroke accent.opacity(0.18). */
     const val SelectionAlpha = 0.15f
     const val DemoBorderAlpha = 0.18f
     const val BadgeAlpha = 0.12f
+}
+
+/** Spacing tokens mirroring DESIGN.md. */
+object GiroSpacing {
+    val SectionInset = 16.dp
+    val SectionPadding = 8.dp
+    val SectionSpacing = 4.dp
+    val CardGap = 4.dp
+    val CardSpacing = 8.dp
+    val CardPaddingCompact = 12.dp
+    val CardPadding = 16.dp
+    val Block = 14.dp
 }
 
 /** Semantic colours Material 3 has no slot for. */
@@ -75,6 +111,11 @@ data class GiroExtraColors(
     val outflow: Color = GiroColors.Outflow,
     val tertiary: Color = GiroColors.Tertiary,
     val accent: Color = GiroColors.Accent,
+    val warning: Color = GiroColors.Warning,
+    val invest: Color = GiroColors.Invest,
+    val loan: Color = GiroColors.Loan,
+    val sidebar: Color = GiroColors.Sidebar,
+    val chartPalette: List<Color> = GiroColors.ChartPaletteLight,
 )
 
 val LocalGiroColors = staticCompositionLocalOf {
@@ -97,12 +138,13 @@ private val LightScheme = lightColorScheme(
     onBackground = GiroColors.Text,
     surface = GiroColors.Card,
     onSurface = GiroColors.Text,
-    surfaceVariant = GiroColors.Canvas,
+    surfaceVariant = GiroColors.Sidebar,
     surfaceTint = Color.Transparent,
+    surfaceContainerLowest = GiroColors.Card,
+    surfaceContainerLow = GiroColors.Canvas,
     surfaceContainer = GiroColors.Card,
-    surfaceContainerLow = GiroColors.Card,
-    surfaceContainerHigh = GiroColors.Card,
-    surfaceContainerHighest = GiroColors.Card,
+    surfaceContainerHigh = GiroColors.Sidebar,
+    surfaceContainerHighest = GiroColors.Sidebar,
     onSurfaceVariant = GiroColors.Secondary,
     outline = GiroColors.Border,
     outlineVariant = GiroColors.Border,
@@ -111,7 +153,7 @@ private val LightScheme = lightColorScheme(
 
 private val DarkScheme = darkColorScheme(
     primary = GiroColors.AccentDark,
-    onPrimary = Color.White,
+    onPrimary = GiroColors.CanvasDark,
     primaryContainer = GiroColors.AccentDark.copy(alpha = GiroColors.SelectionAlpha).compositeOver(GiroColors.CardDark),
     onPrimaryContainer = GiroColors.TextDark,
     secondary = GiroColors.InflowDark,
@@ -122,12 +164,13 @@ private val DarkScheme = darkColorScheme(
     onBackground = GiroColors.TextDark,
     surface = GiroColors.CardDark,
     onSurface = GiroColors.TextDark,
-    surfaceVariant = GiroColors.CanvasDark,
+    surfaceVariant = GiroColors.SidebarDark,
     surfaceTint = Color.Transparent,
+    surfaceContainerLowest = GiroColors.CanvasDark,
+    surfaceContainerLow = GiroColors.SidebarDark,
     surfaceContainer = GiroColors.CardDark,
-    surfaceContainerLow = GiroColors.CardDark,
-    surfaceContainerHigh = GiroColors.CardDark,
-    surfaceContainerHighest = GiroColors.CardDark,
+    surfaceContainerHigh = GiroColors.CardElevatedDark,
+    surfaceContainerHighest = GiroColors.CardElevatedDark,
     onSurfaceVariant = GiroColors.SecondaryDark,
     outline = GiroColors.BorderDark,
     outlineVariant = GiroColors.BorderDark,
@@ -183,9 +226,27 @@ fun GiroCrabTheme(
         else -> LightScheme
     }
     val extra = if (darkTheme) {
-        GiroExtraColors(GiroColors.InflowDark, GiroColors.NegativeDark, scheme.surface, scheme.outline, GiroColors.OutflowDark, GiroColors.TertiaryDark, GiroColors.AccentDark)
+        GiroExtraColors(
+            positive = GiroColors.InflowDark,
+            negative = GiroColors.NegativeDark,
+            cardSurface = scheme.surface,
+            cardBorder = scheme.outline,
+            outflow = GiroColors.OutflowDark,
+            tertiary = GiroColors.TertiaryDark,
+            accent = GiroColors.AccentDark,
+            warning = GiroColors.WarningDark,
+            invest = GiroColors.InvestDark,
+            loan = GiroColors.LoanDark,
+            sidebar = GiroColors.SidebarDark,
+            chartPalette = GiroColors.ChartPaletteDark,
+        )
     } else {
-        GiroExtraColors(GiroColors.Inflow, GiroColors.Negative, scheme.surface, scheme.outline)
+        GiroExtraColors(
+            positive = GiroColors.Inflow,
+            negative = GiroColors.Negative,
+            cardSurface = scheme.surface,
+            cardBorder = scheme.outline,
+        )
     }
     CompositionLocalProvider(LocalGiroColors provides extra) {
         MaterialTheme(colorScheme = scheme, typography = GiroTypography, shapes = GiroShapes, content = content)

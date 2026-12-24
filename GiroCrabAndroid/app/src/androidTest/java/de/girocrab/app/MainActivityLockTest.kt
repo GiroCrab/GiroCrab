@@ -13,6 +13,7 @@ import de.girocrab.app.model.Booking
 import de.girocrab.app.model.VaultSnapshot
 import de.girocrab.app.security.ChallengeKind
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.StandingOrderRequest
 import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.TransferCancel
 import de.girocrab.app.security.TransferChallenge
@@ -20,6 +21,7 @@ import de.girocrab.app.security.TransferOutcome
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
 import de.girocrab.app.security.TransferStep
+import de.girocrab.app.security.TransferTemplate
 import de.girocrab.app.ui.screens.SepaTransferDraft
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -198,7 +200,20 @@ private class LockVault(
     val codes = mutableListOf<String>()
     private var index = 0
 
+    override fun listVaults(): List<de.girocrab.app.security.ManagedVault> = emptyList()
+    override fun createVault(name: String): de.girocrab.app.security.ManagedVault =
+        throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
+    override fun deleteVault(id: String): Unit =
+        throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
+
     override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun = Run()
+
+    override fun listTransferTemplates(): List<TransferTemplate> = emptyList()
+    override fun saveTransferTemplate(template: TransferTemplate): Long =
+        throw UnsupportedOperationException("Vorlagen laufen hier nicht über den Kern")
+    override fun deleteTransferTemplate(id: Long) =
+        throw UnsupportedOperationException("Vorlagen laufen hier nicht über den Kern")
+    override fun beginStandingOrder(request: StandingOrderRequest, secret: String, demo: Boolean): TransferRun = Run()
 
     override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
         throw UnsupportedOperationException("Abrufe laufen hier nicht über den Kern")
@@ -257,6 +272,11 @@ private class LockVault(
         splits: List<uniffi.girocrab_core.TransactionSplitInput>,
     ): Unit = throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
     override fun seedDemoData(): Int = unused("seedDemoData")
+    override fun markBookingRecurring(
+        bookingId: Long,
+        interval: de.girocrab.app.model.RecurrenceInterval,
+        customDates: List<String>,
+    ) = unused("markBookingRecurring")
     override fun setTransactionCategory(bookingId: Long, categoryId: Long?) {
         categoryError?.let { throw it }
     }
