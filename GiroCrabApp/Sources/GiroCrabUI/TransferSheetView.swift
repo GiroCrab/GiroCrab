@@ -193,7 +193,7 @@ struct TransferSheetView: View {
                 .padding(.horizontal, 20).padding(.bottom, 12)
             }
             Divider()
-            buttons.padding(14)
+            buttons.padding(14).disabled(model.transferBusy)
         }
         .macFrame(width: 560, height: fittedHeight == nil ? 700 : nil)
         .frame(height: fittedHeight)

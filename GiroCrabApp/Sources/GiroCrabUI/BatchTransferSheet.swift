@@ -50,7 +50,7 @@ struct BatchTransferSheet: View {
                     .padding(.horizontal, 20).padding(.vertical, 8)
             }
             Divider()
-            buttons.padding(14)
+            buttons.padding(14).disabled(model.transferBusy)
         }
         #if os(macOS)
         // A table of many rows: the sheet can be resized (unlike the single transfer form).

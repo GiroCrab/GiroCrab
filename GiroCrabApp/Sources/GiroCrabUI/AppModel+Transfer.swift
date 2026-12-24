@@ -241,40 +241,62 @@ extension AppModel {
         runCore { try vault?.setRecipientHidden(iban: iban, hidden: hidden) }
     }
 
-    func startTransfer() {
+    /// Start of an order (transfer, batch, standing order, collection): busy from the click on.
+    /// `withFreshBankingPolicy` may wait seconds for the download, and a second click or Return
+    /// in that time started a second order. `action` runs with the flag cleared and sets it again
+    /// when the order goes out. Callers hand `action` the draft of the click, not the one after the wait.
+    func startOrder(_ action: @escaping @MainActor () -> Void) {
+        guard !transferBusy, activeTransfer == nil else { return }
+        let approvedIn = vault
+        transferBusy = true
         withFreshBankingPolicy { [self] in
-            if let gate = bankingGate(forAccount: transferDraft.accountID) {
-                transferError = gate.message
+            // Locked or switched to another vault meanwhile: the click does not count there. An
+            // order started in the new vault keeps its busy state.
+            guard vault === approvedIn else {
+                if activeTransfer == nil { transferBusy = false }
                 return
             }
-            startTransferChecked()
+            guard transferBusy, activeTransfer == nil else { return }
+            transferBusy = false
+            action()
         }
     }
 
-    private func startTransferChecked() {
-        guard let vault, let accID = transferDraft.accountID, canSendTransfer(from: accID),
+    func startTransfer() {
+        let draft = transferDraft
+        startOrder { [self] in
+            if let gate = bankingGate(forAccount: draft.accountID) {
+                transferError = gate.message
+                return
+            }
+            startTransferChecked(draft)
+        }
+    }
+
+    private func startTransferChecked(_ draft: TransferDraft) {
+        guard let vault, let accID = draft.accountID, canSendTransfer(from: accID),
               let account = allAccounts.first(where: { $0.id == accID }),
               let connection = connections.first(where: { $0.id == account.connectionId }) else { return }
         do {
-            let cents = try parseAmountToCents(text: transferDraft.amountText)
-            let bic = transferDraft.bic.trimmingCharacters(in: .whitespaces)
+            let cents = try parseAmountToCents(text: draft.amountText)
+            let bic = draft.bic.trimmingCharacters(in: .whitespaces)
             // Instant and scheduled transfers are FinTS-only.
             let offersInstant = account.connector?.offersInstantChoice ?? false
             let request = SepaTransferRequest(
                 accountId: accID,
-                recipientName: transferDraft.name,
-                recipientIban: transferDraft.iban,
+                recipientName: draft.name,
+                recipientIban: draft.iban,
                 recipientBic: bic.isEmpty ? nil : bic,
                 amountCents: cents,
-                purpose: transferDraft.purpose,
-                instant: transferDraft.instant && offersInstant,
-                executionDate: offersInstant ? transferDraft.executionDateISO : nil)
+                purpose: draft.purpose,
+                instant: draft.instant && offersInstant,
+                executionDate: offersInstant ? draft.executionDateISO : nil)
             let stored = connectionStatus(connection.id)?.hasPin ?? false
-            if !isDemo && !stored && transferDraft.pin.isEmpty {
+            if !isDemo && !stored && draft.pin.isEmpty {
                 transferError = String(localized: "Bitte die Banking-PIN eingeben.")
                 return
             }
-            let session = try vault.beginTransfer(request: request, secret: isDemo ? "demo" : transferDraft.pin, demo: isDemo)
+            let session = try vault.beginTransfer(request: request, secret: isDemo ? "demo" : draft.pin, demo: isDemo)
             transferError = nil
             transferInstantDeclined = nil
             transferBusy = true

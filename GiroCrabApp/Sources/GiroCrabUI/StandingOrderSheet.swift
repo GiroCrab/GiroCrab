@@ -151,7 +151,7 @@ struct StandingOrderSheet: View {
                     .padding(.horizontal, 20).padding(.vertical, 8)
             }
             Divider()
-            buttons.padding(14)
+            buttons.padding(14).disabled(model.transferBusy)
         }
         .macFrame(width: 560)
         .overlay {

@@ -74,7 +74,7 @@ struct CollectionSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 8)
             }
             Divider()
-            footer
+            footer.disabled(model.transferBusy)
         }
         #if os(macOS)
         .frame(minWidth: 720 * textScale, idealWidth: 820 * textScale, minHeight: 460 * textScale, idealHeight: 560 * textScale)
