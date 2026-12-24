@@ -853,6 +853,36 @@ fn a_credit_in_another_currency_makes_no_purchase() {
     }
 }
 
+/// The same with the debit on the second of two payment services.
+#[test]
+fn a_credit_in_another_currency_on_the_second_service_makes_no_purchase() {
+    for (currency, is_transfer) in [("USD", true), ("EUR", false)] {
+        let f = fx();
+        let db = f.v.db().unwrap();
+        db.execute(
+            "INSERT INTO accounts(group_id, external_ref, name, kind) VALUES (1, 'P2', 'P2', 'payment_service')",
+            [],
+        )
+        .unwrap();
+        let second = db.last_insert_rowid();
+        drop(db);
+        let top_up = f.add(f.paypal, 2, 30_00, "Bankgutschrift", "");
+        let debit = f.add(second, 2, -30_00, "Weiter", "");
+        let other = f.add(second, 2, 30_00, "Rückzahlung", "");
+        f.v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET currency = ?2 WHERE id = ?1",
+                params![other, currency],
+            )
+            .unwrap();
+        f.run();
+        let expected = is_transfer.then_some(f.transfers);
+        assert_eq!([f.cat(top_up), f.cat(debit)], [expected; 2], "{currency}");
+        assert_eq!(f.cat(other), None, "{currency}");
+    }
+}
+
 /// One search finds a counter booking on the savings account, another one on the card.
 #[test]
 fn different_partners_in_two_searches_are_ambiguous() {
