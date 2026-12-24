@@ -186,7 +186,9 @@ fun BatchTransferSheet(
     val date = draft.executionDate
     var pickDate by remember { mutableStateOf(false) }
     var accountOpen by remember { mutableStateOf(false) }
-    var pin by remember { mutableStateOf("") }
+    // The PIN belongs to the account that will open the bank session; switching accounts must
+    // not carry one connection's PIN over to another bank.
+    var pin by remember(accountId) { mutableStateOf("") }
 
     // The effective account (explicit pick or fallback) is what validation and the core see.
     val effective = draft.copy(accountId = accountId)
@@ -258,64 +260,75 @@ fun BatchTransferSheet(
                             ) { Icon(Icons.Default.Delete, "Zeile entfernen") }
                         }
                         OutlinedTextField(
-                            value = row.name,
-                            onValueChange = { v -> updateDraft(draft.copy(rows = rows.mapIndexed { i, r -> if (i == index) r.copy(name = v) else r })) },
+                            value = if (masked) "••••••" else row.name,
+                            onValueChange = { v -> if (!masked) updateDraft(draft.copy(rows = rows.mapIndexed { i, r -> if (i == index) r.copy(name = v) else r })) },
                             label = { Text("Empfänger") },
                             singleLine = true,
-                            isError = row.name.isNotBlank() && row.nameError != null,
+                            enabled = !masked,
+                            isError = !masked && row.name.isNotBlank() && row.nameError != null,
                             supportingText = {
-                                if (row.name.isNotBlank()) row.nameError?.let { Text(it) }
+                                if (!masked && row.name.isNotBlank()) row.nameError?.let { Text(it) }
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
-                            value = row.iban,
-                            onValueChange = { v -> updateDraft(draft.copy(rows = rows.mapIndexed { i, r -> if (i == index) r.copy(iban = formatIban(v)) else r })) },
+                            value = if (masked) "••••••" else row.iban,
+                            onValueChange = { v -> if (!masked) updateDraft(draft.copy(rows = rows.mapIndexed { i, r -> if (i == index) r.copy(iban = formatIban(v)) else r })) },
                             label = { Text("IBAN") },
                             singleLine = true,
-                            isError = row.iban.isNotBlank() && row.ibanError != null,
+                            enabled = !masked,
+                            isError = !masked && row.iban.isNotBlank() && row.ibanError != null,
                             supportingText = {
-                                when {
-                                    row.iban.isBlank() -> {}
-                                    row.ibanError == null -> Text("✓ IBAN-Prüfsumme gültig")
-                                    else -> Text("✗ ${row.ibanError}")
+                                if (!masked) {
+                                    when {
+                                        row.iban.isBlank() -> {}
+                                        row.ibanError == null -> Text("✓ IBAN-Prüfsumme gültig")
+                                        else -> Text("✗ ${row.ibanError}")
+                                    }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
-                            value = row.bic,
-                            onValueChange = { v -> updateDraft(draft.copy(rows = rows.mapIndexed { i, r -> if (i == index) r.copy(bic = v.uppercase(Locale.ROOT)) else r })) },
+                            value = if (masked) "••••••" else row.bic,
+                            onValueChange = { v -> if (!masked) updateDraft(draft.copy(rows = rows.mapIndexed { i, r -> if (i == index) r.copy(bic = v.uppercase(Locale.ROOT)) else r })) },
                             label = { Text("BIC (optional)") },
                             singleLine = true,
-                            isError = row.bic.isNotBlank() && row.bicError != null,
+                            enabled = !masked,
+                            isError = !masked && row.bic.isNotBlank() && row.bicError != null,
                             supportingText = {
-                                when {
-                                    row.bic.isBlank() -> {}
-                                    row.bicError == null -> Text("✓ BIC gültig")
-                                    else -> Text("✗ ${row.bicError}")
+                                if (!masked) {
+                                    when {
+                                        row.bic.isBlank() -> {}
+                                        row.bicError == null -> Text("✓ BIC gültig")
+                                        else -> Text("✗ ${row.bicError}")
+                                    }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
-                            value = row.amountText,
-                            onValueChange = { v -> updateDraft(draft.copy(rows = rows.mapIndexed { i, r -> if (i == index) r.copy(amountText = v) else r })) },
+                            value = if (masked) "••••••" else row.amountText,
+                            onValueChange = { v -> if (!masked) updateDraft(draft.copy(rows = rows.mapIndexed { i, r -> if (i == index) r.copy(amountText = v) else r })) },
                             label = { Text("Betrag (EUR)") },
                             singleLine = true,
+                            enabled = !masked,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            isError = row.amountText.isNotBlank() && row.amountError != null,
+                            isError = !masked && row.amountText.isNotBlank() && row.amountError != null,
                             supportingText = {
-                                if (row.amountText.isNotBlank()) row.amountError?.let { Text(it) }
+                                if (!masked && row.amountText.isNotBlank()) row.amountError?.let { Text(it) }
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
-                            value = row.purpose,
-                            onValueChange = { v -> updateDraft(draft.copy(rows = rows.mapIndexed { i, r -> if (i == index) r.copy(purpose = v) else r })) },
+                            value = if (masked) "••••••" else row.purpose,
+                            onValueChange = { v -> if (!masked) updateDraft(draft.copy(rows = rows.mapIndexed { i, r -> if (i == index) r.copy(purpose = v) else r })) },
                             label = { Text("Verwendungszweck") },
-                            isError = row.purposeError != null,
-                            supportingText = { Text(row.purposeError ?: "${row.purpose.trim().length}/140") },
+                            enabled = !masked,
+                            isError = !masked && row.purposeError != null,
+                            supportingText = {
+                                if (!masked) Text(row.purposeError ?: "${row.purpose.trim().length}/140")
+                            },
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }

@@ -1684,9 +1684,9 @@ class AppViewModel(
                 file !in _state.value.collectionFiles
             ) return@launch
             if (problem != null) {
-                _state.update { it.copy(collectionError = problem) }
+                _state.update { it.copy(collectionError = problem, notice = null) }
             } else {
-                _state.update { it.copy(notice = "Datei gespeichert: ${file.fileName}") }
+                _state.update { it.copy(collectionError = null, notice = "Datei gespeichert: ${file.fileName}") }
             }
         }
     }
@@ -4302,8 +4302,10 @@ class AppViewModel(
         lastTransfer = null
         debitRun = null
         activeTransferKind = ActiveTransferKind.Single
-        builtCollection = null
-        collectionGen++
+        synchronized(recipientLock) {
+            builtCollection = null
+            collectionGen++
+        }
         closeTransfer()
     }
 
@@ -4428,8 +4430,9 @@ class AppViewModel(
                 transferPayee = null,
                 transferCancelNotice = null,
                 transferDone = if (booked) "Sammelüberweisung freigegeben und vorgemerkt" else null,
-                // The booked batch is done: drop the draft so reopening cannot resubmit the same rows.
-                batchDraft = if (booked) null else it.batchDraft,
+                // The bank accepted the batch even when local booking failed: never let a reopened
+                // sheet resend the same rows (duplicate payment).
+                batchDraft = null,
                 transferSentNotBooked = outcome.recordError?.let { reason -> "Gesendet, aber nicht gebucht: $reason" },
             )
         }
@@ -4461,16 +4464,19 @@ class AppViewModel(
             _state.update { it.copy(error = "Kein FinTS-Girokonto mit IBAN für Lastschriften vorhanden.") }
             return
         }
-        collectionGen++
-        builtCollection = null
-        _state.update {
-            it.copy(
-                collectionOpen = true, collectionAccountId = chosen.id, collectionFiles = emptyList(),
-                collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
-                debitProgress = null, collectionLines = null, collectionDraftDue = null,
-            )
+        val gen = synchronized(recipientLock) {
+            collectionGen++
+            builtCollection = null
+            _state.update {
+                it.copy(
+                    collectionOpen = true, collectionAccountId = chosen.id, collectionFiles = emptyList(),
+                    collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
+                    debitProgress = null, collectionLines = null, collectionDraftDue = null,
+                )
+            }
+            collectionGen
         }
-        loadCreditorId(chosenId, collectionGen)
+        loadCreditorId(chosenId, gen)
     }
 
     /** Stores the lines the user is editing in the open collection sheet (ViewModel memory only). */
@@ -4491,22 +4497,27 @@ class AppViewModel(
         if (_state.value.transferBusy || debitRun != null || _state.value.collectionBusy) return
         val account = debitAccounts(_state.value.data.accounts).firstOrNull { it.id == accountId } ?: return
         val accountIdLong = account.id.toLongOrNull() ?: return
-        collectionGen++
-        builtCollection = null
-        _state.update {
-            it.copy(
-                collectionAccountId = account.id, collectionFiles = emptyList(), collectionDue = null,
-                creditorId = null, collectionError = null, debitProgress = null,
-                collectionLines = null, collectionDraftDue = null,
-            )
+        val gen = synchronized(recipientLock) {
+            collectionGen++
+            builtCollection = null
+            _state.update {
+                it.copy(
+                    collectionAccountId = account.id, collectionFiles = emptyList(), collectionDue = null,
+                    creditorId = null, collectionError = null, debitProgress = null,
+                    collectionLines = null, collectionDraftDue = null,
+                )
+            }
+            collectionGen
         }
-        loadCreditorId(accountIdLong, collectionGen)
+        loadCreditorId(accountIdLong, gen)
     }
 
     private fun loadCreditorId(accountId: Long, gen: Int, clearBusy: Boolean = false): Job? {
         val vault = ownVault
         if (vault == null) {
-            if (clearBusy && gen == collectionGen) _state.update { it.copy(collectionBusy = false) }
+            if (clearBusy) synchronized(recipientLock) {
+                if (gen == collectionGen) _state.update { it.copy(collectionBusy = false) }
+            }
             return null
         }
         return viewModelScope.launch(ioDispatcher) {
@@ -4556,31 +4567,41 @@ class AppViewModel(
             return
         }
         if (_state.value.collectionBusy) return
-        val gen = collectionGen
-        _state.update { it.copy(collectionBusy = true, collectionError = null) }
+        val gen = synchronized(recipientLock) {
+            _state.update { it.copy(collectionBusy = true, collectionError = null) }
+            collectionGen
+        }
         lastWrite = viewModelScope.launch {
             try {
                 val outcome = runWrite("Gläubiger-ID speichern", vault, blockInPrivacy = true) {
                     it.setCreditorId(accountId, creditorId.trim())
                 }
-                if (gen != collectionGen) return@launch
-                when (outcome) {
-                    WriteOutcome.Written, WriteOutcome.WrittenStaleSnapshot -> {
-                        _state.update { it.copy(collectionError = null) }
-                        loadCreditorId(accountId, gen, clearBusy = true)?.join()
+                var reload = false
+                synchronized(recipientLock) {
+                    if (gen != collectionGen) return@launch
+                    when (outcome) {
+                        WriteOutcome.Written, WriteOutcome.WrittenStaleSnapshot -> {
+                            _state.update { it.copy(collectionError = null) }
+                            reload = true
+                        }
+                        WriteOutcome.Failed -> _state.update {
+                            it.copy(collectionBusy = false, collectionError = it.error ?: "Gläubiger-ID konnte nicht gespeichert werden.")
+                        }
+                        WriteOutcome.Dropped -> _state.update { it.copy(collectionBusy = false) }
                     }
-                    WriteOutcome.Failed -> _state.update {
-                        it.copy(collectionBusy = false, collectionError = it.error ?: "Gläubiger-ID konnte nicht gespeichert werden.")
-                    }
-                    WriteOutcome.Dropped -> _state.update { it.copy(collectionBusy = false) }
                 }
+                if (reload) loadCreditorId(accountId, gen, clearBusy = true)?.join()
             } catch (e: kotlinx.coroutines.CancellationException) {
-                if (gen == collectionGen) _state.update { it.copy(collectionBusy = false) }
+                synchronized(recipientLock) {
+                    if (gen == collectionGen) _state.update { it.copy(collectionBusy = false) }
+                }
                 throw e
             } catch (e: Exception) {
-                if (gen == collectionGen) {
-                    _state.update {
-                        it.copy(collectionBusy = false, collectionError = it.error ?: "Gläubiger-ID konnte nicht gespeichert werden.")
+                synchronized(recipientLock) {
+                    if (gen == collectionGen) {
+                        _state.update {
+                            it.copy(collectionBusy = false, collectionError = it.error ?: "Gläubiger-ID konnte nicht gespeichert werden.")
+                        }
                     }
                 }
             }
@@ -4603,8 +4624,10 @@ class AppViewModel(
             _state.update { it.copy(collectionError = "Bitte mindestens ein Mandat mit gültigem Betrag auswählen.") }
             return
         }
-        val gen = collectionGen
-        _state.update { it.copy(collectionBusy = true, collectionError = null) }
+        val gen = synchronized(recipientLock) {
+            _state.update { it.copy(collectionBusy = true, collectionError = null) }
+            collectionGen
+        }
         lastCollectionBuild = viewModelScope.launch(ioDispatcher) {
             val outcome = try {
                 Result.success(vault.buildCollectionFiles(accountId, items, collectionDate))
@@ -4646,23 +4669,27 @@ class AppViewModel(
     /** Back from the files to the lines; invalidates any in-flight build. */
     fun clearCollectionFiles() {
         if (_state.value.transferBusy || debitRun != null || _state.value.collectionBusy) return
-        collectionGen++
-        builtCollection = null
-        _state.update {
-            it.copy(collectionFiles = emptyList(), collectionDue = null, collectionError = null, debitProgress = null)
+        synchronized(recipientLock) {
+            collectionGen++
+            builtCollection = null
+            _state.update {
+                it.copy(collectionFiles = emptyList(), collectionDue = null, collectionError = null, debitProgress = null)
+            }
         }
     }
 
     fun closeCollection() {
         if (_state.value.transferBusy || debitRun != null) return
-        collectionGen++
-        builtCollection = null
-        _state.update {
-            it.copy(
-                collectionOpen = false, collectionAccountId = null, collectionFiles = emptyList(),
-                collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
-                debitProgress = null, collectionLines = null, collectionDraftDue = null,
-            )
+        synchronized(recipientLock) {
+            collectionGen++
+            builtCollection = null
+            _state.update {
+                it.copy(
+                    collectionOpen = false, collectionAccountId = null, collectionFiles = emptyList(),
+                    collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
+                    debitProgress = null, collectionLines = null, collectionDraftDue = null,
+                )
+            }
         }
     }
 
@@ -4954,38 +4981,42 @@ class AppViewModel(
         }
         if (_state.value.transferBusy || debitRun != null || _state.value.collectionBusy) return
         val ids = files.flatMap { it.mandateIds }.distinct()
-        val gen = collectionGen
-        _state.update { it.copy(collectionBusy = true, collectionError = null) }
+        val gen = synchronized(recipientLock) {
+            _state.update { it.copy(collectionBusy = true, collectionError = null) }
+            collectionGen
+        }
         lastWrite = viewModelScope.launch {
             val outcome = runWrite("Mandate markieren", vault, blockInPrivacy = true) {
                 it.markCollected(ids, dueDate)
             }
-            if (gen != collectionGen) return@launch
-            when (outcome) {
-                WriteOutcome.Written -> {
-                    builtCollection = null
-                    _state.update {
-                        it.copy(
-                            collectionBusy = false, collectionOpen = false, collectionAccountId = null,
-                            collectionFiles = emptyList(), collectionDue = null, creditorId = null,
-                            collectionError = null, collectionLines = null, collectionDraftDue = null,
-                            notice = "Mandate als eingezogen markiert",
-                        )
+            synchronized(recipientLock) {
+                if (gen != collectionGen) return@launch
+                when (outcome) {
+                    WriteOutcome.Written -> {
+                        builtCollection = null
+                        _state.update {
+                            it.copy(
+                                collectionBusy = false, collectionOpen = false, collectionAccountId = null,
+                                collectionFiles = emptyList(), collectionDue = null, creditorId = null,
+                                collectionError = null, collectionLines = null, collectionDraftDue = null,
+                                notice = "Mandate als eingezogen markiert",
+                            )
+                        }
                     }
-                }
-                WriteOutcome.WrittenStaleSnapshot -> {
-                    builtCollection = null
-                    _state.update {
-                        it.copy(
-                            collectionBusy = false, collectionFiles = emptyList(), collectionDue = null,
-                            collectionError = it.error ?: "Gespeichert, aber die Liste ist veraltet.",
-                        )
+                    WriteOutcome.WrittenStaleSnapshot -> {
+                        builtCollection = null
+                        _state.update {
+                            it.copy(
+                                collectionBusy = false, collectionFiles = emptyList(), collectionDue = null,
+                                collectionError = it.error ?: "Gespeichert, aber die Liste ist veraltet.",
+                            )
+                        }
                     }
+                    WriteOutcome.Failed -> _state.update {
+                        it.copy(collectionBusy = false, collectionError = it.error ?: "Markieren fehlgeschlagen.")
+                    }
+                    WriteOutcome.Dropped -> _state.update { it.copy(collectionBusy = false) }
                 }
-                WriteOutcome.Failed -> _state.update {
-                    it.copy(collectionBusy = false, collectionError = it.error ?: "Markieren fehlgeschlagen.")
-                }
-                WriteOutcome.Dropped -> _state.update { it.copy(collectionBusy = false) }
             }
         }
     }

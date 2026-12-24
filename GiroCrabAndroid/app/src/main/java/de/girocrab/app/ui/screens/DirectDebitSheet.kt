@@ -27,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -135,7 +136,7 @@ fun CollectionSheet(
 ) {
     val accounts = remember(state.data.accounts) { debitAccounts(state.data.accounts) }
     val account = accounts.firstOrNull { it.id == state.collectionAccountId }
-    val sourceLines = remember(state.collectionAccountId, state.data.mandates) {
+    val sourceLines = remember(state.collectionAccountId, state.data.mandates, account?.id) {
         account?.let { collectionLines(state.data.mandates, it.id) } ?: emptyList()
     }
     // Edited lines and the due date are kept in ViewModel memory (not saved state): a failed
@@ -165,7 +166,8 @@ fun CollectionSheet(
     val busy = state.collectionBusy || state.saving || state.transferBusy || state.debitProgress != null
     val masked = state.privacyMode
     val own = state.vaultState == VaultState.Own && !state.demoActive
-    val canBuild = own && !busy && files.isEmpty() && !state.creditorId.isNullOrBlank() &&
+    val canBuild = own && account != null && !due.isBefore(today) && !busy && files.isEmpty() &&
+        !state.creditorId.isNullOrBlank() &&
         creditorText.trim() == state.creditorId.orEmpty() &&
         includedCount > 0 && invalidCount == 0
     val canSubmit = own && files.isNotEmpty() && !busy && !(hasB2b && !b2bConfirmed)
@@ -536,7 +538,13 @@ fun CollectionSheet(
 
     if (pickDate) {
         val st = rememberDatePickerState(
-            initialSelectedDateMillis = due.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli(),
+            initialSelectedDateMillis = maxOf(due, today).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli(),
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                    !Instant.ofEpochMilli(utcTimeMillis).atZone(ZoneOffset.UTC).toLocalDate().isBefore(today)
+
+                override fun isSelectableYear(year: Int): Boolean = year >= today.year
+            },
         )
         AlertDialog(
             onDismissRequest = { pickDate = false },
