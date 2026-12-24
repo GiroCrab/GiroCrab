@@ -15,7 +15,7 @@ name: Release
 # The Windows build is stamped with the tag's version first (#1778): GiroCrabWindows/src/updates.rs reads
 # CARGO_PKG_VERSION, so a stale Cargo.toml would pick the wrong channel and offer itself as an update forever.
 # Tags are versioned (vX.Y.Z, -beta.N, -nightly.YYYYMMDD); tags with a suffix become pre-releases.
-# The installer is a release asset (updates.rs looks for .msi/.exe); SHA256SUMS.txt is checked by
+# The installer is a release asset (updates.rs offers girocrab-windows-x86_64-setup.exe); SHA256SUMS.txt is checked by
 # scripts/verify-release-integrity.sh (docs/release-integrity.md).
 
 on:
