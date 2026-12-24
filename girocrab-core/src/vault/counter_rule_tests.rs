@@ -624,6 +624,72 @@ fn a_funded_purchase_counts_once_in_any_order() {
     }
 }
 
+/// The payment to the shop stays spending, also next to money from the service on the bank account.
+#[test]
+fn a_refund_to_the_bank_does_not_pair_with_the_purchase() {
+    let f = fx();
+    let bank = f.add(f.giro, 22, -30_00, "PayPal", "");
+    let top_up = f.add(f.paypal, 22, 30_00, "Bankgutschrift", "");
+    let shop = f.add(f.paypal, 22, -30_00, "Bestellung", "");
+    let refund = f.add(f.giro, 24, 30_00, "PayPal", "");
+    f.run();
+    assert_eq!([f.cat(bank), f.cat(top_up)], [Some(f.transfers); 2]);
+    assert_eq!([f.cat(shop), f.cat(refund)], [None; 2]);
+}
+
+/// Parking paid with PayPal on three days: which debit funds which top-up is open, but all of them
+/// are transfers. Until the last debit arrives, the bookings near the gap stay open.
+#[test]
+fn equal_amounts_on_consecutive_days_are_paired() {
+    let f = fx();
+    let days = [6, 7, 8];
+    let shops = days.map(|d| f.add(f.paypal, d, -2_50, "Parken", ""));
+    let top_ups = days.map(|d| f.add(f.paypal, d, 2_50, "Bankgutschrift", ""));
+    let first = [9, 9].map(|d| f.add(f.giro, d, -2_50, "PayPal", ""));
+    f.run();
+    assert_eq!(top_ups.map(|id| f.cat(id)), [None; 3]);
+    let last = f.add(f.giro, 10, -2_50, "PayPal", "");
+    f.run();
+    for id in top_ups.into_iter().chain(first).chain([last]) {
+        assert_eq!(f.cat(id), Some(f.transfers));
+    }
+    assert_eq!(shops.map(|id| f.cat(id)), [None; 3]);
+    let page = f.v.list_transactions(BookingFilter::default()).unwrap();
+    assert_eq!((page.consumption_cents, page.income_cents), (-7_50, 0));
+}
+
+/// Parking every day: a debit still missing at the end does not give back the days long before.
+#[test]
+fn a_missing_debit_leaves_distant_days_alone() {
+    let f = fx();
+    let top_ups: Vec<i64> = (1..=12)
+        .map(|d| f.add(f.paypal, d, 2_50, "Bankgutschrift", ""))
+        .collect();
+    let debits: Vec<i64> = (1..=11)
+        .map(|d| f.add(f.giro, d + 1, -2_50, "PayPal", ""))
+        .collect();
+    f.run();
+    for id in top_ups[..6].iter().chain(&debits[..6]) {
+        assert_eq!(f.cat(*id), Some(f.transfers));
+    }
+    assert_eq!([f.cat(top_ups[11]), f.cat(debits[10])], [None; 2]);
+}
+
+/// The same number on both sides, but one may belong to a third account, or has no evidence.
+#[test]
+fn equal_amounts_need_the_same_two_accounts_and_evidence() {
+    let f = fx();
+    let outs = [2, 3].map(|d| f.add(f.giro, d, -50_00, "Umbuchung", ""));
+    let ins = [f.savings, f.cash].map(|a| f.add(a, 3, 50_00, "", ""));
+    // only the first debit reads like a transfer
+    let rent = ["Umbuchung", "Miete"].map(|t| f.add(f.giro, 20, -80_00, t, ""));
+    let other = [20, 21].map(|d| f.add(f.savings, d, 80_00, "", ""));
+    f.run();
+    for id in [outs, ins, rent, other].concat() {
+        assert_eq!(f.cat(id), None);
+    }
+}
+
 /// The user files the bank's debit as the purchase: the top-up follows no longer.
 #[test]
 fn a_bank_debit_filed_by_hand_releases_the_top_up() {

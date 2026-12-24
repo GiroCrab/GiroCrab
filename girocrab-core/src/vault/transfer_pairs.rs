@@ -43,14 +43,10 @@ fn has_indicator(bank_text: &str, pp_text: &str) -> bool {
 /// `any_category`: also categorised bookings, for the counter-booking rule (#3510). To it, a
 /// top-up is a transfer even next to a purchase of the same amount: the purchase is the spending.
 fn pairs_sql(any_category: bool) -> String {
-    let no_purchase = if any_category {
-        String::new()
+    let top_up = if any_category {
+        "p.amount_cents > 0 OR"
     } else {
-        format!(
-            "AND NOT EXISTS (SELECT 1 FROM transactions m WHERE m.account_id = p.account_id \
-             AND m.id != p.id AND m.deleted_ms IS NULL AND {})",
-            opposite_near("m", "p", WINDOW_DAYS)
-        )
+        ""
     };
     format!(
         "SELECT p.id, b.id, b.counterparty || ' ' || b.purpose, p.counterparty || ' ' || p.purpose \
@@ -62,9 +58,11 @@ fn pairs_sql(any_category: bool) -> String {
            AND p.deleted_ms IS NULL AND b.deleted_ms IS NULL \
            {open} AND p.amount_cents != 0 \
            AND NOT (ba.kind = 'payment_service' AND ba.iban = '' AND b.id < p.id) \
-           {no_purchase}",
+           AND ({top_up} NOT EXISTS (SELECT 1 FROM transactions m WHERE m.account_id = p.account_id \
+                AND m.id != p.id AND m.deleted_ms IS NULL AND {m}))",
         open = open_sql(any_category),
         b = opposite_near("b", "p", WINDOW_DAYS),
+        m = opposite_near("m", "p", WINDOW_DAYS),
     )
 }
 
@@ -245,8 +243,8 @@ impl Vault {
         Ok(rows)
     }
 
-    /// The possible counter bookings (`COUNTER_SQL`) of `ids`, and those of the counter bookings
-    /// found: whether one is the only choice depends on its own candidates too.
+    /// The possible counter bookings (`COUNTER_SQL`) of `ids`, those of the counter bookings found
+    /// and so on: how bookings of the same amount pair up depends on the whole chain.
     pub(super) fn counter_candidates(
         db: &rusqlite::Connection,
         ids: &HashSet<i64>,
@@ -255,11 +253,19 @@ impl Vault {
             return Ok(Vec::new());
         }
         let opposite = opposite_pairs(db)?;
-        let near: HashSet<i64> = opposite
-            .iter()
-            .filter(|(a, b)| ids.contains(a) || ids.contains(b))
-            .flat_map(|(a, b)| [*a, *b])
-            .collect();
+        let mut near = ids.clone();
+        // sorted by amount and day: one pass there and one back follow most chains to their ends
+        loop {
+            let before = near.len();
+            for (a, b) in opposite.iter().chain(opposite.iter().rev()) {
+                if near.contains(a) || near.contains(b) {
+                    near.extend([*a, *b]);
+                }
+            }
+            if near.len() == before {
+                break;
+            }
+        }
         let pairs: Vec<_> = opposite
             .iter()
             .filter(|(a, b)| near.contains(a) || near.contains(b))

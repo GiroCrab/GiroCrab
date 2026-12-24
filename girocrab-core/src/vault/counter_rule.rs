@@ -1,6 +1,8 @@
 //! What a counter-booking rule (`MatchKind::CounterBooking`, #3510) matches: transfers between
 //! own accounts. A booking needs its counterparty's own IBAN, or a single counter booking on
 //! another own account plus transfer wording, an own IBAN or a neutral category on either side.
+//! Several bookings of the same amount between the same two accounts are paired by date, as long as
+//! none is left over: which belongs to which does not matter then.
 //! The payment-service and card pairs of `transfer_pairs.rs` count with their own conditions.
 //!
 //! The rules before it are asked for both sides first, so the order in which bookings are read
@@ -49,6 +51,7 @@ enum Side {
 
 struct Leg {
     row: RuleRow,
+    date: String,
     side: Side,
     /// The category is this rule's own from an earlier run.
     own_earlier: bool,
@@ -66,6 +69,8 @@ struct Pairs {
     of: HashMap<i64, HashSet<i64>>,
     /// Pairs (smaller id first) that need no further evidence.
     proven: HashSet<(i64, i64)>,
+    /// Both ways, what `pair_up` paired.
+    paired: HashMap<i64, i64>,
 }
 
 impl Pairs {
@@ -112,13 +117,46 @@ impl Pairs {
             .filter(|o| legs[o].side != Side::Other)
     }
 
-    /// The counter booking when both sides have no other choice.
-    fn partner(&self, id: i64, legs: &HashMap<i64, Leg>) -> Option<i64> {
-        let single = |id| {
-            let mut it = self.eligible(id, legs);
-            it.next().filter(|_| it.next().is_none())
+    /// Pairs every debit with the earliest counter booking still free.
+    fn pair_up(&mut self, legs: &HashMap<i64, Leg>) {
+        let order = |id: &i64| (&legs[id].date, *id);
+        let mut debits: Vec<i64> = self.of.keys().copied().collect();
+        debits.retain(|id| {
+            legs.get(id)
+                .is_some_and(|l| l.side != Side::Other && l.row.amount_cents < 0)
+        });
+        debits.sort_by_key(order);
+        for debit in debits {
+            let free = |o: &i64| !self.paired.contains_key(o);
+            let credit = self.eligible(debit, legs).filter(free).min_by_key(order);
+            if let Some(credit) = credit {
+                self.paired.insert(debit, credit);
+                self.paired.insert(credit, debit);
+            }
+        }
+    }
+
+    /// The counter booking of `id`. None if it could be another one that is not equivalent: a
+    /// booking near either side is left over, may belong to a third account, or lacks evidence.
+    fn partner(
+        &self,
+        id: i64,
+        legs: &HashMap<i64, Leg>,
+        evident: impl Fn(i64, i64) -> bool,
+    ) -> Option<i64> {
+        let settled = |id: i64| {
+            let mut accounts = self.eligible(id, legs).map(|o| legs[&o].row.account_id);
+            let first = accounts.next();
+            self.paired.contains_key(&id) && accounts.all(|a| Some(a) == first)
         };
-        single(id).filter(|&o| single(o) == Some(id))
+        let clear = |id: i64| {
+            settled(id)
+                && self
+                    .eligible(id, legs)
+                    .all(|o| settled(o) && evident(id, o))
+        };
+        let other = *self.paired.get(&id)?;
+        (clear(id) && clear(other)).then_some(other)
     }
 }
 
@@ -219,7 +257,7 @@ fn counter_hits(
         .map(|r| r.rule.id)
         .collect();
     let mut legs = HashMap::new();
-    for (row, split, archived) in load_rows(conn, &needed)? {
+    for (row, split, archived, date) in load_rows(conn, &needed)? {
         let own_earlier = scope.only_uncategorised && row.rule_id == Some(rule.rule.id);
         let category = match row.category_id {
             Some(c) if own_earlier || !ids.contains(&row.id) => Some(c),
@@ -240,12 +278,14 @@ fn counter_hits(
                 && row.rule_id.is_some_and(|id| from_here.contains(&id)),
             counterparty_iban: normalize_iban(&row.counterparty_iban),
             account_iban: normalize_iban(&row.account_iban),
+            date,
             row,
         };
         legs.insert(leg.row.id, leg);
     }
     for pairs in &mut kinds {
         pairs.keep_consistent(&legs, &own_ibans);
+        pairs.pair_up(&legs);
     }
 
     for id in ids {
@@ -310,10 +350,10 @@ fn transfer_category(
         let mut found = [(counter, true), (services, false), (cards, false)]
             .into_iter()
             .filter_map(|(pairs, general)| {
-                let other = pairs.partner(id, legs)?;
-                let proven = pairs.proven.contains(&(id.min(other), id.max(other)));
-                (proven || general && (evident(&legs[&id]) || evident(&legs[&other])))
-                    .then_some(other)
+                pairs.partner(id, legs, |a, b| {
+                    pairs.proven.contains(&(a.min(b), a.max(b)))
+                        || general && (evident(&legs[&a]) || evident(&legs[&b]))
+                })
             });
         let first = found.next()?;
         // two searches with different answers are as ambiguous as two answers in one
@@ -367,17 +407,20 @@ fn scope_bookings(
     Ok(rows)
 }
 
-/// The bookings with these ids: whether each is split, and on an archived account.
-fn load_rows(conn: &Connection, ids: &HashSet<i64>) -> CoreResult<Vec<(RuleRow, bool, bool)>> {
+/// The bookings with these ids: whether each is split, and on an archived account; its date.
+fn load_rows(
+    conn: &Connection,
+    ids: &HashSet<i64>,
+) -> CoreResult<Vec<(RuleRow, bool, bool, String)>> {
     let rows = conn
         .prepare(&format!(
-            "SELECT {}, {}, a.archived_unix IS NOT NULL FROM transactions t JOIN accounts a ON a.id = t.account_id
+            "SELECT {}, {}, a.archived_unix IS NOT NULL, t.booking_date FROM transactions t JOIN accounts a ON a.id = t.account_id
              WHERE t.id IN (SELECT value FROM json_each(?1))",
             RuleRow::COLUMNS,
             crate::planning::entry_sql::is_split("t")
         ))?
         .query_map([serde_json::to_string(ids)?], |r| {
-            Ok((RuleRow::read(r)?, r.get(12)?, r.get(13)?))
+            Ok((RuleRow::read(r)?, r.get(12)?, r.get(13)?, r.get(14)?))
         })?
         .collect::<Result<_, _>>()?;
     Ok(rows)
