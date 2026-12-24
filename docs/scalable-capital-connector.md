@@ -450,7 +450,8 @@ Decisions that differ from the original plan:
   One without a readable value is still listed (`balances_unknown`): a stored balance stays, a
   new account starts at 0. A failed query adds a sync warning; a rate limit, session or
   connection error also stops the remaining Wealth queries. Wealth never takes over an
-  imported account: nothing identifies which depot the import is.
+  imported account: nothing identifies which depot the import is. If the portfolio list fails
+  (`depots_incomplete`), the broker depot does not take one over either.
 - **Debug log**: every step logs to the depot debug log with the prefix `scalable:`;
   tokens and codes are never logged, error texts of Wealth queries neither.
 

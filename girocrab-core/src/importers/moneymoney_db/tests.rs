@@ -10389,6 +10389,78 @@ fn scalable_wealth_never_takes_over_an_import() {
     }
 }
 
+/// A broker depot takes the only imported depot over, but not when the list of Wealth
+/// portfolios failed: the import may be one of them.
+#[test]
+fn scalable_broker_leaves_an_import_alone_when_depots_are_missing() {
+    for (deleted_duplicate, incomplete) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let v = vault();
+        let login = v
+            .add_bank_connection(
+                ConnectorKind::ScalableCapital,
+                String::new(),
+                "user@example.org".into(),
+            )
+            .unwrap();
+        let original = {
+            let db = v.db().unwrap();
+            let gid = Vault::ensure_group(&db, "Depots", "banknote", 1).unwrap();
+            db.execute(
+                "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind)
+                 VALUES (?1, ?2, 'moneymoney-db:original', 'Original', 'EUR', 'brokerage')",
+                params![login, gid],
+            )
+            .unwrap();
+            let original = db.last_insert_rowid();
+            if deleted_duplicate {
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, deleted_ms)
+                     VALUES (?1, ?2, 'sc:depot:p1', 'Duplicate', 'EUR', 'brokerage', 1000)",
+                    params![login, gid],
+                )
+                .unwrap();
+            }
+            original
+        };
+        let fetch = crate::connectors::FetchResult {
+            accounts: vec![crate::connectors::RemoteAccount {
+                external_ref: "sc:depot:p1".into(),
+                name: "Depot".into(),
+                owner: String::new(),
+                iban: String::new(),
+                account_number: String::new(),
+                currency: "EUR".into(),
+                kind: AccountKind::Brokerage,
+                balance_cents: 100_00,
+                balance_date: crate::dates::today_iso(),
+            }],
+            depots_incomplete: incomplete,
+            ..Default::default()
+        };
+        crate::connectors::store_fetch(&v, ConnectorKind::ScalableCapital, login, fetch).unwrap();
+        let reference: String = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT external_ref FROM accounts WHERE id = ?1",
+                [original],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let expected = if incomplete {
+            "moneymoney-db:original"
+        } else {
+            "sc:depot:p1"
+        };
+        assert_eq!(
+            reference, expected,
+            "deleted duplicate: {deleted_duplicate}, incomplete: {incomplete}"
+        );
+    }
+}
+
 /// The German easybank cards (bank code of the former issuer, listed as BAWAG)
 /// go to the easybank login, not to the Austrian BAWAG at Enable Banking (#2256).
 #[test]

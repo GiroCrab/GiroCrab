@@ -2790,13 +2790,23 @@ impl ScalableConnector {
         account_id: &str,
         out: &mut FetchResult,
     ) -> CoreResult<()> {
+        // a sync of one other account stores nothing of Wealth
+        let other_account = ctx
+            .only_account
+            .as_deref()
+            .is_some_and(|r| !r.starts_with("sc:wealth:"));
+        if ctx.cancelled.is_set() || other_account {
+            log("wealth: not requested");
+            return Ok(());
+        }
         let v = self
             .graphql(
                 "WealthPortfolios",
                 Q_WEALTH_PORTFOLIOS,
                 json!({"accountId": account_id}),
             )
-            .await?;
+            .await
+            .inspect_err(|_| out.depots_incomplete = true)?;
         let portfolios = v["account"]["wealthPortfolios"]
             .as_array()
             .cloned()
@@ -3308,6 +3318,32 @@ mod tests {
             assert_eq!(out.balances_unknown, ["sc:wealth:w1"], "{case}");
             assert_eq!(out.balances_reported.len(), listed - 1, "{case}");
             assert!(result.is_err(), "{case}");
+        }
+    }
+
+    /// Without a session every query fails before it is sent.
+    #[tokio::test]
+    async fn wealth_is_requested_only_when_needed_and_a_failed_list_is_marked() {
+        // (only this account, cancelled, requested)
+        for (only, cancelled, requested) in [
+            (None, false, true),
+            (Some("sc:wealth:w1"), false, true),
+            (Some("sc:depot:p1"), false, false),
+            (None, true, false),
+        ] {
+            let ctx = ConnectContext {
+                only_account: only.map(Into::into),
+                ..Default::default()
+            };
+            if cancelled {
+                ctx.cancelled.set();
+            }
+            let mut out = FetchResult::default();
+            let result = ScalableConnector::new()
+                .fetch_wealth(&ctx, "a1", &mut out)
+                .await;
+            assert_eq!(result.is_err(), requested, "{only:?} {cancelled}");
+            assert_eq!(out.depots_incomplete, requested, "{only:?} {cancelled}");
         }
     }
 
