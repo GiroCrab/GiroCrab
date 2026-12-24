@@ -15,10 +15,17 @@ final class ConnectionSecretTests: XCTestCase {
         XCTAssertTrue(model.updateConnectionWithSecret(id, name: "Demo", login: login, secret: "invented-secret"))
         XCTAssertEqual(model.connections.first { $0.id == id }?.loginName, login)
         XCTAssertTrue(try vault.connectionStatus(connectionId: id).hasPin)
+        XCTAssertFalse(model.setConnectionPin(id, nil, expectedLogin: "demo"))
+        XCTAssertTrue(try vault.connectionStatus(connectionId: id).hasPin)
         XCTAssertFalse(model.updateConnectionWithSecret(id, name: "Demo", login: "", secret: nil))
         XCTAssertNotNil(model.errorMessage)
         XCTAssertTrue(try vault.connectionStatus(connectionId: id).hasPin)
         XCTAssertTrue(model.updateConnectionWithSecret(id, name: "Demo", login: "fixture-three", secret: nil))
+        XCTAssertFalse(model.setConnectionPin(id, "stale", expectedLogin: login))
+        XCTAssertFalse(try vault.connectionStatus(connectionId: id).hasPin)
+        XCTAssertTrue(model.setConnectionPin(id, "current", expectedLogin: "fixture-three"))
+        XCTAssertTrue(try vault.connectionStatus(connectionId: id).hasPin)
+        XCTAssertTrue(model.setConnectionPin(id, nil, expectedLogin: "fixture-three"))
         XCTAssertFalse(try vault.connectionStatus(connectionId: id).hasPin)
     }
 

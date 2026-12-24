@@ -573,13 +573,17 @@ extension AppModel {
 
     /// Stores or clears a connection PIN and reports whether the vault write succeeded.
     @discardableResult
-    func setConnectionPin(_ id: Int64, _ pin: String?) -> Bool {
+    func setConnectionPin(_ id: Int64, _ pin: String?, expectedLogin: String? = nil) -> Bool {
         guard let vault else {
             errorMessage = String(localized: "Tresor gesperrt")
             return false
         }
         do {
-            try vault.setConnectionPin(connectionId: id, pin: pin)
+            if let expectedLogin {
+                try vault.setConnectionPinForLogin(connectionId: id, expectedLogin: expectedLogin, pin: pin)
+            } else {
+                try vault.setConnectionPin(connectionId: id, pin: pin)
+            }
             return true
         } catch {
             errorMessage = describe(error)

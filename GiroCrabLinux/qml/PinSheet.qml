@@ -30,7 +30,13 @@ Sheet {
         const l = isTR ? AppModel.core("normalize_phone_number", { input: login.text }) : login.text.trim()
         if (!isBitvavo && l !== connection.login_name) AppModel.updateConnection(connection.id, connection.display_name, l)
         const s = secret.text
-        if (!AppModel.setConnectionPin(connection.id, savePin.checked ? s : null)) return
+        if (!AppModel.setConnectionPin(connection.id, savePin.checked ? s : null, isBitvavo ? login.text : undefined)) {
+            if (isBitvavo) {
+                secret.text = ""
+                AppModel.cancelPendingLogin()
+            }
+            return
+        }
         secret.text = ""
         const current = AppModel.connections.find(c => c.id === connection.id) || connection
         AppModel.startSync(current, s)

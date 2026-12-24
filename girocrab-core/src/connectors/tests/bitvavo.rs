@@ -351,10 +351,11 @@ async fn incomplete_cash_history_preserves_the_request_and_successful_depot() {
     let prices = r#"[{"market":"BTC-EUR","price":"25"}]"#;
     let last = format!(r#"{{"currentPage":2,"totalPages":2,"items":[{TRADE}]}}"#);
     let conflict = last.replace("100.00", "101.00");
-    for (page_two, incomplete) in [
-        (None, true),
-        (Some(conflict.as_str()), true),
-        (Some(last.as_str()), false),
+    for (page_two, incomplete, requeue) in [
+        (None, true, false),
+        (Some(conflict.as_str()), true, false),
+        (Some(last.as_str()), false, true),
+        (Some(last.as_str()), false, false),
     ] {
         let api = fixture(&[
             ("balance ", Some(balances)),
@@ -369,15 +370,22 @@ async fn incomplete_cash_history_preserves_the_request_and_successful_depot() {
             .unwrap()
             .clone_context()
             .unwrap();
-        let session = SyncSession::new(vault.clone(), kind, Box::new(api), ctx, Some("max".into()));
+        let request = crate::connectors::history::pending(&vault.db().unwrap(), id).unwrap();
+        let session = SyncSession::new(vault.clone(), kind, Box::new(api), ctx, request);
+        if requeue {
+            vault.cancel_full_history(id).unwrap();
+            vault
+                .request_full_history(id, HistoryRange::Maximum)
+                .unwrap();
+        }
         let SyncStep::Finished { summary } = session.start().await.unwrap() else {
             panic!("unexpected challenge")
         };
         assert_eq!(summary.history_incomplete, incomplete);
         assert_eq!(summary.warnings.len(), if incomplete { 2 } else { 1 });
         assert_eq!(
-            vault.pending_full_history(id).unwrap().is_some(),
-            incomplete
+            vault.pending_full_history(id).unwrap(),
+            (incomplete || requeue).then_some(HistoryRange::Maximum)
         );
         assert_eq!(
             vault
@@ -737,6 +745,25 @@ fn rotation_rolls_back_login_and_secret_when_secret_write_fails() {
     assert_eq!(stored_pair.login_name, "fixture-two");
     assert_eq!(stored_pair.secret.expose(), "new-secret");
     assert_eq!(sync("typed").secret.expose(), "typed");
+    for pin in [Some("stale-secret".into()), None] {
+        assert!(
+            vault
+                .set_connection_pin_for_login(id, "fixture-one".into(), pin)
+                .is_err()
+        );
+        assert_eq!(stored().as_deref(), Some("new-secret"));
+    }
+    vault
+        .set_connection_pin_for_login(id, "fixture-two".into(), Some("current".into()))
+        .unwrap();
+    assert_eq!(stored().as_deref(), Some("current"));
+    vault
+        .set_connection_pin_for_login(id, "fixture-two".into(), None)
+        .unwrap();
+    assert!(stored().is_none());
+    vault
+        .set_connection_pin(id, Some("current".into()))
+        .unwrap();
     rotate("fixture-three", None).unwrap();
     assert!(sync("").secret.is_empty());
     assert_eq!(login().login_name, "fixture-three");

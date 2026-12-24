@@ -3650,7 +3650,7 @@ impl Vault {
             };
             let full_days = history
                 .as_deref()
-                .map(|v| super::history::HistoryRange::parse(v).days(kind));
+                .map(|v| super::history::HistoryRange::parse_pending(v).days(kind));
             let since = since_window(today, days, &newest, full_days);
             let last_fetch_by_account = crate::bank_balance::last_fetch_days(&db, connection_id)?;
             (

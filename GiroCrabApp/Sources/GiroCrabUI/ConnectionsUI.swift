@@ -138,7 +138,13 @@ struct PinSheet: View {
         guard !secret.isEmpty else { return }
         saveLoginIfChanged()
         let s = secret
-        guard model.saveConnectionSecret(connection.id, store: savePin, entered: s) else { return }
+        if connection.connector == .bitvavo {
+            guard model.setConnectionPin(connection.id, savePin ? s : nil, expectedLogin: login) else {
+                secret = ""
+                model.cancelPendingLogin()
+                return
+            }
+        } else if !model.saveConnectionSecret(connection.id, store: savePin, entered: s) { return }
         secret = ""
         model.startSync(currentConnection, secret: s)
     }

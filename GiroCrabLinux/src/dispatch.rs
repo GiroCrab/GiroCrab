@@ -2353,6 +2353,7 @@ vault_methods! {
     update_bank_connection(connection_id, display_name, login_name)
     update_bank_connection_with_secret(connection_id, display_name, login_name, secret)
     set_connection_pin(connection_id, pin) connection_status(connection_id)
+    set_connection_pin_for_login(connection_id, expected_login, pin)
     export_connection_capabilities(connection_id)
     // Ausschüttungen (DistributionsView.qml, #3070): sums by month and security, read only
     distribution_summary(account_ids, from, to)
@@ -2585,8 +2586,19 @@ mod tests {
                 "update_bank_connection_with_secret",
                 json!({"connection_id": id, "display_name": "Demo", "login_name": login, "secret": secret}),
             );
+            let stale = json!({"connection_id": id, "expected_login": "demo", "pin": "stale"});
+            let response: Value = serde_json::from_str(&call_json(
+                "set_connection_pin_for_login",
+                &stale.to_string(),
+            ))
+            .unwrap();
+            assert!(response.get("err").is_some());
             let status = call_ok("connection_status", json!({"connection_id": id}));
             assert_eq!(status["has_pin"], json!(secret.is_some()));
+            call_ok(
+                "set_connection_pin_for_login",
+                json!({"connection_id": id, "expected_login": login, "pin": secret}),
+            );
             let connections = call_ok("list_bank_connections", json!({}));
             assert!(
                 connections

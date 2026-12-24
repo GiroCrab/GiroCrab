@@ -592,6 +592,32 @@ impl Vault {
         set_pin_inner(&db, connection_id, pin.as_deref())
     }
 
+    /// Reject stale prompts before storing or removing the secret for a different login.
+    pub fn set_connection_pin_for_login(
+        &self,
+        connection_id: i64,
+        expected_login: String,
+        pin: Option<String>,
+    ) -> Result<(), CoreError> {
+        let pin = pin.map(SecretString::new);
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let current: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bank_connections
+              WHERE id = ?1 AND login_name = ?2 COLLATE BINARY AND deleted_ms IS NULL)",
+            params![connection_id, expected_login],
+            |r| r.get(0),
+        )?;
+        if !current {
+            return Err(CoreError::invalid(tr(
+                "Der Zugang hat sich geändert. Bitte den Abruf neu starten.",
+            )));
+        }
+        set_pin_inner(&tx, connection_id, pin.as_ref().map(SecretString::expose))?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Exports a privacy-safe Markdown capability report for a bank connection
     /// (FinTS BPD segments, TAN methods, pain/camt formats, or non-FinTS metadata
     /// plus a suggested `BANK_MATRIX` entry) ready to paste into a GitHub issue.

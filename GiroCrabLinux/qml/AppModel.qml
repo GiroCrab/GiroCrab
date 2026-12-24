@@ -2695,7 +2695,14 @@ QtObject {
         return updated === true
     }
     /// False when the vault did not take it (`errorMessage` says why).
-    function setConnectionPin(id, pin) { return run(() => { core("set_connection_pin", { connection_id: id, pin: pin }); return true }) === true }
+    function setConnectionPin(id, pin, expectedLogin) {
+        return run(() => {
+            if (expectedLogin !== undefined)
+                core("set_connection_pin_for_login", { connection_id: id, expected_login: expectedLogin, pin: pin })
+            else core("set_connection_pin", { connection_id: id, pin: pin })
+            return true
+        }) === true
+    }
     /// Enable Banking application of one login (#824): its own, else the default one.
     function connectionEnableBankingApp(id) { try { return core("connection_enable_banking_app", { connection_id: id }) || null } catch (e) { return null } }
     function connectionEnableBankingKey(id) { try { return core("connection_enable_banking_key", { connection_id: id }) || "" } catch (e) { return "" } }

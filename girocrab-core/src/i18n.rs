@@ -2973,6 +2973,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Bitvavo: Bitte API-Schlüssel, API-Geheimnis, Leserechte und Systemzeit prüfen." => {
             "Bitvavo: Please check the API key, API secret, read permissions and system clock."
         }
+        "Der Zugang hat sich geändert. Bitte den Abruf neu starten." => {
+            "The connection has changed. Please restart the sync."
+        }
         "Diese Kennung gehört bereits zu einem anderen Zugang." => {
             "This login already belongs to another connection."
         }
