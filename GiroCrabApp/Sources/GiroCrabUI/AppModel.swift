@@ -1548,6 +1548,14 @@ public final class AppModel {
         case "rule-edit":
             // a rule opened in the editor (#179 pattern field)
             openRuleEditor(draft: rules.first)
+        case let s where s.hasPrefix("rule-edit:"):
+            // the rule whose name contains the text; none: no window, so a typo gives no picture of the rule list
+            let q = s.dropFirst("rule-edit:".count)
+            guard let rule = rules.first(where: { $0.name.lowercased().contains(q) }) else {
+                FileHandle.standardError.write(Data("demo-sheet: no rule matches \"\(q)\"\n".utf8))
+                return
+            }
+            openRuleEditor(draft: rule)
         case "rule-tags":
             // a rule that only adds tags (#580)
             reloadRules()
