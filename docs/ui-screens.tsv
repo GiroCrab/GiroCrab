@@ -45,5 +45,6 @@ helper	icon-color	AccountGroupsUI.swift	--demo-sheet icon-color	macos,ipados	-	3
 helper	price-history	PriceHistorySheet.swift	--select welt-depot --demo-sheet position-history	macos,ios,ipados	-	3	Kursverlauf einer Position	window
 helper	price-import	PriceImportSheet.swift	--select einzeltitel --demo-sheet price-import	macos,ios,ipados	-	3	Kurse importieren	window
 helper	stored-prices	StoredPricesSheet.swift	--select welt-depot --demo-sheet stored-prices	macos,ios,ipados	-	3	Gespeicherte Kurse	window
+helper	loaded-prices	PriceHistorySheet.swift	--select Krypto-Depot --demo-sheet loaded-prices	macos	-	3	Kursverlauf einer Kryptowährung, Kurse nachgeladen	window
 state	pending-booking	BookingListView.swift	--view alle --pick pending	macos,ios,ipados	-	2	Vorgemerkte Buchung	window
 state	split-booking	BookingListView.swift	--view alle --pick split	macos,ios,ipados	-	2	Aufgeteilte Buchung	window
