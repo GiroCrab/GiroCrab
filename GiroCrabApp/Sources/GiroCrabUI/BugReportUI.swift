@@ -364,7 +364,8 @@ struct BugReportView: View {
             let appLog = BugReport.sanitizedLog(appLines, knownTerms: terms)
             return (log, appLog, BugReport.render(info, log: log, appLog: appLog))
         }.value
-        guard !Task.isCancelled else { return }
+        // the same again: a lock cancels this task only with the next view update
+        guard !Task.isCancelled, model.isUnlocked == vaultOpen, model.isDemo == demo else { return }
         prepared = PreparedDiagnostics(info: info, log: log, appLog: cleanAppLog, text: text, logUnavailable: logUnavailable)
     }
 

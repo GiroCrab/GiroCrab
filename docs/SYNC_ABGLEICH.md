@@ -21,9 +21,10 @@ anderen Geräts bleibt, bis sie dort gelöscht wird (lieber ein Beleg zu viel al
 
 Schlägt ein Abgleich fehl, hält das App-Protokoll (`app_log`, [ADR 0007](adr/0007-app-log.md)) Schritt und Ursache fest,
 ohne Geräte-, Ordner- oder Dateinamen. Lässt sich das Protokoll selbst nicht schreiben, fehlt der Eintrag ohne Meldung.
-„Problem melden“ (macOS, iOS) hängt es abwählbar an, ohne geöffneten eigenen Tresor nur auf Wunsch. Der Abgleich überträgt
-es nicht; ein Geräte-Backup von iOS kann es enthalten. „App zurücksetzen“ und „Tresor wiederherstellen“ löschen es. Gelingt
-das nicht, gilt der Vorgang trotzdem als erledigt, und die App weist darauf hin, dass das Protokoll noch da ist.
+„Problem melden“ (macOS, iOS) hängt es abwählbar an, ohne geöffneten Tresor nur auf Wunsch. Im Demo-Modus wird es nie
+gelesen, der Bericht enthält dort erfundene, mit „Demo“ gekennzeichnete Einträge. Der Abgleich überträgt es nicht; ein
+Geräte-Backup von iOS kann es enthalten. „App zurücksetzen“ und „Tresor wiederherstellen“ löschen es. Gelingt das nicht,
+gilt der Vorgang trotzdem als erledigt, und die App weist darauf hin, dass das Protokoll noch da ist.
 
 ## Zwei Orte, ein Weg
 

@@ -75,6 +75,9 @@ user remove the log before sending. Without an unlocked vault, the log is
 unchecked by default and the preview explains that the second pass is
 unavailable. The user can explicitly include the log in that case.
 
+In demo mode, reports never read the device's log. They contain invented entries,
+each marked as demo.
+
 ## Alternatives considered
 
 - **An encrypted vault table or reuse of `sync_log`.** Vault encryption protects

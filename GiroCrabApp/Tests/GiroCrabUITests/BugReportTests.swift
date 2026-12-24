@@ -127,7 +127,7 @@ final class BugReportTests: XCTestCase {
                     severity: .error, message: message)
     }
 
-    func testAppLogIsAttachedByDefaultOnlyWithTheOwnVaultOpen() {
+    func testAppLogIsAttachedByDefaultOnlyWithAVaultOpen() {
         var options = BugReport.Options()
         XCTAssertTrue(options.includesAppLog(vaultOpen: true))
         XCTAssertFalse(options.includesAppLog(vaultOpen: false))
