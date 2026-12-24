@@ -230,6 +230,7 @@ object BankingPolicy {
                 // an older file than the one known changes nothing
                 if (sequence != null && sequence >= known) {
                     online = fetched
+                    apply() // before the check counts: who finds it fresh must meet the new block
                     // not stored: the next call tries again instead of waiting 15 minutes
                     if (save(ctx, fetched)) lastCheckMs = System.currentTimeMillis()
                 }

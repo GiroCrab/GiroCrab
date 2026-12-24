@@ -238,6 +238,14 @@ check_lockout() {  # <minimum> <distributions csv> <channels csv|""> <store vers
     [ "$(tool compare "$store" "$min")" != "-1" ] \
       || die "store version $store < minimum $min – use --update-not-available until the fix is approved"
   fi
+  # No feed to ask for these: the publisher names the version users can really get.
+  local d
+  for d in linux windows android; do
+    [[ ",$dists," == *",$d,"* ]] || continue
+    [ -n "$store" ] || die "$d: give --store-version (the newest version published for $d) or --update-not-available"
+    [ "$(tool compare "$store" "$min")" != "-1" ] \
+      || die "$d: published version $store < minimum $min – users could not update (use --update-not-available while the fix is not out)"
+  done
 }
 
 write_policy() {  # <out dir> <sequence> <rules json>
@@ -430,7 +438,9 @@ PY
       pub="$(tool pubkey "$(signing_account)")"
       keep_only_key "$pub"
       echo "==> Kept only the current signing key ($(signing_account)) in $SWIFT_FILE."
-      echo "    Release this build; the old key is worthless afterwards."
+      echo "    Remove the old key by hand from the lists of the other apps as well (Linux, Windows,"
+      echo "    Android: PUBLIC_KEYS in banking_policy.rs, policy.rs and BankingPolicy.kt)."
+      echo "    Release these builds; the old key is worthless afterwards."
       exit 0
     fi
     account="$(new_account_name)"

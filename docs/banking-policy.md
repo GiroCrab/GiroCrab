@@ -132,7 +132,9 @@ Commit lokal; dann als Pull Request einreichen. GitHub liefert die neue Datei
 nach spätestens etwa 5 Minuten aus. Jede Sperre ist so ein nachvollziehbarer
 Commit. Es verweigert eine
 `minimumVersion` über der neuesten veröffentlichten Version des Kanals (Schutz
-vor Selbstaussperrung), außer mit `--update-not-available`.
+vor Selbstaussperrung), außer mit `--update-not-available`. Für `linux`,
+`windows` und `android` kann das Skript die veröffentlichte Version nicht selbst
+abfragen; sie wird dort mit `--store-version` angegeben.
 
 **App Store:** Sperre sofort mit `--update-not-available` setzen → Fix mit
 Expedited Review einreichen → nach Freigabe `set` ohne die Option, Mindestversion
