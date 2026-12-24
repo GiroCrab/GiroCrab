@@ -2333,6 +2333,7 @@ public final class AppModel {
         writeSuggestionEvalIfAsked()
         // portal sessions of logins deleted while locked or not yet removed (#3001)
         Task { await removeDeletedPortalStores() }
+        Task { await WebLoginSheet.clearEarlierWebDataOnce() }
     }
 
     func useVault(_ v: Vault, demo: Bool) {
@@ -2367,6 +2368,7 @@ public final class AppModel {
         if !demo { writeSuggestionEvalIfAsked() }
         // portal sessions of logins deleted while locked or not yet removed (#3001)
         if !demo { Task { await removeDeletedPortalStores() } }
+        if !demo { Task { await WebLoginSheet.clearEarlierWebDataOnce() } }
     }
 
     /// (developer) `--eval-suggestions <file>`: the accuracy report of the own vault (#664).
