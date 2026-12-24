@@ -236,20 +236,16 @@ class MainActivity : FragmentActivity() {
         vm.stageFileImport(uri, applicationContext)
     }
 
-    private var pendingCollectionFile: DebitFile? = null
-
     private val collectionExportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/xml")) { uri ->
-        val file = pendingCollectionFile
-        pendingCollectionFile = null
-        vm.finishCollectionExport(uri, applicationContext, file)
+        // The file lives in the ViewModel: a recreated activity still resolves what was exported.
+        vm.finishCollectionExport(uri, applicationContext, vm.takePendingCollectionExport())
     }
 
     private fun exportCollectionFile(file: DebitFile) {
-        pendingCollectionFile = file
+        if (!vm.prepareCollectionExport(file)) return
         try {
             collectionExportLauncher.launch(file.fileName)
         } catch (_: ActivityNotFoundException) {
-            pendingCollectionFile = null
             vm.collectionExportPickerUnavailable()
         }
     }

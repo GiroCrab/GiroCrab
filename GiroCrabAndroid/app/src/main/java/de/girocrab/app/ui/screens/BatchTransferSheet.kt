@@ -51,9 +51,14 @@ import de.girocrab.app.security.BatchTransferRequest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.util.Locale
 
 /** Largest single payment SEPA allows (`MAX_AMOUNT_CENTS` in the core). */
 const val SEPA_MAX_AMOUNT_CENTS = 99_999_999_999L
+
+/** ISO 9362 BIC: 4-letter bank, 2-letter country, 2-char location, optional 3-char branch. */
+fun isValidBic(raw: String): Boolean =
+    raw.trim().matches(Regex("^[A-Za-z]{4}[A-Za-z]{2}[A-Za-z0-9]{2}([A-Za-z0-9]{3})?$"))
 
 /**
  * One row of the batch-transfer editor. Mirrors the iOS `BatchRow`: the same limits the core
@@ -83,6 +88,13 @@ data class BatchRowDraft(
             else -> null
         }
 
+    val bicError: String?
+        get() = when {
+            bic.isBlank() -> null
+            !isValidBic(bic) -> "BIC ungültig (8 oder 11 Zeichen, z. B. COBADEFFXXX)."
+            else -> null
+        }
+
     val amountError: String?
         get() = when {
             amountText.isBlank() -> "Betrag fehlt."
@@ -95,7 +107,7 @@ data class BatchRowDraft(
         get() = if (purpose.length > 140) "Verwendungszweck höchstens 140 Zeichen." else null
 
     /** First validation problem of this row, null when the row can be sent. */
-    val error: String? get() = nameError ?: ibanError ?: amountError ?: purposeError
+    val error: String? get() = nameError ?: ibanError ?: bicError ?: amountError ?: purposeError
 
     val isValid: Boolean get() = error == null
 
@@ -104,7 +116,7 @@ data class BatchRowDraft(
         return BatchPayment(
             name = name.trim(),
             iban = iban.filter { !it.isWhitespace() },
-            bic = bic.trim().takeIf { it.isNotEmpty() },
+            bic = bic.trim().uppercase(Locale.ROOT).takeIf { it.isNotEmpty() },
             amountCents = cents!!,
             purpose = purpose.trim(),
         )
@@ -264,9 +276,17 @@ fun BatchTransferSheet(
                         )
                         OutlinedTextField(
                             value = row.bic,
-                            onValueChange = { v -> rows = rows.mapIndexed { i, r -> if (i == index) r.copy(bic = v) else r } },
+                            onValueChange = { v -> rows = rows.mapIndexed { i, r -> if (i == index) r.copy(bic = v.uppercase(Locale.ROOT)) else r } },
                             label = { Text("BIC (optional)") },
                             singleLine = true,
+                            isError = row.bic.isNotBlank() && row.bicError != null,
+                            supportingText = {
+                                when {
+                                    row.bic.isBlank() -> {}
+                                    row.bicError == null -> Text("✓ BIC gültig")
+                                    else -> Text("✗ ${row.bicError}")
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
@@ -283,7 +303,7 @@ fun BatchTransferSheet(
                         )
                         OutlinedTextField(
                             value = row.purpose,
-                            onValueChange = { v -> rows = rows.mapIndexed { i, r -> if (i == index) r.copy(purpose = v.take(140)) else r } },
+                            onValueChange = { v -> rows = rows.mapIndexed { i, r -> if (i == index) r.copy(purpose = v) else r } },
                             label = { Text("Verwendungszweck") },
                             isError = row.purposeError != null,
                             supportingText = { Text(row.purposeError ?: "${row.purpose.length}/140") },

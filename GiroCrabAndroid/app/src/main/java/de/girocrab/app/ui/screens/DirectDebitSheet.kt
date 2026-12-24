@@ -9,9 +9,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -173,100 +173,117 @@ fun CollectionSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
         excludeWindowFromAutofill()
-        Column(
-            Modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
+        LazyColumn(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (state.demoActive) DemoHintBanner()
-            Text("Einzug vorbereiten", style = MaterialTheme.typography.titleLarge)
+            if (state.demoActive) item { DemoHintBanner() }
+            item { Text("Einzug vorbereiten", style = MaterialTheme.typography.titleLarge) }
             if (!own) {
-                Text(
-                    "Lastschriften lassen sich nur mit einem eigenen Tresor und einem FinTS-Konto " +
-                        "erzeugen und einreichen. Im Demo-Tresor wird nichts gesendet.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            Text("Gläubigerkonto", style = MaterialTheme.typography.labelMedium)
-            Column {
-                OutlinedButton(
-                    onClick = { accountOpen = true },
-                    enabled = own && !busy,
-                ) {
-                    Text(account?.let { "${it.name} · ${it.bankName}" } ?: "Konto wählen", maxLines = 1)
-                }
-                DropdownMenu(expanded = accountOpen, onDismissRequest = { accountOpen = false }) {
-                    accounts.forEach { a ->
-                        DropdownMenuItem(
-                            text = { Text("${a.name} · ${a.bankName}") },
-                            onClick = { accountOpen = false; onSelectAccount(a.id) },
-                        )
-                    }
-                }
-            }
-            if (account == null) {
-                Text(
-                    "Kein aktives FinTS-Girokonto mit IBAN vorhanden.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-
-            if (account != null) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = creditorText,
-                        onValueChange = { creditorText = it },
-                        label = { Text("Gläubiger-ID") },
-                        singleLine = true,
-                        enabled = own && !busy && state.creditorId != null,
-                        supportingText = {
-                            Text(
-                                when {
-                                    !own -> "Nur im eigenen Tresor"
-                                    state.creditorId == null -> "wird gelesen …"
-                                    state.creditorId.isNullOrBlank() -> "Noch keine Gläubiger-ID hinterlegt"
-                                    else -> "SEPA-Gläubiger-ID des Kontos"
-                                },
-                            )
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedButton(
-                        onClick = { onSaveCreditorId(creditorText.trim()) },
-                        enabled = own && !busy && creditorText.trim() != state.creditorId.orEmpty(),
-                    ) { Text("Speichern") }
-                }
-            }
-
-            state.collectionError?.let { error ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Default.Warning, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
-                    Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                }
-            }
-
-            if (files.isEmpty()) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { pickDate = true }, enabled = own && !busy) {
-                        Text("Fälligkeit: ${due.format(dateFmt)}")
-                    }
-                }
-
-                if (editedLines.isEmpty()) {
+                item {
                     Text(
-                        "Für dieses Konto gibt es keine einziehbaren Mandate (aktiv und noch nicht " +
-                            "eingezogen bei einmaligen Mandaten).",
+                        "Lastschriften lassen sich nur mit einem eigenen Tresor und einem FinTS-Konto " +
+                            "erzeugen und einreichen. Im Demo-Tresor wird nichts gesendet.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                editedLines.forEach { line ->
+            }
+
+            item {
+                Text("Gläubigerkonto", style = MaterialTheme.typography.labelMedium)
+                Column {
+                    OutlinedButton(
+                        onClick = { accountOpen = true },
+                        enabled = own && !busy,
+                    ) {
+                        Text(account?.let { "${it.name} · ${it.bankName}" } ?: "Konto wählen", maxLines = 1)
+                    }
+                    DropdownMenu(expanded = accountOpen, onDismissRequest = { accountOpen = false }) {
+                        accounts.forEach { a ->
+                            DropdownMenuItem(
+                                text = { Text("${a.name} · ${a.bankName}") },
+                                onClick = { accountOpen = false; onSelectAccount(a.id) },
+                            )
+                        }
+                    }
+                }
+            }
+            if (account == null) {
+                item {
+                    Text(
+                        "Kein aktives FinTS-Girokonto mit IBAN vorhanden.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+
+            if (account != null) {
+                item {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = creditorText,
+                            onValueChange = { creditorText = it },
+                            label = { Text("Gläubiger-ID") },
+                            singleLine = true,
+                            // Built files embed the stored id; editing stays locked until they are discarded.
+                            enabled = own && !busy && files.isEmpty() && state.creditorId != null,
+                            supportingText = {
+                                Text(
+                                    when {
+                                        !own -> "Nur im eigenen Tresor"
+                                        state.creditorId == null -> "wird gelesen …"
+                                        state.creditorId.isNullOrBlank() -> "Noch keine Gläubiger-ID hinterlegt"
+                                        files.isNotEmpty() -> "Erst „Zeilen bearbeiten“, um sie zu ändern"
+                                        else -> "SEPA-Gläubiger-ID des Kontos"
+                                    },
+                                )
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(
+                            onClick = { onSaveCreditorId(creditorText.trim()) },
+                            enabled = own && !busy && files.isEmpty() &&
+                                creditorText.trim() != state.creditorId.orEmpty(),
+                        ) { Text("Speichern") }
+                    }
+                }
+            }
+
+            state.collectionError?.let { error ->
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Default.Warning, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                        Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+
+            if (files.isEmpty()) {
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { pickDate = true }, enabled = own && !busy) {
+                            Text("Fälligkeit: ${due.format(dateFmt)}")
+                        }
+                    }
+                }
+
+                if (editedLines.isEmpty()) {
+                    item {
+                        Text(
+                            "Für dieses Konto gibt es keine einziehbaren Mandate (aktiv und noch nicht " +
+                                "eingezogen bei einmaligen Mandaten).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                items(editedLines, key = { it.mandateId }) { line ->
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(
@@ -350,29 +367,33 @@ fun CollectionSheet(
                     }
                 }
 
-                Text(
-                    "$includedCount Lastschriften · Summe ${formatMoney(totalCents, masked = masked)}" +
-                        if (invalidCount > 0) " · $invalidCount mit ungültigem Betrag" else "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                item {
+                    Text(
+                        "$includedCount Lastschriften · Summe ${formatMoney(totalCents, masked = masked)}" +
+                            if (invalidCount > 0) " · $invalidCount mit ungültigem Betrag" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
 
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                ) {
-                    TextButton(onClick = onDismiss, enabled = !busy) { Text("Schließen") }
-                    Button(
-                        onClick = {
-                            val id = account?.id?.toLongOrNull() ?: return@Button
-                            onBuild(id, items, dueIso)
-                        },
-                        enabled = canBuild,
-                    ) { Text(if (state.collectionBusy) "Erzeuge Dateien …" else "Dateien erzeugen") }
+                item {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    ) {
+                        TextButton(onClick = onDismiss, enabled = !busy) { Text("Schließen") }
+                        Button(
+                            onClick = {
+                                val id = account?.id?.toLongOrNull() ?: return@Button
+                                onBuild(id, items, dueIso)
+                            },
+                            enabled = canBuild,
+                        ) { Text(if (state.collectionBusy) "Erzeuge Dateien …" else "Dateien erzeugen") }
+                    }
                 }
             } else {
-                Text("Dateien", style = MaterialTheme.typography.titleMedium)
-                files.forEach { file ->
+                item { Text("Dateien", style = MaterialTheme.typography.titleMedium) }
+                items(files) { file ->
                     Card(
                         Modifier.fillMaxWidth().clickable(enabled = !busy && !masked) { onExportFile(file) },
                     ) {
@@ -403,84 +424,100 @@ fun CollectionSheet(
                     }
                 }
 
-                TextButton(
-                    onClick = onClearFiles,
-                    enabled = !busy,
-                ) { Text("Zeilen bearbeiten") }
+                item {
+                    TextButton(
+                        onClick = onClearFiles,
+                        enabled = !busy,
+                    ) { Text("Zeilen bearbeiten") }
+                }
                 if (own) {
                     if (hasB2b) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                "Die B2B-Mandate sind bei den Banken der Zahlungspflichtigen hinterlegt",
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Switch(checked = b2bConfirmed, onCheckedChange = { b2bConfirmed = it }, enabled = !busy)
+                        item {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    "Die B2B-Mandate sind bei den Banken der Zahlungspflichtigen hinterlegt",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Switch(checked = b2bConfirmed, onCheckedChange = { b2bConfirmed = it }, enabled = !busy)
+                            }
                         }
                     }
-                    OutlinedTextField(
-                        value = pin,
-                        onValueChange = { pin = it },
-                        label = { Text("Banking-PIN") },
-                        singleLine = true,
-                        enabled = !busy,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        supportingText = { Text("Leer lassen, wenn die PIN im Tresor gespeichert ist") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    state.debitProgress?.let { progress ->
-                        Text(
-                            "Datei ${progress.done + 1} von ${progress.total} wird eingereicht …",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
+                    item {
+                        OutlinedTextField(
+                            value = pin,
+                            onValueChange = { pin = it },
+                            label = { Text("Banking-PIN") },
+                            singleLine = true,
+                            enabled = !busy,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            supportingText = { Text("Leer lassen, wenn die PIN im Tresor gespeichert ist") },
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    Text(
-                        "GiroCrab reicht jede Datei bei der Bank ein; du bestätigst jede mit einer TAN. " +
-                            "Danach stehen die Einzüge unter „Geplant“ und die Mandate laufen als Folgeeinzug weiter. " +
-                            "Die Bank prüft Mandate und Gläubiger-ID selbst.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    ) {
-                        TextButton(onClick = onDismiss, enabled = !busy) { Text("Schließen") }
-                        OutlinedButton(
-                            onClick = { onMarkCollected(dueIso) },
-                            enabled = canMark,
-                        ) { Text("Als eingezogen markieren") }
-                        Button(
-                            onClick = {
-                                val submittedPin = pin
-                                pin = ""
-                                onSubmit(b2bConfirmed, submittedPin)
-                            },
-                            enabled = canSubmit,
-                        ) { Text("Bei der Bank einreichen") }
+                    state.debitProgress?.let { progress ->
+                        item {
+                            Text(
+                                "Datei ${progress.done + 1} von ${progress.total} wird eingereicht …",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     }
-                    Text(
-                        "Alternativ reichst du die Dateien selbst bei deiner Bank ein und markierst " +
-                            "die Mandate danach als eingezogen, damit der nächste Einzug als Folgeeinzug läuft.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    item {
+                        Text(
+                            "GiroCrab reicht jede Datei bei der Bank ein; du bestätigst jede mit einer TAN. " +
+                                "Danach stehen die Einzüge unter „Geplant“ und die Mandate laufen als Folgeeinzug weiter. " +
+                                "Die Bank prüft Mandate und Gläubiger-ID selbst.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        ) {
+                            TextButton(onClick = onDismiss, enabled = !busy) { Text("Schließen") }
+                            OutlinedButton(
+                                onClick = { onMarkCollected(dueIso) },
+                                enabled = canMark,
+                            ) { Text("Als eingezogen markieren") }
+                            Button(
+                                onClick = {
+                                    val submittedPin = pin
+                                    pin = ""
+                                    onSubmit(b2bConfirmed, submittedPin)
+                                },
+                                enabled = canSubmit,
+                            ) { Text("Bei der Bank einreichen") }
+                        }
+                    }
+                    item {
+                        Text(
+                            "Alternativ reichst du die Dateien selbst bei deiner Bank ein und markierst " +
+                                "die Mandate danach als eingezogen, damit der nächste Einzug als Folgeeinzug läuft.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 } else {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    ) {
-                        TextButton(onClick = onDismiss, enabled = !busy) { Text("Schließen") }
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        ) {
+                            TextButton(onClick = onDismiss, enabled = !busy) { Text("Schließen") }
+                        }
                     }
                 }
             }
-            Spacer(Modifier.padding(bottom = 16.dp))
+            item { Spacer(Modifier.padding(bottom = 16.dp)) }
         }
     }
 

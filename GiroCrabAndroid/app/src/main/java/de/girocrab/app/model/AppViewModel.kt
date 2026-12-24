@@ -448,6 +448,8 @@ class AppViewModel(
     @Volatile private var activeExportToken: Int = 0
     /** Zählt Tresorlisten- und -aktionen; ein später Abschluss darf keinen neueren Stand überschreiben. */
     @Volatile private var vaultMgmtGen: Int = 0
+    // Same for the built collection file behind the SAF picker: a recreated activity still resolves it.
+    private var pendingCollectionExport: DebitFile? = null
     private var awaitingRestoreDocument = false
     private var pendingRestoreFile: File? = null
 
@@ -1612,10 +1614,35 @@ class AppViewModel(
         }
     }
 
+    /** Remembers the built file while the SAF picker is open, so a recreated activity can export it. */
+    @MainThread
+    fun prepareCollectionExport(file: DebitFile): Boolean {
+        if (file !in _state.value.collectionFiles) {
+            _state.update { it.copy(collectionError = "Die Datei lässt sich nicht exportieren.") }
+            return false
+        }
+        pendingCollectionExport = file
+        return true
+    }
+
+    /** Consumes the file remembered by [prepareCollectionExport] (the picker result arrives later). */
+    @MainThread
+    fun takePendingCollectionExport(): DebitFile? {
+        val file = pendingCollectionExport
+        pendingCollectionExport = null
+        return file
+    }
+
     /** Writes one built `pain.008` file to the document the user picked from the sheet. */
     @MainThread
     fun finishCollectionExport(uri: Uri?, app: Context, file: DebitFile?): Job? {
         if (file == null || uri == null) return null
+        if (_state.value.privacyMode || _state.value.vaultState != VaultState.Own ||
+            file !in _state.value.collectionFiles
+        ) {
+            _state.update { it.copy(collectionError = "Die Datei lässt sich nicht exportieren.") }
+            return null
+        }
         return viewModelScope.launch {
             val problem = withContext(ioDispatcher) {
                 try {
@@ -1630,7 +1657,7 @@ class AppViewModel(
                 }
             }
             if (problem != null) {
-                _state.update { it.copy(error = problem) }
+                _state.update { it.copy(collectionError = problem) }
             } else {
                 _state.update { it.copy(notice = "Datei gespeichert: ${file.fileName}") }
             }
@@ -1639,6 +1666,7 @@ class AppViewModel(
 
     @MainThread
     fun collectionExportPickerUnavailable() {
+        pendingCollectionExport = null
         _state.update { it.copy(error = "Die Dateiauswahl ist nicht verfügbar.") }
     }
 
@@ -2039,6 +2067,7 @@ class AppViewModel(
         autoSyncStop()
         pendingExportPassword = null
         pendingExportVault = null
+        pendingCollectionExport = null
         pendingRestoreFile?.delete()
         pendingRestoreFile = null
         retireTransfer()
@@ -4445,7 +4474,6 @@ class AppViewModel(
                     onFailure = { e ->
                         _state.update {
                             it.copy(
-                                creditorId = "",
                                 collectionBusy = if (clearBusy) false else it.collectionBusy,
                                 collectionError = paymentMessage(e, "Gläubiger-ID konnte nicht gelesen werden."),
                             )
@@ -4591,8 +4619,11 @@ class AppViewModel(
             _state.update { it.copy(collectionOpen = true, collectionError = "Im Datenschutzmodus lassen sich keine Lastschriften einreichen.") }
             return
         }
-        if (_state.value.transferBusy || activeTransfer != null || debitRun != null) {
-            _state.update { it.copy(collectionOpen = true, collectionError = "Es läuft bereits eine Zahlung.") }
+        if (_state.value.transferBusy || activeTransfer != null || debitRun != null ||
+            _state.value.collectionBusy || _state.value.saving
+        ) {
+            // Keep the sheet closed behind an active TAN dialog; only the message changes.
+            _state.update { it.copy(collectionError = "Es läuft bereits eine Zahlung.") }
             return
         }
         if (files.isEmpty() || built == null) {
@@ -4871,7 +4902,7 @@ class AppViewModel(
                 WriteOutcome.Failed -> _state.update {
                     it.copy(collectionBusy = false, collectionError = it.error ?: "Markieren fehlgeschlagen.")
                 }
-                WriteOutcome.Dropped -> Unit
+                WriteOutcome.Dropped -> _state.update { it.copy(collectionBusy = false) }
             }
         }
     }
