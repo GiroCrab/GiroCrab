@@ -266,6 +266,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Kurs fehlt oder ist nicht lesbar" => "Price missing or unreadable",
         "Kurs muss größer als 0 sein" => "Price must be greater than 0",
+        "Die gespeicherten Kurse sind inzwischen andere. Es wurde nichts gelöscht oder übernommen. Bitte prüfen Sie die neuen Angaben." => {
+            "The stored prices are different ones by now. Nothing was deleted or imported. Please check the new details."
+        }
         "Die Währung fehlt. Es wurde nichts importiert." => {
             "The currency is missing. Nothing was imported."
         }

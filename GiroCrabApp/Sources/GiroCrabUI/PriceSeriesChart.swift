@@ -94,6 +94,44 @@ struct PriceSeries {
             .map(DateText.iso)
     }
 
+    /// The prices kept in the vault (imported or typed in), without those worked out from depot fetches.
+    static func stored(_ prices: [SecurityPricePoint]) -> [SecurityPricePoint] { prices.filter { $0.source != "bank" } }
+
+    /// „Importierte Kurse: 509 Tage, 02.01.2025 – 22.12.2026 (EUR)“; nil without imported prices.
+    /// Also of days where a typed-in price is shown instead, like the deletion in `StoredPricesSheet`.
+    static func importSummary(_ imported: PriceCoverage) -> String? {
+        guard let first = imported.dateFrom, let last = imported.dateTo else { return nil }
+        let days = imported.days, currencies = imported.currencies.joined(separator: ", ")
+        let from = DateText.medium(first), to = DateText.medium(last)
+        return days == 1 ? String(localized: "Importierte Kurse: 1 Tag, \(from) (\(currencies))")
+            : String(localized: "Importierte Kurse: \(days.formatted()) Tage, \(from) – \(to) (\(currencies))")
+    }
+
+    /// A price for a text field: all its digits, no thousands separators. `parse` reads it back.
+    static func editable(_ micros: Int64, locale: Locale = .autoupdatingCurrent) -> String {
+        (Decimal(micros) / 1_000_000).formatted(.number.precision(.fractionLength(2...6)).grouping(.never).locale(locale))
+    }
+
+    /// A typed price in millionths; nil if it is none. With both separators the last one is the decimal separator; a
+    /// single `1.234` is read the way the user's region writes numbers.
+    static func parse(_ text: String, locale: Locale = .autoupdatingCurrent) -> Int64? {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        guard let last = text.lastIndex(where: { ",.".contains($0) }) else { return micros(text, "") }
+        let separator = text[last], other: Character = separator == "," ? "." : ","
+        let head = text[..<last], tail = text[text.index(after: last)...]
+        let thousands = head.contains(separator)
+            || (!head.contains(other) && tail.count == 3 && String(separator) != locale.decimalSeparator && head != "0")
+        let groups = (thousands ? text[...] : head).split(separator: thousands ? separator : other, omittingEmptySubsequences: false)
+        guard groups.count == 1 || (1...3).contains(groups[0].count) && groups.dropFirst().allSatisfy({ $0.count == 3 }) else { return nil }
+        return micros(groups.joined(), thousands ? "" : String(tail))
+    }
+
+    private static func micros(_ whole: String, _ fraction: String) -> Int64? {
+        guard (1...9).contains(whole.count), fraction.count <= 6, (whole + fraction).allSatisfy({ $0.isASCII && $0.isNumber }),
+              let value = Int64(whole + fraction.padding(toLength: 6, withPad: "0", startingAt: 0)), value > 0 else { return nil }
+        return value
+    }
+
     static func format(_ micros: Int64, _ currency: String) -> String {
         format(Double(micros) / 1_000_000, currency, digits: micros < 10_000 ? 6 : micros < 1_000_000 ? 4 : 2)
     }
