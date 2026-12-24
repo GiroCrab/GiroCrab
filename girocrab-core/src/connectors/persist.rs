@@ -1620,12 +1620,16 @@ pub(crate) fn store_fetch_with_portal_context(
             .map(|a| a.account_number.as_str())
             .collect();
         for acc in &data.accounts {
-            let fetched_scalable: Vec<&str> = data
+            let mut fetched_scalable: Vec<&str> = data
                 .accounts
                 .iter()
                 .filter(|other| other.kind == acc.kind)
                 .map(|other| other.external_ref.as_str())
                 .collect();
+            if data.depots_incomplete && acc.kind == AccountKind::Brokerage {
+                // stands for the depots that could not be listed
+                fetched_scalable.push("");
+            }
             if blocked_refs.contains(&acc.external_ref) {
                 continue;
             }
@@ -1682,11 +1686,6 @@ pub(crate) fn store_fetch_with_portal_context(
                 {
                     let replacement =
                         if acc.external_ref.starts_with("sc:") && acc.iban.trim().is_empty() {
-                            let count = data
-                                .accounts
-                                .iter()
-                                .filter(|other| other.kind == acc.kind)
-                                .count();
                             crate::importers::moneymoney_db::adopt_deleted_scalable(
                                 &tx,
                                 connection_id,
@@ -1694,7 +1693,7 @@ pub(crate) fn store_fetch_with_portal_context(
                                 &acc.external_ref,
                                 &acc.currency,
                                 acc.kind,
-                                count,
+                                fetched_scalable.len(),
                             )?
                         } else {
                             adopt_past_deleted_twin(&tx, connection_id, id, acc)?
@@ -1807,7 +1806,7 @@ pub(crate) fn store_fetch_with_portal_context(
                         }
                         if keep {
                             tx.execute(
-                                "UPDATE accounts SET currency = ?1 WHERE id = ?2",
+                                "UPDATE accounts SET currency = ?1 WHERE id = ?2 AND ?1 <> ''",
                                 params![acc.currency, id],
                             )?;
                         } else {
@@ -1892,7 +1891,7 @@ pub(crate) fn store_fetch_with_portal_context(
                     tx.execute(
                         "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, owner, iban, account_number, currency, kind,
                                               balance_cents, balance_date, sf_symbol, sort_order, created_ms, include_in_total, total_ms)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?14, ?15, 0)",
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, IFNULL(NULLIF(?9, ''), 'EUR'), ?10, ?11, ?12, ?13, (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?14, ?15, 0)",
                         params![connection_id, gid, acc.external_ref, acc.name, bank_name, acc.owner, acc.iban, acc.account_number,
                                 acc.currency, acc.kind.as_str(), acc.balance_cents, acc.balance_date, acc.kind.sf_symbol(),
                                 crate::dates::now_ms().max(retired_after), include_in_total],
@@ -2430,6 +2429,26 @@ pub(crate) fn store_fetch_with_portal_context(
                     .filter(|o| &o.account_ref == r)
                     .collect();
                 confirmed_orders.extend(crate::planned::reconcile_scheduled(&tx, id, &orders)?);
+            }
+        }
+        // Scheduled transfers of a list the bank did not deliver completely (#3660): only the
+        // orders read are updated, nothing is settled.
+        let mut partial: Vec<&String> = data
+            .scheduled_transfers
+            .iter()
+            .map(|o| &o.account_ref)
+            .filter(|r| !data.scheduled_transfers_fetched.contains(r))
+            .collect();
+        partial.sort();
+        partial.dedup();
+        for r in partial {
+            if let Some(id) = resolve(r) {
+                let orders: Vec<&crate::connectors::RemoteScheduledTransfer> = data
+                    .scheduled_transfers
+                    .iter()
+                    .filter(|o| &o.account_ref == r)
+                    .collect();
+                confirmed_orders.extend(crate::planned::update_scheduled(&tx, id, &orders)?);
             }
         }
         for st in &data.security_transactions {

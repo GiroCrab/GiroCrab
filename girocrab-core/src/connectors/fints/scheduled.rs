@@ -53,15 +53,39 @@ fn execution_date(xml: &str) -> Option<String> {
     Some(day.to_string())
 }
 
+/// How a HKCSB answer ends the list.
+#[derive(Debug, PartialEq)]
+enum Paging {
+    /// no 3040: the list is complete
+    Done,
+    /// 3040 with a touchdown point: ask for the next page
+    Next(String),
+    /// 3040 without a usable touchdown point: more orders exist, but they cannot be asked for
+    Cut,
+}
+
+/// `code3040`: the parameters of a 3040 in the answer, if there is one; `answered`: it holds any
+/// return code. Without one it is no FinTS answer and proves no empty list.
+fn paging(code3040: Option<&[String]>, answered: bool) -> Paging {
+    match code3040 {
+        None if !answered => Paging::Cut,
+        None => Paging::Done,
+        Some(p) => match p.first().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+            Some(t) => Paging::Next(t.to_string()),
+            None => Paging::Cut,
+        },
+    }
+}
+
 impl FinTsConnector {
-    /// HKCSB: the scheduled transfers of an account (all pages) and how many HICSB the client
-    /// could not read.
+    /// HKCSB: the scheduled transfers of an account (all pages), how many HICSB the client
+    /// could not read, and whether the list ended (false: a 3040 without a touchdown point).
     pub(super) async fn scheduled_transfers(
         &mut self,
         ctx: &ConnectContext,
         acc: &SepaAccount,
         label: &str,
-    ) -> CoreResult<(Vec<RemoteScheduledTransfer>, usize)> {
+    ) -> CoreResult<(Vec<RemoteScheduledTransfer>, usize, bool)> {
         let v = self.version("HKCSB");
         let descriptor = self
             .pain_version("HKCSB")
@@ -85,9 +109,10 @@ impl FinTsConnector {
                     None => unreadable += 1,
                 }
             }
-            touchdown = r.code("3040").and_then(|c| c.3.first().cloned());
-            if touchdown.is_none() {
-                return Ok((out, unreadable));
+            match paging(r.code("3040").map(|c| c.3.as_slice()), !r.codes.is_empty()) {
+                Paging::Done => return Ok((out, unreadable, true)),
+                Paging::Next(t) => touchdown = Some(t),
+                Paging::Cut => return Ok((out, unreadable, false)),
             }
         }
         Err(CoreError::Bank {
@@ -378,6 +403,19 @@ mod tests {
             (read.amount_cents, read.purpose.as_str()),
             (85_000, "Miete Januar")
         );
+    }
+
+    #[test]
+    fn a_3040_without_a_touchdown_point_cuts_the_list() {
+        assert_eq!(paging(None, true), Paging::Done);
+        // an empty body has no return code either
+        assert_eq!(paging(None, false), Paging::Cut);
+        assert_eq!(
+            paging(Some(&["T42".to_string()]), true),
+            Paging::Next("T42".into())
+        );
+        assert_eq!(paging(Some(&[]), true), Paging::Cut);
+        assert_eq!(paging(Some(&[" ".to_string()]), true), Paging::Cut);
     }
 
     #[test]
