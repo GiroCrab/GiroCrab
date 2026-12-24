@@ -541,6 +541,8 @@ impl Vault {
                 });
         // repair "MÃ¼ller" -> "Müller" stored by older versions
         let _ = crate::text::repair_stored_text(conn);
+        // prices of a coin imported under its ISIN, before coins had a key of their own
+        let _ = crate::security_prices::coins::adopt_isin_prices(conn);
         // one-time purge of favicons that don't belong to a known brand
         let _ = crate::insights::purge_untrusted_logos(conn);
         // offline accounts of an import named a software as their bank (#1467)

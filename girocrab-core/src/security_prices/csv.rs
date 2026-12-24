@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, params};
 
+use super::coins::price_key;
 use super::{IMPORT, holding_currency};
-use crate::asset_classification::normalized_isin;
 use crate::dates::{now_ms, today, ymd};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
@@ -325,8 +325,8 @@ fn parse_micros(s: &str, file: Decimals) -> Option<i64> {
     Some(tenths.checked_add(5)? / 10)
 }
 
-/// Reads the prices of `isin` (normalized) from `data`.
-fn parse(data: &[u8], isin: &str, currency: Option<&str>) -> CoreResult<Parsed> {
+/// Reads the prices of `key` (normalized) from `data`.
+fn parse(data: &[u8], key: &str, currency: Option<&str>) -> CoreResult<Parsed> {
     if data.len() > MAX_BYTES {
         return Err(CoreError::invalid(tr(
             "Die Datei ist zu groß (mehr als 5 MB).",
@@ -384,8 +384,8 @@ fn parse(data: &[u8], isin: &str, currency: Option<&str>) -> CoreResult<Parsed> 
     let mut valid: Vec<(usize, String, String, &str)> = Vec::new();
     for (line, f, price) in &body {
         if let Some(c) = cols.isin {
-            match normalized_isin(&f[c]) {
-                Some(own) if own == isin => {}
+            match price_key(&f[c]) {
+                Some(own) if own == key => {}
                 Some(_) => {
                     p.skip(*line, "Die Zeile gehört nicht zu diesem Wertpapier");
                     continue;
@@ -479,15 +479,12 @@ pub(super) struct Stored {
     units_date: String,
 }
 
-pub(super) fn stored_imports(
-    conn: &Connection,
-    isin: &str,
-) -> CoreResult<BTreeMap<String, Stored>> {
+pub(super) fn stored_imports(conn: &Connection, key: &str) -> CoreResult<BTreeMap<String, Stored>> {
     let mut q = conn.prepare(
         "SELECT date, price_micros, currency, units_date FROM security_prices
          WHERE key = ?1 AND source = ?2 AND price_micros > 0",
     )?;
-    let rows = q.query_map([isin, IMPORT], |r| {
+    let rows = q.query_map([key, IMPORT], |r| {
         let price = Stored {
             micros: r.get(1)?,
             currency: r.get(2)?,
@@ -514,7 +511,7 @@ fn other_units(stored: &BTreeMap<String, Stored>, file: &BTreeMap<String, Row>) 
     ratios.len() > 1 && high <= low * 1.1 && (low >= 1.4 || high <= 1.0 / 1.4)
 }
 
-fn plan(conn: &Connection, isin: &str, rows: Vec<Row>, units_date: &str) -> CoreResult<Plan> {
+fn plan(conn: &Connection, key: &str, rows: Vec<Row>, units_date: &str) -> CoreResult<Plan> {
     let mut out = Plan::default();
     let mut file = BTreeMap::new();
     for r in rows {
@@ -522,7 +519,7 @@ fn plan(conn: &Connection, isin: &str, rows: Vec<Row>, units_date: &str) -> Core
             out.duplicates += 1;
         }
     }
-    let stored = stored_imports(conn, isin)?;
+    let stored = stored_imports(conn, key)?;
     out.other_units = other_units(&stored, &file);
     out.missing = stored
         .keys()
@@ -568,26 +565,26 @@ pub(super) fn changed_meanwhile() -> CoreError {
     ))
 }
 
-pub(super) fn checked_isin(isin: &str) -> CoreResult<String> {
-    normalized_isin(isin)
+pub(super) fn checked_key(key: &str) -> CoreResult<String> {
+    price_key(key)
         .ok_or_else(|| CoreError::invalid(tr("Die ISIN ist ungültig (Prüfziffer stimmt nicht).")))
 }
 
 #[uniffi::export]
 impl Vault {
-    /// Dry run of a price import for the security `isin`. `currency` is the one the user chose for a
+    /// Dry run of a price import for the security `key` (ISIN or `crypto:<ticker>`). `currency` is the one the user chose for a
     /// file that names none. Nothing is stored.
     pub fn preview_price_import(
         &self,
-        isin: String,
+        key: String,
         data: Vec<u8>,
         currency: Option<String>,
     ) -> CoreResult<PriceImportPreview> {
-        let isin = checked_isin(&isin)?;
-        let parsed = parse(&data, &isin, currency.as_deref())?;
+        let key = checked_key(&key)?;
+        let parsed = parse(&data, &key, currency.as_deref())?;
         let db = self.db()?;
-        let plan = plan(&db, &isin, parsed.rows, &parsed.units_date)?;
-        let holding = holding_currency(&db, &isin)?;
+        let plan = plan(&db, &key, parsed.rows, &parsed.units_date)?;
+        let holding = holding_currency(&db, &key)?;
         let (date_from, date_to) = plan.dates.unzip();
         Ok(PriceImportPreview {
             new_prices: plan.new,
@@ -611,7 +608,7 @@ impl Vault {
         })
     }
 
-    /// Imports the prices of `isin` all or nothing, see [`Self::preview_price_import`]. The same
+    /// Imports the prices of `key` all or nothing, see [`Self::preview_price_import`]. The same
     /// file again changes nothing. With `replacing` the file takes the place of all earlier
     /// imported prices of the security (typed-in ones stay); a file in other units needs it. Days
     /// the file has no price for are removed, so a file with faulty rows is refused. `replacing`
@@ -619,13 +616,13 @@ impl Vault {
     /// others by now, e.g. after a merge, nothing is written.
     pub fn import_price_data(
         &self,
-        isin: String,
+        key: String,
         data: Vec<u8>,
         currency: Option<String>,
         replacing: Option<Vec<String>>,
     ) -> CoreResult<PriceImportResult> {
-        let isin = checked_isin(&isin)?;
-        let parsed = parse(&data, &isin, currency.as_deref())?;
+        let key = checked_key(&key)?;
+        let parsed = parse(&data, &key, currency.as_deref())?;
         if parsed.needs_currency {
             return Err(CoreError::invalid(tr(
                 "Die Währung fehlt. Es wurde nichts importiert.",
@@ -633,7 +630,7 @@ impl Vault {
         }
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        let plan = plan(&tx, &isin, parsed.rows, &parsed.units_date)?;
+        let plan = plan(&tx, &key, parsed.rows, &parsed.units_date)?;
         if plan.other_units && replacing.is_none() {
             return Err(CoreError::invalid(tr(
                 "Die Datei hat eine andere Stückelung als die gespeicherten Kurse, z. B. nach einem Aktiensplit. Sie kann die importierten Kurse nur vollständig ersetzen.",
@@ -665,7 +662,7 @@ impl Vault {
             for r in &plan.write {
                 let units = &parsed.units_date;
                 put.execute(params![
-                    isin, r.date, r.micros, r.currency, IMPORT, units, now
+                    key, r.date, r.micros, r.currency, IMPORT, units, now
                 ])?;
             }
             let mut remove = tx.prepare(
@@ -673,7 +670,7 @@ impl Vault {
                  WHERE key = ?1 AND date = ?2 AND source = ?3",
             )?;
             for day in removed {
-                remove.execute(params![isin, day, IMPORT, now])?;
+                remove.execute(params![key, day, IMPORT, now])?;
             }
         }
         tx.commit()?;

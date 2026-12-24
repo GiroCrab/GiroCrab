@@ -2611,6 +2611,9 @@ fn english(de: &str) -> Option<&'static str> {
             "Not every position of the depot has a ticker with a daily price; missing prices cannot be reloaded."
         }
         "Crypto-Verlauf: {0}" => "Crypto history: {0}",
+        "Tageskurse lassen sich nur für Kryptowährungen nachladen." => {
+            "Daily prices can only be loaded for cryptocurrencies."
+        }
         "Crypto-Verlauf: Kurse für {0} Tage nachgeladen" => {
             "Crypto history: prices for {0} days reloaded"
         }

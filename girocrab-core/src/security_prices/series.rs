@@ -9,8 +9,8 @@ use std::collections::HashMap;
 
 use rusqlite::Connection;
 
-use super::{BANK, IMPORT, SERVICE, SecurityPricePoint, stored};
-use crate::asset_classification::normalized_isin;
+use super::coins::Scope;
+use super::{BANK, IMPORT, SERVICE, SecurityPricePoint, lookup_key, stored};
 use crate::depot_values::observations::{KIND_POSITION, SOURCE_FETCH};
 use crate::error::CoreResult;
 use crate::vault::Vault;
@@ -32,20 +32,17 @@ fn unit_micros(value_cents: i64, quantity: f64) -> Option<i64> {
     (quantity > 0.0 && micros >= 1.0 && micros < i64::MAX as f64).then_some(micros as i64)
 }
 
-/// The key as stored: an ISIN in capitals, else the name key of a position without one.
-fn lookup_key(key: &str) -> String {
-    normalized_isin(key).unwrap_or_else(|| key.trim().to_string())
-}
-
 /// The bank's price per day and currency; with several fetches or depots the latest fetch counts.
 fn bank_prices(conn: &Connection, key: &str) -> CoreResult<Vec<SecurityPricePoint>> {
-    let mut q = conn.prepare(
+    let at = Scope::of(conn, key)?;
+    let mut q = conn.prepare(&format!(
         "SELECT value_date, currency, value_cents, quantity FROM depot_observations
-         WHERE kind = ?1 AND position = ?2 AND source = ?3 AND value_cents > 0 AND quantity > 0
+         WHERE {} AND kind = ?2 AND source = ?3 AND value_cents > 0 AND quantity > 0
            AND currency <> '' AND account_id IN (SELECT id FROM accounts WHERE deleted_ms IS NULL)
          ORDER BY value_date, currency, observed_ms DESC, account_id",
-    )?;
-    let rows = q.query_map([KIND_POSITION, key, SOURCE_FETCH], |r| {
+        Scope::OBSERVED
+    ))?;
+    let rows = q.query_map([&at.positions, KIND_POSITION, SOURCE_FETCH], |r| {
         Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
     })?;
     let mut out: Vec<SecurityPricePoint> = Vec::new();
@@ -100,7 +97,7 @@ fn series(conn: &Connection, key: &str) -> CoreResult<Vec<SecurityPricePoint>> {
 
 #[uniffi::export]
 impl Vault {
-    /// The known prices of `key` (ISIN, or the key of a position without one), oldest first: one per
+    /// The known prices of `key` (ISIN, `crypto:<ticker>`, or the key of a position without either), oldest first: one per
     /// day and currency. A stored price wins; the bank's (source `bank`) fills other days, but none
     /// between the first and the last imported price of its currency.
     /// Days nobody states a price for are missing.
@@ -108,19 +105,21 @@ impl Vault {
         series(&*self.db()?, &lookup_key(&key))
     }
 
-    /// The purchases and sales of `key` (ISIN) in all depots, oldest first: one mark per day,
+    /// The purchases and sales of `key` in all depots, oldest first: one mark per day,
     /// direction and currency.
     pub fn security_trade_marks(&self, key: String) -> CoreResult<Vec<SecurityTradeMark>> {
         let db = self.db()?;
-        let mut q = db.prepare(
+        let at = Scope::of(&db, &lookup_key(&key))?;
+        let mut q = db.prepare(&format!(
             "SELECT booking_date, currency, direction = 'buy', SUM(value_cents), SUM(quantity)
              FROM security_transactions
-             WHERE isin = ?1 AND isin <> '' AND deleted_ms IS NULL AND direction IN ('buy', 'sell')
+             WHERE {} AND deleted_ms IS NULL AND direction IN ('buy', 'sell')
                AND value_cents > 0 AND quantity > 0 AND currency <> ''
                AND account_id IN (SELECT id FROM accounts WHERE deleted_ms IS NULL)
              GROUP BY booking_date, currency, direction ORDER BY booking_date, currency, direction",
-        )?;
-        let rows = q.query_map([lookup_key(&key)], |r| {
+            Scope::TRADED
+        ))?;
+        let rows = q.query_map(at.params(), |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })?;
         let mut out = Vec::new();
