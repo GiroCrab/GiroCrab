@@ -127,7 +127,7 @@ Gespeichert werden Kurse aus einem **manuellen** Import je Position und von Hand
 Tageskurse nach, und nur auf Klick (unten).
 
 - **Tabelle:** `security_prices(key, date, price_micros, currency, source, units_date, imported_ms)`, Schlüssel
-  `(key, date, source)`. `key` ist die ISIN, bei Kryptowährungen `crypto:<Kürzel>`; `price_micros` ist der Kurs in Millionstel der Währungseinheit, `units_date` der Tag, in
+  `(key, date, source)`. `key` ist die ISIN, bei Kryptowährungen `crypto:<Kürzel>` (vier behalten ihre ISIN, unten); `price_micros` ist der Kurs in Millionstel der Währungseinheit, `units_date` der Tag, in
   dessen Stückelung der Kurs gilt (Chart-Antwort: `meta.regularMarketTime`; CSV: leer). Zehn Jahre Tageskurse eines Wertpapiers
   brauchen etwa 180 kB.
 - **Quellen und Vorrang** je Tag: `manual` > `import` > `service` > `bank`. Der Dateiimport schreibt `import`,
@@ -159,24 +159,37 @@ Tageskurse nach, und nur auf Klick (unten).
   enthalten (`faulty` in der Vorschau sagt das vorab). Kurse der Quelle `manual` bleiben.
 - **Symbol:** Die Vorschau nennt das Symbol der Datei zum Vergleich, gespeichert wird es nicht.
 - **Kursreihe** (`security_prices/series.rs`, `Vault::security_price_series`): je Tag und Währung höchstens ein Kurs. Ein
-  gespeicherter Kurs gewinnt. Vor dem ersten und nach dem letzten geladenen Kurs (`import`, `service`) derselben Währung
+  gespeicherter Kurs gewinnt. Vor dem ersten und nach dem letzten importierten Kurs derselben Währung
   ergänzen Bankkurse (`bank`) die Tage, dazwischen nicht: Portale rechnen alte Kurse nach einem Split um, die Bank nicht. Ein
-  Kurs der Quelle `manual` verdrängt den Bankkurs nur an seinem Tag. Bankkurs = Wert ÷ Stückzahl der Position aus
+  Kurs der Quelle `manual` oder `service` (nur Kryptowährungen, ohne Splits) verdrängt den Bankkurs nur an seinem Tag. Bankkurs = Wert ÷ Stückzahl der Position aus
   `depot_observations`, nur Abrufe mit Stückzahl, bei mehreren am Tag der letzte. Bankkurse werden bei jeder Abfrage berechnet
   und nicht in `security_prices` gespeichert. Gelöschte Konten zählen nicht, Tage ohne Kurs fehlen in der Reihe.
 - **Käufe und Verkäufe** (`Vault::security_trade_marks`) gehören nicht zur Reihe: je Tag, Richtung und Währung eine Marke mit dem
   Durchschnittskurs (Bruttowert ÷ Stückzahl) über alle Depots.
 - **Kryptowährungen** (`security_prices/coins.rs`): Der Schlüssel `crypto:BTC` gilt gemeinsam für den eigenen Bestand
-  (`name:btc`), Wallets (`name:bitcoin`) und Krypto in gemischten Depots; eine Aktie mit gleichem Kürzel hat eine ISIN und damit
-  einen anderen Schlüssel. `Vault::security_price_key` ermittelt ihn aus Konto und Position. Die Beobachtungen der Depots bleiben
-  unverändert, verbunden wird erst beim Lesen (`Scope`). Kurse, die unter einer der vier bestätigten Krypto-ISINs (BTC, ETH, SOL, XRP) importiert wurden, ziehen
-  beim Öffnen und nach einem Abgleich zum Kürzel um; je Tag und Quelle bleibt der neuere (`adopt_isin_prices`). Eine verkaufte
-  Position ohne ISIN hat kein Kürzel mehr: Sie wird im eigenen Bestand und sonst an sieben eindeutigen Namen erkannt.
+  (`name:btc`), Wallets (`name:bitcoin`) und Krypto in gemischten Depots. `Vault::security_price_key` ermittelt ihn aus Konto und
+  Position. Die Beobachtungen der Depots bleiben unverändert, verbunden wird erst beim Lesen (`Scope`).
+  - *Speicherschlüssel* (`storage_keys`): Für BTC, ETH, SOL und XRP ist je eine ISIN bestätigt. Ihre Kurse stehen in der Tabelle
+    weiter unter dieser ISIN, auch neue, damit ältere App-Versionen sie lesen und Änderungen und Löschungen dort ankommen. Gelesen
+    werden ISIN und Kürzel als eine Reihe; je Tag und Quelle zählt der neuere Stand, auch eine Löschung (`CURRENT`). Jede Änderung
+    ist neuer als beide Stände. Beim Öffnen wird nichts umgeschrieben. Alle anderen stehen unter `crypto:<Kürzel>`.
+  - *Zuordnung* (`positions`): Eine gehaltene Position ist ein Coin, wenn die Quelle sie so meldet und ein Kürzel nennt. Käufe und
+    Verkäufe ohne ISIN zählen nur, wenn Kürzel **und** Name zu dieser Position im selben Depot passen; eine Aktie mit gleichem
+    Kürzel bleibt so draußen. Keinen Schlüssel, also auch keinen Import und kein Nachladen, gibt es bei Mehrdeutigkeit: wenn
+    derselbe Name im Depot auch für eine andere Position steht, oder wenn Quellen dasselbe Kürzel verschieden benannten
+    Positionen geben. Bei sieben verbreiteten Coins entscheidet der übliche Name.
+  - *Verkauft*: Eine Position ohne ISIN nennt dann kein Kürzel mehr. Bekannt bleibt sie im eigenen Bestand (der Name ist das
+    Kürzel) und in Bitcoin- und Ethereum-Wallets, in gemischten Depots nicht.
 - **Fehlende Kurse nachladen** (`security_prices/load.rs`, `Vault::load_missing_prices`): holt je Tag ohne gespeicherten Kurs den
   Euro-Kurs, vom Beginn der Position (mindestens ein Jahr) bis gestern, neueste zuerst, höchstens 1.000 Tage je Klick. Quelle ist
   dieselbe wie bei „Kurse aktualisieren“; die Anfrage nennt nur Kürzel und Tag. Gespeichert wird mit `service`, Importe und
-  Kurse von Hand gehen vor. Kennt die Quelle 40 Tage hintereinander nicht, endet der Lauf. Ein Kurs unter einem Millionstel Euro
-  wird nicht gespeichert. Depotwerte entstehen daraus nicht.
+  Kurse von Hand gehen vor. Kennt die Quelle 40 Tage hintereinander nicht, endet der Lauf; ältere Tage gelten als offen, nicht als
+  „ohne Kurs“. Der nächste Klick macht dort weiter, wo der Lauf endete (`continue_before`), und fragt dann alle offenen Tage ab,
+  damit Tage ohne Kurs keine älteren verdrängen; gemerkt wird die Stelle nur, solange das Fenster offen ist. Ein Kurs unter einem
+  Millionstel Euro wird nicht gespeichert. Depotwerte entstehen daraus nicht.
+  Der Lauf endet beim Sperren, beim Wechsel des Tresors, bei einer Wiederherstellung und beim Schließen des Fensters
+  (`cancel_price_load`): Es beginnt keine Anfrage mehr, und es wird nichts mehr geschrieben, auch nicht ins Abrufprotokoll. Fertige
+  Blöcke von 40 Tagen bleiben. Geprüft wird vor jeder Anfrage und vor dem Schreiben mit gehaltener Verbindung.
 
 ## Wertverlauf eines Depots (`depot_observations` → `depot_values`, Schritt 28)
 

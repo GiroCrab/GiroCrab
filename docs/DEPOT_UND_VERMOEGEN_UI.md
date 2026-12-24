@@ -66,7 +66,7 @@ gleich anfühlen:
    (`PricePageRange`). Eine kleine Auswahl bietet stattdessen „Maximal (30 Jahre)“ an; sie wird nicht gespeichert. `max` nie:
    Dafür liefert die Seite Monatskurse, die der Import ablehnt), (3) „Aus Zwischenablage einfügen“ (⌘V; gelesen wird sie nur auf diesen Klick oder ⌘V) oder
    „Datei wählen …“, auch ohne Symbol. Bei bekannten Kryptowährungen steht das Symbol fest (`BTC-EUR`), bei anderen bleibt nur Schritt 3. Kryptowährungen
-   haben zusätzlich „Fehlende Kurse nachladen“; ein Satz darunter sagt, was gesendet wird, danach nennt eine Zeile das Ergebnis. Sind Daten eingelesen, weichen die Schritte der Vorschau, „Andere Daten …“ holt sie zurück.
+   haben zusätzlich „Fehlende Kurse nachladen“; ein Satz darunter sagt, was gesendet wird, danach nennt eine Zeile das Ergebnis; bleiben Tage offen, macht der nächste Klick dort weiter. Das Schließen des Fensters beendet das Nachladen, bis dahin geladene Tage bleiben. Sind Daten eingelesen, weichen die Schritte der Vorschau, „Andere Daten …“ holt sie zurück.
    Ein Import ergänzt die importierten Kurse oder ersetzt sie; fallen dabei Tage weg, nennt eine Rückfrage deren Anzahl. Übernommen werden die Daten und die Währung der gezeigten Vorschau (`PriceImportDraft`); sind die wegfallenden Tage inzwischen andere, zeigt sie den neuen Stand, statt zu löschen. Im Privatmodus sind Übernehmen, Speichern und Löschen gesperrt. Beide
    Fenster sind so hoch wie ihr Inhalt und scrollen erst, wenn der Bildschirm nicht reicht (`FittingScrollView`). Positionen, die nicht mehr im
    Bestand sind, aber einen Verlauf haben, stehen eingeklappt unter „Verkaufte Positionen“.

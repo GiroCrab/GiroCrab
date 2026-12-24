@@ -38,7 +38,9 @@ quantity reported earlier stays in the old ones.
    days of the same currency with the stored prices and all of them differ by one clear factor, it can only replace
    the whole imported series, and only when the user says so. Days the file has no price for are then removed; prices
    typed in by the user stay.
-5. **Coins follow the same rules.** Their key is `crypto:<ticker>` instead of an ISIN. On a click, the price window loads the
+5. **Coins follow the same rules.** Their key is `crypto:<ticker>`. Four coins with a confirmed ISIN keep their prices
+   stored under it, so older versions still find them; both keys are read as one series. A ticker that may stand for two
+   things joins nothing. On a click, the price window loads the
    missing daily prices from the source the app already uses for coins (`service`). No new estimated depot values are made from
    them (macOS app; the Linux app still offers the older gap filling). Values estimated earlier stay, marked as „Berechnet“.
 
