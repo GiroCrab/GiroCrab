@@ -1,5 +1,6 @@
 package de.girocrab.app.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,6 +30,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -264,6 +267,8 @@ fun buildOfflineAccountSubmission(
 fun OfflineAccountSheet(
     masked: Boolean,
     saving: Boolean,
+    error: String? = null,
+    onClearError: () -> Unit = {},
     onCreate: (OfflineAccountSubmission) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -315,6 +320,8 @@ fun OfflineAccountSheet(
         )
     }
     val visual = if (masked) PasswordVisualTransformation() else VisualTransformation.None
+    // While the core write is running every draft mutation is blocked, not just submitting again.
+    val editable = !masked && !saving
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -338,19 +345,40 @@ fun OfflineAccountSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            // Der Snackbar der Activity liegt hinter diesem Sheet: ein Kernfehler (z. B. ein
+            // zu langer Name) bleibt hier neben dem erhaltenen Entwurf sichtbar (#3676 review).
+            error?.let { message ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.medium)
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        formatAccountEditError(message, masked),
+                        Modifier.weight(1f),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton(onClick = onClearError) { Text("OK") }
+                }
+            }
             OutlinedTextField(
                 value = if (masked) "••••••" else name,
-                onValueChange = { if (!masked) name = it },
+                onValueChange = { if (editable) name = it },
                 label = { Text("Name") },
                 placeholder = { Text("z. B. ${kind.label}") },
                 singleLine = true,
-                readOnly = masked,
+                readOnly = !editable,
                 visualTransformation = visual,
                 modifier = Modifier.fillMaxWidth(),
             )
             ExposedDropdownMenuBox(
-                expanded = kindMenuOpen && !masked,
-                onExpandedChange = { if (!masked) kindMenuOpen = it },
+                expanded = kindMenuOpen && editable,
+                onExpandedChange = { if (editable) kindMenuOpen = it },
             ) {
                 OutlinedTextField(
                     value = kind.label,
@@ -364,11 +392,12 @@ fun OfflineAccountSheet(
                         .fillMaxWidth(),
                 )
                 ExposedDropdownMenu(
-                    expanded = kindMenuOpen && !masked,
+                    expanded = kindMenuOpen && editable,
                     onDismissRequest = { kindMenuOpen = false },
                 ) {
                     OfflineAccountKindOption.entries.forEach { option ->
                         DropdownMenuItem(
+                            enabled = editable,
                             text = { Text(option.label) },
                             onClick = {
                                 kindName = option.name
@@ -379,8 +408,8 @@ fun OfflineAccountSheet(
                 }
             }
             ExposedDropdownMenuBox(
-                expanded = currencyMenuOpen && !masked,
-                onExpandedChange = { if (!masked) currencyMenuOpen = it },
+                expanded = currencyMenuOpen && editable,
+                onExpandedChange = { if (editable) currencyMenuOpen = it },
             ) {
                 OutlinedTextField(
                     value = formatOfflineCurrencyLabel(currencySelection),
@@ -394,11 +423,12 @@ fun OfflineAccountSheet(
                         .fillMaxWidth(),
                 )
                 ExposedDropdownMenu(
-                    expanded = currencyMenuOpen && !masked,
+                    expanded = currencyMenuOpen && editable,
                     onDismissRequest = { currencyMenuOpen = false },
                 ) {
                     OfflineCurrencies.forEach { code ->
                         DropdownMenuItem(
+                            enabled = editable,
                             text = { Text(formatOfflineCurrencyLabel(code)) },
                             onClick = {
                                 currencySelection = code
@@ -407,6 +437,7 @@ fun OfflineAccountSheet(
                         )
                     }
                     DropdownMenuItem(
+                        enabled = editable,
                         text = { Text(formatOfflineCurrencyLabel(OFFLINE_CURRENCY_OTHER)) },
                         onClick = {
                             currencySelection = OFFLINE_CURRENCY_OTHER
@@ -418,11 +449,11 @@ fun OfflineAccountSheet(
             if (currencySelection == OFFLINE_CURRENCY_OTHER) {
                 OutlinedTextField(
                     value = if (masked) "••••" else customCurrency,
-                    onValueChange = { if (!masked) customCurrency = it },
+                    onValueChange = { if (editable) customCurrency = it },
                     label = { Text("ISO-Code") },
                     placeholder = { Text("z. B. JPY") },
                     singleLine = true,
-                    readOnly = masked,
+                    readOnly = !editable,
                     visualTransformation = visual,
                     isError = !masked && customCurrency.isNotBlank() && resolvedCurrency == null,
                     supportingText = if (!masked && customCurrency.isNotBlank() && resolvedCurrency == null) {
@@ -435,10 +466,10 @@ fun OfflineAccountSheet(
             if (kind == OfflineAccountKindOption.Loan) {
                 OutlinedTextField(
                     value = if (masked) "••••" else loanOriginalText,
-                    onValueChange = { if (!masked) loanOriginalText = it },
+                    onValueChange = { if (editable) loanOriginalText = it },
                     label = { Text("Ursprünglicher Kreditbetrag ($displayCurrency)") },
                     singleLine = true,
-                    readOnly = masked,
+                    readOnly = !editable,
                     visualTransformation = visual,
                     isError = !masked && loanOriginalText.isNotBlank() && parsedLoanOriginal == null,
                     supportingText = if (!masked && loanOriginalText.isNotBlank() && parsedLoanOriginal == null) {
@@ -449,10 +480,10 @@ fun OfflineAccountSheet(
                 )
                 OutlinedTextField(
                     value = if (masked) "••••" else loanRemainingText,
-                    onValueChange = { if (!masked) loanRemainingText = it },
+                    onValueChange = { if (editable) loanRemainingText = it },
                     label = { Text("Restschuld zum Start ($displayCurrency)") },
                     singleLine = true,
-                    readOnly = masked,
+                    readOnly = !editable,
                     visualTransformation = visual,
                     isError = !masked && loanRemainingText.isNotBlank() && parsedLoanRemaining == null,
                     supportingText = if (!masked && loanRemainingText.isNotBlank() && parsedLoanRemaining == null) {
@@ -465,29 +496,29 @@ fun OfflineAccountSheet(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = !openingNegative,
+                        enabled = editable,
                         onClick = {
                             openingNegative = false
                             openingText = stripLeadingAmountSign(openingText, '-', '\u2212')
                         },
-                        enabled = !masked,
                         label = { Text("+ Guthaben") },
                     )
                     FilterChip(
                         selected = openingNegative,
+                        enabled = editable,
                         onClick = {
                             openingNegative = true
                             openingText = stripLeadingAmountSign(openingText, '+')
                         },
-                        enabled = !masked,
                         label = { Text("− Negativ") },
                     )
                 }
                 OutlinedTextField(
                     value = if (masked) "••••" else openingText,
-                    onValueChange = { if (!masked) openingText = it },
+                    onValueChange = { if (editable) openingText = it },
                     label = { Text("Startsaldo ($displayCurrency)") },
                     singleLine = true,
-                    readOnly = masked,
+                    readOnly = !editable,
                     visualTransformation = visual,
                     isError = !masked && openingText.isNotBlank() && parsedOpening == null,
                     supportingText = if (!masked && openingText.isNotBlank() && parsedOpening == null) {
@@ -499,9 +530,9 @@ fun OfflineAccountSheet(
             }
             OutlinedTextField(
                 value = if (masked) "••••••" else note,
-                onValueChange = { if (!masked) note = it },
+                onValueChange = { if (editable) note = it },
                 label = { Text("Notiz (optional)") },
-                readOnly = masked,
+                readOnly = !editable,
                 visualTransformation = visual,
                 minLines = 2,
                 maxLines = 4,

@@ -463,6 +463,12 @@ data class AppUiState(
     val totalBalanceCents get() = data.accounts.filter { it.id in scopedAccountIds }.sumOf { it.balanceCents }
 }
 
+/**
+ * Outcome of one offline account creation attempt, kept in the ViewModel so a composition
+ * recreated by rotation still observes the completion of the submission it restored.
+ */
+data class OfflineAccountCreation(val token: Int, val success: Boolean)
+
 data class BackupUiState(
     val busy: Boolean = false,
     val problem: String? = null,
@@ -561,6 +567,11 @@ class AppViewModel(
     val merge: StateFlow<MergeUiState> = _merge.asStateFlow()
     private val _vaults = MutableStateFlow(VaultManagementState())
     val vaults: StateFlow<VaultManagementState> = _vaults.asStateFlow()
+    // Offline account sheet completion survives Activity recreation: a callback from the old
+    // composition cannot notify the restored sheet, so the current one observes this instead.
+    private val _offlineAccountCreation = MutableStateFlow<OfflineAccountCreation?>(null)
+    val offlineAccountCreation: StateFlow<OfflineAccountCreation?> = _offlineAccountCreation.asStateFlow()
+    private var offlineAccountSubmitToken = 0
 
     private var pendingFileImportBytes: ByteArray? = null
     private var fileImportJob: Job? = null
@@ -851,6 +862,8 @@ class AppViewModel(
             // Der Handwechsel wird gemerkt: die Bankliste des alten Tresors darf nicht stehen bleiben,
             // sonst träfe ein Löschen die Id des anderen Tresors.
             val sameHandle = ownVault === vault
+            // Ein laufender Offline-Konto-Anlagevorgang gehört zur vorherigen Sitzung.
+            cancelOfflineAccountCreation()
             // Eine laufende Händler-Historie gehört zur vorherigen Buchung/Tresor.
             ++merchantHistoryGen
             // 4.8b: dasselbe für das Händler-Logo.
@@ -1442,6 +1455,7 @@ class AppViewModel(
             pendingCollectionExport = null
             closeOwnVault()
             ownSnapshot = null
+            cancelOfflineAccountCreation()
             pendingBackgroundLock = false
             backgroundedAtMs = null
             // Der Zustandsreset leert `selectionKpi`; die Generation muss mitziehen, damit eine
@@ -4538,6 +4552,37 @@ class AppViewModel(
             )
             v.saveManualBooking(coreId(accountId), bookingId?.let(::coreId), setup)
         }
+    }
+
+    /**
+     * Begins one offline account creation attempt. The token invalidates callbacks of earlier
+     * submissions and lets the current composition observe the completion in [offlineAccountCreation].
+     */
+    @MainThread
+    fun beginOfflineAccountCreation(): Int {
+        _offlineAccountCreation.value = null
+        return ++offlineAccountSubmitToken
+    }
+
+    /** Publishes the result only for the still-current submission; failures stay in [AppUiState.error]. */
+    @MainThread
+    fun finishOfflineAccountCreation(token: Int, success: Boolean) {
+        if (token == offlineAccountSubmitToken) {
+            _offlineAccountCreation.value = OfflineAccountCreation(token, success)
+        }
+    }
+
+    /** Invalidates a pending submission when the sheet is dismissed, locked or the vault changes. */
+    @MainThread
+    fun cancelOfflineAccountCreation() {
+        ++offlineAccountSubmitToken
+        _offlineAccountCreation.value = null
+    }
+
+    /** Marks a delivered completion as consumed so it cannot re-trigger in the same composition. */
+    @MainThread
+    fun consumeOfflineAccountCreation(token: Int) {
+        if (_offlineAccountCreation.value?.token == token) _offlineAccountCreation.value = null
     }
 
     /**

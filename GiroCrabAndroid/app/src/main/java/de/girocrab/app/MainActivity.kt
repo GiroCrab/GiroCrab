@@ -413,6 +413,7 @@ fun GiroCrabRoot(
     val fileImport by vm.fileImport.collectAsStateWithLifecycle()
     val merge by vm.merge.collectAsStateWithLifecycle()
     val vaultManagement by vm.vaults.collectAsStateWithLifecycle()
+    val offlineAccountCreation by vm.offlineAccountCreation.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<Booking?>(null) }
     // Die gewählte Buchung kann sich durch einen Kern-Write (Domain, Kategorie …) ändern: lies
     // den aktuellen Stand aus dem Snapshot, statt am alten Objekt zu kleben.
@@ -453,12 +454,9 @@ fun GiroCrabRoot(
     // The sheet's draft is kept in the holder while the lock hides it. Closing it on purpose
     // (cancel or create) must drop that draft; only the temporary lock keeps it.
     var discardOfflineAccountDraft by remember { mutableStateOf(false) }
-    // Captured at submit and invalidated on dismiss or vault switch, so a late write from an
-    // earlier sheet/vault cannot close or discard the current draft.
-    var offlineAccountSubmitGen by remember { mutableStateOf(0) }
     // The holder key follows the own-vault session; a different vault must never restore the
-    // previous vault's draft. It is not saved: on process death the app starts at session 0 again,
-    // so the saveable holder restores the matching key without a false switch.
+    // previous vault's draft. It is deliberately NOT saved: on process death the ViewModel starts
+    // at session 0 again, so the restored holder matches without a false switch wiping the draft.
     var offlineSheetSession by remember { mutableStateOf(state.vaultSession) }
     // Saveable: a process kill in the background must not lose which dialog was open — the
     // user returns from a password safe into the same flow (#2886 report). The dialog CONTENT
@@ -543,11 +541,22 @@ fun GiroCrabRoot(
         val previous = offlineSheetSession
         if (previous != state.vaultSession) {
             offlineAccountStateHolder.removeState("$OFFLINE_ACCOUNT_SHEET_KEY-$previous")
+            offlineAccountStateHolder.removeState("$OFFLINE_ACCOUNT_SHEET_KEY-${state.vaultSession}")
             showNewOfflineAccount = false
             discardOfflineAccountDraft = false
-            offlineAccountSubmitGen++
+            vm.cancelOfflineAccountCreation()
             offlineSheetSession = state.vaultSession
         }
+    }
+    // Creation completion lives in the ViewModel: after Activity recreation the current
+    // composition observes it and closes its restored sheet / drops its saved draft.
+    LaunchedEffect(offlineAccountCreation?.token) {
+        val creation = offlineAccountCreation ?: return@LaunchedEffect
+        if (creation.success && showNewOfflineAccount) {
+            showNewOfflineAccount = false
+            discardOfflineAccountDraft = true
+        }
+        vm.consumeOfflineAccountCreation(creation.token)
     }
     // Runs after the provider has left the composition and saved its state, so the removal
     // cannot be overwritten by that disposal.
@@ -712,8 +721,9 @@ fun GiroCrabRoot(
     // 4 s unseen and clear the error, so only show and clear it when unlocked; the message
     // then appears right after the unlock. While the account editor is open, its own error
     // text stays visible inside the sheet instead of disappearing behind the modal (#3670 review).
-    LaunchedEffect(state.error, locked, editingAccount) {
-        if (locked || editingAccount != null) return@LaunchedEffect
+    // Likewise the offline account sheet shows creation errors in-sheet instead of a snackbar.
+    LaunchedEffect(state.error, locked, editingAccount, showNewOfflineAccount) {
+        if (locked || editingAccount != null || showNewOfflineAccount) return@LaunchedEffect
         val message = state.error ?: return@LaunchedEffect
         // Fehler bleiben stehen, bis man sie schließt: ein Abruf, der beim PIN-Eintrag scheitert,
         // verschwand sonst nach Sekunden — der Nutzer sah „keine Fehlermeldung" (#2848).
@@ -1122,8 +1132,10 @@ fun GiroCrabRoot(
                 OfflineAccountSheet(
                     masked = state.privacyMode,
                     saving = state.saving,
+                    error = state.error,
+                    onClearError = vm::clearError,
                     onCreate = { submission ->
-                        val submitGen = ++offlineAccountSubmitGen
+                        val submitToken = vm.beginOfflineAccountCreation()
                         vm.createOfflineAccount(
                             name = submission.name,
                             coreKind = submission.kind.coreKind,
@@ -1132,15 +1144,12 @@ fun GiroCrabRoot(
                             note = submission.note,
                             loanOriginalCents = submission.loanOriginalCents,
                             onResult = { success ->
-                                if (success && submitGen == offlineAccountSubmitGen) {
-                                    showNewOfflineAccount = false
-                                    discardOfflineAccountDraft = true
-                                }
+                                vm.finishOfflineAccountCreation(submitToken, success)
                             },
                         )
                     },
                     onDismiss = {
-                        offlineAccountSubmitGen++
+                        vm.cancelOfflineAccountCreation()
                         showNewOfflineAccount = false
                         discardOfflineAccountDraft = true
                     },
