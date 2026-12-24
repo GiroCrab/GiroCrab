@@ -219,6 +219,16 @@ fun accountDetailChanges(
     )
 }
 
+/** Felder, die der Nutzer im Konto-Editor wirklich bearbeitet hat. */
+enum class AccountEditField {
+    Name, Owner, Iban, IncludeInTotal, Note, Color, Archived, Kind, OpeningBalance;
+
+    companion object {
+        /** Legacy-Aufrufer ohne Dirty-Tracking behandeln alle Felder als bearbeitet. */
+        val ALL: Set<AccountEditField> = entries.toSet()
+    }
+}
+
 /** Der gesamte Bearbeitungsstand des Kontos, wie ihn das Sheet zurückgibt. */
 data class AccountEditDraft(
     val name: String,
@@ -232,7 +242,50 @@ data class AccountEditDraft(
     val kind: AccountKind,
     /** Nur gültig bei abgeleiteten, nicht archivierten Salden. */
     val openingCents: Long? = null,
+    /**
+     * Nur diese Felder dürfen [saveAccountAll]-Seiteneffekte auslösen. Felder, die der Nutzer
+     * nicht angefasst hat, übernehmen den aktuellen Kernstand statt des eingefrorenen Entwurfs,
+     * damit ein Bank-Sync während des offenen Sheets nicht überschrieben wird (#3670 review).
+     */
+    val editedFields: Set<AccountEditField> = AccountEditField.ALL,
 )
+
+/** Die aus [AccountEditDraft] gegen den aktuellen Kernstand berechneten Schreibänderungen. */
+internal data class AccountSavePlan(
+    val basic: AccountDetailChanges,
+    val more: AccountMoreChanges,
+    val openingChanged: Boolean,
+)
+
+/**
+ * Nur bearbeitete Felder gegen den aktuellen Kernstand vergleichen; unberührte Felder nehmen
+ * dessen Werte an. So bleiben concurrent geladene Werte erhalten, während ein erneuter Save nach
+ * einem teilweise gelungenen Write die noch ausstehenden Felder weiterhin erkennt (#3670 review).
+ */
+internal fun accountSavePlan(current: Account, draft: AccountEditDraft): AccountSavePlan {
+    val edited = draft.editedFields
+    val basic = accountDetailChanges(
+        current,
+        if (AccountEditField.Name in edited) draft.name else current.name,
+        if (AccountEditField.Owner in edited) draft.owner else current.holder,
+        if (AccountEditField.Iban in edited) draft.iban else (current.iban ?: ""),
+        if (AccountEditField.IncludeInTotal in edited) draft.includeInTotal else current.includeInTotal,
+    )
+    val more = accountMoreChanges(
+        current,
+        if (AccountEditField.Note in edited) draft.note else current.note,
+        if (AccountEditField.Color in edited) draft.colorHex else current.colorHex,
+        if (AccountEditField.Archived in edited) draft.archived else current.archived,
+        if (AccountEditField.Kind in edited) draft.kind else current.kind,
+    )
+    return AccountSavePlan(
+        basic = basic,
+        more = more,
+        openingChanged = AccountEditField.OpeningBalance in edited &&
+            current.balanceDerived && !current.archived &&
+            draft.openingCents != current.openingBalanceCents,
+    )
+}
 
 private fun hex(color: Long): String = "#%06X".format(color and 0xFFFFFF)
 

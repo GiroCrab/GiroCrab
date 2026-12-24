@@ -3,6 +3,7 @@ package de.girocrab.app.model
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.annotation.MainThread
 import androidx.core.content.FileProvider
@@ -14,6 +15,7 @@ import de.girocrab.app.security.CoreBuiltinMerchant
 import de.girocrab.app.security.CoreFileImportPreview
 import de.girocrab.app.security.CoreRecurringSeries
 import de.girocrab.app.security.CoreTagTotal
+import de.girocrab.app.security.BatchTransferRequest
 import de.girocrab.app.security.ChallengeKind
 import de.girocrab.app.security.PayeeCheck
 import de.girocrab.app.security.TransferCancel
@@ -26,10 +28,15 @@ import de.girocrab.app.security.TransferTemplate
 import de.girocrab.app.security.TransferUnknown
 import de.girocrab.app.security.StandingOrderAction
 import de.girocrab.app.security.StandingOrderRequest
+import de.girocrab.app.security.CollectionItem
+import de.girocrab.app.security.DebitFile
+import de.girocrab.app.security.DirectDebitRequest
 import de.girocrab.app.security.SyncChallenge
 import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.SyncStep
 import de.girocrab.app.security.SyncSummary
+import de.girocrab.app.ui.screens.BatchTransferDraft
+import de.girocrab.app.ui.screens.CollectionLineDraft
 import de.girocrab.app.ui.screens.MAX_FILE_IMPORT_BYTES
 import de.girocrab.app.ui.screens.SepaTransferDraft
 import de.girocrab.app.ui.screens.StandingOrderDraft
@@ -39,6 +46,7 @@ import de.girocrab.app.ui.screens.resolveInitialImportTarget
 import de.girocrab.app.ui.screens.validateFileImportSize
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.time.LocalDate
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -73,6 +81,9 @@ import kotlinx.coroutines.withContext
 
 enum class VaultState { Locked, Demo, Own }
 
+/** Structured kind of the last [AppUiState.transferDone] line, for state-driven UI cleanup. */
+enum class TransferDoneKind { SingleSuccess }
+
 /**
  * „Automatischer Abruf" eines Zugangs (iOS `AutoSync`): angezeigter Name und gespeicherte Stunde
  * im Tresor (`sync.schedule.<id>`, fehlt = 0 = nur manuell; -1 = nie).
@@ -82,6 +93,9 @@ data class SyncSchedule(
     val displayName: String,
     val stored: Int,
 )
+
+/** How far a direct-debit run with several `pain.008` files has got (`done` files are through). */
+data class DebitProgress(val done: Int, val total: Int)
 
 /**
  * 4.8a: Händler-Historie zur offenen Buchung (`merchant_history`). [bookingId] und [merchantKey]
@@ -338,6 +352,50 @@ data class AppUiState(
     val transferIsStanding: Boolean = false,
     /** Saved transfer templates (`list_transfer_templates`), loaded when the form opens. */
     val transferTemplates: List<TransferTemplate> = emptyList(),
+    /** Structured kind of [transferDone], so the UI does not match on message wording. */
+    val transferDoneKind: TransferDoneKind? = null,
+
+    /** Direct-debit collection sheet open (`CollectionSheet` in iOS). */
+    val collectionOpen: Boolean = false,
+    /** The creditor account the collection sheet works on (`Account.id`). */
+    val collectionAccountId: String? = null,
+    /** `pain.008` files the core built for the current collection draft (`build_collection_files`). */
+    val collectionFiles: List<DebitFile> = emptyList(),
+    /** Due date (`YYYY-MM-DD`) the current files were built for; null while editing lines. */
+    val collectionDue: String? = null,
+    /** Creditor id of [collectionAccountId] as the vault stores it; null = not read yet. */
+    val creditorId: String? = null,
+    /** Message shown inside the collection sheet — a core refusal stays there, not in a snackbar. */
+    val collectionError: String? = null,
+    /** A core roundtrip of the collection sheet (build files, mark collected) runs. */
+    val collectionBusy: Boolean = false,
+    /** While files are submitted one after the other: done and total files. */
+    val debitProgress: DebitProgress? = null,
+    /**
+     * The batch-transfer sheet's draft, kept in ViewModel memory only. It is deliberately never
+     * written to saved state: recipient names, IBANs, amounts and purposes must not live in the
+     * plaintext process-death bundle outside the encrypted vault. Recreating the ViewModel after
+     * process death therefore starts a fresh sheet, the intentional privacy tradeoff that
+     * supersedes retaining the draft across process death (round-4 findings 1254/1274).
+     */
+    val batchDraft: BatchTransferDraft? = null,
+    /**
+     * The lines the user edited in the open collection sheet, kept in ViewModel memory (not saved
+     * state). A failed submission or a recreated composition returns to the entered amounts,
+     * purposes and inclusion choices instead of mandate defaults, without putting payment data
+     * into saved state.
+     */
+    val collectionLines: List<CollectionLineDraft>? = null,
+    /** Due date chosen in the open collection sheet; ViewModel memory only, like [collectionLines]. */
+    val collectionDraftDue: LocalDate? = null,
+    /**
+     * Accounts whose collection submission ended with an unknown bank outcome. Their sheet must
+     * not fall back to the selected default lines or build/submit again until the user confirms
+     * checking the bank; clearing [collectionLines] alone would show [CollectionSheet]'s defaults.
+     * Memory only and cleared by an explicit confirmation, a lock or a replacement with a
+     * different vault; a temporary demo visit keeps the markers for the retained vault session.
+     */
+    val collectionUncertainAccountIds: Set<String> = emptySet(),
 ) {
     val demoActive get() = vaultState == VaultState.Demo
     val isUnlocked get() = vaultState != VaultState.Locked
@@ -428,6 +486,16 @@ class AppViewModel(
     @Volatile private var activeExportToken: Int = 0
     /** Zählt Tresorlisten- und -aktionen; ein später Abschluss darf keinen neueren Stand überschreiben. */
     @Volatile private var vaultMgmtGen: Int = 0
+    // Same for the built collection file behind the SAF picker: a recreated activity still resolves it.
+    private var pendingCollectionExport: DebitFile? = null
+    /**
+     * Shared invalidation for slow SAF exports (privacy changes, locking, vault/mode changes).
+     * Starting another export does not bump this, so separate exports do not cancel each other.
+     */
+    private var collectionExportGeneration = 0
+    /** Independent per-export tokens; an export stays allowed while its own token is active. */
+    private val activeCollectionExportTokens = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+    private val collectionExportTokenSeq = java.util.concurrent.atomic.AtomicInteger(0)
     private var awaitingRestoreDocument = false
     private var pendingRestoreFile: File? = null
 
@@ -637,12 +705,17 @@ class AppViewModel(
                 // Nur ein echter Tresorwechsel beginnt eine neue Tresor-Sitzung; ein erneutes
                 // Vorzeigen desselben Handles (z. B. nach showDemo) behält die gemerkten Zugänge.
                 autoSyncAttemptedThisSession.clear()
+                ++collectionExportGeneration
+                pendingCollectionExport = null
                 retireSync()
                 ++templateGeneration
+                retireTransfer()
                 closeOwnVault()
             }
+            documentFilter = DocumentFilter()
             ownVault = vault
             ownSnapshot = snapshot
+            ++collectionGen
             // Bankzugänge führt der Kern in einer eigenen Tabelle; sie kommen nicht mit dem Snapshot.
             if (vault != null) reloadBankConnections(vault)
             // Die Einstellungen liegen ebenfalls im Tresor (#1430) und werden frisch gelesen.
@@ -685,8 +758,19 @@ class AppViewModel(
                     merchantHistory = null,
                     splitShownCents = null,
                     categorySuggestions = emptyMap(),
+                    // Das Lastschriftformular gehört zum Tresor: ein Wechsel/Kaltstart schließt es.
+                    collectionOpen = false, collectionAccountId = null, collectionFiles = emptyList(),
+                    collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
+                    debitProgress = null, batchDraft = null, collectionLines = null,
+                    collectionDraftDue = null,
+                    // Ein kurzer Demo-Besuch behält die gemerkten Konten desselben Tresors; nur die
+                    // Bestätigung im Online-Banking oder ein anderer Tresor darf sie löschen.
+                    collectionUncertainAccountIds = if (sameHandle || uncertainMarksAfterLock) {
+                        it.collectionUncertainAccountIds
+                    } else emptySet(),
                 )
             }
+            uncertainMarksAfterLock = false
             // Die Übernahme leert die KPI-Auswahl; eine Antwort des alten Laufs darf sie danach
             // nicht wieder füllen (auch wenn derselbe Handle erneut adoptiert wird).
             ++selectionKpiGen
@@ -974,6 +1058,16 @@ class AppViewModel(
     }
 
     fun showDemo() {
+        val state = _state.value
+        // A payment owns a bank session and possibly a TAN challenge; entering the demo must not
+        // hide it while its in-flight begin could still leave `transferBusy` behind. Refuse before
+        // touching any state, and let [loadDemo] retire a race that started after this check.
+        if (state.transferBusy || activeTransfer != null || debitRun != null) {
+            _state.update {
+                it.copy(error = "Während einer laufenden Zahlung lässt sich der Demo-Tresor nicht öffnen.")
+            }
+            return
+        }
         autoSyncStop()
         demoLoad = viewModelScope.launch { loadDemo(onlyWhileNoRealData = false) }
     }
@@ -1007,6 +1101,14 @@ class AppViewModel(
                     recurringPendingToken = null
                     recurringPendingTarget = null
                 }
+                ++collectionGen
+                ++collectionExportGeneration
+                pendingCollectionExport = null
+                // A mode switch to demo ends the lock/unlock window of the same own vault.
+                uncertainMarksAfterLock = false
+                // A payment session belongs to the own vault: cancel its driver, close the
+                // session and make late answers stale before the mode changes to Demo.
+                retireTransfer()
             }
             val demoSuggestions = if (discard) emptyMap() else computeDemoCategorySuggestions(demo.bookings)
             _state.update {
@@ -1046,6 +1148,15 @@ class AppViewModel(
                     categorySuggestions = demoSuggestions,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                     selectedBookingIds = emptySet(),
+                    transferBusy = false, transferChallenge = null, transferPayee = null,
+                    transferInstantDeclined = null, transferUnknown = null,
+                    transferCancelNotice = null, transferSentNotBooked = null, transferDone = null, transferDoneKind = null,
+                    collectionOpen = false, collectionAccountId = null, collectionFiles = emptyList(),
+                    collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
+                    debitProgress = null, batchDraft = null, collectionLines = null,
+                    collectionDraftDue = null,
+                    // `collectionUncertainAccountIds` bleibt auch im Demo-Modus erhalten, damit
+                    // showOwnVault() denselben Tresor nicht ohne Bestätigung wieder freigibt.
                 )
             }
             if (!discard) {
@@ -1148,6 +1259,8 @@ class AppViewModel(
             // In-flight template reads/writes belong to the vault being closed; the full state
             // reset below also clears `transferTemplates` (recipient names and IBANs).
             ++templateGeneration
+            ++collectionExportGeneration
+            pendingCollectionExport = null
             closeOwnVault()
             ownSnapshot = null
             pendingBackgroundLock = false
@@ -1157,7 +1270,17 @@ class AppViewModel(
             ++selectionKpiGen
             // Die Build-Eigenschaft hängt nicht am Tresor: gesperrt bleibt der Status, sonst
             // zeigen Einstellungen und Bank-Dialog nach dem Sperren eine falsche Warnung.
-            _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData, fintsBuiltinAvailable = it.fintsBuiltinAvailable, selectedBookingIds = emptySet()) }
+            val uncertainIds = _state.value.collectionUncertainAccountIds
+            uncertainMarksAfterLock = uncertainIds.isNotEmpty()
+            _state.update {
+                AppUiState(
+                    privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData,
+                    fintsBuiltinAvailable = it.fintsBuiltinAvailable, selectedBookingIds = emptySet(),
+                    // Only an explicit bank-check confirmation clears an uncertain collection;
+                    // lock/unlock of the same vault must not bypass that guard.
+                    collectionUncertainAccountIds = uncertainIds,
+                )
+            }
         }
     }
 
@@ -1595,6 +1718,173 @@ class AppViewModel(
         }
     }
 
+    /** Remembers the built file while the SAF picker is open, so a recreated activity can export it. */
+    @MainThread
+    fun prepareCollectionExport(file: DebitFile): Boolean {
+        if (file !in _state.value.collectionFiles) {
+            _state.update { it.copy(collectionError = "Die Datei lässt sich nicht exportieren.") }
+            return false
+        }
+        pendingCollectionExport = file
+        return true
+    }
+
+    /** Consumes the file remembered by [prepareCollectionExport] (the picker result arrives later). */
+    @MainThread
+    fun takePendingCollectionExport(): DebitFile? {
+        val file = pendingCollectionExport
+        pendingCollectionExport = null
+        return file
+    }
+
+    /**
+     * Removes a destination created by the SAF picker; documents providers may expose deletion
+     * either way. Returns whether the destination was actually removed, so the caller can warn
+     * about a possible partial file when cleanup failed.
+     */
+    private fun deleteCollectionExportDestination(app: Context, target: Uri): Boolean {
+        val deleted = runCatching { DocumentsContract.deleteDocument(app.contentResolver, target) }.getOrDefault(false)
+        return deleted || runCatching { app.contentResolver.delete(target, null, null) > 0 }.getOrDefault(false)
+    }
+
+    /** Names a possible partial file when a failed export could not remove its destination. */
+    private fun collectionExportCleanupWarning(target: Uri, removed: Boolean): String =
+        if (removed) "" else " Die Zieldatei (${target.lastPathSegment ?: "Ziel"}) konnte nicht " +
+            "entfernt werden; es bleibt möglicherweise eine unvollständige Datei zurück."
+
+    private class CollectionExportAborted : Exception()
+
+    /** Writes one built `pain.008` file to the document the user picked from the sheet. */
+    @MainThread
+    fun finishCollectionExport(uri: Uri?, app: Context, file: DebitFile?): Job? {
+        val exportFile = file ?: run {
+            // After process death while the picker was open the pending file lives only in ViewModel
+            // memory; still delete the SAF destination so no empty file is left behind.
+            return if (uri != null) viewModelScope.launch(ioDispatcher) {
+                deleteCollectionExportDestination(app, uri)
+            } else null
+        }
+        val target = uri ?: return null
+        val vault = ownVault
+        val exportAccountId = _state.value.collectionAccountId
+        fun startAllowed(): Boolean {
+            val state = _state.value
+            return !state.privacyMode && state.vaultState == VaultState.Own &&
+                exportFile in state.collectionFiles
+        }
+        if (vault == null || !startAllowed()) {
+            // The file may have left the collection (closed sheet / edit lines) while the picker
+            // was open: do not leave the empty destination behind. Provider IPC belongs on IO.
+            return viewModelScope.launch(ioDispatcher) {
+                val removed = deleteCollectionExportDestination(app, target)
+                // A lock, privacy switch or vault change while the picker was open must not
+                // post this error into the fresh state (same guard as reportFailure).
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
+                val message = "Die Datei lässt sich nicht exportieren." +
+                    collectionExportCleanupWarning(target, removed)
+                _state.update { state ->
+                    val sameSheet = state.collectionOpen && state.collectionAccountId == exportAccountId
+                    state.copy(
+                        collectionError = if (sameSheet) message else state.collectionError,
+                        error = if (sameSheet) state.error else message,
+                    )
+                }
+            }
+        }
+        val token = collectionExportTokenSeq.incrementAndGet()
+        val invalidationEpoch = collectionExportGeneration
+        activeCollectionExportTokens.add(token)
+        // Validity combines this export's own token with the shared invalidation for privacy
+        // changes, locking and vault changes; starting another export must not cancel this one.
+        // The collection file list still invalidates an export when the sheet leaves that file.
+        fun exportAllowed(): Boolean {
+            val state = _state.value
+            return !cleared && activeCollectionExportTokens.contains(token) &&
+                invalidationEpoch == collectionExportGeneration && ownVault === vault &&
+                state.vaultState == VaultState.Own && !state.privacyMode &&
+                exportFile in state.collectionFiles
+        }
+        fun reportFailure(message: String, destinationRemoved: Boolean = true) {
+            if (cleared || ownVault !== vault) return
+            val state = _state.value
+            if (state.vaultState != VaultState.Own) return
+            val text = message + collectionExportCleanupWarning(target, destinationRemoved)
+            _state.update {
+                val sameSheet = it.collectionOpen && it.collectionAccountId == exportAccountId
+                it.copy(
+                    collectionError = if (sameSheet) text else it.collectionError,
+                    // Keep the explanation visible even after the sheet closed or switched to
+                    // its lines; the global error survives that transition and is shown as snackbar.
+                    error = text,
+                    notice = null,
+                )
+            }
+        }
+        return viewModelScope.launch {
+            var aborted = false
+            var destinationRemoved = true
+            try {
+                val problem = withContext(ioDispatcher) {
+                    try {
+                        // A lock, privacy switch or vault change during a slow SAF provider must
+                        // stop the write itself, not just suppress the success notice afterwards.
+                        if (!exportAllowed()) throw CollectionExportAborted()
+                        app.contentResolver.openOutputStream(target)?.use { output ->
+                            val bytes = exportFile.xml.toByteArray(Charsets.UTF_8)
+                            var offset = 0
+                            while (offset < bytes.size) {
+                                if (!exportAllowed()) throw CollectionExportAborted()
+                                val count = minOf(4096, bytes.size - offset)
+                                output.write(bytes, offset, count)
+                                offset += count
+                            }
+                            if (!exportAllowed()) throw CollectionExportAborted()
+                        } ?: error("Zieldatei lässt sich nicht öffnen")
+                        null
+                    } catch (_: CollectionExportAborted) {
+                        aborted = true
+                        // The destination can hold a truncated file after the last chunk.
+                        destinationRemoved = deleteCollectionExportDestination(app, target)
+                        null
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        deleteCollectionExportDestination(app, target)
+                        throw e
+                    } catch (e: Exception) {
+                        destinationRemoved = deleteCollectionExportDestination(app, target)
+                        "Datei konnte nicht gespeichert werden (${e.javaClass.simpleName}: ${e.message})."
+                    }
+                }
+                if (aborted) {
+                    reportFailure("Export unterbrochen — die Datei wurde nicht gespeichert.", destinationRemoved)
+                    return@launch
+                }
+                if (problem != null) {
+                    reportFailure(problem, destinationRemoved)
+                    return@launch
+                }
+                // The vault may have been locked or privacy mode enabled while the document
+                // provider was writing; a stale completion must not post into the fresh state.
+                // The complete file is left in place.
+                if (!exportAllowed()) return@launch
+                _state.update { state ->
+                    val sameSheet = state.collectionOpen && state.collectionAccountId == exportAccountId
+                    state.copy(
+                        collectionError = if (sameSheet) null else state.collectionError,
+                        notice = "Datei gespeichert: ${exportFile.fileName}",
+                    )
+                }
+            } finally {
+                activeCollectionExportTokens.remove(token)
+            }
+        }
+    }
+
+    @MainThread
+    fun collectionExportPickerUnavailable() {
+        pendingCollectionExport = null
+        _state.update { it.copy(collectionError = "Die Dateiauswahl ist nicht verfügbar.") }
+    }
+
     @MainThread
     fun stageBackupRestore(uri: Uri?, app: Context): Job? {
         if (!awaitingRestoreDocument) {
@@ -1997,6 +2287,7 @@ class AppViewModel(
         autoSyncStop()
         pendingExportPassword = null
         pendingExportVault = null
+        pendingCollectionExport = null
         pendingRestoreFile?.delete()
         pendingRestoreFile = null
         retireTransfer()
@@ -2012,12 +2303,25 @@ class AppViewModel(
     // ---- Selection / search / filters ----
 
     fun togglePrivacy() {
+        ++collectionExportGeneration
         val next = !_state.value.privacyMode
         // Ein noch nicht angezeigter Hinweis könnte Buchungsdetails enthalten: beim Einschalten
         // des Datenschutzmodus darf er nicht nachträglich im Snackbar erscheinen.
         _state.update { it.copy(privacyMode = next, notice = if (next) null else it.notice) }
         // Datenschutzmodus an: bereits entschlüsselte Vorschauen verlassen den Cache.
         if (next) synchronized(recipientLock) { clearPreviewFilesLocked() }
+        if (next) {
+            // A payment waiting for TAN must not finish at the bank while privacy mode is on.
+            val wasPaying = _state.value.transferBusy || activeTransfer != null
+            retireTransfer()
+            _state.update {
+                it.copy(
+                    transferBusy = false, transferChallenge = null, transferPayee = null,
+                    error = if (wasPaying) "Im Datenschutzmodus lassen sich keine Zahlungen senden."
+                    else it.error,
+                )
+            }
+        }
     }
 
     fun setSearch(text: String) {
@@ -3077,9 +3381,14 @@ class AppViewModel(
         what: String,
         vault: OwnVault,
         reloadOnFailedWrite: Boolean = false,
+        blockInPrivacy: Boolean = false,
         write: (OwnVault) -> Unit,
     ): WriteOutcome =
         writeLock.withLock {
+            if (blockInPrivacy && _state.value.privacyMode) {
+                _state.update { it.copy(error = "Im Datenschutzmodus lassen sich keine Zahlungen ändern.") }
+                return@withLock WriteOutcome.Failed
+            }
             // Same rule as runBankWrite: the reload behind a write keeps an undismissed error
             // (#2862 review) — only a newer error or the close button removes it.
             _state.update { it.copy(saving = true) }
@@ -3312,19 +3621,23 @@ class AppViewModel(
 
     /** Ein Sheet, ein Schreibvorgang: alle geänderten Felder in einem queued Write. */
     fun saveAccountAll(account: Account, draft: AccountEditDraft) {
-        val basic = accountDetailChanges(
-            account, draft.name, draft.owner, draft.iban, draft.includeInTotal,
-        )
-        val more = accountMoreChanges(
-            account, draft.note, draft.colorHex, draft.archived, draft.kind,
-        )
+        // Vergleichsbasis ist der aktuelle Kernstand, nicht das beim Öffnen des Sheets
+        // eingefrorene Konto: nach einem teilweise gelungenen Write hat `reloadOnFailedWrite`
+        // einzelne Felder bereits übernommen, während der Entwurf im Sheet erhalten bleibt.
+        // Sonst ließe ein erneuter Save den geänderten Setter aus und schlösse das Sheet mit
+        // veraltetem Kernstand (#3670 review).
+        val current = _state.value.data.accounts.firstOrNull { it.id == account.id } ?: account
+        // Nur Felder schreiben, die der Nutzer im Sheet tatsächlich bearbeitet hat: ein während
+        // des offenen Sheets nachgeladener Inhaber (Bank-Sync) darf durch einen unveränderten
+        // Entwurf nicht gelöscht werden. Unberührte Felder vergleichen gegen `current`, damit ein
+        // erneuter Save nach einem teilweise gelungenen Write die offenen Felder erkennt
+        // (#3670 review).
+        val (basic, more, openingChanged) = accountSavePlan(current, draft)
         val ibanChange = basic.iban
         if (ibanChange != null && ibanChange.isNotBlank() && !isValidIban(ibanChange)) {
             _state.update { it.copy(error = "Die IBAN ist ungültig.") }
             return
         }
-        val openingChanged = account.balanceDerived && !account.archived &&
-            draft.openingCents != account.openingBalanceCents
         writeThrough(
             "Kontodaten speichern",
             local = { d ->
@@ -3366,7 +3679,7 @@ class AppViewModel(
                 v.setAccountOpeningBalance(
                     id,
                     draft.openingCents,
-                    if (draft.openingCents == null) "" else account.openingBalanceDate,
+                    if (draft.openingCents == null) "" else current.openingBalanceDate,
                 )
             }
             // Archivieren fällt in iOS zuletzt: es lädt danach alles neu.
@@ -3556,6 +3869,33 @@ class AppViewModel(
 
     /** True while the open run belongs to `beginStandingOrder` (same TAN rail, other wording). */
     private var activeTransferIsStanding = false
+    /** Which payment flow owns [activeTransfer]; decides the ending text and the reload. */
+    private enum class ActiveTransferKind { Single, Batch, Debit }
+
+    private var activeTransferKind = ActiveTransferKind.Single
+
+    /** One collection run: remaining files, the items they were built from and the PIN in memory only. */
+    private class PendingDebitRun(
+        val accountId: Long,
+        val items: List<CollectionItem>,
+        val due: String,
+        var remaining: List<DebitFile>,
+        val total: Int,
+        val batchBooking: Boolean,
+        val b2bConfirmed: Boolean,
+        val pin: String,
+    )
+
+    private var debitRun: PendingDebitRun? = null
+
+    /** Invalidates collection reads/builds when the sheet closes, the account or the vault changes. */
+    private var collectionGen = 0
+
+    /** Der letzte Datei-Build; die Tests warten darauf wie auf [lastTransfer]. */
+    var lastCollectionBuild: Job? = null
+
+    /** The items the current files were built from (what `submitCollection` sends). */
+    private var builtCollection: Pair<List<CollectionItem>, String>? = null
 
     /**
      * Counts up on every start, on a lock and on teardown. A late answer of an older run therefore
@@ -3565,6 +3905,12 @@ class AppViewModel(
 
     /** Counts up on every template read/write and vault change; older template answers are dropped. */
     private var templateGeneration = 0
+    /**
+     * Uncertain debit markers survive a lock/unlock of the same vault; the fresh handle handed back
+     * by unlock is not the same instance, so keep the markers for the next adoption only (cleared
+     * when demo or another vault is adopted).
+     */
+    private var uncertainMarksAfterLock = false
 
     /** Der laufende Überweisungslauf; die Tests warten darauf wie auf [lastWrite]. */
     var lastTransfer: Job? = null
@@ -3800,7 +4146,7 @@ class AppViewModel(
                 pendingRun?.let { runCatching { it.close() } }
                 throw e
             } catch (e: Exception) {
-                if (generation == transferGeneration) failTransfer(e)
+                if (generation == transferGeneration) failTransfer(e, generation)
             }
         }
     }
@@ -3820,6 +4166,7 @@ class AppViewModel(
                     transferDone = "Demo-Tresor: Überweisung nur vorgemerkt — es wurde nichts gesendet.",
                     transferDoneSeq = it.transferDoneSeq + 1,
                     transferDoneIsStanding = false,
+                    transferDoneKind = TransferDoneKind.SingleSuccess,
                 )
             }
             return
@@ -3853,6 +4200,7 @@ class AppViewModel(
                 error = null,
                 transferDone = null,
                 transferDoneIsStanding = false,
+                transferDoneKind = null,
                 transferChallenge = null,
                 transferPayee = null,
                 transferInstantDeclined = null,
@@ -3862,9 +4210,24 @@ class AppViewModel(
             )
         }
         val generation = ++transferGeneration
+        activeTransferKind = ActiveTransferKind.Single
         lastTransfer = viewModelScope.launch {
+            var pendingRun: TransferRun? = null
             try {
-                val run = withContext(Dispatchers.IO) { vault.beginTransfer(request, pin, demo = false) }
+                if (paymentStale(vault, generation)) {
+                    abortStaleStart(vault, generation, "Überweisung")
+                    return@launch
+                }
+                val run = withContext(Dispatchers.IO) {
+                    vault.beginTransfer(request, pin, demo = false).also { pendingRun = it }
+                }
+                if (paymentStale(vault, generation)) {
+                    pendingRun = null
+                    runCatching { run.close() }
+                    abortStaleStart(vault, generation, "Überweisung")
+                    return@launch
+                }
+                pendingRun = null
                 activeTransfer = run
                 // The earlier "cancel not confirmed" notice only ends when this run really began: a
                 // refused start leaves it standing (#2311 review).
@@ -3879,9 +4242,10 @@ class AppViewModel(
                 // reload publication below stay on Main so they cannot race vault adoption.
                 driveTransfer(run, withContext(Dispatchers.IO) { run.start() }, vault, generation)
             } catch (e: kotlinx.coroutines.CancellationException) {
+                pendingRun?.let { runCatching { it.close() } }
                 throw e
             } catch (e: Exception) {
-                if (generation == transferGeneration) failTransfer(e)
+                if (generation == transferGeneration) failTransfer(e, generation)
             }
         }
     }
@@ -3898,7 +4262,7 @@ class AppViewModel(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (generation == transferGeneration) failTransfer(e)
+                if (generation == transferGeneration) failTransfer(e, generation)
             }
         }
     }
@@ -3914,7 +4278,7 @@ class AppViewModel(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (generation == transferGeneration) failTransfer(e)
+                if (generation == transferGeneration) failTransfer(e, generation)
             }
         }
     }
@@ -3925,6 +4289,7 @@ class AppViewModel(
      */
     fun cancelTransfer() {
         val run = activeTransfer ?: return
+        val kind = activeTransferKind
         _state.update { it.copy(transferBusy = true) }
         val generation = transferGeneration
         lastTransfer = viewModelScope.launch {
@@ -3932,22 +4297,30 @@ class AppViewModel(
                 when (val outcome = withContext(Dispatchers.IO) { run.cancel() }) {
                     is TransferCancel.Cancelled -> {
                         val standing = activeTransferIsStanding || _state.value.transferIsStanding
-                        closeTransfer()
-                        _state.update {
-                            it.copy(
-                                transferBusy = false,
-                                transferChallenge = null,
-                                transferPayee = null,
-                                transferCancelNotice = null,
-                                transferIsStanding = false,
-                                transferDone = if (standing) {
-                                    "Dauerauftrag abgebrochen — es wurde nichts gesendet."
-                                } else {
-                                    "Überweisung abgebrochen — es wurde nichts gesendet."
-                                },
-                                transferDoneSeq = it.transferDoneSeq + 1,
-                                transferDoneIsStanding = standing,
-                            )
+                        if (kind == ActiveTransferKind.Debit) {
+                            abortDebitRun(ownVault, generation)
+                        } else {
+                            closeTransfer()
+                            activeTransferKind = ActiveTransferKind.Single
+                            _state.update {
+                                it.copy(
+                                    transferBusy = false,
+                                    transferChallenge = null,
+                                    transferPayee = null,
+                                    transferCancelNotice = null,
+                                    transferIsStanding = false,
+                                    // A cancelled batch is done: the sheet starts fresh next time.
+                                    batchDraft = if (kind == ActiveTransferKind.Batch) null else it.batchDraft,
+                                    transferDone = when {
+                                        kind == ActiveTransferKind.Batch -> "Sammelüberweisung abgebrochen — es wurde nichts gesendet."
+                                        standing -> "Dauerauftrag abgebrochen — es wurde nichts gesendet."
+                                        else -> "Überweisung abgebrochen — es wurde nichts gesendet."
+                                    },
+                                    transferDoneSeq = it.transferDoneSeq + 1,
+                                    transferDoneIsStanding = standing,
+                                    transferDoneKind = null,
+                                )
+                            }
                         }
                     }
                     else -> _state.update {
@@ -3957,7 +4330,7 @@ class AppViewModel(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (generation == transferGeneration) failTransfer(e)
+                if (generation == transferGeneration) failTransfer(e, generation)
             }
         }
     }
@@ -3974,6 +4347,7 @@ class AppViewModel(
             transferDone = null,
             transferDoneIsStanding = false,
             transferIsStanding = false,
+            transferDoneKind = null,
         )
     }
 
@@ -3982,11 +4356,12 @@ class AppViewModel(
      * (push approval, longer downloads) wait for the bank instead of asking the user to do anything.
      */
     private suspend fun driveTransfer(
-        run: TransferRun,
+        initialRun: TransferRun,
         first: TransferStep,
         vault: OwnVault?,
         generation: Int,
     ) {
+        var run = initialRun
         var step = first
         while (true) {
             // The vault was locked or the ViewModel torn down meanwhile: this run belongs to nobody
@@ -4008,11 +4383,27 @@ class AppViewModel(
                     }
                     return
                 }
-                is TransferStep.Finished -> {
-                    finishTransfer(current.outcome, vault)
-                    return
+                is TransferStep.Finished -> when (activeTransferKind) {
+                    ActiveTransferKind.Debit -> {
+                        val next = finishDebitGroup(current.outcome, vault, generation) ?: return
+                        run = next.first
+                        step = next.second
+                    }
+                    ActiveTransferKind.Batch -> {
+                        finishBatchTransfer(current.outcome, vault)
+                        return
+                    }
+                    ActiveTransferKind.Single -> {
+                        finishTransfer(current.outcome, vault)
+                        return
+                    }
                 }
                 is TransferStep.InstantDeclined -> {
+                    if (activeTransferKind == ActiveTransferKind.Debit) {
+                        // Nothing was sent for this file either: clear the run and its progress.
+                        abortDebitRun(vault, generation)
+                        return
+                    }
                     // Nothing was sent: the draft stays, the form can offer a normal transfer.
                     closeTransfer()
                     _state.update {
@@ -4027,13 +4418,23 @@ class AppViewModel(
                 }
                 is TransferStep.OutcomeUnknown -> {
                     val standing = activeTransferIsStanding || _state.value.transferIsStanding
+                    if (activeTransferKind == ActiveTransferKind.Debit) {
+                        debitOutcomeUnknown(current.reason, current.endToEndId, vault)
+                        return
+                    }
+                    // A batch the bank may have accepted must not keep its rows in memory: a
+                    // reopened sheet plus a fresh begin would create new end-to-end ids and could
+                    // send the same payments again. Failures that confirm nothing was sent keep it.
+                    val wasBatch = activeTransferKind == ActiveTransferKind.Batch
                     closeTransfer()
+                    activeTransferKind = ActiveTransferKind.Single
                     _state.update {
                         it.copy(
                             transferBusy = false,
                             transferChallenge = null,
                             transferUnknown = TransferUnknown(current.reason, current.endToEndId),
                             transferIsStanding = standing,
+                            batchDraft = if (wasBatch) null else it.batchDraft,
                         )
                     }
                     // The core stored a booking marked "Status unklar" unless that write failed too.
@@ -4067,6 +4468,7 @@ class AppViewModel(
     private suspend fun finishTransfer(outcome: TransferOutcome, vault: OwnVault?) {
         val standing = activeTransferIsStanding || _state.value.transferIsStanding
         closeTransfer()
+        activeTransferKind = ActiveTransferKind.Single
         val booked = outcome.recordError == null
         _state.update {
             it.copy(
@@ -4084,6 +4486,7 @@ class AppViewModel(
                 },
                 transferDoneSeq = it.transferDoneSeq + (if (booked) 1 else 0),
                 transferDoneIsStanding = standing && booked,
+                transferDoneKind = if (booked) TransferDoneKind.SingleSuccess else null,
                 // The order went out but storing it failed: no booking exists, and it must not be sent
                 // again — the core says so in `record_error`. Own field, because the reload below
                 // clears `error` (#2311 review).
@@ -4095,17 +4498,32 @@ class AppViewModel(
         }
     }
 
-    private fun failTransfer(e: Throwable) {
+    private suspend fun failTransfer(e: Throwable, generation: Int) {
         val standing = activeTransferIsStanding || _state.value.transferIsStanding
-        closeTransfer()
-        _state.update {
-            it.copy(
-                transferBusy = false,
-                transferChallenge = null,
-                transferPayee = null,
-                transferIsStanding = false,
-                error = errorText(if (standing) "Dauerauftrag" else "Überweisung", e),
-            )
+        when (activeTransferKind) {
+            ActiveTransferKind.Debit -> failDebitRun(e, ownVault, generation)
+            ActiveTransferKind.Batch -> {
+                closeTransfer()
+                activeTransferKind = ActiveTransferKind.Single
+                _state.update {
+                    it.copy(
+                        transferBusy = false, transferChallenge = null, transferPayee = null,
+                        error = errorText("Sammelüberweisung", e),
+                    )
+                }
+            }
+            ActiveTransferKind.Single -> {
+                closeTransfer()
+                _state.update {
+                    it.copy(
+                        transferBusy = false,
+                        transferChallenge = null,
+                        transferPayee = null,
+                        transferIsStanding = false,
+                        error = errorText(if (standing) "Dauerauftrag" else "Überweisung", e),
+                    )
+                }
+            }
         }
     }
 
@@ -4124,7 +4542,845 @@ class AppViewModel(
         transferGeneration++
         lastTransfer?.cancel()
         lastTransfer = null
+        debitRun = null
+        activeTransferKind = ActiveTransferKind.Single
+        synchronized(recipientLock) {
+            builtCollection = null
+            collectionGen++
+        }
         closeTransfer()
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Sammelüberweisung (#240) und Lastschrifteinzug (#143) — shared TAN rail, core validates.
+    // ---------------------------------------------------------------------------------------
+
+    /** A session may only begin/continue while the same vault is open and privacy mode is off. */
+    private fun paymentStale(vault: OwnVault, generation: Int): Boolean =
+        generation != transferGeneration || cleared || ownVault !== vault ||
+            _state.value.vaultState != VaultState.Own || _state.value.privacyMode
+
+    private fun paymentMessage(e: Throwable, fallback: String): String =
+        e.message?.takeIf { it.isNotBlank() } ?: fallback
+
+    private fun collectionUncertainMessage(): String =
+        "Der vorige Einzug ist beim Abgleich mit der Bank noch ungeklärt. Bitte im Online-Banking " +
+            "prüfen und erst danach neu vorbereiten."
+
+    /**
+     * Keeps the batch sheet's draft in ViewModel memory only. It is deliberately never written to
+     * saved state, so payment data cannot outlive the process in the plaintext bundle.
+     */
+    fun updateBatchDraft(draft: BatchTransferDraft) = _state.update { it.copy(batchDraft = draft) }
+
+    /** Drops the batch draft when the user dismisses the sheet without submitting. */
+    fun clearBatchDraft() = _state.update { it.copy(batchDraft = null) }
+
+    /** Starts the batch transfer drafted in the sheet (`begin_batch_transfer`). */
+    fun startBatchTransfer(draft: BatchTransferDraft, pin: String = "") {
+        // Remember the typed draft for a refused/declined start in memory (never in saved state).
+        _state.update { it.copy(batchDraft = draft) }
+        val request = draft.toRequest()
+        if (request == null) {
+            _state.update { it.copy(error = draft.problem() ?: "Die Sammelüberweisung ist unvollständig.") }
+            return
+        }
+        startBatchTransfer(request, pin)
+    }
+
+    /**
+     * Starts a batch transfer. The core checks every payment and names the first faulty row; the
+     * bank dialogue uses the same TAN rail as a single transfer. Demo has no core to send with, so
+     * nothing pretends to be sent.
+     */
+    fun startBatchTransfer(request: BatchTransferRequest, pin: String = "") {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update {
+                it.copy(error = "Sammelüberweisungen brauchen einen eigenen Tresor — im Demo-Tresor wird nichts gesendet.")
+            }
+            return
+        }
+        if (_state.value.privacyMode) {
+            _state.update { it.copy(error = "Im Datenschutzmodus lassen sich keine Sammelüberweisungen senden.") }
+            return
+        }
+        if (_state.value.transferBusy || activeTransfer != null || debitRun != null) {
+            _state.update { it.copy(error = "Es läuft bereits eine Zahlung.") }
+            return
+        }
+        if (request.payments.isEmpty()) {
+            _state.update { it.copy(error = "Die Sammelüberweisung enthält keine Zahlung.") }
+            return
+        }
+        _state.update {
+            it.copy(
+                transferBusy = true, error = null, transferDone = null, transferDoneKind = null,
+                transferChallenge = null,
+                transferPayee = null, transferInstantDeclined = null, transferUnknown = null,
+                transferSentNotBooked = null,
+            )
+        }
+        val generation = ++transferGeneration
+        activeTransferKind = ActiveTransferKind.Batch
+        lastTransfer = viewModelScope.launch {
+            var pendingRun: TransferRun? = null
+            try {
+                if (paymentStale(vault, generation)) {
+                    abortStaleStart(vault, generation, "Sammelüberweisung")
+                    return@launch
+                }
+                val run = withContext(Dispatchers.IO) {
+                    vault.beginBatchTransfer(request, pin, demo = false).also { pendingRun = it }
+                }
+                if (paymentStale(vault, generation)) {
+                    pendingRun = null
+                    runCatching { run.close() }
+                    abortStaleStart(vault, generation, "Sammelüberweisung")
+                    return@launch
+                }
+                pendingRun = null
+                activeTransfer = run
+                _state.update { it.copy(transferCancelNotice = null) }
+                driveTransfer(run, withContext(Dispatchers.IO) { run.start() }, vault, generation)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                pendingRun?.let { runCatching { it.close() } }
+                throw e
+            } catch (e: Exception) {
+                if (generation == transferGeneration) failTransfer(e, generation)
+            }
+        }
+    }
+
+    /** The start was refused after the await (privacy switch, vault change, lock). */
+    private fun abortStaleStart(vault: OwnVault, generation: Int, what: String) {
+        if (generation != transferGeneration || cleared || ownVault !== vault ||
+            _state.value.vaultState != VaultState.Own
+        ) return
+        activeTransferKind = ActiveTransferKind.Single
+        _state.update {
+            it.copy(
+                transferBusy = false, transferChallenge = null, transferPayee = null,
+                error = if (it.privacyMode) "Im Datenschutzmodus lassen sich keine Zahlungen senden." else "$what unterbrochen.",
+            )
+        }
+    }
+
+    private suspend fun finishBatchTransfer(outcome: TransferOutcome, vault: OwnVault?) {
+        closeTransfer()
+        activeTransferKind = ActiveTransferKind.Single
+        val booked = outcome.recordError == null
+        _state.update {
+            it.copy(
+                transferBusy = false,
+                transferChallenge = null,
+                transferPayee = null,
+                transferCancelNotice = null,
+                transferDone = if (booked) "Sammelüberweisung freigegeben und vorgemerkt" else null,
+                transferDoneKind = null,
+                // The bank accepted the batch even when local booking failed: never let a reopened
+                // sheet resend the same rows (duplicate payment).
+                batchDraft = null,
+                transferSentNotBooked = outcome.recordError?.let { reason -> "Gesendet, aber nicht gebucht: $reason" },
+            )
+        }
+        if (vault != null) runWrite("Sammelüberweisung laden", vault) { }
+    }
+
+    // ---- Lastschriften: Dateien erzeugen, einreichen, als eingezogen markieren ---------------
+
+    /** Opens the collection sheet for [accountId] (or the first collectable account) and loads its creditor id. */
+    fun openCollection(accountId: String? = null) {
+        if (_state.value.privacyMode) {
+            _state.update { it.copy(error = "Im Datenschutzmodus lässt sich kein Einzug vorbereiten.") }
+            return
+        }
+        if (_state.value.vaultState != VaultState.Own) {
+            _state.update { it.copy(error = "Lastschriften lassen sich nur im eigenen Tresor vorbereiten.") }
+            return
+        }
+        if (_state.value.transferBusy || activeTransfer != null || debitRun != null) {
+            _state.update { it.copy(error = "Es läuft bereits eine Zahlung.") }
+            return
+        }
+        val accounts = debitAccounts(_state.value.data.accounts)
+        val chosen = if (accountId == null) {
+            accounts.firstOrNull { acc -> _state.value.data.mandates.any { it.collectableFrom(acc.id) } }
+                ?: accounts.firstOrNull()
+        } else {
+            accounts.firstOrNull { it.id == accountId }
+        }
+        val chosenId = chosen?.id?.toLongOrNull()
+        if (chosen == null || chosenId == null) {
+            _state.update {
+                it.copy(
+                    error = if (accountId != null) "Das gewählte Konto ist für Lastschriften nicht verfügbar."
+                    else "Kein FinTS-Girokonto mit IBAN für Lastschriften vorhanden.",
+                )
+            }
+            return
+        }
+        val gen = synchronized(recipientLock) {
+            collectionGen++
+            builtCollection = null
+            _state.update {
+                it.copy(
+                    collectionOpen = true, collectionAccountId = chosen.id, collectionFiles = emptyList(),
+                    collectionDue = null, creditorId = null,
+                    collectionError = if (chosen.id in it.collectionUncertainAccountIds) collectionUncertainMessage() else null,
+                    collectionBusy = false, debitProgress = null, collectionLines = null, collectionDraftDue = null,
+                )
+            }
+            collectionGen
+        }
+        loadCreditorId(chosenId, gen)
+    }
+
+    /** Stores the lines the user is editing in the open collection sheet (ViewModel memory only). */
+    fun updateCollectionLines(lines: List<CollectionLineDraft>) {
+        val accountId = _state.value.collectionAccountId ?: return
+        if (accountId in _state.value.collectionUncertainAccountIds) return
+        // An in-flight build/collectionGen would otherwise publish files for the pre-edit items.
+        if (_state.value.transferBusy || debitRun != null || _state.value.collectionBusy) return
+        synchronized(recipientLock) {
+            val invalidateBuilt = builtCollection != null
+            if (invalidateBuilt) builtCollection = null
+            _state.update {
+                it.copy(
+                    collectionLines = lines,
+                    collectionFiles = if (invalidateBuilt) emptyList() else it.collectionFiles,
+                    collectionDue = if (invalidateBuilt) null else it.collectionDue,
+                )
+            }
+        }
+    }
+
+    /** Stores the due date picked in the open collection sheet (ViewModel memory only). */
+    fun updateCollectionDraftDue(due: LocalDate) {
+        val accountId = _state.value.collectionAccountId ?: return
+        if (accountId in _state.value.collectionUncertainAccountIds) return
+        if (_state.value.transferBusy || debitRun != null || _state.value.collectionBusy) return
+        synchronized(recipientLock) {
+            val invalidateBuilt = builtCollection != null
+            if (invalidateBuilt) builtCollection = null
+            _state.update {
+                it.copy(
+                    collectionDraftDue = due,
+                    collectionFiles = if (invalidateBuilt) emptyList() else it.collectionFiles,
+                    collectionDue = if (invalidateBuilt) null else it.collectionDue,
+                )
+            }
+        }
+    }
+
+    /**
+     * The user checked the uncertain collection in online banking: allow preparing a new one for
+     * this account again. Kept explicit so closing/reopening the sheet cannot bypass the block.
+     */
+    fun acknowledgeCollectionUnknown() {
+        val accountId = _state.value.collectionAccountId ?: return
+        if (_state.value.privacyMode) {
+            _state.update { it.copy(collectionError = "Im Datenschutzmodus lässt sich der Einzug nicht freigeben.") }
+            return
+        }
+        val gen = synchronized(recipientLock) {
+            if (accountId !in _state.value.collectionUncertainAccountIds) return
+            collectionGen++
+            builtCollection = null
+            _state.update {
+                it.copy(
+                    collectionUncertainAccountIds = it.collectionUncertainAccountIds - accountId,
+                    collectionFiles = emptyList(), collectionDue = null,
+                    collectionLines = null, collectionDraftDue = null, collectionError = null,
+                )
+            }
+            collectionGen
+        }
+        // The generation bump discards the creditor-ID read started by `openCollection`; restart it
+        // under the new generation so acknowledging does not leave `creditorId` null.
+        accountId.toLongOrNull()?.let { loadCreditorId(it, gen) }
+    }
+
+    fun selectCollectionAccount(accountId: String) {
+        // Choosing the account that is already selected must not rebuild the sheet or drop its files.
+        if (accountId == _state.value.collectionAccountId) return
+        if (_state.value.transferBusy || debitRun != null || _state.value.collectionBusy) return
+        val account = debitAccounts(_state.value.data.accounts).firstOrNull { it.id == accountId } ?: return
+        val accountIdLong = account.id.toLongOrNull() ?: return
+        val gen = synchronized(recipientLock) {
+            collectionGen++
+            builtCollection = null
+            _state.update {
+                it.copy(
+                    collectionAccountId = account.id, collectionFiles = emptyList(), collectionDue = null,
+                    creditorId = null,
+                    collectionError = if (account.id in it.collectionUncertainAccountIds) collectionUncertainMessage() else null,
+                    debitProgress = null, collectionLines = null, collectionDraftDue = null,
+                )
+            }
+            collectionGen
+        }
+        loadCreditorId(accountIdLong, gen)
+    }
+
+    private fun loadCreditorId(accountId: Long, gen: Int, clearBusy: Boolean = false): Job? {
+        val vault = ownVault
+        if (vault == null) {
+            if (clearBusy) synchronized(recipientLock) {
+                if (gen == collectionGen) _state.update { it.copy(collectionBusy = false) }
+            }
+            return null
+        }
+        return viewModelScope.launch(ioDispatcher) {
+            val outcome = try {
+                Result.success(vault.creditorId(accountId))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            synchronized(recipientLock) {
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                    gen != collectionGen || _state.value.collectionAccountId != accountId.toString()
+                ) return@launch
+                outcome.fold(
+                    onSuccess = { id ->
+                        _state.update {
+                            it.copy(
+                                creditorId = id,
+                                collectionBusy = if (clearBusy) false else it.collectionBusy,
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                collectionBusy = if (clearBusy) false else it.collectionBusy,
+                                collectionError = paymentMessage(e, "Gläubiger-ID konnte nicht gelesen werden."),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** Saves (or clears, with an empty string) the creditor id of the selected collection account. */
+    fun saveCreditorId(creditorId: String) {
+        val vault = ownVault
+        val accountId = _state.value.collectionAccountId?.toLongOrNull()
+        if (vault == null || _state.value.vaultState != VaultState.Own || accountId == null) {
+            _state.update { it.copy(collectionError = "Die Gläubiger-ID lässt sich nur im eigenen Tresor speichern.") }
+            return
+        }
+        if (_state.value.privacyMode) {
+            _state.update { it.copy(collectionError = "Im Datenschutzmodus lässt sich keine Gläubiger-ID ändern.") }
+            return
+        }
+        if (_state.value.collectionBusy) return
+        val gen = synchronized(recipientLock) {
+            // Discard the creditor-ID load started by openCollection so only the post-save
+            // reload (clearBusy = true) may publish creditorId.
+            ++collectionGen
+            _state.update { it.copy(collectionBusy = true, collectionError = null) }
+            collectionGen
+        }
+        lastWrite = viewModelScope.launch {
+            try {
+                val outcome = runWrite("Gläubiger-ID speichern", vault, blockInPrivacy = true) {
+                    it.setCreditorId(accountId, creditorId.trim())
+                }
+                var reload = false
+                synchronized(recipientLock) {
+                    if (gen != collectionGen) return@launch
+                    when (outcome) {
+                        WriteOutcome.Written, WriteOutcome.WrittenStaleSnapshot -> {
+                            // Built files embed the previous creditor id; changing it invalidates them.
+                            builtCollection = null
+                            _state.update {
+                                it.copy(
+                                    collectionError = null, collectionFiles = emptyList(),
+                                    collectionDue = null,
+                                )
+                            }
+                            reload = true
+                        }
+                        WriteOutcome.Failed -> _state.update {
+                            it.copy(collectionBusy = false, collectionError = it.error ?: "Gläubiger-ID konnte nicht gespeichert werden.")
+                        }
+                        WriteOutcome.Dropped -> _state.update { it.copy(collectionBusy = false) }
+                    }
+                }
+                if (reload) loadCreditorId(accountId, gen, clearBusy = true)?.join()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                synchronized(recipientLock) {
+                    if (gen == collectionGen) _state.update { it.copy(collectionBusy = false) }
+                }
+                throw e
+            } catch (e: Exception) {
+                synchronized(recipientLock) {
+                    if (gen == collectionGen) {
+                        _state.update {
+                            it.copy(collectionBusy = false, collectionError = it.error ?: "Gläubiger-ID konnte nicht gespeichert werden.")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Builds the `pain.008` files for the included lines (`build_collection_files`). */
+    fun buildCollectionFiles(accountId: Long, items: List<CollectionItem>, collectionDate: String) {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update { it.copy(collectionError = "Dateien lassen sich nur im eigenen Tresor erzeugen.") }
+            return
+        }
+        if (_state.value.privacyMode) {
+            _state.update { it.copy(collectionError = "Im Datenschutzmodus lassen sich keine Lastschriftdateien erzeugen.") }
+            return
+        }
+        if (accountId.toString() in _state.value.collectionUncertainAccountIds) {
+            _state.update {
+                it.copy(collectionOpen = true, collectionError = collectionUncertainMessage())
+            }
+            return
+        }
+        if (_state.value.collectionBusy || _state.value.saving || _state.value.transferBusy || debitRun != null) return
+        if (items.isEmpty()) {
+            _state.update { it.copy(collectionError = "Bitte mindestens ein Mandat mit gültigem Betrag auswählen.") }
+            return
+        }
+        val gen = synchronized(recipientLock) {
+            _state.update { it.copy(collectionBusy = true, collectionError = null) }
+            collectionGen
+        }
+        lastCollectionBuild = viewModelScope.launch(ioDispatcher) {
+            val outcome = try {
+                Result.success(vault.buildCollectionFiles(accountId, items, collectionDate))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            synchronized(recipientLock) {
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                    gen != collectionGen || _state.value.collectionAccountId != accountId.toString()
+                ) return@launch
+                outcome.fold(
+                    onSuccess = { files ->
+                        builtCollection = items to collectionDate
+                        _state.update {
+                            it.copy(
+                                collectionBusy = false, collectionFiles = files,
+                                collectionDue = collectionDate,
+                                collectionDraftDue = runCatching { LocalDate.parse(collectionDate) }.getOrNull(),
+                                collectionError = null,
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        builtCollection = null
+                        _state.update {
+                            it.copy(
+                                collectionBusy = false, collectionFiles = emptyList(),
+                                collectionError = paymentMessage(e, "Dateien konnten nicht erzeugt werden."),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** Back from the files to the lines; invalidates any in-flight build. */
+    fun clearCollectionFiles() {
+        if (_state.value.transferBusy || debitRun != null || _state.value.collectionBusy) return
+        synchronized(recipientLock) {
+            collectionGen++
+            builtCollection = null
+            _state.update {
+                it.copy(collectionFiles = emptyList(), collectionDue = null, collectionError = null, debitProgress = null)
+            }
+        }
+    }
+
+    fun closeCollection() {
+        if (_state.value.transferBusy || debitRun != null) return
+        synchronized(recipientLock) {
+            collectionGen++
+            builtCollection = null
+            _state.update {
+                it.copy(
+                    collectionOpen = false, collectionAccountId = null, collectionFiles = emptyList(),
+                    collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
+                    debitProgress = null, collectionLines = null, collectionDraftDue = null,
+                )
+            }
+        }
+    }
+
+    /** Submits every built file, one after the other, each with its own TAN (`begin_direct_debit`). */
+    fun submitCollection(b2bConfirmed: Boolean, pin: String) {
+        val vault = ownVault
+        val built = builtCollection
+        val accountId = _state.value.collectionAccountId?.toLongOrNull()
+        val files = _state.value.collectionFiles
+        if (vault == null || _state.value.vaultState != VaultState.Own || accountId == null) {
+            _state.update { it.copy(collectionOpen = true, collectionError = "Lastschriften lassen sich nur im eigenen Tresor einreichen.") }
+            return
+        }
+        if (_state.value.privacyMode) {
+            _state.update { it.copy(collectionOpen = true, collectionError = "Im Datenschutzmodus lassen sich keine Lastschriften einreichen.") }
+            return
+        }
+        if (accountId.toString() in _state.value.collectionUncertainAccountIds) {
+            _state.update {
+                it.copy(collectionOpen = true, collectionError = collectionUncertainMessage())
+            }
+            return
+        }
+        if (_state.value.transferBusy || activeTransfer != null || debitRun != null ||
+            _state.value.collectionBusy || _state.value.saving
+        ) {
+            // Keep the sheet closed behind an active TAN dialog; only the message changes.
+            _state.update { it.copy(collectionError = "Es läuft bereits eine Zahlung.") }
+            return
+        }
+        if (files.isEmpty() || built == null) {
+            _state.update { it.copy(collectionOpen = true, collectionError = "Bitte zuerst die Dateien erzeugen.") }
+            return
+        }
+        val (items, due) = built
+        debitRun = PendingDebitRun(
+            accountId = accountId,
+            items = items,
+            due = due,
+            remaining = files.toList(),
+            total = files.size,
+            batchBooking = true,
+            b2bConfirmed = b2bConfirmed,
+            pin = pin,
+        )
+        _state.update {
+            it.copy(
+                collectionOpen = false, collectionError = null,
+                transferBusy = true, error = null, transferDone = null, transferDoneKind = null,
+                transferChallenge = null,
+                transferPayee = null, transferInstantDeclined = null, transferUnknown = null,
+                transferSentNotBooked = null,
+                debitProgress = DebitProgress(done = 0, total = files.size),
+            )
+        }
+        val generation = ++transferGeneration
+        activeTransferKind = ActiveTransferKind.Debit
+        lastTransfer = viewModelScope.launch { startNextDebitGroup(vault, generation) }
+    }
+
+    private suspend fun startNextDebitGroup(vault: OwnVault, generation: Int) {
+        val run = debitRun ?: return
+        val file = run.remaining.firstOrNull() ?: return
+        val fileMandateIds = file.mandateIds.toSet()
+        val items = run.items.filter { it.mandateId in fileMandateIds }
+        val request = DirectDebitRequest(
+            accountId = run.accountId, items = items, collectionDate = run.due,
+            sequence = file.sequence, b2bConfirmed = run.b2bConfirmed, batchBooking = run.batchBooking,
+        )
+        var pending: TransferRun? = null
+        try {
+            if (paymentStale(vault, generation)) {
+                abortDebitRun(vault, generation)
+                return
+            }
+            val session = withContext(Dispatchers.IO) {
+                vault.beginDirectDebit(request, run.pin, demo = false).also { pending = it }
+            }
+            if (paymentStale(vault, generation) || debitRun == null) {
+                pending = null
+                runCatching { session.close() }
+                abortDebitRun(vault, generation)
+                return
+            }
+            pending = null
+            activeTransfer = session
+            _state.update { it.copy(transferCancelNotice = null) }
+            driveTransfer(session, withContext(Dispatchers.IO) { session.start() }, vault, generation)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            pending?.let { runCatching { it.close() } }
+            throw e
+        } catch (e: Exception) {
+            failDebitRun(e, vault, generation)
+        }
+    }
+
+    /**
+     * One file was accepted (the core already recorded its mandates as collected): next file, or
+     * done. Returns the next session and its first step so the same coroutine keeps driving the TAN
+     * rail; null ends the run.
+     */
+    private suspend fun finishDebitGroup(
+        outcome: TransferOutcome,
+        vault: OwnVault?,
+        generation: Int,
+    ): Pair<TransferRun, TransferStep>? {
+        closeTransfer()
+        val run = debitRun
+        if (run == null) {
+            activeTransferKind = ActiveTransferKind.Single
+            _state.update {
+                it.copy(
+                    transferBusy = false, transferChallenge = null, transferPayee = null,
+                    transferCancelNotice = null, debitProgress = null,
+                )
+            }
+            return null
+        }
+        val remaining = run.remaining.drop(1)
+        val done = run.total - remaining.size
+        if (outcome.recordError != null) {
+            _state.update {
+                it.copy(transferSentNotBooked = "Ausgeführt, aber nicht gespeichert: ${outcome.recordError}")
+            }
+        }
+        if (remaining.isEmpty()) {
+            debitRun = null
+            activeTransferKind = ActiveTransferKind.Single
+            _state.update {
+                it.copy(
+                    transferBusy = false, transferChallenge = null, transferPayee = null,
+                    transferCancelNotice = null,
+                    debitProgress = null, collectionOpen = false, collectionFiles = emptyList(),
+                    collectionDue = null, collectionError = null,
+                    collectionLines = null, collectionDraftDue = null,
+                    transferDone = if (outcome.recordError == null && it.transferSentNotBooked == null) {
+                        "Lastschriften eingereicht und unter „Geplant“ vorgemerkt"
+                    } else null,
+                    transferDoneKind = null,
+                )
+            }
+            if (vault != null) runWrite("Lastschriften laden", vault) { }
+            return null
+        }
+        run.remaining = remaining
+        _state.update {
+            it.copy(
+                transferBusy = true, debitProgress = DebitProgress(done = done, total = run.total),
+                transferChallenge = null, transferPayee = null,
+            )
+        }
+        val vaultNow = vault
+        if (vaultNow == null || paymentStale(vaultNow, generation)) {
+            abortDebitRun(vaultNow, generation)
+            return null
+        }
+        val file = remaining.first()
+        val fileMandateIds = file.mandateIds.toSet()
+        val items = run.items.filter { it.mandateId in fileMandateIds }
+        val request = DirectDebitRequest(
+            accountId = run.accountId, items = items, collectionDate = run.due,
+            sequence = file.sequence, b2bConfirmed = run.b2bConfirmed, batchBooking = run.batchBooking,
+        )
+        var pendingNext: TransferRun? = null
+        val nextRun = try {
+            withContext(Dispatchers.IO) {
+                vaultNow.beginDirectDebit(request, run.pin, demo = false).also { pendingNext = it }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Cancelled while the bank session was being opened: close it, nothing else can reach it.
+            pendingNext?.let { runCatching { it.close() } }
+            throw e
+        } catch (e: Exception) {
+            failDebitRun(e, vaultNow, generation)
+            return null
+        }
+        if (paymentStale(vaultNow, generation) || debitRun == null) {
+            runCatching { nextRun.close() }
+            abortDebitRun(vaultNow, generation)
+            return null
+        }
+        activeTransfer = nextRun
+        val step = try {
+            withContext(Dispatchers.IO) { nextRun.start() }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failDebitRun(e, vaultNow, generation)
+            return null
+        }
+        _state.update { it.copy(transferCancelNotice = null) }
+        return nextRun to step
+    }
+
+    /**
+     * A collection run failed before/while sending one file: keep the files only when no file has
+     * been accepted yet. Once an earlier file went through, retaining it would send its mandates
+     * (and the earlier ones) to the bank a second time on the next attempt, so clear them and
+     * reload the core like the partial-abort path.
+     */
+    private suspend fun failDebitRun(e: Throwable, vault: OwnVault?, generation: Int) {
+        // The vault may have been locked/replaced or the run retired while the bank IO was in
+        // flight: a stale completion must not resurrect the sheet or overwrite the fresh state.
+        if (generation != transferGeneration || cleared || vault == null || ownVault !== vault ||
+            _state.value.vaultState != VaultState.Own
+        ) return
+        val progress = _state.value.debitProgress
+        val done = progress?.done ?: 0
+        val total = progress?.total ?: 0
+        closeTransfer()
+        debitRun = null
+        activeTransferKind = ActiveTransferKind.Single
+        if (done > 0) builtCollection = null
+        _state.update {
+            it.copy(
+                transferBusy = false, transferChallenge = null, transferPayee = null,
+                transferCancelNotice = null,
+                debitProgress = null,
+                collectionOpen = done == 0,
+                collectionFiles = if (done == 0) it.collectionFiles else emptyList(),
+                collectionDue = if (done == 0) it.collectionDue else null,
+                collectionError = if (done == 0) {
+                    paymentMessage(e, "Der Einzug ist fehlgeschlagen: ${e.javaClass.simpleName}")
+                } else null,
+                transferDone = if (done > 0) {
+                    "Lastschriften teilweise eingereicht ($done von $total) — die weiteren Dateien " +
+                        "wurden nicht gesendet. Grund: ${paymentMessage(e, e.javaClass.simpleName)}"
+                } else null,
+                transferDoneKind = null,
+            )
+        }
+        if (done > 0) runWrite("Lastschriften laden", vault) { }
+    }
+
+    /** Confirmed cancellation of the file in flight. Files already accepted stay recorded. */
+    private suspend fun abortDebitRun(vault: OwnVault?, generation: Int) {
+        // Same stale-completion guard as [failDebitRun]: a lock/vault switch retires the run and
+        // must not be overwritten by this late answer.
+        if (generation != transferGeneration || cleared || vault == null || ownVault !== vault ||
+            _state.value.vaultState != VaultState.Own
+        ) return
+        // A confirmed cancellation retires this run: bump the generation so an in-flight
+        // startNextDebitGroup/finishDebitGroup cannot open a new bank session afterwards.
+        ++transferGeneration
+        val progress = _state.value.debitProgress
+        val done = progress?.done ?: 0
+        val total = progress?.total ?: 0
+        closeTransfer()
+        debitRun = null
+        activeTransferKind = ActiveTransferKind.Single
+        _state.update {
+            it.copy(
+                transferBusy = false, transferChallenge = null, transferPayee = null,
+                transferCancelNotice = null,
+                debitProgress = null,
+                collectionOpen = done == 0,
+                collectionFiles = if (done == 0) it.collectionFiles else emptyList(),
+                collectionDue = if (done == 0) it.collectionDue else null,
+                collectionError = if (done == 0) {
+                    if (it.privacyMode) "Im Datenschutzmodus lassen sich keine Lastschriften einreichen."
+                    else "Einzug abgebrochen — es wurde nichts gesendet."
+                } else null,
+                transferDone = if (done > 0) {
+                    "Lastschriften teilweise eingereicht ($done von $total) — die weiteren Dateien wurden nicht gesendet."
+                } else null,
+                transferDoneKind = null,
+            )
+        }
+        if (done > 0) runWrite("Lastschriften laden", vault) { }
+    }
+
+    private suspend fun debitOutcomeUnknown(reason: String, endToEndId: String, vault: OwnVault?) {
+        val accountId = debitRun?.accountId?.toString() ?: _state.value.collectionAccountId
+        closeTransfer()
+        debitRun = null
+        activeTransferKind = ActiveTransferKind.Single
+        _state.update {
+            val progress = it.debitProgress
+            val done = progress?.done ?: 0
+            val total = progress?.total ?: 0
+            val partial = done > 0
+            it.copy(
+                transferBusy = false, transferChallenge = null, transferPayee = null,
+                transferCancelNotice = null,
+                debitProgress = null, collectionOpen = true, collectionFiles = emptyList(),
+                collectionDue = null,
+                // A rebuild of retained lines would fall back to `CollectionSheet`'s default
+                // lines; remember the affected account until the user confirms checking it.
+                collectionLines = null,
+                collectionDraftDue = null,
+                collectionUncertainAccountIds = if (accountId != null) {
+                    it.collectionUncertainAccountIds + accountId
+                } else {
+                    it.collectionUncertainAccountIds
+                },
+                collectionError = if (partial) {
+                    "Die ersten $done von $total Dateien wurden bereits eingereicht. Ob die Bank die " +
+                        "nächste Datei angenommen hat, ist unklar. Bitte erst im Online-Banking prüfen " +
+                        "und die weiteren Einzüge nicht erneut einreichen, bevor das geklärt ist. $reason"
+                } else {
+                    "Ob die Bank den Einzug angenommen hat, ist unklar. Bitte erst im " +
+                        "Online-Banking prüfen und die Einzüge nicht erneut einreichen, bevor das geklärt ist. $reason"
+                },
+            )
+        }
+        if (vault != null) runWrite("Lastschriften laden", vault) { }
+    }
+
+    /** Marks the built files' mandates as collected after an external submission (`mark_collected`). */
+    fun markCollectedFiles(dueDate: String) {
+        val vault = ownVault
+        val files = _state.value.collectionFiles
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update { it.copy(collectionError = "Mandate lassen sich nur im eigenen Tresor markieren.") }
+            return
+        }
+        if (_state.value.privacyMode) {
+            _state.update { it.copy(collectionError = "Im Datenschutzmodus lassen sich keine Mandate markieren.") }
+            return
+        }
+        if (files.isEmpty()) {
+            _state.update { it.copy(collectionError = "Bitte zuerst die Dateien erzeugen.") }
+            return
+        }
+        if (_state.value.transferBusy || debitRun != null || _state.value.collectionBusy) return
+        val ids = files.flatMap { it.mandateIds }.distinct()
+        val gen = synchronized(recipientLock) {
+            _state.update { it.copy(collectionBusy = true, collectionError = null) }
+            collectionGen
+        }
+        lastWrite = viewModelScope.launch {
+            val outcome = runWrite("Mandate markieren", vault, blockInPrivacy = true) {
+                it.markCollected(ids, dueDate)
+            }
+            synchronized(recipientLock) {
+                if (gen != collectionGen) return@launch
+                when (outcome) {
+                    WriteOutcome.Written -> {
+                        builtCollection = null
+                        _state.update {
+                            it.copy(
+                                collectionBusy = false, collectionOpen = false, collectionAccountId = null,
+                                collectionFiles = emptyList(), collectionDue = null, creditorId = null,
+                                collectionError = null, collectionLines = null, collectionDraftDue = null,
+                                notice = "Mandate als eingezogen markiert",
+                            )
+                        }
+                    }
+                    WriteOutcome.WrittenStaleSnapshot -> {
+                        builtCollection = null
+                        _state.update {
+                            it.copy(
+                                collectionBusy = false, collectionFiles = emptyList(), collectionDue = null,
+                                collectionError = it.error ?: "Gespeichert, aber die Liste ist veraltet.",
+                            )
+                        }
+                    }
+                    WriteOutcome.Failed -> _state.update {
+                        it.copy(collectionBusy = false, collectionError = it.error ?: "Markieren fehlgeschlagen.")
+                    }
+                    WriteOutcome.Dropped -> _state.update { it.copy(collectionBusy = false) }
+                }
+            }
+        }
     }
 
     /**
@@ -6268,13 +7524,17 @@ class AppViewModel(
         outcome: CoreSyncLogOutcome, message: String, imported: Int,
     ) {
         if (vault == null || connectionId == null) return
-        val written = withContext(Dispatchers.IO) {
-            runCatching { vault.logSync(connectionId, source, outcome, message, imported) }
-        }
-        if (written.isSuccess) {
-            synchronized(recipientLock) {
-                if (ownVault === vault && _state.value.vaultState == VaultState.Own) {
-                    _state.update { it.copy(syncLogRevision = it.syncLogRevision + 1) }
+        // Schreiben und Veröffentlichen unter demselben Lock wie `clearSyncLog`: sonst kann ein
+        // Leeren dazwischen laufen und den frisch geschriebenen Eintrag wieder verdecken (#3670).
+        writeLock.withLock {
+            val written = withContext(Dispatchers.IO) {
+                runCatching { vault.logSync(connectionId, source, outcome, message, imported) }
+            }
+            if (written.isSuccess) {
+                synchronized(recipientLock) {
+                    if (ownVault === vault && _state.value.vaultState == VaultState.Own) {
+                        _state.update { it.copy(syncLogRevision = it.syncLogRevision + 1) }
+                    }
                 }
             }
         }
@@ -6740,3 +8000,12 @@ internal fun previewEvictionVictims(
     }
     return victims
 }
+
+/**
+ * SAF-DISPLAY_NAME bzw. letztes Pfadsegment ist unvertraute Eingabe: nur ein einzelner
+ * Dateiname ohne Verzeichnisbestandteile darf an den Kern-Import gehen (#3670 review).
+ */
+fun safeDocumentFileName(raw: String?): String =
+    raw?.substringAfterLast('/')?.substringAfterLast('\\')?.trim()
+        ?.takeIf { it.isNotBlank() && it != "." && it != ".." }
+        ?: "beleg"
