@@ -341,9 +341,11 @@ extension AppModel {
                 // An Advanzia login keeps its password in the keychain under the same
                 // identifier; for any other login there is none to delete. Unit tests
                 // never touch the user's keychain.
+                // Last, so that a password written meanwhile goes as well. The entry leaves
+                // the list only once both are gone.
+                let dataGone = await removePortalDataStore(uuid)
                 let passwordGone = AppModel.runningUnitTests || (try? AdvanziaLocalSecrets.delete(id)) != nil
-                // the browser data goes either way; the entry only once both are gone
-                guard await removePortalDataStore(uuid), passwordGone else { continue }
+                guard dataGone, passwordGone else { continue }
             }
             done.append(id)
         }

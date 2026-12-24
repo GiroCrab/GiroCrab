@@ -61,7 +61,8 @@ extension AppModel {
     /// meanwhile (another device). The password goes again then, at once or, if that
     /// fails, with the clean-up of deleted logins, which has it on its list.
     func keepsAdvanziaPassword(profile: String, pin: VaultPin, keychain: AdvanziaKeychainClient) async -> Bool {
-        let orphaned = (try? await pin.run { try $0.advanziaPasswordWritten(profileId: profile) }) ?? false
+        // A task of its own: closing the form cancels the save, not this check.
+        let orphaned = await Task { (try? await pin.run { try $0.advanziaPasswordWritten(profileId: profile) }) ?? false }.value
         guard orphaned else { return true }
         _ = try? await Task.detached { try AdvanziaLocalSecrets.delete(profile, using: keychain) }.value
         await removeDeletedPortalStores()
