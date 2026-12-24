@@ -373,21 +373,25 @@ pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -
         params![keep, id],
     )?;
     // What else the removed row stored under its id moves to the keeper where it has
-    // none (the RAH-10 key file as a whole); the rest goes with the row, so a later
-    // login that gets this id starts without it.
+    // none; the rest goes with the row, so a later login that gets this id starts
+    // without it. A portal session goes too: after a rename it may belong to another user.
+    let mut moving = vec!["fints.tan_medium.", "fints.tan_function."];
     let rah = "fints.rah10.private.";
-    let keeper_has_key = Vault::setting_inner(conn, &format!("{rah}{keep}"))?.is_some();
-    for prefix in [
-        rah,
-        "fints.rah10.counter.",
-        "fints.rah10.bank_keys.",
-        "fints.tan_medium.",
-        "web.secret_cookies.",
-        "web.portal_store.",
-    ] {
-        if prefix.starts_with("fints.rah10.") && keeper_has_key {
-            continue;
+    let has_key =
+        |login: i64| Vault::setting_inner(conn, &format!("{rah}{login}")).map(|k| k.is_some());
+    if !has_key(keep)? && has_key(id)? {
+        // the key file as a whole: never with the counter or bank keys of another one
+        let parts = ["fints.rah10.counter.", "fints.rah10.bank_keys."];
+        for part in parts {
+            conn.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [format!("{part}{keep}")],
+            )?;
         }
+        moving.push(rah);
+        moving.extend(parts);
+    }
+    for prefix in moving {
         conn.execute(
             "UPDATE settings SET key = ?1 WHERE key = ?2 AND NOT EXISTS (SELECT 1 FROM settings WHERE key = ?1)",
             params![format!("{prefix}{keep}"), format!("{prefix}{id}")],
@@ -2066,7 +2070,8 @@ mod tests {
             (format!("fints.rah10.counter.{dup}"), "7"),
             (format!("fints.rah10.bank_keys.{dup}"), "bank-dup"),
             (format!("fints.tan_medium.{dup}"), "medium-dup"),
-            (format!("web.secret_cookies.{keep}"), "cookies-keep"),
+            (format!("fints.tan_function.{keep}"), "912"),
+            (format!("fints.tan_function.{dup}"), "946"),
             (format!("web.secret_cookies.{dup}"), "cookies-dup"),
         ] {
             v.set_setting(key, value.into()).unwrap();
@@ -2084,9 +2089,11 @@ mod tests {
             Some("medium-dup")
         );
         assert_eq!(
-            get(format!("web.secret_cookies.{keep}")).as_deref(),
-            Some("cookies-keep")
+            get(format!("fints.tan_function.{keep}")).as_deref(),
+            Some("912")
         );
+        // the session may belong to the user the login had before a rename
+        assert_eq!(get(format!("web.secret_cookies.{keep}")), None);
         let db = v.db().unwrap();
         let left: Vec<String> = db
             .prepare("SELECT key FROM settings WHERE key LIKE ?1")
@@ -2097,6 +2104,35 @@ mod tests {
             .unwrap();
         assert_eq!(left, Vec::<String>::new());
         drop(db);
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// The key file moves with its own counter and bank keys, not with leftovers of
+    /// another one the kept login still has.
+    #[test]
+    fn deduplicate_moves_a_key_file_as_a_whole() {
+        let p = crate::test_support::thread_temp_path("dedup-key-file.db");
+        let v = Vault::open(p.to_string_lossy().to_string(), vec![4u8; 32]).unwrap();
+        let mut ids = [0i64; 2];
+        for id in &mut ids {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO bank_connections(connector, display_name, login_name) VALUES ('fints:52090000', 'VB', '1234567890')", []).unwrap();
+            *id = db.last_insert_rowid();
+        }
+        let [keep, dup] = ids;
+        for (key, value) in [
+            (format!("fints.rah10.counter.{keep}"), "99"),
+            (format!("fints.rah10.bank_keys.{keep}"), "bank-old"),
+            (format!("fints.rah10.private.{dup}"), "key-dup"),
+            (format!("fints.rah10.counter.{dup}"), "7"),
+        ] {
+            v.set_setting(key, value.into()).unwrap();
+        }
+        assert_eq!(deduplicate(&v.db().unwrap()).unwrap(), 1);
+        let get = |part: &str| v.get_setting(format!("fints.rah10.{part}.{keep}")).unwrap();
+        assert_eq!(get("private").as_deref(), Some("key-dup"));
+        assert_eq!(get("counter").as_deref(), Some("7"));
+        assert_eq!(get("bank_keys"), None);
         let _ = std::fs::remove_file(p);
     }
 
