@@ -2792,6 +2792,77 @@ class AppViewModelWriteTest {
         )
     }
 
+    /** #3670 review: ein während des offenen Sheets nachgeladener Inhaber darf nicht gelöscht werden. */
+    @Test
+    fun saveAccountAllPreservesHolderLoadedWhileSheetWasOpen() {
+        val sheetAccount = Account(
+            id = "42", groupId = "1", bankName = "Bank", name = "Giro",
+            iban = "DE00", kind = AccountKind.Giro, balanceCents = 0,
+            holder = "", includeInTotal = true, note = "alt",
+        )
+        val syncedAccount = sheetAccount.copy(holder = "Bank AG")
+        val vm = AppViewModel()
+        val vault = RecordingVault(answer = {
+            VaultSnapshot(accounts = listOf(syncedAccount.copy(note = "neu")))
+        })
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(sheetAccount)), vault)
+        // Bank-Sync aktualisiert den Kernstand, während der Entwurf noch den alten Inhaber hält.
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(syncedAccount)), vault)
+
+        vm.saveAccountAll(
+            sheetAccount,
+            AccountEditDraft(
+                name = "Giro", owner = "", iban = "DE00", includeInTotal = true,
+                note = "neu", colorHex = sheetAccount.colorHex, archived = false,
+                kind = AccountKind.Giro, editedFields = setOf(AccountEditField.Note),
+            ),
+        )
+        await(vm)
+
+        assertEquals(listOf("setAccountNote(42, neu)"), vault.calls)
+        assertEquals("Bank AG", vm.state.value.data.accounts.first { it.id == "42" }.holder)
+    }
+
+    /** #3670 review: nach einem teilweise gelungenen Write bleibt die Bearbeitungsabsicht erhalten. */
+    @Test
+    fun saveAccountAllRetrySkipsAlreadyAppliedFieldAndRepeatsPendingOne() {
+        val sheetAccount = Account(
+            id = "42", groupId = "1", bankName = "Bank", name = "Giro",
+            iban = "DE00", kind = AccountKind.Giro, balanceCents = 0,
+            holder = "", includeInTotal = true, note = "alt",
+        )
+        val vm = AppViewModel()
+        val vault = RecordingVault(
+            answer = { call ->
+                if (call == "setAccountOwner(42, Hans)") {
+                    VaultSnapshot(accounts = listOf(sheetAccount.copy(holder = "Hans")))
+                } else VaultSnapshot(accounts = listOf(sheetAccount.copy(holder = "Hans", note = "neu")))
+            },
+            failOn = "setAccountNote",
+        )
+        vm.adoptOwnVault(VaultSnapshot(accounts = listOf(sheetAccount)), vault)
+        val draft = AccountEditDraft(
+            name = "Giro", owner = "Hans", iban = "DE00", includeInTotal = true,
+            note = "neu", colorHex = sheetAccount.colorHex, archived = false,
+            kind = AccountKind.Giro,
+            editedFields = setOf(AccountEditField.Owner, AccountEditField.Note),
+        )
+
+        vm.saveAccountAll(sheetAccount, draft)
+        await(vm)
+        assertTrue("Fehler blieb sichtbar", vm.state.value.error != null)
+        assertEquals("Hans", vm.state.value.data.accounts.first { it.id == "42" }.holder)
+
+        vm.clearError()
+        vm.saveAccountAll(sheetAccount, draft)
+        await(vm)
+
+        assertEquals(
+            listOf("setAccountOwner(42, Hans)", "setAccountNote(42, neu)", "setAccountNote(42, neu)"),
+            vault.calls,
+        )
+    }
+
     /** 4.2 Salden: die Korrektur erzeugt eine Buchung und meldet das sichtbar. */
     @Test
     fun offlineCorrectionReportsTheCoreResult() {

@@ -964,6 +964,8 @@ fun GiroCrabRoot(
                     AccountEditSheet(
                         account = acc,
                         privacyMode = state.privacyMode,
+                        error = state.error,
+                        onClearError = vm::clearError,
                         onDismiss = {
                             accountEditStateHolder.removeState("account-edit")
                             editingAccount = null

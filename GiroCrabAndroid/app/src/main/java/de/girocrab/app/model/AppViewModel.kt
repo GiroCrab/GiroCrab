@@ -3293,19 +3293,17 @@ class AppViewModel(
         // Sonst ließe ein erneuter Save den geänderten Setter aus und schlösse das Sheet mit
         // veraltetem Kernstand (#3670 review).
         val current = _state.value.data.accounts.firstOrNull { it.id == account.id } ?: account
-        val basic = accountDetailChanges(
-            current, draft.name, draft.owner, draft.iban, draft.includeInTotal,
-        )
-        val more = accountMoreChanges(
-            current, draft.note, draft.colorHex, draft.archived, draft.kind,
-        )
+        // Nur Felder schreiben, die der Nutzer im Sheet tatsächlich bearbeitet hat: ein während
+        // des offenen Sheets nachgeladener Inhaber (Bank-Sync) darf durch einen unveränderten
+        // Entwurf nicht gelöscht werden. Unberührte Felder vergleichen gegen `current`, damit ein
+        // erneuter Save nach einem teilweise gelungenen Write die offenen Felder erkennt
+        // (#3670 review).
+        val (basic, more, openingChanged) = accountSavePlan(current, draft)
         val ibanChange = basic.iban
         if (ibanChange != null && ibanChange.isNotBlank() && !isValidIban(ibanChange)) {
             _state.update { it.copy(error = "Die IBAN ist ungültig.") }
             return
         }
-        val openingChanged = current.balanceDerived && !current.archived &&
-            draft.openingCents != current.openingBalanceCents
         writeThrough(
             "Kontodaten speichern",
             local = { d ->
@@ -3347,7 +3345,7 @@ class AppViewModel(
                 v.setAccountOpeningBalance(
                     id,
                     draft.openingCents,
-                    if (draft.openingCents == null) "" else account.openingBalanceDate,
+                    if (draft.openingCents == null) "" else current.openingBalanceDate,
                 )
             }
             // Archivieren fällt in iOS zuletzt: es lädt danach alles neu.
