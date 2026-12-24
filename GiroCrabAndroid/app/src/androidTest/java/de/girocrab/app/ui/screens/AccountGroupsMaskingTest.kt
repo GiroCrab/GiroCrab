@@ -95,13 +95,15 @@ class AccountGroupsMaskingTest {
     }
 
     @Test
-    fun maskedMenuIsDisabledAndUnmaskedMenuInvokesMoveAccount() {
-        val moves = mutableListOf<Pair<String, String?>>()
-        render(masked = true, onMoveAccount = { id, target -> moves += id to target })
+    fun maskedMenuIsDisabled() {
+        render(masked = true)
         compose.onNodeWithText("Konto hinzufügen").performClick()
         compose.onAllNodesWithText("••••••")[2].assertIsNotEnabled()
-        assertEquals(emptyList<Pair<String, String?>>(), moves)
+    }
 
+    @Test
+    fun unmaskedMenuInvokesMoveAccount() {
+        val moves = mutableListOf<Pair<String, String?>>()
         render(masked = false, onMoveAccount = { id, target -> moves += id to target })
         compose.onNodeWithText("Konto hinzufügen").performClick()
         compose.onNodeWithText("Tagesgeld").performClick()
