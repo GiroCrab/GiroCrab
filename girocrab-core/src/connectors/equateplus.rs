@@ -42,6 +42,8 @@ enum Rejection {
     TotalMissing,
     TotalQuantity(&'static str),
     TotalValue(&'static str),
+    /// The new program IDs do not match the depots of an earlier version.
+    ProgramMapping,
     /// Accepted, but the vault could not store it; the original error stays out.
     Store,
 }
@@ -126,6 +128,10 @@ impl Rejection {
                     "Der Wert der Positionen passt nicht zur Programmsumme {0}.",
                     &[kind],
                 ),
+            ),
+            Self::ProgramMapping => (
+                "EQUATEPLUS_PROGRAM_MAPPING",
+                tr("Neue Programmkennungen konnten den bisherigen Depots nicht eindeutig zugeordnet werden. Prüfen und archivieren Sie die alten Depots vor einem erneuten Abruf.").into(),
             ),
             Self::Store => (
                 "EQUATEPLUS_STORE",
@@ -594,10 +600,7 @@ pub(super) fn prepare_import(
     });
     if needs_new_accounts {
         if unmapped_legacy.clone().any(|(_, active)| *active) {
-            return Err(CoreError::Bank {
-                code: "EQUATEPLUS_PROGRAM_MAPPING".into(),
-                message: tr("EquatePlus: Neue Programmkennungen konnten den bisherigen Depots nicht eindeutig zugeordnet werden. Prüfen und archivieren Sie die alten Depots vor einem erneuten Abruf.").into(),
-            });
+            return Err(Rejection::ProgramMapping.into());
         }
         // An archived or disabled legacy depot is not consent to import its
         // possible replacement. Use the existing account confirmation dialog.
@@ -1022,7 +1025,9 @@ mod tests {
         rotated["plans"][0]["id"] = json!("unknown-upgrade-session");
         assert!(matches!(
             vault.clone().import_equateplus_snapshot(connection, rotated.to_string()),
-            Err(CoreError::Bank { code, .. }) if code == "EQUATEPLUS_PROGRAM_MAPPING"
+            Err(CoreError::Bank { code, message }) if code == "EQUATEPLUS_PROGRAM_MAPPING"
+                && message.starts_with("EquatePlus: Neue Programmkennungen")
+                && message.ends_with(" Die bisherigen Bestände bleiben erhalten.")
         ));
         assert_eq!(vault.list_accounts().unwrap().len(), 1);
         vault

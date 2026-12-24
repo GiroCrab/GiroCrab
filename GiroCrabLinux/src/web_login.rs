@@ -158,6 +158,12 @@ pub fn call(method: &str, a: &Value, vault: fn() -> Result<Arc<Vault>, String>) 
         }
         Ok(v)
     };
+    // the pin is held until the write is done: a restore waits instead of slipping in between
+    let pinned_write = |write: &dyn Fn(Arc<Vault>) -> R| -> R {
+        let identity: String = arg(a, "vault_identity")?;
+        let v = vault()?;
+        crate::dispatch::with_pinned_vault(&v, &identity, || write(v.clone()))
+    };
     match method {
         // SAFETY: Core.call runs on the GUI thread, where the QML objects live.
         "web_attach" => ok(unsafe { girocrab_web_attach() }),
@@ -355,15 +361,21 @@ pub fn call(method: &str, a: &Value, vault: fn() -> Result<Arc<Vault>, String>) 
         "import_schwaebisch_hall_document" => ok(vault()?
             .import_schwaebisch_hall_document(id()?, arg(a, "document_json")?, bytes(a)?)
             .map_err(err)?),
-        "import_equateplus_snapshot" => ok(pinned_vault()?
-            .import_equateplus_snapshot(id()?, arg(a, "snapshot_json")?)
-            .map_err(equateplus_import_error)?),
+        "import_equateplus_snapshot" => pinned_write(&|v| {
+            ok(
+                v.import_equateplus_snapshot(id()?, arg(a, "snapshot_json")?)
+                    .map_err(equateplus_import_error)?,
+            )
+        }),
         "pending_equateplus_documents" => ok(pinned_vault()?
             .pending_equateplus_documents(id()?, arg(a, "documents_json")?)
             .map_err(err)?),
-        "import_equateplus_document" => ok(pinned_vault()?
-            .import_equateplus_document(id()?, arg(a, "document_json")?, bytes(a)?)
-            .map_err(err)?),
+        "import_equateplus_document" => pinned_write(&|v| {
+            ok(
+                v.import_equateplus_document(id()?, arg(a, "document_json")?, bytes(a)?)
+                    .map_err(err)?,
+            )
+        }),
         // AdvanziaWorkflow.swift (#935): the login's profile and the import of one capture.
         // The release method (`set_advanzia_auth_method`) only steers the Mac's login
         // automation, which Linux leaves out: the user confirms in the browser window.

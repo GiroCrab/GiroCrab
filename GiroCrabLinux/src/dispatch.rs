@@ -76,7 +76,7 @@ fn names_vault(
 
 /// Runs `write` only while `identity` names `v`, holding the pin throughout: a restore on another
 /// thread (which ends the pin) waits until the write is done instead of slipping in between.
-fn with_pinned_vault(v: &Vault, identity: &str, write: impl FnOnce() -> R) -> R {
+pub(crate) fn with_pinned_vault(v: &Vault, identity: &str, write: impl FnOnce() -> R) -> R {
     let target = REFUND_TARGET.lock().unwrap();
     if !names_vault(&target, v, identity) {
         return Err(crate::i18n::tr("Tresor ist gesperrt"));
