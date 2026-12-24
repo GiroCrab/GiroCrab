@@ -448,10 +448,11 @@ Decisions that differ from the original plan:
   positions or bookings for them. Only `configuration` `SINGLE`, as in the CLI;
   cancelled ones with nothing invested are fetched only while stored, so they drop to 0.
   One without a readable value is still listed (`balances_unknown`): a stored balance stays, a
-  new account starts at 0. A failed query adds a sync warning. Wealth never takes over an
+  new account starts at 0. A failed query adds a sync warning; a rate limit, session or
+  connection error also stops the remaining Wealth queries. Wealth never takes over an
   imported account: nothing identifies which depot the import is.
 - **Debug log**: every step logs to the depot debug log with the prefix `scalable:`;
-  tokens and codes are never logged.
+  tokens and codes are never logged, error texts of Wealth queries neither.
 
 ## Live test protocol (for the first run on a real account)
 

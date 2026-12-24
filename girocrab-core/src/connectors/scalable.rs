@@ -1605,6 +1605,42 @@ fn wants_wealth(portfolio: &Value, stored: bool) -> bool {
     portfolio["configuration"] == "SINGLE" && (stored || !closed)
 }
 
+/// Takes one `WealthOverview` answer. A failed one is kept in `result` and its portfolio is still
+/// listed. Returns whether to ask for the next portfolio: not after an error that every further
+/// query would run into as well (rate limit, session, connection).
+fn take_wealth(
+    out: &mut FetchResult,
+    id: &str,
+    portfolio: &Value,
+    overview: CoreResult<Value>,
+    result: &mut CoreResult<()>,
+) -> bool {
+    let (overview, go_on) = match overview {
+        Ok(o) => (o, true),
+        Err(e) => {
+            let stop = is_rate_limited(&e)
+                || matches!(
+                    e,
+                    CoreError::Authentication { .. } | CoreError::Network { .. }
+                );
+            *result = Err(e);
+            (Value::Null, !stop)
+        }
+    };
+    push_wealth(out, id, portfolio, &overview);
+    go_on
+}
+
+/// What the depot log says about a failed query. The answers to Wealth queries can name a
+/// portfolio, its ID or an amount, so only the error codes are logged for them.
+fn loggable_error(op: &str, codes: &str, text: &str) -> String {
+    if op.starts_with("Wealth") {
+        format!("details omitted [{codes}]")
+    } else {
+        text.to_string()
+    }
+}
+
 /// A Wealth portfolio as a depot; the API reports its value, but no positions or bookings.
 /// Without a valuation it is still listed: the stored balance stays, and another depot is not
 /// taken for the only one when an imported account is adopted.
@@ -1902,7 +1938,16 @@ impl ScalableConnector {
                         .filter(|m| !m.is_empty())
                         .collect::<Vec<_>>()
                         .join("; ");
-                    log(&format!("{op}: graphql errors: {msg}"));
+                    let codes = errs
+                        .iter()
+                        .map(|e| str_of(&e["extensions"]["code"]))
+                        .filter(|c| !c.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    log(&format!(
+                        "{op}: graphql errors: {}",
+                        loggable_error(op, &codes, &msg)
+                    ));
                     if is_graphql_rate_limited(errs) {
                         return Err(rate_limit_error());
                     }
@@ -1940,7 +1985,7 @@ impl ScalableConnector {
             }
             log(&format!(
                 "{op}: HTTP {status}: {}",
-                body.chars().take(160).collect::<String>()
+                loggable_error(op, "", &body.chars().take(160).collect::<String>())
             ));
             return Err(CoreError::Bank {
                 code: status.to_string(),
@@ -2770,22 +2815,18 @@ impl ScalableConnector {
                 log("wealth: skipping a portfolio");
                 continue;
             }
-            let overview = match self
+            let overview = self
                 .graphql(
                     "WealthOverview",
                     Q_WEALTH_OVERVIEW,
                     json!({"portfolioId": id}),
                 )
-                .await
-            {
-                Ok(o) => o,
-                // the others are still taken; the caller reports the error
-                Err(e) => {
-                    result = Err(e);
-                    Value::Null
-                }
-            };
-            push_wealth(out, &id, &portfolio, &overview);
+                .await;
+            // the caller reports the error
+            if !take_wealth(out, &id, &portfolio, overview, &mut result) {
+                log("wealth: stopping after an error that affects every query");
+                break;
+            }
         }
         result
     }
@@ -2882,8 +2923,9 @@ impl BankConnector for ScalableConnector {
         if let Err(e) = self.fetch_fixed_term(&account_id, &mut out).await {
             log(&format!("fixed-term fetch failed: {e}"));
         }
-        if let Err(e) = self.fetch_wealth(ctx, &account_id, &mut out).await {
-            log(&format!("wealth fetch failed: {e}"));
+        if self.fetch_wealth(ctx, &account_id, &mut out).await.is_err() {
+            // without the error text, see `loggable_error`
+            log("wealth fetch incomplete");
             out.warnings.push(
                 tr("Scalable Capital: Wealth konnte nicht vollständig abgerufen werden – der bisherige Stand bleibt erhalten.")
                     .into(),
@@ -3229,6 +3271,51 @@ mod tests {
         );
         assert_eq!(out.balances_unknown, ["sc:wealth:w4", "sc:wealth:w5"]);
         assert_eq!(out.holdings_fetched, ["sc:wealth:w2"]);
+    }
+
+    #[test]
+    fn wealth_stops_only_after_errors_that_affect_every_query() {
+        let bank = |code: &str| CoreError::Bank {
+            code: code.into(),
+            message: "x".into(),
+        };
+        let message = || "x".to_string();
+        // (error of the first of two portfolios, listed portfolios)
+        for (error, listed) in [
+            (rate_limit_error(), 1),
+            (CoreError::Authentication { message: message() }, 1),
+            (CoreError::Network { message: message() }, 1),
+            (bank("500"), 2),
+            (bank(""), 2),
+            (CoreError::Protocol { message: message() }, 2),
+        ] {
+            let case = format!("{error:?}");
+            let value =
+                json!({"portfolioOverview": {"realTimeValuation": {"valuation": "100.00"}}});
+            let (mut out, mut result) = (FetchResult::default(), Ok(()));
+            for (id, overview) in [("w1", Err(error)), ("w2", Ok(value))] {
+                if !take_wealth(&mut out, id, &json!({}), overview, &mut result) {
+                    break;
+                }
+            }
+            // the failed one is listed either way and the error reaches the caller
+            assert_eq!(out.accounts.len(), listed, "{case}");
+            assert_eq!(out.balances_unknown, ["sc:wealth:w1"], "{case}");
+            assert_eq!(out.balances_reported.len(), listed - 1, "{case}");
+            assert!(result.is_err(), "{case}");
+        }
+    }
+
+    #[test]
+    fn wealth_error_texts_stay_out_of_the_depot_log() {
+        let text = "portfolio 'Mein Ziel' (w-123): 1234.56";
+        for op in ["WealthPortfolios", "WealthOverview"] {
+            assert_eq!(
+                loggable_error(op, "NOT_FOUND", text),
+                "details omitted [NOT_FOUND]"
+            );
+        }
+        assert_eq!(loggable_error("BrokerHoldings", "", text), text);
     }
 
     #[test]
