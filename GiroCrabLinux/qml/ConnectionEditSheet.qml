@@ -432,7 +432,7 @@ Sheet {
                         text: qsTr("Der neue Schlüssel gehört zum selben Bitvavo-Konto.") }
                     Text { visible: sheet.changingBitvavoKey; Layout.fillWidth: true; wrapMode: Text.WordWrap
                         font.pixelSize: Theme.caption; color: Theme.secondary
-                        text: qsTr("Für ein anderes Konto lege einen neuen Zugang an. Zum Speichern gib das neue API-Geheimnis ein.") }
+                        text: qsTr("Für ein anderes Konto lege einen neuen Zugang an. Gib das neue API-Geheimnis nur ein, wenn du es im Tresor speichern möchtest.") }
                     SettingsFormRow { visible: sheet.isTR && sheet.login !== ""; label: qsTr("Gespeichert als"); personal: true
                               value: sheet.isTR && sheet.login !== "" ? AppModel.core("normalize_phone_number", { input: sheet.login }) : "" }
                     SettingsFormRow {

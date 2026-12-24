@@ -152,8 +152,20 @@ enum HoldingFigures {
 
     static func isBond(_ asset: ClassifiedAsset) -> Bool { asset.classification.assetClass == .bond }
 
+    static func importedCoin(_ asset: ClassifiedAsset) -> Bool {
+        let c = asset.classification
+        if c.securityKey?.hasPrefix("crypto:") == true { return true }
+        return c.assetClass == .crypto && c.assetClassSource == .import
+    }
+
+    static func missingQuote(_ asset: ClassifiedAsset) -> Bool {
+        let h = asset.holding
+        return h.quantity > 0 && h.currentPriceCents == 0 && h.valueCents == 0 && importedCoin(asset)
+    }
+
     static func gain(_ asset: ClassifiedAsset) -> Gain? {
-        gain(asset.holding, basis: priceBasis(asset.holding, isBond: isBond(asset)))
+        guard !missingQuote(asset) else { return nil }
+        return gain(asset.holding, basis: priceBasis(asset.holding, isBond: isBond(asset)))
     }
 }
 
@@ -269,11 +281,11 @@ struct DepotPosition: Identifiable, Equatable {
     var isOwnItem: Bool { asset.assetItemId != nil }
     var holding: Holding { asset.holding }
     var missingValueText: String {
-        asset.classification.assetClass == .crypto && asset.classification.assetClassSource == .import
+        HoldingFigures.importedCoin(asset)
             ? String(localized: "Nicht verfügbar") : String(localized: "Keine historischen Daten")
     }
     var subcent: Bool {
-        asset.classification.assetClass == .crypto && asset.classification.assetClassSource == .import
+        HoldingFigures.importedCoin(asset)
             && holding.currentPriceCents == 0 && holding.valueCents > 0 && holding.quantity > 0
     }
 
@@ -312,12 +324,11 @@ struct DepotPosition: Identifiable, Equatable {
             let base = "\(h.isin)|\(h.wkn)|\(h.name)|\(h.custodyType)"
             let n = seen[base, default: 0]
             seen[base] = n + 1
-            let unavailable = a.classification.assetClass == .crypto && a.classification.assetClassSource == .import
-                && h.quantity > 0 && h.currentPriceCents == 0 && h.valueCents == 0
+            let unavailable = HoldingFigures.missingQuote(a)
             let hidden = unavailable || hidesValue(a)
             return DepotPosition(id: n == 0 ? base : "\(base)#\(n)", asset: a,
                                  basis: HoldingFigures.priceBasis(h, isBond: HoldingFigures.isBond(a)),
-                                 gain: gainOf(a),
+                                 gain: unavailable ? nil : gainOf(a),
                                  share: hidden ? nil : DepotMetrics.share(valueCents: h.valueCents, totalCents: total),
                                  hidesPrice: unavailable || hidesPrice(a),
                                  hidesQuantity: hidesQuantity(a),

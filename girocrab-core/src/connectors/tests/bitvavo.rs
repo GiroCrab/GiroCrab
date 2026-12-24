@@ -349,8 +349,13 @@ async fn incomplete_cash_history_preserves_the_request_and_successful_depot() {
     let first = format!(r#"{{"currentPage":1,"totalPages":2,"items":[{TRADE}]}}"#);
     let balances = r#"[{"symbol":"EUR","available":null,"inOrder":"0"},{"symbol":"BTC","available":"1","inOrder":"0"}]"#;
     let prices = r#"[{"market":"BTC-EUR","price":"25"}]"#;
-    let last = r#"{"currentPage":2,"totalPages":2,"items":[]}"#;
-    for page_two in [None, Some(last)] {
+    let last = format!(r#"{{"currentPage":2,"totalPages":2,"items":[{TRADE}]}}"#);
+    let conflict = last.replace("100.00", "101.00");
+    for (page_two, incomplete) in [
+        (None, true),
+        (Some(conflict.as_str()), true),
+        (Some(last.as_str()), false),
+    ] {
         let api = fixture(&[
             ("balance ", Some(balances)),
             ("stakingBalance ", Some("[]")),
@@ -368,14 +373,11 @@ async fn incomplete_cash_history_preserves_the_request_and_successful_depot() {
         let SyncStep::Finished { summary } = session.start().await.unwrap() else {
             panic!("unexpected challenge")
         };
-        assert_eq!(summary.history_incomplete, page_two.is_none());
-        assert_eq!(
-            summary.warnings.len(),
-            if page_two.is_none() { 2 } else { 1 }
-        );
+        assert_eq!(summary.history_incomplete, incomplete);
+        assert_eq!(summary.warnings.len(), if incomplete { 2 } else { 1 });
         assert_eq!(
             vault.pending_full_history(id).unwrap().is_some(),
-            page_two.is_none()
+            incomplete
         );
         assert_eq!(
             vault
@@ -383,7 +385,7 @@ async fn incomplete_cash_history_preserves_the_request_and_successful_depot() {
                 .unwrap()
                 .transactions
                 .len(),
-            usize::from(page_two.is_some())
+            usize::from(!incomplete)
         );
         let accounts = vault.list_accounts().unwrap();
         let cash = accounts
@@ -407,6 +409,25 @@ fn context() -> ConnectContext {
         since: "2025-01-01".into(),
         ..Default::default()
     }
+}
+
+#[test]
+fn amounts_need_a_currency_but_absent_legs_are_valid() {
+    for field in ["sentCurrency", "receivedCurrency", "feesCurrency"] {
+        let mut row: serde_json::Value = serde_json::from_str(TRADE).unwrap();
+        row.as_object_mut().unwrap().remove(field);
+        assert!(
+            serde_json::from_value::<Event>(row)
+                .unwrap()
+                .booking()
+                .is_err(),
+            "{field}"
+        );
+    }
+    let mut trade: Event = serde_json::from_str(TRADE).unwrap();
+    trade.fees_currency = None;
+    trade.fees_amount = None;
+    assert_eq!(trade.booking().unwrap().unwrap().amount_cents, -10_000);
 }
 
 #[tokio::test]
@@ -704,7 +725,20 @@ fn rotation_rolls_back_login_and_secret_when_secret_write_fails() {
     assert_eq!(vault.list_accounts().unwrap()[0].id, account_id);
     assert_eq!(vault.pending_full_history(id).unwrap(), Some(history));
     assert_eq!(stored().as_deref(), Some("new-secret"));
+    let sync = |secret: &str| {
+        vault
+            .clone()
+            .begin_sync(id, secret.into(), true)
+            .unwrap()
+            .clone_context()
+            .unwrap()
+    };
+    let stored_pair = sync("");
+    assert_eq!(stored_pair.login_name, "fixture-two");
+    assert_eq!(stored_pair.secret.expose(), "new-secret");
+    assert_eq!(sync("typed").secret.expose(), "typed");
     rotate("fixture-three", None).unwrap();
+    assert!(sync("").secret.is_empty());
     assert_eq!(login().login_name, "fixture-three");
     assert!(stored().is_none());
 }

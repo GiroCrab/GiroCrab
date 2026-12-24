@@ -36,7 +36,13 @@ Die Einrichtung ist unter macOS, iOS und Linux verfügbar. Die Banksuche unter W
 
 ### API-Schlüssel wechseln
 
-Öffne den bestehenden Bankzugang nur dann zum Schlüsselwechsel, wenn der neue Schlüssel zum selben Bitvavo-Konto gehört. Bestätige das im Zugang. Wenn du das Geheimnis speichern möchtest, gib das neue Geheimnis ein. GiroCrab speichert den neuen Schlüssel und das neue Geheimnis gemeinsam. Wenn du das Geheimnis nicht speichern möchtest, entfernt GiroCrab das bisherige beim Wechsel. Scheitert der Schreibvorgang, bleiben die bisherigen Zugangsdaten im Tresor erhalten. Für ein anderes Bitvavo-Konto lege einen neuen Zugang an. Die abgerufenen Daten enthalten keine eindeutige Kontokennung, mit der GiroCrab die Konten unterscheiden könnte.
+Öffne den bestehenden Bankzugang nur dann zum Schlüsselwechsel, wenn der neue Schlüssel zum selben Bitvavo-Konto gehört. Für ein anderes Bitvavo-Konto lege einen neuen Zugang an. GiroCrab kann anhand der abgerufenen Daten nicht erkennen, ob beide Schlüssel zum selben Konto gehören.
+
+1. Trage den neuen API-Schlüssel ein und bestätige, dass er zum selben Konto gehört.
+2. Wenn du **API-Geheimnis im Tresor speichern** aktivierst, gib das neue Geheimnis ein. Andernfalls entfernt GiroCrab beim Wechsel das bisherige Geheimnis und fragt beim nächsten Abruf danach.
+3. Speichere den Zugang. Ist der Schlüssel schon einem anderen Zugang zugeordnet oder scheitert das Speichern, bleiben die bisherigen Zugangsdaten erhalten.
+
+Wenn ein zweites Gerät den geänderten Schlüssel beim Tresorabgleich übernimmt, entfernt es das dort gespeicherte alte Geheimnis. Gib das neue Geheimnis auf diesem Gerät beim nächsten Abruf ein. Eine reine Umbenennung des Zugangs lässt das Geheimnis unverändert.
 
 ## 📊 Was du siehst
 
@@ -58,7 +64,7 @@ GiroCrab zeigt Menge, Kurs und Gebühr an, soweit sie aus dem Geschäft hervorge
 - **EUR-Kurs** – Preis des letzten Handels im jeweiligen Bitvavo-EUR-Markt, zum Beispiel `BTC-EUR`.
 - **Positionswert** – Menge mal ungerundeter EUR-Kurs, anschließend auf Cent gerundet. Bei positivem Positionswert und einem Stückkurs, der auf null Cent gerundet würde, zeigt die Depotansicht „< 0,01 €“.
 
-Fehlt einer Position der EUR-Kurs, bleibt ihre Menge sichtbar. Der Wertverlauf erhält für diese Position weder einen Nullwert noch einen Verkauf. Bei einem Kurs und Positionswert von jeweils null Cent zeigt die Depotansicht nur die Menge. Das kann auch bei sehr kleinen Restbeständen vorkommen.
+Fehlt einer Position der EUR-Kurs, bleibt ihre Menge sichtbar. Der Wertverlauf erhält für diese Position weder einen Nullwert noch einen Verkauf. Bei einem Kurs und Positionswert von jeweils null Cent zeigt die Depotansicht nur die Menge. Das kann auch bei sehr kleinen Restbeständen vorkommen. In diesem Fall zeigt GiroCrab trotz eines hinterlegten Kaufpreises keinen Gewinn oder Verlust an. Im CSV-Export bleiben fehlende Werte und nicht in Cent darstellbare Stückkurse leer. Ein positiver Positionswert bleibt erhalten.
 
 GiroCrab weist auf die unvollständige Bewertung hin und behält einen bereits gespeicherten Depot-Gesamtwert bei. Fehlt schon beim ersten Abruf ein Kurs, zeigen Seitenleiste und Depotkopf einen Strich. Der Verlauf des Gesamtwerts beginnt mit der ersten vollständigen Bewertung. Falls die Staking- oder die gesamte Kursabfrage ausfällt, bleibt der letzte Depotstand erhalten. Erreicht die öffentliche Kursabfrage ihr Anfragelimit, ruft GiroCrab die EUR-Buchungen weiterhin ab.
 
@@ -66,7 +72,9 @@ GiroCrab weist auf die unvollständige Bewertung hin und behält einen bereits g
 
 Wähle beim Bitvavo-Zugang unter **Umsätze → Beim nächsten Abruf** den gewünschten Zeitraum. GiroCrab übernimmt aus diesem Zeitraum nur Buchungen, die den EUR-Bestand verändern. Reine Krypto-Buchungen wie eine in Coins ausgezahlte Staking-Prämie erscheinen daher nicht auf dem EUR-Verrechnungskonto. Der aktuelle EUR-Saldo kommt unabhängig davon direkt von Bitvavo.
 
-Bei fehlerhaften Einträgen zeigt GiroCrab die Anzahl der übersprungenen Einträge an. Die übrigen Buchungen werden übernommen. Wenn Buchungen fehlen, kannst du den Zeitraum erneut anfordern. Fehlt eine ganze Seite oder ist das EUR-Konto abgewählt, bleibt ein vorgemerkter Zeitraum bis zum vollständigen Seitenabruf erhalten.
+GiroCrab überspringt fehlerhafte Einträge, etwa einen Betrag ohne Währung, und zeigt ihre Anzahl an. Die übrigen Buchungen werden übernommen. Wenn Buchungen fehlen, kannst du den Zeitraum erneut anfordern.
+
+Erscheint dieselbe Buchung auf mehreren Seiten, übernimmt GiroCrab sie nur einmal. Liefert Bitvavo widersprüchliche Angaben zur selben Transaktions-ID oder fehlt eine Seite, übernimmt GiroCrab aus diesem Abruf keine EUR-Buchungen. Der vorgemerkte Zeitraum bleibt für den nächsten Abruf erhalten. Das gilt auch, wenn du das EUR-Konto abwählst.
 
 ## 💬 Rückmeldungen
 

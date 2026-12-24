@@ -398,7 +398,7 @@ struct ConnectionEditSheet: View {
                         .onChange(of: login) { _, _ in sameBitvavoAccount = false }
                     if changingBitvavoKey {
                         Toggle("Der neue Schlüssel gehört zum selben Bitvavo-Konto.", isOn: $sameBitvavoAccount)
-                        Text("Für ein anderes Konto lege einen neuen Zugang an. Zum Speichern gib das neue API-Geheimnis ein.")
+                        Text("Für ein anderes Konto lege einen neuen Zugang an. Gib das neue API-Geheimnis nur ein, wenn du es im Tresor speichern möchtest.")
                             .appFont(.caption).foregroundStyle(Theme.secondary)
                     }
                     if isTR && !login.isEmpty {

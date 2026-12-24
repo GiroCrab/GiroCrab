@@ -739,10 +739,28 @@ final class DepotMetricsTests: XCTestCase {
         XCTAssertFalse(DepotPosition.make([coin])[0].subcent)
     }
 
+    func testConfirmedCryptoKeepsQuoteStateAfterReclassification() {
+        var coin = asset(holding("BTC", qty: 2, price: 0, cost: 100), .crypto)
+        coin.classification.securityKey = "crypto:BTC"
+        coin.classification.assetClassSource = .user
+        let missing = DepotPosition.make([coin])[0]
+        XCTAssertTrue(missing.hidesValue && missing.hidesPrice)
+        XCTAssertNil(missing.gain)
+        XCTAssertNil(HoldingFigures.gain(coin))
+        coin.classification.assetClass = .equity
+        coin.holding.valueCents = 1
+        XCTAssertTrue(DepotPosition.make([coin])[0].subcent)
+        coin.classification.securityKey = "isin:DE0000000000"
+        coin.holding.valueCents = 0
+        XCTAssertEqual(HoldingFigures.gain(coin)?.cents, -200)
+    }
+
     func testMissingCryptoQuoteKeepsQuantityWithoutCopyingZeroes() {
-        var coin = asset(holding("SHIB", qty: 123, price: 0, cost: 0), .crypto)
+        var coin = asset(holding("SHIB", qty: 123, price: 0, cost: 100), .crypto)
         coin.classification.assetClassSource = .import
         let position = DepotPosition.make([coin])[0]
+        XCTAssertNil(position.gain)
+        XCTAssertNil(HoldingFigures.gain(coin))
         XCTAssertTrue(position.hidesPrice && position.hidesValue)
         XCTAssertEqual(position.missingValueText, String(localized: "Nicht verfügbar"))
         XCTAssertNil(DepotPosition.footerTotals([position]).valueCents)

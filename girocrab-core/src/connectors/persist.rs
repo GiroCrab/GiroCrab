@@ -3441,19 +3441,11 @@ impl Vault {
         postbox: PostboxMode,
         only_account: Option<String>,
     ) -> Result<Arc<SyncSession>, CoreError> {
-        // No PIN typed: use the one stored in the vault ("PIN im Tresor speichern").
-        let secret = if secret.is_empty() {
-            let db = self.db()?;
-            Vault::setting_inner(&db, &crate::vault::connections::pin_key(connection_id))?
-                .unwrap_or_default()
-        } else {
-            secret
-        };
-        let secret = SecretString::new(secret);
         let (
             kind,
             key_str,
             login,
+            secret,
             state,
             ctx_settings,
             since,
@@ -3464,6 +3456,14 @@ impl Vault {
             demo,
         ) = {
             let db = self.db()?;
+            // No PIN typed: use the one stored in the vault ("PIN im Tresor speichern").
+            let secret = if secret.is_empty() {
+                Vault::setting_inner(&db, &crate::vault::connections::pin_key(connection_id))?
+                    .unwrap_or_default()
+            } else {
+                secret
+            };
+            let secret = SecretString::new(secret);
             let (kind, login, state): (String, String, SecretJson) = db
                 .query_row(
                     "SELECT connector, login_name, state_json FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
@@ -3657,6 +3657,7 @@ impl Vault {
                 kind,
                 key_str,
                 login,
+                secret,
                 state,
                 settings,
                 since,

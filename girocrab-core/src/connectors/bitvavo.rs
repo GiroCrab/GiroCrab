@@ -388,7 +388,7 @@ struct HistoryPage {
     total_pages: u32,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Event {
     transaction_id: String,
@@ -421,7 +421,7 @@ async fn fetch_bookings(
         })
         .map_or(0, |timestamp| timestamp.as_millisecond().max(0));
     let to = dates::now_ms();
-    let mut seen = HashSet::new();
+    let mut seen = HashMap::new();
     let mut last_page = None;
     for page in 1.. {
         let path =
@@ -438,14 +438,23 @@ async fn fetch_bookings(
                 skipped += 1;
                 continue;
             };
-            match event.booking() {
-                Ok(Some(tx))
-                    if tx.booking_date.as_str() >= since && seen.insert(event.transaction_id) =>
-                {
-                    bookings.push(tx)
+            let Ok(booking) = event.booking() else {
+                skipped += 1;
+                continue;
+            };
+            if let Some(previous) = seen.get(&event.transaction_id) {
+                if previous != &event {
+                    return Err(CoreError::protocol(
+                        "Bitvavo: Transaktionshistorie änderte sich während des Abrufs",
+                    ));
                 }
-                Ok(_) => {}
-                Err(_) => skipped += 1,
+                continue;
+            }
+            seen.insert(event.transaction_id.clone(), event);
+            if let Some(tx) = booking
+                && tx.booking_date.as_str() >= since
+            {
+                bookings.push(tx);
             }
         }
         if page == total_pages {
@@ -457,12 +466,11 @@ async fn fetch_bookings(
 
 impl Event {
     fn booking(&self) -> CoreResult<Option<RemoteTransaction>> {
-        let eur = |currency: Option<&str>, value: Option<&str>| {
-            if currency == Some("EUR") {
-                value.map_or_else(|| Err(invalid_amount()), amount)
-            } else {
-                Ok(Decimal::ZERO)
-            }
+        let eur = |currency: Option<&str>, value: Option<&str>| match (currency, value) {
+            (None, None) => Ok(Decimal::ZERO),
+            (Some("EUR"), Some(value)) => amount(value),
+            (Some(code), Some(_)) if !code.trim().is_empty() => Ok(Decimal::ZERO),
+            _ => Err(invalid_amount()),
         };
         let received = eur(
             self.received_currency.as_deref(),

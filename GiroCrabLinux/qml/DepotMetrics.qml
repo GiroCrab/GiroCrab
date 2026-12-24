@@ -84,7 +84,15 @@ QtObject {
     }
     function importedCoin(asset) {
         const c = asset && asset.classification
+        if (c && c.security_key && c.security_key.startsWith("crypto:")) return true
         return c && c.asset_class === "crypto" && c.asset_class_source === "Import"
+    }
+    function missingQuote(asset) {
+        const h = asset.holding
+        return h.quantity > 0 && h.current_price_cents === 0 && h.value_cents === 0 && importedCoin(asset)
+    }
+    function subcent(p, h) {
+        return h.current_price_cents === 0 && h.value_cents > 0 && h.quantity > 0 && importedCoin(p && p.asset)
     }
     function missingValueText(p) {
         return importedCoin(p.asset) ? qsTr("Nicht verfügbar") : qsTr("Keine historischen Daten")
@@ -98,7 +106,7 @@ QtObject {
         }
     }
     function unitPrice(p, h, currency) {
-        return importedCoin(p && p.asset) && h.current_price_cents === 0 && h.value_cents > 0 && h.quantity > 0
+        return subcent(p, h)
             ? "< " + Fmt.money(1, currency) : Fmt.money(h.current_price_cents, currency)
     }
     /// One position as plain text: name, ISIN/WKN, quantity, price, value (in trading currency when set).
@@ -120,7 +128,9 @@ QtObject {
         return [h.name, id, figures.filter(x => x).join(" × "), noValue ? null : val].filter(x => x).join(" · ")
     }
     function isBond(asset) { return asset.classification.asset_class === "bond" }
-    function assetGain(asset) { return gainOf(asset.holding, priceBasis(asset.holding, isBond(asset))) }
+    function assetGain(asset) {
+        return missingQuote(asset) ? null : gainOf(asset.holding, priceBasis(asset.holding, isBond(asset)))
+    }
     /// Holding.nativeCurrency(accountCurrency:) (#625): the position's own currency when it differs.
     function nativeCurrency(h, accountCurrency) {
         const c = h.currency || ""
@@ -191,10 +201,10 @@ QtObject {
             const n = seen[base] || 0
             seen[base] = n + 1
             // no valuation on the shown day (a Sachwert without a price on a past day): unknown, not 0
-            const unavailable = importedCoin(a) && h.quantity > 0 && h.current_price_cents === 0 && h.value_cents === 0
+            const unavailable = missingQuote(a)
             const hidesValue = unavailable || (hidesValueFn ? hidesValueFn(a) : false)
             return { id: n === 0 ? base : base + "#" + n, asset: a, holding: h,
-                     basis: priceBasis(h, isBond(a)), gain: gainFn ? gainFn(a) : assetGain(a),
+                     basis: priceBasis(h, isBond(a)), gain: unavailable ? null : (gainFn ? gainFn(a) : assetGain(a)),
                      share: hidesValue ? null : share(h.value_cents, total), hidesPrice: unavailable || (hidesPriceFn ? hidesPriceFn(a) : false),
                      hidesQuantity: hidesQuantityFn ? hidesQuantityFn(a) : false, hidesValue: hidesValue,
                      isOwnItem: has(a.asset_item_id), displayName: displayName(h), identifier: h.isin || h.wkn,

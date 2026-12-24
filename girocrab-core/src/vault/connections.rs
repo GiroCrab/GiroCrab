@@ -136,7 +136,7 @@ pub(crate) fn store_state(
 /// All or nothing: runs in a savepoint (works inside a caller's transaction too).
 pub(crate) fn deduplicate(conn: &Connection) -> CoreResult<u32> {
     conn.execute_batch("SAVEPOINT dedup_logins")?;
-    match deduplicate_inner(conn) {
+    match deduplicate_inner(conn, None) {
         Ok(n) => {
             conn.execute_batch("RELEASE dedup_logins")?;
             Ok(n)
@@ -376,7 +376,7 @@ pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -
     Ok(())
 }
 
-fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
+fn deduplicate_inner(conn: &Connection, protected: Option<i64>) -> CoreResult<u32> {
     let rows: Vec<(i64, String, String, String)> = {
         let mut st =
             conn.prepare("SELECT id, connector, login_name, bank_code FROM bank_connections WHERE deleted_ms IS NULL ORDER BY id")?;
@@ -405,6 +405,11 @@ fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
         };
         let identity = (kind_s, bank, norm.to_ascii_lowercase());
         if let Some(&keep) = keepers.get(&identity) {
+            if protected == Some(id) || protected == Some(keep) {
+                return Err(CoreError::invalid(tr(
+                    "Diese Kennung gehört bereits zu einem anderen Zugang.",
+                )));
+            }
             fold_duplicate_connection(conn, keep, id)?;
             removed += 1;
         } else {
@@ -548,9 +553,6 @@ impl Vault {
                      ELSE login_ms END WHERE id = ?3",
             params![name, login, connection_id, baseline, crate::dates::now_ms()],
         )?;
-        if let SecretUpdate::Replace(value) = secret {
-            set_pin_inner(&tx, connection_id, value.as_ref().map(SecretString::expose))?;
-        }
         // A stored session (cookies, refresh token) belongs to the old login:
         // keeping it would fetch that login's data under the new one.
         if login != old_login {
@@ -563,7 +565,15 @@ impl Vault {
              WHERE connection_id = ?2 AND bank_name IN (?3, ?4, '') AND bank_name <> ?1",
             params![name, connection_id, old_name, generic],
         )?;
-        deduplicate(&tx)?;
+        match secret {
+            SecretUpdate::Replace(value) => {
+                deduplicate_inner(&tx, Some(connection_id))?;
+                set_pin_inner(&tx, connection_id, value.as_ref().map(SecretString::expose))?;
+            }
+            SecretUpdate::Unspecified => {
+                deduplicate(&tx)?;
+            }
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1319,6 +1329,42 @@ mod tests {
         assert!(v.connection_status(c).unwrap().has_session);
         v.clear_connection_session(c).unwrap();
         assert!(!v.connection_status(c).unwrap().has_session);
+    }
+
+    #[test]
+    fn explicit_secret_update_rejects_a_collision_without_changing_legacy_merges() {
+        let dir = crate::test_support::TempDir::new("secret-collision");
+        let v = Vault::open(dir.join("test.db").to_string_lossy().into(), vec![4; 32]).unwrap();
+        let add = |login: &str| {
+            v.add_bank_connection(ConnectorKind::Kontist, "Test".into(), login.into())
+                .unwrap()
+        };
+        let first = add("first");
+        let second = add("second");
+        v.set_connection_pin(first, Some("one".into())).unwrap();
+        v.set_connection_pin(second, Some("two".into())).unwrap();
+        for secret in [Some("replacement".into()), None] {
+            assert!(
+                v.update_bank_connection_with_secret(
+                    second,
+                    "Test".into(),
+                    " FIRST ".into(),
+                    secret
+                )
+                .is_err()
+            );
+            assert_eq!(
+                v.get_setting(pin_key(first)).unwrap().as_deref(),
+                Some("one")
+            );
+            assert_eq!(
+                v.get_setting(pin_key(second)).unwrap().as_deref(),
+                Some("two")
+            );
+        }
+        v.update_bank_connection(second, "Test".into(), "first".into())
+            .unwrap();
+        assert_eq!(v.list_bank_connections().unwrap().len(), 1);
     }
 
     #[test]
