@@ -120,6 +120,23 @@ class DemoReorderTest {
     }
 
     @Test
+    fun reorderAccountsInGroupLocalMaterializesUngroupedRowForDefaultDemoSnapshot() {
+        // DemoData.build() liefert Konten ohne userGroups; die UI zeigt „Ohne Gruppe“ synthetisch.
+        val snap = VaultSnapshot(
+            accounts = listOf(
+                Account(id = "a_spk", groupId = "g_spk", name = "Sparkasse", bankName = "Girokonto", iban = null, kind = AccountKind.Giro, balanceCents = 0),
+                Account(id = "a_ing", groupId = "g_ing", name = "ING", bankName = "Extra-Konto", iban = null, kind = AccountKind.Savings, balanceCents = 0),
+            ),
+        )
+        val next = snap.reorderAccountsInGroupLocal(null, listOf("a_ing", "a_spk"))
+        val ungrouped = next.userGroups.filter { it.isUngrouped }
+        assertEquals(1, ungrouped.size)
+        assertEquals(listOf("a_ing", "a_spk"), ungrouped.single().accountIds)
+        // Die Bank-Kontenreihenfolge in `accounts` bleibt unverändert.
+        assertEquals(listOf("a_spk", "a_ing"), next.accounts.map { it.id })
+    }
+
+    @Test
     fun moveAccountToGroupLocalIgnoresMissingAccountOrDestination() {
         val snap = VaultSnapshot(
             accounts = listOf(

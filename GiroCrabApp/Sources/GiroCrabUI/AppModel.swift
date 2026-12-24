@@ -1009,10 +1009,12 @@ public final class AppModel {
     /// write this vault's per-connection state (`historyIncomplete`, #1660).
     @ObservationIgnored var syncVaultRevision = 0
     /// Any assignment other than `showToast` marks the text as unchecked again.
-    var toast: String? { didSet { toastHiding = nil } }
+    var toast: String? { didSet { toastHiding = nil; toastIsNotice = false } }
     /// Names inside `toast` to mask while personal data is hidden; nil = not checked,
     /// the whole toast is hidden then (`ToastText`, #1998).
     var toastHiding: [String]?
+    /// The toast says that something was left unchanged: no success checkmark.
+    var toastIsNotice = false
     /// Text of the error alert. Clearing it also clears title and retry.
     var errorMessage: String? {
         didSet {

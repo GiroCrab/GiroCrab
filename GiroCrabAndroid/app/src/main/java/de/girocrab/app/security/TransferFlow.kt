@@ -1,5 +1,7 @@
 package de.girocrab.app.security
 
+import de.girocrab.app.model.MandateScheme
+
 // The transfer flow in the app's own types.
 //
 // `TransferSession.start()`, `submitCode()`, `poll()`, `confirmPayee()` and `cancel()` are `suspend`
@@ -56,6 +58,62 @@ data class StandingOrderRequest(
     val timeUnit: String,
     val interval: Int,
     val execDay: Int,
+)
+
+/** One payment of a batch transfer (`BatchPaymentInput` in the core). */
+data class BatchPayment(
+    val name: String,
+    val iban: String,
+    val bic: String?,
+    val amountCents: Long,
+    val purpose: String,
+)
+
+/** A batch transfer (Sammelüberweisung, HKCCM) as `begin_batch_transfer` takes it. */
+data class BatchTransferRequest(
+    val accountId: Long,
+    val payments: List<BatchPayment>,
+    /** true = one booking for the sum, false = one booking per payment. */
+    val batchBooking: Boolean,
+    /** Optional future execution date `YYYY-MM-DD`. */
+    val executionDate: String?,
+)
+
+/** One debtor to collect from in a collection run (`CollectionItem` in the core). */
+data class CollectionItem(
+    val mandateId: Long,
+    val amountCents: Long,
+    /** Empty = the mandate's default purpose. */
+    val purpose: String,
+    /** Last collection under the mandate (`FNAL`; ignored for one-off mandates). */
+    val lastCollection: Boolean,
+)
+
+/** Hands one group of a collection run to the bank (`begin_direct_debit`). */
+data class DirectDebitRequest(
+    val accountId: Long,
+    val items: List<CollectionItem>,
+    /** Due date `YYYY-MM-DD`. */
+    val collectionDate: String,
+    /** Sequence type (`FRST`, `RCUR`, `OOFF`, `FNAL`) of the file being submitted. */
+    val sequence: String,
+    /** B2B only: the user confirmed the mandates are on file at the debtors' banks. */
+    val b2bConfirmed: Boolean,
+    /** true = the bank books one sum, false = one booking per collection. */
+    val batchBooking: Boolean,
+)
+
+/** A ready `pain.008` message as `build_collection_files` answers it. */
+data class DebitFile(
+    val fileName: String,
+    val scheme: MandateScheme,
+    /** `FRST`, `RCUR`, `OOFF` or `FNAL`. */
+    val sequence: String,
+    val count: Int,
+    val totalCents: Long,
+    val xml: String,
+    /** Mandates in this file (`mark_collected` / `begin_direct_debit` scope). */
+    val mandateIds: List<Long>,
 )
 
 /** What the bank asks the user to do before the order is approved (`ChallengeKind` in the core). */

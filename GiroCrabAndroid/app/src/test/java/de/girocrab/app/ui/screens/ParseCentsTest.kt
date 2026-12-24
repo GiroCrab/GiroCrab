@@ -66,6 +66,18 @@ class ParseCentsTest {
     }
 
     @Test
+    fun oversizedAmountsAndExponentsReturnNullInsteadOfWrappingOrThrowing() {
+        // `BigDecimal.toLong()` wrapped this to 1 cent and passed the SEPA maximum check.
+        assertNull(parseCents("184467440737095516,17"))
+        assertNull(parseCents("184467440737095516.17"))
+        assertNull(parseCents("92233720368547758.08"))
+        assertEquals(Long.MAX_VALUE, parseCents("92233720368547758.07"))
+        // `movePointRight(2)` threw ArithmeticException while the sheet's getter rendered.
+        assertNull(parseCents("1e2147483647"))
+        assertNull(parseCents("1e2"))
+    }
+
+    @Test
     fun epcFallbackKeepsDotDecimalAmount() {
         // Public example IBAN, no real account data.
         val payload = listOf("BCD", "002", "1", "SCT", "", "Beispiel GmbH", "DE89370400440532013000", "EUR12.50").joinToString("\n")
