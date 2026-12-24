@@ -48,12 +48,9 @@ struct BugReportView: View {
     /// Reload when the log option changes, or the vault opens, locks or is
     /// swapped (demo ↔ own). A new screenshot leaves the diagnostics alone.
     private var diagnosticsKey: DiagnosticsKey {
-        DiagnosticsKey(includeLog: options.includeLog, includeAppLog: options.includesAppLog(vaultOpen: ownVaultOpen),
+        DiagnosticsKey(includeLog: options.includeLog, includeAppLog: options.includesAppLog(vaultOpen: model.isUnlocked),
                        unlocked: model.isUnlocked, demo: model.isDemo, started: started)
     }
-
-    /// The names in the demo vault are made up: they cannot clean this device's app log.
-    private var ownVaultOpen: Bool { model.isUnlocked && !model.isDemo }
 
     private var canUndo: Bool {
         _ = undoTick
@@ -100,8 +97,8 @@ struct BugReportView: View {
             Section {
                 Toggle("Abruf-Protokoll anhängen", isOn: $options.includeLog)
                 Toggle("App-Protokoll anhängen",
-                       isOn: ownVaultOpen ? $options.includeAppLog : $options.includeAppLogWithoutVault)
-                if !ownVaultOpen {
+                       isOn: model.isUnlocked ? $options.includeAppLog : $options.includeAppLogWithoutVault)
+                if !model.isUnlocked {
                     Text("Welche Namen und Konten geschwärzt werden müssen, steht in deinem Tresor. Solange er nicht geöffnet ist, lässt sich das App-Protokoll nur allgemein bereinigen und wird nur auf Wunsch angehängt.")
                         .appFont(.caption)
                         .foregroundStyle(.secondary)
@@ -332,14 +329,14 @@ struct BugReportView: View {
 
     /// Log entries and payee names load together, or the log is left out:
     /// without the names a log line could carry a payee into the issue. The app
-    /// log is held to the same while the own vault is open (ADR 0007).
+    /// log is held to the same while a vault is open (ADR 0007).
     private func prepareDiagnostics() async {
         guard started else { return }
         prepared = nil
         var entries: [SyncLogEntry] = []
         var counterparties: [String] = []
         var logUnavailable = false
-        let vaultOpen = ownVaultOpen
+        let (vaultOpen, demo) = (model.isUnlocked, model.isDemo)
         let includeLog = options.includeLog
         var includeAppLog = options.includesAppLog(vaultOpen: vaultOpen)
         if includeLog || (includeAppLog && vaultOpen) {
@@ -354,9 +351,9 @@ struct BugReportView: View {
             }
         }
         var appLog: [AppLogEntry] = []
-        if includeAppLog { appLog = await Task.detached { AppLog.shared.entries() }.value }
+        if includeAppLog { appLog = await Task.detached { BugReport.appLogEntries(demo: demo) }.value }
         // locked or swapped meanwhile: its names are gone, and the changed key starts this again
-        guard !Task.isCancelled, ownVaultOpen == vaultOpen else { return }
+        guard !Task.isCancelled, model.isUnlocked == vaultOpen, model.isDemo == demo else { return }
         let catalog = bankCatalog()
         let info = BugReport.info(model: model, log: entries, appLog: appLog, catalog: catalog)
         let terms = BugReport.knownTerms(model: model, counterparties: counterparties, catalog: catalog)

@@ -151,6 +151,27 @@ final class BugReportTests: XCTestCase {
         XCTAssertFalse(BugReport.diagnostics(info(), knownTerms: []).contains(String(localized: "App-Protokoll (neueste zuerst):")))
     }
 
+    func testDemoReportNeverHasTheRealAppLog() {
+        AppLog.shared.record(event: .vaultSyncFailed(step: .mergeSnapshot, cause: .wrongKey))
+        let real = BugReport.appLogEntries(demo: false).first?.message // newest first
+        XCTAssertNotNil(real)
+        let demo = BugReport.appLogEntries(demo: true)
+        XCTAssertFalse(demo.isEmpty)
+        XCTAssertFalse(demo.contains { $0.message == real })
+    }
+
+    func testEveryLogLineOfADemoReportIsMarked() {
+        for demo in [true, false] {
+            var report = info(log: [entry("Abruf")])
+            report.demo = demo
+            report.appLogLines = BugReport.appLogLines([appLogEntry("App")])
+            let lines = BugReport.diagnostics(report, knownTerms: []).components(separatedBy: "\n")
+                .filter { $0.hasSuffix("· Abruf") || $0.hasSuffix("· App") }
+            XCTAssertEqual(lines.count, 2)
+            XCTAssertTrue(lines.allSatisfy { $0.hasPrefix("Demo · ") == demo }, "\(lines)")
+        }
+    }
+
     func testLongLogsLeaveRoomForTheNewestOfBoth() throws {
         let long = String(repeating: "ä", count: 200)
         var report = info(log: (0..<15).map { entry("Abruf\($0) \(long)") })

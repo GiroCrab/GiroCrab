@@ -28,9 +28,10 @@ enum BugReport {
         var autoRedact = true
         var hideLabels = false
         var includeLog = true
-        /// The app log (ADR 0007) with the own vault open, and without it: then its
-        /// names cannot be removed from the log, so it is only attached on request.
+        /// The app log (ADR 0007) with a vault open, and without one: then its names
+        /// cannot be removed from the log, so it is only attached on request.
         /// Two choices: one made with the vault open must not outlast its lock.
+        /// The demo vault counts as open: its report never has the real log (`appLogEntries`).
         var includeAppLog = true
         var includeAppLogWithoutVault = false
 
@@ -536,7 +537,9 @@ enum BugReport {
         message.isEmpty ? head : "\(head) · \(message)"
     }
 
+    /// In demo mode every log line says so: it is made up.
     static func render(_ info: Info, log: [String], appLog: [String]) -> String {
+        let marked = { (line: String) in info.demo ? "Demo · \(line)" : line }
         var lines = [
             "GiroCrab \(info.appVersion)",
             "\(info.system) · \(info.architecture)",
@@ -546,12 +549,12 @@ enum BugReport {
         if !log.isEmpty {
             lines.append("")
             lines.append(String(localized: "Abruf-Protokoll (neueste zuerst):"))
-            lines.append(contentsOf: log)
+            lines.append(contentsOf: log.map(marked))
         }
         if !appLog.isEmpty {
             lines.append("")
             lines.append(String(localized: "App-Protokoll (neueste zuerst):"))
-            lines.append(contentsOf: appLog)
+            lines.append(contentsOf: appLog.map(marked))
         }
         return lines.joined(separator: "\n")
     }
@@ -642,6 +645,20 @@ enum BugReport {
             if e.imported > 0 { head += " · +\(e.imported)" }
             return LogLine(head: head, message: e.message.replacingOccurrences(of: "\n", with: " "))
         }
+    }
+
+    /// The app log for the report. In demo mode made-up entries: this device's log
+    /// is never read there, so nothing real gets into a demo report or its screenshot.
+    static func appLogEntries(demo: Bool) -> [AppLogEntry] {
+        guard demo else { return AppLog.shared.entries() }
+        let hour: Int64 = 3_600_000
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        return [
+            AppLogEntry(firstSeenMs: now - 26 * hour, lastSeenMs: now - hour, count: 3, severity: .error,
+                        message: String(localized: "Tresor-Abgleich: Öffnen des Ordners nicht abgeschlossen (nicht gefunden oder nicht erreichbar)")),
+            AppLogEntry(firstSeenMs: now - 50 * hour, lastSeenMs: now - 50 * hour, count: 1, severity: .error,
+                        message: String(localized: "Tresor-Abgleich: Schreiben des eigenen Stands nicht abgeschlossen (Zugriff verweigert)")),
+        ]
     }
 
     /// The latest entries of the app log. One that repeated names its first time too.
