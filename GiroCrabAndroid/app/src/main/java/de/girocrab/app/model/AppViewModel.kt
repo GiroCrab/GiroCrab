@@ -4304,6 +4304,86 @@ class AppViewModel(
         }
     }
 
+    /**
+     * Batch-Kategorisierung in einem `writeLock`-Durchlauf und genau einem Reload (wie iOS
+     * `AppModel+Editing.swift`). Splitbuchungen werden dabei nie still überschrieben; die Auswahl
+     * wird erst nach Abschluss des Schreibvorgangs um die tatsächlich geschriebenen IDs bereinigt,
+     * sodass fehlgeschlagene oder übersprungene Splitbuchungen für einen erneuten Versuch markiert
+     * bleiben.
+     */
+    fun setCategoryForBookings(bookingIds: List<String>, categoryId: String?) {
+        val uniqueIds = bookingIds.distinct()
+        if (uniqueIds.isEmpty()) return
+        val idSet = uniqueIds.toSet()
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            var writtenIds: Set<String> = emptySet()
+            editData { d ->
+                val (updated, written) = applyBatchCategoryToSnapshot(d, idSet, categoryId)
+                writtenIds = written
+                updated
+            }
+            if (writtenIds.isNotEmpty()) {
+                _state.update { s ->
+                    val (remainingSelected, updatedSuggestions) = applyBatchCategoryOutcome(
+                        s.selectedBookingIds,
+                        s.categorySuggestions,
+                        writtenIds,
+                        categoryId,
+                    )
+                    s.copy(
+                        selectedBookingIds = remainingSelected,
+                        categorySuggestions = updatedSuggestions,
+                    )
+                }
+                refreshSelectionKpi()
+            }
+            if (categoryId == null && _state.value.vaultState == VaultState.Demo) {
+                reloadCategorySuggestions()
+            }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            val writtenIds = LinkedHashSet<String>()
+            val outcome = runWrite("Kategorie speichern", vault, reloadOnFailedWrite = true) { v ->
+                val coreCategoryId = categoryId?.let(::coreId)
+                writeBatchCategoriesCollecting(
+                    uniqueIds = uniqueIds,
+                    writtenIds = writtenIds,
+                    isSplit = { id -> v.listTransactionSplits(coreId(id)).isNotEmpty() },
+                    writeOne = { id -> v.setTransactionCategory(coreId(id), coreCategoryId) },
+                )
+            }
+            // Ein teilweise fehlgeschlagener Batch hat den Kern bereits für die erfolgreichen Ids
+            // geändert; der Failure-Zweig von runWrite lädt den Snapshot, aber nicht die
+            // Kategorieauswertung neu (# CodeRabbit #3680 review). Der Fehlertext bleibt erhalten.
+            if (outcome == WriteOutcome.Failed) {
+                reloadAnalytics(_state.value.analyticsMonths)
+            }
+            if (outcome != WriteOutcome.Dropped && writtenIds.isNotEmpty()) {
+                _state.update { s ->
+                    val (remainingSelected, updatedSuggestions) = applyBatchCategoryOutcome(
+                        s.selectedBookingIds,
+                        s.categorySuggestions,
+                        writtenIds,
+                        categoryId,
+                    )
+                    s.copy(
+                        selectedBookingIds = remainingSelected,
+                        categorySuggestions = updatedSuggestions,
+                    )
+                }
+                refreshSelectionKpi()
+            }
+            // Beim Entfernen einer Kategorie: `Written` lädt die Vorschläge bereits in runWrite,
+            // aber Failed/WrittenStaleSnapshot lassen den Kernbestand ungeladen (wie der
+            // Demo-Zweig ihn nach dem Entfernen neu berechnet).
+            if (categoryId == null && outcome != WriteOutcome.Written) {
+                reloadCategorySuggestions()
+            }
+        }
+    }
+
     fun setCategoryBudget(categoryId: String, budgetCents: Long?) {
         writeThrough(
             "Monatsbudget speichern",
@@ -8825,6 +8905,52 @@ internal fun writePreviewFile(target: File, write: (File) -> Unit) {
         throw e
     }
 }
+/**
+ * Updates non-split bookings in [data] matching [targetIds] and returns the updated snapshot
+ * together with the exact IDs that were updated (split bookings stay untouched and unwritten).
+ */
+internal fun applyBatchCategoryToSnapshot(
+    data: VaultSnapshot,
+    targetIds: Set<String>,
+    categoryId: String?,
+): Pair<VaultSnapshot, Set<String>> {
+    val writtenIds = LinkedHashSet<String>()
+    val updatedBookings = data.bookings.map { booking ->
+        if (booking.id in targetIds && booking.splits.isEmpty()) {
+            writtenIds += booking.id
+            booking.copy(categoryId = categoryId, categoryByRule = false)
+        } else {
+            booking
+        }
+    }
+    return data.copy(bookings = updatedBookings) to writtenIds
+}
+
+/**
+ * Writes categories for [uniqueIds], skipping split bookings and recording only IDs whose write
+ * actually succeeded into [writtenIds] so failed or skipped IDs remain selected for retry.
+ */
+internal fun writeBatchCategoriesCollecting(
+    uniqueIds: List<String>,
+    writtenIds: MutableSet<String>,
+    isSplit: (String) -> Boolean,
+    writeOne: (String) -> Unit,
+) {
+    var firstFailure: Exception? = null
+    for (id in uniqueIds) {
+        try {
+            if (!isSplit(id)) {
+                writeOne(id)
+                writtenIds += id
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (firstFailure == null) firstFailure = e
+        }
+    }
+    firstFailure?.let { throw it }
+}
 
 /**
  * Entscheidet, ob eine während des Schreibens veränderte Sitzung die fertige Vorschau noch
@@ -8908,3 +9034,22 @@ fun safeDocumentFileName(raw: String?): String =
     raw?.substringAfterLast('/')?.substringAfterLast('\\')?.trim()
         ?.takeIf { it.isNotBlank() && it != "." && it != ".." }
         ?: "beleg"
+
+/**
+ * Removes only [writtenIds] from the active selection (and from suggestions when assigning a
+ * non-null category), preserving unprocessed split bookings and failed writes.
+ */
+internal fun applyBatchCategoryOutcome(
+    selectedBookingIds: Set<String>,
+    categorySuggestions: Map<String, BookingCategorySuggestion>,
+    writtenIds: Set<String>,
+    categoryId: String?,
+): Pair<Set<String>, Map<String, BookingCategorySuggestion>> {
+    val remainingSelected = selectedBookingIds - writtenIds
+    val updatedSuggestions = if (categoryId != null) {
+        categorySuggestions - writtenIds
+    } else {
+        categorySuggestions
+    }
+    return remainingSelected to updatedSuggestions
+}
