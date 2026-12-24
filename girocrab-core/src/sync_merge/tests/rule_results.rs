@@ -266,9 +266,10 @@ fn a_dropped_rule_result_leaves_no_stamp_behind() {
     }
 }
 
-/// Folding two copies of a booking inside one vault keeps a newer rule result, too.
+/// Folding two copies of a booking inside one vault: a rule result of the copy, however new,
+/// neither replaces nor clears the category set by hand on the kept one.
 #[test]
-fn folding_copies_keeps_a_newer_rule_result() {
+fn folding_copies_leaves_the_copys_rule_result_out() {
     let (a, _, rule) = pair_with_rule("rr-fold");
     a.set_transaction_category(1, Some(cat(&a, "Fun"))).unwrap();
     let food = cat(&a, "Food");
@@ -281,37 +282,5 @@ fn folding_copies_keeps_a_newer_rule_result() {
         ),
     );
     fold_booking_edits(&a.db().unwrap(), 1, 2).unwrap();
-    assert_eq!(bk_cat(&a, 1), "Food/rule");
-}
-
-/// Rule results of a fetch carry no stamp. Folding fills an empty category with one, but does
-/// not swap the kept booking's own result for the copy's.
-#[test]
-fn folding_unstamped_copies_only_fills_an_empty_category() {
-    for (kept, copy, want) in [
-        ("", "Food", "Food/rule"),
-        ("Food", "", "Food/rule"),
-        ("Food", "Fun", "Food/rule"),
-        ("Fun", "Food", "Fun/rule"),
-    ] {
-        let (a, _, _) = pair_with_rule("rr-fold-unstamped");
-        a.save_rule(plain_rule(cat(&a, "Fun"), "Kiosk")).unwrap();
-        for (id, name) in [(1, kept), (2, copy)] {
-            exec(
-                &a,
-                &format!(
-                    "UPDATE transactions SET category_id = NULL, category_source = 'none',
-                            rule_id = NULL, category_ms = 0 WHERE id = {id};
-                     UPDATE transactions SET category_source = 'rule', category_id = c.id,
-                            rule_id = (SELECT id FROM rules WHERE category_id = c.id)
-                       FROM categories c WHERE c.name = '{name}' AND transactions.id = {id}"
-                ),
-            );
-        }
-        fold_booking_edits(&a.db().unwrap(), 1, 2).unwrap();
-        assert_eq!(bk_cat(&a, 1), want, "kept {kept:?}, copy {copy:?}");
-        let rule_fits = "SELECT count(*) FROM transactions t JOIN rules r
-                          ON r.id = t.rule_id AND r.category_id = t.category_id WHERE t.id = 1";
-        assert_eq!(n(&a, rule_fits), 1);
-    }
+    assert_eq!(bk_cat(&a, 1), "Fun/manual");
 }

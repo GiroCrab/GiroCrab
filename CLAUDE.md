@@ -21,7 +21,7 @@ Rust core (`girocrab-core`, UniFFI + serde) + native apps: `GiroCrabApp/` (macOS
 - `girocrab-core/src/merchants.rs` – merchant matching (`MerchantRules`: the bundled table with the user's changes, per vault);
   `merchants/custom.rs` – the user's merchant settings (#1373): master switch, switched-off bundled merchants, own merchants, iCloud merge
 - `girocrab-core/src/institutions.rs` – website domain of the institution behind a connection or account (for logos; docs: `docs/LOGOS_UI.md`): connector, BIC code, local Sparkasse/Volksbank → group brand
-- `girocrab-core/src/security_prices.rs` – daily prices per ISIN (schema step, precedence, merge); `security_prices/csv.rs` (import: preview/commit, CSV), `chart_json.rs` (saved chart answer); decision: ADR 0015
+- `girocrab-core/src/security_prices.rs` – daily prices per ISIN (schema step, precedence, merge); `security_prices/csv.rs` (import: preview/commit, CSV), `chart_json.rs` (saved chart answer), `series.rs` (what the price chart shows: stored + bank prices, trade marks); decision: ADR 0015
 - `girocrab-core/src/recipients.rs` – known recipients of the transfer form (one per IBAN, cached), hidden IBANs + merge (#978)
 - `girocrab-core/src/documents.rs` – booking documents / PDF text extraction
 - `girocrab-core/src/document_links.rs` – linked receipts (#590): references to documents kept outside the vault (schema step, `impl Vault` API, iCloud merge by uuid), listed together with the stored files of `documents.rs`; `document_links/tests.rs`
@@ -30,6 +30,7 @@ Rust core (`girocrab-core`, UniFFI + serde) + native apps: `GiroCrabApp/` (macOS
 - `girocrab-mcp/` – MCP stdio adapter for that socket (own crate, no core dependency outside tests; architecture, bundling, local testing: `docs/local-api-entwicklung.md`)
 - [`docs/adr/`](docs/adr/README.md) – architecture decisions. Read the relevant ADR before changing architecture.
   Follow accepted decisions and their successors. Revisit rejected or superseded options only with new evidence or arguments.
+- `girocrab-core/src/app_log.rs` – diagnostics log outside the vault (ADR 0007): events with typed details, never free text
 - `girocrab-core/src/report_sanitizer.rs` – scrubs log/diagnostics text for public bug reports (`sanitize_report_text`)
 - `girocrab-core/src/sys.rs` – the only `unsafe` code (libc wrappers); exceptions to `scripts/lint-no-obfuscation.sh` (CI, #948) go in that script.
 - `GiroCrabApp/Sources/GiroCrabUI/PrivacyRedaction.swift` – `.sensitive()` modifier; `BugReport.swift` / `BugReportUI.swift` – Hilfe › Problem melden

@@ -674,3 +674,170 @@ fn corrections_and_later_days_need_no_replacement() {
     assert_eq!(import(&v, csv(&[("06", "102"), ("07", "9")])), (0, 2, 0, 0));
     assert_eq!(import(&v, csv(&[("08", "50")])), (1, 0, 0, 0));
 }
+
+/// Two live depots (901, 903) and a deleted one (902).
+fn depots(v: &Vault) {
+    sql(
+        v,
+        "INSERT INTO accounts(id, group_id, external_ref, name, kind, deleted_ms)
+         VALUES (901, 1, 'a', 'Depot A', 'depot', NULL), (902, 1, 'b', 'Depot B', 'depot', 1),
+                (903, 1, 'c', 'Depot C', 'depot', NULL)",
+    );
+}
+
+/// A position value of a depot: `quantity` is NULL where the source states none.
+#[allow(clippy::too_many_arguments)]
+fn observe(
+    v: &Vault,
+    account: i64,
+    position: &str,
+    source: &str,
+    day: &str,
+    ms: i64,
+    currency: &str,
+    (cents, quantity): (i64, &str),
+) {
+    sql(
+        v,
+        &format!(
+            "INSERT INTO depot_observations(account_id, kind, position, currency, source, value_date,
+                                            observed_ms, value_cents, quantity)
+             VALUES ({account}, 'position', '{position}', '{currency}', '{source}', '{day}', {ms}, {cents}, {quantity})"
+        ),
+    );
+}
+
+#[test]
+fn the_banks_price_fills_only_days_without_a_stored_price_of_its_currency() {
+    let (_dir, v) = vault("series-bank");
+    depots(&v);
+    put(&v, "2026-01-02", 100_000_000, "EUR", "import", 1);
+    put(&v, "2026-01-05", 110_000_000, "USD", "import", 1);
+    put(&v, "2026-01-06", 0, "EUR", "import", 1); // removed: no longer known
+    for day in ["2026-01-02", "2026-01-05", "2026-01-06"] {
+        observe(&v, 901, PM, "fetch", day, 1, "EUR", (30_300, "3"));
+    }
+    let want = [
+        row("2026-01-02", 100_000_000, "EUR", "import"),
+        row("2026-01-05", 101_000_000, "EUR", "bank"),
+        row("2026-01-05", 110_000_000, "USD", "import"),
+        row("2026-01-06", 101_000_000, "EUR", "bank"),
+    ];
+    assert_eq!(shown(&v), want);
+    let c = v.security_price_coverage(PM.into()).unwrap();
+    assert_eq!(c.days, 2, "only stored prices count as covered");
+}
+
+#[test]
+fn bank_prices_stay_out_of_the_span_of_an_imported_series() {
+    let (_dir, v) = vault("series-span");
+    depots(&v);
+    // restated after a 4:1 split, the bank still reported the old units
+    put(&v, "2026-01-02", 100_000_000, "USD", "import", 1);
+    put(&v, "2026-01-09", 102_000_000, "USD", "import", 1);
+    put(&v, "2026-01-06", 101_000_000, "USD", "manual", 1);
+    // a typed-in price is no series: it only takes its own day
+    put(&v, "2026-01-20", 105_000_000, "USD", "manual", 1);
+    for day in ["01", "04", "06", "10", "20", "21"] {
+        let day = format!("2026-01-{day}");
+        observe(&v, 901, PM, "fetch", &day, 1, "USD", (40_000, "1"));
+    }
+    // another currency is another line
+    observe(&v, 903, PM, "fetch", "2026-01-04", 1, "EUR", (35_000, "1"));
+    let want = [
+        row("2026-01-01", 400_000_000, "USD", "bank"),
+        row("2026-01-02", 100_000_000, "USD", "import"),
+        row("2026-01-04", 350_000_000, "EUR", "bank"),
+        row("2026-01-06", 101_000_000, "USD", "manual"),
+        row("2026-01-09", 102_000_000, "USD", "import"),
+        row("2026-01-10", 400_000_000, "USD", "bank"),
+        row("2026-01-20", 105_000_000, "USD", "manual"),
+        row("2026-01-21", 400_000_000, "USD", "bank"),
+    ];
+    assert_eq!(shown(&v), want);
+}
+
+#[test]
+fn a_bank_price_needs_a_fetch_with_quantity_of_a_live_account() {
+    let (_dir, v) = vault("series-fetch");
+    depots(&v);
+    observe(&v, 901, PM, "fetch", "2026-01-02", 1, "EUR", (100, "NULL"));
+    observe(&v, 901, PM, "fetch", "2026-01-03", 1, "EUR", (0, "0"));
+    observe(&v, 901, PM, "import", "2026-01-04", 1, "EUR", (100, "1"));
+    observe(&v, 902, PM, "fetch", "2026-01-05", 1, "EUR", (100, "1"));
+    assert_eq!(shown(&v), []);
+    // the latest fetch of the day counts, in whichever depot; fractions keep their precision
+    observe(&v, 901, PM, "fetch", "2026-01-06", 1, "EUR", (1000, "3"));
+    observe(&v, 903, PM, "fetch", "2026-01-06", 2, "EUR", (700, "0.5"));
+    observe(&v, 901, PM, "fetch", "2026-01-07", 3, "EUR", (1000, "3"));
+    let want = [
+        row("2026-01-06", 14_000_000, "EUR", "bank"),
+        row("2026-01-07", 3_333_333, "EUR", "bank"),
+    ];
+    assert_eq!(shown(&v), want);
+}
+
+#[test]
+fn a_position_without_an_isin_has_the_banks_prices() {
+    let (_dir, v) = vault("series-name");
+    depots(&v);
+    observe(
+        &v,
+        901,
+        "name:foo",
+        "fetch",
+        "2026-01-02",
+        1,
+        "EUR",
+        (500, "2"),
+    );
+    let series = v.security_price_series("name:foo".into()).unwrap();
+    assert_eq!(series.len(), 1);
+    assert_eq!(series[0].price_micros, 2_500_000);
+}
+
+#[test]
+fn trades_are_marks_per_day_direction_and_currency_and_no_part_of_the_series() {
+    let (_dir, v) = vault("series-trades");
+    depots(&v);
+    let trade = |n: i64,
+                 account: i64,
+                 day: &str,
+                 kind: &str,
+                 cents: i64,
+                 quantity: f64,
+                 more: &str| {
+        let (currency, deleted) = more.split_once(' ').unwrap();
+        sql(
+            &v,
+            &format!(
+                "INSERT INTO security_transactions(account_id, external_id, booking_date, isin,
+                     direction, value_cents, quantity, currency, deleted_ms)
+                 VALUES ({account}, 't{n}', '{day}', '{PM}', '{kind}', {cents}, {quantity}, '{currency}', {deleted})"
+            ),
+        );
+    };
+    // two executions of one day at 10 and 13: 11 on average
+    trade(1, 901, "2026-01-02", "buy", 2000, 2.0, "EUR NULL");
+    trade(2, 903, "2026-01-02", "buy", 1300, 1.0, "EUR NULL");
+    trade(3, 901, "2026-01-02", "buy", 1200, 1.0, "USD NULL");
+    trade(4, 901, "2026-01-05", "sell", 1500, 1.0, "EUR NULL");
+    // none of these is a trade that counts
+    trade(5, 901, "2026-01-06", "dividend", 100, 1.0, "EUR NULL");
+    trade(6, 901, "2026-01-06", "buy", 100, 0.0, "EUR NULL");
+    trade(7, 901, "2026-01-06", "buy", 100, 1.0, "EUR 5");
+    trade(8, 902, "2026-01-06", "buy", 100, 1.0, "EUR NULL");
+    let marks: Vec<(String, i64, String, bool)> = v
+        .security_trade_marks(PM.to_lowercase())
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.date, m.price_micros, m.currency, m.buy))
+        .collect();
+    let want = [
+        ("2026-01-02".into(), 11_000_000, "EUR".into(), true),
+        ("2026-01-02".into(), 12_000_000, "USD".into(), true),
+        ("2026-01-05".into(), 15_000_000, "EUR".into(), false),
+    ];
+    assert_eq!(marks, want);
+    assert_eq!(shown(&v), []);
+}

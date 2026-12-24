@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Insights
@@ -41,6 +42,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -50,9 +52,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -144,6 +148,30 @@ fun splitBadgeText(booking: de.girocrab.app.model.Booking, masked: Boolean): Str
     }
 }
 
+/** Die Ziehgeste darf nur denselben Abruf wie der Kopfzeilen-Knopf auslösen. */
+fun pullToRefreshAllowed(
+    demoActive: Boolean,
+    fetchableInScope: Boolean,
+    syncBusy: Boolean,
+    saving: Boolean,
+): Boolean = !demoActive && fetchableInScope && !syncBusy && !saving
+
+/** Ein Konto ist abrufbar, wenn sein Connector nicht offline/nur importiert ist. */
+private fun fetchableAccount(a: Account): Boolean =
+    a.connector != null && a.connector != ConnectorKind.Manual && a.connector != ConnectorKind.Import
+
+/** Ob der gewählte Scope mindestens ein abrufbares Konto enthält (wie „Abrufen“ im Kopf). */
+fun scopeHasFetchableAccount(
+    scope: Scope,
+    accounts: List<Account>,
+    hasBankConnections: Boolean,
+): Boolean = when (scope) {
+    is Scope.OneAccount -> accounts.any { it.id == scope.accountId && fetchableAccount(it) }
+    is Scope.Group -> accounts.any { it.groupId == scope.groupId && fetchableAccount(it) }
+    Scope.All -> hasBankConnections
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BookingStreamScreen(
     state: AppUiState,
@@ -159,6 +187,8 @@ fun BookingStreamScreen(
     onToggleSelection: (String) -> Unit = {},
     onClearSelection: () -> Unit = {},
     onApplySuggestion: (bookingId: String, categoryId: String) -> Unit = { _, _ -> },
+    onClearScope: () -> Unit = {},
+    onBackToAccounts: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val masked = state.privacyMode
@@ -168,7 +198,6 @@ fun BookingStreamScreen(
     var docsOnly by rememberSaveable { mutableStateOf(false) }
     var analytics by rememberSaveable { mutableStateOf(false) }
     var compact by rememberSaveable { mutableStateOf(false) }
-    var expandedId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val shown = bookings
         .filter { b ->
@@ -183,10 +212,31 @@ fun BookingStreamScreen(
     val groups = remember(shown) { groupByMonth(shown) }
     val data = state.data
     val uncheckedVisible = shown.filter { !it.checked }
+    val fetchableInScope = scopeHasFetchableAccount(state.scope, data.accounts, state.bankConnections.isNotEmpty())
+    // onFetch dispatched async; latch synchronously so a second pull before state.syncBusy
+    // flips cannot start a duplicate fetch.
+    var refreshLatched by remember { mutableStateOf(false) }
+    LaunchedEffect(state.syncBusy, refreshLatched) { if (!state.syncBusy) refreshLatched = false }
 
     Column(modifier.fillMaxSize()) {
+    PullToRefreshBox(
+        isRefreshing = state.syncBusy || refreshLatched,
+        onRefresh = {
+            if (!refreshLatched && pullToRefreshAllowed(
+                    demoActive = state.demoActive,
+                    fetchableInScope = fetchableInScope,
+                    syncBusy = state.syncBusy,
+                    saving = state.saving,
+                )
+            ) {
+                refreshLatched = true
+                onFetch()
+            }
+        },
+        modifier = Modifier.fillMaxWidth().weight(1f),
+    ) {
     LazyColumn(
-        Modifier.fillMaxWidth().weight(1f),
+        Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         item {
@@ -198,6 +248,8 @@ fun BookingStreamScreen(
                 onMarkAllChecked = if (uncheckedVisible.isEmpty()) null else {
                     { onMarkAllChecked(uncheckedVisible.map { it.id }) }
                 },
+                onClearScope = onClearScope,
+                onBackToAccounts = onBackToAccounts,
             )
         }
         // Every page is read at unlock (#1429, 3.3). What is left is the page cap of
@@ -259,11 +311,13 @@ fun BookingStreamScreen(
             )
         }
         item {
-            AnimatedVisibility(analytics) {
-                AnalyticsPanel(
-                    shown, data.categories, masked, state.flowTotals,
-                    loading = state.vaultState == VaultState.Own && state.flowTotalsLoading,
-                )
+            Column {
+                AnimatedVisibility(analytics) {
+                    AnalyticsPanel(
+                        shown, data.categories, masked, state.flowTotals,
+                        loading = state.vaultState == VaultState.Own && state.flowTotalsLoading,
+                    )
+                }
             }
         }
         if (groups.isEmpty()) {
@@ -287,25 +341,29 @@ fun BookingStreamScreen(
                     booking = b,
                     category = data.categories.firstOrNull { it.id == b.categoryId },
                     suggestedCategory = suggestedCategory,
-                    tags = data.tags.filter { it.id in b.tagIds },
                     unchecked = !b.checked,
                     hasDocument = b.documentCount > 0,
                     masked = masked,
                     compact = compact,
-                    expanded = !selectionActive && expandedId == b.id,
                     selected = b.id in selectedIds,
                     selectionActive = selectionActive,
                     onToggleChecked = { onToggleChecked(b.id) },
                     onApplySuggestion = { catId -> onApplySuggestion(b.id, catId) },
                     onClick = {
-                        if (selectionActive) onToggleSelection(b.id)
-                        else expandedId = if (expandedId == b.id) null else b.id
+                        // Normal mode matches iOS (single tap opens detail sheet); in Android's
+                        // long-press multi-selection mode, single tap intentionally toggles
+                        // selection so users can pick multiple rows for SelectionSummaryBar.
+                        when (bookingRowTapAction(selectionActive)) {
+                            BookingRowTapAction.ToggleSelection -> onToggleSelection(b.id)
+                            BookingRowTapAction.OpenDetail -> onOpenBooking(b)
+                        }
                     },
                     onLongClick = { onToggleSelection(b.id) },
                     onOpen = { onOpenBooking(b) },
                 )
             }
         }
+    }
     }
     if (selectionActive) {
         SelectionSummaryBar(
@@ -327,6 +385,8 @@ fun BalanceHeaderCard(
     onFetch: () -> Unit,
     onNewTransfer: () -> Unit,
     onMarkAllChecked: (() -> Unit)? = null,
+    onClearScope: () -> Unit = {},
+    onBackToAccounts: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val data = state.data
@@ -345,13 +405,7 @@ fun BalanceHeaderCard(
     // abrufbares Konto im gewählten Scope. Das Konto entscheidet über seinen eigenen Connector:
     // eine Gruppe kann Konten verschiedener Banken und Offline-Konten mischen (dann ist der
     // Gruppen-Connector Manual, die Bankkonten darin sind aber sehr wohl abrufbar).
-    fun fetchable(a: Account): Boolean =
-        a.connector != null && a.connector != ConnectorKind.Manual && a.connector != ConnectorKind.Import
-    val fetchableInScope: Boolean = when (val s = state.scope) {
-        is Scope.OneAccount -> data.accounts.any { it.id == s.accountId && fetchable(it) }
-        is Scope.Group -> data.accounts.any { it.groupId == s.groupId && fetchable(it) }
-        else -> state.bankConnections.isNotEmpty()
-    }
+    val fetchableInScope = scopeHasFetchableAccount(state.scope, data.accounts, state.bankConnections.isNotEmpty())
     val canFetch = !state.demoActive && fetchableInScope
     val showLiquid = liquid && state.scope == Scope.All
     val shownCents = if (showLiquid) {
@@ -359,11 +413,21 @@ fun BalanceHeaderCard(
     } else state.totalBalanceCents
     Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (state.scope != Scope.All && onBackToAccounts != null) {
+                IconButton(onClick = onBackToAccounts) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Zurück zu Konten",
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+            }
             Text(
                 "$title · $subtitle",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (state.scope == Scope.All) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -380,6 +444,32 @@ fun BalanceHeaderCard(
                         Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                         style = MaterialTheme.typography.labelMedium,
                     )
+                }
+            } else {
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    onClick = onClearScope,
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = GiroColors.SelectionAlpha),
+                    contentColor = MaterialTheme.colorScheme.primary,
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            "Alle Konten",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "Kontofilter aufheben",
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
             }
         }
@@ -635,12 +725,10 @@ private fun BookingRow(
     booking: Booking,
     category: Category?,
     suggestedCategory: Category?,
-    tags: List<Tag>,
     unchecked: Boolean,
     hasDocument: Boolean,
     masked: Boolean,
     compact: Boolean,
-    expanded: Boolean,
     selected: Boolean,
     selectionActive: Boolean,
     onToggleChecked: () -> Unit,
@@ -730,7 +818,7 @@ private fun BookingRow(
                     )
                 }
                 if (hasDocument) Icon(Icons.Filled.AttachFile, "Dokument", Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (purposeLine.isNotBlank() && !expanded) {
+                if (purposeLine.isNotBlank()) {
                     Text(
                         if (masked) "••••••••••" else purposeLine,
                         style = MaterialTheme.typography.bodySmall,
@@ -739,36 +827,6 @@ private fun BookingRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                }
-            }
-            if (expanded) {
-                if (purposeLine.isNotBlank()) {
-                    Text(
-                        if (masked) "••••••••••" else purposeLine,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Column(Modifier.padding(top = 2.dp)) {
-                    Text(
-                        "Valuta ${booking.valueDate.format(dayFmt)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (booking.counterpartyIban.isNotBlank()) {
-                        Text(
-                            if (masked) "IBAN ••••" else "IBAN ${booking.counterpartyIban}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(onClick = onOpen) { Text("Details öffnen") }
-                }
-                if (tags.isNotEmpty()) Row(
-                    Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    tags.forEach { Pill("#${it.name}", color(it.colorHex)) }
                 }
             }
         }
@@ -859,13 +917,23 @@ private fun merchantInitials(name: String): String {
     return letters.uppercase()
 }
 
-@Composable
-private fun Pill(text: String, tint: Color) {
-    Text(
-        text,
-        fontSize = MaterialTheme.typography.labelSmall.fontSize,
-        maxLines = 1,
-        color = tint,
-        modifier = Modifier.clip(RoundedCornerShape(50)).background(tint.copy(alpha = 0.15f)).padding(horizontal = 8.dp, vertical = 2.dp),
-    )
+/**
+ * Action for a single tap on a booking row in [BookingStreamScreen].
+ *
+ * Outside selection mode (`selectionActive == false`), a single tap opens `BookingDetailSheet`,
+ * matching iOS `BookingListView.swift:selectRow()` (`model.showBookingSheet = true`).
+ *
+ * Intentional Android divergence when `selectionActive == true`: unlike iOS (which has no touch
+ * multi-selection mode and always replaces selection and opens the detail sheet), Android enters
+ * multi-selection via long-press (`SelectionSummaryBar`) because touch devices lack macOS
+ * ⌘/⇧-click modifiers. While selection mode is active, single tap toggles the tapped row in the
+ * selection instead of opening the detail sheet; "Fertig" or Back exits selection mode.
+ */
+internal enum class BookingRowTapAction {
+    OpenDetail,
+    ToggleSelection,
 }
+
+internal fun bookingRowTapAction(selectionActive: Boolean): BookingRowTapAction =
+    if (selectionActive) BookingRowTapAction.ToggleSelection
+    else BookingRowTapAction.OpenDetail

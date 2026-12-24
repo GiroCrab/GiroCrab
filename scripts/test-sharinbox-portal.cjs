@@ -40,11 +40,11 @@ const standard = home(block('FR0000000001', 'Test AG', '45,140 (EUR)', ['16.290'
 // The document list: one <li> per document with title, category badge and date.
 const ID_A = '0a1b2c3d-1111-4222-8333-444455556666', ID_B = '0a1b2c3d-1111-4222-8333-444455557777';
 const entry = (id, label, date) => `<li> <div class="doc" data-category="" data-filter="x"> <div class="doc-icon">
-  <a href="/SharinBox/sgdocs/download.do?idSgdocs=${id}"><em class="fa fa-download fa-3x"></em></a></div>
+  <a href="/SharinBox/sgdocs/download?idSgdocs=${id}"><em class="fa fa-download fa-3x"></em></a></div>
   <div class="doc-info"> <div class="doc-label"> ${label} </div> <div class="doc-badges"><span class="badge">Legal</span></div> </div>
   <div class="doc-date"> <em>${date}</em> </div></div> </li>`;
 const list = (...entries) => '<html><ul id="documents-documentation" class="list-doc">' + entries.join('') + '</ul></html>';
-const downloadPath = id => '/SharinBox/sgdocs/download.do?idSgdocs=' + id;
+const downloadPath = id => '/SharinBox/sgdocs/download?idSgdocs=' + id;
 
 function page(fetch, {origin=pageOrigin, shown=''} = {}) {
   const window = {};
@@ -148,7 +148,7 @@ test('lists the documents with title, date and download path', async () => {
   assert.deepEqual(docs, [
     {id:ID_A, sentDate:'2026-01-15', subject:'Auszug Gratisaktien', path:downloadPath(ID_A)},
     {id:ID_B, sentDate:'2026-02-03', subject:'Portfolioauszug', path:downloadPath(ID_B)}]);
-  assert.equal(calls[0].url, '/SharinBox/documentationAcces.do');
+  assert.equal(calls[0].url, '/SharinBox/documentationAcces');
   assert.equal(calls[0].options.credentials, 'same-origin');
   assert.equal(calls[0].options.mode, 'same-origin');
 });

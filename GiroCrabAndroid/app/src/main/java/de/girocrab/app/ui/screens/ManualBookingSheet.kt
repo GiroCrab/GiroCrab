@@ -116,8 +116,15 @@ fun ManualBookingSheet(
     // Eine Splitbuchung trägt ihre Beträge und Kategorien in den Teilen (wie iOS).
     val splitLock = booking != null && booking.splits.isNotEmpty()
 
+    // Nur beim ersten Aufsetzen eines neuen Entwurfs und bei echtem Kontoart-Wechsel den
+    // Richtungs-Standard setzen. Eine wiederhergestellte Richtung (rememberSaveable, z. B. nach
+    // Sperren/Entsperren) darf nicht überschrieben werden, sonst wird aus „Einnahme“ „Ausgabe“.
+    var loanKind by rememberSaveable(booking?.id) { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(isLoan, booking?.id) {
-        if (booking == null) income = isLoan
+        if (booking == null && loanKind != isLoan) {
+            income = isLoan
+            loanKind = isLoan
+        }
     }
 
     val parsedCents: Long? = if (splitLock) {

@@ -8,9 +8,11 @@
 > Features: Transactions ✓ · Balances ✓ · Securities – · Securities activity – · Transfers – · Standing orders – · PDF/post box ✓
 <!-- sync:connector-note:end -->
 
-Status: **pushTAN umgesetzt, noch nicht live getestet** – `ConnectorKind::VolkswagenBank` (Schlüssel
+Status: **mit echten Konten im Einsatz (pushTAN)** – `ConnectorKind::VolkswagenBank` (Schlüssel
 `volkswagenbank`), Modul `girocrab-core/src/connectors/volkswagen_bank.rs`. Grundlage ist ein
-Browser-Mitschnitt (HAR) von zwei pushTAN-Anmeldungen. photoTAN fehlt noch.
+Browser-Mitschnitt (HAR) von zwei pushTAN-Anmeldungen. Mehrere Nutzer rufen damit Tagesgeld,
+Festgeld und Sparbrief ab (#42, #1081) und laden Kontoauszüge (#2474, #2758). photoTAN wird nicht
+unterstützt.
 
 Portal: `https://banking.volkswagenbank.de/#/login` (React-Single-Page-App) über die JSON-API
 `https://services.banking.volkswagenbank.de`. Kein PSD2- und kein FinTS-Zugang belegt.
@@ -24,7 +26,8 @@ Portal: `https://banking.volkswagenbank.de/#/login` (React-Single-Page-App) übe
 | 3 | `POST …/pushtan/transaction/checkstate` `{RequestKey}` (alle paar Sekunden) | `AuthorizationPending`, dann `TransactionConfirmed` |
 | 4 | `POST AuthenticationService/authentication/execute` (Header `X-REQUEST-KEY`, leerer Body) | `Status: Success` |
 | 5 | `GET AccountListService/accountlist` | Konten mit IBAN, Kontonummer, Saldo, `Features.CashFlow` |
-| 6 | `POST CashFlowService/cashflow/list/get` `{accountNumber, dateFrom, dateTo}` (Tage wie im Mitschnitt als `YYYY-MM-DDZ`, z. B. `2026-10-23Z` für den 23.10.; siehe „Offen“) | `CashflowList` mit `CreditAmount`/`DebitAmount`, `PaymentNotes`, `ReferenceAccount` |
+| 6 | `POST CashFlowService/cashflow/list/get` `{accountNumber, dateFrom, dateTo}` (Tage wie im Mitschnitt als `YYYY-MM-DDZ`, z. B. `2026-10-23Z` für den 23.10.) | `CashflowList` mit `CreditAmount`/`DebitAmount`, `PaymentNotes`, `ReferenceAccount` |
+| 7 | `POST AuthenticationService/logout` `{}` | `Status: Success` (Mitschnitt in #42); Fehler beim Abmelden ändern am Abruf nichts, nach 5 Sekunden ohne Antwort endet der Versuch |
 
 ## Kontoauszüge (PDF)
 
@@ -35,25 +38,28 @@ ebenfalls mit Ende beim ersten leeren älteren Jahr).
 
 | Aufruf | Beleg |
 |---|---|
-| `GET MailboxService/archivedocumentinfos?AccountStatementsFrom&AccountStatementsTo&GetOnlyAccountStatements=true` → `ArchiveDocumentInfos` mit `Id`, `RelatedAccountNumber`, `CreationDate` | aus dem Portal-JavaScript, **Antwort nicht mitgeschnitten** |
+| `GET MailboxService/archivedocumentinfos?AccountStatementsFrom&AccountStatementsTo&GetOnlyAccountStatements=true` → `ArchiveDocumentInfos` mit `Id`, `RelatedAccountNumber`, `CreationDate` | aus dem Portal-JavaScript, Antwort nicht mitgeschnitten; Abruf mit echten Konten bestätigt |
 | `POST MailboxService/archivedocuments` `{DocumentIds, FileName, SetReadFlag}` → ZIP mit `Kontoauszug-<Id>.pdf` | Mitschnitt (zwei Ids) |
 
 - `RelatedAccountNumber` kann auch nur die letzten zehn Stellen der `AccountNumber` aus der
   Kontoliste sein (Vergleich im Portal-JavaScript).
-- Jede Id wird einzeln geladen; bereits geladene werden übersprungen.
-- Abweichend vom Portal wird `SetReadFlag: false` gesendet, damit der Abruf nichts als gelesen markiert (nicht live getestet).
+- Jede Id wird einzeln geladen; bereits geladene werden übersprungen. Ein in der App gelöschter
+  Auszug wird beim nächsten Abruf wieder geladen (#3020).
+- Abweichend vom Portal wird `SetReadFlag: false` gesendet, damit der Abruf nichts als gelesen markiert (Wirkung im Portal noch nicht geprüft).
 
 ## Sitzung und Daten
 
 - Jede Antwort enthält einen neuen Header `Authorization: bearer …`; der jeweils neueste wird beim
-  nächsten Aufruf zurückgeschickt. **Annahme:** Der Mitschnitt zeigt keine Anfrage-Header mit
-  Zugangsdaten, daher ist das Zurücksenden als `Authorization` noch nicht bestätigt.
+  nächsten Aufruf zurückgeschickt. Der Mitschnitt zeigt keine Anfrage-Header mit Zugangsdaten; dass
+  das Zurücksenden als `Authorization` stimmt, bestätigen die Abrufe mit echten Konten.
 - Datumswerte sind UTC und bezeichnen einen Berliner Kalendertag (`2026-10-22T22:00:00Z` = 23.10.);
   der Connector rechnet nach Europe/Berlin um (Sommerzeit inklusive).
 - Beträge sind Dezimalstrings, die ungenutzte Seite (Soll/Haben) ist leer. Soll wird negativ.
 - Der Connector wählt pushTAN, sobald `X-CHALLENGES.PushTan` vorhanden ist. Ohne pushTAN meldet er,
-  dass photoTAN noch nicht unterstützt wird. Beim zweiten Mitschnitt verlangte die Bank den zweiten
-  Faktor erneut (kein „bekanntes Gerät“), deshalb wird kein Zustand gespeichert.
+  dass photoTAN nicht unterstützt wird. Beim zweiten Mitschnitt verlangte die Bank den zweiten
+  Faktor erneut (kein „bekanntes Gerät“), deshalb wird für die Anmeldung kein Zustand gespeichert.
+- Wird die pushTAN in der App der Bank abgelehnt, endet der Abruf ohne Daten. Bleibt sie
+  unbeantwortet, wartet die Anfrage bis zum Abbrechen (beides mit echtem Konto geprüft, #1081).
 - Kontoarten: `CallMoneyAccount` (Tagesgeld) und `SavingAccount` (Sparbrief) → Sparkonto. Weitere
   Kategorien sind erraten (Giro, Kreditkarte, Darlehen) und fallen sonst auf Sparkonto zurück.
 - `external_id` bleibt leer (Inhalts-ID aus `store_fetch`), weil `DocumentNumber` nicht je Buchung
@@ -64,22 +70,15 @@ ebenfalls mit Ende beim ersten leeren älteren Jahr).
 
 ## Offen
 
-- [ ] Live-Test mit echtem Konto (Anmeldung, Zurücksenden des Bearer-Tokens, Umsätze)
-- [ ] Anfrageformat von `dateFrom`/`dateTo` bestätigen: Der Connector sendet wie der Mitschnitt
-      `YYYY-MM-DDZ`. Bisher ist nicht belegt, dass ein Datumsformat den HTTP 400 aus #1081 auslöst;
-      ein Live-Tester meldet, dass Tagesangabe und UTC-Zeitstempel beide funktionieren.
-- [ ] photoTAN: Mitschnitt einer photoTAN-Anmeldung (Code-Eingabe) und Erzeugung der Grafik aus
-      `X-CHALLENGES.PhotoTan.ImageCreationChallenge` (die Portal-JavaScript baut sie)
-- [ ] Statuswerte bei falschen Zugangsdaten, abgelehnter oder abgelaufener pushTAN (bisher nur
-      `AuthorizationPending` und `TransactionConfirmed` belegt; alles andere gilt als Ablehnung)
-- [ ] Abmelden (im Mitschnitt nicht enthalten, der Connector meldet sich nicht ab)
+- [ ] Statuswerte bei falschen Zugangsdaten sowie abgelehnter oder abgelaufener pushTAN mitschneiden
+      (belegt sind nur `AuthorizationPending` und `TransactionConfirmed`; alles andere gilt als
+      Ablehnung)
 - [ ] Weitere Kontoarten (Girokonto, Kreditkarte, Darlehen), Konten ohne `CashFlow`
-- [ ] Kontoauszüge live testen: Format der Listenantwort (`ArchiveDocumentInfos`, Datumsparameter),
-      ZIP bei nur einer Id, `SetReadFlag: false`
-- [ ] Danach: `Status` in `BANK_MATRIX` auf `TestingWanted`/`Verified` setzen und die README-Matrix
-      per `scripts/sync-docs-and-website.sh` aktualisieren
+- [ ] Kontoauszüge: prüfen, ob sie nach dem Abruf im Portal ungelesen bleiben (`SetReadFlag: false`)
+- [ ] Nach Abschluss des Audits (#1081): `Status` in `BANK_MATRIX` prüfen (derzeit `Limited`) und die
+      README-Matrix per `scripts/sync-docs-and-website.sh` aktualisieren
 
-## Mitschnitt (HAR) für photoTAN und Fehlerfälle
+## Mitschnitt (HAR) für Fehlerfälle
 
 Im Browser (Entwicklertools → Netzwerk, „Log beibehalten“) aufzeichnen und vor dem Teilen
 schwärzen: Passwort, Benutzername, Cookies/Tokens (`Authorization`, `Set-Cookie`), IBANs,
@@ -88,7 +87,5 @@ Kontoauszugsliste), Namen, Beträge. Endpunkte, Feldnamen, Methoden, Statuscodes
 Schwärzen darauf achten, dass das JSON gültig bleibt (ein Wert wie `\"Balance\":\"1.00\"` darf keine
 Anführungszeichen verlieren).
 
-1. Anmeldung mit photoTAN, inklusive Code-Eingabe und der Anfrage, die das Bild liefert.
-2. Falsche TAN, falsches Passwort und abgelaufene pushTAN (je ein Mitschnitt).
-3. Abmelden.
-4. Die Kontoauszugsliste öffnen (Antwort von `archivedocumentinfos`, geschwärzt).
+1. Falsches Passwort, in der App abgelehnte und abgelaufene pushTAN (je ein Mitschnitt).
+2. Die Kontoauszugsliste öffnen (Antwort von `archivedocumentinfos`, geschwärzt).

@@ -13,6 +13,7 @@ use crate::vault::Vault;
 
 mod chart_json;
 pub mod csv;
+pub mod series;
 #[cfg(test)]
 mod tests;
 
@@ -31,11 +32,15 @@ CREATE TABLE IF NOT EXISTS security_prices (
 
 /// The source of prices read from a file.
 const IMPORT: &str = "import";
+/// Prices of an online service (reserved).
+const SERVICE: &str = "service";
+/// The bank's price; today derived from the depot fetches ([`series`]), not stored.
+const BANK: &str = "bank";
 
 /// Which source wins on a day several of them know; the first is the strongest, an unknown one
 /// (written by a newer version) the weakest. A bank's price is not restated after a split and may
 /// come from another exchange, so it only fills days nobody else knows.
-const SOURCE_PRECEDENCE: [&str; 4] = ["manual", IMPORT, "service", "bank"];
+const SOURCE_PRECEDENCE: [&str; 4] = ["manual", IMPORT, SERVICE, BANK];
 
 /// A price of a security on a day.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -131,12 +136,6 @@ pub(crate) fn merge_attached(conn: &Connection) -> CoreResult<()> {
 
 #[uniffi::export]
 impl Vault {
-    /// The stored prices of `key` (ISIN), oldest first: one per day from the strongest source, each
-    /// in the currency its source stated. Nothing is filled in between, nothing converted.
-    pub fn security_price_series(&self, key: String) -> CoreResult<Vec<SecurityPricePoint>> {
-        stored(&*self.db()?, &key.trim().to_uppercase())
-    }
-
     /// The currency the holdings value `key` (ISIN) in: that of the latest fetch or import of the
     /// position, else of the latest trade. `None` without any.
     pub fn security_holding_currency(&self, key: String) -> CoreResult<Option<String>> {

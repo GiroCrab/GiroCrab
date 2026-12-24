@@ -21,10 +21,16 @@ import java.util.Locale
 /** Der Titel, den iOS in der Buchungszeile zeigt. */
 private val REFERENCE_MARKERS = listOf("EREF+", "MREF+", "CRED+", "KREF+", "COAM+", "OAMT+")
 
-/** Der Kern kann aus einer reinen Referenz einen Händlernamen ableiten; das ist keiner (#3581 review). */
+/**
+ * Der Kern kann aus einer reinen Referenz einen Händlernamen ableiten; das ist keiner (#3581 review).
+ * Referenz-EC-Namen bestehen nur aus `EC` und Ziffernblöcken (`EC 60161381 4711`). Ein echter
+ * Händlername wie `EC 123 Bistro` enthält Buchstaben und bleibt deshalb erhalten.
+ */
+private val EC_REFERENCE = Regex("^EC\\s+\\d+(?:\\s+\\d+)*$")
+
 private fun isReferenceDerived(name: String): Boolean {
     val upper = name.trim().uppercase(Locale.ROOT)
-    return REFERENCE_MARKERS.any(upper::contains) || Regex("^EC\\s+\\d").matches(upper)
+    return REFERENCE_MARKERS.any(upper::contains) || EC_REFERENCE.matches(upper)
 }
 
 fun bookingListTitle(booking: Booking): String {
