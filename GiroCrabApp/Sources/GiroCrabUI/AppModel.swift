@@ -1705,9 +1705,41 @@ public final class AppModel {
         }
         // Throw-away demo key (the demo vault holds only fictitious data).
         let key = Data((0..<32).map { UInt8(($0 * 7 + 3) & 0xFF) })
+        return try openSeededDemoVault(at: url, key: key, language: AppLanguage.coreCode)
+    }
+
+    /// A new demo vault at `url`. Unit tests open hundreds of them: there each one is a copy of a
+    /// template that the first test of the run seeds. A copy is as separate as a vault of its own.
+    nonisolated private static func openSeededDemoVault(at url: URL, key: Data, language: String) throws -> Vault {
+        if runningUnitTests {
+            try FileManager.default.copyItem(at: demoVaultTemplate(key: key, language: language), to: url)
+            return try Vault.open(path: url.path, key: key)
+        }
         let v = try Vault.open(path: url.path, key: key)
         _ = try v.seedDemoData()
         return v
+    }
+
+    /// Shared by the processes of one `swift test --parallel` run, which have the same parent. The
+    /// demo counts its dates from today and has its texts in the core's language. The name ends in
+    /// a process id: `sweptStaleTestVaults` removes the file after the run.
+    nonisolated private static func demoVaultTemplate(key: Data, language: String) throws -> URL {
+        let day = Date().formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
+        let template = tempVaultURL("GiroCrab-Demo-Template-\(language)-\(day)", unitTests: true, pid: getppid())
+        func modified(_ url: URL?) -> Date? {
+            url.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date }
+        }
+        // Under Xcode the parent outlives a run: a template older than this build may miss its changes.
+        if let seeded = modified(template), let built = modified(Bundle(for: AppModel.self).executableURL), seeded > built {
+            return template
+        }
+        let draft = tempVaultURL("GiroCrab-Demo-Draft-\(UUID().uuidString)", unitTests: true)
+        try autoreleasepool {
+            _ = try Vault.open(path: draft.path, key: key).seedDemoData()
+        } // closed: everything is in the one file
+        // Atomic: another process that was faster loses nothing, its copies are its own.
+        guard rename(draft.path, template.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        return template
     }
 
     /// `--demo-logos`: a demo vault starts with a logo provider set.
@@ -1775,8 +1807,12 @@ public final class AppModel {
                 == URL(fileURLWithPath: prepared).resolvingSymlinksInPath() {
                 v = current
             } else {
-                v = try Vault.open(path: prepared ?? url.path, key: key)
-                if prepared == nil { _ = try v.seedDemoData() }
+                v = if let prepared {
+                    try Vault.open(path: prepared, key: key)
+                } else {
+                    try Self.openSeededDemoVault(at: url, key: key,
+                                                 language: options.simulateSystemLanguage ?? AppLanguage.coreCode)
+                }
             }
             demoIsEmptyVaultFallback = false
             resetSubscriptionState()
