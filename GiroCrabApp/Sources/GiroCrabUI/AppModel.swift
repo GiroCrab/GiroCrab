@@ -466,7 +466,7 @@ public final class AppModel {
     @ObservationIgnored var pendingSubscriptionReload: Set<Int64>?
     @ObservationIgnored var reloadsAllSubscriptionAccounts = false
     var showDuplicatesSheet = false
-    /// Pairs offered in "Mögliche Doppel …" (bank booking vs. imported MoneyMoney row).
+    /// Pairs offered in "Mögliche Duplikate …" (bank booking vs. imported MoneyMoney row).
     var possibleDuplicates: [PossibleDuplicate] = []
     /// Vault the shown pairs were loaded from (actions refuse any other).
     var duplicatesPin: VaultPin?
@@ -1545,6 +1545,8 @@ public final class AppModel {
             #endif
         case "rules":
             openRuleEditor()
+        case "duplicates":
+            openDuplicates()
         case "rule-edit":
             // a rule opened in the editor (#179 pattern field)
             openRuleEditor(draft: rules.first)

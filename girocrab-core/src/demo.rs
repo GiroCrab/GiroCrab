@@ -361,6 +361,52 @@ const SET_OBSERVED_QUANTITY: &str = "UPDATE depot_observations SET quantity = ?1
      WHERE account_id = ?2 AND kind = 'position' AND position = ?3 AND currency = 'EUR'
        AND source = ?5 AND value_date = ?4";
 
+/// Two possible duplicates, one of each kind (`vault/duplicates.rs`), so Konten ›
+/// „Mögliche Duplikate …“ finds something: a bank booking next to its imported
+/// row, and one booking fetched twice under two bank ids.
+fn demo_duplicates(conn: &Connection, giro: i64, today: Date) -> CoreResult<u32> {
+    let entries = [
+        (
+            "demo-duplicate-import",
+            9,
+            -46_90,
+            "Buchhandlung Lesezeichen",
+            "Kartenzahlung girocard",
+        ),
+        (
+            "mm-demo-duplicate-import",
+            10,
+            -46_90,
+            "BUCHHANDLUNG LESEZEICHEN GMBH",
+            "Einkauf Bücher",
+        ),
+        (
+            "demo-duplicate-bank-1",
+            16,
+            -27_50,
+            "Gartencenter Grünwald",
+            "Kartenzahlung girocard 60318",
+        ),
+        (
+            "demo-duplicate-bank-2",
+            16,
+            -27_50,
+            "Gartencenter Grünwald",
+            "Kartenzahlung girocard 60318",
+        ),
+    ];
+    let mut ins = conn.prepare(
+        "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents,
+                                  currency, counterparty, counterparty_iban, purpose, booking_text, checked)
+         VALUES (?1, ?2, ?3, ?3, ?4, 'EUR', ?5, '', ?6, 'KARTENZAHLUNG', 1)",
+    )?;
+    for (ext, ago, cents, cp, purpose) in entries {
+        let date = crate::dates::iso(today - crate::dates::days(ago));
+        ins.execute(params![giro, ext, date, cents, cp, purpose])?;
+    }
+    Ok(entries.len() as u32)
+}
+
 /// Login name that switches a bank connection to the simulated demo bank
 /// (Apple App Review, guideline 2.1(a)): case-insensitive `demo`, PIN `12345`,
 /// any 4- or 6-digit TAN. No network access and no FinTS product ID needed.
@@ -2745,6 +2791,7 @@ impl Vault {
         n += demo_pending_bookings(&tx, &acc_ids, today)?;
         n += demo_split_bookings(&tx, &acc_ids, &cats, today)?;
         n += demo_orders(&tx, visa, today)?;
+        n += demo_duplicates(&tx, acc_ids["demo-giro"], today)?;
         tx.execute(
             "UPDATE accounts SET balance_derived = 1 WHERE id = ?1",
             [visa],
@@ -4446,6 +4493,30 @@ mod tests {
                 "account_id=? AND kind=? AND position=? AND currency=? AND source=? AND value_date=?"
             ),
             "{plan}"
+        );
+    }
+
+    #[test]
+    fn demo_seed_has_one_possible_duplicate_of_each_kind() {
+        let dir = crate::test_support::TempDir::new("demo-duplicates");
+        let path = dir.join("v.db").to_string_lossy().to_string();
+        let v = Vault::open(path.clone(), vec![7u8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        drop(v);
+        // opening the vault repairs certain duplicates by itself: these must stay
+        let v = Vault::open(path, vec![7u8; 32]).unwrap();
+        let pairs: Vec<_> = v
+            .possible_duplicates()
+            .unwrap()
+            .iter()
+            .map(|p| format!("{:?}: {}", p.kind, p.bank.counterparty))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                "MoneyMoney: Buchhandlung Lesezeichen",
+                "Bank: Gartencenter Grünwald"
+            ]
         );
     }
 
