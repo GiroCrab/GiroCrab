@@ -1,4 +1,3 @@
-// test: serial-defaults
 // (the main window's `@AppStorage` values; and waiting for the focus needs a machine that is not busy)
 #if os(macOS)
 import AppKit

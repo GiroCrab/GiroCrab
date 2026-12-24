@@ -1,4 +1,3 @@
-// test: serial-defaults
 import Foundation
 import XCTest
 import GiroCrabCore

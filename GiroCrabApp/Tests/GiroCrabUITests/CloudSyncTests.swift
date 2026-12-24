@@ -1,4 +1,3 @@
-// test: serial-defaults
 import XCTest
 import WebKit
 import GiroCrabCore
