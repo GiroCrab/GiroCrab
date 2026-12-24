@@ -49,6 +49,7 @@ import de.girocrab.app.ui.screens.validateFileImportSize
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Base64
+import java.util.UUID
 import java.time.LocalDate
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
@@ -468,6 +469,23 @@ data class AppUiState(
  * recreated by rotation still observes the completion of the submission it restored.
  */
 data class OfflineAccountCreation(val token: Int, val success: Boolean)
+
+/**
+ * Process-scoped namespace for saveable offline account sheet drafts. The holder holding the
+ * draft is backed by the Activity's saved instance state, so it survives process death, while
+ * [AppUiState.vaultSession] restarts at 0 in the new process and can reach the same number again
+ * after unlocking a different vault. A token generated once per process keeps the holder key
+ * stable across in-process Activity recreation (rotation preserves the visible draft) but makes
+ * drafts from a previous process unreachable.
+ */
+object OfflineAccountDraftScope {
+    val processToken: String = UUID.randomUUID().toString()
+
+    fun key(vaultSession: Int): String = keyFor(processToken, vaultSession)
+
+    fun keyFor(processToken: String, vaultSession: Int): String =
+        "offline-account-$processToken-$vaultSession"
+}
 
 data class BackupUiState(
     val busy: Boolean = false,
