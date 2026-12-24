@@ -496,6 +496,42 @@ final class BankingPolicyTests: XCTestCase {
         XCTAssertTrue(updated.reliesOnBundledPolicy)
     }
 
+    /// A stored policy that blocks some banks only says nothing current about the
+    /// others: once neither check nor build count, every bank contact stops.
+    func testExpiredCheckStopsTheBanksThePolicyLeavesOpenToo() async {
+        let store = MemoryStore()
+        let clock = Clock()
+        let partial = signed(policyJSON(sequence: 3, rules: blockFinTS))
+        let ok = FakeFetcher(result: .success(partial))
+        let build = clock.now.addingTimeInterval(-400 * day)
+        await makePolicy(store: store, fetcher: ok, buildDate: build, clock: clock).refresh(force: true)
+        XCTAssertTrue(isBankingBlocked(key: "fints:50050201"))
+        XCTAssertFalse(isBankingBlocked(key: "comdirect"))
+
+        clock.now = clock.now.addingTimeInterval(BankingPolicy.bundledGracePeriod + 1)
+        let p = makePolicy(store: store, fetcher: FakeFetcher(), buildDate: build, clock: clock)
+        XCTAssertTrue(isBankingBlocked(key: "comdirect"), "closed until the first try")
+        await p.refresh(force: true)
+        XCTAssertEqual(p.gate?.reason, .checkUnavailable)
+        XCTAssertTrue(isBankingBlocked(key: "comdirect"))
+        XCTAssertTrue(isBankingBlocked(key: "fints:50050201"))
+    }
+
+    /// The check counts, but the next start will not know of it: the user can see why.
+    func testAFailedSaveOfTheCheckIsReported() {
+        final class FullStore: BankingPolicyStore, @unchecked Sendable {
+            func load() -> StoredBankingPolicy? { nil }
+            func save(_ policy: StoredBankingPolicy) throws { throw CocoaError(.fileWriteOutOfSpace) }
+        }
+        let doc = signed(policyJSON(sequence: 3))
+        let p = BankingPolicy(publicKeys: [pub(key)], store: FullStore(), fetcher: nil, bundled: nil,
+                              distribution: .developerID, bundleVersion: "9.9.9")
+        p.accept(json: doc.json, signature: doc.signature)
+        XCTAssertNil(p.gate)
+        XCTAssertNotNil(p.lastFailure)
+        XCTAssertNotNil(p.lastSuccessfulCheck)
+    }
+
     /// A policy stored by an older version carries no time: the period starts
     /// with the first start of this version.
     func testStoredPolicyWithoutCheckTimeStartsThePeriod() async {

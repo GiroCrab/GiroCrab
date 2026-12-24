@@ -724,12 +724,18 @@ public final class BankingPolicy {
             apply()
             return
         }
-        try? store.save(StoredBankingPolicy(json: json, signature: signature, pqSignature: pqSignature, verifiedOnline: true, checked: now()))
+        var saveFailure: String?
+        do {
+            try store.save(StoredBankingPolicy(json: json, signature: signature, pqSignature: pqSignature, verifiedOnline: true, checked: now()))
+        } catch {
+            // The check counts for this session, but the next start does not know of it.
+            saveFailure = error.localizedDescription
+        }
         document = doc
         verifiedOnline = true
         lastVerified = now()
         lastSuccessfulCheck = now()
-        lastFailure = nil
+        lastFailure = saveFailure
         apply()
     }
 
@@ -752,17 +758,17 @@ public final class BankingPolicy {
                 reason: .checkUnavailable, all: true, connectorIDs: [],
                 minimumVersion: nil, advisory: nil, updateAvailable: true
             )
-            if let bundledGate {
+            if reliesOnBundledPolicy || bundledGate?.all == true {
                 newGate = bundledGate
-            } else if reliesOnBundledPolicy {
-                newGate = nil
             } else if lastFailure == nil {
                 // Not tried yet: no banner, but the core stays closed until the
                 // first check (every bank entry point awaits `refresh()` first).
-                if gate != nil { gate = nil }
+                if gate != bundledGate { gate = bundledGate }
                 setBankingBlock(all: true, connectorIds: [], message: unchecked.message)
                 return
             } else {
+                // also where the stored policy blocks some banks only: it says nothing
+                // current about the others
                 newGate = unchecked
             }
         } else {
