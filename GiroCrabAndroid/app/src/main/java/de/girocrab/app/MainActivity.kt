@@ -748,6 +748,15 @@ fun GiroCrabRoot(
                             onSaveTransferTemplate = vm::saveTransferTemplate,
                             onDeleteTransferTemplate = vm::deleteTransferTemplate,
                             onSubmitStandingOrder = vm::startStandingOrder,
+                            onSubmitBatchTransfer = { draft, pin -> vm.startBatchTransfer(draft, pin) },
+                            onOpenCollection = { vm.openCollection() },
+                            onCloseCollection = vm::closeCollection,
+                            onSelectCollectionAccount = vm::selectCollectionAccount,
+                            onSaveCreditorId = vm::saveCreditorId,
+                            onBuildCollection = vm::buildCollectionFiles,
+                            onSubmitCollection = vm::submitCollection,
+                            onMarkCollected = vm::markCollectedFiles,
+                            onClearCollectionFiles = vm::clearCollectionFiles,
                             onPasteClipboard = {
                                 runCatching {
                                     context.getSystemService(android.content.ClipboardManager::class.java)

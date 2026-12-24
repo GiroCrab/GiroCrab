@@ -8,6 +8,7 @@ import de.girocrab.app.model.CategorySuggestionBasis
 import de.girocrab.app.model.FlowTotals
 import de.girocrab.app.model.MerchantHistory
 import de.girocrab.app.model.MerchantTally
+import de.girocrab.app.model.MandateScheme
 import de.girocrab.app.model.CategoryRole
 import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.ConnectionStatus
@@ -68,6 +69,12 @@ import uniffi.girocrab_core.SepaTransferRequest as CoreTransferRequest
 import uniffi.girocrab_core.StandingOrderAction as CoreStandingOrderAction
 import uniffi.girocrab_core.StandingOrderRequest as CoreStandingOrderRequest
 import uniffi.girocrab_core.TransferTemplate as CoreTransferTemplate
+import uniffi.girocrab_core.BatchPaymentInput as CoreBatchPaymentInput
+import uniffi.girocrab_core.BatchTransferRequest as CoreBatchTransferRequest
+import uniffi.girocrab_core.CollectionItem as CoreCollectionItem
+import uniffi.girocrab_core.DebitFile as CoreDebitFile
+import uniffi.girocrab_core.DirectDebitRequest as CoreDirectDebitRequest
+import uniffi.girocrab_core.MandateScheme as CoreMandateScheme
 import uniffi.girocrab_core.TransferOutcome as CoreTransferOutcome
 import uniffi.girocrab_core.TransferSession as CoreTransferSession
 import uniffi.girocrab_core.TransferStep as CoreTransferStep
@@ -697,6 +704,46 @@ interface OwnVault : AutoCloseable {
      */
     fun beginStandingOrder(request: StandingOrderRequest, secret: String, demo: Boolean): TransferRun =
         throw UnsupportedOperationException("beginStandingOrder läuft hier nicht über den Kern")
+     * Starts a batch transfer (`Vault::begin_batch_transfer`); the returned session follows the
+     * same TAN rail as [beginTransfer]. The core validates every payment and names the first
+     * faulty row by its position (1-based). Same `secret`/`demo` rule as [beginTransfer].
+     */
+    fun beginBatchTransfer(request: BatchTransferRequest, secret: String, demo: Boolean): TransferRun =
+        throw UnsupportedOperationException("beginBatchTransfer läuft hier nicht über den Kern")
+
+    /**
+     * Builds the `pain.008` files for a collection run (`Vault::build_collection_files`).
+     * The creditor ID of the account must be set in the vault.
+     */
+    fun buildCollectionFiles(
+        accountId: Long,
+        items: List<CollectionItem>,
+        collectionDate: String,
+    ): List<DebitFile> =
+        throw UnsupportedOperationException("buildCollectionFiles läuft hier nicht über den Kern")
+
+    /**
+     * Hands one built collection file to the bank (`Vault::begin_direct_debit`); the returned
+     * session follows the shared TAN rail. The core checks that the mandates still form the
+     * group the file was built from and that B2B was confirmed.
+     */
+    fun beginDirectDebit(request: DirectDebitRequest, secret: String, demo: Boolean): TransferRun =
+        throw UnsupportedOperationException("beginDirectDebit läuft hier nicht über den Kern")
+
+    /** The creditor ID stored for a collection account (`Vault::creditor_id`), empty when none is set. */
+    fun creditorId(accountId: Long): String =
+        throw UnsupportedOperationException("creditorId läuft hier nicht über den Kern")
+
+    /** Saves the creditor ID of an account (`Vault::set_creditor_id`); empty removes it. */
+    fun setCreditorId(accountId: Long, creditorId: String): Unit =
+        throw UnsupportedOperationException("setCreditorId läuft hier nicht über den Kern")
+
+    /**
+     * Marks mandates as collected outside the app's submission path
+     * (`Vault::mark_collected`), so their next collection is a follow-up (`RCUR`).
+     */
+    fun markCollected(mandateIds: List<Long>, dueDate: String): Unit =
+        throw UnsupportedOperationException("markCollected läuft hier nicht über den Kern")
 
     /**
      * Starts the bank fetch for one connection (`Vault::begin_sync`); [SyncRun] is the state machine
@@ -1995,6 +2042,102 @@ class NativeVaultOpener {
             val session = callWith("beginStandingOrder", coreRequest, secret, demo)
                 ?: throw IllegalStateException("beginStandingOrder did not return a session")
             return CoreTransferRun(session as CoreTransferSession)
+        }
+
+        override fun beginBatchTransfer(
+            request: BatchTransferRequest,
+            secret: String,
+            demo: Boolean,
+        ): TransferRun {
+            val payments = request.payments.map {
+                CoreBatchPaymentInput(
+                    name = it.name,
+                    iban = it.iban,
+                    bic = it.bic,
+                    amountCents = it.amountCents,
+                    purpose = it.purpose,
+                )
+            }
+            val coreRequest = CoreBatchTransferRequest(
+                accountId = request.accountId,
+                payments = payments,
+                batchBooking = request.batchBooking,
+                executionDate = request.executionDate,
+            )
+            val session = callWith("beginBatchTransfer", coreRequest, secret, demo)
+                ?: throw IllegalStateException("beginBatchTransfer did not return a session")
+            return CoreTransferRun(session as CoreTransferSession)
+        }
+
+        override fun buildCollectionFiles(
+            accountId: Long,
+            items: List<CollectionItem>,
+            collectionDate: String,
+        ): List<DebitFile> {
+            val coreItems = items.map {
+                CoreCollectionItem(
+                    mandateId = it.mandateId,
+                    amountCents = it.amountCents,
+                    purpose = it.purpose,
+                    lastCollection = it.lastCollection,
+                )
+            }
+            val raw = callWith("buildCollectionFiles", accountId, coreItems, collectionDate)
+                ?: throw IllegalStateException("buildCollectionFiles returned no files")
+            return (raw as List<*>).map { entry ->
+                val file = entry as CoreDebitFile
+                DebitFile(
+                    fileName = file.fileName,
+                    scheme = when (file.scheme) {
+                        CoreMandateScheme.CORE -> MandateScheme.Core
+                        CoreMandateScheme.COR1 -> MandateScheme.Cor1
+                        CoreMandateScheme.B2B -> MandateScheme.B2b
+                    },
+                    sequence = file.sequence,
+                    count = file.count.toInt(),
+                    totalCents = file.totalCents,
+                    xml = file.xml,
+                    mandateIds = file.mandateIds,
+                )
+            }
+        }
+
+        override fun beginDirectDebit(
+            request: DirectDebitRequest,
+            secret: String,
+            demo: Boolean,
+        ): TransferRun {
+            val coreItems = request.items.map {
+                CoreCollectionItem(
+                    mandateId = it.mandateId,
+                    amountCents = it.amountCents,
+                    purpose = it.purpose,
+                    lastCollection = it.lastCollection,
+                )
+            }
+            val coreRequest = CoreDirectDebitRequest(
+                accountId = request.accountId,
+                items = coreItems,
+                collectionDate = request.collectionDate,
+                sequence = request.sequence,
+                b2bConfirmed = request.b2bConfirmed,
+                batchBooking = request.batchBooking,
+            )
+            val session = callWith("beginDirectDebit", coreRequest, secret, demo)
+                ?: throw IllegalStateException("beginDirectDebit did not return a session")
+            return CoreTransferRun(session as CoreTransferSession)
+        }
+
+        override fun creditorId(accountId: Long): String =
+            callWith("creditorId", accountId) as? String
+                ?: throw IllegalStateException("creditorId did not return a string")
+
+        override fun setCreditorId(accountId: Long, creditorId: String) {
+            callWith("setCreditorId", accountId, creditorId)
+        }
+
+        override fun markCollected(mandateIds: List<Long>, dueDate: String) {
+            callWith("markCollected", mandateIds, dueDate)
         }
 
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {

@@ -78,6 +78,7 @@ import de.girocrab.app.model.KnownRecipient
 import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.CorePaymentParser
 import de.girocrab.app.model.DirectDebitMandate
+import de.girocrab.app.security.CollectionItem
 import de.girocrab.app.model.StandingOrder
 import de.girocrab.app.model.noNextRunNote
 import de.girocrab.app.model.StandingOrderRun
@@ -421,15 +422,6 @@ fun sequenceTypeFor(m: DirectDebitMandate, oneOff: Set<String>): SequenceType = 
     }
 }
 
-/** What the core's `collect` accepts: active, and not a one-off mandate that has already been collected. */
-private fun DirectDebitMandate.einziehbar(): Boolean = active && !(oneOff && lastCollected != null)
-
-/**
- * Collectable through the creditor account [accountId]: the core collects a mandate only from the
- * account it belongs to, so a mandate of another account must not end up under this IBAN.
- */
-fun DirectDebitMandate.collectableFrom(accountId: String?): Boolean = this.accountId == accountId && einziehbar()
-
 /**
  * Minimal pain.008.001.02 skeleton for a collection. Kept as a tested helper for the future
  * core-backed submit path; it is deliberately **not** wired to any UI action — a local XML file
@@ -511,6 +503,7 @@ fun execDayFor(firstDate: LocalDate, unit: String): Int =
     if (unit == "W") firstDate.dayOfWeek.value else firstDate.dayOfMonth
 
 private val dateFmt = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.GERMANY)
+internal val dateFmt = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.GERMANY)
 
 // ---------------------------------------------------------------------------
 // Screen
@@ -539,6 +532,15 @@ fun PaymentsScreen(
     onSaveTransferTemplate: (TransferTemplate) -> Unit = {},
     onDeleteTransferTemplate: (Long) -> Unit = {},
     onSubmitStandingOrder: (StandingOrderDraft, String) -> Unit = { _, _ -> },
+    onSubmitBatchTransfer: (BatchTransferDraft, String) -> Unit = { _, _ -> },
+    onOpenCollection: () -> Unit = {},
+    onCloseCollection: () -> Unit = {},
+    onSelectCollectionAccount: (String) -> Unit = {},
+    onSaveCreditorId: (String) -> Unit = {},
+    onBuildCollection: (Long, List<CollectionItem>, String) -> Unit = { _, _, _ -> },
+    onSubmitCollection: (Boolean, String) -> Unit = { _, _ -> },
+    onMarkCollected: (String) -> Unit = {},
+    onClearCollectionFiles: () -> Unit = {},
     onScanQr: (((String) -> Unit) -> Unit)? = null,
     onPasteClipboard: () -> String? = { null },
     onIgnoreRecurring: (String) -> Unit = {},
@@ -553,6 +555,7 @@ fun PaymentsScreen(
     val canStanding = state.vaultState == VaultState.Own && !state.privacyMode &&
         standingOrderAccounts(state).isNotEmpty() && !state.transferBusy &&
         state.transferChallenge == null && state.transferPayee == null && state.transferUnknown == null
+    var showBatch by rememberSaveable { mutableStateOf(false) }
     var prefill by remember { mutableStateOf<EpcPayload?>(null) }
     // The draft outlives the sheet (#2311 review): a refused start or a declined instant transfer
     // closes it, and the user has to retype a 27-character IBAN otherwise. Cleared only when this
@@ -563,6 +566,7 @@ fun PaymentsScreen(
     // The banking PIN is deliberately not kept here — it belongs only to the open sheet, as for
     // transfers.
     var retainedStanding by remember { mutableStateOf<StandingOrderDraft?>(null) }
+    var retainedBatch by remember { mutableStateOf<BatchTransferDraft?>(null) }
     var pasteProblem by remember { mutableStateOf<String?>(null) }
     // Zählt erfolgreiche Einfüge-Vorgänge: ein zweiter identischer Einfüge-Inhalt ändert
     // `prefill` nicht, muss die Formularfelder aber trotzdem neu befüllen.
@@ -571,7 +575,8 @@ fun PaymentsScreen(
 
     LaunchedEffect(state.transferDoneSeq, state.transferDone, state.transferDoneIsStanding) {
         if (state.transferDone != null) {
-            if (state.transferDoneIsStanding) retainedStanding = null else retained = null
+            if (state.transferDoneIsStanding) retainedStanding = null
+            else { retained = null; retainedBatch = null }
         }
     }
 
@@ -625,6 +630,7 @@ fun PaymentsScreen(
                 }
                 TransferHome(
                     onNew = { prefill = null; showTransfer = true },
+                    onBatch = { showBatch = true },
                     onQuickFill = {
                         if (onScanQr != null) {
                             onScanQr { raw -> parsePaymentInput(raw)?.let { prefill = it; showTransfer = true } }
@@ -657,7 +663,7 @@ fun PaymentsScreen(
                 }
                 when (target) {
                     TARGET_PLANNED -> PlannedTab(state, today, masked)
-                    TARGET_DIRECT_DEBITS -> DirectDebitsTab(state, today, masked)
+                    TARGET_DIRECT_DEBITS -> DirectDebitsTab(state, today, masked, onOpenCollection)
                     TARGET_STANDING_ORDERS -> StandingOrdersTab(state, today, masked)
                     else -> SubscriptionsTab(state, masked, onIgnoreRecurring, onResetRecurring)
                 }
@@ -710,6 +716,20 @@ fun PaymentsScreen(
         )
     }
 
+    if (showBatch) {
+        BatchTransferSheet(
+            state = state,
+            initial = retainedBatch,
+            today = today,
+            onDismiss = { showBatch = false },
+            onSubmit = { draft, pin ->
+                retainedBatch = draft
+                onSubmitBatchTransfer(draft, pin)
+                showBatch = false
+            },
+        )
+    }
+
     // The core's state machine drives the sheet: TAN/code, push approval, name check, and the two
     // endings that must not be mistaken for success (instant declined, outcome unknown).
     TransferRunDialogs(
@@ -727,6 +747,20 @@ fun PaymentsScreen(
             onDismissTransfer()
         },
     )
+
+    if (state.collectionOpen) {
+        CollectionSheet(
+            state = state,
+            today = today,
+            onDismiss = onCloseCollection,
+            onSelectAccount = onSelectCollectionAccount,
+            onSaveCreditorId = onSaveCreditorId,
+            onBuild = onBuildCollection,
+            onSubmit = onSubmitCollection,
+            onMarkCollected = onMarkCollected,
+            onClearFiles = onClearCollectionFiles,
+        )
+    }
 
     pasteProblem?.let { message ->
         AlertDialog(
@@ -915,18 +949,24 @@ private fun StandingOrdersTab(state: AppUiState, today: LocalDate, masked: Boole
 }
 
 @Composable
-private fun DirectDebitsTab(state: AppUiState, today: LocalDate, masked: Boolean) {
+private fun DirectDebitsTab(state: AppUiState, today: LocalDate, masked: Boolean, onOpenCollection: () -> Unit) {
     val mandates = state.data.mandates
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Text("SEPA-Mandate", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Die Mandate kommen aus dem Tresor. Einzüge lassen sich in dieser Version noch nicht " +
-                    "aus der App auslösen — es gibt hier keinen wirkungslosen XML-Export.",
+                "Die Mandate kommen aus dem Tresor. Einzüge werden als pain.008-Dateien erzeugt und " +
+                    "Datei für Datei mit eigener TAN bei der Bank eingereicht; alternativ markierst du " +
+                    "sie nach einer Einreichung im Online-Banking hier als eingezogen.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(Modifier.padding(top = 6.dp))
+            Button(
+                onClick = onOpenCollection,
+                enabled = !state.transferBusy && !state.collectionBusy && state.debitProgress == null,
+            ) { Text("Einzug vorbereiten") }
         }
         if (mandates.isEmpty()) item { Text("Keine Lastschriftmandate vorhanden.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         items(mandates, key = { it.id }) { m ->
@@ -1954,7 +1994,7 @@ private fun RecipientNotice(check: RecipientCheck?) {
 }
 
 @Composable
-private fun TransferHome(onNew: () -> Unit, onQuickFill: () -> Unit) {
+private fun TransferHome(onNew: () -> Unit, onBatch: () -> Unit, onQuickFill: () -> Unit) {
     Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("SEPA-Überweisung", style = MaterialTheme.typography.titleMedium)
         Text(
@@ -1967,6 +2007,7 @@ private fun TransferHome(onNew: () -> Unit, onQuickFill: () -> Unit) {
             Text("GiroCode / Rechnung einfügen")
         }
         Button(onClick = onNew, modifier = Modifier.fillMaxWidth()) { Text("Neue Überweisung") }
+        OutlinedButton(onClick = onBatch, modifier = Modifier.fillMaxWidth()) { Text("Sammelüberweisung") }
     }
 }
 
