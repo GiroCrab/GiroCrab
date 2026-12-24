@@ -277,73 +277,41 @@ extension AppModel {
     /// shared store before is dropped then: it may belong to another login. Locked vault:
     /// a store that keeps nothing, never the shared one.
     ///
-    /// A deleted login never gets a store: if the connection disappeared while the
-    /// identifier was written (e.g. an iCloud merge), the identifier is dropped before
-    /// any persistent store is made. After instantiating the store the live connection
-    /// is checked once more, so a deletion that slipped in meanwhile retires the store.
-    /// All checks and writes run against the vault pinned at the start; a vault swap
-    /// meanwhile returns the nonpersistent fallback instead of acting on another vault.
+    /// A deleted login never gets a store. Claiming and confirming run in the core
+    /// against the vault pinned at the start, so liveness and mapping stay one
+    /// connection incarnation; a vault swap meanwhile returns the nonpersistent
+    /// fallback without leaving a late store unqueued.
     func portalDataStore(_ c: BankConnection) async -> WKWebsiteDataStore {
         guard let pin = pinVault() else { return .nonPersistent() }
-        let key = Self.portalStoreKey(c.id)
-        let found: (id: String?, created: Bool, stale: Bool)?
+        let candidate = UUID().uuidString
+        let claimed: String?
         do {
-            found = try await pin.run { v -> (id: String?, created: Bool, stale: Bool) in
-                let alive = try v.listBankConnections().contains { $0.id == c.id }
-                if let s = try v.getSetting(key: key), UUID(uuidString: s) != nil {
-                    if alive { return (s, false, false) }
-                    try v.queuePortalStoreRemoval(storeId: s)
-                    try v.setSetting(key: key, value: "")
-                    return (nil, false, true)
-                }
-                let s = UUID().uuidString
-                try v.setSetting(key: key, value: s)
-                if alive { return (s, true, false) }
-                // Deleted while this first store was being allocated: do not leave an
-                // unlisted persistent store behind (the purge may have run before the write).
-                try? v.setSetting(key: key, value: "")
-                return (nil, true, false)
+            claimed = try await pin.run { v in
+                try v.claimPortalStore(connectionId: c.id, candidate: candidate)
             }
         } catch {
-            found = nil
+            claimed = nil
         }
-        guard isCurrent(pin), let found else { return .nonPersistent() }
-        if found.stale {
-            await removeDeletedPortalStores()
+        guard isCurrent(pin), let storeID = claimed, let id = UUID(uuidString: storeID) else {
+            if isCurrent(pin) { await removeDeletedPortalStores() }
             return .nonPersistent()
         }
-        guard let storeID = found.id, let id = UUID(uuidString: storeID) else {
-            return .nonPersistent()
-        }
-        if found.created {
+        if storeID == candidate {
             await clearPortalSession(c.connector)
             guard isCurrent(pin) else { return .nonPersistent() }
         }
         var store: WKWebsiteDataStore? = WKWebsiteDataStore(forIdentifier: id)
-        let alive: Bool?
+        let confirmed: Bool
         do {
-            alive = try await pin.run { v -> Bool in
-                try v.listBankConnections().contains { $0.id == c.id }
+            confirmed = try await pin.run { v in
+                try v.confirmPortalStore(connectionId: c.id, storeId: id.uuidString)
             }
         } catch {
-            alive = nil
+            confirmed = false
         }
-        guard isCurrent(pin) else {
-            store = nil
-            return .nonPersistent()
-        }
-        if alive == true, let store { return store }
+        if confirmed, isCurrent(pin), let store { return store }
         store = nil
-        guard alive == false else { return .nonPersistent() }
-        // Deleted between the identifier write and the store's creation: the purge may
-        // already have run, so queue and remove this late store ourselves.
-        _ = try? await pin.run { v -> Void in
-            try v.queuePortalStoreRemoval(storeId: id.uuidString)
-            if let stored = try v.getSetting(key: key), stored == id.uuidString {
-                try v.setSetting(key: key, value: "")
-            }
-        }
-        if isCurrent(pin) { await removeDeletedPortalStores() }
+        if !confirmed, isCurrent(pin) { await removeDeletedPortalStores() }
         return .nonPersistent()
     }
 
