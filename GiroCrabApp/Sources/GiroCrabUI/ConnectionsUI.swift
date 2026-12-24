@@ -17,6 +17,7 @@ struct PinSheet: View {
     @State private var login = ""
     @State private var secret = ""
     @State private var savePin = false
+    @State private var bitvavoGuard: ConnectionEditGuard?
 
     private var isRah10: Bool { model.usesRah10(connection) }
     private var secretLabel: String { isRah10 ? "Passwort der Schlüsseldatei" : (bankCatalog().first { $0.kind == connection.connector }?.secretLabel ?? String(localized: "PIN")) }
@@ -123,7 +124,11 @@ struct PinSheet: View {
         .padding(24)
         .macFrame(minWidth: 420)
         .onAppear {
-            login = connection.loginName
+            if connection.connector == .bitvavo {
+                guard bitvavoGuard == nil else { return }
+                bitvavoGuard = model.connectionEditGuard(connection.id)
+            }
+            login = bitvavoGuard?.loginName ?? connection.loginName
             savePin = model.connectionStatus(connection.id)?.hasPin ?? false
         }
     }
@@ -144,7 +149,7 @@ struct PinSheet: View {
         saveLoginIfChanged()
         let s = secret
         if connection.connector == .bitvavo {
-            guard model.setConnectionPin(connection.id, savePin ? s : nil, expectedLogin: login) else {
+            guard let bitvavoGuard, model.setConnectionPin(connection.id, savePin ? s : nil, expected: bitvavoGuard) else {
                 secret = ""
                 model.cancelPendingLogin()
                 return
@@ -187,7 +192,8 @@ struct ConnectionEditSheet: View {
 
     @State private var name = ""
     @State private var sameBitvavoAccount = false
-    @State private var initialBitvavoKey = ""
+    @State private var bitvavoGuard: ConnectionEditGuard?
+    private var initialBitvavoKey: String { bitvavoGuard?.loginName ?? connection.loginName }
     @State private var initialBitvavoStored = false
 
     static func bitvavoSecret(changingKey: Bool, stored: Bool, store: Bool, entered: String) -> String? {
@@ -1059,9 +1065,12 @@ struct ConnectionEditSheet: View {
     }
 
     private func load() {
+        if connection.connector == .bitvavo {
+            guard bitvavoGuard == nil else { return }
+            bitvavoGuard = model.connectionEditGuard(connection.id)
+        }
         name = connection.displayName
-        login = connection.loginName
-        if connection.connector == .bitvavo { initialBitvavoKey = login }
+        login = initialBitvavoKey
         status = model.connectionStatus(connection.id)
         storePin = status?.hasPin ?? false
         initialBitvavoStored = storePin
@@ -1169,14 +1178,18 @@ struct ConnectionEditSheet: View {
         if connection.connector == .bitvavo {
             let secret = Self.bitvavoSecret(changingKey: changingBitvavoKey, stored: initialBitvavoStored,
                                              store: storePin, entered: pin)
-            guard model.updateConnectionWithSecret(connection.id, name: name, login: editedLogin,
-                                                   expectedLogin: initialBitvavoKey, secret: secret) else { return false }
-            initialBitvavoKey = editedLogin
+            let period = forceHistory || fullHistory != initialFullHistory ? fullHistory : nil
+            guard let expected = bitvavoGuard,
+                  model.updateConnectionWithSecret(connection.id, name: name, login: editedLogin,
+                                                   expected: expected, secret: secret, history: period) else { return false }
+            bitvavoGuard?.loginName = editedLogin
+            initialFullHistory = fullHistory
             initialBitvavoStored = storePin
             sameBitvavoAccount = false
             pin = ""
         }
-        guard saveTanChoiceIfChanged(), saveSyncScheduleIfChanged(), saveFullHistoryIfChanged(force: forceHistory) else { return false }
+        guard saveTanChoiceIfChanged(), saveSyncScheduleIfChanged(),
+              connection.connector == .bitvavo || saveFullHistoryIfChanged(force: forceHistory) else { return false }
         if documentsSupported, documentsFetch != initialDocumentsFetch {
             model.setDocumentsFetch(connection.id, documentsFetch)
             initialDocumentsFetch = documentsFetch

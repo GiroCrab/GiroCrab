@@ -133,13 +133,13 @@ test("a stale Bitvavo edit cannot cancel or replace history or erase a newly sto
         const s = {
             kind: "Bitvavo", isFinTs: false, isTR: false, keyChangeBlocked: false,
             changingBitvavoKey: false, connection: { id: 7 }, name: "Rename", login: "old",
-            initialBitvavoKey: "old", initialBitvavoStored: false, storePin: false, pin: "",
+            bitvavoGuard: { login_name: "old", created_ms: 42 }, initialBitvavoStored: false, storePin: false, pin: "",
             documentsSupported: false, syncSchedule: 0, initialSyncSchedule: 0,
             fullHistory: period, initialFullHistory: "max",
             AppModel: {
                 setFullHistory() { writes.push("history"); return true },
-                updateConnectionWithSecret(id, name, login, expected, secret) {
-                    writes.push([expected, secret]); return false
+                updateConnectionWithSecret(id, name, login, expected, secret, history) {
+                    writes.push([expected.login_name, expected.created_ms, secret, history]); return false
                 },
             },
         };
@@ -149,7 +149,37 @@ test("a stale Bitvavo edit cannot cancel or replace history or erase a newly sto
         assert.equal(s.save(), false);
         s.saveAll(true);
         s.saveThen(() => assert.fail("no action"), true);
-        assert.deepEqual(writes, [["old", ""], ["old", ""], ["old", ""]]);
+        assert.deepEqual(writes, [["old", 42, "", period === "max" ? null : period], ["old", 42, "", period], ["old", 42, "", period]]);
         assert.equal(s.initialFullHistory, "max");
     }
+});
+
+test("Bitvavo saves the period with the credentials before scheduling a sync", () => {
+    const writes = [];
+    const s = {
+        kind: "Bitvavo", isFinTs: false, isTR: false, keyChangeBlocked: false,
+        changingBitvavoKey: true, connection: { id: 7 }, name: "Demo", login: " new ",
+        bitvavoGuard: { login_name: "old", created_ms: 42 }, initialBitvavoStored: true,
+        storePin: true, pin: "fixture", sameAccount: { checked: true },
+        documentsSupported: false, syncSchedule: 1, initialSyncSchedule: 0,
+        fullHistory: "365", initialFullHistory: "max",
+        keys: [], advancedKeys: [], postboxKeys: [], values: {}, isEBAppKey: () => false,
+        saveSettings: () => true, AutoSync: { scheduleKey: () => "schedule" },
+        AppModel: {
+            updateConnectionWithSecret(id, name, login, expected, secret, history) {
+                writes.push([expected.login_name, expected.created_ms, login, secret, history]);
+                return true;
+            },
+            saveSetting(key, value) { writes.push([key, value]) },
+        },
+    };
+    vm.createContext(s);
+    for (const sig of ["saveTanChoiceIfChanged()", "save(forceHistory)"])
+        vm.runInContext(fn(sig, sheet), s);
+    assert.equal(s.save(true), true);
+    assert.deepEqual(writes, [["old", 42, "new", "fixture", "365"], ["schedule", "1"]]);
+    assert.equal(s.initialFullHistory, "365");
+    assert.equal(s.bitvavoGuard.login_name, "new");
+    assert.equal(s.bitvavoGuard.created_ms, 42);
+    assert.equal(s.pin, "");
 });

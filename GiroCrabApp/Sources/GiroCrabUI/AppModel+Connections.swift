@@ -500,13 +500,21 @@ extension AppModel {
         }
     }
 
-    func updateConnectionWithSecret(_ id: Int64, name: String, login: String, expectedLogin: String, secret: String?) -> Bool {
+    func connectionEditGuard(_ id: Int64) -> ConnectionEditGuard? {
+        var snapshot: ConnectionEditGuard?
+        runCore { snapshot = try vault?.connectionEditGuard(connectionId: id) }
+        return snapshot
+    }
+
+    func updateConnectionWithSecret(_ id: Int64, name: String, login: String, expected: ConnectionEditGuard,
+                                    secret: String?, history: String?) -> Bool {
         guard let vault else {
             errorMessage = String(localized: "Tresor gesperrt")
             return false
         }
         do {
-            try vault.updateBankConnectionWithSecret(connectionId: id, displayName: name, loginName: login, expectedLogin: expectedLogin, secret: secret)
+            try vault.updateBankConnectionWithSecret(connectionId: id, displayName: name, loginName: login,
+                                                     expected: expected, secret: secret, history: history)
             reloadAccounts()
             return true
         } catch {
@@ -573,14 +581,14 @@ extension AppModel {
 
     /// Stores or clears a connection PIN and reports whether the vault write succeeded.
     @discardableResult
-    func setConnectionPin(_ id: Int64, _ pin: String?, expectedLogin: String? = nil) -> Bool {
+    func setConnectionPin(_ id: Int64, _ pin: String?, expected: ConnectionEditGuard? = nil) -> Bool {
         guard let vault else {
             errorMessage = String(localized: "Tresor gesperrt")
             return false
         }
         do {
-            if let expectedLogin {
-                try vault.setConnectionPinForLogin(connectionId: id, expectedLogin: expectedLogin, pin: pin)
+            if let expected {
+                try vault.setConnectionPinForLogin(connectionId: id, expected: expected, pin: pin)
             } else {
                 try vault.setConnectionPin(connectionId: id, pin: pin)
             }

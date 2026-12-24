@@ -464,8 +464,47 @@ async fn old_fetch_cannot_write_into_a_reopened_connection() {
         .clone()
         .begin_sync(id, "fixture-secret".into(), true)
         .unwrap();
+    let draft = vault.connection_edit_guard(id).unwrap();
     vault.delete_bank_connection(id).unwrap();
+    assert!(vault.connection_edit_guard(id).is_err());
     assert_eq!(add(), id);
+    assert_ne!(
+        draft.created_ms,
+        vault.connection_edit_guard(id).unwrap().created_ms
+    );
+    vault
+        .set_connection_pin(id, Some("successor".into()))
+        .unwrap();
+    for pin in [Some("stale".into()), None] {
+        assert!(
+            vault
+                .set_connection_pin_for_login(id, draft.clone(), pin.clone())
+                .is_err()
+        );
+        assert!(
+            vault
+                .update_bank_connection_with_secret(
+                    id,
+                    "Stale".into(),
+                    "fixture-key".into(),
+                    draft.clone(),
+                    pin,
+                    Some(String::new())
+                )
+                .is_err()
+        );
+        assert_eq!(
+            vault
+                .get_setting(crate::vault::connections::pin_key(id))
+                .unwrap()
+                .as_deref(),
+            Some("successor")
+        );
+        assert_eq!(
+            vault.list_bank_connections().unwrap()[0].display_name,
+            "Demo"
+        );
+    }
     let request = vault.pending_full_history(id).unwrap();
     assert!(request.is_some());
     assert!(session.start().await.is_err());
@@ -750,13 +789,15 @@ fn rotation_rolls_back_login_and_secret_when_secret_write_fails() {
     vault
         .set_connection_pin(id, Some("old-secret".into()))
         .unwrap();
+    let first = vault.connection_edit_guard(id).unwrap();
     let rotate = |key: &str, secret: Option<String>| {
         vault.update_bank_connection_with_secret(
             id,
             "Updated".into(),
             key.into(),
-            "fixture-one".into(),
+            first.clone(),
             secret,
+            None,
         )
     };
     let stored = || {
@@ -790,6 +831,42 @@ fn rotation_rolls_back_login_and_secret_when_secret_write_fails() {
         .unwrap()
         .execute_batch("DROP TRIGGER fail_secret")
         .unwrap();
+    vault
+        .db()
+        .unwrap()
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_period BEFORE INSERT ON settings
+         WHEN NEW.key LIKE 'sync.history.%' BEGIN SELECT RAISE(ABORT, 'fixture'); END;
+         CREATE TEMP TRIGGER fail_cancel BEFORE DELETE ON settings
+         WHEN OLD.key LIKE 'sync.history.%' BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+        )
+        .unwrap();
+    for period in ["365", ""] {
+        for pin in [Some("replacement".into()), None] {
+            assert!(
+                vault
+                    .update_bank_connection_with_secret(
+                        id,
+                        "Changed".into(),
+                        "fixture-two".into(),
+                        first.clone(),
+                        pin,
+                        Some(period.into())
+                    )
+                    .is_err()
+            );
+            assert_eq!(login().login_name, "fixture-one");
+            assert_eq!(login().display_name, "Demo");
+            assert!(vault.connection_status(id).unwrap().has_session);
+            assert_eq!(stored().as_deref(), Some("old-secret"));
+            assert_eq!(vault.pending_full_history(id).unwrap(), Some(history));
+        }
+    }
+    vault
+        .db()
+        .unwrap()
+        .execute_batch("DROP TRIGGER fail_period; DROP TRIGGER fail_cancel;")
+        .unwrap();
     assert_ne!(add("fixture-other"), id);
     assert!(rotate(" FIXTURE-OTHER ", Some("new-secret".into())).is_err());
     assert!(rotate("fixture-two", Some("  ".into())).is_err());
@@ -816,31 +893,37 @@ fn rotation_rolls_back_login_and_secret_when_secret_write_fails() {
     assert_eq!(sync("typed").secret.expose(), "typed");
     assert!(rotate("fixture-one", Some(String::new())).is_err());
     assert!(rotate("fixture-four", Some("stale".into())).is_err());
+    let second = vault.connection_edit_guard(id).unwrap();
     vault
         .update_bank_connection_with_secret(
             id,
             "Renamed".into(),
             "fixture-two".into(),
-            "fixture-two".into(),
+            second.clone(),
             Some(String::new()),
+            Some("365".into()),
         )
         .unwrap();
     assert_eq!(stored().as_deref(), Some("new-secret"));
     assert_eq!(login().login_name, "fixture-two");
+    assert_eq!(
+        vault.pending_full_history(id).unwrap(),
+        Some(crate::connectors::HistoryRange::Days { days: 365 })
+    );
     for pin in [Some("stale-secret".into()), None] {
         assert!(
             vault
-                .set_connection_pin_for_login(id, "fixture-one".into(), pin)
+                .set_connection_pin_for_login(id, first.clone(), pin)
                 .is_err()
         );
         assert_eq!(stored().as_deref(), Some("new-secret"));
     }
     vault
-        .set_connection_pin_for_login(id, "fixture-two".into(), Some("current".into()))
+        .set_connection_pin_for_login(id, second.clone(), Some("current".into()))
         .unwrap();
     assert_eq!(stored().as_deref(), Some("current"));
     vault
-        .set_connection_pin_for_login(id, "fixture-two".into(), None)
+        .set_connection_pin_for_login(id, second.clone(), None)
         .unwrap();
     assert!(stored().is_none());
     vault
@@ -851,10 +934,12 @@ fn rotation_rolls_back_login_and_secret_when_secret_write_fails() {
             id,
             "Updated".into(),
             "fixture-three".into(),
-            "fixture-two".into(),
+            second,
             None,
+            Some(String::new()),
         )
         .unwrap();
+    assert!(vault.pending_full_history(id).unwrap().is_none());
     assert!(sync("").secret.is_empty());
     assert_eq!(login().login_name, "fixture-three");
     assert!(stored().is_none());

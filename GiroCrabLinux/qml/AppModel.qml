@@ -2681,9 +2681,12 @@ QtObject {
         run(() => core("switch_comdirect_access", { connection_id: id })); reloadAll()
         return true
     }
-    function updateConnectionWithSecret(id, name, login, expectedLogin, secret) {
+    function connectionEditGuard(id) {
+        return run(() => core("connection_edit_guard", { connection_id: id })) || null
+    }
+    function updateConnectionWithSecret(id, name, login, expected, secret, history) {
         const updated = run(() => {
-            core("update_bank_connection_with_secret", { connection_id: id, display_name: name, login_name: login, expected_login: expectedLogin, secret: secret })
+            core("update_bank_connection_with_secret", { connection_id: id, display_name: name, login_name: login, expected: expected, secret: secret, history: history })
             return true
         })
         if (updated) reloadAccounts()
@@ -2695,10 +2698,10 @@ QtObject {
         return updated === true
     }
     /// False when the vault did not take it (`errorMessage` says why).
-    function setConnectionPin(id, pin, expectedLogin) {
+    function setConnectionPin(id, pin, expected) {
         return run(() => {
-            if (expectedLogin !== undefined)
-                core("set_connection_pin_for_login", { connection_id: id, expected_login: expectedLogin, pin: pin })
+            if (expected !== undefined)
+                core("set_connection_pin_for_login", { connection_id: id, expected: expected, pin: pin })
             else core("set_connection_pin", { connection_id: id, pin: pin })
             return true
         }) === true

@@ -2973,6 +2973,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Bitvavo: Bitte API-Schlüssel, API-Geheimnis, Leserechte und Systemzeit prüfen." => {
             "Bitvavo: Please check the API key, API secret, read permissions and system clock."
         }
+        "Ungültiger Zeitraum" => "Invalid period",
         "Der Zugang hat sich geändert. Bitte den Dialog erneut öffnen." => {
             "The connection has changed. Please reopen the dialog."
         }

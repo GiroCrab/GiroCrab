@@ -450,11 +450,19 @@ pub(crate) fn set_pin_inner(
     Ok(())
 }
 
+#[derive(Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ConnectionEditGuard {
+    pub login_name: String,
+    pub created_ms: i64,
+}
+
 enum SecretUpdate {
     Unspecified,
     Checked {
-        expected_login: String,
+        expected: ConnectionEditGuard,
         secret: Option<SecretString>,
+        history: Option<String>,
     },
 }
 
@@ -476,15 +484,31 @@ impl Vault {
         )
     }
 
-    /// Checks the original login and updates both fields. None removes the secret.
+    /// Capture at dialog opening. Re-adding a deleted login can reuse both ID and login name.
+    pub fn connection_edit_guard(
+        &self,
+        connection_id: i64,
+    ) -> Result<ConnectionEditGuard, CoreError> {
+        self.db()?.query_row(
+            "SELECT login_name, created_ms FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+            [connection_id],
+            |r| Ok(ConnectionEditGuard { login_name: r.get(0)?, created_ms: r.get(1)? }),
+        ).optional()?.ok_or_else(|| CoreError::NotFound {
+            what: trf("Bankzugang {0}", &[&connection_id]),
+        })
+    }
+
+    /// Checks the original login and its creation time. None removes the secret.
     /// An untouched empty field keeps it only when the login is unchanged.
+    /// History: None preserves the request, an empty string cancels it, otherwise max or days.
     pub fn update_bank_connection_with_secret(
         &self,
         connection_id: i64,
         display_name: String,
         login_name: String,
-        expected_login: String,
+        expected: ConnectionEditGuard,
         secret: Option<String>,
+        history: Option<String>,
     ) -> Result<(), CoreError> {
         let secret = secret.map(SecretString::new);
         self.update_bank_connection_inner(
@@ -492,8 +516,9 @@ impl Vault {
             display_name,
             login_name,
             SecretUpdate::Checked {
-                expected_login,
+                expected,
                 secret,
+                history,
             },
         )
     }
@@ -509,11 +534,11 @@ impl Vault {
     ) -> CoreResult<()> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        let (kind, old_name, old_login, bank_code): (String, String, String, String) = tx
+        let (kind, old_name, old_login, bank_code, created_ms): (String, String, String, String, i64) = tx
             .query_row(
-                "SELECT connector, display_name, login_name, bank_code FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+                "SELECT connector, display_name, login_name, bank_code, created_ms FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
                 [connection_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?
             .ok_or_else(|| CoreError::NotFound {
@@ -523,11 +548,10 @@ impl Vault {
         let kind = ConnectorKind::from_str(&kind).ok_or_else(|| CoreError::invalid(kind))?;
         let login = normalize_login(kind, &login_name);
         if let SecretUpdate::Checked {
-            expected_login,
-            secret,
+            expected, secret, ..
         } = &secret
         {
-            if *expected_login != old_login {
+            if expected.login_name != old_login || expected.created_ms != created_ms {
                 return Err(CoreError::invalid(tr(
                     "Der Zugang hat sich geändert. Bitte den Dialog erneut öffnen.",
                 )));
@@ -585,11 +609,16 @@ impl Vault {
             params![name, connection_id, old_name, generic],
         )?;
         match secret {
-            SecretUpdate::Checked { secret, .. } => {
+            SecretUpdate::Checked {
+                secret, history, ..
+            } => {
                 deduplicate_inner(&tx, Some(connection_id))?;
                 let value = secret.as_ref().map(SecretString::expose);
                 if value != Some("") {
                     set_pin_inner(&tx, connection_id, value)?;
+                }
+                if let Some(period) = history {
+                    crate::connectors::history::apply_period(&tx, connection_id, kind, &period)?;
                 }
             }
             SecretUpdate::Unspecified => {
@@ -618,7 +647,7 @@ impl Vault {
     pub fn set_connection_pin_for_login(
         &self,
         connection_id: i64,
-        expected_login: String,
+        expected: ConnectionEditGuard,
         pin: Option<String>,
     ) -> Result<(), CoreError> {
         let pin = pin.map(SecretString::new);
@@ -626,8 +655,8 @@ impl Vault {
         let tx = db.unchecked_transaction()?;
         let current: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM bank_connections
-              WHERE id = ?1 AND login_name = ?2 COLLATE BINARY AND deleted_ms IS NULL)",
-            params![connection_id, expected_login],
+              WHERE id = ?1 AND login_name = ?2 COLLATE BINARY AND created_ms = ?3 AND deleted_ms IS NULL)",
+            params![connection_id, expected.login_name, expected.created_ms],
             |r| r.get(0),
         )?;
         if !current {
@@ -1397,8 +1426,9 @@ mod tests {
                     second,
                     "Test".into(),
                     " FIRST ".into(),
-                    "second".into(),
-                    secret
+                    v.connection_edit_guard(second).unwrap(),
+                    secret,
+                    None
                 )
                 .is_err()
             );

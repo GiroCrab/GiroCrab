@@ -40,9 +40,11 @@ Die Einrichtung ist unter macOS, iOS und Linux verfügbar. Die Banksuche unter W
 
 1. Trage den neuen API-Schlüssel ein und bestätige, dass er zum selben Konto gehört.
 2. Wenn du **API-Geheimnis im Tresor speichern** aktivierst, gib das neue Geheimnis ein. Andernfalls entfernt GiroCrab beim Wechsel das bisherige Geheimnis und fragt beim nächsten Abruf danach.
-3. Speichere den Zugang. Ist der Schlüssel schon einem anderen Zugang zugeordnet oder scheitert das Speichern, bleiben die bisherigen Zugangsdaten erhalten.
+3. Speichere den Zugang. GiroCrab speichert den Schlüssel, die Entscheidung zum Geheimnis und den gewählten Abrufzeitraum gemeinsam. Ist der Schlüssel bereits vergeben oder scheitert eine dieser Änderungen, bleiben die bisherigen Zugangsdaten und der vorgemerkte Zeitraum erhalten. Den automatischen Abrufplan speichert GiroCrab anschließend separat.
 
-Wenn ein zweites Gerät den geänderten Schlüssel beim Tresorabgleich übernimmt, entfernt es das dort gespeicherte alte Geheimnis. Gib das neue Geheimnis auf diesem Gerät beim nächsten Abruf ein. War bei der Änderung noch ein Anmelde- oder Bearbeitungsdialog für den bisherigen Schlüssel offen, verwirft GiroCrab die veraltete Eingabe beim Speichern. Öffne den Zugang erneut und prüfe den aktuellen Schlüssel. Eine reine Umbenennung des Zugangs lässt das aktuell gespeicherte Geheimnis unverändert. Lehnt GiroCrab eine veraltete Eingabe ab, bleibt auch der vorgemerkte Abrufzeitraum erhalten.
+Wenn du den Zugang nur umbenennst, bleibt das gespeicherte Geheimnis erhalten. Übernimmt ein zweites Gerät beim Tresorabgleich einen geänderten Schlüssel, entfernt es das dort gespeicherte alte Geheimnis. Gib das neue Geheimnis auf diesem Gerät beim nächsten Abruf ein.
+
+War beim Schlüsselwechsel noch ein Anmelde- oder Bearbeitungsfenster offen, verwirft GiroCrab die veraltete Eingabe. Das gilt auch, wenn du den Zugang gelöscht und mit demselben Schlüssel wieder angelegt hast. Öffne den Zugang erneut und prüfe den aktuellen Schlüssel.
 
 ## 📊 Was du siehst
 

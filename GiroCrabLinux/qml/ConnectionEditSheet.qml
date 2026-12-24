@@ -12,7 +12,8 @@ Sheet {
     sheetWidth: 560
     property string name: ""
     property string login: ""
-    property string initialBitvavoKey: ""
+    property var bitvavoGuard: null
+    readonly property string initialBitvavoKey: bitvavoGuard ? bitvavoGuard.login_name : ""
     property bool initialBitvavoStored: false
     property string pin: ""
     readonly property bool changingBitvavoKey: kind === "Bitvavo" && !!connection && login.trim() !== initialBitvavoKey
@@ -144,8 +145,8 @@ Sheet {
         capabilitiesCopiedTimer.stop()
         name = connection.display_name
         sameAccount.checked = false
-        login = connection.login_name
-        initialBitvavoKey = kind === "Bitvavo" ? login : ""
+        bitvavoGuard = kind === "Bitvavo" ? AppModel.connectionEditGuard(connection.id) : null
+        login = bitvavoGuard ? bitvavoGuard.login_name : connection.login_name
         pin = ""
         status = AppModel.connectionStatus(connection.id)
         storePin = status ? status.has_pin : false
@@ -207,13 +208,14 @@ Sheet {
         if (!saveTanChoiceIfChanged()) return false
         if (kind === "Bitvavo") {
             const secret = storePin ? pin : (changingBitvavoKey || initialBitvavoStored ? null : "")
-            if (!AppModel.updateConnectionWithSecret(connection.id, name, login.trim(), initialBitvavoKey, secret)) return false
-            initialBitvavoKey = login.trim()
+            const period = forceHistory || fullHistory !== initialFullHistory ? fullHistory : null
+            if (!bitvavoGuard || !AppModel.updateConnectionWithSecret(connection.id, name, login.trim(), bitvavoGuard, secret, period)) return false
+            bitvavoGuard = { login_name: login.trim(), created_ms: bitvavoGuard.created_ms }
+            initialFullHistory = fullHistory
             initialBitvavoStored = storePin
             sameAccount.checked = false
             pin = ""
-        }
-        if (!saveFullHistoryIfChanged(forceHistory)) return false
+        } else if (!saveFullHistoryIfChanged(forceHistory)) return false
         if (documentsSupported && documentsFetch !== initialDocumentsFetch) {
             if (!AppModel.setDocumentsFetch(connection.id, documentsFetch)) return false
             initialDocumentsFetch = documentsFetch

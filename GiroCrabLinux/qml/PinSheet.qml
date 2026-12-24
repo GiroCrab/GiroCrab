@@ -6,6 +6,7 @@ import QtQuick.Layouts
 Sheet {
     id: sheet
     property var connection: AppModel.pendingLogin
+    property var bitvavoGuard: null
     readonly property var d: connection ? AppModel.descriptor(connection.connector) : null
     readonly property bool isTR: connection && connection.connector === "TradeRepublic"
     readonly property bool isBitvavo: !!connection && connection.connector === "Bitvavo"
@@ -16,7 +17,8 @@ Sheet {
     visible: connection !== null
     sheetWidth: 440
     onAboutToShow: {
-        login.text = connection.login_name
+        bitvavoGuard = isBitvavo ? AppModel.connectionEditGuard(connection.id) : null
+        login.text = bitvavoGuard ? bitvavoGuard.login_name : connection.login_name
         secret.text = ""
         const st = AppModel.connectionStatus(connection.id)
         savePin.checked = st ? st.has_pin : false
@@ -30,7 +32,7 @@ Sheet {
         const l = isTR ? AppModel.core("normalize_phone_number", { input: login.text }) : login.text.trim()
         if (!isBitvavo && l !== connection.login_name) AppModel.updateConnection(connection.id, connection.display_name, l)
         const s = secret.text
-        if (!AppModel.setConnectionPin(connection.id, savePin.checked ? s : null, isBitvavo ? login.text : undefined)) {
+        if ((isBitvavo && !bitvavoGuard) || !AppModel.setConnectionPin(connection.id, savePin.checked ? s : null, isBitvavo ? bitvavoGuard : undefined)) {
             if (isBitvavo) {
                 secret.text = ""
                 AppModel.cancelPendingLogin()
