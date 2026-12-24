@@ -300,10 +300,15 @@ pub struct ConnectContext {
     /// Per-account start (account external ref → YYYY-MM-DD): the account's
     /// own newest booking minus 10 days. Accounts not listed use `since`.
     pub since_by_account: HashMap<String, String>,
+    /// Account external ref → day (YYYY-MM-DD) of its last stored fetch. Accounts
+    /// not listed: unknown.
+    pub last_fetch_by_account: HashMap<String, String>,
     /// This sync runs the login's pending full fetch (#1043): `since` was set
     /// by the period the user chose. Only then may a connector try a start
     /// date the bank refuses again with a shorter one: in an ordinary sync
-    /// the bookings between would be skipped for good.
+    /// the bookings between would be skipped for good. Exception: the bank
+    /// says that the date is too far back, and the sync warns of a possible
+    /// gap (Volkswagen Bank, [`last_fetch_by_account`](Self::last_fetch_by_account)).
     pub full_fetch: bool,
     /// Lower date bound while a finite Enable Banking history fetch is pending.
     pub bounded_history_from: Option<String>,
@@ -653,6 +658,8 @@ pub struct FetchResult {
     pub scheduled_transfers_fetched: Vec<String>,
     /// Updated connector state to persist.
     pub state: Option<SecretJson>,
+    /// The fetch started with a TAN device name the user entered; `state` holds it (#3714).
+    pub tan_medium_entered: bool,
     /// Keep stored balances and add newly imported bookings to them
     /// (for sources that don't report a balance).
     pub adjust_balances: bool,
@@ -847,6 +854,17 @@ pub trait BankConnector: Send {
             message: tr("Für diese Bank werden Daueraufträge nicht unterstützt.").into(),
         })
     }
+    /// Change or delete a scheduled transfer (HKCSA/HKCSL). Same session rules as
+    /// `send_transfer`.
+    async fn send_scheduled_transfer(
+        &mut self,
+        _ctx: &ConnectContext,
+        _job: &ScheduledTransferJob,
+    ) -> CoreResult<Phase> {
+        Err(CoreError::InvalidInput {
+            message: tr("Für diese Bank werden Terminüberweisungen nicht geändert.").into(),
+        })
+    }
     /// Submit a direct debit collection (SEPA-Lastschrift, HKDSE/HKDME/…).
     /// Same session rules as `send_transfer`.
     async fn send_direct_debit(
@@ -863,6 +881,10 @@ pub trait BankConnector: Send {
     /// Default: executed as a regular transfer.
     fn transfer_result(&self) -> TransferResult {
         TransferResult::default()
+    }
+    /// The order number the bank gave a changed scheduled transfer, when it said so.
+    fn new_order_id(&self) -> Option<String> {
+        None
     }
     /// true once the order itself was handed to the bank. A connection error
     /// after that point means the result is unknown, not "not executed".
@@ -945,6 +967,28 @@ pub struct RemoteScheduledTransfer {
     pub execution_date: String,
     pub can_change: bool,
     pub can_delete: bool,
+}
+
+/// A scheduled transfer to change or delete at the bank (HKCSA / HKCSL). The data is what goes
+/// into the order: the new values for `Change`, the stored ones for `Delete`.
+#[derive(Debug, Clone)]
+pub struct ScheduledTransferJob {
+    pub action: crate::models::ScheduledTransferAction,
+    /// `planned_transfers.id` of the order, to mirror the result locally.
+    pub row_id: i64,
+    pub source_iban: String,
+    pub source_owner: String,
+    /// The bank's order id.
+    pub order_id: String,
+    /// The EndToEndId of the order; empty when the bank has none of this app's.
+    pub end_to_end_id: String,
+    pub recipient_name: String,
+    pub recipient_iban: String,
+    pub recipient_bic: Option<String>,
+    pub amount_cents: i64,
+    pub purpose: String,
+    /// `YYYY-MM-DD`.
+    pub execution_date: String,
 }
 
 /// A standing order to create, change or delete at the bank (#496). The data

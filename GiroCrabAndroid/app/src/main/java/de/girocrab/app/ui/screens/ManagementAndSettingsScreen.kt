@@ -83,6 +83,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.alpha
@@ -103,6 +104,8 @@ import de.girocrab.app.model.LanguageChoice
 import de.girocrab.app.model.MergeUiState
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.BankConnection
+import de.girocrab.app.model.VaultManagementState
+import de.girocrab.app.security.ManagedVault
 import de.girocrab.app.model.TanChoice
 import de.girocrab.app.model.TanMethod
 import de.girocrab.app.security.ChallengeKind
@@ -116,6 +119,7 @@ import de.girocrab.app.model.Rule
 import de.girocrab.app.model.RuleField
 import de.girocrab.app.model.VaultSetting
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 // ---------------------------------------------------------------------------------------------
@@ -496,7 +500,7 @@ fun RuleEditorDialog(
                 EnumDropdown("Feld", field, RuleField.entries) { field = it }
                 // Expression is the core's own search language; the app cannot evaluate it, but the
                 // core can, so a rule that came with one stays editable.
-                EnumDropdown("Vergleich", kind, MatchKind.entries.filter { it != MatchKind.Expression }) { kind = it }
+                EnumDropdown("Vergleich", kind, listOf(MatchKind.Keyword, MatchKind.Regex)) { kind = it }
                 OutlinedTextField(pattern, { pattern = it }, label = { Text("Muster") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 if (kind == MatchKind.Keyword) {
                     Text(
@@ -619,6 +623,19 @@ private fun List<String>.swapped(a: Int, b: Int): List<String> {
     }
 }
 
+/**
+ * Copies with the entry at [from] removed and re-inserted at index [to]. Unlike [swapped], tags
+ * hidden by a filter between the moved tag and its visible neighbour keep their relative order;
+ * only the moved tag changes position. Out-of-range indices leave the list as is.
+ */
+private fun List<String>.moved(from: Int, to: Int): List<String> {
+    if (from !in indices || to !in indices || from == to) return this
+    return toMutableList().also { list ->
+        val item = list.removeAt(from)
+        list.add(to, item)
+    }
+}
+
 @Composable
 fun TagManagerDialog(
     state: AppUiState,
@@ -661,9 +678,16 @@ fun TagManagerDialog(
                         val uses = state.data.bookings.count { t.id in it.tagIds }
                         val ruleCount = state.data.rules.count { t.id in it.tagIds }
                         val ruleText = if (ruleCount == 0) "Ohne Regel" else if (ruleCount == 1) "1 Regel" else "$ruleCount Regeln"
-                        // Die volle Tag-Liste ist die Schreibreihenfolge des Kerns (#4.6a).
+                        // Die volle Tag-Liste ist die Schreibreihenfolge des Kerns (#4.6a). Bewegt
+                        // wird zum sichtbaren Nachbarn (Filter „Ohne Regel“ blendet Tags aus),
+                        // nicht zum flachen Nachbarn der vollen Liste. Entfernen und Einfügen
+                        // erhält die Reihenfolge der ausgeblendeten Tags; ein Tausch würde sie
+                        // gegenüber dem Nachbarn mit umsortieren.
                         val allIds = state.data.tags.map { it.id }
-                        val tagIndex = allIds.indexOf(t.id)
+                        val visibleIndex = shown.indexOfFirst { it.id == t.id }
+                        val upNeighbour = shown.getOrNull(visibleIndex - 1)?.id
+                        val downNeighbour = shown.getOrNull(visibleIndex + 1)?.id
+                        val canReorder = state.vaultState == VaultState.Own
                         ListItem(
                             leadingContent = { Box(Modifier.size(14.dp).background(Color(t.colorHex), CircleShape)) },
                             headlineContent = {
@@ -676,12 +700,20 @@ fun TagManagerDialog(
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                         IconButton(
-                                            enabled = tagIndex > 0,
-                                            onClick = { onReorder(allIds.swapped(tagIndex, tagIndex - 1)) },
+                                            enabled = canReorder && upNeighbour != null,
+                                            onClick = {
+                                                val from = allIds.indexOf(t.id)
+                                                val to = upNeighbour?.let { allIds.indexOf(it) } ?: -1
+                                                if (from >= 0 && to >= 0) onReorder(allIds.moved(from, to))
+                                            },
                                         ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben") }
                                         IconButton(
-                                            enabled = tagIndex in 0 until allIds.lastIndex,
-                                            onClick = { onReorder(allIds.swapped(tagIndex, tagIndex + 1)) },
+                                            enabled = canReorder && downNeighbour != null,
+                                            onClick = {
+                                                val from = allIds.indexOf(t.id)
+                                                val to = downNeighbour?.let { allIds.indexOf(it) } ?: -1
+                                                if (from >= 0 && to >= 0) onReorder(allIds.moved(from, to))
+                                            },
                                         ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten") }
                                         TextButton(onClick = { renameFor = t.id; renameText = t.name }) { Text("Umbenennen") }
                                         TextButton(onClick = { colorFor = t.id }) { Text("Farbe") }
@@ -796,11 +828,12 @@ fun CategoryManagerDialog(
                             trailingContent = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(
-                                        enabled = siblingIndex > 0,
+                                        enabled = state.vaultState == VaultState.Own && siblingIndex > 0,
                                         onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex - 1)) },
                                     ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben") }
                                     IconButton(
-                                        enabled = siblingIndex in 0 until siblings.lastIndex,
+                                        enabled = state.vaultState == VaultState.Own &&
+                                            siblingIndex in 0 until siblings.lastIndex,
                                         onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex + 1)) },
                                     ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten") }
                                     // Rollen gibt es nur mit Kern-Handle: im Demo-Modus kämen die
@@ -1201,8 +1234,19 @@ fun SettingsScreen(
     onDismissSync: () -> Unit = {},
     onOpenPortfolio: () -> Unit = {},
     onOpenSyncLog: () -> Unit = {},
+    /** 4.1a: Einstieg in „Belege & Postbox“ (Unterseite von „Mehr“). */
+    onOpenDocuments: () -> Unit = {},
     onSaveSetting: (key: String, value: String) -> Unit = { _, _ -> },
     onRevealSetting: suspend (key: String) -> String = { "" },
+    /** Benannte Tresore im App-Ordner (#1472): laden, anlegen, löschen, als `.girocrab` exportieren. */
+    vaultManagement: VaultManagementState = VaultManagementState(),
+    onLoadVaults: () -> Unit = {},
+    /** Clears a create-dialog error from an earlier attempt when the dialog is reopened. */
+    onClearVaultCreateError: () -> Unit = {},
+    /** Creates a vault and returns the running job so the dialog can wait for the core's answer. */
+    onCreateVault: (String) -> Job? = { null },
+    onDeleteVault: (ManagedVault) -> Unit = {},
+    onExportVault: (ManagedVault) -> Unit = {},
     /** Einstellungen › Händler: Mitgelieferte und eigene Händler, gelesen aus dem Kern. */
     merchantEnabled: Boolean = false,
     merchantBuiltin: List<CoreBuiltinMerchant> = emptyList(),
@@ -1224,10 +1268,46 @@ fun SettingsScreen(
         // auch wenn der Tab über eine Rotation hinweg offen bleibt.
         LaunchedEffect(settingsTab, state.vaultState) {
             if (settingsTab == 3) onLoadMerchants()
+            if (settingsTab == 5 && state.vaultState == VaultState.Own) onLoadVaults()
         }
 
 
         var bankToDelete by remember { mutableStateOf<BankConnection?>(null) }
+        var vaultToDelete by remember { mutableStateOf<ManagedVault?>(null) }
+        var showCreateVault by remember { mutableStateOf(false) }
+        var newVaultName by remember { mutableStateOf("") }
+        // The create dialog waits for the core's answer: a duplicate or invalid name must keep
+        // the dialog and the typed input visible with the error instead of closing on the click.
+        var createJob by remember { mutableStateOf<Job?>(null) }
+        var createResultReady by remember { mutableStateOf(false) }
+        LaunchedEffect(createJob) {
+            val job = createJob ?: return@LaunchedEffect
+            job.join()
+            // Let the collected vault-management state reach this composition first.
+            withFrameNanos { }
+            createJob = null
+            createResultReady = true
+        }
+        LaunchedEffect(
+            createResultReady, showCreateVault,
+            vaultManagement.busy, vaultManagement.loading, vaultManagement.createError,
+        ) {
+            if (!createResultReady) return@LaunchedEffect
+            if (!showCreateVault) {
+                createResultReady = false
+                return@LaunchedEffect
+            }
+            if (vaultManagement.busy || vaultManagement.loading) return@LaunchedEffect
+            createResultReady = false
+            // Only the create action decides the dialog; a failed follow-up list reload must not
+            // keep it open and invite a duplicate-name retry.
+            if (vaultManagement.createError == null) {
+                showCreateVault = false
+                newVaultName = ""
+            }
+        }
+        // A list load and a vault action exclude each other; the UI mirrors that lock.
+        val vaultActionLocked = vaultManagement.busy || vaultManagement.loading
         var bankToEdit by remember { mutableStateOf<BankConnection?>(null) }
         var editName by remember { mutableStateOf("") }
         var editLogin by remember { mutableStateOf("") }
@@ -1238,7 +1318,7 @@ fun SettingsScreen(
         // Der Zustand liegt beim Aufrufer (MainActivity), damit ein Wechsel des Haupt-Tabs den
         // gewählten Einstellungen-Tab bewahrt (CodeRabbit-Review #3224).
         ScrollableTabRow(selectedTabIndex = settingsTab, edgePadding = 0.dp) {
-            listOf("Allgemein", "Darstellung", "Banken", "Händler", "Sicherheit").forEachIndexed { i, title ->
+            listOf("Allgemein", "Darstellung", "Banken", "Händler", "Sicherheit", "Tresore").forEachIndexed { i, title ->
                 Tab(selected = settingsTab == i, onClick = { onSettingsTab(i) }, text = { Text(title, maxLines = 1) })
             }
         }
@@ -1285,6 +1365,7 @@ fun SettingsScreen(
             }
             SettingsSection("Verwalten") {
                 ListItem(headlineContent = { Text("Depot / Vermögen") }, modifier = Modifier.clickable(onClick = onOpenPortfolio))
+                DocumentsEntryRow(unseen = state.unseenDocuments, onClick = onOpenDocuments)
                 ListItem(headlineContent = { Text("Regeln (${state.data.rules.size})") }, modifier = Modifier.clickable(onClick = onOpenRules))
                 ListItem(headlineContent = { Text("Kategorien (${state.data.categories.size})") }, modifier = Modifier.clickable(onClick = onOpenCategories))
                 ListItem(headlineContent = { Text("Tags (${state.data.tags.size})") }, modifier = Modifier.clickable(onClick = onOpenTags))
@@ -1652,6 +1733,136 @@ fun SettingsScreen(
                 if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
             }
             }
+            5 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SettingsSection("Tresore") {
+                    Text(
+                        "Benannte Tresore liegen im App-Ordner und werden über den Kern verwaltet. Der geöffnete Tresor bleibt unverändert; „Exportieren“ kopiert eine .girocrab-Datei an einen selbst gewählten Ort.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Button(
+                        onClick = {
+                            onClearVaultCreateError()
+                            newVaultName = ""
+                            showCreateVault = true
+                        },
+                        enabled = state.vaultState == VaultState.Own && !state.demoActive && !vaultActionLocked,
+                    ) { Text("Neuen Tresor anlegen") }
+                    vaultManagement.error?.let { message ->
+                        Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    if (vaultManagement.loading) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("Tresore werden gelesen …", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (vaultManagement.vaults.isEmpty() && !vaultManagement.loading) {
+                        Text("Noch keine benannten Tresore.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    vaultManagement.vaults.forEach { vault ->
+                        val active = vault.path == vaultManagement.activePath
+                        ListItem(
+                            headlineContent = { Text(vault.name) },
+                            supportingContent = {
+                                Text(
+                                    if (active) "Geöffneter Tresor" else "Tresordatei ${vault.path.substringAfterLast('/')}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            },
+                            trailingContent = {
+                                Column(horizontalAlignment = Alignment.End) {
+                                    TextButton(
+                                        onClick = { onExportVault(vault) },
+                                        enabled = state.vaultState == VaultState.Own && !state.demoActive && !vaultActionLocked,
+                                    ) { Text("Exportieren") }
+                                    TextButton(
+                                        onClick = { vaultToDelete = vault },
+                                        enabled = !active && state.vaultState == VaultState.Own && !state.demoActive && !vaultActionLocked,
+                                    ) { Text("Löschen") }
+                                }
+                            },
+                        )
+                    }
+                    if (state.demoActive || state.vaultState != VaultState.Own) {
+                        Text(
+                            "Die Tresorverwaltung braucht einen geöffneten eigenen Tresor; in der Demo ist sie nicht verfügbar.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showCreateVault) {
+            AlertDialog(
+                onDismissRequest = { if (!vaultActionLocked && createJob == null) showCreateVault = false },
+                title = { Text("Neuen Tresor anlegen") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = newVaultName,
+                            onValueChange = { newVaultName = it },
+                            label = { Text("Name") },
+                            singleLine = true,
+                            enabled = !vaultActionLocked,
+                            supportingText = {
+                                Text("Der Kern prüft den Namen und lehnt leere, zu lange oder doppelte Namen ab.")
+                            },
+                        )
+                        vaultManagement.createError?.let { message ->
+                            Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                        if (createJob != null || vaultActionLocked) {
+                            Text("Tresor wird angelegt …", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val requestedName = newVaultName.trim()
+                            val job = onCreateVault(requestedName)
+                            // Keep the dialog open; the effect closes it only after a successful
+                            // core answer. A synchronous rejection leaves the error visible here.
+                            if (job != null) createJob = job
+                        },
+                        enabled = newVaultName.isNotBlank() && !vaultActionLocked && createJob == null,
+                    ) { Text("Anlegen") }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showCreateVault = false },
+                        enabled = !vaultActionLocked && createJob == null,
+                    ) { Text("Abbrechen") }
+                },
+            )
+        }
+
+        vaultToDelete?.let { pendingVault ->
+            AlertDialog(
+                onDismissRequest = { if (!vaultActionLocked) vaultToDelete = null },
+                title = { Text("Tresor löschen?") },
+                text = {
+                    Text(
+                        "„${pendingVault.name}“ und seine Sidecar-Dateien werden aus dem App-Ordner gelöscht. " +
+                            "Das lässt sich nicht rückgängig machen.",
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onDeleteVault(pendingVault)
+                            vaultToDelete = null
+                        },
+                        enabled = !vaultActionLocked,
+                    ) { Text("Löschen") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { vaultToDelete = null }, enabled = !vaultActionLocked) {
+                        Text("Abbrechen")
+                    }
+                },
+            )
         }
 
         state.tanChoice?.let { choice ->

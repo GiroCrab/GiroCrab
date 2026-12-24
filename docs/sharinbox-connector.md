@@ -52,9 +52,9 @@ Consistency checks before anything is stored: ISINs must be well formed and uniq
 price date a valid date, and each value must match quantity × price (the page shows the price
 with three decimals). A failed check imports nothing.
 
-Documents: the page script reads the list page (`/SharinBox/documentationAcces.do`): title, date and
+Documents: the page script reads the list page (`/SharinBox/documentationAcces`): title, date and
 document ID per entry. The ID must be a UUID because it is part of the download address
-(`/SharinBox/sgdocs/download.do?idSgdocs=<ID>`); a file counts only if it starts with `%PDF-`.
+(`/SharinBox/sgdocs/download?idSgdocs=<ID>`, links with the old `.do` suffix are still read); a file counts only if it starts with `%PDF-`.
 Whether opening a document marks it as read in the portal has not been verified.
 
 ## Limits

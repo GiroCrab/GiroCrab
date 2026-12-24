@@ -259,6 +259,12 @@ fn merge_duplicate_account(conn: &Connection, keep: i64, dup: i64) -> CoreResult
         "UPDATE OR IGNORE loan_match_rules SET account_id = ?1 WHERE account_id = ?2",
         params![keep, dup],
     )?;
+    if crate::schema::has_table(conn, "main", "loan_extra_repayments")? {
+        conn.execute(
+            "UPDATE OR IGNORE loan_extra_repayments SET account_id = ?1 WHERE account_id = ?2",
+            params![keep, dup],
+        )?;
+    }
     let keep_has_holdings: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM holdings WHERE account_id = ?1)",
         [keep],
@@ -1421,6 +1427,13 @@ mod tests {
                 )
                 .unwrap();
             }
+            db.execute_batch(crate::loans::rate_history::SCHEMA)
+                .unwrap();
+            db.execute(
+                "INSERT INTO loan_extra_repayments(account_id, entries, updated_ms) VALUES (?1, '2026-01-31=100000', 3)",
+                [ids[1]],
+            )
+            .unwrap();
             (ids[0], ids[1])
         };
         assert_eq!(v.deduplicate_bank_connections().unwrap(), 1);
@@ -1442,6 +1455,15 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(rules, vec![(keep_acc, "Bank 70000".to_string())]);
+        // the extra repayments of the retired loan go to the kept one
+        let extras: Vec<i64> = db
+            .prepare("SELECT account_id FROM loan_extra_repayments")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(extras, vec![keep_acc]);
     }
 
     #[test]

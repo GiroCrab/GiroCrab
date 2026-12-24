@@ -2077,6 +2077,28 @@
         }
       }
     },
+    "%lld aufgeteilte Buchungen bleiben unverändert: Ihre Teile haben eigene Tags." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld split bookings stay unchanged: their parts have their own tags."
+          }
+        }
+      }
+    },
+    "%lld aufgeteilte Buchungen übersprungen: Ihre Teile haben eigene Tags." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skipped %lld split bookings: their parts have their own tags."
+          }
+        }
+      }
+    },
     "%lld bereits übernommen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3502,6 +3524,28 @@
         }
       }
     },
+    "1 aufgeteilte Buchung bleibt unverändert: Ihre Teile haben eigene Tags." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 split booking stays unchanged: its parts have their own tags."
+          }
+        }
+      }
+    },
+    "1 aufgeteilte Buchung übersprungen: Ihre Teile haben eigene Tags." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skipped 1 split booking: its parts have their own tags."
+          }
+        }
+      }
+    },
     "1 ungenutzten Tag entfernen?" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4279,6 +4323,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Imported with Differences"
+          }
+        }
+      }
+    },
+    "Adresse" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Address"
           }
         }
       }
@@ -13222,6 +13277,17 @@
         }
       }
     },
+    "Der Beleg liegt außerhalb von GiroCrab und öffnet sich im Browser." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The receipt is stored outside GiroCrab and opens in the browser."
+          }
+        }
+      }
+    },
     "Der Crypto-Bestand wurde im zuvor geöffneten Tresor angelegt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16864,6 +16930,17 @@
         }
       }
     },
+    "Einen Beleg verlinken, der im eigenen Archiv bleibt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Link a receipt that stays in your own archive"
+          }
+        }
+      }
+    },
     "Einfach" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19782,6 +19859,17 @@
         }
       }
     },
+    "Für diese Position ist noch kein Kurs bekannt. Werte können vorhanden sein, ohne Stückzahl ergibt sich daraus aber kein Kurs. Ein Kurs entsteht, sobald ein Abruf Wert und Stückzahl liefert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No price is known for this position yet. Values may exist, but without a quantity they give no price. A price appears as soon as a fetch delivers value and quantity."
+          }
+        }
+      }
+    },
     "Für diesen Monat sind keine Ausschüttungen gespeichert." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21029,6 +21117,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "GiroCrab then fetches comdirect through the bank's own interface. This needs a client ID and client secret."
+          }
+        }
+      }
+    },
+    "GiroCrab speichert nur die Adresse und den Titel, nicht das Dokument, und ruft die Adresse nie selbst ab. Sie öffnet sich im Browser." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GiroCrab stores only the address and the title, not the document, and never loads the address itself. It opens in your browser."
           }
         }
       }
@@ -22760,13 +22859,13 @@
         }
       }
     },
-    "Im Bestand ohne Verlauf (%lld)" : {
+    "Im Bestand ohne Wertverlauf (%lld)" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Held without history (%lld)"
+            "value" : "Held without value history (%lld)"
           }
         }
       }
@@ -22778,6 +22877,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sign in in the browser"
+          }
+        }
+      }
+    },
+    "Im Browser öffnen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open in Browser"
+          }
+        }
+      }
+    },
+    "Im Browser öffnen (Leertaste)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open in browser (Space)"
           }
         }
       }
@@ -23367,6 +23488,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Checking for updates is unavailable in this build."
+          }
+        }
+      }
+    },
+    "In diesem Zeitraum gibt es keine Kurse in %@. Wählen Sie einen längeren Zeitraum oder eine andere Währung." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "There are no prices in %@ in this period. Choose a longer period or another currency."
+          }
+        }
+      }
+    },
+    "In diesem Zeitraum gibt es keine Kurse in %@. Wählen Sie einen längeren Zeitraum." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "There are no prices in %@ in this period. Choose a longer one."
           }
         }
       }
@@ -24467,6 +24610,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Purchase"
+          }
+        }
+      }
+    },
+    "Kauf am %@ zu %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Purchase on %1$@ at %2$@"
           }
         }
       }
@@ -27209,6 +27363,17 @@
         }
       }
     },
+    "Kurs je Stück, nicht der Wert der Position. Ist länger als eine Woche kein Kurs bekannt, ist die Linie unterbrochen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Price per unit, not the value of the position. The line is broken where no price is known for more than a week."
+          }
+        }
+      }
+    },
     "Kurs vom %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27216,6 +27381,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "price of %@"
+          }
+        }
+      }
+    },
+    "Kurs von %@ am %@ auf %@ am %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Price from %1$@ on %2$@ to %3$@ on %4$@"
           }
         }
       }
@@ -27294,6 +27470,17 @@
         }
       }
     },
+    "Kurse konnten nicht geladen werden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prices could not be loaded"
+          }
+        }
+      }
+    },
     "Kurse konnten nicht geladen werden: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27316,6 +27503,17 @@
         }
       }
     },
+    "Kursverlauf anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show price history"
+          }
+        }
+      }
+    },
     "Kurzfristig verfügbar" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27334,6 +27532,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Purchases"
+          }
+        }
+      }
+    },
+    "Käufe und Verkäufe" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Purchases and sales"
+          }
+        }
+      }
+    },
+    "Käufe und Verkäufe in %@ stehen am unteren Rand: Sie werden nicht in %@ umgerechnet." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Purchases and sales in %1$@ are at the lower edge: they are not converted to %2$@."
+          }
+        }
+      }
+    },
+    "Käufe und Verkäufe ohne Kursverlauf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Purchases and sales without a price history"
+          }
+        }
+      }
+    },
+    "Käufe und Verkäufe werden nur bei Wertpapieren mit ISIN angezeigt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Purchases and sales are only shown for securities with an ISIN."
           }
         }
       }
@@ -27851,6 +28093,61 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Line"
+          }
+        }
+      }
+    },
+    "Link an „%@“ angehängt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Link attached to “%@”"
+          }
+        }
+      }
+    },
+    "Link hinzufügen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add Link"
+          }
+        }
+      }
+    },
+    "Link hinzufügen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Add Link…"
+          }
+        }
+      }
+    },
+    "Link kopieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Link"
+          }
+        }
+      }
+    },
+    "Link kopiert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Link copied"
           }
         }
       }
@@ -31063,6 +31360,17 @@
         }
       }
     },
+    "Nicht geändert: Bei Splitbuchungen gehören Tags an die Teile." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not changed: tags on split bookings belong to the parts."
+          }
+        }
+      }
+    },
     "Nicht gruppieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31070,6 +31378,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No grouping"
+          }
+        }
+      }
+    },
+    "Nicht im Diagramm, weil vor dem ersten bekannten Kurs: %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not in the chart because it is before the first known price: %@."
+          }
+        }
+      }
+    },
+    "Nicht im Diagramm, weil vor dem ersten bekannten Kurs: %lld Käufe seit %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not in the chart because they are before the first known price: %1$lld purchases since %2$@."
+          }
+        }
+      }
+    },
+    "Nicht im Diagramm, weil vor dem ersten bekannten Kurs: %lld Käufe und Verkäufe seit %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not in the chart because they are before the first known price: %1$lld purchases and sales since %2$@."
           }
         }
       }
@@ -39166,6 +39507,17 @@
         }
       }
     },
+    "Titel (optional)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Title (optional)"
+          }
+        }
+      }
+    },
     "Trade Republic – Anmeldung im Browser-Fenster" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40628,6 +40980,17 @@
         }
       }
     },
+    "Verkauf am %@ zu %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sale on %1$@ at %2$@"
+          }
+        }
+      }
+    },
     "Verkaufen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40851,13 +41214,13 @@
         }
       }
     },
-    "Verlauf ohne Bestand (%lld)" : {
+    "Verlinkter Beleg" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "History without holding (%lld)"
+            "value" : "Linked receipt"
           }
         }
       }
@@ -42623,6 +42986,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Value history could not be loaded"
+          }
+        }
+      }
+    },
+    "Wertverlauf ohne Bestand (%lld)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Value history without holding (%lld)"
           }
         }
       }
@@ -44971,6 +45345,17 @@
         }
       }
     },
+    "kein Kurs bekannt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "no price known"
+          }
+        }
+      }
+    },
     "kein PDF" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45900,6 +46285,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "· %@"
+          }
+        }
+      }
+    },
+    "· Kauf zu %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "· Purchase at %@"
+          }
+        }
+      }
+    },
+    "· Verkauf zu %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "· Sale at %@"
           }
         }
       }

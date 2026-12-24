@@ -32,6 +32,8 @@ pub(crate) enum OrderKind {
     },
     Debit(DebitSubmission),
     Standing(StandingOrderJob),
+    /// Change or delete a scheduled transfer (HKCSA / HKCSL).
+    Scheduled(ScheduledTransferJob),
 }
 
 impl OrderKind {
@@ -43,7 +45,9 @@ impl OrderKind {
             OrderKind::Single(job) | OrderKind::Batch { summary: job, .. } => {
                 job.end_to_end_id.clone()
             }
-            OrderKind::Debit(_) | OrderKind::Standing(_) => new_end_to_end_id(),
+            OrderKind::Debit(_) | OrderKind::Standing(_) | OrderKind::Scheduled(_) => {
+                new_end_to_end_id()
+            }
         }
     }
 }
@@ -178,6 +182,9 @@ impl TransferSession {
                         OrderKind::Standing(o) => {
                             st.connector.send_standing_order(&st.ctx, o).await
                         }
+                        OrderKind::Scheduled(o) => {
+                            st.connector.send_scheduled_transfer(&st.ctx, o).await
+                        }
                     };
                 }
                 Ok(Phase::Ready) => {
@@ -216,6 +223,11 @@ impl TransferSession {
     fn record_executed(&self, st: &TransferState, instant: bool) -> CoreResult<()> {
         match &st.order {
             OrderKind::Standing(o) => self.vault.record_standing_order(st.account_id, o),
+            OrderKind::Scheduled(o) => self.vault.record_scheduled_order(
+                st.account_id,
+                o,
+                st.connector.new_order_id().as_deref(),
+            ),
             OrderKind::Debit(d) => self.vault.record_direct_debit(st.account_id, d),
             OrderKind::Batch { batch, summary } => {
                 self.vault
@@ -247,7 +259,7 @@ impl TransferSession {
             // fetch, where it appears (or does not). A collection is incoming
             // money: no optimistic booking and no mandate update. Either way
             // the user checks with the bank first.
-            OrderKind::Standing(_) | OrderKind::Debit(_) => Ok(()),
+            OrderKind::Standing(_) | OrderKind::Debit(_) | OrderKind::Scheduled(_) => Ok(()),
             OrderKind::Batch { batch, summary } => {
                 self.vault
                     .record_batch_pending(st.account_id, batch, summary, UNCLEAR_STATUS)

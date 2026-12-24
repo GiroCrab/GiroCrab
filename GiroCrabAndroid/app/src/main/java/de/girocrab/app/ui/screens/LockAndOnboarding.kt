@@ -70,7 +70,9 @@ import androidx.compose.ui.unit.dp
  * when nothing was unlocked.
  *
  * During a lock preview from the demo ([previewMode]) a "Zurück zur Demo" button leaves it
- * without auth.
+ * without auth. On a fresh device entered via "Konto anlegen" ([setupMode]) the screen explains
+ * that no vault exists yet and makes "Tresor anlegen" the primary action, with a way back to
+ * the demo — "Entsperren" would have no function here.
  */
 @Composable
 fun BiometricLockScreen(
@@ -81,13 +83,16 @@ fun BiometricLockScreen(
     modifier: Modifier = Modifier,
     autoPrompt: Boolean = true,
     demoEscape: Boolean = false,
+    setupMode: Boolean = false,
     onImportRequest: (() -> Unit)? = null,
     onSetupRequest: (() -> Unit)? = null,
     onKeyRestoreRequest: (() -> Unit)? = null,
 ) {
     var previewHint by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(autoPrompt, previewMode) { if (autoPrompt && !previewMode) onUnlockRequest() }
+    LaunchedEffect(autoPrompt, previewMode, setupMode) {
+        if (autoPrompt && !previewMode && !setupMode) onUnlockRequest()
+    }
 
     val pulse by rememberInfiniteTransition(label = "crab").animateFloat(
         initialValue = 0.94f, targetValue = 1.06f,
@@ -109,11 +114,18 @@ fun BiometricLockScreen(
                 Text("🦀", style = MaterialTheme.typography.displayMedium)
             }
             Spacer(Modifier.height(24.dp))
-            Text("GiroCrab ist gesperrt", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+            Text(
+                if (setupMode) "Eigenes Konto anlegen"
+                else "GiroCrab ist gesperrt",
+                style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold,
+            )
             Spacer(Modifier.height(8.dp))
             Text(
-                if (previewMode) "Vorschau des Sperrbildschirms – in der Demo bleiben alle Daten unberührt."
-                else "Entsperre mit Fingerabdruck oder Gesicht.",
+                when {
+                    setupMode -> "Auf diesem Gerät liegt noch kein Tresor. Lege ihn mit deiner Gerätesperre an — oder spiele eine Sicherung vom Desktop ein."
+                    previewMode -> "Vorschau des Sperrbildschirms – in der Demo bleiben alle Daten unberührt."
+                    else -> "Entsperre mit Fingerabdruck oder Gesicht."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -123,17 +135,26 @@ fun BiometricLockScreen(
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
             }
             Spacer(Modifier.height(28.dp))
-            Button(onClick = {
-                if (previewMode) previewHint = "Vorschau: Entsperren ist in der Demo deaktiviert." else onUnlockRequest()
-            }) {
-                Icon(Icons.Default.Fingerprint, null)
-                Spacer(Modifier.width(8.dp))
-                Text("Entsperren")
+            if (setupMode && onSetupRequest != null) {
+                // Fresh device: no vault to unlock, so setup is the primary action (#1428).
+                Button(onClick = onSetupRequest) {
+                    Icon(Icons.Default.Shield, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Tresor anlegen")
+                }
+            } else {
+                Button(onClick = {
+                    if (previewMode) previewHint = "Vorschau: Entsperren ist in der Demo deaktiviert." else onUnlockRequest()
+                }) {
+                    Icon(Icons.Default.Fingerprint, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Entsperren")
+                }
             }
             // Tresor anlegen wie im Apple-Client: erster Unlock mit leerer Datei erzeugt Schlüssel
             // und Tresor. Nur angeboten, wenn der Entsperren-Versuch „nichts eingerichtet“ meldete —
             // auf einem Gerät mit bestehendem Tresor darf der Punkt nicht stehen (#1428).
-            if (!previewMode && onSetupRequest != null) {
+            if (!previewMode && !setupMode && onSetupRequest != null) {
                 Spacer(Modifier.height(4.dp))
                 OutlinedButton(onClick = onSetupRequest) {
                     Icon(Icons.Default.Shield, null)
@@ -157,7 +178,8 @@ fun BiometricLockScreen(
                     Text("Tresor-Schlüssel einfügen")
                 }
             }
-            if (previewMode) {
+            if (previewMode || setupMode) {
+                // Preview, or entered from the demo via "Konto anlegen": never a dead end (#1428).
                 Spacer(Modifier.height(8.dp))
                 TextButton(onClick = onBackToDemo) { Text("Zurück zur Demo") }
             } else if (demoEscape) {
