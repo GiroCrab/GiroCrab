@@ -19,6 +19,9 @@ gelöscht wurden, können von einem anderen Gerät zurückkommen. Das gilt auch 
 unabhängig voneinander an dieselbe Buchung gehängt haben: Der Löschvermerk kennt Buchung und Inhalt nicht, die Kopie des
 anderen Geräts bleibt, bis sie dort gelöscht wird (lieber ein Beleg zu viel als einer zu wenig). Der erste Abgleich eines großen Archivs dauert länger.
 
+Schlägt ein Abgleich fehl, hält das App-Protokoll (`app_log`, [ADR 0007](adr/0007-app-log.md)) Schritt und Ursache fest,
+ohne Geräte-, Ordner- oder Dateinamen. Es bleibt auf dem Gerät. „App zurücksetzen“ und „Tresor wiederherstellen“ löschen es.
+
 ## Zwei Orte, ein Weg
 
 | Ort | Was ihn ausmacht |

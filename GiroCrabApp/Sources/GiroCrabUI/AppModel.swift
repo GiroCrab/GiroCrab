@@ -1632,6 +1632,8 @@ public final class AppModel {
             let mayHoldRealData = await Task.detached(priority: .userInitiated) { () -> Bool in
                 // Core texts follow the language the app bundle resolved (German without a bundle).
                 GiroCrabCore.setLanguage(code: AppLanguage.coreCode)
+                // Opening the app log removes its expired entries.
+                _ = AppLog.shared
                 // Decrypted QuickLook copies a crash or force quit may have left behind.
                 Self.removeQuickLookFiles()
                 return Self.vaultMayHoldRealData
