@@ -15649,6 +15649,17 @@
         }
       }
     },
+    "Diesen Währungscode gibt es nicht." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This currency code does not exist."
+          }
+        }
+      }
+    },
     "Dieser Abruf ist nicht mehr aktiv." : {
       "extractionState" : "manual",
       "localizations" : {

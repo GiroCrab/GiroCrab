@@ -54,6 +54,12 @@ final class PriceImportDraft {
         self.pin = pin
     }
 
+    /// The typed code of a currency in use; nil for any other text, so a typing error is never stored as a currency.
+    static func currencyCode(typed: String) -> String? {
+        OfflineAccountOptions.currency(picked: OfflineAccountOptions.otherTag, typed: typed)
+            .flatMap { Locale.commonISOCurrencyCodes.contains($0) ? $0 : nil }
+    }
+
     /// Starts over with other data; nothing of the data before stays.
     @discardableResult
     func show(_ source: Source?, error: String? = nil) -> Task<Void, Never> {

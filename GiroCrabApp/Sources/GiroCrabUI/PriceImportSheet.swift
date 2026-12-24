@@ -171,6 +171,9 @@ struct PriceImportSheet: View {
             if let typedCurrency {
                 TextField("ISO-Code", text: Binding(get: { typedCurrency }, set: type), prompt: Text("JPY"))
                     .textFieldStyle(.roundedBorder).frame(maxWidth: 120).disabled(draft.saving)
+                if typedCurrency.trimmingCharacters(in: .whitespaces).count > 2, PriceImportDraft.currencyCode(typed: typedCurrency) == nil {
+                    warning(Text("Diesen Währungscode gibt es nicht."))
+                }
             }
             note("Die Datei nennt keine Währung.")
         }
@@ -183,10 +186,10 @@ struct PriceImportSheet: View {
         draft.pick(currency: other ? "" : tag)
     }
 
-    /// No currency until the code is complete.
+    /// No currency until the code is a known one.
     private func type(_ text: String) {
         typedCurrency = text
-        let code = OfflineAccountOptions.currency(picked: OfflineAccountOptions.otherTag, typed: text) ?? ""
+        let code = PriceImportDraft.currencyCode(typed: text) ?? ""
         if code != draft.currency { draft.pick(currency: code) }
     }
 

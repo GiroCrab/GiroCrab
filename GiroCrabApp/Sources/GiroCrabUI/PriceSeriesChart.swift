@@ -121,17 +121,28 @@ struct PriceSeries {
     }
 
     /// A typed price in millionths; nil if it is none. With both separators the last one is the decimal separator; a
-    /// single `1.234` is read the way the user's region writes numbers.
+    /// single `1.234` is read the way the user's region writes numbers. An apostrophe (Switzerland) only ever groups thousands.
     static func parse(_ text: String, locale: Locale = .autoupdatingCurrent) -> Int64? {
-        let text = text.trimmingCharacters(in: .whitespaces)
+        let text = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "’", with: "'")
+        if text.contains("'") {
+            let parts = text.split(maxSplits: 1, omittingEmptySubsequences: false) { ",.".contains($0) }
+            let groups = parts[0].split(separator: "'", omittingEmptySubsequences: false)
+            guard grouped(groups), !text.hasPrefix("0") else { return nil }
+            return micros(groups.joined(), parts.count > 1 ? String(parts[1]) : "")
+        }
         guard let last = text.lastIndex(where: { ",.".contains($0) }) else { return micros(text, "") }
         let separator = text[last], other: Character = separator == "," ? "." : ","
         let head = text[..<last], tail = text[text.index(after: last)...]
         let thousands = head.contains(separator)
             || (!head.contains(other) && tail.count == 3 && String(separator) != latinDigits(locale).decimalSeparator && head != "0")
         let groups = (thousands ? text[...] : head).split(separator: thousands ? separator : other, omittingEmptySubsequences: false)
-        guard groups.count == 1 || (1...3).contains(groups[0].count) && groups.dropFirst().allSatisfy({ $0.count == 3 }) else { return nil }
+        guard grouped(groups) else { return nil }
         return micros(groups.joined(), thousands ? "" : String(tail))
+    }
+
+    /// Not grouped at all, or in threes from the right.
+    private static func grouped(_ groups: [Substring]) -> Bool {
+        groups.count == 1 || (1...3).contains(groups[0].count) && groups.dropFirst().allSatisfy { $0.count == 3 }
     }
 
     private static func micros(_ whole: String, _ fraction: String) -> Int64? {

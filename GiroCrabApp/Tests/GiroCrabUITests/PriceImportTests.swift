@@ -133,6 +133,24 @@ final class PriceImportTests: XCTestCase {
         }
     }
 
+    func testSwissThousandsSeparators() {
+        let ch = Locale(identifier: "de_CH")
+        for (text, micros) in [("1'234.56", 1_234_560_000), ("1’234.56", 1_234_560_000), ("1'234", 1_234_000_000), ("1'234.567", 1_234_567_000),
+                               ("1'234,5", 1_234_500_000), ("12'345'678.9", 12_345_678_900_000)] as [(String, Int64)] {
+            XCTAssertEqual(PriceSeries.parse(text, locale: ch), micros, text)
+        }
+        XCTAssertEqual(PriceSeries.parse(Decimal(1234.5).formatted(.number.locale(ch)), locale: ch), 1_234_500_000, "as the system writes it")
+        for bad in ["1'23", "1'23.45", "12'34.56", "1234'567", "1'234'56", "'234", "1'", "0'123", "1.234'567", "1'234.567.890", "1'234.5'6"] {
+            XCTAssertNil(PriceSeries.parse(bad, locale: ch), bad)
+        }
+    }
+
+    func testOnlyKnownCurrencyCodesCanBeTyped() {
+        XCTAssertEqual(PriceImportDraft.currencyCode(typed: " cad "), "CAD")
+        for unknown in ["ZZZ", "UER", "XXX", "GBX", "", "CA", "12x"] { XCTAssertNil(PriceImportDraft.currencyCode(typed: unknown), unknown) }
+        XCTAssertEqual(OfflineAccountOptions.currency(picked: OfflineAccountOptions.otherTag, typed: "zzz"), "ZZZ", "offline accounts are unchanged")
+    }
+
     #if os(macOS)
     /// A pasteboard of its own: the tests never touch the user's clipboard.
     private func pasting(_ text: String?) -> Data? {
