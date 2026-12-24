@@ -25,10 +25,11 @@ final class SelectionLoadTests: XCTestCase {
         try XCTUnwrap(model.vault).listTransactions(filter: model.currentFilter).transactions.map(\.id)
     }
 
-    /// Waits for the background load to publish `expected`; `whileWaiting` looks at each state before.
+    /// Waits for the background load to publish `expected` and the figures that follow the list;
+    /// `whileWaiting` looks at each state before the list.
     private func awaitBookings(_ expected: [Int64], whileWaiting: () -> Void = {}) async throws {
         for _ in 0..<1500 {
-            if model.bookings.map(\.id) == expected { return }
+            if model.bookings.map(\.id) == expected { await model.selectionLoadTask?.value; return }
             whileWaiting()
             try await Task.sleep(for: .milliseconds(2))
         }
@@ -176,12 +177,69 @@ final class SelectionLoadTests: XCTestCase {
         XCTAssertEqual(model.shownSelection, .account(account.id))
         XCTAssertEqual(model.title, account.name)
         XCTAssertFalse(model.showsOverview)
+        await model.selectionLoadTask?.value
+        try assertMatchesSynchronousLoad()
+    }
+
+    /// Runs `look` once the running load has published its list, before the figures that follow.
+    private func whenListIsIn(_ look: @escaping @MainActor () -> Void) async {
+        let done = expectation(description: "the list was published")
+        withObservationTracking { _ = model.selectionLoadStamp } onChange: {
+            // behind the publish that is running now, which ends at its second query
+            Task { @MainActor in
+                look()
+                done.fulfill()
+            }
+        }
+        await fulfillment(of: [done], timeout: 5)
+    }
+
+    /// The list does not wait for the recurring series and the category sums; until they are in,
+    /// nothing of the previous selection stands in for them.
+    func testListChartAndTilesShowBeforeTheSlowerFigures() async throws {
+        model.selectionPlaceholderDelay = .seconds(30)
+        XCTAssertNotNil(model.recurringMonth)
+        let account = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking })
+        model.interactiveSidebarSelection = .account(account.id)
+        let expected = try expectedIDs()
+        let total = try XCTUnwrap(model.vault).listTransactions(filter: model.currentFilter).totalCount
+
+        await whenListIsIn { [model] in
+            guard let model else { return }
+            XCTAssertNotNil(model.selectionLoadTask, "the slower figures are still on their way")
+            XCTAssertEqual(model.bookings.map(\.id), expected)
+            XCTAssertEqual(model.shownSelection, .account(account.id))
+            XCTAssertTrue(model.selectionSettled)
+            XCTAssertFalse(model.selectionFiguresMissing)
+            XCTAssertFalse(model.history.isEmpty)
+            XCTAssertFalse(model.isReloadingList, "⌘A works on the new list")
+            XCTAssertEqual(model.hasMoreBookings, expected.count < Int(total), "paging works on the new list")
+            XCTAssertNil(model.recurringMonth, "no open costs of the previous selection")
+        }
+        await model.selectionLoadTask?.value
+        XCTAssertNil(model.selectionLoadTask)
+        XCTAssertNotNil(model.recurringMonth)
+        try assertMatchesSynchronousLoad()
+    }
+
+    /// An edit between the two steps reloads everything; the older second step publishes nothing.
+    func testSynchronousReloadBetweenTheStepsBringsAllFigures() async throws {
+        model.selectionPlaceholderDelay = .seconds(30)
+        let account = try XCTUnwrap(model.allAccounts.first { $0.kind == .checking })
+        model.interactiveSidebarSelection = .account(account.id)
+        await whenListIsIn { [model] in
+            model?.reloadBookings()
+            XCTAssertNil(model?.selectionLoadTask)
+            XCTAssertNotNil(model?.recurringMonth)
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(model.shownSelection, .account(account.id))
         try assertMatchesSynchronousLoad()
     }
 
     func testInteractivePeriodChangeLoadsInBackground() async throws {
         model.interactivePeriod = .sinceSalary
-        try await Task.sleep(for: .milliseconds(300))
+        await model.selectionLoadTask?.value
         XCTAssertEqual(model.bookings.map(\.id), try expectedIDs())
         XCTAssertNil(model.errorMessage)
         try assertMatchesSynchronousLoad()

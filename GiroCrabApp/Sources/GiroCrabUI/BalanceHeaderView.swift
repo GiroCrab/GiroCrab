@@ -452,7 +452,8 @@ struct StreamHeaderCard: View {
     private func fixedCostsKPI(keepsAmountsVisible: Bool = true) -> some View {
         let open = model.recurringMonth?.items.filter { !$0.booked && $0.amountCents < 0 }.count ?? 0
         // like the other tiles: none of the previous selection's figures while loading or after a failed load
-        let missing = model.selectionFiguresMissing
+        // (the recurring series arrive after the list)
+        let missing = model.selectionFiguresMissing || model.recurringMonth == nil
         Button { model.showRecurringSheet = true } label: {
             KPI(title: "Fixkosten offen", subtitle: missing ? "Diesen Monat" : "Diesen Monat · \(open) offen",
                 value: missing ? "–" : Money.format(-(model.recurringMonth?.openExpenseCents ?? 0), currency: model.balanceCurrency), tint: Theme.outflow,

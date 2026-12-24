@@ -246,7 +246,7 @@ extension AppModel {
     /// A new list is on its way (selection, edit, scope or search): the rows on screen belong to the
     /// previous filter, so ⌘A must neither select them nor append the new filter's tail to them.
     var isReloadingList: Bool {
-        selectionLoadTask != nil || scopeLoadTask.map { !$0.isCancelled } == true
+        selectionListPending || scopeLoadTask.map { !$0.isCancelled } == true
             || searchTask.map { !$0.isCancelled } == true
             || categoryRefreshTask.map { !$0.isCancelled } == true
     }
@@ -318,10 +318,19 @@ extension AppModel {
         reloadHistory()
     }
 
+    /// A selection load runs whose list is not in yet: the column still shows the previous one.
+    var selectionListPending: Bool { selectionLoadTask != nil && !selectionListIn }
+
     /// Stops a running selection load and its placeholder timer (no data is touched).
     func endSelectionLoad() {
         selectionLoadTask?.cancel()
         selectionLoadTask = nil
+        selectionListIn = false
+        endSelectionWait()
+    }
+
+    /// The column no longer waits for the selection's list: it is in, or its load ended.
+    private func endSelectionWait() {
         selectionPlaceholderTask?.cancel()
         selectionPlaceholderTask = nil
         isLoadingSelection = false
@@ -364,9 +373,11 @@ extension AppModel {
         categoryOtherCurrencies = []
     }
 
-    /// Everything a selection change needs, loaded off the main thread and
-    /// published in one go. The previous data stays until then, at most for
-    /// `selectionPlaceholderDelay`; after that list and chart show the placeholder.
+    /// Everything a selection change needs, loaded off the main thread and published in two
+    /// steps: list, chart and tiles as soon as they are in, then the recurring series and the
+    /// sidebar's category sums (most of the loading time on a large vault). The previous data
+    /// stays until the first step, at most for `selectionPlaceholderDelay`; after that list and
+    /// chart show the placeholder.
     /// `keepingShown`: the data changed under the same selection (sync, merge), so the old
     /// list stays until the new one arrives instead of showing the placeholder.
     func startSelectionLoad(keepingShown: Bool = false) {
@@ -376,6 +387,7 @@ extension AppModel {
         selectionPlaceholderTask?.cancel()
         selectionPlaceholderTask = nil
         selectionLoadTask?.cancel()
+        selectionListIn = false
         scopeLoadTask?.cancel()
         dropPendingPage()
         guard let vault else { return }
@@ -439,11 +451,6 @@ extension AppModel {
                         flow = try vault.selectionFlow(accountIds: filter.accountIds, dateFrom: from, dateTo: to)
                     }
                     try Task.checkCancellation()
-                    let recurring = try vault.recurringSnapshot(accountIds: ids, year: Int32(month.year ?? 2026), month: UInt32(month.month ?? 1))
-                    let categories = try vault.categorySums(sums)
-                    let uncategorized = Int(try vault.countTransactions(filter: uncategorizedQuery))
-                    let pill = try Self.countUncategorizedPill(vault, pillQuery)
-                    try Task.checkCancellation()
                     let history = try vault.balanceHistoryWithVisa(accountIds: chart.ids, days: chart.days, aggregate: chart.aggregate)
                     let categoryHistory = try categoryChart.map {
                         try vault.categoryHistoryByUnit(categoryId: $0.id, accountIds: $0.accounts, dateFrom: $0.from, dateTo: $0.to, keyLength: $0.keyLength)
@@ -453,12 +460,14 @@ extension AppModel {
                         try vault.categoryOtherCurrencies(categoryId: $0.id, accountIds: $0.accounts, dateFrom: $0.from, dateTo: $0.to)
                     } ?? []
                     let read = Self.readHeld(held, in: vault)
-                    return (orders: orders, page: page, held: read, flow: flow, recurring: recurring, categories: categories, uncategorized: uncategorized, pill: pill, history: history, categoryHistory: categoryHistory, otherCurrencies: otherCurrencies)
+                    return (orders: orders, page: page, held: read, flow: flow, history: history, categoryHistory: categoryHistory, otherCurrencies: otherCurrencies)
                 }
                 // A newer selection or a synchronous reload cancelled this request.
                 guard !Task.isCancelled else { return }
-                self.selectionLoadTask = nil
-                self.endSelectionLoad()
+                // none of the previous selection's open costs in their tile until the second step
+                if self.isLoadingSelection || self.shownSelection != self.sidebarSelection { self.recurringMonth = nil }
+                self.selectionListIn = true
+                self.endSelectionWait()
                 self.showSelection()
                 if self.streamTopPending { self.scrollStreamTop() }
                 let publish = Perf.signposter.beginInterval("publishSelection")
@@ -474,28 +483,40 @@ extension AppModel {
                 } else {
                     self.selectionFlow = nil // evidence tiles, not money KPIs
                 }
-                self.recurring = loaded.recurring.series
-                self.recurringHidden = loaded.recurring.ignored
-                self.recurringMonth = loaded.recurring.month
+                self.publishHistory(loaded.history, accounts: chart.ids, from: from, to: to, credit: credit)
+                self.categoryHistory = loaded.categoryHistory
+                self.categoryOtherCurrencies = loaded.otherCurrencies
+                Perf.signposter.endInterval("publishSelection", publish)
+
+                let late = try await Self.offMain {
+                    let recurring = try vault.recurringSnapshot(accountIds: ids, year: Int32(month.year ?? 2026), month: UInt32(month.month ?? 1))
+                    try Task.checkCancellation()
+                    let categories = try vault.categorySums(sums)
+                    let uncategorized = Int(try vault.countTransactions(filter: uncategorizedQuery))
+                    let pill = try Self.countUncategorizedPill(vault, pillQuery)
+                    return (recurring: recurring, categories: categories, uncategorized: uncategorized, pill: pill)
+                }
+                guard !Task.isCancelled else { return }
+                self.selectionLoadTask = nil
+                self.selectionListIn = false
+                self.recurring = late.recurring.series
+                self.recurringHidden = late.recurring.ignored
+                self.recurringMonth = late.recurring.month
                 // A sync or merge (`keepingShown`) may have filled a category of the booking filter,
                 // also outside the period the category list counts, so it always reloads the set; a
                 // search that replaced its load does so too (`scopeCategoriesAwaitRefresh`).
                 // The set depends on the scope only, not on period or accounts: a plain selection
                 // change (other amounts, same categories) skips the full scan; only a changed set of
                 // categories reloads it. Edits reload it themselves.
-                let categoriesChanged = self.categories.map(\.id) != loaded.categories.map(\.id)
-                self.categories = loaded.categories
+                let categoriesChanged = self.categories.map(\.id) != late.categories.map(\.id)
+                self.categories = late.categories
                 // archived accounts hidden or shown meanwhile: `reloadUncategorizedCount` counts by the new query (#2431)
                 if self.uncategorizedCountFilter(self.categorySumsRequest) == uncategorizedQuery {
-                    self.uncategorizedFilteredCount = loaded.uncategorized
+                    self.uncategorizedFilteredCount = late.uncategorized
                 }
-                if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = loaded.pill }
-                self.categoryTree = Self.buildTree(loaded.categories)
+                if self.uncategorizedPillFilter == pillQuery { self.uncategorizedPillCounted = late.pill }
+                self.categoryTree = Self.buildTree(late.categories)
                 if self.scopeCategoriesAwaitRefresh || categoriesChanged { self.loadScopeCategories() }
-                self.publishHistory(loaded.history, accounts: chart.ids, from: from, to: to, credit: credit)
-                self.categoryHistory = loaded.categoryHistory
-                self.categoryOtherCurrencies = loaded.otherCurrencies
-                Perf.signposter.endInterval("publishSelection", publish)
                 // Same selection, changed data (sync, merge): the selected booking's
                 // merchant history and suggestion were loaded from the old rows. Restart
                 // them for the published page, as `reloadBookings()` does.

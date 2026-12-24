@@ -48,10 +48,10 @@ extension AppModel {
     var depotPeriodRange: (String?, String?) { period == .sinceSalary ? (nil, nil) : periodRange }
     var depotPeriodTitle: String { period == .sinceSalary ? Period.all.title : periodTitle }
 
-    /// The selection's list, chart and sums are those of the current selection (no load pending).
+    /// The selection's list, chart and tiles are those of the current selection (the sidebar's sums may still follow).
     var selectionSettled: Bool {
         _ = selectionLoadStamp // observed: the task is not, and a fast load never changes `isLoadingSelection`
-        return selectionLoadTask == nil && !isLoadingSelection
+        return !selectionListPending && !isLoadingSelection
     }
 
     /// ⌘1…⌘3 / palette: the booking scopes, the depot tabs while a securities depot is shown, and
