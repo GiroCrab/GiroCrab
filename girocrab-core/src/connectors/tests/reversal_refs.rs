@@ -140,3 +140,22 @@ fn devices_that_first_saw_opposite_directions_converge_on_two_bookings() {
         assert_eq!(rows(&a), rows(&b));
     }
 }
+
+/// Example 2 of #3705, then a full resync over a history that lacked the debit.
+#[test]
+fn a_full_resync_recovers_the_missing_purchase_beside_another_one() {
+    let (v, conn, _dir) = setup();
+    fetch(
+        &v,
+        conn,
+        vec![booking("ref-d", -32_500), booking("ref-e", 32_500)],
+    );
+    let full = vec![
+        booking("ref-d", -32_500),
+        booking("ref-e", 32_500),
+        booking("ref-e", -32_500),
+    ];
+    fetch(&v, conn, full.clone());
+    fetch(&v, conn, full);
+    assert_eq!(amounts(&v), [-32_500, -32_500, 32_500]);
+}
