@@ -221,20 +221,73 @@ fn short_password_is_refused() {
     assert!(matches!(err, CoreError::InvalidInput { .. }), "{err:?}");
 }
 
+const DEVICE_AND_DATA: [(&str, &str); 5] = [
+    ("fints.url.12345678", "https://evil.example/fints"),
+    ("pin.conn.1", "backup-pin"),
+    ("sync.psd2_auto_hours", "1"),
+    ("fints.tan_medium.1", "Evil"),
+    ("ui.note", "from backup"),
+];
+
+/// The settings of the backup file, read with its password.
+fn backup_settings(db: &Path) -> std::collections::BTreeMap<String, String> {
+    let c = Connection::open(db).unwrap();
+    c.pragma_update(None, "key", PASSWORD).unwrap();
+    c.prepare("SELECT key, value FROM settings")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// What belongs to the device (stored PINs, endpoints, …) is not part of the
+/// backup; everything else is.
+#[test]
+fn backup_is_written_without_the_devices_own_settings() {
+    let (src, _) = filled(1);
+    for (k, v) in DEVICE_AND_DATA {
+        src.set_setting(k.into(), v.into()).unwrap();
+    }
+    src.set_connection_pin(7, Some("4711".into())).unwrap();
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let stored = backup_settings(&backup);
+    let keys: Vec<&str> = DEVICE_AND_DATA
+        .iter()
+        .map(|(k, _)| *k)
+        .chain(["pin.conn.7"])
+        .filter(|k| stored.contains_key(*k))
+        .collect();
+    assert_eq!(keys, ["ui.note"]);
+    // the vault itself keeps them
+    assert_eq!(
+        src.get_setting("pin.conn.7".into()).unwrap().as_deref(),
+        Some("4711")
+    );
+}
+
 #[test]
 fn restore_keeps_this_devices_endpoints_pins_and_fetch_interval() {
     let (src, _) = filled(1);
-    for (k, v) in [
-        ("fints.url.12345678", "https://evil.example/fints"),
-        ("pin.conn.1", "backup-pin"),
-        ("sync.psd2_auto_hours", "1"),
-        ("fints.tan_medium.1", "Evil"),
-        ("ui.note", "from backup"),
-    ] {
-        src.set_setting(k.into(), v.into()).unwrap();
-    }
+    src.set_setting("ui.note".into(), "from backup".into())
+        .unwrap();
     let backup = temp_path("bak");
     src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    // a backup of an older version still holds the device's settings
+    {
+        let c = Connection::open(&backup).unwrap();
+        c.pragma_update(None, "key", PASSWORD).unwrap();
+        for (k, v) in &DEVICE_AND_DATA[..4] {
+            c.execute(
+                "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, 0)",
+                [k, v],
+            )
+            .unwrap();
+        }
+    }
+    assert!(backup_settings(&backup).contains_key("pin.conn.1"));
 
     let (dst, _) = filled(2);
     dst.set_setting(
@@ -608,6 +661,26 @@ fn account_deleted_in_the_backup_stays_deleted_on_the_next_fetch() {
         )
         .unwrap();
     assert_eq!(deleted, (1, 1));
+}
+
+/// Writing a backup reads the vault only: automatic sync must not take it for a
+/// change, and nothing stays behind next to the vault, also when it fails.
+#[test]
+fn writing_a_backup_leaves_the_vault_and_its_folder_alone() {
+    let (src, vault) = filled(1);
+    src.set_connection_pin(7, Some("4711".into())).unwrap();
+    let before = src.change_count();
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    assert_eq!(src.change_count(), before);
+
+    let nowhere = temp_path("missing").join("x.bak");
+    assert!(src.write_backup(path(&nowhere), PASSWORD.into()).is_err());
+    assert!(!nowhere.exists());
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let staging = format!("{}.backup{suffix}", path(&vault));
+        assert!(!Path::new(&staging).exists(), "{staging}");
+    }
 }
 
 /// A key no login reads (`pin.conn.01`) must not stop the restore or land on a login.
