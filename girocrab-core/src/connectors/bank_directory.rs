@@ -14,7 +14,7 @@
 //! The curated PSD2 names are best effort: at connect time the connector asks
 //! the live ASPSP list for the exact spelling (`pick_aspsp_name`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 use super::enable_banking::{EnableBankingConnector, parse_aspsps};
@@ -148,6 +148,37 @@ fn psd2_directory() -> &'static [(&'static str, &'static str)] {
     DIR.get_or_init(|| {
         crate::data_tables::rows::<2>(PSD2_DIRECTORY_TSV)
             .map(|[country, aspsp]| (country, aspsp))
+            .collect()
+    })
+}
+
+/// A row of the shipped PSD2 directory as the search needs it.
+struct Psd2DirectoryRow {
+    country: &'static str,
+    aspsp: &'static str,
+    /// `fold(aspsp)`: a directory bank's name is its ASPSP name.
+    folded: String,
+    key: String,
+}
+
+/// What makes two PSD2 entries the same bank: country and ASPSP name, case ignored.
+fn psd2_key(country: &str, aspsp: &str) -> String {
+    format!("{}\u{1f}{}", country.to_uppercase(), aspsp.to_lowercase())
+}
+
+/// The directory with folded names and keys, built once: the search runs on every
+/// keystroke of the bank picker.
+fn psd2_directory_rows() -> &'static [Psd2DirectoryRow] {
+    static ROWS: OnceLock<Vec<Psd2DirectoryRow>> = OnceLock::new();
+    ROWS.get_or_init(|| {
+        psd2_directory()
+            .iter()
+            .map(|&(country, aspsp)| Psd2DirectoryRow {
+                country,
+                aspsp,
+                folded: fold(aspsp),
+                key: psd2_key(country, aspsp),
+            })
             .collect()
     })
 }
@@ -611,17 +642,25 @@ fn psd2_result(b: Psd2Bank) -> BankSearchResult {
 /// Static catalog merged with the live list. Live entries win on
 /// (country, ASPSP) clashes because their spelling is authoritative.
 fn merged_psd2(live: Vec<Psd2Bank>) -> Vec<Psd2Bank> {
-    let key = |b: &Psd2Bank| (b.country.to_uppercase(), b.aspsp.to_lowercase());
-    let mut out: Vec<Psd2Bank> = Vec::new();
+    let key = |b: &Psd2Bank| psd2_key(&b.country, &b.aspsp);
+    // The live list has some 2,500 banks: by key, not by comparing each with each.
+    let mut first_live: HashMap<String, usize> = HashMap::with_capacity(live.len());
+    for (i, l) in live.iter().enumerate() {
+        first_live.entry(key(l)).or_insert(i);
+    }
+    let mut out: Vec<Psd2Bank> = Vec::with_capacity(live.len());
+    let mut seen: HashSet<String> = HashSet::with_capacity(live.len());
     for mut b in psd2_catalog() {
-        if let Some(l) = live.iter().find(|l| key(l) == key(&b)) {
+        let k = key(&b);
+        if let Some(&i) = first_live.get(&k) {
             b.live = true;
-            b.aspsp = l.aspsp.clone();
+            b.aspsp = live[i].aspsp.clone();
         }
+        seen.insert(k);
         out.push(b);
     }
     for l in live {
-        if !out.iter().any(|b| key(b) == key(&l)) {
+        if seen.insert(key(&l)) {
             out.push(l);
         }
     }
@@ -702,33 +741,49 @@ pub fn search(
     // gap when the query names a country or nothing else matched (#2337), so
     // banks with their own login are not listed again for every country.
     let merged = merged_psd2(live_psd2);
-    let key = |country: &str, aspsp: &str| (country.to_uppercase(), aspsp.to_lowercase());
-    let seen: HashSet<_> = merged.iter().map(|b| key(&b.country, &b.aspsp)).collect();
-    let directory: Vec<Psd2Bank> = psd2_directory()
+    // folded once per search: every pass below matches against these
+    let merged_folded: Vec<(String, String)> = merged
         .iter()
-        .filter(|(c, a)| !seen.contains(&key(c, a)))
-        .map(|(c, a)| psd2(a, c, a, None))
+        .map(|b| (fold(&b.name), fold(&b.aspsp)))
         .collect();
+    let seen: HashSet<String> = merged
+        .iter()
+        .map(|b| psd2_key(&b.country, &b.aspsp))
+        .collect();
+    let directory = psd2_directory_rows();
     let pick = |country: Option<&str>, words: &[&str]| -> Vec<Psd2Bank> {
-        let matches = |b: &Psd2Bank| {
-            country.is_none_or(|c| b.country.eq_ignore_ascii_case(c))
-                && matches_all(&format!("{} {}", fold(&b.name), fold(&b.aspsp)), words)
+        let in_country = |c: &str| country.is_none_or(|cc| c.eq_ignore_ascii_case(cc));
+        // a word has no blank, so it is in "name aspsp" when it is in one of the two
+        let hit = |i: &usize| {
+            let (name, aspsp) = &merged_folded[*i];
+            in_country(&merged[*i].country)
+                && words.iter().all(|w| name.contains(w) || aspsp.contains(w))
         };
-        let offline = country.is_some() || (out.is_empty() && !merged.iter().any(matches));
-        merged
-            .iter()
-            .chain(directory.iter().filter(|_| offline))
-            .filter(|b| matches(b))
+        let offline = country.is_some() || (out.is_empty() && !(0..merged.len()).any(|i| hit(&i)));
+        let mut hits: Vec<Psd2Bank> = (0..merged.len())
+            .filter(hit)
             .take(per_group_limit)
-            .cloned()
-            .collect()
+            .map(|i| merged[i].clone())
+            .collect();
+        if offline {
+            hits.extend(
+                directory
+                    .iter()
+                    .filter(|d| {
+                        in_country(d.country)
+                            && words.iter().all(|w| d.folded.contains(w))
+                            && !seen.contains(&d.key)
+                    })
+                    .take(per_group_limit - hits.len())
+                    .map(|d| psd2(d.aspsp, d.country, d.aspsp, None)),
+            );
+        }
+        hits
     };
     // a query that is exactly a bank's name ("bank austria") is that bank, not
     // a country filter plus "bank"
-    let exact_name = merged
-        .iter()
-        .chain(directory.iter())
-        .any(|b| fold(&b.name) == q || fold(&b.aspsp) == q);
+    let exact_name = merged_folded.iter().any(|(n, a)| *n == q || *a == q)
+        || directory.iter().any(|d| d.folded == q);
     let readings = if exact_name {
         Vec::new()
     } else {
@@ -1433,6 +1488,44 @@ mod tests {
         assert_eq!(de.len(), 1);
         assert_eq!(de[0].aspsp, "n26"); // live spelling wins
         let _ = live;
+    }
+
+    /// The live list can name a bank twice (also in another spelling): it is offered
+    /// once, with the first spelling, and new banks keep the list's order.
+    #[test]
+    fn a_bank_the_live_list_names_twice_is_offered_once() {
+        let bank = |aspsp: &str, country: &str| Psd2Bank {
+            name: aspsp.into(),
+            country: country.into(),
+            aspsp: aspsp.into(),
+            connector: None,
+            live: true,
+            tested: String::new(),
+        };
+        let live = vec![
+            bank("Zweimalbank B", "NO"),
+            bank("Zweimalbank A", "NO"),
+            bank("ZWEIMALBANK B", "no"),
+            bank("Zweimalbank A", "SE"),
+            bank("n26", "DE"),
+            bank("N26", "DE"),
+        ];
+        let r = search("zweimalbank", live.clone(), 10);
+        assert_eq!(
+            ids(&r),
+            vec![
+                "psd2:NO:Zweimalbank B",
+                "psd2:NO:Zweimalbank A",
+                "psd2:SE:Zweimalbank A"
+            ]
+        );
+        let r = search("n26", live, 10);
+        let de: Vec<_> = r
+            .iter()
+            .filter(|b| b.mode == BankAccessMode::Psd2 && b.country == "DE")
+            .collect();
+        assert_eq!(de.len(), 1, "{:?}", ids(&r));
+        assert_eq!(de[0].aspsp, "n26", "the first live spelling");
     }
 
     #[test]
