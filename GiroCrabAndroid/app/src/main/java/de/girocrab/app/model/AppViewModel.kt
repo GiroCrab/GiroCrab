@@ -303,6 +303,14 @@ data class AppUiState(
     val documentAccountIds: List<Long> = emptyList(),
     /** Konten, die der gewählte Verbindungsfilter zählt (`document_connection_account_ids`). */
     val documentConnectionAccountIds: List<Long> = emptyList(),
+    /**
+     * Verbindung, für die [documentConnectionAccountIds] zuletzt erfolgreich gelesen wurde;
+     * `null`, solange kein erfolgreicher Leselauf für eine Verbindung vorliegt. Schützt die
+     * Konto-Validierung im Screen vor veralteten und fehlgeschlagenen Läufen (#3602 follow-up).
+     */
+    val documentConnectionAccountIdsFor: Long? = null,
+    /** Generation des letzten erfolgreichen Dokumenten-Leselaufs; nur dann wird validiert. */
+    val documentsLoadedGen: Int = 0,
     /** Wahr, solange die Kernabfrage für [flowTotals] läuft — kein dauerhaftes „Lädt …" nach Fehler. */
     val flowTotalsLoading: Boolean = false,
     /**
@@ -896,6 +904,8 @@ class AppViewModel(
                     documentsError = if (sameHandle) it.documentsError else null,
                     documentAccountIds = if (sameHandle) it.documentAccountIds else emptyList(),
                     documentConnectionAccountIds = if (sameHandle) it.documentConnectionAccountIds else emptyList(),
+                    documentConnectionAccountIdsFor = if (sameHandle) it.documentConnectionAccountIdsFor else null,
+                    documentsLoadedGen = if (sameHandle) it.documentsLoadedGen else 0,
                     // Ein anderer Tresor-Handle beginnt mit einem leeren Beleg-Abzeichen.
                     unseenDocuments = if (sameHandle) it.unseenDocuments else 0,
                     backgroundLocked = locked || it.backgroundLocked,
@@ -1298,6 +1308,8 @@ class AppViewModel(
                     documents = emptyList(), unseenDocuments = 0, documentsLoading = false,
                     documentsError = null, documentAccountIds = emptyList(),
                     documentConnectionAccountIds = emptyList(),
+                    documentConnectionAccountIdsFor = null,
+                    documentsLoadedGen = 0,
                     // Die Empfänger gehören zum eigenen Tresor und nicht in die Demo (#2401).
                     knownRecipients = emptyList(),
                     recoveryKey = null,
@@ -3021,7 +3033,9 @@ class AppViewModel(
                     // ein Tresor- oder Moduswechsel setzt ihn zurück.
                     unseenDocuments = if (own) it.unseenDocuments else 0,
                     documentAccountIds = if (!own) emptyList() else if (silent) it.documentAccountIds else emptyList(),
-                    documentConnectionAccountIds = if (own && silent) it.documentConnectionAccountIds else emptyList(),
+                    // `documentConnectionAccountIds` und ihr Verbindungsnachweis bleiben bis zum
+                    // nächsten Erfolg stehen; bei Fehler oder verspäteter Antwort darf der Screen
+                    // nicht mit leeren/veralteten Ids validieren (#3602 follow-up).
                 )
             }
             documentsGen
@@ -3060,6 +3074,8 @@ class AppViewModel(
                                 documentsError = null,
                                 documentAccountIds = read.accountIds,
                                 documentConnectionAccountIds = read.connectionIds,
+                                documentConnectionAccountIdsFor = filter.connectionId,
+                                documentsLoadedGen = gen,
                             )
                         }
                     },
