@@ -230,11 +230,16 @@ struct CategorizerAmounts: View {
         }
     }
 
+    /// The texts as drawn. Hidden ones are all alike: mask widths and line breaks must not depend on the values.
+    func shown(_ redaction: ReportRedaction) -> [String] {
+        amounts.map { redaction.masking($0, .amounts) }
+    }
+
     var body: some View {
+        let shown = shown(redaction)
         TagFlow(spacing: 8) {
-            ForEach(amounts.indices, id: \.self) { index in
-                // Keep mask widths and line breaks independent of the hidden values.
-                Text(redaction.masking(amounts[index], .amounts))
+            ForEach(shown.indices, id: \.self) { index in
+                Text(shown[index])
                     .appFont(.caption, monospacedDigit: true)
                     .foregroundStyle(Theme.secondary)
                     .sensitive(.amounts)
