@@ -716,15 +716,15 @@ fn a_debit_next_to_a_top_up_needs_evidence_of_a_payout() {
 }
 
 /// Two payment services, each with a top-up and a purchase: no purchase pairs with the top-up of
-/// the other service, whichever booking arrives first.
+/// the other service, whichever booking arrives first and whether that account has an IBAN.
 #[test]
 fn purchases_on_two_services_stay_spending_in_any_order() {
-    for top_ups_first in [true, false] {
+    for (top_ups_first, iban) in [(true, ""), (false, ""), (true, SAVINGS), (false, SAVINGS)] {
         let f = fx();
         let db = f.v.db().unwrap();
         db.execute(
-            "INSERT INTO accounts(group_id, external_ref, name, kind) VALUES (1, 'P2', 'P2', 'payment_service')",
-            [],
+            "INSERT INTO accounts(group_id, external_ref, name, kind, iban) VALUES (1, 'P2', 'P2', 'payment_service', ?1)",
+            [iban],
         )
         .unwrap();
         let second = db.last_insert_rowid();
@@ -739,7 +739,7 @@ fn purchases_on_two_services_stay_spending_in_any_order() {
         }
         f.run();
         for id in ids {
-            assert_eq!(f.cat(id), None, "top-ups first: {top_ups_first}");
+            assert_eq!(f.cat(id), None, "top-ups first: {top_ups_first} {iban}");
         }
     }
 }

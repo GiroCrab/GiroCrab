@@ -68,7 +68,7 @@ fn pairs_sql(any_category: bool) -> String {
     let (purchase, only) = if any_category {
         let purchase = format!(
             "CASE WHEN p.amount_cents < 0 AND {} THEN p.counterparty || ' ' || p.purpose \
-             WHEN b.amount_cents < 0 AND ba.kind = 'payment_service' AND ba.iban = '' AND {} \
+             WHEN b.amount_cents < 0 AND ba.kind = 'payment_service' AND {} \
              THEN b.counterparty || ' ' || b.purpose END",
             funded("p"),
             funded("b")
