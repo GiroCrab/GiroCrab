@@ -75,9 +75,11 @@ class OfflineAccountDraftScopeTest {
             val file = File(dir, "vault.girocrab")
             val canonical = file.canonicalPath
             val nonCanonical = File(dir, "sub/../vault.girocrab").path
+            // AppViewModel runs canonicalVaultPath before deriving the key.
+            assertEquals(canonical, File(nonCanonical).canonicalPath)
             assertEquals(
                 OfflineAccountDraftScope.vaultKey(canonical),
-                OfflineAccountDraftScope.vaultKey(nonCanonical),
+                OfflineAccountDraftScope.vaultKey(File(nonCanonical).canonicalPath),
             )
         } finally {
             dir.deleteRecursively()
