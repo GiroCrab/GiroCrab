@@ -79,9 +79,11 @@ internal object BankingPolicyRules {
      * last successful online check (`checkedUnix`); after that not until a check succeeds.
      */
     fun verdict(block: Block?, checkedUnix: Long?, buildUnix: Long?, nowUnix: Long): Verdict = when {
-        block == null || block.isBlocked -> Verdict.BLOCKED
-        withinGrace(checkedUnix, nowUnix) || withinGrace(buildUnix, nowUnix) -> Verdict.OPEN
-        else -> Verdict.UNCHECKED
+        block == null || block.all -> Verdict.BLOCKED
+        // a policy that blocks some banks only says nothing current about the others
+        !withinGrace(checkedUnix, nowUnix) && !withinGrace(buildUnix, nowUnix) -> Verdict.UNCHECKED
+        block.isBlocked -> Verdict.BLOCKED
+        else -> Verdict.OPEN
     }
 
     /** The whole stream, or null when it holds more than `limit` bytes (`readNBytes` needs Android 13). */

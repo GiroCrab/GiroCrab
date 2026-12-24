@@ -52,6 +52,16 @@ class BankingPolicyRulesTest {
     }
 
     @Test
+    fun anExpiredCheckStopsTheBanksThePolicyLeavesOpenToo() {
+        val some = Block(connectorIds = listOf("fints"))
+        val build = 1_800_000_000L
+        val late = build + BankingPolicyRules.GRACE_SECONDS
+        assertEquals(Verdict.BLOCKED, BankingPolicyRules.verdict(some, null, build, build))
+        assertEquals(Verdict.UNCHECKED, BankingPolicyRules.verdict(some, null, build, late))
+        assertEquals(Verdict.BLOCKED, BankingPolicyRules.verdict(some, late, build, late))
+    }
+
+    @Test
     fun aDownloadIsReadWholeUpToTheLimit() {
         val exact = ByteArray(20_000) { (it % 251).toByte() }
         assertTrue(exact.contentEquals(BankingPolicyRules.readUpTo(exact.inputStream(), 20_000)))
