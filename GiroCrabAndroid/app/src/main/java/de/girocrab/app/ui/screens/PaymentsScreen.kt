@@ -568,6 +568,15 @@ fun PaymentsScreen(
         standingOrderAccounts(state).isNotEmpty() && !state.transferBusy &&
         state.transferChallenge == null && state.transferPayee == null && state.transferUnknown == null
     var showBatch by rememberSaveable { mutableStateOf(false) }
+    // A batch submission only closes the sheet once the ViewModel accepts it and sets
+    // transferBusy; a synchronous refusal must keep the sheet open to show its error.
+    var batchAwaitingStart by remember { mutableStateOf(false) }
+    LaunchedEffect(state.transferBusy, batchAwaitingStart) {
+        if (batchAwaitingStart && state.transferBusy) {
+            batchAwaitingStart = false
+            showBatch = false
+        }
+    }
     var prefill by remember { mutableStateOf<EpcPayload?>(null) }
     // The draft outlives the sheet (#2311 review): a refused start or a declined instant transfer
     // closes it, and the user has to retype a 27-character IBAN otherwise. Cleared only when this
@@ -734,11 +743,11 @@ fun PaymentsScreen(
         BatchTransferSheet(
             state = state,
             today = today,
-            onDismiss = { onCloseBatch(); showBatch = false },
+            onDismiss = { onCloseBatch(); showBatch = false; batchAwaitingStart = false },
             onDraftChange = onBatchDraftChange,
             onSubmit = { draft, pin ->
+                batchAwaitingStart = true
                 onSubmitBatchTransfer(draft, pin)
-                showBatch = false
             },
         )
     }

@@ -200,9 +200,9 @@ fun BatchTransferSheet(
     val effective = draft.copy(accountId = accountId)
     val problem = effective.problem()
         ?: date?.takeIf { !it.isAfter(today) }?.let { "Ausführungsdatum muss in der Zukunft liegen." }
-    val canSend = problem == null && !state.demoActive && !state.transferBusy &&
-        !state.collectionBusy && state.debitProgress == null
     val masked = state.privacyMode
+    val canSend = problem == null && !masked && !state.demoActive && !state.transferBusy &&
+        !state.collectionBusy && state.debitProgress == null
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -402,10 +402,11 @@ fun BatchTransferSheet(
             if (!state.demoActive) {
                 item {
                     OutlinedTextField(
-                        value = pin,
-                        onValueChange = { pin = it },
+                        value = if (masked) "••••••" else pin,
+                        onValueChange = { if (!masked) pin = it },
                         label = { Text("Banking-PIN") },
                         singleLine = true,
+                        enabled = !masked,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         supportingText = { Text("Leer lassen, wenn die PIN im Tresor gespeichert ist") },

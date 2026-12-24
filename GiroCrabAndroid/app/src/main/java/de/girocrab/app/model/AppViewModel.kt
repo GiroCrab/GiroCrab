@@ -690,6 +690,7 @@ class AppViewModel(
                 // Vorzeigen desselben Handles (z. B. nach showDemo) behält die gemerkten Zugänge.
                 autoSyncAttemptedThisSession.clear()
                 ++collectionExportGeneration
+                pendingCollectionExport = null
                 retireSync()
                 ++templateGeneration
                 retireTransfer()
@@ -1081,6 +1082,7 @@ class AppViewModel(
                 ++categorySuggestionsGen
                 ++collectionGen
                 ++collectionExportGeneration
+                pendingCollectionExport = null
                 // A mode switch to demo ends the lock/unlock window of the same own vault.
                 uncertainMarksAfterLock = false
                 // A payment session belongs to the own vault: cancel its driver, close the
@@ -1237,6 +1239,7 @@ class AppViewModel(
             // reset below also clears `transferTemplates` (recipient names and IBANs).
             ++templateGeneration
             ++collectionExportGeneration
+            pendingCollectionExport = null
             closeOwnVault()
             ownSnapshot = null
             pendingBackgroundLock = false
@@ -1753,6 +1756,9 @@ class AppViewModel(
             // was open: do not leave the empty destination behind. Provider IPC belongs on IO.
             return viewModelScope.launch(ioDispatcher) {
                 val removed = deleteCollectionExportDestination(app, target)
+                // A lock, privacy switch or vault change while the picker was open must not
+                // post this error into the fresh state (same guard as reportFailure).
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) return@launch
                 val message = "Die Datei lässt sich nicht exportieren." +
                     collectionExportCleanupWarning(target, removed)
                 _state.update { state ->
@@ -2278,6 +2284,18 @@ class AppViewModel(
         _state.update { it.copy(privacyMode = next, notice = if (next) null else it.notice) }
         // Datenschutzmodus an: bereits entschlüsselte Vorschauen verlassen den Cache.
         if (next) synchronized(recipientLock) { clearPreviewFilesLocked() }
+        if (next) {
+            // A payment waiting for TAN must not finish at the bank while privacy mode is on.
+            val wasPaying = _state.value.transferBusy || activeTransfer != null
+            retireTransfer()
+            _state.update {
+                it.copy(
+                    transferBusy = false, transferChallenge = null, transferPayee = null,
+                    error = if (wasPaying) "Im Datenschutzmodus lassen sich keine Zahlungen senden."
+                    else it.error,
+                )
+            }
+        }
     }
 
     fun setSearch(text: String) {
@@ -4691,6 +4709,8 @@ class AppViewModel(
     fun updateCollectionLines(lines: List<CollectionLineDraft>) {
         val accountId = _state.value.collectionAccountId ?: return
         if (accountId in _state.value.collectionUncertainAccountIds) return
+        // An in-flight build/collectionGen would otherwise publish files for the pre-edit items.
+        if (_state.value.transferBusy || debitRun != null || _state.value.collectionBusy) return
         synchronized(recipientLock) {
             val invalidateBuilt = builtCollection != null
             if (invalidateBuilt) builtCollection = null
@@ -4708,6 +4728,7 @@ class AppViewModel(
     fun updateCollectionDraftDue(due: LocalDate) {
         val accountId = _state.value.collectionAccountId ?: return
         if (accountId in _state.value.collectionUncertainAccountIds) return
+        if (_state.value.transferBusy || debitRun != null || _state.value.collectionBusy) return
         synchronized(recipientLock) {
             val invalidateBuilt = builtCollection != null
             if (invalidateBuilt) builtCollection = null
@@ -4827,6 +4848,9 @@ class AppViewModel(
         }
         if (_state.value.collectionBusy) return
         val gen = synchronized(recipientLock) {
+            // Discard the creditor-ID load started by openCollection so only the post-save
+            // reload (clearBusy = true) may publish creditorId.
+            ++collectionGen
             _state.update { it.copy(collectionBusy = true, collectionError = null) }
             collectionGen
         }
