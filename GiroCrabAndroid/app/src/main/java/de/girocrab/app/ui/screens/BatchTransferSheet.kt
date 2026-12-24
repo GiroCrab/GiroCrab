@@ -156,7 +156,7 @@ fun BatchTransferSheet(
     onSubmit: (BatchTransferDraft, String) -> Unit,
 ) {
     val offered = remember(state.data.accounts) { batchAccounts(state.data.accounts) }
-    var accountId by remember(initial, offered) {
+    var accountId by remember(initial, offered.map { it.id }) {
         mutableStateOf(
             initial?.accountId?.takeIf { id -> offered.any { it.id == id } }
                 ?: offered.firstOrNull { it.id == state.selectedAccountId }?.id
@@ -362,7 +362,8 @@ fun BatchTransferSheet(
 
     if (pickDate) {
         val st = rememberDatePickerState(
-            initialSelectedDateMillis = today.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli(),
+            initialSelectedDateMillis = (date ?: today.plusDays(1)).atStartOfDay()
+                .toInstant(ZoneOffset.UTC).toEpochMilli(),
         )
         AlertDialog(
             onDismissRequest = { pickDate = false },
@@ -370,7 +371,9 @@ fun BatchTransferSheet(
                 TextButton(onClick = {
                     st.selectedDateMillis?.let { ms ->
                         val d = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
-                        date = d.takeIf { it > today }
+                        // Only a date after today schedules the batch; anything else leaves the
+                        // existing execution date untouched (never silently falls back to immediate).
+                        if (d.isAfter(today)) date = d
                     }
                     pickDate = false
                 }) { Text("OK") }

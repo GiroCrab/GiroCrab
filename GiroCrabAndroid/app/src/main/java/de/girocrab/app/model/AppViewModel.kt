@@ -4161,10 +4161,10 @@ class AppViewModel(
         }
     }
 
-    private fun failTransfer(e: Throwable) {
+    private suspend fun failTransfer(e: Throwable) {
         val standing = activeTransferIsStanding || _state.value.transferIsStanding
         when (activeTransferKind) {
-            ActiveTransferKind.Debit -> failDebitRun(e)
+            ActiveTransferKind.Debit -> failDebitRun(e, ownVault)
             ActiveTransferKind.Batch -> {
                 closeTransfer()
                 activeTransferKind = ActiveTransferKind.Single
@@ -4362,6 +4362,8 @@ class AppViewModel(
     }
 
     fun selectCollectionAccount(accountId: String) {
+        // Choosing the account that is already selected must not rebuild the sheet or drop its files.
+        if (accountId == _state.value.collectionAccountId) return
         if (_state.value.transferBusy || debitRun != null || _state.value.collectionBusy) return
         val account = debitAccounts(_state.value.data.accounts).firstOrNull { it.id == accountId } ?: return
         val accountIdLong = account.id.toLongOrNull() ?: return
@@ -4592,7 +4594,7 @@ class AppViewModel(
             pending?.let { runCatching { it.close() } }
             throw e
         } catch (e: Exception) {
-            if (generation == transferGeneration) failDebitRun(e)
+            if (generation == transferGeneration) failDebitRun(e, vault)
         }
     }
 
@@ -4651,12 +4653,17 @@ class AppViewModel(
             accountId = run.accountId, items = items, collectionDate = run.due,
             sequence = file.sequence, b2bConfirmed = run.b2bConfirmed, batchBooking = run.batchBooking,
         )
+        var pendingNext: TransferRun? = null
         val nextRun = try {
-            withContext(Dispatchers.IO) { vaultNow.beginDirectDebit(request, run.pin, demo = false) }
+            withContext(Dispatchers.IO) {
+                vaultNow.beginDirectDebit(request, run.pin, demo = false).also { pendingNext = it }
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
+            // Cancelled while the bank session was being opened: close it, nothing else can reach it.
+            pendingNext?.let { runCatching { it.close() } }
             throw e
         } catch (e: Exception) {
-            failDebitRun(e)
+            failDebitRun(e, vaultNow)
             return null
         }
         if (paymentStale(vaultNow, generation)) {
@@ -4670,25 +4677,43 @@ class AppViewModel(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            failDebitRun(e)
+            failDebitRun(e, vaultNow)
             return null
         }
         _state.update { it.copy(transferCancelNotice = null) }
         return nextRun to step
     }
 
-    /** A collection run failed before/while sending one file: keep the files and say why in the sheet. */
-    private fun failDebitRun(e: Throwable) {
+    /**
+     * A collection run failed before/while sending one file: keep the files only when no file has
+     * been accepted yet. Once an earlier file went through, retaining it would send its mandates
+     * (and the earlier ones) to the bank a second time on the next attempt, so clear them and
+     * reload the core like the partial-abort path.
+     */
+    private suspend fun failDebitRun(e: Throwable, vault: OwnVault? = null) {
+        val progress = _state.value.debitProgress
+        val done = progress?.done ?: 0
+        val total = progress?.total ?: 0
         closeTransfer()
         debitRun = null
         activeTransferKind = ActiveTransferKind.Single
+        if (done > 0) builtCollection = null
         _state.update {
             it.copy(
                 transferBusy = false, transferChallenge = null, transferPayee = null,
-                debitProgress = null, collectionOpen = true,
-                collectionError = paymentMessage(e, "Der Einzug ist fehlgeschlagen: ${e.javaClass.simpleName}"),
+                debitProgress = null,
+                collectionOpen = done == 0,
+                collectionFiles = if (done == 0) it.collectionFiles else emptyList(),
+                collectionDue = if (done == 0) it.collectionDue else null,
+                collectionError = if (done == 0) {
+                    paymentMessage(e, "Der Einzug ist fehlgeschlagen: ${e.javaClass.simpleName}")
+                } else null,
+                transferDone = if (done > 0) {
+                    "Lastschriften teilweise eingereicht ($done von $total) — die weiteren Dateien wurden nicht gesendet."
+                } else null,
             )
         }
+        if (done > 0 && vault != null) runWrite("Lastschriften laden", vault) { }
     }
 
     /** Confirmed cancellation of the file in flight. Files already accepted stay recorded. */

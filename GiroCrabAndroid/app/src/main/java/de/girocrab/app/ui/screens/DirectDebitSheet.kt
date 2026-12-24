@@ -134,7 +134,7 @@ fun CollectionSheet(
     var editedLines by remember(state.collectionAccountId, state.data.mandates) {
         mutableStateOf(sourceLines)
     }
-    var due by remember(state.collectionDue) {
+    var due by remember(state.collectionAccountId) {
         mutableStateOf(
             state.collectionDue?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: today.plusDays(5),
         )
@@ -144,7 +144,9 @@ fun CollectionSheet(
     var creditorText by remember(state.collectionAccountId, state.creditorId) {
         mutableStateOf(state.creditorId.orEmpty())
     }
-    var b2bConfirmed by remember { mutableStateOf(false) }
+    var b2bConfirmed by remember(state.collectionAccountId, state.collectionFiles) {
+        mutableStateOf(false)
+    }
     var pin by remember { mutableStateOf("") }
 
     val dueIso = due.toString()
@@ -218,7 +220,7 @@ fun CollectionSheet(
                         onValueChange = { creditorText = it },
                         label = { Text("Gläubiger-ID") },
                         singleLine = true,
-                        enabled = own && !busy,
+                        enabled = own && !busy && state.creditorId != null,
                         supportingText = {
                             Text(
                                 when {
