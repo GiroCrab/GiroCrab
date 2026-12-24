@@ -8953,7 +8953,6 @@ internal fun writeBatchCategoriesCollecting(
 }
 
 /**
-/**
  * Entscheidet, ob eine während des Schreibens veränderte Sitzung die fertige Vorschau noch
  * übernehmen darf. Ein Datenschutzwechsel erhöht [previewGen]; auch ein kurzes An- und Ausschalten
  * verwirft den Lauf dadurch, selbst wenn der Zustand danach wieder passt.
@@ -9035,6 +9034,8 @@ fun safeDocumentFileName(raw: String?): String =
     raw?.substringAfterLast('/')?.substringAfterLast('\\')?.trim()
         ?.takeIf { it.isNotBlank() && it != "." && it != ".." }
         ?: "beleg"
+
+/**
  * Removes only [writtenIds] from the active selection (and from suggestions when assigning a
  * non-null category), preserving unprocessed split bookings and failed writes.
  */
