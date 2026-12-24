@@ -633,7 +633,8 @@ pub struct FetchResult {
     /// Bank entries delivered as a cash account and a depot (#2997).
     pub depot_splits: Vec<super::depot_split::DepotSplit>,
     /// Accounts (external refs) whose balance could not be read this time: the
-    /// reported `balance_cents` is a placeholder and the stored balance stays.
+    /// reported `balance_cents` is a placeholder and the stored balance stays,
+    /// with its currency if the account carries an empty one.
     pub balances_unknown: Vec<String>,
     /// Explicit bank-reported balances, including zero; never derive a replacement.
     pub balances_reported: Vec<String>,
