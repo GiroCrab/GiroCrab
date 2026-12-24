@@ -31,12 +31,30 @@ class OfflineAccountDraftScopeTest {
         val holder = mutableMapOf<String, String>()
         var savedVaultKey: String? = null
         var showSheet: Boolean = false
+        var pendingMarker: String? = null
+        var uncertainSubmission: Boolean = false
 
         fun openSheet(vaultKey: String, draft: String) {
             savedVaultKey = vaultKey
             showSheet = true
             holder[OfflineAccountDraftScope.key(vaultKey)] = draft
         }
+
+        /** Mirrors the reconciliation effect for a restored pending marker. */
+        fun reconcileRestoredSubmission(accounts: List<OfflineAccountDraftScope.PendingAccount>) {
+            val marker = pendingMarker ?: return
+            if (OfflineAccountDraftScope.committedSubmissionExists(accounts, marker)) {
+                pendingMarker = null
+                uncertainSubmission = false
+                showSheet = false
+                holder.remove(OfflineAccountDraftScope.key(savedVaultKey))
+            } else {
+                uncertainSubmission = true
+            }
+        }
+
+        /** Mirrors the sheet's `saving = state.saving || offlineSubmissionUncertain`. */
+        fun canSubmit(): Boolean = showSheet && !uncertainSubmission
 
         /** The LaunchedEffect in GiroCrabRoot on every vault adoption. */
         fun onVaultAdopted(vaultSession: Int, currentVaultKey: String?) {
@@ -177,5 +195,87 @@ class OfflineAccountDraftScopeTest {
         assertTrue(OfflineAccountDraftScope.keysToDropOnAdoption(1, keyA, activity.savedVaultKey).isEmpty())
         assertEquals(OfflineAccountDraftScope.key(keyA), activity.visibleSheetKey(keyA))
         assertEquals("A: name, amounts, note", activity.visibleDraft(keyA))
+    }
+
+    @Test
+    fun instanceKeyPreservesCanonicalPathIdentityAndSeparatesReplacementVaults() {
+        val first = "instance-1"
+        val second = "instance-2"
+        // The canonical path SHA-256 remains the stable base of the key.
+        assertEquals(keyA, OfflineAccountDraftScope.vaultKey(vaultA))
+        assertEquals(
+            OfflineAccountDraftScope.instanceKey(vaultA, first),
+            OfflineAccountDraftScope.instanceKey(vaultA, first),
+        )
+        assertNotEquals(
+            "a replacement vault at the same canonical path must get a different key",
+            OfflineAccountDraftScope.instanceKey(vaultA, first),
+            OfflineAccountDraftScope.instanceKey(vaultA, second),
+        )
+        assertNotEquals(
+            OfflineAccountDraftScope.instanceKey(vaultA, first),
+            OfflineAccountDraftScope.instanceKey(vaultB, first),
+        )
+        assertEquals(keyA, OfflineAccountDraftScope.instanceKey(vaultA, ""))
+
+        val activity = ActivityState()
+        val saved = OfflineAccountDraftScope.instanceKey(vaultA, first)
+        activity.openSheet(saved, "A: draft")
+        activity.onVaultAdopted(0, null)
+        // Process death followed by a replacement vault at the SAME path but a new instance id.
+        val replacement = OfflineAccountDraftScope.instanceKey(vaultA, second)
+        val dropped = OfflineAccountDraftScope.keysToDropOnAdoption(1, replacement, saved)
+        assertEquals(
+            listOf(OfflineAccountDraftScope.key(saved), OfflineAccountDraftScope.key(replacement)),
+            dropped,
+        )
+        activity.onVaultAdopted(1, replacement)
+        assertNull(activity.holder[OfflineAccountDraftScope.key(saved)])
+        assertNull(activity.visibleDraft(replacement))
+    }
+
+    @Test
+    fun pendingSubmissionMarkerReconcilesCommittedDraftAndBlocksUncertainOne() {
+        val marker = OfflineAccountDraftScope.PendingSubmission(
+            name = "  Bargeld ",
+            coreKind = "CASH",
+            currency = "eur",
+            openingCents = 12_345,
+            note = " Taschengeld ",
+        ).marker()
+        val committed = listOf(
+            OfflineAccountDraftScope.PendingAccount("Bargeld", "CASH", "EUR", 12_345),
+        )
+        assertTrue(OfflineAccountDraftScope.committedSubmissionExists(committed, marker))
+        assertFalse(
+            OfflineAccountDraftScope.committedSubmissionExists(emptyList(), marker),
+        )
+        assertFalse(
+            OfflineAccountDraftScope.committedSubmissionExists(
+                listOf(OfflineAccountDraftScope.PendingAccount("Bargeld", "CASH", "EUR", 99)),
+                marker,
+            ),
+        )
+        assertFalse(OfflineAccountDraftScope.committedSubmissionExists(committed, "malformed"))
+
+        // Case 1: process died after the core committed the account. The restored sheet is
+        // closed and its draft dropped, so a second "Anlegen" cannot insert a duplicate row.
+        val committedActivity = ActivityState()
+        committedActivity.openSheet(keyA, "A: name, amounts, note")
+        committedActivity.pendingMarker = marker
+        committedActivity.reconcileRestoredSubmission(committed)
+        assertFalse(committedActivity.showSheet)
+        assertFalse(committedActivity.canSubmit())
+        assertNull(committedActivity.holder[OfflineAccountDraftScope.key(keyA)])
+
+        // Case 2: no matching account in the loaded vault yet. The restored draft stays
+        // visible but "Anlegen" is blocked until the user dismisses it.
+        val uncertainActivity = ActivityState()
+        uncertainActivity.openSheet(keyA, "A: name, amounts, note")
+        uncertainActivity.pendingMarker = marker
+        uncertainActivity.reconcileRestoredSubmission(emptyList())
+        assertTrue(uncertainActivity.uncertainSubmission)
+        assertFalse("an unconfirmed restored submission must not be submittable", uncertainActivity.canSubmit())
+        assertEquals("A: name, amounts, note", uncertainActivity.visibleDraft(keyA))
     }
 }

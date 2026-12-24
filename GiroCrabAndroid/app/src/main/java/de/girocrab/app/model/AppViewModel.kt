@@ -50,6 +50,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.Locale
 import java.time.LocalDate
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
@@ -492,8 +493,57 @@ object OfflineAccountDraftScope {
         return digest.joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
     }
 
+    /**
+     * Full draft scope: the canonical path hash plus the persisted instance id of the vault file.
+     * A replacement vault can reuse the same canonical path after the device key is invalidated;
+     * rotating the instance id on replacement gives it a different scope while reopening the
+     * original vault keeps the same scope and restores its draft.
+     */
+    fun instanceKey(canonicalVaultPath: String, instanceId: String): String {
+        val base = vaultKey(canonicalVaultPath)
+        return if (instanceId.isEmpty()) base else "$base-$instanceId"
+    }
+
     /** SaveableStateHolder key for the draft of [vaultKey] (`null` when no own vault is open). */
     fun key(vaultKey: String?): String = "offline-account-${vaultKey ?: "none"}"
+
+    /** Fields of a submitted offline-account draft, used as its persisted pending marker. */
+    data class PendingSubmission(
+        val name: String,
+        val coreKind: String,
+        val currency: String,
+        val openingCents: Long,
+        val note: String = "",
+        val loanOriginalCents: Long? = null,
+    ) {
+        /** Bundle-safe string saved with the Activity state alongside the draft. */
+        fun marker(): String = listOf(
+            name.trim(), coreKind, currency.trim().uppercase(Locale.ROOT),
+            openingCents.toString(), note.trim(), loanOriginalCents?.toString().orEmpty(),
+        ).joinToString("\u001f") { it.replace("\u001f", "") }
+    }
+
+    /** An offline account in the loaded vault snapshot, reduced to the comparable fields. */
+    data class PendingAccount(
+        val name: String,
+        val coreKind: String,
+        val currency: String,
+        val balanceCents: Long,
+    )
+
+    /** True when the loaded snapshot already contains the account of a pending submission. */
+    fun committedSubmissionExists(accounts: List<PendingAccount>, marker: String): Boolean {
+        val parts = marker.split("\u001f")
+        if (parts.size != 6) return false
+        val name = parts[0]
+        val kind = parts[1]
+        val currency = parts[2]
+        val cents = parts[3].toLongOrNull() ?: return false
+        return accounts.any {
+            it.name == name && it.coreKind == kind && it.currency == currency &&
+                it.balanceCents == cents
+        }
+    }
 
     /**
      * Holder keys whose saved draft must be dropped when the ViewModel reports [vaultSession]
@@ -600,6 +650,8 @@ class AppViewModel(
     initialLanguage: String = "de",
     /** Signierte Projekt-Mitteilungen; null in Tests, die keine Ablage/Netz brauchen. */
     private val announcementCenter: AnnouncementCenter? = null,
+    /** Persisted identity of the own-vault file instance; rotated when a replacement succeeds. */
+    private val vaultInstanceId: () -> String = { "" },
 ) : ViewModel() {
     private val _state = MutableStateFlow(AppUiState(language = LanguageChoice.normalize(initialLanguage)))
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -948,7 +1000,9 @@ class AppViewModel(
             pendingBackgroundLock = false
             // Eine stabile Tresor-Kennung aus dem kanonischen Pfad überlebt den Prozessneustart
             // und unterscheidet einen Ersatz-Tresor vom wiederhergestellten eigenen Tresor.
-            val vaultKey = vault?.let(::activeVaultPath)?.let(OfflineAccountDraftScope::vaultKey)
+            val vaultKey = vault?.let(::activeVaultPath)?.let {
+                OfflineAccountDraftScope.instanceKey(it, vaultInstanceId())
+            }
             _state.update {
                 it.copy(
                     vaultState = VaultState.Own, vaultMayHoldRealData = true, loading = false,

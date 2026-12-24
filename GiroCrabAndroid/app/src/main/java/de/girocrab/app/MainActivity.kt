@@ -122,6 +122,8 @@ import de.girocrab.app.model.AnnouncementCenter
 import de.girocrab.app.model.AppViewModel
 import de.girocrab.app.model.LanguageChoice
 import de.girocrab.app.model.OfflineAccountDraftScope
+import de.girocrab.app.model.OfflineAccountVaultIdentity
+import de.girocrab.app.ui.screens.OfflineAccountKindOption
 import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.Scope
 import de.girocrab.app.model.manualBookingSessionKey
@@ -166,6 +168,7 @@ class MainActivity : FragmentActivity() {
                     hasLocalVault = VaultUnlocker.hasLocalVault(applicationContext.filesDir),
                     initialLanguage = storedLanguage(applicationContext),
                     announcementCenter = AnnouncementCenter(applicationContext),
+                    vaultInstanceId = { OfflineAccountVaultIdentity.current(applicationContext) },
                 ) as T
         }
     }
@@ -457,6 +460,15 @@ fun GiroCrabRoot(
     // the same for the same vault after process death and different for a replacement vault:
     // rotation and same-vault restore keep the visible draft, a different vault cannot read it.
     var offlineDraftVaultKey by rememberSaveable { mutableStateOf<String?>(null) }
+    // Saved with the draft: the fingerprint of an accepted submission whose result may have been
+    // committed by a previous process that died before the completion observer could run.
+    var pendingOfflineSubmission by rememberSaveable { mutableStateOf<String?>(null) }
+    // Only a submission started in THIS process is expected to complete through the observer;
+    // a marker present without this flag came back from saved instance state after process death.
+    var submittedOfflineInThisProcess by remember { mutableStateOf(false) }
+    // True when a restored submission cannot be confirmed in the loaded vault snapshot: block
+    // editing and "Anlegen" until the user dismisses the sheet.
+    var offlineSubmissionUncertain by remember { mutableStateOf(false) }
     // Saveable: a process kill in the background must not lose which dialog was open — the
     // user returns from a password safe into the same flow (#2886 report). The dialog CONTENT
     // state (steps, query) is kept by the holder below, not by the process.
@@ -545,6 +557,9 @@ fun GiroCrabRoot(
             dropped.forEach(offlineAccountStateHolder::removeState)
             showNewOfflineAccount = false
             discardOfflineAccountDraft = false
+            pendingOfflineSubmission = null
+            submittedOfflineInThisProcess = false
+            offlineSubmissionUncertain = false
             vm.cancelOfflineAccountCreation()
         }
         if (state.vaultSession > 0) offlineDraftVaultKey = state.currentVaultKey
@@ -557,7 +572,39 @@ fun GiroCrabRoot(
             showNewOfflineAccount = false
             discardOfflineAccountDraft = true
         }
+        pendingOfflineSubmission = null
+        submittedOfflineInThisProcess = false
+        offlineSubmissionUncertain = false
         vm.consumeOfflineAccountCreation(creation.token)
+    }
+    // A process death between the core commit and the completion callback leaves a pending
+    // marker with the restored sheet. Reconcile it against the loaded vault: if the account is
+    // already there, close the sheet and drop the draft; otherwise block a second "Anlegen".
+    LaunchedEffect(
+        pendingOfflineSubmission, submittedOfflineInThisProcess, showNewOfflineAccount,
+        state.loading, state.vaultState, state.currentVaultKey, state.data.accounts,
+    ) {
+        val marker = pendingOfflineSubmission
+        if (marker == null || submittedOfflineInThisProcess || !showNewOfflineAccount ||
+            state.loading || state.vaultState != VaultState.Own || state.currentVaultKey == null
+        ) return@LaunchedEffect
+        val candidates = state.data.accounts.filter { it.connectionId == null }.map { acc ->
+            OfflineAccountDraftScope.PendingAccount(
+                name = acc.name,
+                coreKind = OfflineAccountKindOption.entries
+                    .firstOrNull { it.appKind == acc.kind }?.coreKind.orEmpty(),
+                currency = acc.currency,
+                balanceCents = acc.balanceCents,
+            )
+        }
+        if (OfflineAccountDraftScope.committedSubmissionExists(candidates, marker)) {
+            pendingOfflineSubmission = null
+            offlineSubmissionUncertain = false
+            showNewOfflineAccount = false
+            discardOfflineAccountDraft = true
+        } else {
+            offlineSubmissionUncertain = true
+        }
     }
     // Runs after the provider has left the composition and saved its state, so the removal
     // cannot be overwritten by that disposal.
@@ -1135,10 +1182,29 @@ fun GiroCrabRoot(
             offlineAccountStateHolder.SaveableStateProvider(sheetKey) {
                 OfflineAccountSheet(
                     masked = state.privacyMode,
-                    saving = state.saving,
-                    error = state.error,
-                    onClearError = vm::clearError,
+                    saving = state.saving || offlineSubmissionUncertain,
+                    error = if (offlineSubmissionUncertain) {
+                        "Die letzte Anlage konnte nach einem Neustart nicht bestätigt werden. " +
+                            "Bitte prüfen, ob das Konto bereits existiert, und das Formular schließen."
+                    } else state.error,
+                    onClearError = {
+                        if (offlineSubmissionUncertain) {
+                            pendingOfflineSubmission = null
+                            offlineSubmissionUncertain = false
+                            showNewOfflineAccount = false
+                            discardOfflineAccountDraft = true
+                        } else vm.clearError()
+                    },
                     onCreate = { submission ->
+                        pendingOfflineSubmission = OfflineAccountDraftScope.PendingSubmission(
+                            name = submission.name,
+                            coreKind = submission.kind.coreKind,
+                            currency = submission.currency,
+                            openingCents = submission.openingCents,
+                            note = submission.note,
+                            loanOriginalCents = submission.loanOriginalCents,
+                        ).marker()
+                        submittedOfflineInThisProcess = true
                         val submitToken = vm.beginOfflineAccountCreation()
                         vm.createOfflineAccount(
                             name = submission.name,
@@ -1154,6 +1220,9 @@ fun GiroCrabRoot(
                     },
                     onDismiss = {
                         vm.cancelOfflineAccountCreation()
+                        pendingOfflineSubmission = null
+                        submittedOfflineInThisProcess = false
+                        offlineSubmissionUncertain = false
                         showNewOfflineAccount = false
                         discardOfflineAccountDraft = true
                     },
@@ -1368,6 +1437,9 @@ fun GiroCrabRoot(
                         request.import(file.path, password) { result ->
                             try {
                                 unlockMessage = if (result is ImportResult.Imported) {
+                                    // A replacement vault can live at the same canonical path;
+                                    // invalidate drafts from the previous vault instance.
+                                    OfflineAccountVaultIdentity.rotateOnReplacement(context)
                                     adoptOwnSnapshot(
                                         vm, result.vault, "Sicherung eingespielt, Inhalt aber nicht lesbar",
                                     )
