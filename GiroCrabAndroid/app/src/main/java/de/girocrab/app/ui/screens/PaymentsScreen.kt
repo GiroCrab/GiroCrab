@@ -74,7 +74,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import de.girocrab.app.ui.theme.LocalGiroColors
 import de.girocrab.app.ui.theme.amountTextStyle
+import de.girocrab.app.ui.theme.tabular
 import de.girocrab.app.model.Account
 import de.girocrab.app.security.CoreRecurringSeries
 import de.girocrab.app.security.DebitFile
