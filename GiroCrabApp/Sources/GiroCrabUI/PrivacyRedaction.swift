@@ -1,4 +1,5 @@
 import SwiftUI
+import GiroCrabCore
 
 /// What is hidden on screen: in the bug report screenshot
 /// (GiroCrab/GiroCrab#301, `AppModel.reportRedaction`) and in privacy mode
@@ -21,6 +22,15 @@ public struct ReportRedaction: OptionSet, Sendable, Hashable {
     /// Amounts, balances, sums, shares, chart axis values and readouts. Text
     /// that mixes both kinds is marked `.sensitive([.personal, .amounts])`.
     public static let amounts = ReportRedaction(rawValue: 1 << 2)
+    /// Tag names. The core decides how private they are (`privacy.rs`, #3760).
+    public static let tagNames = ReportRedaction(privacyLevel(data: .tagName))
+
+    private init(_ level: PrivacyLevel) {
+        switch level {
+        case .personal: self = .personal
+        case .label: self = .labels
+        }
+    }
 
     /// The kinds that are actually hidden: `.personal` implies `.amounts`.
     public var effective: ReportRedaction {

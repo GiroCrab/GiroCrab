@@ -23,6 +23,7 @@ use std::{
 mod compatibility;
 pub(super) use compatibility::LEGACY_HOLD_PREFIX;
 pub(crate) use compatibility::is_hold as is_advanzia_hold;
+pub(crate) mod matches;
 mod parser;
 mod settings;
 mod statements;
@@ -30,6 +31,8 @@ mod tagesgeld;
 use parser::{parse_captures, parse_card_amounts};
 #[cfg(test)]
 mod compatibility_tests;
+#[cfg(test)]
+mod matches_tests;
 #[cfg(test)]
 mod tests;
 

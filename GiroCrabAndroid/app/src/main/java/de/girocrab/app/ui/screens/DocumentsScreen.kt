@@ -122,10 +122,19 @@ fun DocumentsScreen(
                 account.id.toLongOrNull() in relevantAccountIds
         }
     }
-    LaunchedEffect(connectionId, state.documentsLoading, relevantAccountIds) {
+    // Ein Konto, das nicht zur gewählten Verbindung gehört, darf nicht als Filter stehen
+    // bleiben (iOS `selectDocumentsConnection`). Validiert wird ausschließlich gegen den
+    // erfolgreichen Leselauf für die aktuell gewählte Verbindung: weder veraltete Ids einer
+    // vorherigen Verbindung noch ein laufender oder fehlgeschlagener Lauf dürfen die Auswahl
+    // löschen (#3602 follow-up).
+    val connectionAccountsKnown = connectionId == null ||
+        (state.documentsLoadedGen > 0 && !state.documentsLoading && state.documentsError == null &&
+            state.documentConnectionAccountIdsFor == connectionId)
+    LaunchedEffect(state.documentsLoadedGen, connectionId, relevantAccountIds) {
         if (
-            accountId != null && !state.documentsLoading &&
-            relevantAccountIds.isNotEmpty() && accountId !in relevantAccountIds
+            connectionAccountsKnown && accountId != null &&
+            (connectionId != null || relevantAccountIds.isNotEmpty()) &&
+            accountId !in relevantAccountIds
         ) {
             accountId = null
         }

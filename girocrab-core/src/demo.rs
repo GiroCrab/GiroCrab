@@ -2240,6 +2240,13 @@ impl Vault {
                 ],
             )?;
         }
+        // Two stocks have a ticker symbol, so the links that need one are there to try.
+        for (isin, symbol) in [("DE0007164600", "SAP.DE"), ("DE0007236101", "SIE.DE")] {
+            tx.execute(
+                "INSERT INTO security_symbols(isin, symbol, source, changed_ms) VALUES (?1, ?2, 'user', ?3)",
+                params![isin, symbol, crate::dates::now_ms()],
+            )?;
+        }
         // The demo broker reports the type of its stocks, as a connector with explicit labels
         // does; the ETFs, the bond and the gold ETC are left to the local rules.
         tx.execute(

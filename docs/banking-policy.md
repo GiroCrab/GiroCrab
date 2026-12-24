@@ -113,6 +113,11 @@ Greifen mehrere Regeln, gilt die strengste. Leere `rules` = keine Sperre.
   Öffnen des Login-Fensters.
 * Die Sperre gilt ohne zeitliche Begrenzung, bis ein Update sie aufhebt: eine
   Version, die die Mindestversion erfüllt, oder eine neuere Datei ohne Sperre.
+* **Windows und Linux** folgen denselben Regeln (Abruf vor jedem Bankkontakt,
+  höhere `sequence` gewinnt, 90 Tage ab Build ohne Online-Prüfung). Der zuletzt
+  geprüfte Stand liegt dort als Datei neben dem Tresor (Windows) bzw. im
+  Konfigurationsordner (Linux) statt im Schlüsselbund; die Signatur wird bei
+  jedem Laden erneut geprüft, und unter den mitgelieferten Stand fällt die App nie.
 
 ## Im Ernstfall
 

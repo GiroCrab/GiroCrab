@@ -677,6 +677,11 @@ struct SecuritySettings: View {
     @State private var confirmReset = false
     @Binding var showKeySheet: Bool
 
+    /// What stays on the device. Names the one exception for PINs, off by default.
+    static var privacyNote: String {
+        String(localized: "GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. Nur wenn Sie den Abgleich oben einschalten, liegt der verschlüsselte Tresor in dem Ordner, den Sie dafür wählen (iCloud Drive oder ein eigener Ordner). TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht. PINs ebenso, außer Sie schalten beim Zugang „PIN im Tresor speichern“ ein: Dann liegt die PIN verschlüsselt im Tresor.")
+    }
+
     var body: some View {
         Form {
             Section {
@@ -711,7 +716,7 @@ struct SecuritySettings: View {
             SyncFolderSection(showKeySheet: $showKeySheet)
             BankingPolicySection()
             Section {
-                Text("GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. Nur wenn Sie den Abgleich oben einschalten, liegt der verschlüsselte Tresor in dem Ordner, den Sie dafür wählen (iCloud Drive oder ein eigener Ordner). PINs und TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht.")
+                Text(Self.privacyNote)
                     .appFont(.callout).foregroundStyle(.secondary)
             } header: { Text("Datenschutz").appSectionHeader() }
             if model.hasOwnVault && !model.isDemo {

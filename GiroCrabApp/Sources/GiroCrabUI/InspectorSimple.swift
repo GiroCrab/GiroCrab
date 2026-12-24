@@ -26,7 +26,7 @@ struct SimpleInspector: View {
                 row(Text("Kategorie"), value: booking.categoryName.isEmpty ? String(localized: "Ohne Kategorie") : booking.categoryName, kind: .labels) {
                     CategoryGridCard(booking: booking)
                 }
-                row(Text("Tags"), value: booking.tags.map(\.name).joined(separator: ", "), kind: .labels, openRequest: model.pendingTagFocus == booking.id) {
+                row(Text("Tags"), value: booking.tags.map(\.name).joined(separator: ", "), kind: .tagNames, openRequest: model.pendingTagFocus == booking.id) {
                     TagsCard(booking: booking)
                 }
                 row(Text("Wiederkehrend"), value: model.recurringSeries(for: booking) == nil ? String(localized: "Nein") : String(localized: "Ja")) {

@@ -153,7 +153,7 @@ struct DuplicatesSheet: View {
             if !s.tags.isEmpty {
                 HStack(spacing: 4) {
                     Image(systemName: "tag").accessibilityHidden(true)
-                    Text(s.tags.joined(separator: ", ")).lineLimit(1).sensitive(.labels)
+                    Text(s.tags.joined(separator: ", ")).lineLimit(1).sensitive(.tagNames)
                     mark(carried: marks.tagsCarried)
                 }
             }

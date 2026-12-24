@@ -56,7 +56,7 @@ struct TagFilterPopover: View {
                                 .fill(tag.colorHex.isEmpty ? Theme.secondary : Color(hex: tag.colorHex))
                                 .frame(width: 8, height: 8)
                                 .frame(width: 16 * textScale)
-                            Text(tag.name).appFont(.body).lineLimit(1).truncationMode(.tail).sensitive()
+                            Text(tag.name).appFont(.body).lineLimit(1).truncationMode(.tail).sensitive(.tagNames)
                         } toggle: {
                             model.toggleTagFilter(tag.id)
                         }

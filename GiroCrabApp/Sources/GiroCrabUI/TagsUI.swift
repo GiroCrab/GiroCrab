@@ -2,8 +2,7 @@ import SwiftUI
 import GiroCrabCore
 
 // Booking tags (#228): free labels across categories ("für wen?", "welcher Urlaub?").
-// Tag names often name people ("Sohn", "Frau"), so they are hidden like other
-// personal data in bug report screenshots (`.sensitive()`, not `.labels`).
+// Tag names often name people ("Sohn", "Frau"): mark them `.sensitive(.tagNames)`.
 
 /// Left-to-right rows that wrap, for tag chips.
 struct TagFlow: Layout {
@@ -123,7 +122,7 @@ struct TagChip: View {
                     }
                 }
             // long names: a second line, then „…“ (the inspector keeps its width)
-            Text(name).appFont(.caption).lineLimit(2).truncationMode(.tail).sensitive()
+            Text(name).appFont(.caption).lineLimit(2).truncationMode(.tail).sensitive(.tagNames)
         }
         .foregroundStyle(partial ? Theme.secondary : Theme.text)
         .contentShape(Rectangle())
@@ -514,7 +513,7 @@ struct BookingTagMarkers: View {
                         Text(t.name).appFont(.caption2).lineLimit(1).truncationMode(.tail)
                             .frame(maxWidth: 110 * textScale, alignment: .leading)
                     }
-                    .help(redaction.contains(.personal) ? "" : t.name)
+                    .help(redaction.contains(.tagNames) ? "" : t.name)
                     .padding(.horizontal, 5).padding(.vertical, 1)
                     .background(Capsule().fill(Theme.secondary.opacity(0.12)))
                 }
@@ -524,7 +523,7 @@ struct BookingTagMarkers: View {
             }
             .foregroundStyle(Theme.secondary)
             .fixedSize()
-            .sensitive()
+            .sensitive(.tagNames)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Text("Tags: \(tags.map(\.name).joined(separator: ", "))"))
         }

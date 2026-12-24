@@ -103,6 +103,14 @@ class MacTests(Base):
         self.assertNotIn("--window-width", log[0])
         self.assertIn("--demo-settings banks", log[0])
 
+    def test_windows_of_their_own_use_the_size_in_their_row(self):
+        for row, window, width in (("rule-editor", "rules", 920), ("bug-report", "report", 760)):
+            with self.subTest(row):
+                p, _, log = self.mac("--only", row, "--modes", "light", env={"GOOD": "1"})
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertIn(f"--screenshot-window {window} --window-width {width}", log[-1])
+                self.assertEqual(log[-1].count("--window-width"), 1)
+
     def test_missing_image_is_reported_after_retries(self):
         p, m, log = self.mac("--only", "planned", "--modes", "light")
         self.assertEqual(p.returncode, 1)

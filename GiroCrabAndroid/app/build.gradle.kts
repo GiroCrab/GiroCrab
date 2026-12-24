@@ -75,7 +75,12 @@ android {
 
     buildTypes {
         debug {
-            if (releaseKeystore != null) signingConfig = signingConfigs.getByName("girocrabAlpha")
+            // The published alpha (scripts/signing.sh build) is this build type with the stable
+            // key: it is for users, so without the debugger and `run-as` access of a developer build.
+            if (releaseKeystore != null) {
+                signingConfig = signingConfigs.getByName("girocrabAlpha")
+                isDebuggable = false
+            }
         }
         release {
             isMinifyEnabled = true
