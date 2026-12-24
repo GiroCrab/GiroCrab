@@ -173,7 +173,7 @@ fun CollectionSheet(
     val busy = state.collectionBusy || state.saving || state.transferBusy || state.debitProgress != null
     val masked = state.privacyMode
     val own = state.vaultState == VaultState.Own && !state.demoActive
-    val canBuild = own && account?.id.toLongOrNull() != null && !uncertain && !due.isBefore(today) && !busy &&
+    val canBuild = own && account?.id?.toLongOrNull() != null && !uncertain && !due.isBefore(today) && !busy &&
         files.isEmpty() &&
         !state.creditorId.isNullOrBlank() &&
         creditorText?.trim() == state.creditorId.orEmpty() &&
