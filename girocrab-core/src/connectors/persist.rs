@@ -2431,6 +2431,26 @@ pub(crate) fn store_fetch_with_portal_context(
                 confirmed_orders.extend(crate::planned::reconcile_scheduled(&tx, id, &orders)?);
             }
         }
+        // Scheduled transfers of a list the bank did not deliver completely (#3660): only the
+        // orders read are updated, nothing is settled.
+        let mut partial: Vec<&String> = data
+            .scheduled_transfers
+            .iter()
+            .map(|o| &o.account_ref)
+            .filter(|r| !data.scheduled_transfers_fetched.contains(r))
+            .collect();
+        partial.sort();
+        partial.dedup();
+        for r in partial {
+            if let Some(id) = resolve(r) {
+                let orders: Vec<&crate::connectors::RemoteScheduledTransfer> = data
+                    .scheduled_transfers
+                    .iter()
+                    .filter(|o| &o.account_ref == r)
+                    .collect();
+                confirmed_orders.extend(crate::planned::update_scheduled(&tx, id, &orders)?);
+            }
+        }
         for st in &data.security_transactions {
             if let Some(id) = resolve(&st.account_ref) {
                 let mut t = st.transaction.clone();

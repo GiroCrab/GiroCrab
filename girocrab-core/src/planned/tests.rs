@@ -1028,3 +1028,56 @@ fn a_local_order_the_bank_has_not_confirmed_survives_a_vault_merge() {
     assert_eq!(open_unnumbered(&b, account_id(&b)), 1);
     assert_eq!(b.count_planned_payments().unwrap(), 2);
 }
+
+#[test]
+fn an_incomplete_list_updates_the_orders_read_and_settles_nothing() {
+    use crate::connectors::{FetchResult, RemoteAccount, store_fetch};
+    use crate::models::{AccountKind, ConnectorKind};
+    // #3660: the bank delivers 4712 again but cannot be read completely; 4711 stays open
+    let v = vault("planned-remote-partial");
+    let kind = ConnectorKind::FinTsGeneric;
+    let conn = v
+        .add_bank_connection(kind, String::new(), "login".into())
+        .unwrap();
+    let giro = || RemoteAccount {
+        external_ref: "x".into(),
+        name: "Giro".into(),
+        kind: AccountKind::Checking,
+        currency: "EUR".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        balance_cents: 0,
+        balance_date: "2026-12-01".into(),
+    };
+    let complete = FetchResult {
+        accounts: vec![giro()],
+        scheduled_transfers: vec![
+            remote("4711", "", "2999-01-15", 50_000),
+            remote("4712", "", "2999-02-15", 60_000),
+        ],
+        scheduled_transfers_fetched: vec!["x".into()],
+        ..Default::default()
+    };
+    store_fetch(&v, kind, conn, complete).unwrap();
+    let partial = FetchResult {
+        accounts: vec![giro()],
+        scheduled_transfers: vec![remote("4712", "", "2999-02-15", 65_000)],
+        ..Default::default()
+    };
+    store_fetch(&v, kind, conn, partial).unwrap();
+    let mut rows: Vec<(String, i64)> = v
+        .list_planned_payments(None, None, vec![])
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.date, p.amount_cents))
+        .collect();
+    rows.sort();
+    assert_eq!(
+        rows,
+        [
+            ("2999-01-15".to_string(), -50_000),
+            ("2999-02-15".to_string(), -65_000)
+        ]
+    );
+}
