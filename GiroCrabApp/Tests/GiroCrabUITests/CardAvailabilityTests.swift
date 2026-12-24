@@ -97,6 +97,32 @@ final class CardAvailabilityTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: key), "2,9")
     }
 
+    func testVaultReplacementClearsCardPreferencesBeforeCopyAndRestoresOnlyOnRejection() throws {
+        let defaults = InMemoryDefaults()
+        let key = ViewLayout.usedCreditAccountsKey
+        let legacy = ViewLayout.legacyAmazonVisaUsedCreditKey
+        defaults.set("1,2", forKey: key)
+        defaults.set(true, forKey: legacy)
+        func assertCleared() {
+            XCTAssertNil(defaults.object(forKey: key))
+            XCTAssertNil(defaults.object(forKey: legacy))
+        }
+        XCTAssertThrowsError(try UsedCreditDisplay.withVaultReplacement(defaults: defaults) {
+            assertCleared()
+            throw CoreError.InvalidInput(message: "wrong password")
+        })
+        XCTAssertEqual(defaults.string(forKey: key), "1,2")
+        XCTAssertTrue(defaults.bool(forKey: legacy))
+        XCTAssertThrowsError(try UsedCreditDisplay.withVaultReplacement(defaults: defaults) {
+            assertCleared()
+            throw CoreError.Database(message: "unknown copy state")
+        })
+        assertCleared()
+        defaults.set("3", forKey: key)
+        try UsedCreditDisplay.withVaultReplacement(defaults: defaults) { assertCleared() }
+        assertCleared()
+    }
+
     func testUsedCreditAdjustmentKeepsDebtSignedInTotals() {
         XCTAssertEqual(UsedCreditDisplay.adjustment(used: 75_000, booked: -70_000), -5_000)
         XCTAssertEqual(UsedCreditDisplay.adjustment(used: 0, booked: -70_000), 70_000)
@@ -326,6 +352,14 @@ final class CardAvailabilityTests: XCTestCase {
         XCTAssertEqual(UsedCreditDisplay.adjust(-160_000, accounts: [card, staleCard], enabled: selected), -165_000)
         XCTAssertEqual(card.sidebarBalanceCents(showUsedCredit: selected), -80_000)
         XCTAssertEqual(staleCard.sidebarBalanceCents(showUsedCredit: selected), 85_000)
+        var refreshed = card
+        refreshed.balanceCents -= 1_000
+        refreshed.availableCreditCents = 410_000
+        let updatedMixed = Snapshot(ids: mixedIDs, currency: "EUR", date: today, accounts: [refreshed, staleCard])
+        XCTAssertTrue(mixed.matchesSelection(updatedMixed))
+        XCTAssertEqual(mixed.display(mixedPoints, current: updatedMixed, enabled: selected, core: both).last?.balanceCents, -155_000)
+        XCTAssertEqual(mixed.display(mixedPoints, current: updatedMixed, enabled: [card.id], core: both), mixedPoints)
+        XCTAssertEqual(updatedMixed.display(mixedPoints, current: updatedMixed, enabled: selected, core: both).last?.balanceCents, -155_000)
         let duplicate = BalanceHistoryWithVisa(points: mixedPoints, activeAccountIds: mixedIDs,
                                                contributions: mixedCore.contributions + mixedCore.contributions)
         XCTAssertEqual(mixed.display(mixedPoints, current: mixed, enabled: [card.id], core: duplicate).last?.balanceCents,

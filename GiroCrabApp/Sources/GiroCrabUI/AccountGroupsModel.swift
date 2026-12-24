@@ -57,29 +57,34 @@ enum UsedCreditDisplay {
             // the date of its last booking, not the date of the issuer figures.
             entries = activeAccounts.compactMap { account -> Entry? in
                 guard account.currency == currency,
-                      account.kind == .creditCard,
+                      account.connector == .amazonVisa, account.kind == .creditCard,
                       account.balanceDerived || account.balanceDate == date,
                       let used = account.issuerUsedCredit else { return nil }
                 return Entry(id: account.id, booked: account.balanceCents, used: used)
             }.sorted { $0.id < $1.id }
         }
 
+        func matchesSelection(_ other: HistorySnapshot) -> Bool {
+            complete && other.complete && ids == other.ids && activeIDs == other.activeIDs
+                && currency == other.currency && date == other.date
+        }
+
         func display(_ points: [DailyBalance], current: HistorySnapshot, enabled: Set<Int64>,
                      core: BalanceHistoryWithVisa) -> [DailyBalance] {
-            // Validate card observations and membership against the same Core read as the
-            // series. Other accounts may legitimately have a different as-of-today balance.
-            let contributions = core.contributions.sorted { $0.accountId < $1.accountId }
-            // Core alone knows which issuer observations are fresh. An omitted card
-            // keeps its booked contribution; every returned entry must match exactly.
+            // Validate membership for the whole series, but only compare issuer data
+            // for cards whose contribution we are actually replacing.
+            guard matchesSelection(current), let last = points.last, last.date == date,
+                  core.activeAccountIds.sorted() == activeIDs else { return points }
+            let contributions = core.contributions.filter { enabled.contains($0.accountId) }
+                .sorted { $0.accountId < $1.accountId }
             let confirmedIDs = Set(contributions.map(\.accountId))
             let confirmed = contributions.map { Entry(id: $0.accountId, booked: $0.bookedCents, used: $0.usedCents) }
-            guard !enabled.isEmpty, complete, self == current, let last = points.last, last.date == date,
-                  core.activeAccountIds.sorted() == activeIDs,
-                  confirmedIDs.count == contributions.count,
-                  confirmed == entries.filter({ confirmedIDs.contains($0.id) })
+            guard !confirmed.isEmpty, confirmedIDs.count == contributions.count,
+                  confirmed == entries.filter({ confirmedIDs.contains($0.id) }),
+                  confirmed == current.entries.filter({ confirmedIDs.contains($0.id) })
             else { return points }
             var cents = last.balanceCents
-            for entry in contributions where enabled.contains(entry.accountId) {
+            for entry in contributions {
                 guard let delta = UsedCreditDisplay.adjustment(used: entry.usedCents, booked: entry.contributionCents) else { continue }
                 let (next, overflow) = cents.addingReportingOverflow(delta)
                 guard !overflow else { return points }

@@ -1310,8 +1310,8 @@ extension AppModel {
                         credit: UsedCreditDisplay.HistorySnapshot? = nil) {
         history = Self.trimmedHistory(response.points, from: from, to: to)
         historyCurrency = credit?.currency ?? sumCurrency(forAccounts: ids)
-        // If the account metadata changed while the Core query ran, do not apply its old data.
-        if let credit, credit == historyCreditContext(for: historyRequest.ids) {
+        // The display selection can change after publication. Validate issuer values at display time.
+        if let credit, credit.matchesSelection(historyCreditContext(for: historyRequest.ids)) {
             historyCreditSnapshot = .init(context: credit, core: response)
         } else {
             historyCreditSnapshot = nil
