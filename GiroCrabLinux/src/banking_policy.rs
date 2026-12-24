@@ -373,6 +373,13 @@ fn online_check_is_current(st: &State) -> bool {
     check_is_current(st.verified_online, st.last_verified, SystemTime::now())
 }
 
+/// Whether the stored policy decides although no online check counts: while the build is
+/// recent, or when it blocks everything anyway. A policy that blocks some banks only says
+/// nothing current about the others, so otherwise every bank contact stops.
+fn counts_unchecked(gate: Option<&Gate>, build_is_recent: bool) -> bool {
+    build_is_recent || gate.is_some_and(|g| g.all)
+}
+
 fn relies_on_bundled() -> bool {
     verified(BUNDLED_JSON, BUNDLED_SIG, BUNDLED_PQ_SIG).is_some()
         && SystemTime::now() < build_time() + BUNDLED_GRACE
@@ -401,13 +408,11 @@ fn apply(st: &mut State) {
     } else if !online_check_is_current(st) {
         // never verified online, or longer ago than `BUNDLED_GRACE`
         let bundled_gate = st.document.as_ref().and_then(evaluate);
-        if bundled_gate.is_some() {
+        if counts_unchecked(bundled_gate.as_ref(), relies_on_bundled()) {
             bundled_gate
-        } else if relies_on_bundled() {
-            None
         } else if st.last_failure.is_none() {
             // Not tried yet: no banner, but the core stays closed until the first check.
-            st.gate = None;
+            st.gate = bundled_gate;
             set_banking_block(true, vec![], unchecked());
             return;
         } else {
@@ -737,6 +742,25 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cache.checked, Some(1_800_000_000));
+    }
+
+    #[test]
+    fn an_expired_check_stops_the_banks_the_policy_leaves_open_too() {
+        let doc = |connectors: Value| -> Document {
+            serde_json::from_value(json!({
+                "schema": 1, "sequence": 2,
+                "rules": [{ "distribution": ["linux"], "minimumVersion": "99.0", "connectors": connectors }]
+            }))
+            .unwrap()
+        };
+        let some = evaluate(&doc(json!(["fints"]))).unwrap();
+        assert!(!some.all);
+        assert!(counts_unchecked(Some(&some), true));
+        assert!(!counts_unchecked(Some(&some), false));
+        let all = evaluate(&doc(json!([]))).unwrap();
+        assert!(counts_unchecked(Some(&all), false));
+        assert!(counts_unchecked(None, true));
+        assert!(!counts_unchecked(None, false));
     }
 
     #[test]
