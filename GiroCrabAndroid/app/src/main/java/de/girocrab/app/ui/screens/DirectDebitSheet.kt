@@ -133,16 +133,21 @@ fun CollectionSheet(
     onMarkCollected: (String) -> Unit,
     onClearFiles: () -> Unit,
     onExportFile: (DebitFile) -> Unit = {},
+    onAcknowledgeUnknown: () -> Unit = {},
 ) {
     val accounts = remember(state.data.accounts) { debitAccounts(state.data.accounts) }
     val account = accounts.firstOrNull { it.id == state.collectionAccountId }
     val sourceLines = remember(state.collectionAccountId, state.data.mandates, account?.id) {
         account?.let { collectionLines(state.data.mandates, it.id) } ?: emptyList()
     }
+    // An unknown bank outcome must not fall back to these default lines: they would come back
+    // selected with valid default amounts and could resend mandates the bank may have accepted.
+    val uncertainAccountId = state.collectionAccountId
+    val uncertain = uncertainAccountId != null && uncertainAccountId in state.collectionUncertainAccountIds
     // Edited lines and the due date are kept in ViewModel memory (not saved state): a failed
     // submission or a recreated composition returns to the user's entries instead of mandate
     // defaults, while the payment data never enters the plaintext process-death bundle (1312).
-    val editedLines = state.collectionLines ?: sourceLines
+    val editedLines = if (uncertain) emptyList() else state.collectionLines ?: sourceLines
     val due = state.collectionDraftDue
         ?: state.collectionDue?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         ?: today.plusDays(5)
@@ -166,7 +171,7 @@ fun CollectionSheet(
     val busy = state.collectionBusy || state.saving || state.transferBusy || state.debitProgress != null
     val masked = state.privacyMode
     val own = state.vaultState == VaultState.Own && !state.demoActive
-    val canBuild = own && account != null && !due.isBefore(today) && !busy && files.isEmpty() &&
+    val canBuild = own && account != null && !uncertain && !due.isBefore(today) && !busy && files.isEmpty() &&
         !state.creditorId.isNullOrBlank() &&
         creditorText.trim() == state.creditorId.orEmpty() &&
         includedCount > 0 && invalidCount == 0
@@ -212,12 +217,16 @@ fun CollectionSheet(
                         onClick = { accountOpen = true },
                         enabled = own && !busy,
                     ) {
-                        Text(account?.let { "${it.name} · ${it.bankName}" } ?: "Konto wählen", maxLines = 1)
+                        Text(
+                            account?.let { if (masked) "••••••" else "${it.name} · ${it.bankName}" }
+                                ?: "Konto wählen",
+                            maxLines = 1,
+                        )
                     }
                     DropdownMenu(expanded = accountOpen, onDismissRequest = { accountOpen = false }) {
                         accounts.forEach { a ->
                             DropdownMenuItem(
-                                text = { Text("${a.name} · ${a.bankName}") },
+                                text = { Text(if (masked) "••••••" else "${a.name} · ${a.bankName}") },
                                 onClick = { accountOpen = false; onSelectAccount(a.id) },
                             )
                         }
@@ -281,6 +290,29 @@ fun CollectionSheet(
             }
 
             if (files.isEmpty()) {
+                if (uncertain) {
+                    item {
+                        Text(
+                            "Der vorige Einzug dieses Kontos ist beim Abgleich mit der Bank noch " +
+                                "ungeklärt. Bitte im Online-Banking prüfen, ob er angenommen wurde — " +
+                                "erst danach lassen sich wieder Dateien vorbereiten.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        ) {
+                            TextButton(onClick = onDismiss, enabled = !busy) { Text("Schließen") }
+                            OutlinedButton(
+                                onClick = onAcknowledgeUnknown,
+                                enabled = !busy && !masked,
+                            ) { Text("Im Online-Banking geprüft") }
+                        }
+                    }
+                } else {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { pickDate = true }, enabled = own && !busy) {
@@ -406,6 +438,7 @@ fun CollectionSheet(
                             enabled = canBuild,
                         ) { Text(if (state.collectionBusy) "Erzeuge Dateien …" else "Dateien erzeugen") }
                     }
+                }
                 }
             } else {
                 item { Text("Dateien", style = MaterialTheme.typography.titleMedium) }

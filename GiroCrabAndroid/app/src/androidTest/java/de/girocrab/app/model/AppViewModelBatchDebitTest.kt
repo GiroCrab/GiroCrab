@@ -196,9 +196,16 @@ class AppViewModelBatchDebitTest {
 
         vm.startBatchTransfer(draft(), "1234")
         awaitCondition { vault.batchBegins.isNotEmpty() }
+        // `lock()` retires the run and clears `lastTransfer`; retain the original job and wait
+        // for it to finish its cancellation cleanup after the gate opens. `await(vm)` would
+        // return immediately because it only looks at the cleared `lastTransfer`.
+        val job = vm.lastTransfer
+        assertNotNull("the begin job must be running", job)
+        val finished = CountDownLatch(1)
+        job!!.invokeOnCompletion { finished.countDown() }
         vm.lock()
         gate.countDown()
-        await(vm)
+        assertTrue("the retired run must finish after its pending session returns", finished.await(5, TimeUnit.SECONDS))
 
         assertEquals("the pending session was closed with the vault", 1, vault.closes)
         assertEquals(VaultState.Locked, vm.state.value.vaultState)
@@ -375,6 +382,53 @@ class AppViewModelBatchDebitTest {
         assertNull(vm.state.value.transferDone)
         assertFalse(vm.state.value.transferBusy)
         assertTrue("the vault was reloaded for the core's 'unklar' state", vault.reloads >= 1)
+        assertTrue("the affected account stays blocked", "1" in vm.state.value.collectionUncertainAccountIds)
+
+        vm.buildCollectionFiles(1L, listOf(CollectionItem(11L, 1250L, "Beitrag", false)), "2026-12-28")
+        assertTrue(vm.state.value.collectionError!!.contains("ungeklärt"))
+        assertEquals("no default lines may be rebuilt", 1, vault.buildCalls.size)
+
+        vm.acknowledgeCollectionUnknown()
+        assertFalse("1" in vm.state.value.collectionUncertainAccountIds)
+        assertNull(vm.state.value.collectionError)
+    }
+
+    @Test
+    fun anUnknownBatchOutcomeClearsTheDraft() {
+        val vm = AppViewModel()
+        val vault = PaymentVault(
+            current = snapshot(),
+            batchSteps = listOf(TransferStep.OutcomeUnknown("keine Antwort nach der Freigabe", "GC8")),
+        )
+        vm.adoptOwnVault(snapshot(), vault)
+
+        vm.startBatchTransfer(draft(), "1234")
+        await(vm)
+
+        assertNotNull(vm.state.value.transferUnknown)
+        assertNull("a possibly accepted batch must not be ready to resend", vm.state.value.batchDraft)
+        assertFalse(vm.state.value.transferBusy)
+    }
+
+    @Test
+    fun showDemoIsRefusedWhileAPaymentIsWaitingForItsTan() {
+        val vm = AppViewModel()
+        val vault = PaymentVault(
+            current = snapshot(),
+            batchSteps = listOf(
+                TransferStep.NeedsChallenge(challenge(ChallengeKind.CODE)),
+                TransferStep.Finished(TransferOutcome(false, "GC1", null)),
+            ),
+        )
+        vm.adoptOwnVault(snapshot(), vault)
+        vm.startBatchTransfer(draft(), "1234")
+        await(vm)
+
+        vm.showDemo()
+
+        assertEquals(VaultState.Own, vm.state.value.vaultState)
+        assertTrue(vm.state.value.error!!.contains("laufenden Zahlung"))
+        assertEquals(ChallengeKind.CODE, vm.state.value.transferChallenge?.kind)
     }
 
     @Test

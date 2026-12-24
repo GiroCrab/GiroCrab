@@ -266,6 +266,10 @@ private fun parseSignedCents(text: String): Long? {
     val negative = t.startsWith('-')
     if (t.startsWith('-') || t.startsWith('+')) t = t.substring(1)
     if (t.startsWith('+') || t.startsWith('-')) return null
+    // Amounts are plain digits with optional `,`/`.` grouping or decimal marks. Scientific
+    // notation such as `1e2147483647` is not an amount and makes BigDecimal overflow while the
+    // edit sheet renders, so reject it before parsing.
+    if (t.isEmpty() || t.any { it !in '0'..'9' && it != '.' && it != ',' }) return null
     val lastDot = t.lastIndexOf('.')
     val lastComma = t.lastIndexOf(',')
     val normalized = when {
@@ -547,6 +551,7 @@ fun PaymentsScreen(
     onMarkCollected: (String) -> Unit = {},
     onClearCollectionFiles: () -> Unit = {},
     onExportCollectionFile: (DebitFile) -> Unit = {},
+    onAcknowledgeCollectionUnknown: () -> Unit = {},
     onScanQr: (((String) -> Unit) -> Unit)? = null,
     onPasteClipboard: () -> String? = { null },
     onIgnoreRecurring: (String) -> Unit = {},
@@ -770,6 +775,7 @@ fun PaymentsScreen(
             onMarkCollected = onMarkCollected,
             onClearFiles = onClearCollectionFiles,
             onExportFile = onExportCollectionFile,
+            onAcknowledgeUnknown = onAcknowledgeCollectionUnknown,
         )
     }
 

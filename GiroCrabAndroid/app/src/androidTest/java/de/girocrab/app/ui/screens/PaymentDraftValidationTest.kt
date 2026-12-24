@@ -66,6 +66,33 @@ class PaymentDraftValidationTest {
     }
 
     @Test
+    fun oversizedAndExponentAmountsFailBothNewCallersInline() {
+        val overflow = "184467440737095516,17"
+        val batch = BatchRowDraft(name = "Anna", iban = "DE89370400440532013000", amountText = overflow)
+        assertNull("overflow must not wrap to 1 cent", batch.cents)
+        assertNotNull(batch.amountError)
+        assertFalse(batch.isValid)
+
+        val line = CollectionLineDraft(
+            mandateId = 11L, debtorName = "Anna", reference = "M-1", nextSequence = "FRST",
+            included = true, amountText = overflow, purpose = "Beitrag", lastCollection = false,
+        )
+        assertNull("overflow must not wrap to 1 cent", line.cents)
+        assertNotNull(line.error)
+        assertNull(line.toItem())
+
+        assertNotNull(
+            BatchRowDraft(name = "Anna", iban = "DE89370400440532013000", amountText = "1e2147483647").amountError,
+        )
+        assertNotNull(
+            CollectionLineDraft(
+                mandateId = 11L, debtorName = "Anna", reference = "M-1", nextSequence = "FRST",
+                included = true, amountText = "1e2147483647", purpose = "Beitrag", lastCollection = false,
+            ).error,
+        )
+    }
+
+    @Test
     fun theDraftNamesTheFirstFaultyRowAndBuildsTheRequest() {
         val invalid = BatchTransferDraft(
             accountId = "1",

@@ -232,15 +232,16 @@ fun BatchTransferSheet(
                 Column {
                     OutlinedButton(onClick = { accountOpen = true }) {
                         Text(
-                            offered.firstOrNull { it.id == accountId }?.let { "${it.name} · ${it.bankName}" }
-                                ?: "Konto wählen",
+                            offered.firstOrNull { it.id == accountId }?.let {
+                                if (masked) "••••••" else "${it.name} · ${it.bankName}"
+                            } ?: "Konto wählen",
                             maxLines = 1,
                         )
                     }
                     DropdownMenu(expanded = accountOpen, onDismissRequest = { accountOpen = false }) {
                         offered.forEach { a ->
                             DropdownMenuItem(
-                                text = { Text("${a.name} · ${a.bankName}") },
+                                text = { Text(if (masked) "••••••" else "${a.name} · ${a.bankName}") },
                                 onClick = { updateDraft(draft.copy(accountId = a.id)); accountOpen = false },
                             )
                         }

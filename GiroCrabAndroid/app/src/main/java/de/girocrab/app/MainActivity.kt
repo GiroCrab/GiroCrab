@@ -779,6 +779,7 @@ fun GiroCrabRoot(
                             onMarkCollected = vm::markCollectedFiles,
                             onClearCollectionFiles = vm::clearCollectionFiles,
                             onExportCollectionFile = onExportCollectionFile,
+                            onAcknowledgeCollectionUnknown = vm::acknowledgeCollectionUnknown,
                             onPasteClipboard = {
                                 runCatching {
                                     context.getSystemService(android.content.ClipboardManager::class.java)

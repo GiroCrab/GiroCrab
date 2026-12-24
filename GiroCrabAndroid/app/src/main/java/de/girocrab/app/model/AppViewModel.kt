@@ -3,6 +3,7 @@ package de.girocrab.app.model
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.annotation.MainThread
 import androidx.core.content.FileProvider
@@ -377,6 +378,13 @@ data class AppUiState(
     val collectionLines: List<CollectionLineDraft>? = null,
     /** Due date chosen in the open collection sheet; ViewModel memory only, like [collectionLines]. */
     val collectionDraftDue: LocalDate? = null,
+    /**
+     * Accounts whose collection submission ended with an unknown bank outcome. Their sheet must
+     * not fall back to the selected default lines or build/submit again until the user confirms
+     * checking the bank; clearing [collectionLines] alone would show [CollectionSheet]'s defaults.
+     * Memory only and cleared by an explicit confirmation, a lock or a vault/demo switch.
+     */
+    val collectionUncertainAccountIds: Set<String> = emptySet(),
 ) {
     val demoActive get() = vaultState == VaultState.Demo
     val isUnlocked get() = vaultState != VaultState.Locked
@@ -469,6 +477,8 @@ class AppViewModel(
     @Volatile private var vaultMgmtGen: Int = 0
     // Same for the built collection file behind the SAF picker: a recreated activity still resolves it.
     private var pendingCollectionExport: DebitFile? = null
+    /** Invalidates a slow SAF export; independent of the collection sheet that started it. */
+    private var collectionExportGeneration = 0
     private var awaitingRestoreDocument = false
     private var pendingRestoreFile: File? = null
 
@@ -667,6 +677,7 @@ class AppViewModel(
                 // Nur ein echter Tresorwechsel beginnt eine neue Tresor-Sitzung; ein erneutes
                 // Vorzeigen desselben Handles (z. B. nach showDemo) behält die gemerkten Zugänge.
                 autoSyncAttemptedThisSession.clear()
+                ++collectionExportGeneration
                 retireSync()
                 ++templateGeneration
                 retireTransfer()
@@ -721,7 +732,7 @@ class AppViewModel(
                     collectionOpen = false, collectionAccountId = null, collectionFiles = emptyList(),
                     collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
                     debitProgress = null, batchDraft = null, collectionLines = null,
-                    collectionDraftDue = null,
+                    collectionDraftDue = null, collectionUncertainAccountIds = emptySet(),
                 )
             }
             // Die Übernahme leert die KPI-Auswahl; eine Antwort des alten Laufs darf sie danach
@@ -1011,6 +1022,16 @@ class AppViewModel(
     }
 
     fun showDemo() {
+        val state = _state.value
+        // A payment owns a bank session and possibly a TAN challenge; entering the demo must not
+        // hide it while its in-flight begin could still leave `transferBusy` behind. Refuse before
+        // touching any state, and let [loadDemo] retire a race that started after this check.
+        if (state.transferBusy || activeTransfer != null || debitRun != null) {
+            _state.update {
+                it.copy(error = "Während einer laufenden Zahlung lässt sich der Demo-Tresor nicht öffnen.")
+            }
+            return
+        }
         autoSyncStop()
         demoLoad = viewModelScope.launch { loadDemo(onlyWhileNoRealData = false) }
     }
@@ -1041,8 +1062,10 @@ class AppViewModel(
                 ++merchantHistoryGen
                 ++categorySuggestionsGen
                 ++collectionGen
-                debitRun = null
-                activeTransferKind = ActiveTransferKind.Single
+                ++collectionExportGeneration
+                // A payment session belongs to the own vault: cancel its driver, close the
+                // session and make late answers stale before the mode changes to Demo.
+                retireTransfer()
             }
             val demoSuggestions = if (discard) emptyMap() else computeDemoCategorySuggestions(demo.bookings)
             _state.update {
@@ -1082,10 +1105,13 @@ class AppViewModel(
                     categorySuggestions = demoSuggestions,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                     selectedBookingIds = emptySet(),
+                    transferBusy = false, transferChallenge = null, transferPayee = null,
+                    transferInstantDeclined = null, transferUnknown = null,
+                    transferCancelNotice = null, transferSentNotBooked = null, transferDone = null,
                     collectionOpen = false, collectionAccountId = null, collectionFiles = emptyList(),
                     collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
                     debitProgress = null, batchDraft = null, collectionLines = null,
-                    collectionDraftDue = null,
+                    collectionDraftDue = null, collectionUncertainAccountIds = emptySet(),
                 )
             }
             if (!discard) {
@@ -1188,6 +1214,7 @@ class AppViewModel(
             // In-flight template reads/writes belong to the vault being closed; the full state
             // reset below also clears `transferTemplates` (recipient names and IBANs).
             ++templateGeneration
+            ++collectionExportGeneration
             closeOwnVault()
             ownSnapshot = null
             pendingBackgroundLock = false
@@ -1654,52 +1681,113 @@ class AppViewModel(
         return file
     }
 
+    /** Removes a destination created by the SAF picker; documents providers may expose deletion either way. */
+    private fun deleteCollectionExportDestination(app: Context, target: Uri) {
+        val deleted = runCatching { DocumentsContract.deleteDocument(app.contentResolver, target) }.getOrDefault(false)
+        if (!deleted) runCatching { app.contentResolver.delete(target, null, null) }
+    }
+
+    private class CollectionExportAborted : Exception()
+
     /** Writes one built `pain.008` file to the document the user picked from the sheet. */
     @MainThread
     fun finishCollectionExport(uri: Uri?, app: Context, file: DebitFile?): Job? {
         val exportFile = file ?: return null
         val target = uri ?: return null
-        fun exportAllowed(): Boolean {
+        val vault = ownVault
+        val exportAccountId = _state.value.collectionAccountId
+        fun startAllowed(): Boolean {
             val state = _state.value
             return !state.privacyMode && state.vaultState == VaultState.Own &&
                 exportFile in state.collectionFiles
         }
-        if (!exportAllowed()) {
-            _state.update { it.copy(collectionError = "Die Datei lässt sich nicht exportieren.") }
+        if (vault == null || !startAllowed()) {
+            // The file may have left the collection (closed sheet / edit lines) while the picker
+            // was open: do not leave the empty destination behind.
+            deleteCollectionExportDestination(app, target)
+            _state.update { state ->
+                val sameSheet = state.collectionOpen && state.collectionAccountId == exportAccountId
+                state.copy(
+                    collectionError = if (sameSheet) "Die Datei lässt sich nicht exportieren." else state.collectionError,
+                    error = if (sameSheet) state.error else "Die Datei lässt sich nicht exportieren.",
+                )
+            }
             return null
         }
+        val generation = ++collectionExportGeneration
+        // Validity combines the export's own generation with the vault/privacy guard; the
+        // collection file list still invalidates an export when the sheet leaves that file.
+        fun exportAllowed(): Boolean {
+            val state = _state.value
+            return !cleared && generation == collectionExportGeneration && ownVault === vault &&
+                state.vaultState == VaultState.Own && !state.privacyMode &&
+                exportFile in state.collectionFiles
+        }
+        fun reportFailure(message: String) {
+            if (cleared || ownVault !== vault) return
+            val state = _state.value
+            if (state.vaultState != VaultState.Own) return
+            _state.update {
+                val sameSheet = it.collectionOpen && it.collectionAccountId == exportAccountId
+                it.copy(
+                    collectionError = if (sameSheet) message else it.collectionError,
+                    // Keep the explanation visible even after the sheet closed or switched to
+                    // its lines; the global error survives that transition and is shown as snackbar.
+                    error = message,
+                    notice = null,
+                )
+            }
+        }
         return viewModelScope.launch {
+            var aborted = false
             val problem = withContext(ioDispatcher) {
                 try {
-                    // A lock or privacy switch during a slow SAF provider must stop the write itself,
-                    // not just suppress the success notice afterwards.
-                    if (!exportAllowed()) throw CancellationException("Export nicht mehr erlaubt.")
+                    // A lock, privacy switch or newer export during a slow SAF provider must stop
+                    // the write itself, not just suppress the success notice afterwards.
+                    if (!exportAllowed()) throw CollectionExportAborted()
                     app.contentResolver.openOutputStream(target)?.use { output ->
                         val bytes = exportFile.xml.toByteArray(Charsets.UTF_8)
                         var offset = 0
                         while (offset < bytes.size) {
-                            if (!exportAllowed()) throw CancellationException("Export nicht mehr erlaubt.")
+                            if (!exportAllowed()) throw CollectionExportAborted()
                             val count = minOf(4096, bytes.size - offset)
                             output.write(bytes, offset, count)
                             offset += count
                         }
-                        if (!exportAllowed()) throw CancellationException("Export nicht mehr erlaubt.")
+                        if (!exportAllowed()) throw CollectionExportAborted()
                     } ?: error("Zieldatei lässt sich nicht öffnen")
                     null
-                } catch (e: CancellationException) {
+                } catch (_: CollectionExportAborted) {
+                    aborted = true
+                    // The destination can hold a truncated file after the last chunk.
+                    deleteCollectionExportDestination(app, target)
+                    null
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    deleteCollectionExportDestination(app, target)
                     throw e
                 } catch (e: Exception) {
+                    deleteCollectionExportDestination(app, target)
                     "Datei konnte nicht gespeichert werden (${e.javaClass.simpleName}: ${e.message})."
                 }
             }
-            // The vault may have been locked, privacy mode enabled or the collection changed while
-            // the document provider was writing; a stale completion must not post into the fresh
-            // state (the file must still belong to the current collection).
-            if (!exportAllowed()) return@launch
+            if (aborted) {
+                reportFailure("Export unterbrochen — die Datei wurde nicht gespeichert.")
+                return@launch
+            }
             if (problem != null) {
-                _state.update { it.copy(collectionError = problem, notice = null) }
-            } else {
-                _state.update { it.copy(collectionError = null, notice = "Datei gespeichert: ${exportFile.fileName}") }
+                reportFailure(problem)
+                return@launch
+            }
+            // The vault may have been locked, privacy mode enabled or a newer export started
+            // while the document provider was writing; a stale completion must not post into the
+            // fresh state. The complete file is left in place.
+            if (!exportAllowed()) return@launch
+            _state.update { state ->
+                val sameSheet = state.collectionOpen && state.collectionAccountId == exportAccountId
+                state.copy(
+                    collectionError = if (sameSheet) null else state.collectionError,
+                    notice = "Datei gespeichert: ${exportFile.fileName}",
+                )
             }
         }
     }
@@ -2123,6 +2211,7 @@ class AppViewModel(
     // ---- Selection / search / filters ----
 
     fun togglePrivacy() {
+        ++collectionExportGeneration
         val next = !_state.value.privacyMode
         // Ein noch nicht angezeigter Hinweis könnte Buchungsdetails enthalten: beim Einschalten
         // des Datenschutzmodus darf er nicht nachträglich im Snackbar erscheinen.
@@ -4007,8 +4096,22 @@ class AppViewModel(
         val generation = ++transferGeneration
         activeTransferKind = ActiveTransferKind.Single
         lastTransfer = viewModelScope.launch {
+            var pendingRun: TransferRun? = null
             try {
-                val run = withContext(Dispatchers.IO) { vault.beginTransfer(request, pin, demo = false) }
+                if (paymentStale(vault, generation)) {
+                    abortStaleStart(vault, generation, "Überweisung")
+                    return@launch
+                }
+                val run = withContext(Dispatchers.IO) {
+                    vault.beginTransfer(request, pin, demo = false).also { pendingRun = it }
+                }
+                if (paymentStale(vault, generation)) {
+                    pendingRun = null
+                    runCatching { run.close() }
+                    abortStaleStart(vault, generation, "Überweisung")
+                    return@launch
+                }
+                pendingRun = null
                 activeTransfer = run
                 // The earlier "cancel not confirmed" notice only ends when this run really began: a
                 // refused start leaves it standing (#2311 review).
@@ -4023,6 +4126,7 @@ class AppViewModel(
                 // reload publication below stay on Main so they cannot race vault adoption.
                 driveTransfer(run, withContext(Dispatchers.IO) { run.start() }, vault, generation)
             } catch (e: kotlinx.coroutines.CancellationException) {
+                pendingRun?.let { runCatching { it.close() } }
                 throw e
             } catch (e: Exception) {
                 if (generation == transferGeneration) failTransfer(e, generation)
@@ -4199,6 +4303,10 @@ class AppViewModel(
                         debitOutcomeUnknown(current.reason, current.endToEndId, vault)
                         return
                     }
+                    // A batch the bank may have accepted must not keep its rows in memory: a
+                    // reopened sheet plus a fresh begin would create new end-to-end ids and could
+                    // send the same payments again. Failures that confirm nothing was sent keep it.
+                    val wasBatch = activeTransferKind == ActiveTransferKind.Batch
                     closeTransfer()
                     activeTransferKind = ActiveTransferKind.Single
                     _state.update {
@@ -4207,6 +4315,7 @@ class AppViewModel(
                             transferChallenge = null,
                             transferUnknown = TransferUnknown(current.reason, current.endToEndId),
                             transferIsStanding = standing,
+                            batchDraft = if (wasBatch) null else it.batchDraft,
                         )
                     }
                     // The core stored a booking marked "Status unklar" unless that write failed too.
@@ -4333,6 +4442,10 @@ class AppViewModel(
 
     private fun paymentMessage(e: Throwable, fallback: String): String =
         e.message?.takeIf { it.isNotBlank() } ?: fallback
+
+    private fun collectionUncertainMessage(): String =
+        "Der vorige Einzug ist beim Abgleich mit der Bank noch ungeklärt. Bitte im Online-Banking " +
+            "prüfen und erst danach neu vorbereiten."
 
     /**
      * Keeps the batch sheet's draft in ViewModel memory only. It is deliberately never written to
@@ -4491,8 +4604,9 @@ class AppViewModel(
             _state.update {
                 it.copy(
                     collectionOpen = true, collectionAccountId = chosen.id, collectionFiles = emptyList(),
-                    collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
-                    debitProgress = null, collectionLines = null, collectionDraftDue = null,
+                    collectionDue = null, creditorId = null,
+                    collectionError = if (chosen.id in it.collectionUncertainAccountIds) collectionUncertainMessage() else null,
+                    collectionBusy = false, debitProgress = null, collectionLines = null, collectionDraftDue = null,
                 )
             }
             collectionGen
@@ -4502,14 +4616,40 @@ class AppViewModel(
 
     /** Stores the lines the user is editing in the open collection sheet (ViewModel memory only). */
     fun updateCollectionLines(lines: List<CollectionLineDraft>) {
-        if (_state.value.collectionAccountId == null) return
+        val accountId = _state.value.collectionAccountId ?: return
+        if (accountId in _state.value.collectionUncertainAccountIds) return
         _state.update { it.copy(collectionLines = lines) }
     }
 
     /** Stores the due date picked in the open collection sheet (ViewModel memory only). */
     fun updateCollectionDraftDue(due: LocalDate) {
-        if (_state.value.collectionAccountId == null) return
+        val accountId = _state.value.collectionAccountId ?: return
+        if (accountId in _state.value.collectionUncertainAccountIds) return
         _state.update { it.copy(collectionDraftDue = due) }
+    }
+
+    /**
+     * The user checked the uncertain collection in online banking: allow preparing a new one for
+     * this account again. Kept explicit so closing/reopening the sheet cannot bypass the block.
+     */
+    fun acknowledgeCollectionUnknown() {
+        val accountId = _state.value.collectionAccountId ?: return
+        if (_state.value.privacyMode) {
+            _state.update { it.copy(collectionError = "Im Datenschutzmodus lässt sich der Einzug nicht freigeben.") }
+            return
+        }
+        synchronized(recipientLock) {
+            if (accountId !in _state.value.collectionUncertainAccountIds) return
+            collectionGen++
+            builtCollection = null
+            _state.update {
+                it.copy(
+                    collectionUncertainAccountIds = it.collectionUncertainAccountIds - accountId,
+                    collectionFiles = emptyList(), collectionDue = null,
+                    collectionLines = null, collectionDraftDue = null, collectionError = null,
+                )
+            }
+        }
     }
 
     fun selectCollectionAccount(accountId: String) {
@@ -4524,8 +4664,9 @@ class AppViewModel(
             _state.update {
                 it.copy(
                     collectionAccountId = account.id, collectionFiles = emptyList(), collectionDue = null,
-                    creditorId = null, collectionError = null, debitProgress = null,
-                    collectionLines = null, collectionDraftDue = null,
+                    creditorId = null,
+                    collectionError = if (account.id in it.collectionUncertainAccountIds) collectionUncertainMessage() else null,
+                    debitProgress = null, collectionLines = null, collectionDraftDue = null,
                 )
             }
             collectionGen
@@ -4647,6 +4788,12 @@ class AppViewModel(
             _state.update { it.copy(collectionError = "Im Datenschutzmodus lassen sich keine Lastschriftdateien erzeugen.") }
             return
         }
+        if (accountId.toString() in _state.value.collectionUncertainAccountIds) {
+            _state.update {
+                it.copy(collectionOpen = true, collectionError = collectionUncertainMessage())
+            }
+            return
+        }
         if (_state.value.collectionBusy || _state.value.saving || _state.value.transferBusy || debitRun != null) return
         if (items.isEmpty()) {
             _state.update { it.copy(collectionError = "Bitte mindestens ein Mandat mit gültigem Betrag auswählen.") }
@@ -4733,6 +4880,12 @@ class AppViewModel(
         }
         if (_state.value.privacyMode) {
             _state.update { it.copy(collectionOpen = true, collectionError = "Im Datenschutzmodus lassen sich keine Lastschriften einreichen.") }
+            return
+        }
+        if (accountId.toString() in _state.value.collectionUncertainAccountIds) {
+            _state.update {
+                it.copy(collectionOpen = true, collectionError = collectionUncertainMessage())
+            }
             return
         }
         if (_state.value.transferBusy || activeTransfer != null || debitRun != null ||
@@ -4975,6 +5128,7 @@ class AppViewModel(
     }
 
     private suspend fun debitOutcomeUnknown(reason: String, endToEndId: String, vault: OwnVault?) {
+        val accountId = debitRun?.accountId?.toString() ?: _state.value.collectionAccountId
         closeTransfer()
         debitRun = null
         activeTransferKind = ActiveTransferKind.Single
@@ -4988,9 +5142,15 @@ class AppViewModel(
                 transferCancelNotice = null,
                 debitProgress = null, collectionOpen = true, collectionFiles = emptyList(),
                 collectionDue = null,
-                // A rebuild of retained lines could resend a file whose outcome is unknown.
+                // A rebuild of retained lines would fall back to `CollectionSheet`'s default
+                // lines; remember the affected account until the user confirms checking it.
                 collectionLines = null,
                 collectionDraftDue = null,
+                collectionUncertainAccountIds = if (accountId != null) {
+                    it.collectionUncertainAccountIds + accountId
+                } else {
+                    it.collectionUncertainAccountIds
+                },
                 collectionError = if (partial) {
                     "Die ersten $done von $total Dateien wurden bereits eingereicht. Ob die Bank die " +
                         "nächste Datei angenommen hat, ist unklar. Bitte erst im Online-Banking prüfen " +
