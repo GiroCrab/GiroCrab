@@ -55,17 +55,27 @@ fn names_payout(pp_text: &str) -> bool {
 /// payment-service accounts outermost, so `p` is read by account.
 /// `any_category`: also categorised bookings, for the counter-booking rule (#3510). To it, a
 /// top-up is a transfer even next to a purchase of the same amount: the purchase is the spending.
-/// Last column: a debit next to a credit of the same amount, so rather a purchase than a payout.
+/// Last column: the text of a debit on a payment service next to a credit of the same amount, so
+/// rather a purchase than a payout; either leg can be it when both accounts are services.
 fn pairs_sql(any_category: bool) -> String {
-    let funded = format!(
-        "EXISTS (SELECT 1 FROM transactions m WHERE m.account_id = p.account_id \
-         AND m.id != p.id AND m.deleted_ms IS NULL AND {})",
-        opposite_near("m", "p", WINDOW_DAYS)
-    );
+    let funded = |leg: &str| {
+        format!(
+            "EXISTS (SELECT 1 FROM transactions m WHERE m.account_id = {leg}.account_id \
+             AND m.id != {leg}.id AND m.deleted_ms IS NULL AND {})",
+            opposite_near("m", leg, WINDOW_DAYS)
+        )
+    };
     let (purchase, only) = if any_category {
-        (format!("p.amount_cents < 0 AND {funded}"), String::new())
+        let purchase = format!(
+            "CASE WHEN p.amount_cents < 0 AND {} THEN p.counterparty || ' ' || p.purpose \
+             WHEN b.amount_cents < 0 AND ba.kind = 'payment_service' AND ba.iban = '' AND {} \
+             THEN b.counterparty || ' ' || b.purpose END",
+            funded("p"),
+            funded("b")
+        );
+        (purchase, String::new())
     } else {
-        ("0".to_string(), format!("AND NOT {funded}"))
+        ("NULL".to_string(), format!("AND NOT {}", funded("p")))
     };
     format!(
         "SELECT p.id, b.id, b.counterparty || ' ' || b.purpose, p.counterparty || ' ' || p.purpose, {purchase} \
@@ -229,7 +239,8 @@ impl Vault {
         while let Some(r) = rows.next()? {
             let (bank_text, pp_text): (String, String) = (r.get(2)?, r.get(3)?);
             // the refund of a purchase, passed on to the bank, says so
-            if !r.get::<_, bool>(4)? || names_payout(&pp_text) {
+            let purchase: Option<String> = r.get(4)?;
+            if purchase.is_none_or(|text| names_payout(&text)) {
                 candidates.push((r.get(0)?, r.get(1)?, has_indicator(&bank_text, &pp_text)));
             }
         }

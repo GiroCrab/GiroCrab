@@ -715,6 +715,35 @@ fn a_debit_next_to_a_top_up_needs_evidence_of_a_payout() {
     }
 }
 
+/// Two payment services, each with a top-up and a purchase: no purchase pairs with the top-up of
+/// the other service, whichever booking arrives first.
+#[test]
+fn purchases_on_two_services_stay_spending_in_any_order() {
+    for top_ups_first in [true, false] {
+        let f = fx();
+        let db = f.v.db().unwrap();
+        db.execute(
+            "INSERT INTO accounts(group_id, external_ref, name, kind) VALUES (1, 'P2', 'P2', 'payment_service')",
+            [],
+        )
+        .unwrap();
+        let second = db.last_insert_rowid();
+        drop(db);
+        let mut bookings = vec![(30_00, "Bankgutschrift"), (-30_00, "Bestellung")];
+        if !top_ups_first {
+            bookings.reverse();
+        }
+        let mut ids = Vec::new();
+        for (cents, text) in bookings {
+            ids.extend([f.paypal, second].map(|a| f.add(a, 22, cents, text, "")));
+        }
+        f.run();
+        for id in ids {
+            assert_eq!(f.cat(id), None, "top-ups first: {top_ups_first}");
+        }
+    }
+}
+
 /// Parking paid with PayPal on three days: which debit funds which top-up is open, but all of them
 /// are transfers. Until the last debit arrives, the bookings near the gap stay open.
 #[test]
