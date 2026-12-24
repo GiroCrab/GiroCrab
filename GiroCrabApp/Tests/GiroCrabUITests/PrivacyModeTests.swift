@@ -1,4 +1,6 @@
+#if os(macOS)
 import AppKit
+#endif
 import SwiftUI
 import XCTest
 @testable import GiroCrabUI
@@ -57,6 +59,7 @@ final class PrivacyModeTests: XCTestCase {
         XCTAssertEqual(allPersonal.redaction, [.personal, .amounts])
     }
 
+    #if os(macOS)
     /// Hidden content is not drawn at all. Red stands for the content: the smudge has no colour,
     /// so any red left is a leak, and no two pictures have to match.
     @MainActor
@@ -79,4 +82,5 @@ final class PrivacyModeTests: XCTestCase {
         XCTAssertFalse(try drawsContent(.amounts, .personal), "hiding names hides amounts too")
         XCTAssertTrue(try drawsContent(.amounts, .labels))
     }
+    #endif
 }
