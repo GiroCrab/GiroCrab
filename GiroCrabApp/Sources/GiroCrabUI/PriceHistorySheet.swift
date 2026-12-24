@@ -83,6 +83,7 @@ struct PriceHistorySheet: View {
             if model.options.demoSheetName == "price-import" { importing = true }
             if model.options.demoSheetName == "loaded-prices", model.isDemo, let key = priceKey { await loadMissing(key) }
             if model.options.demoSheetName == "stored-prices", model.isDemo, let key = priceKey {
+                if PriceSeries.isCoin(key) { await loadMissing(key) }
                 _ = try? await model.vaultOffMain { vault in
                     for p in try vault.securityPriceSeries(key: key).suffix(12) {
                         try vault.setSecurityPrice(key: key, date: p.date, priceMicros: p.priceMicros, currency: p.currency)

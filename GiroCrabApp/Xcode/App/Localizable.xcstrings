@@ -3086,6 +3086,7 @@
       }
     },
     "%u geändert, %u neu" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -4823,6 +4824,7 @@
       }
     },
     "Aktivitäten anzeigen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -5262,6 +5264,7 @@
       }
     },
     "Alle Depots" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -5713,6 +5716,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "All in one file"
+          }
+        }
+      }
+    },
+    "Alle nachgeladenen Kurse löschen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete all loaded prices …"
           }
         }
       }
@@ -6841,6 +6855,7 @@
       }
     },
     "Ansichtsfilter" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -8095,6 +8110,7 @@
       }
     },
     "Ausgewähltes Konto abrufen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -8722,6 +8738,7 @@
       }
     },
     "Bank-Fähigkeiten kopieren" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -8732,6 +8749,7 @@
       }
     },
     "Bank-Fähigkeiten kopiert" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -9116,6 +9134,7 @@
       }
     },
     "Beanspruchten Kreditrahmen anzeigen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -10765,6 +10784,7 @@
       }
     },
     "Bisher %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -11677,6 +11697,7 @@
       }
     },
     "Buchungsart-Filter" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -12595,6 +12616,17 @@
         }
       }
     },
+    "Das gilt für alle Bestände dieser Kryptowährung. Importierte und von Hand eingetragene Kurse und Kurse aus dem Depotabruf bleiben. „Fehlende Kurse nachladen“ kann die gelöschten Kurse wieder holen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This applies to all holdings of this cryptocurrency. Imported prices, prices entered by hand and prices from depot fetches stay. “Reload missing prices” can fetch the deleted prices again."
+          }
+        }
+      }
+    },
     "Das gilt für alle Bestände dieser Kryptowährung. Nachgeladene und von Hand eingetragene Kurse und Kurse aus dem Depotabruf bleiben. Ein neuer Import kann die gelöschten Kurse zurückbringen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13233,6 +13265,17 @@
         }
       }
     },
+    "Den nachgeladenen Kurs von 1 Tag löschen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete the loaded price of 1 day?"
+          }
+        }
+      }
+    },
     "Depot" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13300,6 +13343,7 @@
       }
     },
     "Depot „%@“ öffnen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -15537,6 +15581,17 @@
         }
       }
     },
+    "Die nachgeladenen Kurse von %@ Tagen löschen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete the loaded prices of %@ days?"
+          }
+        }
+      }
+    },
     "Die neue Sprache wird nach einem Neustart verwendet." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15984,6 +16039,7 @@
       }
     },
     "Dieses Konto wurde bereits importiert. Wählen Sie das vorhandene Konto als Ziel." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -16556,6 +16612,7 @@
       }
     },
     "EK %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -19023,6 +19080,7 @@
       }
     },
     "Exportiert, was die Tabelle gerade zeigt (Suche und Filter)" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -19341,6 +19399,7 @@
       }
     },
     "Fester Zwischenraum" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -20463,6 +20522,7 @@
       }
     },
     "Für dieses Konto ist kein Einzelabruf möglich." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -21002,6 +21062,7 @@
       }
     },
     "Gesamtrendite (12 M) %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -21012,6 +21073,7 @@
       }
     },
     "Gesamtrendite (12 M) %@ · auf den Einstand %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -21022,6 +21084,7 @@
       }
     },
     "Gesamtrendite auf den Einstand (12 M) %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -22062,6 +22125,7 @@
       }
     },
     "Graphit" : {
+      "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -23289,6 +23353,7 @@
       }
     },
     "ISIN bei DuckDuckGo suchen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -23299,6 +23364,7 @@
       }
     },
     "ISIN kopieren" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -23617,6 +23683,7 @@
       }
     },
     "Immobilien ausblenden" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -27771,6 +27838,7 @@
       }
     },
     "Kopiert unterstützte Bank-Funktionen (ohne Zugangsdaten/IBANs; vor dem Teilen kurz prüfen)." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -27858,6 +27926,7 @@
       }
     },
     "Kredite & Karten abziehen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -30980,6 +31049,7 @@
       }
     },
     "Navigation" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -34777,6 +34847,7 @@
       }
     },
     "Position des Kartenbetrags" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -34969,6 +35040,7 @@
       }
     },
     "Positionsrendite (12 M) %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -34979,6 +35051,7 @@
       }
     },
     "Positionsrendite auf den Einstand (12 M) %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -34999,6 +35072,7 @@
       }
     },
     "Positionsrendite: Brutto der letzten zwölf Monate." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -35730,6 +35804,7 @@
       }
     },
     "Rechts beim Kontostand" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -36314,6 +36389,7 @@
       }
     },
     "Rohdaten kopieren" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -37426,6 +37502,7 @@
       }
     },
     "Seitenleiste ausblenden" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -37436,6 +37513,7 @@
       }
     },
     "Seitenleiste einblenden" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -38871,6 +38949,7 @@
       }
     },
     "Suche" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -41407,6 +41486,7 @@
       }
     },
     "Unter dem Kontostand" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -41859,6 +41939,7 @@
       }
     },
     "Verfügbar %@ von %@ (berechnet)" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -41880,6 +41961,7 @@
       }
     },
     "Verfügbarer Kartenbetrag" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -42190,6 +42272,7 @@
       }
     },
     "Vermögen – Alles" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -42200,6 +42283,7 @@
       }
     },
     "Vermögen – Ausschüttungen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -42210,6 +42294,7 @@
       }
     },
     "Vermögen – Cash" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -42220,6 +42305,7 @@
       }
     },
     "Vermögen – Sachwerte" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -42230,6 +42316,7 @@
       }
     },
     "Vermögen – Wertpapiere" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -42548,6 +42635,7 @@
       }
     },
     "Veränderung zum Vortag" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -42745,6 +42833,7 @@
       }
     },
     "Vor dem Teilen persönliche Angaben wie Namen und IBAN unkenntlich machen." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -43223,6 +43312,7 @@
       }
     },
     "Vortag" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -45807,6 +45897,7 @@
       }
     },
     "Zusätzlich" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -45817,6 +45908,7 @@
       }
     },
     "Zusätzlich in %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -45827,6 +45919,7 @@
       }
     },
     "Zusätzlich in %@: %@. Nicht umgerechnet, nicht in Summe und Diagramm enthalten." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -45914,6 +46007,7 @@
       }
     },
     "Zwischenraum entfernen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -45924,6 +46018,7 @@
       }
     },
     "Zwischenraum hinzufügen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -46705,6 +46800,7 @@
       }
     },
     "quartalsweise" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -46803,6 +46899,7 @@
       }
     },
     "unregelmäßig" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {

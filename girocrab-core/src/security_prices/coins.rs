@@ -13,14 +13,12 @@ use crate::error::CoreResult;
 
 const PREFIX: &str = "crypto:";
 
-/// The ISINs Trade Republic uses for coins.
-const ISINS: [(&str, &str); 6] = [
+/// The ISINs Trade Republic uses for coins, only those confirmed by account statements or other projects.
+const ISINS: [(&str, &str); 4] = [
     ("XF000BTC0017", "BTC"),
     ("XF000ETH0019", "ETH"),
     ("XF000SOL0012", "SOL"),
-    ("XF000ADA0018", "ADA"),
     ("XF000XRP0018", "XRP"),
-    ("XF000LTC0015", "LTC"),
 ];
 
 /// Names that stand for one coin only: a sold position has no ticker any more.

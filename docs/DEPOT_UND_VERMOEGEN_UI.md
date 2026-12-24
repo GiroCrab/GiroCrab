@@ -60,7 +60,7 @@ gleich anfühlen:
    das Fenster offen ist; die Achsen bleiben dabei gleich. Einen Wertverlauf je Position gibt es nicht
    (ADR 0015). Darunter stehen für Positionen mit ISIN und Kryptowährungen eine Zeile zu den importierten Kursen (Tage, Zeitraum, Währung; auch Tage, an denen ein Kurs von Hand gilt)
    und die Knöpfe „Kurse importieren …“ und, sobald Kurse gespeichert sind, „Gespeicherte Kurse (n) …“ (`StoredPricesSheet`: einen
-   Kurs von Hand überschreiben oder löschen, oder nach einer Rückfrage mit der Anzahl der Tage alle importierten löschen, die für alle Depots mit dem Wertpapier gilt). Der Import (`PriceImportSheet`) führt durch drei Schritte: (1) das gespeicherte
+   Kurs von Hand überschreiben oder löschen, oder nach einer Rückfrage mit der Anzahl der Tage alle importierten oder, bei Kryptowährungen, alle nachgeladenen löschen, die für alle Depots mit dem Wertpapier gilt). Der Import (`PriceImportSheet`) führt durch drei Schritte: (1) das gespeicherte
    Tickersymbol, (2) „Kursseite bei Yahoo öffnen“ (nur mit Symbol; öffnet nur den Browser, mit dem kürzesten Zeitraum aus 1, 2,
    5, 10 und 30 Jahren, der die Position seit dem ersten Kauf oder Depotstand abdeckt, ohne bekannten Beginn 1 Jahr
    (`PricePageRange`). Eine kleine Auswahl bietet stattdessen „Maximal (30 Jahre)“ an; sie wird nicht gespeichert. `max` nie:

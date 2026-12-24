@@ -135,13 +135,13 @@ Tageskurse nach, und nur auf Klick (unten).
   Bankkurse stehen am Ende, weil sie nach einem Split nicht umgerechnet werden.
 - **Korrigieren und löschen:** Ein erneuter Import ersetzt den Kurs des Tages in seiner Quelle. Löschen in
   der App betrifft alle gespeicherten Kurse des Tages, auch den von Hand eingetragenen; „Alle importierten Kurse löschen“
-  (`delete_imported_prices`) nur die der Quelle `import`. Ein gelöschter Kurs bleibt als
+  (`delete_imported_prices`) nur die der Quelle `import`, „Alle nachgeladenen Kurse löschen“ (`delete_loaded_prices`) nur die der Quelle `service`. Ein gelöschter Kurs bleibt als
   Zeile mit `price_micros = 0`, damit die Löschung andere Geräte erreicht. Im Abgleich gewinnt der neuere `imported_ms`, bei
   Gleichstand der größere Kurs, dann Währung und `units_date`. Grenzen davon: Geht die Uhr eines Geräts vor, kann dessen älterer
   Kurs eine spätere Löschung auf einem anderen Gerät überstimmen; und eine Korrektur von Hand, die beim Löschen noch nicht
   abgeglichen war, bleibt erhalten.
-- **Bestätigter Umfang:** Beim Ersetzen der Reihe und bei „Alle importierten Kurse löschen“ gibt die App mit, was die Rückfrage
-  gezählt hat: die Tage, deren importierter Kurs wegfällt. Sind es inzwischen andere, etwa nach einem Abgleich, schreibt der Core
+- **Bestätigter Umfang:** Beim Ersetzen der Reihe und beim Löschen aller importierten oder aller nachgeladenen Kurse gibt die App mit, was die Rückfrage
+  gezählt hat: die Tage, deren Kurs dieser Quelle wegfällt. Sind es inzwischen andere, etwa nach einem Abgleich, schreibt der Core
   nichts, und die App zeigt den neuen Umfang. Geprüft werden nur diese Tage: Ein inzwischen abgeglichener Kurs eines anderen
   Tages wird beim Übernehmen durch den Kurs der Datei ersetzt.
 - **CSV** (`security_prices/csv.rs`): `Datum;Kurs(;Währung)` oder die Historie eines Kursportals (`Close` zählt, nicht `Adj Close`).
@@ -169,7 +169,7 @@ Tageskurse nach, und nur auf Klick (unten).
 - **Kryptowährungen** (`security_prices/coins.rs`): Der Schlüssel `crypto:BTC` gilt gemeinsam für den eigenen Bestand
   (`name:btc`), Wallets (`name:bitcoin`) und Krypto in gemischten Depots; eine Aktie mit gleichem Kürzel hat eine ISIN und damit
   einen anderen Schlüssel. `Vault::security_price_key` ermittelt ihn aus Konto und Position. Die Beobachtungen der Depots bleiben
-  unverändert, verbunden wird erst beim Lesen (`Scope`). Kurse, die unter der ISIN einer Kryptowährung importiert wurden, ziehen
+  unverändert, verbunden wird erst beim Lesen (`Scope`). Kurse, die unter einer der vier bestätigten Krypto-ISINs (BTC, ETH, SOL, XRP) importiert wurden, ziehen
   beim Öffnen und nach einem Abgleich zum Kürzel um; je Tag und Quelle bleibt der neuere (`adopt_isin_prices`). Eine verkaufte
   Position ohne ISIN hat kein Kürzel mehr: Sie wird im eigenen Bestand und sonst an sieben eindeutigen Namen erkannt.
 - **Fehlende Kurse nachladen** (`security_prices/load.rs`, `Vault::load_missing_prices`): holt je Tag ohne gespeicherten Kurs den

@@ -71,6 +71,27 @@ final class CoinPriceHistoryTests: XCTestCase {
         XCTAssertEqual(after.first { $0.date == gone }?.source, "service")
     }
 
+    func testAllLoadedPricesCanBeDeletedAndLoadedAgain() async throws {
+        _ = await model.loadMissingPrices(key: bitcoin)
+        let key = bitcoin, stored = PriceSeries.stored(try await series().prices)
+        let typed = stored[5].date, imported = stored[6].date
+        let result = try await model.vaultOffMain {
+            try $0.setSecurityPrice(key: key, date: typed, priceMicros: 1_000_000, currency: "EUR")
+            _ = try $0.importPriceData(key: key, data: Data("Datum;Kurs;Währung\n\(imported);2,00;EUR\n".utf8), currency: nil, replacing: nil)
+            let days = try $0.loadedPriceDays(key: key)
+            return (days.count, try $0.deleteLoadedPrices(key: key, confirmed: days), try $0.loadedPriceDays(key: key).count)
+        }
+        let (asked, deleted, left) = try XCTUnwrap(result)
+        XCTAssertEqual(asked, stored.count, "days under an imported or typed-in price count")
+        XCTAssertEqual(Int(deleted), asked)
+        XCTAssertEqual(left, 0)
+        let kept = PriceSeries.stored(try await series().prices)
+        XCTAssertEqual(kept.map(\.source), ["manual", "import"])
+        _ = await model.loadMissingPrices(key: bitcoin)
+        let again = PriceSeries.stored(try await series().prices)
+        XCTAssertEqual(again.count, stored.count)
+    }
+
     func testTheSummaryNamesWhatIsStillMissing() {
         func text(_ loaded: UInt32, _ remaining: UInt32, _ without: UInt32, _ error: String? = nil) -> String {
             AppModel.summary(MissingPricesLoad(loaded: loaded, remaining: remaining, withoutPrice: without, error: error))

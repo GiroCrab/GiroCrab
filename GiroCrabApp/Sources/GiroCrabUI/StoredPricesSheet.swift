@@ -20,6 +20,9 @@ struct StoredPricesSheet: View {
     /// The days with an imported price, whatever the search shows; also those a typed-in price covers.
     @State private var importedDays: [String] = []
     @State private var deletingImported = false
+    /// The same for the loaded prices of a coin.
+    @State private var loadedDays: [String] = []
+    @State private var deletingLoaded = false
     @State private var busy = false
     @State private var error: String?
     /// The vault the sheet was opened for: a change never reaches another one.
@@ -41,17 +44,21 @@ struct StoredPricesSheet: View {
                 .textFieldStyle(.roundedBorder)
             list
             if let error { Text(error).appFont(.caption).foregroundStyle(Theme.negative) }
-            HStack {
-                if !importedDays.isEmpty {
-                    Button("Alle importierten Kurse löschen …", role: .destructive) { deletingImported = true }
-                        .disabled(busy || locked)
-                        .confirmationDialog(Self.importedTitle(importedDays.count), isPresented: $deletingImported, titleVisibility: .visible) {
-                            Button("Löschen", role: .destructive) { deleteImported(importedDays) }
-                            Button("Abbrechen", role: .cancel) {}
-                        } message: {
-                            Text(coin ? "Das gilt für alle Bestände dieser Kryptowährung. Nachgeladene und von Hand eingetragene Kurse und Kurse aus dem Depotabruf bleiben. Ein neuer Import kann die gelöschten Kurse zurückbringen."
-                                : "Das gilt für alle Depots mit diesem Wertpapier. Von Hand eingetragene Kurse und Kurse aus dem Depotabruf bleiben. Ein neuer Import kann die gelöschten Kurse zurückbringen.")
+            HStack(alignment: .bottom) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !importedDays.isEmpty {
+                        deleteAllButton("Alle importierten Kurse löschen …", title: Self.importedTitle(importedDays.count), asking: $deletingImported,
+                                        message: coin ? "Das gilt für alle Bestände dieser Kryptowährung. Nachgeladene und von Hand eingetragene Kurse und Kurse aus dem Depotabruf bleiben. Ein neuer Import kann die gelöschten Kurse zurückbringen."
+                                            : "Das gilt für alle Depots mit diesem Wertpapier. Von Hand eingetragene Kurse und Kurse aus dem Depotabruf bleiben. Ein neuer Import kann die gelöschten Kurse zurückbringen.") {
+                            deleteImported(importedDays)
                         }
+                    }
+                    if !loadedDays.isEmpty {
+                        deleteAllButton("Alle nachgeladenen Kurse löschen …", title: Self.loadedTitle(loadedDays.count), asking: $deletingLoaded,
+                                        message: "Das gilt für alle Bestände dieser Kryptowährung. Importierte und von Hand eingetragene Kurse und Kurse aus dem Depotabruf bleiben. „Fehlende Kurse nachladen“ kann die gelöschten Kurse wieder holen.") {
+                            deleteLoaded(loadedDays)
+                        }
+                    }
                 }
                 Spacer()
                 Button("Fertig") { dismiss() }.keyboardShortcut(editing == nil ? .defaultAction : nil).disabled(busy)
@@ -74,11 +81,24 @@ struct StoredPricesSheet: View {
             editing = nil
             deleting = nil
             deletingImported = false
+            deletingLoaded = false
         }
         .task {
             pin = model.pinVault()
             await reload()
         }
+    }
+
+    private func deleteAllButton(_ label: LocalizedStringKey, title: String, asking: Binding<Bool>, message: LocalizedStringKey,
+                                 delete: @escaping () -> Void) -> some View {
+        Button(label, role: .destructive) { asking.wrappedValue = true }
+            .disabled(busy || locked)
+            .confirmationDialog(title, isPresented: asking, titleVisibility: .visible) {
+                Button("Löschen", role: .destructive, action: delete)
+                Button("Abbrechen", role: .cancel) {}
+            } message: {
+                Text(message)
+            }
     }
 
     @ViewBuilder
@@ -146,10 +166,12 @@ struct StoredPricesSheet: View {
         let key = key
         do {
             let loaded = try await pin.run {
-                (prices: PriceSeries.stored(try $0.securityPriceSeries(key: key)), imported: try $0.importedPriceDays(key: key))
+                (prices: PriceSeries.stored(try $0.securityPriceSeries(key: key)), imported: try $0.importedPriceDays(key: key),
+                 loaded: try $0.loadedPriceDays(key: key))
             }
             prices = loaded.prices.reversed()
             importedDays = loaded.imported
+            loadedDays = loaded.loaded
         } catch {
             prices = prices ?? []
             self.error = describe(error)
@@ -172,10 +194,20 @@ struct StoredPricesSheet: View {
             : String(localized: "Die importierten Kurse von \(days.formatted()) Tagen löschen?")
     }
 
+    private static func loadedTitle(_ days: Int) -> String {
+        days == 1 ? String(localized: "Den nachgeladenen Kurs von 1 Tag löschen?")
+            : String(localized: "Die nachgeladenen Kurse von \(days.formatted()) Tagen löschen?")
+    }
+
     /// `confirmed`: the days the question counted. The core deletes nothing if they are others by now.
     private func deleteImported(_ confirmed: [String]) {
         let key = key
         change { _ = try $0.deleteImportedPrices(key: key, confirmed: confirmed) }
+    }
+
+    private func deleteLoaded(_ confirmed: [String]) {
+        let key = key
+        change { _ = try $0.deleteLoadedPrices(key: key, confirmed: confirmed) }
     }
 
     private func change(_ work: @escaping @Sendable (Vault) throws -> Void) {

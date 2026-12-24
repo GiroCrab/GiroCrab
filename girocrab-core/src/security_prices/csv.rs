@@ -479,12 +479,17 @@ pub(super) struct Stored {
     units_date: String,
 }
 
-pub(super) fn stored_imports(conn: &Connection, key: &str) -> CoreResult<BTreeMap<String, Stored>> {
+/// The prices of `key` one source has stored, by day.
+pub(super) fn stored_from(
+    conn: &Connection,
+    key: &str,
+    source: &str,
+) -> CoreResult<BTreeMap<String, Stored>> {
     let mut q = conn.prepare(
         "SELECT date, price_micros, currency, units_date FROM security_prices
          WHERE key = ?1 AND source = ?2 AND price_micros > 0",
     )?;
-    let rows = q.query_map([key, IMPORT], |r| {
+    let rows = q.query_map([key, source], |r| {
         let price = Stored {
             micros: r.get(1)?,
             currency: r.get(2)?,
@@ -519,7 +524,7 @@ fn plan(conn: &Connection, key: &str, rows: Vec<Row>, units_date: &str) -> CoreR
             out.duplicates += 1;
         }
     }
-    let stored = stored_imports(conn, key)?;
+    let stored = stored_from(conn, key, IMPORT)?;
     out.other_units = other_units(&stored, &file);
     out.missing = stored
         .keys()

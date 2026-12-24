@@ -490,3 +490,169 @@ async fn a_network_problem_keeps_what_was_loaded_and_a_second_run_goes_on() {
     let r = v.load_from(&source, BTC, "BTC").await.unwrap();
     assert_eq!((r.loaded, r.remaining), (286, 0));
 }
+
+/// Stores a price as another device or an older version would have.
+fn row(v: &Vault, key: &str, day: &str, micros: i64, source: &str, ms: i64) {
+    sql(
+        v,
+        &format!(
+            "INSERT INTO security_prices VALUES ('{key}', '{day}', {micros}, 'EUR', '{source}', '', {ms})"
+        ),
+    );
+}
+
+/// Every stored row, deleted prices too.
+fn rows(v: &Vault) -> Vec<String> {
+    let db = v.db().unwrap();
+    let mut q = db
+        .prepare(
+            "SELECT concat_ws('|', key, date, price_micros, currency, source, units_date, imported_ms)
+             FROM security_prices ORDER BY 1",
+        )
+        .unwrap();
+    let all = q.query_map([], |r| r.get(0)).unwrap();
+    all.map(Result::unwrap).collect()
+}
+
+#[test]
+fn deleting_all_prices_of_one_source_leaves_the_others() {
+    let days = |list: &[&str]| -> Vec<String> { list.iter().map(|d| d.to_string()).collect() };
+    let sources = |v: &Vault| -> Vec<String> { series(v, BTC).into_iter().map(|p| p.2).collect() };
+
+    // only loaded ones
+    let (_a, v) = vault("coin-delete-loaded");
+    row(&v, BTC, "2026-01-02", 1_000_000, "service", 1);
+    row(&v, BTC, "2026-01-03", 1_000_000, "service", 1);
+    assert!(v.imported_price_days(BTC.into()).unwrap().is_empty());
+    let confirmed = v.loaded_price_days(BTC.into()).unwrap();
+    assert_eq!(confirmed, ["2026-01-02", "2026-01-03"]);
+    // another day than the user was asked about: nothing is deleted
+    row(&v, BTC, "2026-01-04", 1_000_000, "service", 1);
+    let before = rows(&v);
+    assert!(v.delete_loaded_prices(BTC.into(), confirmed).is_err());
+    assert_eq!(rows(&v), before);
+    let confirmed = v.loaded_price_days(BTC.into()).unwrap();
+    assert_eq!(v.delete_loaded_prices(BTC.into(), confirmed).unwrap(), 3);
+    assert!(series(&v, BTC).is_empty());
+
+    // only imported ones
+    let (_b, v) = vault("coin-delete-imported");
+    row(&v, BTC, "2026-01-02", 1_000_000, "import", 1);
+    assert!(v.loaded_price_days(BTC.into()).unwrap().is_empty());
+    assert!(
+        v.delete_loaded_prices(BTC.into(), days(&["2026-01-02"]))
+            .is_err()
+    );
+    assert_eq!(sources(&v), ["import"]);
+
+    // both, on one day also a typed-in price over a loaded one; another coin has its own
+    let (_c, v) = vault("coin-delete-both");
+    row(&v, BTC, "2026-01-02", 1_000_000, "service", 1);
+    row(&v, BTC, "2026-01-03", 1_000_000, "service", 1);
+    row(&v, BTC, "2026-01-03", 2_000_000, "import", 1);
+    row(&v, BTC, "2026-01-04", 1_000_000, "service", 1);
+    row(&v, BTC, "2026-01-04", 3_000_000, "manual", 1);
+    row(&v, "crypto:ETH", "2026-01-02", 1_000_000, "service", 1);
+    let confirmed = v.loaded_price_days(BTC.into()).unwrap();
+    assert_eq!(confirmed.len(), 3, "covered days count");
+    assert_eq!(v.delete_loaded_prices(BTC.into(), confirmed).unwrap(), 3);
+    assert_eq!(sources(&v), ["import", "manual"]);
+    assert_eq!(series(&v, "crypto:ETH").len(), 1);
+    // the other way round
+    row(&v, BTC, "2026-01-05", 1_000_000, "service", 1);
+    let imported = v.imported_price_days(BTC.into()).unwrap();
+    assert_eq!(v.delete_imported_prices(BTC.into(), imported).unwrap(), 1);
+    assert_eq!(sources(&v), ["manual", "service"]);
+}
+
+#[test]
+fn moving_prices_to_the_ticker_loses_nothing_and_happens_once() {
+    let (dir, v) = vault("coin-adopt-all");
+    let path = dir.join("a.db").to_string_lossy().to_string();
+    let open = || Vault::open(path.clone(), vec![9; 32]).unwrap();
+    let all = [
+        (BTC_ISIN, "BTC"),
+        ("XF000ETH0019", "ETH"),
+        ("XF000SOL0012", "SOL"),
+        ("XF000XRP0018", "XRP"),
+    ];
+    for (isin, _) in all {
+        row(&v, isin, "2026-01-02", 1_000_000, "import", 5);
+        row(&v, isin, "2026-01-02", 2_000_000, "manual", 6);
+        row(&v, isin, "2026-01-03", 0, "import", 7);
+    }
+    // a price of the same day and source under the ticker: the newer one stays, also a deletion
+    row(&v, BTC, "2026-01-03", 9_000_000, "import", 3);
+    row(&v, "crypto:ETH", "2026-01-02", 0, "import", 8);
+    // a security and a coin nobody has confirmed keep their key
+    row(&v, "DE0007164600", "2026-01-02", 1_000_000, "import", 5);
+    row(&v, "XF000ADA0018", "2026-01-02", 1_000_000, "import", 5);
+    drop(v);
+
+    let v = open();
+    let mut expected = vec![
+        "DE0007164600|2026-01-02|1000000|EUR|import||5".to_string(),
+        "XF000ADA0018|2026-01-02|1000000|EUR|import||5".into(),
+    ];
+    for (_, t) in all {
+        expected.push(match t {
+            "ETH" => "crypto:ETH|2026-01-02|0|EUR|import||8".into(),
+            _ => format!("crypto:{t}|2026-01-02|1000000|EUR|import||5"),
+        });
+        expected.push(format!("crypto:{t}|2026-01-02|2000000|EUR|manual||6"));
+        expected.push(format!("crypto:{t}|2026-01-03|0|EUR|import||7"));
+    }
+    expected.sort();
+    assert_eq!(rows(&v), expected);
+    drop(v);
+    for _ in 0..2 {
+        assert_eq!(rows(&open()), expected, "opening again changes nothing");
+    }
+}
+
+#[test]
+fn a_failed_move_keeps_every_price_and_is_made_up_for_at_the_next_opening() {
+    let (dir, v) = vault("coin-adopt-fails");
+    let path = dir.join("a.db").to_string_lossy().to_string();
+    row(&v, BTC_ISIN, "2026-01-02", 1_000_000, "import", 5);
+    row(&v, "XF000SOL0012", "2026-01-02", 2_000_000, "import", 5);
+    // the first coin moves, the third one fails
+    sql(
+        &v,
+        "CREATE TRIGGER broken BEFORE INSERT ON security_prices WHEN NEW.key = 'crypto:SOL'
+         BEGIN SELECT RAISE(ABORT, 'broken'); END",
+    );
+    let before = rows(&v);
+    assert!(super::coins::adopt_isin_prices(&v.db().unwrap()).is_err());
+    assert_eq!(rows(&v), before, "all or nothing");
+    // nothing is left open: other changes are written
+    v.set_security_price(BTC.into(), "2026-01-05".into(), 1, "EUR".into())
+        .unwrap();
+    // opening removes what broke it and moves the rest
+    drop(v);
+    let v = Vault::open(path, vec![9; 32]).unwrap();
+    assert_eq!(series(&v, BTC).len(), 2);
+    assert_eq!(series(&v, "crypto:SOL").len(), 1);
+    assert_eq!(rows(&v).len(), 3);
+}
+
+/// Asks the real price source for a few days. Run by hand: `cargo test … -- --ignored real_source`.
+#[tokio::test]
+#[ignore = "needs the network"]
+async fn real_source_answers_for_a_few_days() {
+    let (_d, v) = vault("coin-real");
+    // all but three of the last 365 days are known
+    for days in 1..=365 {
+        if ![3, 40, 200].contains(&days) {
+            row(&v, BTC, &ago(days), 1_000_000, "import", 1);
+        }
+    }
+    let r = v.load_missing_prices(BTC.into()).await.unwrap();
+    assert_eq!((r.loaded, r.remaining, r.without_price), (3, 0, 0), "{r:?}");
+    let loaded: Vec<_> = series(&v, BTC)
+        .into_iter()
+        .filter(|p| p.2 == "service")
+        .collect();
+    assert!(loaded.iter().all(|p| p.1 > 1_000_000_000), "{loaded:?}");
+    println!("{loaded:?}");
+}

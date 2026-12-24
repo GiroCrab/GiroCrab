@@ -3,8 +3,8 @@
 
 use rusqlite::{Connection, params};
 
-use super::csv::{changed_meanwhile, checked_key, is_currency, stored_imports};
-use super::{IMPORT, MANUAL, PriceCoverage, lookup_key};
+use super::csv::{changed_meanwhile, checked_key, is_currency, stored_from};
+use super::{IMPORT, MANUAL, PriceCoverage, SERVICE, lookup_key};
 use crate::dates::{iso, now_ms, parse_iso, today};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
@@ -84,8 +84,12 @@ impl Vault {
 
     /// Those days, oldest first: what [`Self::delete_imported_prices`] takes as confirmed.
     pub fn imported_price_days(&self, key: String) -> CoreResult<Vec<String>> {
-        let stored = stored_imports(&*self.db()?, &lookup_key(&key))?;
-        Ok(stored.into_keys().collect())
+        self.days_from(&key, IMPORT)
+    }
+
+    /// The days of a coin with a loaded price, like [`Self::imported_price_days`].
+    pub fn loaded_price_days(&self, key: String) -> CoreResult<Vec<String>> {
+        self.days_from(&key, SERVICE)
     }
 
     /// Deletes every imported price of `key`, all or nothing, and returns how many days that were.
@@ -93,16 +97,33 @@ impl Vault {
     /// `confirmed` are the days the user was asked about (`imported_price_days`): if they are others
     /// by now, nothing is deleted.
     pub fn delete_imported_prices(&self, key: String, confirmed: Vec<String>) -> CoreResult<u32> {
-        let key = checked_key(&key)?;
+        self.delete_from(&key, IMPORT, &confirmed)
+    }
+
+    /// Deletes every loaded price of a coin, on the same terms as [`Self::delete_imported_prices`];
+    /// `load_missing_prices` brings the days back.
+    pub fn delete_loaded_prices(&self, key: String, confirmed: Vec<String>) -> CoreResult<u32> {
+        self.delete_from(&key, SERVICE, &confirmed)
+    }
+}
+
+impl Vault {
+    fn days_from(&self, key: &str, source: &str) -> CoreResult<Vec<String>> {
+        let stored = stored_from(&*self.db()?, &lookup_key(key), source)?;
+        Ok(stored.into_keys().collect())
+    }
+
+    fn delete_from(&self, key: &str, source: &str, confirmed: &[String]) -> CoreResult<u32> {
+        let key = checked_key(key)?;
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        if !stored_imports(&tx, &key)?.keys().eq(&confirmed) {
+        if !stored_from(&tx, &key, source)?.keys().eq(confirmed) {
             return Err(changed_meanwhile());
         }
         tx.execute(
             "UPDATE security_prices SET price_micros = 0, imported_ms = MAX(?3, imported_ms + 1)
              WHERE key = ?1 AND source = ?2 AND price_micros > 0",
-            params![key, IMPORT, now_ms()],
+            params![key, source, now_ms()],
         )?;
         tx.commit()?;
         Ok(u32::try_from(confirmed.len()).unwrap_or(u32::MAX))
