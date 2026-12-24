@@ -1712,6 +1712,8 @@ public final class AppModel {
     /// template that the first test of the run seeds. A copy is as separate as a vault of its own.
     nonisolated private static func openSeededDemoVault(at url: URL, key: Data, language: String) throws -> Vault {
         if runningUnitTests {
+            // the template's name promises this language, whatever the core spoke before
+            GiroCrabCore.setLanguage(code: language)
             try FileManager.default.copyItem(at: demoVaultTemplate(key: key, language: language), to: url)
             return try Vault.open(path: url.path, key: key)
         }
@@ -1721,24 +1723,27 @@ public final class AppModel {
     }
 
     /// Shared by the processes of one `swift test --parallel` run, which have the same parent. The
-    /// demo counts its dates from today and has its texts in the core's language. The name ends in
-    /// a process id: `sweptStaleTestVaults` removes the file after the run.
+    /// demo counts its dates from today and has its texts in the core's language. Under Xcode the
+    /// parent outlives a run and can serve several checkouts: the name also carries the build time
+    /// of the test binary, so no other build's demo data or schema is reused. It ends in the
+    /// parent's process id: `sweptStaleTestVaults` removes the file once that process is gone.
     nonisolated private static func demoVaultTemplate(key: Data, language: String) throws -> URL {
         let day = Date().formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
-        let template = tempVaultURL("GiroCrab-Demo-Template-\(language)-\(day)", unitTests: true, pid: getppid())
-        func modified(_ url: URL?) -> Date? {
-            url.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date }
-        }
-        // Under Xcode the parent outlives a run: a template older than this build may miss its changes.
-        if let seeded = modified(template), let built = modified(Bundle(for: AppModel.self).executableURL), seeded > built {
-            return template
-        }
+        guard let binary = Bundle(for: AppModel.self).executableURL,
+              let built = try FileManager.default.attributesOfItem(atPath: binary.path)[.modificationDate] as? Date
+        else { throw CocoaError(.fileReadUnknown) }
+        let build = Int(built.timeIntervalSince1970 * 1000)
+        let template = tempVaultURL("GiroCrab-Demo-Template-\(language)-\(day)-\(build)", unitTests: true, pid: getppid())
+        if FileManager.default.fileExists(atPath: template.path) { return template }
         let draft = tempVaultURL("GiroCrab-Demo-Draft-\(UUID().uuidString)", unitTests: true)
         try autoreleasepool {
             _ = try Vault.open(path: draft.path, key: key).seedDemoData()
         } // closed: everything is in the one file
-        // Atomic: another process that was faster loses nothing, its copies are its own.
-        guard rename(draft.path, template.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        // The first process wins and its template is never replaced: all copies have the same uuids.
+        if renamex_np(draft.path, template.path, UInt32(RENAME_EXCL)) != 0 {
+            guard errno == EEXIST else { throw CocoaError(.fileWriteUnknown) }
+            try FileManager.default.removeItem(at: draft)
+        }
         return template
     }
 
