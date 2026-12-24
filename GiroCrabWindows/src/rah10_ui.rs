@@ -40,11 +40,18 @@ impl KeyfileError {
     }
 }
 
+/// Start of the core message when the file lacks the bank's public keys. The core points to a
+/// setup dialog that fetches and confirms them; this one has no such step yet.
+const MISSING_BANK_KEYS: &str = "Öffentliche Bankschlüssel fehlen";
+
+const MISSING_BANK_KEYS_TEXT: &str = "Diese Schlüsseldatei enthält die öffentlichen Bankschlüssel nicht. Das Abrufen und Bestätigen der Bankschlüssel gibt es in der Windows-App noch nicht; die Einrichtung ist dafür derzeit nur in der Mac-App möglich.";
+
 /// Core error (already German) as the visible dialog text.
 pub fn core_error_text(core: &str) -> String {
     match core.trim() {
         "" => "Die Schlüsseldatei konnte nicht übernommen werden. Bitte Datei und Passwort prüfen."
             .into(),
+        msg if msg.starts_with(MISSING_BANK_KEYS) => MISSING_BANK_KEYS_TEXT.into(),
         msg => format!("Die Schlüsseldatei konnte nicht übernommen werden: {msg}"),
     }
 }
@@ -96,13 +103,62 @@ fn size_label(len: u64) -> String {
 
 struct Selection {
     generation: u64,
+    /// Counts the picks that reached `select`; only the newest one may store its path.
+    pick: u64,
     path: Option<PathBuf>,
 }
 
-static SELECTION: Mutex<Selection> = Mutex::new(Selection {
-    generation: 0,
-    path: None,
-});
+impl Selection {
+    const fn new() -> Self {
+        Self {
+            generation: 0,
+            pick: 0,
+            path: None,
+        }
+    }
+
+    fn begin_pick(&mut self) -> u64 {
+        self.pick += 1;
+        self.pick
+    }
+
+    /// Stores the outcome of a pick unless a reset or a newer pick overtook it (`None`).
+    fn finish_pick(
+        &mut self,
+        path: &Path,
+        generation: u64,
+        pick: u64,
+        checked: Result<u64, KeyfileError>,
+    ) -> Option<Result<String, KeyfileError>> {
+        if self.generation != generation || self.pick != pick {
+            return None;
+        }
+        Some(match checked {
+            Ok(len) => {
+                self.path = Some(path.to_path_buf());
+                Ok(size_label(len))
+            }
+            Err(e) => {
+                self.path = None;
+                Err(e)
+            }
+        })
+    }
+
+    fn forget(&mut self) {
+        self.generation += 1;
+        self.path = None;
+    }
+
+    /// Forgets the file only while the selection is still the one the caller started with.
+    fn forget_if(&mut self, generation: u64) {
+        if self.generation == generation {
+            self.forget();
+        }
+    }
+}
+
+static SELECTION: Mutex<Selection> = Mutex::new(Selection::new());
 
 pub fn generation() -> u64 {
     SELECTION.lock().unwrap().generation
@@ -110,26 +166,22 @@ pub fn generation() -> u64 {
 
 /// Dialog opened, setup done: forget the file and discard picks still in flight.
 pub fn forget_selection() {
-    let mut s = SELECTION.lock().unwrap();
-    s.generation += 1;
-    s.path = None;
+    SELECTION.lock().unwrap().forget();
 }
 
-/// Checks the picked file and remembers its path. `Ok(None)`: reset happened meanwhile.
+/// Checks the picked file and remembers its path. `Ok(None)`: a reset or a newer pick
+/// overtook this one.
 pub fn select(path: PathBuf, generation: u64) -> Result<Option<String>, String> {
+    let pick = SELECTION.lock().unwrap().begin_pick();
     let checked = read_keyfile(&path).map(|b| b.len() as u64);
-    let mut s = SELECTION.lock().unwrap();
-    if s.generation != generation {
-        return Ok(None);
-    }
-    match checked {
-        Ok(len) => {
-            s.path = Some(path);
-            Ok(Some(size_label(len)))
-        }
-        Err(e) => {
-            s.path = None;
-            drop(s);
+    let outcome = SELECTION
+        .lock()
+        .unwrap()
+        .finish_pick(&path, generation, pick, checked);
+    match outcome {
+        None => Ok(None),
+        Some(Ok(label)) => Ok(Some(label)),
+        Some(Err(e)) => {
             log_failure(&path, e.user_text());
             Err(e.user_text().into())
         }
@@ -141,7 +193,10 @@ pub fn add(vault: &Vault, password: String) -> Result<String, String> {
     if password.is_empty() {
         return Err(KeyfileError::NoPassword.user_text().into());
     }
-    let path = SELECTION.lock().unwrap().path.clone();
+    let (path, generation) = {
+        let s = SELECTION.lock().unwrap();
+        (s.path.clone(), s.generation)
+    };
     let path = path.ok_or_else(|| KeyfileError::NoFile.user_text().to_string())?;
     let bytes = read_keyfile(&path).map_err(|e| {
         log_failure(&path, e.user_text());
@@ -149,7 +204,8 @@ pub fn add(vault: &Vault, password: String) -> Result<String, String> {
     })?;
     match vault.add_rah10_connection(bytes, password, DISPLAY_NAME.into()) {
         Ok(_) => {
-            forget_selection();
+            // A lock/unlock meanwhile may have started a newer selection: leave that one alone.
+            SELECTION.lock().unwrap().forget_if(generation);
             Ok(format!(
                 "{DISPLAY_NAME} (Schlüsseldatei) hinzugefügt. Mit „Jetzt abrufen“ starten Sie den ersten Abruf."
             ))
@@ -168,10 +224,23 @@ fn log_failure(path: &Path, msg: &str) {
         terms.push(name.to_string_lossy().into_owned());
     }
     let line = format!("RAH-10-Einrichtung ({}): {msg}", path.display());
-    eprintln!(
-        "{}",
-        girocrab_core::report_sanitizer::sanitize_report_text(line, terms)
+    // `eprintln!` panics when stderr is closed or redirected to a failing sink, which would
+    // end the worker before it clears the busy state; `diag` writes best-effort.
+    crate::diag::warn(
+        "rah10-setup",
+        &girocrab_core::report_sanitizer::sanitize_report_text(line, terms),
     );
+}
+
+/// Dialog text when the add worker ran into the guard (`cause` from `run_guarded_traced`).
+pub fn guard_error_text(cause: &str, timeout_secs: u64) -> String {
+    if cause.starts_with("timeout") {
+        format!(
+            "Zeitüberschreitung: Das Hinzufügen der Schlüsseldatei kam nach {timeout_secs} Sekunden nicht zurück. Der Vorgang kann im Hintergrund noch abschließen — bitte in der Liste nachsehen, ob der Zugang angelegt wurde, bevor du es erneut versuchst."
+        )
+    } else {
+        "Interner Fehler beim Hinzufügen der Schlüsseldatei. Bitte in der Liste nachsehen, ob der Zugang angelegt wurde, und den Fehler über „Problem melden“ schicken.".into()
+    }
 }
 
 /// Native file dialog (Windows). Elsewhere (development builds) `GIROCRAB_RAH10_KEYFILE`.
@@ -267,5 +336,93 @@ mod tests {
         let msg =
             core_error_text("Die Schlüsseldatei enthält keinen unterstützten Commerzbank-Zugang.");
         assert!(msg.ends_with("keinen unterstützten Commerzbank-Zugang."));
+    }
+
+    fn pick(sel: &mut Selection, name: &str, len: u64) -> Option<Result<String, KeyfileError>> {
+        let generation = sel.generation;
+        let n = sel.begin_pick();
+        sel.finish_pick(Path::new(name), generation, n, Ok(len))
+    }
+
+    #[test]
+    fn an_older_pick_finishing_late_does_not_replace_the_newer_one() {
+        let mut sel = Selection::new();
+        let generation = sel.generation;
+        let first = sel.begin_pick();
+        let second = sel.begin_pick();
+        // the newer pick reads fast and finishes first
+        assert!(
+            sel.finish_pick(Path::new("zwei.key"), generation, second, Ok(2048))
+                .is_some()
+        );
+        // the slow read of the older pick must neither store its path nor report a label
+        assert!(
+            sel.finish_pick(Path::new("eins.key"), generation, first, Ok(1024))
+                .is_none()
+        );
+        assert_eq!(sel.path.as_deref(), Some(Path::new("zwei.key")));
+    }
+
+    #[test]
+    fn a_failing_older_pick_does_not_clear_the_newer_selection() {
+        let mut sel = Selection::new();
+        let generation = sel.generation;
+        let first = sel.begin_pick();
+        pick(&mut sel, "neu.key", 2048).unwrap().unwrap();
+        assert!(
+            sel.finish_pick(
+                Path::new("alt.key"),
+                generation,
+                first,
+                Err(KeyfileError::Unreadable)
+            )
+            .is_none()
+        );
+        assert_eq!(sel.path.as_deref(), Some(Path::new("neu.key")));
+    }
+
+    #[test]
+    fn a_pick_started_before_a_reset_is_dropped() {
+        let mut sel = Selection::new();
+        let generation = sel.generation;
+        let n = sel.begin_pick();
+        sel.forget();
+        assert!(
+            sel.finish_pick(Path::new("alt.key"), generation, n, Ok(1024))
+                .is_none()
+        );
+        assert_eq!(sel.path, None);
+    }
+
+    #[test]
+    fn finishing_an_add_keeps_a_selection_made_after_a_lock() {
+        let mut sel = Selection::new();
+        pick(&mut sel, "a.key", 1024).unwrap().unwrap();
+        let add_generation = sel.generation;
+        // lock and unlock while the add runs, then the user picks file B in the new dialog
+        sel.forget();
+        pick(&mut sel, "b.key", 1024).unwrap().unwrap();
+        sel.forget_if(add_generation);
+        assert_eq!(sel.path.as_deref(), Some(Path::new("b.key")));
+        // an add that still owns the selection does clear it
+        let own = sel.generation;
+        sel.forget_if(own);
+        assert_eq!(sel.path, None);
+    }
+
+    #[test]
+    fn missing_bank_keys_get_an_honest_text_without_the_setup_dialog() {
+        let core = "Öffentliche Bankschlüssel fehlen. Bitte im Einrichtungsdialog die Bankschlüssel abrufen und ihre Prüfwerte unabhängig mit der Commerzbank-Quelle vergleichen.";
+        let text = core_error_text(core);
+        assert!(text.contains("Windows-App noch nicht"));
+        assert!(!text.contains("Einrichtungsdialog"));
+    }
+
+    #[test]
+    fn guard_texts_name_the_key_file_not_a_bank() {
+        let timeout = guard_error_text("timeout still_running=true", 30);
+        assert!(timeout.contains("Schlüsseldatei") && timeout.contains("30 Sekunden"));
+        let panic = guard_error_text("panic", 30);
+        assert!(panic.contains("Schlüsseldatei") && !panic.contains("Bank"));
     }
 }

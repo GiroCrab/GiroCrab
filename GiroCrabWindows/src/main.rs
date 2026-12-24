@@ -3074,15 +3074,21 @@ fn main() -> Result<(), slint::PlatformError> {
                     return;
                 };
                 let result = rah10_ui::select(path, generation);
-                let _ = weak.upgrade_in_event_loop(move |win| match result {
-                    Ok(Some(label)) => {
-                        win.set_rah10_file_label(label.into());
-                        win.set_add_status("".into());
+                let _ = weak.upgrade_in_event_loop(move |win| {
+                    // The dialog was reset after `select` checked: do not bring the old file back.
+                    if rah10_ui::generation() != generation {
+                        return;
                     }
-                    Ok(None) => {}
-                    Err(e) => {
-                        win.set_rah10_file_label("".into());
-                        win.set_add_status(e.into());
+                    match result {
+                        Ok(Some(label)) => {
+                            win.set_rah10_file_label(label.into());
+                            win.set_add_status("".into());
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            win.set_rah10_file_label("".into());
+                            win.set_add_status(e.into());
+                        }
                     }
                 });
             });
@@ -3102,9 +3108,23 @@ fn main() -> Result<(), slint::PlatformError> {
             win.set_add_status("Schlüsseldatei wird geprüft …".into());
             let weak = win.as_weak();
             let password = password.to_string();
+            let generation = ADD_GENERATION.load(Ordering::SeqCst);
+            let worker_vault = v.clone();
             std::thread::spawn(move || {
-                let result = rah10_ui::add(&v, password);
+                let (result, cause) = run_guarded_traced(ADD_BANK_TIMEOUT, move || {
+                    rah10_ui::add(&worker_vault, password)
+                });
+                let result = match (result, cause) {
+                    (Err(_), Some(cause)) => Err(rah10_ui::guard_error_text(
+                        cause,
+                        ADD_BANK_TIMEOUT.as_secs(),
+                    )),
+                    (result, _) => result,
+                };
                 let _ = weak.upgrade_in_event_loop(move |win| {
+                    if ADD_GENERATION.load(Ordering::SeqCst) != generation {
+                        return; // locked meanwhile: stale completion
+                    }
                     win.set_add_busy(false);
                     match result {
                         Ok(msg) => {
