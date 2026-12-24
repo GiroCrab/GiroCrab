@@ -147,7 +147,9 @@ fun CollectionSheet(
     // Edited lines and the due date are kept in ViewModel memory (not saved state): a failed
     // submission or a recreated composition returns to the user's entries instead of mandate
     // defaults, while the payment data never enters the plaintext process-death bundle (1312).
-    val editedLines = if (uncertain) emptyList() else state.collectionLines ?: sourceLines
+    // Guard against lines left over from another account before building against this one.
+    val validIds = sourceLines.map { it.mandateId }.toSet()
+    val editedLines = if (uncertain) emptyList() else state.collectionLines?.filter { it.mandateId in validIds } ?: sourceLines
     val due = state.collectionDraftDue
         ?: state.collectionDue?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         ?: today.plusDays(5)
@@ -171,12 +173,13 @@ fun CollectionSheet(
     val busy = state.collectionBusy || state.saving || state.transferBusy || state.debitProgress != null
     val masked = state.privacyMode
     val own = state.vaultState == VaultState.Own && !state.demoActive
-    val canBuild = own && account != null && !uncertain && !due.isBefore(today) && !busy && files.isEmpty() &&
+    val canBuild = own && account?.id.toLongOrNull() != null && !uncertain && !due.isBefore(today) && !busy &&
+        files.isEmpty() &&
         !state.creditorId.isNullOrBlank() &&
         creditorText.trim() == state.creditorId.orEmpty() &&
         includedCount > 0 && invalidCount == 0
-    val canSubmit = own && files.isNotEmpty() && !busy && !(hasB2b && !b2bConfirmed)
-    val canMark = own && files.isNotEmpty() && !busy
+    val canSubmit = own && !uncertain && files.isNotEmpty() && !busy && !(hasB2b && !b2bConfirmed)
+    val canMark = own && !uncertain && files.isNotEmpty() && !busy
 
     // Ignoring onDismissRequest while busy does not keep a ModalBottomSheet visible: it would
     // still animate to Hidden while collectionOpen stays true, and the remembered sheet state
@@ -215,7 +218,7 @@ fun CollectionSheet(
                 Column {
                     OutlinedButton(
                         onClick = { accountOpen = true },
-                        enabled = own && !busy,
+                        enabled = own && !busy && files.isEmpty(),
                     ) {
                         Text(
                             account?.let { if (masked) "••••••" else "${it.name} · ${it.bankName}" }
@@ -441,10 +444,33 @@ fun CollectionSheet(
                 }
                 }
             } else {
+                if (uncertain) {
+                    item {
+                        Text(
+                            "Der vorige Einzug dieses Kontos ist beim Abgleich mit der Bank noch " +
+                                "ungeklärt. Bitte im Online-Banking prüfen, ob er angenommen wurde — " +
+                                "erst danach lassen sich die Dateien weiter bearbeiten oder einreichen.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        ) {
+                            TextButton(onClick = onDismiss, enabled = !busy) { Text("Schließen") }
+                            OutlinedButton(
+                                onClick = onAcknowledgeUnknown,
+                                enabled = !busy && !masked,
+                            ) { Text("Im Online-Banking geprüft") }
+                        }
+                    }
+                }
                 item { Text("Dateien", style = MaterialTheme.typography.titleMedium) }
                 items(files) { file ->
                     Card(
-                        Modifier.fillMaxWidth().clickable(enabled = !busy && !masked) { onExportFile(file) },
+                        Modifier.fillMaxWidth().clickable(enabled = !busy && !masked && !uncertain) { onExportFile(file) },
                     ) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(
@@ -460,7 +486,7 @@ fun CollectionSheet(
                                 )
                                 TextButton(
                                     onClick = { onExportFile(file) },
-                                    enabled = !busy && !masked,
+                                    enabled = !busy && !masked && !uncertain,
                                 ) { Text("Speichern") }
                             }
                             Text(
@@ -476,7 +502,7 @@ fun CollectionSheet(
                 item {
                     TextButton(
                         onClick = onClearFiles,
-                        enabled = !busy,
+                        enabled = !busy && !uncertain,
                     ) { Text("Zeilen bearbeiten") }
                 }
                 if (own) {
@@ -492,7 +518,11 @@ fun CollectionSheet(
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Switch(checked = b2bConfirmed, onCheckedChange = { b2bConfirmed = it }, enabled = !busy)
+                                Switch(
+                                    checked = b2bConfirmed,
+                                    onCheckedChange = { b2bConfirmed = it },
+                                    enabled = !busy && !uncertain,
+                                )
                             }
                         }
                     }
@@ -502,7 +532,7 @@ fun CollectionSheet(
                             onValueChange = { pin = it },
                             label = { Text("Banking-PIN") },
                             singleLine = true,
-                            enabled = !busy,
+                            enabled = !busy && !uncertain,
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             supportingText = { Text("Leer lassen, wenn die PIN im Tresor gespeichert ist") },

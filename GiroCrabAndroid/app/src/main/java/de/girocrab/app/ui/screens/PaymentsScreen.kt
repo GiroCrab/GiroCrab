@@ -84,6 +84,7 @@ import de.girocrab.app.model.StandingOrder
 import de.girocrab.app.model.noNextRunNote
 import de.girocrab.app.model.StandingOrderRun
 import de.girocrab.app.security.TransferTemplate
+import de.girocrab.app.model.TransferDoneKind
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -586,14 +587,11 @@ fun PaymentsScreen(
     var pasteRevision by remember { mutableStateOf(0) }
     val masked = state.privacyMode
 
-    LaunchedEffect(state.transferDoneSeq, state.transferDone, state.transferDoneIsStanding) {
-        val done = state.transferDone ?: return@LaunchedEffect
+    LaunchedEffect(state.transferDoneSeq, state.transferDone, state.transferDoneKind, state.transferDoneIsStanding) {
         // Only the draft whose own run finished is cleared: a completed single transfer (including
         // the demo's local-only completion) must not discard a retained batch or debit draft.
         if (state.transferDoneIsStanding) retainedStanding = null
-        if (done.startsWith("Überweisung") || done.startsWith("Echtzeitüberweisung") ||
-            done.startsWith("Demo-Tresor: Überweisung")
-        ) retained = null
+        if (state.transferDoneKind == TransferDoneKind.SingleSuccess) retained = null
     }
 
     Scaffold(
