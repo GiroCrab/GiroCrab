@@ -7,14 +7,21 @@ struct PriceHistoryRequest: Identifiable {
     let key: String
     let name: String
     var id: String { key }
-    /// Trades are only known by ISIN; matching them by name could show those of another security.
-    var hasTrades: Bool { !key.hasPrefix("name:") }
+    /// Trades and imported prices are only known by ISIN; matching them by name could show those of another security.
+    var isin: String? { key.hasPrefix("name:") ? nil : key }
 
     /// nil for the cash of a depot: it has no price.
     init?(position: ValuePosition) {
         guard position.position != "cash" else { return nil }
         key = position.position
         name = position.name
+    }
+
+    /// Every security of a depot, also one without a known price; nil for cash and for things the user named (Sachwerte).
+    init?(position p: DepotPosition) {
+        guard !p.isOwnItem, let key = holdingPositionKey(isin: p.holding.isin, name: p.holding.name), key != "cash" else { return nil }
+        self.key = key
+        name = p.displayName
     }
 }
 
@@ -30,7 +37,8 @@ struct PriceHistorySheet: View {
     private enum Load {
         case loading
         case failed(String)
-        case loaded(PriceSeries)
+        /// `imported`: nil without an ISIN
+        case loaded(PriceSeries, imported: PriceCoverage?)
     }
 
     @Environment(AppModel.self) private var model
@@ -43,11 +51,15 @@ struct PriceHistorySheet: View {
     @State private var hover = PriceChartHover()
     /// Directions (`SecurityTradeMark.buy`) hidden by a click on the legend, as long as the sheet is open.
     @State private var hiddenTrades: Set<Bool> = []
+    @State private var importing = false
+    @State private var editingPrices = false
+    /// What the last import did.
+    @State private var imported: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(request.name.isEmpty ? request.key : request.name).sensitive(.labels).appFont(.headline).lineLimit(2)
-            content
+            FittingScrollView { content }
             HStack {
                 Spacer()
                 Button("Fertig") { dismiss() }.keyboardShortcut(.defaultAction)
@@ -57,7 +69,28 @@ struct PriceHistorySheet: View {
         #if os(macOS)
         .frame(width: 640 * textScale)
         #endif
-        .task { await reload() }
+        .atTopOfSheet()
+        .task {
+            await reload()
+            // (developer) `--demo-sheet price-import|stored-prices`: the sheets of this one
+            if model.options.demoSheetName == "price-import" { importing = true }
+            if model.options.demoSheetName == "stored-prices", model.isDemo, let isin = request.isin {
+                _ = try? await model.vaultOffMain { vault in
+                    for p in try vault.securityPriceSeries(key: isin).suffix(12) {
+                        try vault.setSecurityPrice(isin: isin, date: p.date, priceMicros: p.priceMicros, currency: p.currency)
+                    }
+                }
+                editingPrices = true
+            }
+        }
+        .capturableSheet(isPresented: $importing) {
+            if let isin = request.isin {
+                PriceImportSheet(isin: isin, name: request.name) { imported = $0; Task { await reload() } }.environment(model)
+            }
+        }
+        .capturableSheet(isPresented: $editingPrices, onDismiss: { Task { await reload() } }) {
+            if let isin = request.isin { StoredPricesSheet(isin: isin, name: request.name).environment(model) }
+        }
         // the request names a position of this vault: another vault (demo / own) closes the sheet
         .onChange(of: model.vaultRevision) { dismiss() }
         // changed from the keyboard, the pointer still rests on a day of the old chart
@@ -77,7 +110,7 @@ struct PriceHistorySheet: View {
                 Text(message).appFont(.caption2).foregroundStyle(Theme.tertiary).lineLimit(3)
                 Button("Erneut versuchen") { Task { await reload() } }.buttonStyle(.borderless).appFont(.caption)
             }
-        case .loaded(let all):
+        case .loaded(let all, let importedPrices):
             let currencies = all.currencies
             let (from, to) = model.depotPeriodRange
             let shown = all.cut(from: from, to: to)
@@ -86,11 +119,11 @@ struct PriceHistorySheet: View {
                 chart(drawn, older: older, period: (from, to), currency: currency, currencies: currencies)
             }
             if all.prices.isEmpty {
-                note("Für diese Position ist noch kein Kurs bekannt. Werte können vorhanden sein, ohne Stückzahl ergibt sich daraus aber kein Kurs. Ein Kurs entsteht, sobald ein Abruf Wert und Stückzahl liefert.")
+                note(request.isin == nil
+                    ? "Für diese Position ist noch kein Kurs bekannt. Werte können vorhanden sein, ohne Stückzahl ergibt sich daraus aber kein Kurs. Ein Kurs entsteht, sobald ein Abruf Wert und Stückzahl liefert."
+                    : "Für diese Position ist noch kein Kurs bekannt. Ein Kurs entsteht, sobald ein Abruf Wert und Stückzahl liefert, oder durch einen Import.")
             }
-            if !request.hasTrades {
-                note("Käufe und Verkäufe werden nur bei Wertpapieren mit ISIN angezeigt.")
-            }
+            priceData(all, importedPrices)
         }
     }
 
@@ -116,6 +149,37 @@ struct PriceHistorySheet: View {
         }
         olderTrades(older)
         note("Kurs je Stück, nicht der Wert der Position. Ist länger als eine Woche kein Kurs bekannt, ist die Linie unterbrochen.")
+    }
+
+    /// Where the prices come from and how the user adds or corrects them.
+    @ViewBuilder
+    private func priceData(_ all: PriceSeries, _ importedPrices: PriceCoverage?) -> some View {
+        if request.isin == nil {
+            note("Diese Position hat keine ISIN. Käufe und Verkäufe werden deshalb nicht angezeigt, und Kurse lassen sich nicht importieren.")
+        } else {
+            Divider()
+            let stored = PriceSeries.stored(all.prices)
+            if let summary = importedPrices.flatMap(PriceSeries.importSummary) {
+                Text(verbatim: summary).sensitive(.amounts).appFont(.caption).foregroundStyle(Theme.secondary)
+            }
+            // side by side where the width allows
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { priceButtons(stored: stored.count) }
+                VStack(alignment: .leading, spacing: 8) { priceButtons(stored: stored.count) }
+            }
+            if let imported { Text(verbatim: imported).appFont(.caption).foregroundStyle(Theme.secondary) }
+        }
+    }
+
+    @ViewBuilder
+    private func priceButtons(stored: Int) -> some View {
+        Button("Kurse importieren …", systemImage: "square.and.arrow.down") { importing = true }
+        if stored > 0 {
+            Button("Gespeicherte Kurse (\(stored.formatted())) …", systemImage: "list.bullet") {
+                imported = nil // may not hold any more after a correction
+                editingPrices = true
+            }
+        }
     }
 
     /// Only with prices in several currencies: they never share an axis.
@@ -186,14 +250,15 @@ struct PriceHistorySheet: View {
     }
 
     private func reload() async {
-        let key = request.key
+        let key = request.key, isin = request.isin
         do {
             let loaded = try await model.vaultOffMain {
-                PriceSeries(prices: try $0.securityPriceSeries(key: key), trades: try $0.securityTradeMarks(key: key))
+                (series: PriceSeries(prices: try $0.securityPriceSeries(key: key), trades: try $0.securityTradeMarks(key: key)),
+                 imported: try isin.map($0.importedPriceCoverage))
             }
             // nil: locked or swapped meanwhile
             guard !Task.isCancelled, let loaded else { return }
-            load = .loaded(loaded)
+            load = .loaded(loaded.series, imported: loaded.imported)
         } catch {
             guard !Task.isCancelled else { return }
             load = .failed(describe(error))
@@ -302,6 +367,7 @@ private struct PriceReadout: View {
         switch source {
         case "bank": String(localized: "Abruf")
         case "import": String(localized: "Import")
+        case "manual": String(localized: "Von Hand")
         default: nil
         }
     }
