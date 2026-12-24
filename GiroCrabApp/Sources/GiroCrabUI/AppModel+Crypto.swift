@@ -63,18 +63,24 @@ extension AppModel {
     }
 
     /// "Fehlende Kurse nachladen" in the price history of a coin (`key`: `crypto:BTC`): what it did, in words.
-    /// nil: locked, swapped meanwhile or already running.
-    func loadMissingPrices(key: String) async -> String? {
-        guard let pin = pinVault(), !cryptoStore.loadingPrices else { return nil }
+    /// `before`: where the last run ended (`continueBefore`); returned as `next` for another click.
+    /// nil: cancelled, locked, swapped meanwhile or already running. Cancelling the task ends the load: requests
+    /// under way finish unused, no other starts, and what was stored before stays.
+    func loadMissingPrices(key: String, before: String? = nil) async -> (text: String, next: String?)? {
+        guard !Task.isCancelled, let vault, let pin = pinVault(), !cryptoStore.loadingPrices else { return nil }
         cryptoStore.loadingPrices = true
         defer { if isCurrent(pin) { cryptoStore.loadingPrices = false } }
+        // taken here, so a cancellation before the core gets to start counts too
+        let ticket = vault.priceLoadTicket()
         do {
-            let r = try await pin.runAsync { try await $0.loadMissingPrices(key: key) }
+            let r = try await withTaskCancellationHandler {
+                try await pin.runAsync { try await $0.loadMissingPrices(key: key, before: before, ticket: ticket) }
+            } onCancel: { vault.cancelPriceLoad() }
             cryptoPricesLogged()
-            return isCurrent(pin) ? Self.summary(r) : nil
+            return isCurrent(pin) && !Task.isCancelled ? (Self.summary(r), r.continueBefore) : nil
         } catch {
             cryptoPricesLogged()
-            return isCurrent(pin) ? describe(error) : nil
+            return isCurrent(pin) && !Task.isCancelled ? (describe(error), before) : nil
         }
     }
 
@@ -86,7 +92,7 @@ extension AppModel {
             parts.append(String(localized: "Tage, für die der Kursdienst keinen Euro-Kurs hat: \(r.withoutPrice.formatted())."))
         }
         if let e = r.error { parts.append(String(localized: "Kurse konnten nicht geladen werden: \(e)")) }
-        if r.remaining > 0 { parts.append(String(localized: "Noch offene Tage: \(r.remaining.formatted()). Ein weiterer Klick lädt sie nach.")) }
+        if r.remaining > 0 { parts.append(String(localized: "Noch offene Tage: \(r.remaining.formatted()). Ein weiterer Klick fragt sie ab.")) }
         return parts.joined(separator: " ")
     }
 

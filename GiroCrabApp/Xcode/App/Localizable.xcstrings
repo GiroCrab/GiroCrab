@@ -32847,13 +32847,13 @@
         }
       }
     },
-    "Noch offene Tage: %@. Ein weiterer Klick lädt sie nach." : {
+    "Noch offene Tage: %@. Ein weiterer Klick fragt sie ab." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Days still open: %@. Another click loads them."
+            "value" : "Days still open: %@. Another click asks for them."
           }
         }
       }

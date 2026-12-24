@@ -58,6 +58,10 @@ struct PriceHistorySheet: View {
     @State private var editingPrices = false
     /// What the last import or load did.
     @State private var outcome: String?
+    /// Counts the clicks on „Nachladen“; the load belongs to the sheet and ends with it.
+    @State private var loadRequest = 0
+    /// Where the next click goes on, while days are left.
+    @State private var loadBefore: String?
 
     private var priceKey: String? {
         if case .loaded(_, let key, _) = load { key } else { nil }
@@ -92,12 +96,16 @@ struct PriceHistorySheet: View {
                 editingPrices = true
             }
         }
+        // closing the sheet cancels it: what was loaded so far stays
+        .task(id: loadRequest) {
+            if loadRequest > 0, let key = priceKey { await loadMissing(key) }
+        }
         .capturableSheet(isPresented: $importing) {
             if let key = priceKey {
                 PriceImportSheet(key: key, name: request.name) { outcome = $0; Task { await reload() } }.environment(model)
             }
         }
-        .capturableSheet(isPresented: $editingPrices, onDismiss: { Task { await reload() } }) {
+        .capturableSheet(isPresented: $editingPrices, onDismiss: { loadBefore = nil; Task { await reload() } }) {
             if let key = priceKey { StoredPricesSheet(key: key, name: request.name).environment(model) }
         }
         // the request names a position of this vault: another vault (demo / own) closes the sheet
@@ -189,7 +197,7 @@ struct PriceHistorySheet: View {
     private func priceButtons(key: String?, stored: Int) -> some View {
         if let key, PriceSeries.isCoin(key) {
             HStack(spacing: 6) {
-                Button("Fehlende Kurse nachladen", systemImage: "arrow.down.circle") { Task { await loadMissing(key) } }
+                Button("Fehlende Kurse nachladen", systemImage: "arrow.down.circle") { loadRequest += 1 }
                     .disabled(model.cryptoStore.loadingPrices)
                 if model.cryptoStore.loadingPrices { ProgressView().controlSize(.small) }
             }
@@ -272,7 +280,8 @@ struct PriceHistorySheet: View {
 
     private func loadMissing(_ key: String) async {
         outcome = nil
-        outcome = await model.loadMissingPrices(key: key)
+        guard let done = await model.loadMissingPrices(key: key, before: loadBefore) else { return }
+        (outcome, loadBefore) = done
         await reload()
     }
 

@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -55,7 +56,8 @@ final class CoinPriceHistoryTests: XCTestCase {
         XCTAssertGreaterThan(loaded.count, 365)
         XCTAssertEqual(Set(loaded.map(\.source)), ["service"])
         let again = await model.loadMissingPrices(key: bitcoin)
-        XCTAssertEqual(again, AppModel.summary(MissingPricesLoad(loaded: 0, remaining: 0, withoutPrice: 0, error: nil)))
+        XCTAssertEqual(again?.text, AppModel.summary(MissingPricesLoad(loaded: 0, remaining: 0, withoutPrice: 0, continueBefore: nil, error: nil)))
+        XCTAssertNil(again?.next)
 
         // loading again keeps the user's own price and, as the delete dialog says, brings a deleted day back
         let key = bitcoin, day = loaded[10].date, gone = loaded[11].date
@@ -92,9 +94,74 @@ final class CoinPriceHistoryTests: XCTestCase {
         XCTAssertEqual(again.count, stored.count)
     }
 
+    func testACancelledTaskLoadsNothingMore() async throws {
+        let vault = try XCTUnwrap(model.vault), ticket = vault.priceLoadTicket()
+        let early = Task { await model.loadMissingPrices(key: bitcoin)?.text }
+        early.cancel()
+        let nothing = await early.value
+        XCTAssertNil(nothing)
+        XCTAssertTrue(try vault.loadedPriceDays(key: bitcoin).isEmpty)
+
+        let running = Task { await model.loadMissingPrices(key: bitcoin)?.text }
+        while !model.cryptoStore.loadingPrices { await Task.yield() }
+        running.cancel()
+        let cancelled = await running.value
+        XCTAssertNil(cancelled)
+        XCTAssertNotEqual(vault.priceLoadTicket(), ticket, "the core was told")
+        XCTAssertFalse(model.cryptoStore.loadingPrices)
+        // the days that are missing load with the next click
+        _ = await model.loadMissingPrices(key: bitcoin)
+        XCTAssertGreaterThan(try vault.loadedPriceDays(key: bitcoin).count, 365)
+    }
+
+    func testLeavingTheVaultEndsTheLoad() async throws {
+        let vault = try XCTUnwrap(model.vault), ticket = vault.priceLoadTicket()
+        model.releaseVaultState() // what locking does
+        let late = try await vault.loadMissingPrices(key: bitcoin, before: nil, ticket: ticket)
+        XCTAssertEqual(late.loaded, 0)
+        XCTAssertTrue(try vault.loadedPriceDays(key: bitcoin).isEmpty)
+        let log = try vault.listSyncLog(filter: SyncLogFilter(connectionId: nil, onlyErrors: false, search: nil, limit: 0))
+        XCTAssertFalse(log.contains { $0.message.contains("Verlauf") })
+        let afterwards = await model.loadMissingPrices(key: bitcoin)
+        XCTAssertNil(afterwards)
+    }
+
+    #if os(macOS)
+    func testClosingTheSheetEndsTheLoad() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed", "--demo-sheet", "loaded-prices"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault), key = bitcoin
+        let id = try XCTUnwrap(vault.listAccounts().first { $0.name == "Krypto-Depot" }).id
+        let coin = try XCTUnwrap(DepotPosition.make(vault.classifiedAssets(accountId: id))
+            .first { $0.asset.classification.securityKey == key })
+        let request = try XCTUnwrap(PriceHistoryRequest(position: coin, accounts: [id]))
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        defer { window.close() }
+        // the made-up prices load fast: when the load was done before the sheet closed, once more
+        for _ in 0..<10 {
+            let days = try vault.loadedPriceDays(key: key)
+            if !days.isEmpty { _ = try vault.deleteLoadedPrices(key: key, confirmed: days) }
+            let ticket = vault.priceLoadTicket()
+            let host = NSHostingView(rootView: AnyView(PriceHistorySheet(request: request).environment(model)))
+            window.contentView = host
+            window.orderFront(nil)
+            let deadline = Date.now.addingTimeInterval(20)
+            while !model.cryptoStore.loadingPrices, Date.now < deadline { await Task.yield() }
+            XCTAssertTrue(model.cryptoStore.loadingPrices)
+            host.rootView = AnyView(EmptyView())
+            host.layoutSubtreeIfNeeded()
+            while model.cryptoStore.loadingPrices, Date.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+            if vault.priceLoadTicket() != ticket { return }
+        }
+        XCTFail("closing the sheet never cancelled the load")
+    }
+    #endif
+
     func testTheSummaryNamesWhatIsStillMissing() {
         func text(_ loaded: UInt32, _ remaining: UInt32, _ without: UInt32, _ error: String? = nil) -> String {
-            AppModel.summary(MissingPricesLoad(loaded: loaded, remaining: remaining, withoutPrice: without, error: error))
+            AppModel.summary(MissingPricesLoad(loaded: loaded, remaining: remaining, withoutPrice: without, continueBefore: nil, error: error))
         }
         XCTAssertFalse(text(5, 0, 0).contains("0"))
         XCTAssertTrue(text(40, 12, 0).contains("12"))
