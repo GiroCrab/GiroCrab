@@ -114,6 +114,7 @@ data class DebitFile(
     val xml: String,
     /** Mandates in this file (`mark_collected` / `begin_direct_debit` scope). */
     val mandateIds: List<Long>,
+)
 
 /** What the bank asks the user to do before the order is approved (`ChallengeKind` in the core). */
 enum class ChallengeKind {

@@ -508,7 +508,6 @@ fun standingOrderAccounts(state: AppUiState): List<Account> =
 fun execDayFor(firstDate: LocalDate, unit: String): Int =
     if (unit == "W") firstDate.dayOfWeek.value else firstDate.dayOfMonth
 
-private val dateFmt = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.GERMANY)
 internal val dateFmt = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.GERMANY)
 
 // ---------------------------------------------------------------------------

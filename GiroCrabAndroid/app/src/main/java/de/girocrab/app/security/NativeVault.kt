@@ -704,6 +704,8 @@ interface OwnVault : AutoCloseable {
      */
     fun beginStandingOrder(request: StandingOrderRequest, secret: String, demo: Boolean): TransferRun =
         throw UnsupportedOperationException("beginStandingOrder läuft hier nicht über den Kern")
+
+    /**
      * Starts a batch transfer (`Vault::begin_batch_transfer`); the returned session follows the
      * same TAN rail as [beginTransfer]. The core validates every payment and names the first
      * faulty row by its position (1-based). Same `secret`/`demo` rule as [beginTransfer].

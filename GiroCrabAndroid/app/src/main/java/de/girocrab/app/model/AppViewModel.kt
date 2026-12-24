@@ -4116,7 +4116,7 @@ class AppViewModel(
                 pendingRun?.let { runCatching { it.close() } }
                 throw e
             } catch (e: Exception) {
-                if (generation == transferGeneration) failTransfer(e)
+                if (generation == transferGeneration) failTransfer(e, generation)
             }
         }
     }
@@ -4290,6 +4290,7 @@ class AppViewModel(
                                     transferDoneIsStanding = standing,
                                     transferDoneKind = null,
                                 )
+                            }
                         }
                     }
                     else -> _state.update {

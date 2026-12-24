@@ -173,9 +173,16 @@ class AppViewModelBatchDebitTest {
 
         vm.startBatchTransfer(draft(), "1234")
         awaitCondition { vault.batchBegins.isNotEmpty() }
+        // `togglePrivacy()` retires the run and clears `lastTransfer`; retain the original job
+        // and wait for its cancellation cleanup after the gate opens. `await(vm)` would return
+        // immediately because it only looks at the cleared `lastTransfer`.
+        val job = vm.lastTransfer
+        assertNotNull("the begin job must be running", job)
+        val finished = CountDownLatch(1)
+        job!!.invokeOnCompletion { finished.countDown() }
         vm.togglePrivacy()
         gate.countDown()
-        await(vm)
+        assertTrue("the retired run must finish after its pending session returns", finished.await(5, TimeUnit.SECONDS))
 
         assertEquals("the session was closed instead of becoming active", 1, vault.closes)
         assertTrue(vm.state.value.error!!.contains("Datenschutzmodus"))
@@ -687,6 +694,12 @@ class AppViewModelBatchDebitTest {
         val stepLoopers = mutableListOf<Looper?>()
         var reloads = 0
         var closes = 0
+
+        override fun listVaults(): List<de.girocrab.app.security.ManagedVault> = emptyList()
+        override fun createVault(name: String): de.girocrab.app.security.ManagedVault =
+            throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
+        override fun deleteVault(id: String): Unit =
+            throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
 
         override fun beginBatchTransfer(request: BatchTransferRequest, secret: String, demo: Boolean): TransferRun {
             batchBegins += request
