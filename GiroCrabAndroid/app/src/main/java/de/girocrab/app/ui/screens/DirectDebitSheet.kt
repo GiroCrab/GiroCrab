@@ -312,7 +312,7 @@ fun CollectionSheet(
                                     onCheckedChange = { on ->
                                         onEditLines(editedLines.map { if (it.mandateId == line.mandateId) it.copy(included = on) else it })
                                     },
-                                    enabled = !busy,
+                                    enabled = !busy && !masked,
                                 )
                                 Column(Modifier.weight(1f)) {
                                     Text(
@@ -375,7 +375,7 @@ fun CollectionSheet(
                                         onCheckedChange = { on ->
                                             onEditLines(editedLines.map { if (it.mandateId == line.mandateId) it.copy(lastCollection = on) else it })
                                         },
-                                        enabled = line.included && !busy,
+                                        enabled = line.included && !busy && !masked,
                                     )
                                 }
                             }

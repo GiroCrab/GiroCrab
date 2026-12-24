@@ -4988,9 +4988,9 @@ class AppViewModel(
                 transferCancelNotice = null,
                 debitProgress = null, collectionOpen = true, collectionFiles = emptyList(),
                 collectionDue = null,
-                // Rebuilding retained edited lines would resend mandates whose file already succeeded.
-                collectionLines = if (partial) null else it.collectionLines,
-                collectionDraftDue = if (partial) null else it.collectionDraftDue,
+                // A rebuild of retained lines could resend a file whose outcome is unknown.
+                collectionLines = null,
+                collectionDraftDue = null,
                 collectionError = if (partial) {
                     "Die ersten $done von $total Dateien wurden bereits eingereicht. Ob die Bank die " +
                         "nächste Datei angenommen hat, ist unklar. Bitte erst im Online-Banking prüfen " +
