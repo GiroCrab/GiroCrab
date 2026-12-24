@@ -176,7 +176,7 @@ fun CollectionSheet(
     val canBuild = own && account?.id.toLongOrNull() != null && !uncertain && !due.isBefore(today) && !busy &&
         files.isEmpty() &&
         !state.creditorId.isNullOrBlank() &&
-        creditorText.trim() == state.creditorId.orEmpty() &&
+        creditorText?.trim() == state.creditorId.orEmpty() &&
         includedCount > 0 && invalidCount == 0
     val canSubmit = own && !uncertain && files.isNotEmpty() && !busy && !(hasB2b && !b2bConfirmed)
     val canMark = own && !uncertain && files.isNotEmpty() && !busy
