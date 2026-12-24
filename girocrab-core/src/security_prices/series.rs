@@ -1,16 +1,16 @@
 //! The price series of one security for its chart: what a source stated, nothing in between.
 //!
-//! Stored prices come first ([`super::SOURCE_PRECEDENCE`]). Before and after a loaded series (import,
-//! service) of the same currency the bank's price fills the days: the value of the position in a depot
-//! fetch divided by its quantity. Not in between: portals restate old prices after a split, the bank
-//! does not. Trades are marks of their own. Nothing is converted, neither currencies nor splits.
+//! Stored prices come first ([`super::SOURCE_PRECEDENCE`]). Before and after an imported series
+//! of the same currency the bank's price fills the days: the value of the position in a depot fetch
+//! divided by its quantity. Not in between: portals restate old prices after a split, the bank does not.
+//! Coins know no split: between their loaded prices (service) the bank's fills the days without one. Trades are marks of their own. Nothing is converted, neither currencies nor splits.
 
 use std::collections::HashMap;
 
 use rusqlite::Connection;
 
-use super::coins::Scope;
-use super::{BANK, IMPORT, SERVICE, SecurityPricePoint, lookup_key, stored};
+use super::coins::{Scope, storage_keys};
+use super::{BANK, CURRENT, IMPORT, SecurityPricePoint, lookup_key, stored};
 use crate::depot_values::observations::{KIND_POSITION, SOURCE_FETCH};
 use crate::error::CoreResult;
 use crate::vault::Vault;
@@ -64,13 +64,13 @@ fn bank_prices(conn: &Connection, key: &str) -> CoreResult<Vec<SecurityPricePoin
     Ok(out)
 }
 
-/// The first and last day of the loaded prices per currency.
-fn loaded_spans(conn: &Connection, key: &str) -> CoreResult<HashMap<String, (String, String)>> {
-    let mut q = conn.prepare(
-        "SELECT currency, MIN(date), MAX(date) FROM security_prices
-         WHERE key = ?1 AND source IN (?2, ?3) AND price_micros > 0 GROUP BY currency",
-    )?;
-    let rows = q.query_map([key, IMPORT, SERVICE], |r| {
+/// The first and last day of the imported prices per currency.
+fn imported_spans(conn: &Connection, key: &str) -> CoreResult<HashMap<String, (String, String)>> {
+    let mut q = conn.prepare(&format!(
+        "SELECT currency, MIN(date), MAX(date) FROM {CURRENT} WHERE source = ?3 GROUP BY currency"
+    ))?;
+    let [first, second] = storage_keys(key);
+    let rows = q.query_map([&first, &second, IMPORT], |r| {
         Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -78,10 +78,10 @@ fn loaded_spans(conn: &Connection, key: &str) -> CoreResult<HashMap<String, (Str
 
 fn series(conn: &Connection, key: &str) -> CoreResult<Vec<SecurityPricePoint>> {
     let mut out = stored(conn, key)?;
-    let loaded = loaded_spans(conn, key)?;
+    let imported = imported_spans(conn, key)?;
     let mut bank = bank_prices(conn, key)?;
     bank.retain(|b| {
-        if let Some((first, last)) = loaded.get(&b.currency)
+        if let Some((first, last)) = imported.get(&b.currency)
             && (first..=last).contains(&&b.date)
         {
             return false;

@@ -2,15 +2,16 @@
 //! (`docs/adr/0015-price-series-vs-value-history.md`).
 //!
 //! `security_prices` holds one price per key (ISIN, or `crypto:<ticker>` for a coin, [`coins`]), day and
-//! source. The file import ([`csv`], [`chart_json`]) writes source `import`, a correction by hand ([`edit`])
+//! source; a coin with a known ISIN keeps its prices under that ([`coins::storage_keys`]). The file import ([`csv`], [`chart_json`]) writes source `import`, a correction by hand ([`edit`])
 //! `manual`, the daily prices of a coin loaded on request ([`load`]) `service`. An import replaces only prices of its own source. When several sources know a day, [`SOURCE_PRECEDENCE`] decides which
 //! one is shown. Prices are never converted and enter no sum.
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::dates::now_ms;
 use crate::error::CoreResult;
 use crate::vault::Vault;
-use coins::Scope;
+use coins::{Scope, storage_keys};
 
 mod chart_json;
 #[cfg(test)]
@@ -79,19 +80,74 @@ fn rank(source: &str) -> usize {
         .unwrap_or(SOURCE_PRECEDENCE.len())
 }
 
+/// The prices a series has now, one per day and source; ?1, ?2 = [`storage_keys`]. Under two keys the newer
+/// state counts, also a deletion; equal stamps as in [`merge_attached`].
+const CURRENT: &str = "(SELECT date, price_micros, currency, source, units_date, imported_ms FROM (
+         SELECT *, ROW_NUMBER() OVER (PARTITION BY date, source ORDER BY imported_ms DESC,
+             price_micros DESC, currency DESC, units_date DESC) AS nth
+         FROM security_prices WHERE key IN (?1, ?2))
+     WHERE nth = 1 AND price_micros > 0)";
+
+/// A price to store.
+struct NewPrice<'a> {
+    date: &'a str,
+    micros: i64,
+    currency: &'a str,
+    source: &'a str,
+    units_date: &'a str,
+}
+
+/// Stores a price, newer than every state of its day and source under both keys of the series, also when
+/// this device's clock is behind.
+fn put(conn: &Connection, key: &str, p: &NewPrice) -> CoreResult<()> {
+    let [first, second] = storage_keys(key);
+    conn.prepare_cached(
+        "INSERT INTO security_prices(key, date, price_micros, currency, source, units_date, imported_ms)
+         VALUES (?1, ?3, ?4, ?5, ?6, ?7, MAX(?8, IFNULL((SELECT MAX(imported_ms) + 1 FROM security_prices
+             WHERE key IN (?1, ?2) AND date = ?3 AND source = ?6), 0)))
+         ON CONFLICT(key, date, source) DO UPDATE SET
+             price_micros = excluded.price_micros, currency = excluded.currency,
+             units_date = excluded.units_date, imported_ms = excluded.imported_ms",
+    )?
+    .execute(params![
+        first, second, p.date, p.micros, p.currency, p.source, p.units_date, now_ms()
+    ])?;
+    Ok(())
+}
+
+/// Deletes the prices of a day, of a source or both (`None`: all) from the whole series. What is left is
+/// a price of 0, stamped like [`put`]: neither the other key nor another device brings the day back.
+fn remove(
+    conn: &Connection,
+    key: &str,
+    date: Option<&str>,
+    source: Option<&str>,
+) -> CoreResult<()> {
+    let [first, second] = storage_keys(key);
+    conn.prepare_cached(&format!(
+        "INSERT INTO security_prices(key, date, price_micros, currency, source, units_date, imported_ms)
+         SELECT ?1, date, 0, currency, source, units_date, MAX(?5, imported_ms + 1) FROM {CURRENT}
+         WHERE (?3 IS NULL OR date = ?3) AND (?4 IS NULL OR source = ?4)
+         ON CONFLICT(key, date, source) DO UPDATE SET
+             price_micros = 0, currency = excluded.currency,
+             units_date = excluded.units_date, imported_ms = excluded.imported_ms"
+    ))?
+    .execute(params![first, second, date, source, now_ms()])?;
+    Ok(())
+}
+
 /// The stored prices of `key`, one per day (strongest source), oldest first.
 fn stored(conn: &Connection, key: &str) -> CoreResult<Vec<SecurityPricePoint>> {
-    let mut q = conn.prepare(
-        "SELECT key, date, price_micros, currency, source FROM security_prices
-         WHERE key = ?1 AND price_micros > 0 ORDER BY date, source",
-    )?;
-    let rows = q.query_map([key], |r| {
+    let mut q = conn.prepare(&format!(
+        "SELECT date, price_micros, currency, source FROM {CURRENT} ORDER BY date, source"
+    ))?;
+    let rows = q.query_map(storage_keys(key), |r| {
         Ok(SecurityPricePoint {
-            key: r.get(0)?,
-            date: r.get(1)?,
-            price_micros: r.get(2)?,
-            currency: r.get(3)?,
-            source: r.get(4)?,
+            key: key.to_string(),
+            date: r.get(0)?,
+            price_micros: r.get(1)?,
+            currency: r.get(2)?,
+            source: r.get(3)?,
         })
     })?;
     let mut out: Vec<SecurityPricePoint> = Vec::new();
@@ -160,36 +216,33 @@ fn history_start(conn: &Connection, key: &str) -> CoreResult<Option<String>> {
     )?)
 }
 
-/// The key as stored ([`coins::price_key`]), else the name key of a position without one.
+/// The key of the series ([`coins::price_key`]), else the name key of a position without one.
 fn lookup_key(key: &str) -> String {
     coins::price_key(key).unwrap_or_else(|| key.trim().to_string())
 }
 
-/// Of two rows of a `(key, date, source)` the newer import stays. Equal stamps are broken by price, currency
-/// and units (the greater one), so both devices end up with the same row; a removed price (0) loses such a tie.
-const NEWER_WINS: &str = "ON CONFLICT(key, date, source) DO UPDATE SET
+/// Merge with another device's vault (attached as `other`): the newest import per
+/// `(key, date, source)` wins. Equal stamps are broken by price, currency and units (the greater one), so
+/// both devices end up with the same row; a removed price (0) loses such a tie.
+pub(crate) fn merge_attached(conn: &Connection) -> CoreResult<()> {
+    conn.execute_batch(
+        "INSERT INTO security_prices(key, date, price_micros, currency, source, units_date, imported_ms)
+         SELECT key, date, price_micros, currency, source, units_date, imported_ms
+         FROM other.security_prices WHERE true
+         ON CONFLICT(key, date, source) DO UPDATE SET
              price_micros = excluded.price_micros, currency = excluded.currency,
              units_date = excluded.units_date, imported_ms = excluded.imported_ms
          WHERE (excluded.imported_ms, excluded.price_micros, excluded.currency,
-                excluded.units_date) > (imported_ms, price_micros, currency, units_date)";
-
-/// Merge with another device's vault (attached as `other`): the newest import per
-/// `(key, date, source)` wins ([`NEWER_WINS`]).
-pub(crate) fn merge_attached(conn: &Connection) -> CoreResult<()> {
-    conn.execute_batch(&format!(
-        "INSERT INTO security_prices(key, date, price_micros, currency, source, units_date, imported_ms)
-         SELECT key, date, price_micros, currency, source, units_date, imported_ms
-         FROM other.security_prices WHERE true {NEWER_WINS};"
-    ))?;
-    // the other device may still keep the prices of a coin under its ISIN
-    coins::adopt_isin_prices(conn)
+                excluded.units_date) > (imported_ms, price_micros, currency, units_date);",
+    )?;
+    Ok(())
 }
 
 #[uniffi::export]
 impl Vault {
-    /// The key the prices of a position are stored under: its ISIN, or `crypto:<ticker>` for a coin, the same
+    /// The key of the prices of a position: its ISIN, or `crypto:<ticker>` for a coin, the same
     /// in every depot. `position` is its key in one of the depots `account_ids` (`holding_position_key`).
-    /// `None`: only its name is known.
+    /// `None`: only its name is known, or its ticker may stand for something else too.
     pub fn security_price_key(
         &self,
         account_ids: Vec<i64>,

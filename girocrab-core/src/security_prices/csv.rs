@@ -14,9 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, params};
 
-use super::coins::price_key;
-use super::{IMPORT, holding_currency};
-use crate::dates::{now_ms, today, ymd};
+use super::coins::{price_key, storage_keys};
+use super::{CURRENT, IMPORT, NewPrice, holding_currency, put, remove};
+use crate::dates::{today, ymd};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
 use crate::vault::Vault;
@@ -485,11 +485,11 @@ pub(super) fn stored_from(
     key: &str,
     source: &str,
 ) -> CoreResult<BTreeMap<String, Stored>> {
-    let mut q = conn.prepare(
-        "SELECT date, price_micros, currency, units_date FROM security_prices
-         WHERE key = ?1 AND source = ?2 AND price_micros > 0",
-    )?;
-    let rows = q.query_map([key, source], |r| {
+    let mut q = conn.prepare(&format!(
+        "SELECT date, price_micros, currency, units_date FROM {CURRENT} WHERE source = ?3"
+    ))?;
+    let [first, second] = storage_keys(key);
+    let rows = q.query_map(params![first, second, source], |r| {
         let price = Stored {
             micros: r.get(1)?,
             currency: r.get(2)?,
@@ -653,30 +653,18 @@ impl Vault {
             Some(_) => &plan.missing[..],
             None => &[],
         };
-        let now = now_ms();
-        {
-            // strictly after the stored import, also when this device's clock is behind
-            let mut put = tx.prepare(
-                "INSERT INTO security_prices(key, date, price_micros, currency, source, units_date, imported_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(key, date, source) DO UPDATE SET
-                     price_micros = excluded.price_micros, currency = excluded.currency,
-                     units_date = excluded.units_date,
-                     imported_ms = MAX(excluded.imported_ms, imported_ms + 1)",
-            )?;
-            for r in &plan.write {
-                let units = &parsed.units_date;
-                put.execute(params![
-                    key, r.date, r.micros, r.currency, IMPORT, units, now
-                ])?;
-            }
-            let mut remove = tx.prepare(
-                "UPDATE security_prices SET price_micros = 0, imported_ms = MAX(?4, imported_ms + 1)
-                 WHERE key = ?1 AND date = ?2 AND source = ?3",
-            )?;
-            for day in removed {
-                remove.execute(params![key, day, IMPORT, now])?;
-            }
+        for r in &plan.write {
+            let price = NewPrice {
+                date: &r.date,
+                micros: r.micros,
+                currency: &r.currency,
+                source: IMPORT,
+                units_date: &parsed.units_date,
+            };
+            put(&tx, &key, &price)?;
+        }
+        for day in removed {
+            remove(&tx, &key, Some(day), Some(IMPORT))?;
         }
         tx.commit()?;
         Ok(PriceImportResult {

@@ -3,19 +3,21 @@
 
 use rusqlite::{Connection, params};
 
+use super::coins::storage_keys;
 use super::csv::{changed_meanwhile, checked_key, is_currency, stored_from};
-use super::{IMPORT, MANUAL, PriceCoverage, SERVICE, lookup_key};
-use crate::dates::{iso, now_ms, parse_iso, today};
+use super::{CURRENT, IMPORT, MANUAL, NewPrice, PriceCoverage, SERVICE, lookup_key, put, remove};
+use crate::dates::{iso, parse_iso, today};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
 use crate::vault::Vault;
 
 fn imported(conn: &Connection, key: &str) -> CoreResult<PriceCoverage> {
-    let mut q = conn.prepare(
-        "SELECT currency, COUNT(*), MIN(date), MAX(date) FROM security_prices
-         WHERE key = ?1 AND source = ?2 AND price_micros > 0 GROUP BY currency ORDER BY currency",
-    )?;
-    let mut rows = q.query([key, IMPORT])?;
+    let mut q = conn.prepare(&format!(
+        "SELECT currency, COUNT(*), MIN(date), MAX(date) FROM {CURRENT}
+         WHERE source = ?3 GROUP BY currency ORDER BY currency"
+    ))?;
+    let [first, second] = storage_keys(key);
+    let mut rows = q.query(params![first, second, IMPORT])?;
     let mut out = PriceCoverage {
         days: 0,
         date_from: None,
@@ -55,26 +57,21 @@ impl Vault {
         if !is_currency(&currency) {
             return refuse("Währung ist kein Code aus drei Großbuchstaben");
         }
-        self.db()?.execute(
-            "INSERT INTO security_prices(key, date, price_micros, currency, source, imported_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(key, date, source) DO UPDATE SET
-                 price_micros = excluded.price_micros, currency = excluded.currency,
-                 imported_ms = MAX(excluded.imported_ms, imported_ms + 1)",
-            params![key, day, price_micros, currency, MANUAL, now_ms()],
-        )?;
-        Ok(())
+        let price = NewPrice {
+            date: &day,
+            micros: price_micros,
+            currency: &currency,
+            source: MANUAL,
+            units_date: "",
+        };
+        put(&*self.db()?, &key, &price)
     }
 
     /// Deletes the stored prices of `key` for `date`, imported and typed in. What a depot fetch
     /// states for the day is not stored here and stays.
     pub fn delete_security_price(&self, key: String, date: String) -> CoreResult<()> {
-        self.db()?.execute(
-            "UPDATE security_prices SET price_micros = 0, imported_ms = MAX(?3, imported_ms + 1)
-             WHERE key = ?1 AND date = ?2 AND price_micros > 0",
-            params![checked_key(&key)?, date, now_ms()],
-        )?;
-        Ok(())
+        let key = checked_key(&key)?;
+        remove(&*self.db()?, &key, Some(&date), None)
     }
 
     /// The days of `key` with an imported price and their span, also where a typed-in one is shown.
@@ -120,11 +117,7 @@ impl Vault {
         if !stored_from(&tx, &key, source)?.keys().eq(confirmed) {
             return Err(changed_meanwhile());
         }
-        tx.execute(
-            "UPDATE security_prices SET price_micros = 0, imported_ms = MAX(?3, imported_ms + 1)
-             WHERE key = ?1 AND source = ?2 AND price_micros > 0",
-            params![key, source, now_ms()],
-        )?;
+        remove(&tx, &key, None, Some(source))?;
         tx.commit()?;
         Ok(u32::try_from(confirmed.len()).unwrap_or(u32::MAX))
     }

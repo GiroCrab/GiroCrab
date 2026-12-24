@@ -226,6 +226,8 @@ pub struct Vault {
     pub(crate) merchant_rules: Mutex<Arc<crate::merchants::MerchantRules>>,
     /// Bumped when the data is replaced without moving the change count (`cache::DataStamp`).
     data_generation: AtomicU64,
+    /// Bumped to end a running load of daily prices (`security_prices::load`).
+    pub(crate) price_loads: AtomicU64,
     _open: OpenVault,
     /// Advisory lock on `<path>.lock` (flock on Unix, LockFileEx on Windows),
     /// declared after `conn` so SQLite closes before the lock is released.
@@ -541,8 +543,6 @@ impl Vault {
                 });
         // repair "MÃ¼ller" -> "Müller" stored by older versions
         let _ = crate::text::repair_stored_text(conn);
-        // prices of a coin imported under its ISIN, before coins had a key of their own
-        let _ = crate::security_prices::coins::adopt_isin_prices(conn);
         // one-time purge of favicons that don't belong to a known brand
         let _ = crate::insights::purge_untrusted_logos(conn);
         // offline accounts of an import named a software as their bank (#1467)
@@ -904,6 +904,7 @@ impl Vault {
             refund_offsets,
             merchant_rules: Mutex::new(crate::merchants::MerchantRules::builtin().clone()),
             data_generation: AtomicU64::new(0),
+            price_loads: AtomicU64::new(0),
             _open: OpenVault::new(),
             _lock: lock,
         });
