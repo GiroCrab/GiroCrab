@@ -45,7 +45,7 @@ struct StoredPricesSheet: View {
                             Button("Löschen", role: .destructive) { deleteImported(importedDays) }
                             Button("Abbrechen", role: .cancel) {}
                         } message: {
-                            Text("Von Hand eingetragene Kurse und Kurse aus dem Depotabruf bleiben. Ein neuer Import kann die gelöschten Kurse zurückbringen.")
+                            Text("Das gilt für alle Depots mit diesem Wertpapier. Von Hand eingetragene Kurse und Kurse aus dem Depotabruf bleiben. Ein neuer Import kann die gelöschten Kurse zurückbringen.")
                         }
                 }
                 Spacer()

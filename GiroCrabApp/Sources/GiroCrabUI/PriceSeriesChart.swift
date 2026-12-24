@@ -109,7 +109,15 @@ struct PriceSeries {
 
     /// A price for a text field: all its digits, no thousands separators. `parse` reads it back.
     static func editable(_ micros: Int64, locale: Locale = .autoupdatingCurrent) -> String {
-        (Decimal(micros) / 1_000_000).formatted(.number.precision(.fractionLength(2...6)).grouping(.never).locale(locale))
+        let locale = latinDigits(locale)
+        return (Decimal(micros) / 1_000_000).formatted(.number.precision(.fractionLength(2...6)).grouping(.never).locale(locale))
+    }
+
+    /// `parse` reads the digits 0 to 9; some regions (e.g. Egypt) write others by default.
+    private static func latinDigits(_ locale: Locale) -> Locale {
+        var parts = Locale.Components(locale: locale)
+        parts.numberingSystem = Locale.NumberingSystem("latn")
+        return Locale(components: parts)
     }
 
     /// A typed price in millionths; nil if it is none. With both separators the last one is the decimal separator; a
@@ -120,7 +128,7 @@ struct PriceSeries {
         let separator = text[last], other: Character = separator == "," ? "." : ","
         let head = text[..<last], tail = text[text.index(after: last)...]
         let thousands = head.contains(separator)
-            || (!head.contains(other) && tail.count == 3 && String(separator) != locale.decimalSeparator && head != "0")
+            || (!head.contains(other) && tail.count == 3 && String(separator) != latinDigits(locale).decimalSeparator && head != "0")
         let groups = (thousands ? text[...] : head).split(separator: thousands ? separator : other, omittingEmptySubsequences: false)
         guard groups.count == 1 || (1...3).contains(groups[0].count) && groups.dropFirst().allSatisfy({ $0.count == 3 }) else { return nil }
         return micros(groups.joined(), thousands ? "" : String(tail))

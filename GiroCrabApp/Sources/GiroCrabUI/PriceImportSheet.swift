@@ -25,6 +25,8 @@ struct PriceImportSheet: View {
     /// How far back the price page goes; the choice ends with the sheet. nil until the start of the position is read.
     @State private var range: PricePageRange?
     @State private var confirming = false
+    /// The code typed after „Andere …“; nil: a currency of the list.
+    @State private var typedCurrency: String?
 
     /// Nobody changes prices they cannot see (as in `StoredPricesSheet`).
     private var locked: Bool { privacyMode.effective.contains(.amounts) }
@@ -34,7 +36,7 @@ struct PriceImportSheet: View {
             Text("Kurse importieren").appFont(.headline)
             Text(name).sensitive(.labels).appFont(.callout).foregroundStyle(Theme.secondary).lineLimit(2)
             FittingScrollView {
-                if let source = draft.source, draft.choice != nil || draft.loading || draft.error == nil { chosen(source) } else { steps }
+                if let source = draft.source, draft.asksCurrency || draft.choice != nil || draft.loading || draft.error == nil { chosen(source) } else { steps }
                 if draft.asksCurrency { currencyPicker }
                 if let choice = draft.choice, !choice.preview.needsCurrency { result(choice) }
                 if let error = draft.error { warning(Text(error)) }
@@ -91,7 +93,7 @@ struct PriceImportSheet: View {
             step(2) {
                 Button("Kursseite bei Yahoo öffnen", systemImage: "safari") { if let page { openURL(page) } }
                     .disabled(page == nil || !model.exportAllowed)
-                    .help("Öffnet die Seite im Browser. Der Anbieter sieht das Tickersymbol, keine Beträge.")
+                    .help("Öffnet die Seite im Browser. Der Anbieter sieht das Tickersymbol und den Zeitraum, keine Beträge.")
                 if let range {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) { rangeLine(range) }
@@ -160,18 +162,37 @@ struct PriceImportSheet: View {
 
     private var currencyPicker: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Picker("Währung der Kurse", selection: Binding(get: { draft.currency }, set: { draft.pick(currency: $0) })) {
+            Picker("Währung der Kurse", selection: Binding(get: { typedCurrency == nil ? draft.currency : OfflineAccountOptions.otherTag }, set: pick)) {
                 Text("Bitte wählen").tag("")
                 ForEach(currencyChoices, id: \.self) { Text(verbatim: $0).tag($0) }
+                Text("Andere …").tag(OfflineAccountOptions.otherTag)
             }
             .fixedSize().menuPickerFlushLeft().disabled(draft.saving)
+            if let typedCurrency {
+                TextField("ISO-Code", text: Binding(get: { typedCurrency }, set: type), prompt: Text("JPY"))
+                    .textFieldStyle(.roundedBorder).frame(maxWidth: 120).disabled(draft.saving)
+            }
             note("Die Datei nennt keine Währung.")
         }
+        .onDisappear { typedCurrency = nil } // other data: the choice starts over
+    }
+
+    private func pick(_ tag: String) {
+        let other = tag == OfflineAccountOptions.otherTag
+        typedCurrency = other ? "" : nil
+        draft.pick(currency: other ? "" : tag)
+    }
+
+    /// No currency until the code is complete.
+    private func type(_ text: String) {
+        typedCurrency = text
+        let code = OfflineAccountOptions.currency(picked: OfflineAccountOptions.otherTag, typed: text) ?? ""
+        if code != draft.currency { draft.pick(currency: code) }
     }
 
     private var currencyChoices: [String] {
         var seen = Set<String>()
-        return [holdingCurrency ?? "", "EUR", "USD", "CHF", "GBP"].filter { !$0.isEmpty && seen.insert($0).inserted }
+        return ([holdingCurrency ?? ""] + OfflineAccountOptions.currencies).filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
     @ViewBuilder

@@ -12475,6 +12475,17 @@
         }
       }
     },
+    "Das gilt für alle Depots mit diesem Wertpapier. Von Hand eingetragene Kurse und Kurse aus dem Depotabruf bleiben. Ein neuer Import kann die gelöschten Kurse zurückbringen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This applies to all depots holding this security. Prices entered by hand and prices from depot fetches stay. A new import can bring the deleted prices back."
+          }
+        }
+      }
+    },
     "Das ist kein privater Schlüssel. Bitte die .pem-Datei wählen, die enablebanking.com beim Registrieren heruntergeladen hat." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -42319,17 +42330,6 @@
         }
       }
     },
-    "Von Hand eingetragene Kurse und Kurse aus dem Depotabruf bleiben. Ein neuer Import kann die gelöschten Kurse zurückbringen." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Prices entered by hand and prices from depot fetches stay. A new import can bring the deleted prices back."
-          }
-        }
-      }
-    },
     "Von Ihnen übersprungen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -47209,6 +47209,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Opens the brokerage account"
+          }
+        }
+      }
+    },
+    "Öffnet die Seite im Browser. Der Anbieter sieht das Tickersymbol und den Zeitraum, keine Beträge." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opens the page in the browser. The provider sees the ticker symbol and the period, no amounts."
           }
         }
       }
