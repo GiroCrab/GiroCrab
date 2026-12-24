@@ -144,8 +144,10 @@ final class BugReportTests: XCTestCase {
             appLogEntry("Tresor-Abgleich: Erika Mustermann nicht abgeschlossen", count: 3), appLogEntry("einmalig"),
         ])
         let lines = BugReport.diagnostics(report, knownTerms: ["Erika Mustermann"]).components(separatedBy: "\n")
+        let year = "2026"
+        let since = String(localized: "seit \(year)")
         XCTAssertFalse(lines.contains { $0.contains("Erika") }, "\(lines)")
-        XCTAssertTrue(lines.contains { $0.contains("· error · 3× since 2026-") && $0.hasSuffix("[REDACTED] nicht abgeschlossen") }, "\(lines)")
+        XCTAssertTrue(lines.contains { $0.contains("· error · 3× \(since)-") && $0.hasSuffix("[REDACTED] nicht abgeschlossen") }, "\(lines)")
         XCTAssertTrue(lines.contains { $0.hasSuffix("· error · einmalig") }, "\(lines)")
         // without entries no empty heading
         XCTAssertFalse(BugReport.diagnostics(info(), knownTerms: []).contains(String(localized: "App-Protokoll (neueste zuerst):")))

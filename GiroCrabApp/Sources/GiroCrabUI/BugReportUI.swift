@@ -45,11 +45,12 @@ struct BugReportView: View {
 
     private var captureKey: CaptureKey { CaptureKey(redaction: redaction, run: captureRun, started: started) }
 
-    /// Reload when the log option changes, or the vault opens, locks or is
-    /// swapped (demo ↔ own). A new screenshot leaves the diagnostics alone.
+    /// Reload when the log option changes, or the vault opens, locks, is swapped
+    /// (demo ↔ own) or restored from a backup. A new screenshot leaves the diagnostics alone.
     private var diagnosticsKey: DiagnosticsKey {
         DiagnosticsKey(includeLog: options.includeLog, includeAppLog: options.includesAppLog(vaultOpen: model.isUnlocked),
-                       unlocked: model.isUnlocked, demo: model.isDemo, started: started)
+                       unlocked: model.isUnlocked, demo: model.isDemo,
+                       vaultRevision: model.vaultRevision, started: started)
     }
 
     private var canUndo: Bool {
@@ -336,7 +337,7 @@ struct BugReportView: View {
         var entries: [SyncLogEntry] = []
         var counterparties: [String] = []
         var logUnavailable = false
-        let (vaultOpen, demo) = (model.isUnlocked, model.isDemo)
+        let (vaultOpen, demo, revision) = (model.isUnlocked, model.isDemo, model.vaultRevision)
         let includeLog = options.includeLog
         var includeAppLog = options.includesAppLog(vaultOpen: vaultOpen)
         if includeLog || (includeAppLog && vaultOpen) {
@@ -352,8 +353,8 @@ struct BugReportView: View {
         }
         var appLog: [AppLogEntry] = []
         if includeAppLog { appLog = await Task.detached { BugReport.appLogEntries(demo: demo) }.value }
-        // locked or swapped meanwhile: its names are gone, and the changed key starts this again
-        guard !Task.isCancelled, model.isUnlocked == vaultOpen, model.isDemo == demo else { return }
+        // locked, swapped or restored meanwhile: its names are gone, and the changed key starts this again
+        guard !Task.isCancelled, model.isUnlocked == vaultOpen, model.isDemo == demo, model.vaultRevision == revision else { return }
         let catalog = bankCatalog()
         let info = BugReport.info(model: model, log: entries, appLog: appLog, catalog: catalog)
         let terms = BugReport.knownTerms(model: model, counterparties: counterparties, catalog: catalog)
@@ -365,7 +366,7 @@ struct BugReportView: View {
             return (log, appLog, BugReport.render(info, log: log, appLog: appLog))
         }.value
         // the same again: a lock cancels this task only with the next view update
-        guard !Task.isCancelled, model.isUnlocked == vaultOpen, model.isDemo == demo else { return }
+        guard !Task.isCancelled, model.isUnlocked == vaultOpen, model.isDemo == demo, model.vaultRevision == revision else { return }
         prepared = PreparedDiagnostics(info: info, log: log, appLog: cleanAppLog, text: text, logUnavailable: logUnavailable)
     }
 
@@ -423,6 +424,7 @@ private struct DiagnosticsKey: Hashable {
     var includeAppLog: Bool
     var unlocked: Bool
     var demo: Bool
+    var vaultRevision: Int
     var started: Bool
 }
 

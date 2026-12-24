@@ -665,7 +665,7 @@ enum BugReport {
     static func appLogLines(_ entries: [AppLogEntry]) -> [LogLine] {
         entries.prefix(Int(logEntries)).map { e in
             var head = "\(logTime(e.lastSeenMs)) · \(e.severity)"
-            if e.count > 1 { head += " · \(e.count)× since \(logTime(e.firstSeenMs))" }
+            if e.count > 1 { head += " · \(e.count)× " + String(localized: "seit \(logTime(e.firstSeenMs))") }
             return LogLine(head: head, message: e.message.replacingOccurrences(of: "\n", with: " "))
         }
     }
