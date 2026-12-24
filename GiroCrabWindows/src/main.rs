@@ -1861,6 +1861,8 @@ fn add_bank(
     ))
 }
 
+mod rah10_ui;
+
 fn tokio_runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -3050,6 +3052,72 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             win.set_sync_status("Druckansicht wird erstellt …".into());
             print_ui::start(win.as_weak(), vault, snap);
+        });
+    }
+    {
+        let weak = win.as_weak();
+        win.on_rah10_reset(move || {
+            rah10_ui::forget_selection();
+            if let Some(win) = weak.upgrade() {
+                win.set_rah10_mode(false);
+                win.set_rah10_file_label("".into());
+                win.set_add_status("".into());
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        win.on_rah10_pick_file(move || {
+            let (weak, generation) = (weak.clone(), rah10_ui::generation());
+            std::thread::spawn(move || {
+                let Some(path) = rah10_ui::pick_keyfile() else {
+                    return;
+                };
+                let result = rah10_ui::select(path, generation);
+                let _ = weak.upgrade_in_event_loop(move |win| match result {
+                    Ok(Some(label)) => {
+                        win.set_rah10_file_label(label.into());
+                        win.set_add_status("".into());
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        win.set_rah10_file_label("".into());
+                        win.set_add_status(e.into());
+                    }
+                });
+            });
+        });
+    }
+    {
+        let (weak, vault) = (win.as_weak(), vault.clone());
+        win.on_rah10_add(move |password| {
+            let (Some(win), Some(v)) = (weak.upgrade(), vault.lock().unwrap().clone()) else {
+                return;
+            };
+            if policy::apply(VERSION).all {
+                win.set_add_status("Gesperrt: Diese Version darf keine Bank hinzufügen.".into());
+                return;
+            }
+            win.set_add_busy(true);
+            win.set_add_status("Schlüsseldatei wird geprüft …".into());
+            let weak = win.as_weak();
+            let password = password.to_string();
+            std::thread::spawn(move || {
+                let result = rah10_ui::add(&v, password);
+                let _ = weak.upgrade_in_event_loop(move |win| {
+                    win.set_add_busy(false);
+                    match result {
+                        Ok(msg) => {
+                            let sel = Some(win.get_selected() as i64).filter(|s| *s >= 0);
+                            views_ui::invalidate_planned_count();
+                            show(&win, &v, sel);
+                            win.set_sync_status(msg.into());
+                            win.set_add_open(false);
+                        }
+                        Err(e) => win.set_add_status(e.into()),
+                    }
+                });
+            });
         });
     }
     {
