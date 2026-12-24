@@ -1612,6 +1612,36 @@ class AppViewModel(
         }
     }
 
+    /** Writes one built `pain.008` file to the document the user picked from the sheet. */
+    @MainThread
+    fun finishCollectionExport(uri: Uri?, app: Context, file: DebitFile?): Job? {
+        if (file == null || uri == null) return null
+        return viewModelScope.launch {
+            val problem = withContext(ioDispatcher) {
+                try {
+                    app.contentResolver.openOutputStream(uri)?.use { output ->
+                        output.write(file.xml.toByteArray(Charsets.UTF_8))
+                    } ?: error("Zieldatei lässt sich nicht öffnen")
+                    null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    "Datei konnte nicht gespeichert werden (${e.javaClass.simpleName}: ${e.message})."
+                }
+            }
+            if (problem != null) {
+                _state.update { it.copy(error = problem) }
+            } else {
+                _state.update { it.copy(notice = "Datei gespeichert: ${file.fileName}") }
+            }
+        }
+    }
+
+    @MainThread
+    fun collectionExportPickerUnavailable() {
+        _state.update { it.copy(error = "Die Dateiauswahl ist nicht verfügbar.") }
+    }
+
     @MainThread
     fun stageBackupRestore(uri: Uri?, app: Context): Job? {
         if (!awaitingRestoreDocument) {
@@ -3595,6 +3625,9 @@ class AppViewModel(
     /** Invalidates collection reads/builds when the sheet closes, the account or the vault changes. */
     private var collectionGen = 0
 
+    /** Der letzte Datei-Build; die Tests warten darauf wie auf [lastTransfer]. */
+    var lastCollectionBuild: Job? = null
+
     /** The items the current files were built from (what `submitCollection` sends). */
     private var builtCollection: Pair<List<CollectionItem>, String>? = null
 
@@ -4340,6 +4373,10 @@ class AppViewModel(
             _state.update { it.copy(error = "Lastschriften lassen sich nur im eigenen Tresor vorbereiten.") }
             return
         }
+        if (_state.value.transferBusy || activeTransfer != null || debitRun != null) {
+            _state.update { it.copy(error = "Es läuft bereits eine Zahlung.") }
+            return
+        }
         val accounts = debitAccounts(_state.value.data.accounts)
         val chosen = accounts.firstOrNull { it.id == accountId }
             ?: accounts.firstOrNull { acc -> _state.value.data.mandates.any { it.collectableFrom(acc.id) } }
@@ -4378,9 +4415,13 @@ class AppViewModel(
         loadCreditorId(accountIdLong, collectionGen)
     }
 
-    private fun loadCreditorId(accountId: Long, gen: Int) {
-        val vault = ownVault ?: return
-        viewModelScope.launch(ioDispatcher) {
+    private fun loadCreditorId(accountId: Long, gen: Int, clearBusy: Boolean = false): Job? {
+        val vault = ownVault
+        if (vault == null) {
+            if (clearBusy && gen == collectionGen) _state.update { it.copy(collectionBusy = false) }
+            return null
+        }
+        return viewModelScope.launch(ioDispatcher) {
             val outcome = try {
                 Result.success(vault.creditorId(accountId))
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -4393,11 +4434,19 @@ class AppViewModel(
                     gen != collectionGen || _state.value.collectionAccountId != accountId.toString()
                 ) return@launch
                 outcome.fold(
-                    onSuccess = { id -> _state.update { it.copy(creditorId = id) } },
+                    onSuccess = { id ->
+                        _state.update {
+                            it.copy(
+                                creditorId = id,
+                                collectionBusy = if (clearBusy) false else it.collectionBusy,
+                            )
+                        }
+                    },
                     onFailure = { e ->
                         _state.update {
                             it.copy(
                                 creditorId = "",
+                                collectionBusy = if (clearBusy) false else it.collectionBusy,
                                 collectionError = paymentMessage(e, "Gläubiger-ID konnte nicht gelesen werden."),
                             )
                         }
@@ -4419,22 +4468,34 @@ class AppViewModel(
             _state.update { it.copy(collectionError = "Im Datenschutzmodus lässt sich keine Gläubiger-ID ändern.") }
             return
         }
+        if (_state.value.collectionBusy) return
         val gen = collectionGen
-        _state.update { it.copy(collectionError = null) }
+        _state.update { it.copy(collectionBusy = true, collectionError = null) }
         lastWrite = viewModelScope.launch {
-            val outcome = runWrite("Gläubiger-ID speichern", vault, blockInPrivacy = true) {
-                it.setCreditorId(accountId, creditorId.trim())
-            }
-            if (gen != collectionGen) return@launch
-            when (outcome) {
-                WriteOutcome.Written, WriteOutcome.WrittenStaleSnapshot -> {
-                    _state.update { it.copy(collectionError = null) }
-                    loadCreditorId(accountId, gen)
+            try {
+                val outcome = runWrite("Gläubiger-ID speichern", vault, blockInPrivacy = true) {
+                    it.setCreditorId(accountId, creditorId.trim())
                 }
-                WriteOutcome.Failed -> _state.update {
-                    it.copy(collectionError = it.error ?: "Gläubiger-ID konnte nicht gespeichert werden.")
+                if (gen != collectionGen) return@launch
+                when (outcome) {
+                    WriteOutcome.Written, WriteOutcome.WrittenStaleSnapshot -> {
+                        _state.update { it.copy(collectionError = null) }
+                        loadCreditorId(accountId, gen, clearBusy = true)?.join()
+                    }
+                    WriteOutcome.Failed -> _state.update {
+                        it.copy(collectionBusy = false, collectionError = it.error ?: "Gläubiger-ID konnte nicht gespeichert werden.")
+                    }
+                    WriteOutcome.Dropped -> _state.update { it.copy(collectionBusy = false) }
                 }
-                WriteOutcome.Dropped -> Unit
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (gen == collectionGen) _state.update { it.copy(collectionBusy = false) }
+                throw e
+            } catch (e: Exception) {
+                if (gen == collectionGen) {
+                    _state.update {
+                        it.copy(collectionBusy = false, collectionError = it.error ?: "Gläubiger-ID konnte nicht gespeichert werden.")
+                    }
+                }
             }
         }
     }
@@ -4450,14 +4511,14 @@ class AppViewModel(
             _state.update { it.copy(collectionError = "Im Datenschutzmodus lassen sich keine Lastschriftdateien erzeugen.") }
             return
         }
-        if (_state.value.collectionBusy || _state.value.transferBusy || debitRun != null) return
+        if (_state.value.collectionBusy || _state.value.saving || _state.value.transferBusy || debitRun != null) return
         if (items.isEmpty()) {
             _state.update { it.copy(collectionError = "Bitte mindestens ein Mandat mit gültigem Betrag auswählen.") }
             return
         }
         val gen = collectionGen
         _state.update { it.copy(collectionBusy = true, collectionError = null) }
-        viewModelScope.launch(ioDispatcher) {
+        lastCollectionBuild = viewModelScope.launch(ioDispatcher) {
             val outcome = try {
                 Result.success(vault.buildCollectionFiles(accountId, items, collectionDate))
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -4612,7 +4673,12 @@ class AppViewModel(
         val run = debitRun
         if (run == null) {
             activeTransferKind = ActiveTransferKind.Single
-            _state.update { it.copy(transferBusy = false, transferChallenge = null, transferPayee = null, debitProgress = null) }
+            _state.update {
+                it.copy(
+                    transferBusy = false, transferChallenge = null, transferPayee = null,
+                    transferCancelNotice = null, debitProgress = null,
+                )
+            }
             return null
         }
         val remaining = run.remaining.drop(1)
@@ -4628,6 +4694,7 @@ class AppViewModel(
             _state.update {
                 it.copy(
                     transferBusy = false, transferChallenge = null, transferPayee = null,
+                    transferCancelNotice = null,
                     debitProgress = null, collectionOpen = false, collectionFiles = emptyList(),
                     collectionDue = null, collectionError = null,
                     transferDone = if (outcome.recordError == null) {
@@ -4701,6 +4768,7 @@ class AppViewModel(
         _state.update {
             it.copy(
                 transferBusy = false, transferChallenge = null, transferPayee = null,
+                transferCancelNotice = null,
                 debitProgress = null,
                 collectionOpen = done == 0,
                 collectionFiles = if (done == 0) it.collectionFiles else emptyList(),
@@ -4727,6 +4795,7 @@ class AppViewModel(
         _state.update {
             it.copy(
                 transferBusy = false, transferChallenge = null, transferPayee = null,
+                transferCancelNotice = null,
                 debitProgress = null,
                 collectionOpen = done == 0,
                 collectionFiles = if (done == 0) it.collectionFiles else emptyList(),
@@ -4750,6 +4819,7 @@ class AppViewModel(
         _state.update {
             it.copy(
                 transferBusy = false, transferChallenge = null, transferPayee = null,
+                transferCancelNotice = null,
                 debitProgress = null, collectionOpen = true, collectionFiles = emptyList(),
                 collectionDue = null,
                 collectionError = "Ob die Bank den Einzug angenommen hat, ist unklar. Bitte erst im " +

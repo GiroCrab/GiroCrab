@@ -117,6 +117,7 @@ import de.girocrab.app.model.AppViewModel
 import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.Scope
 import de.girocrab.app.security.AndroidCipherPrompt
+import de.girocrab.app.security.DebitFile
 import de.girocrab.app.security.ImportResult
 import de.girocrab.app.security.ManagedVault
 import de.girocrab.app.security.NativeVaultOpener
@@ -190,6 +191,7 @@ class MainActivity : FragmentActivity() {
                             launchVaultExportPicker { vaultExportLauncher.launch(name) }
                         }
                     },
+                    onExportCollectionFile = ::exportCollectionFile,
                     backupBusy = backup.busy,
                 )
                 GiroCrabIntro(
@@ -232,6 +234,24 @@ class MainActivity : FragmentActivity() {
 
     private val fileImportLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         vm.stageFileImport(uri, applicationContext)
+    }
+
+    private var pendingCollectionFile: DebitFile? = null
+
+    private val collectionExportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/xml")) { uri ->
+        val file = pendingCollectionFile
+        pendingCollectionFile = null
+        vm.finishCollectionExport(uri, applicationContext, file)
+    }
+
+    private fun exportCollectionFile(file: DebitFile) {
+        pendingCollectionFile = file
+        try {
+            collectionExportLauncher.launch(file.fileName)
+        } catch (_: ActivityNotFoundException) {
+            pendingCollectionFile = null
+            vm.collectionExportPickerUnavailable()
+        }
     }
 
     private fun launchBackupPicker(launch: () -> Unit) {
@@ -295,6 +315,7 @@ fun GiroCrabRoot(
     onRestoreBackup: () -> Unit = {},
     onImportFile: () -> Unit = {},
     onExportVault: (ManagedVault) -> Unit = {},
+    onExportCollectionFile: (DebitFile) -> Unit = {},
     backupBusy: Boolean = false,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -757,6 +778,7 @@ fun GiroCrabRoot(
                             onSubmitCollection = vm::submitCollection,
                             onMarkCollected = vm::markCollectedFiles,
                             onClearCollectionFiles = vm::clearCollectionFiles,
+                            onExportCollectionFile = onExportCollectionFile,
                             onPasteClipboard = {
                                 runCatching {
                                     context.getSystemService(android.content.ClipboardManager::class.java)

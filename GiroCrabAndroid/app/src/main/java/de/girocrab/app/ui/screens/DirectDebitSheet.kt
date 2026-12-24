@@ -1,6 +1,7 @@
 package de.girocrab.app.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -49,6 +50,7 @@ import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.collectableFrom
 import de.girocrab.app.model.debitAccounts
 import de.girocrab.app.security.CollectionItem
+import de.girocrab.app.security.DebitFile
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -125,6 +127,7 @@ fun CollectionSheet(
     onSubmit: (Boolean, String) -> Unit,
     onMarkCollected: (String) -> Unit,
     onClearFiles: () -> Unit,
+    onExportFile: (DebitFile) -> Unit = {},
 ) {
     val accounts = remember(state.data.accounts) { debitAccounts(state.data.accounts) }
     val account = accounts.firstOrNull { it.id == state.collectionAccountId }
@@ -147,7 +150,7 @@ fun CollectionSheet(
     var b2bConfirmed by remember(state.collectionAccountId, state.collectionFiles) {
         mutableStateOf(false)
     }
-    var pin by remember { mutableStateOf("") }
+    var pin by remember(state.collectionAccountId) { mutableStateOf("") }
 
     val dueIso = due.toString()
     val items = collectionItems(editedLines)
@@ -156,10 +159,11 @@ fun CollectionSheet(
     val totalCents = editedLines.sumOf { if (it.included && it.error == null) it.cents ?: 0L else 0L }
     val files = state.collectionFiles
     val hasB2b = files.any { it.scheme == MandateScheme.B2b }
-    val busy = state.collectionBusy || state.transferBusy || state.debitProgress != null
+    val busy = state.collectionBusy || state.saving || state.transferBusy || state.debitProgress != null
     val masked = state.privacyMode
     val own = state.vaultState == VaultState.Own && !state.demoActive
     val canBuild = own && !busy && files.isEmpty() && state.creditorId != null &&
+        creditorText.trim() == state.creditorId.orEmpty() &&
         includedCount > 0 && invalidCount == 0
     val canSubmit = own && files.isNotEmpty() && !busy && !(hasB2b && !b2bConfirmed)
     val canMark = own && files.isNotEmpty() && !busy
@@ -295,30 +299,34 @@ fun CollectionSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 OutlinedTextField(
-                                    value = line.amountText,
+                                    value = if (masked) "••••••" else line.amountText,
                                     onValueChange = { v ->
-                                        editedLines = editedLines.map { if (it.mandateId == line.mandateId) it.copy(amountText = v) else it }
+                                        if (!masked) {
+                                            editedLines = editedLines.map { if (it.mandateId == line.mandateId) it.copy(amountText = v) else it }
+                                        }
                                     },
                                     label = { Text("Betrag") },
                                     singleLine = true,
-                                    enabled = line.included && !busy,
+                                    enabled = line.included && !busy && !masked,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    isError = line.included && line.amountText.isNotBlank() && line.error != null,
+                                    isError = !masked && line.included && line.amountText.isNotBlank() && line.error != null,
                                     supportingText = {
-                                        if (line.included && line.amountText.isNotBlank()) {
+                                        if (!masked && line.included && line.amountText.isNotBlank()) {
                                             line.error?.let { Text(it) }
                                         }
                                     },
                                     modifier = Modifier.weight(1f),
                                 )
                                 OutlinedTextField(
-                                    value = line.purpose,
+                                    value = if (masked) "••••••" else line.purpose,
                                     onValueChange = { v ->
-                                        editedLines = editedLines.map { if (it.mandateId == line.mandateId) it.copy(purpose = v.take(140)) else it }
+                                        if (!masked) {
+                                            editedLines = editedLines.map { if (it.mandateId == line.mandateId) it.copy(purpose = v.take(140)) else it }
+                                        }
                                     },
                                     label = { Text("Verwendungszweck") },
                                     singleLine = true,
-                                    enabled = line.included && !busy,
+                                    enabled = line.included && !busy && !masked,
                                     modifier = Modifier.weight(1f),
                                 )
                             }
@@ -365,9 +373,26 @@ fun CollectionSheet(
             } else {
                 Text("Dateien", style = MaterialTheme.typography.titleMedium)
                 files.forEach { file ->
-                    Card(Modifier.fillMaxWidth()) {
+                    Card(
+                        Modifier.fillMaxWidth().clickable(enabled = !busy && !masked) { onExportFile(file) },
+                    ) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(file.fileName, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodyMedium)
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    file.fileName,
+                                    fontWeight = FontWeight.Medium,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = { onExportFile(file) },
+                                    enabled = !busy && !masked,
+                                ) { Text("Speichern") }
+                            }
                             Text(
                                 "${file.scheme.label} · ${file.sequence} · ${file.count} Lastschriften · " +
                                     formatMoney(file.totalCents, masked = masked),

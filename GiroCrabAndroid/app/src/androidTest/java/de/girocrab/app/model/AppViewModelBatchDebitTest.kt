@@ -448,7 +448,8 @@ class AppViewModelBatchDebitTest {
         awaitCondition { vault.buildCalls.isNotEmpty() }
         vm.closeCollection()
         gate.countDown()
-        awaitCondition { !vm.state.value.collectionBusy }
+        assertTrue("the gated build must finish", vault.buildFinished.await(5, TimeUnit.SECONDS))
+        awaitCondition { vm.lastCollectionBuild?.isCompleted == true }
 
         assertFalse(vm.state.value.collectionOpen)
         assertTrue("the late result must not land after closing", vm.state.value.collectionFiles.isEmpty())
@@ -625,6 +626,7 @@ class AppViewModelBatchDebitTest {
         val debitBegins = mutableListOf<DirectDebitRequest>()
         val debitSecrets = mutableListOf<String>()
         val buildCalls = mutableListOf<Pair<Long, String>>()
+        val buildFinished = CountDownLatch(1)
         val marked = mutableListOf<Pair<List<Long>, String>>()
         val setCreditorCalls = mutableListOf<Pair<Long, String>>()
         val codes = mutableListOf<String>()
@@ -645,10 +647,14 @@ class AppViewModelBatchDebitTest {
             items: List<CollectionItem>,
             collectionDate: String,
         ): List<DebitFile> {
-            buildCalls += accountId to collectionDate
-            buildGate?.await(5, TimeUnit.SECONDS)
-            buildError?.let { throw it }
-            return buildResult
+            try {
+                buildCalls += accountId to collectionDate
+                buildGate?.await(5, TimeUnit.SECONDS)
+                buildError?.let { throw it }
+                return buildResult
+            } finally {
+                buildFinished.countDown()
+            }
         }
 
         override fun beginDirectDebit(request: DirectDebitRequest, secret: String, demo: Boolean): TransferRun {

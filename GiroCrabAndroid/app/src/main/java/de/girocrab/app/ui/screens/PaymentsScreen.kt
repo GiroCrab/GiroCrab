@@ -69,6 +69,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.Account
 import de.girocrab.app.security.CoreRecurringSeries
+import de.girocrab.app.security.DebitFile
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.Booking
@@ -541,6 +542,7 @@ fun PaymentsScreen(
     onSubmitCollection: (Boolean, String) -> Unit = { _, _ -> },
     onMarkCollected: (String) -> Unit = {},
     onClearCollectionFiles: () -> Unit = {},
+    onExportCollectionFile: (DebitFile) -> Unit = {},
     onScanQr: (((String) -> Unit) -> Unit)? = null,
     onPasteClipboard: () -> String? = { null },
     onIgnoreRecurring: (String) -> Unit = {},
@@ -759,6 +761,7 @@ fun PaymentsScreen(
             onSubmit = onSubmitCollection,
             onMarkCollected = onMarkCollected,
             onClearFiles = onClearCollectionFiles,
+            onExportFile = onExportCollectionFile,
         )
     }
 

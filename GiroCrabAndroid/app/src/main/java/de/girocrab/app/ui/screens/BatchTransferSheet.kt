@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SelectableDates
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -156,13 +157,11 @@ fun BatchTransferSheet(
     onSubmit: (BatchTransferDraft, String) -> Unit,
 ) {
     val offered = remember(state.data.accounts) { batchAccounts(state.data.accounts) }
-    var accountId by remember(initial, offered.map { it.id }) {
-        mutableStateOf(
-            initial?.accountId?.takeIf { id -> offered.any { it.id == id } }
-                ?: offered.firstOrNull { it.id == state.selectedAccountId }?.id
-                ?: offered.firstOrNull()?.id,
-        )
-    }
+    // Keep a manual selection while the account list refreshes; fall back only if it disappears.
+    var pickedAccountId by remember(initial) { mutableStateOf(initial?.accountId) }
+    val accountId = pickedAccountId?.takeIf { id -> offered.any { it.id == id } }
+        ?: offered.firstOrNull { it.id == state.selectedAccountId }?.id
+        ?: offered.firstOrNull()?.id
     var rows by remember(initial) { mutableStateOf(initial?.rows ?: listOf(BatchRowDraft())) }
     var batchBooking by remember(initial) { mutableStateOf(initial?.batchBooking ?: true) }
     var date by remember(initial) { mutableStateOf(initial?.executionDate) }
@@ -172,6 +171,7 @@ fun BatchTransferSheet(
 
     val draft = BatchTransferDraft(accountId, rows, batchBooking, date)
     val problem = draft.problem()
+        ?: date?.takeIf { !it.isAfter(today) }?.let { "Ausführungsdatum muss in der Zukunft liegen." }
     val canSend = problem == null && !state.demoActive
     val masked = state.privacyMode
 
@@ -209,7 +209,7 @@ fun BatchTransferSheet(
                     offered.forEach { a ->
                         DropdownMenuItem(
                             text = { Text("${a.name} · ${a.bankName}") },
-                            onClick = { accountId = a.id; accountOpen = false },
+                            onClick = { pickedAccountId = a.id; accountOpen = false },
                         )
                     }
                 }
@@ -362,8 +362,14 @@ fun BatchTransferSheet(
 
     if (pickDate) {
         val st = rememberDatePickerState(
-            initialSelectedDateMillis = (date ?: today.plusDays(1)).atStartOfDay()
+            initialSelectedDateMillis = (date?.takeIf { it.isAfter(today) } ?: today.plusDays(1)).atStartOfDay()
                 .toInstant(ZoneOffset.UTC).toEpochMilli(),
+            selectableDates = object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                    Instant.ofEpochMilli(utcTimeMillis).atZone(ZoneOffset.UTC).toLocalDate().isAfter(today)
+
+                override fun isSelectableYear(year: Int): Boolean = year >= today.year
+            },
         )
         AlertDialog(
             onDismissRequest = { pickDate = false },
