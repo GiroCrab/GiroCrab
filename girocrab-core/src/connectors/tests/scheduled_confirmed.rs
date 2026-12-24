@@ -65,6 +65,15 @@ fn fetched(
 
 /// Open orders after a fetch that lists `order` and brings `transaction`.
 fn open_after(order: RemoteScheduledTransfer, transaction: RemoteTransaction) -> u32 {
+    open_after_list(order, transaction, true)
+}
+
+/// `complete`: the bank delivered the whole list in that fetch.
+fn open_after_list(
+    order: RemoteScheduledTransfer,
+    transaction: RemoteTransaction,
+    complete: bool,
+) -> u32 {
     let dir = crate::test_support::TempDir::new("girocrab-scheduled-confirmed");
     let v = Vault::open(
         dir.join("v.db").to_string_lossy().into_owned(),
@@ -77,7 +86,11 @@ fn open_after(order: RemoteScheduledTransfer, transaction: RemoteTransaction) ->
         .unwrap();
     store_fetch(&v, kind, conn, fetched(vec![order.clone()], vec![])).unwrap();
     assert_eq!(v.count_planned_payments().unwrap(), 1);
-    store_fetch(&v, kind, conn, fetched(vec![order], vec![transaction])).unwrap();
+    let mut second = fetched(vec![order], vec![transaction]);
+    if !complete {
+        second.scheduled_transfers_fetched.clear();
+    }
+    store_fetch(&v, kind, conn, second).unwrap();
     v.count_planned_payments().unwrap()
 }
 
@@ -91,4 +104,17 @@ fn another_payment_to_the_same_payee_leaves_a_confirmed_order_open() {
 #[test]
 fn the_order_s_own_reference_still_settles_it() {
     assert_eq!(open_after(order("4711", "E1"), payment("t1", "E1")), 0);
+}
+
+#[test]
+fn an_incomplete_list_confirms_the_orders_it_carries() {
+    // #3660: listed again, but the rest of the list was cut off
+    assert_eq!(
+        open_after_list(order("4711", ""), payment("t1", ""), false),
+        1
+    );
+    assert_eq!(
+        open_after_list(order("4711", "E1"), payment("t1", "E1"), false),
+        0
+    );
 }

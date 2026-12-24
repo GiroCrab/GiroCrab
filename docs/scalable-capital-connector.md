@@ -21,7 +21,7 @@ layer. Nothing has been verified against the live Scalable backend yet.
 | 0 | Feasibility study (this document) | ✅ done 2026-11-11 |
 | 1 | DPoP signing + device-code login against the real endpoints | ✅ verified live 2026-11-11 |
 | 2 | Session persistence, refresh, 2FA-on-login | ✅ login + 2FA verified live; refresh/7-day re-login not yet observed |
-| 3 | Account discovery (broker portfolio, Overnight, Fixed-Term) | ✅ verified live (1 portfolio, 1 Overnight, 0 Fixed-Term) |
+| 3 | Account discovery (broker portfolio, Overnight, Fixed-Term, Wealth) | ✅ verified live (1 portfolio, 1 Overnight, 0 Fixed-Term; Wealth 2026-12-21) |
 | 4 | Transaction fetch + mapping, de-duplication | ✅ verified live 2026-11-11 (full history, signs, transfers, holdings) |
 | 5 | Wiring: `ConnectorKind`, descriptor, Swift UI, demo data | ✅ done 2026-11-11 (demo seed left unchanged, see below) |
 | 6 | Tests, README/CONTRIBUTING update, release notes | ✅ unit tests green; README/CONTRIBUTING list Scalable Capital as supported (2026-11-11); release notes with the next release |
@@ -37,7 +37,7 @@ connector in `girocrab-core`, talking **only** to Scalable's own endpoints, read
 In scope:
 
 - Device-code OAuth login with DPoP-bound tokens, as the official CLI does it.
-- Accounts: broker portfolio(s) as `AccountKind::Brokerage`, Overnight savings as
+- Accounts: broker and Wealth portfolio(s) as `AccountKind::Brokerage`, Overnight savings as
   `AccountKind::Savings`, Fixed-Term accounts as `AccountKind::Savings`.
 - Transactions: broker cash + security transactions, Overnight cash transactions.
 - Balances: portfolio valuation, cash balance, Overnight total, Fixed-Term deposit.
@@ -130,6 +130,7 @@ distinguishes allowed operations by name (the CLI blocks unnamed mutations).
 | Overnight balance | `OvernightSummary(accountId, savingsAccountId)` | `totalAmount`, `interests.*` |
 | Overnight transactions | `OvernightTransactions(accountId, savingsAccountId, input)` | same shape as broker cash transactions |
 | Fixed-Term | `ListFixedTermAccounts(accountId)`, `GetFixedTermAccount(...)` (`fixed_term_queries.rs`) | deposit, term, rates, maturity |
+| Wealth | `WealthPortfolios(accountId)`, `WealthOverview(portfolioId)` (`wealth/`, v1.4.0) | portfolio IDs, names, `realTimeValuation.valuation` |
 
 `BrokerTransactionInput` (built in `broker_queries.rs` ~line 1400):
 `{pageSize, cursor, status: [..], types: [..], searchTerm, fromTime, toTime}` with
@@ -213,6 +214,7 @@ Never log any of these. The access token is kept only to avoid a refresh per syn
 | broker portfolio | `external_ref = "sc:portfolio:<id>"`, `kind = Brokerage`, `name = "Scalable Depot"`, `iban = ""`, `currency = "EUR"` |
 | Overnight account | `external_ref = "sc:overnight:<id>"`, `kind = Savings`, name from `personalizations.name` or "Scalable Overnight" |
 | Fixed-Term account | `external_ref = "sc:fixedterm:<id>"`, `kind = Savings`, name "Scalable Festgeld <term>" |
+| Wealth portfolio | `external_ref = "sc:wealth:<id>"`, `kind = Brokerage`, name from `personalizations.name`, the strategy name or "Wealth" |
 | transaction `id` | `external_id = "sc:<id>"` (stable → de-dup on re-sync) |
 | `lastEventDateTime` | `booking_date` and `value_date` (date part, local to Europe/Berlin) |
 | `amount` | `amount_cents`; sign: buys and withdrawals negative, sells, deposits, dividends, interest positive. Verify against live data; the CLI shows `side` for securities and `cashTransactionType` for cash |
@@ -442,8 +444,16 @@ Decisions that differ from the original plan:
       retries are dropped because their bare rows were already emitted.
 - **Overnight accounts** with a `state` other than `ACTIVE` are skipped; Fixed-Term
   accounts only in `PENDING` / `ACTIVE` / `CANCELLATION_REQUESTED`.
+- **Wealth portfolios** (#3397) bring only their value as the balance; the API has no
+  positions or bookings for them. Only `configuration` `SINGLE`, as in the CLI;
+  cancelled ones with nothing invested are fetched only while stored, so they drop to 0.
+  One without a readable value is still listed (`balances_unknown`): a stored balance stays, a
+  new account starts at 0. A failed query adds a sync warning; a rate limit, session or
+  connection error also stops the remaining Wealth queries. Wealth never takes over an
+  imported account: nothing identifies which depot the import is. If the portfolio list fails
+  (`depots_incomplete`), the broker depot does not take one over either.
 - **Debug log**: every step logs to the depot debug log with the prefix `scalable:`;
-  tokens and codes are never logged.
+  tokens and codes are never logged, error texts of Wealth queries neither.
 
 ## Live test protocol (for the first run on a real account)
 
@@ -535,3 +545,4 @@ First live run on 2026-11-11 (macOS, GiroCrab debug build):
 - 2026-12-03 – Feat: enrich broker `security_transactions` sequentially via `BrokerTransactionDetails` (`transactionDetails(id:)`): real `averagePrice`, `marketValuation`, fees and taxes reconciled via `expected_cash` (preventing double-counting with separate `TAX`/`FEE` rows), `sddiDetails`/`taxDetails` on distributions (net `value_cents` kept), informative `linkedTransactions` ISIN/name fallback, per-sync budget (50), state tracking (`enriched_detail_ids` + `detail_retry`), HTTP 429 stop with warning, and `history_incomplete` retry without overwriting enriched rows.
 - 2026-12-13 – Fix (#2927): day change of depot positions from `quoteTick.performancesByTimeframe` (`ONE_DAY`, fields as in the CLI's `BrokerQuote`). Filled only when `performance` agrees with `simpleAbsoluteReturn` per piece and the quote is in EUR; the previous value scales `portfolioIsinPerformance.valuation` by the price ratio. If the backend rejects the fields on inventory items, `BrokerHoldings` is asked again without them. The depot log (`GIROCRAB_DEPOT_DEBUG=1`) names the timeframes, `performanceDate` and why positions got no day change.
 - 2026-12-15 – Fix (#2927): the day change reads `INTRADAY` instead of `ONE_DAY`. A live depot log showed that the backend accepts the fields on inventory items but sends no `ONE_DAY` (only `INTRADAY`, `TWO_DAYS`, `ONE_WEEK` … `MAX`, `SINCE_BUY`). `INTRADAY` is measured against the previous close, not the day's opening: in a public capture of a real quote (2026-09-17) `midPrice` minus `simpleAbsoluteReturn` is the chart's `closingReferencePoint` of the evening before. Not yet confirmed on a live depot.
+- 2026-12-21 – Feat (#3397): Wealth portfolios as depots via `WealthPortfolios` / `WealthOverview` (scalable-cli v1.4.0), value only. Verified live.

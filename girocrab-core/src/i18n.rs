@@ -509,6 +509,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Bank lieferte die Terminüberweisungen nicht vollständig (zu viele Seiten)." => {
             "The bank did not return the scheduled transfers completely (too many pages)."
         }
+        "Die Bank lieferte die Terminüberweisungen nicht vollständig." => {
+            "The bank did not return the scheduled transfers completely."
+        }
         "{0}: Terminüberweisungen – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Terminüberweisungen bleiben unverändert." => {
             "{0}: scheduled transfers – The bank did not allow this request ({1}). The stored scheduled transfers stay as they are."
         }
@@ -1546,6 +1549,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Scalable Capital: Anmeldung vorübergehend abgelehnt – offene Details werden später nachgeladen." => {
             "Scalable Capital: sign-in temporarily rejected – remaining details will be fetched later."
+        }
+        "Scalable Capital: Wealth konnte nicht vollständig abgerufen werden – der bisherige Stand bleibt erhalten." => {
+            "Scalable Capital: Wealth could not be fetched completely – the previous values are kept."
         }
         "Scalable Capital: {0} Transaktionsdetail(s) konnten nicht geladen werden – offene Details werden in späteren Abrufen erneut versucht." => {
             "Scalable Capital: {0} transaction detail(s) could not be loaded – remaining details will be retried on later syncs."
@@ -2952,6 +2958,15 @@ fn english(de: &str) -> Option<&'static str> {
         "Bestellung" => "Order",
         "Erstattung" => "Refund",
         "Zahlung" => "Payment",
+        "PayPal-Gebühr" => "PayPal fee",
+        "Währungsumrechnung" => "Currency conversion",
+        "Übertrag vom Bankkonto" => "Transfer from bank account",
+        "Auszahlung an Hyperwallet" => "Payout to Hyperwallet",
+        "Übertrag auf das Bankkonto" => "Transfer to bank account",
+        "Kartenvorgang" => "Card transaction",
+        "Erstattung oder Rückbuchung" => "Refund or chargeback",
+        "Korrektur" => "Adjustment",
+        "Einbehalt oder Freigabe" => "Hold or release",
         "Überweisung" => "Transfer",
         "Buchung" => "Transaction",
         "Ordner nicht gefunden: {0}" => "Folder not found: {0}",

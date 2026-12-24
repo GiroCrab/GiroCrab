@@ -293,6 +293,25 @@ pub(crate) fn reconcile_scheduled(
     account_id: i64,
     orders: &[&crate::connectors::RemoteScheduledTransfer],
 ) -> CoreResult<Vec<i64>> {
+    match_scheduled(conn, account_id, orders, true)
+}
+
+/// Like [`reconcile_scheduled`] for a list the bank did not deliver completely (#3660): the orders
+/// read are added or updated, none is settled for missing from it.
+pub(crate) fn update_scheduled(
+    conn: &Connection,
+    account_id: i64,
+    orders: &[&crate::connectors::RemoteScheduledTransfer],
+) -> CoreResult<Vec<i64>> {
+    match_scheduled(conn, account_id, orders, false)
+}
+
+fn match_scheduled(
+    conn: &Connection,
+    account_id: i64,
+    orders: &[&crate::connectors::RemoteScheduledTransfer],
+    complete: bool,
+) -> CoreResult<Vec<i64>> {
     prune_old(conn)?;
     let mut claimed: Vec<i64> = Vec::new();
     for o in orders {
@@ -395,6 +414,9 @@ pub(crate) fn reconcile_scheduled(
                 }
             }
         }
+    }
+    if !complete {
+        return Ok(claimed);
     }
     let mut q = conn.prepare(
         "SELECT id FROM planned_transfers

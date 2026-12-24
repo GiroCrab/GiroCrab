@@ -10330,6 +10330,137 @@ fn adopt_account_rejects_ambiguous_unlinked_scalable_accounts() {
     );
 }
 
+/// Nothing shows which depot an import is: a Wealth portfolio never takes it over, neither
+/// on the first fetch nor for a deleted duplicate, also as the only one fetched.
+#[test]
+fn scalable_wealth_never_takes_over_an_import() {
+    use crate::connectors::scalable::push_wealth;
+    use serde_json::{Value, json};
+    for (deleted_duplicate, portfolios) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
+        let v = vault();
+        let login = v
+            .add_bank_connection(
+                ConnectorKind::ScalableCapital,
+                String::new(),
+                "user@example.org".into(),
+            )
+            .unwrap();
+        let original = {
+            let db = v.db().unwrap();
+            let gid = Vault::ensure_group(&db, "Depots", "banknote", 1).unwrap();
+            db.execute(
+                "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, balance_cents)
+                 VALUES (?1, ?2, 'moneymoney-db:original', 'Original', 'EUR', 'brokerage', 4200)",
+                params![login, gid],
+            )
+            .unwrap();
+            let original = db.last_insert_rowid();
+            if deleted_duplicate {
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, deleted_ms)
+                     VALUES (?1, ?2, 'sc:wealth:w1', 'Duplicate', 'EUR', 'brokerage', 1000)",
+                    params![login, gid],
+                )
+                .unwrap();
+            }
+            original
+        };
+        let mut fetch = crate::connectors::FetchResult::default();
+        let value = json!({"portfolioOverview": {"realTimeValuation": {"valuation": "100.00"}}});
+        push_wealth(&mut fetch, "w1", &json!({}), &value);
+        if portfolios == 2 {
+            push_wealth(&mut fetch, "w2", &json!({}), &Value::Null);
+        }
+        crate::connectors::store_fetch(&v, ConnectorKind::ScalableCapital, login, fetch).unwrap();
+        let kept: (String, i64) = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT external_ref, balance_cents FROM accounts WHERE id = ?1",
+                [original],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            kept,
+            ("moneymoney-db:original".to_string(), 4200),
+            "deleted duplicate: {deleted_duplicate}, portfolios: {portfolios}"
+        );
+    }
+}
+
+/// A broker depot takes the only imported depot over, but not when the list of Wealth
+/// portfolios failed: the import may be one of them.
+#[test]
+fn scalable_broker_leaves_an_import_alone_when_depots_are_missing() {
+    for (deleted_duplicate, incomplete) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let v = vault();
+        let login = v
+            .add_bank_connection(
+                ConnectorKind::ScalableCapital,
+                String::new(),
+                "user@example.org".into(),
+            )
+            .unwrap();
+        let original = {
+            let db = v.db().unwrap();
+            let gid = Vault::ensure_group(&db, "Depots", "banknote", 1).unwrap();
+            db.execute(
+                "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind)
+                 VALUES (?1, ?2, 'moneymoney-db:original', 'Original', 'EUR', 'brokerage')",
+                params![login, gid],
+            )
+            .unwrap();
+            let original = db.last_insert_rowid();
+            if deleted_duplicate {
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, deleted_ms)
+                     VALUES (?1, ?2, 'sc:depot:p1', 'Duplicate', 'EUR', 'brokerage', 1000)",
+                    params![login, gid],
+                )
+                .unwrap();
+            }
+            original
+        };
+        let fetch = crate::connectors::FetchResult {
+            accounts: vec![crate::connectors::RemoteAccount {
+                external_ref: "sc:depot:p1".into(),
+                name: "Depot".into(),
+                owner: String::new(),
+                iban: String::new(),
+                account_number: String::new(),
+                currency: "EUR".into(),
+                kind: AccountKind::Brokerage,
+                balance_cents: 100_00,
+                balance_date: crate::dates::today_iso(),
+            }],
+            depots_incomplete: incomplete,
+            ..Default::default()
+        };
+        crate::connectors::store_fetch(&v, ConnectorKind::ScalableCapital, login, fetch).unwrap();
+        let reference: String = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT external_ref FROM accounts WHERE id = ?1",
+                [original],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let expected = if incomplete {
+            "moneymoney-db:original"
+        } else {
+            "sc:depot:p1"
+        };
+        assert_eq!(
+            reference, expected,
+            "deleted duplicate: {deleted_duplicate}, incomplete: {incomplete}"
+        );
+    }
+}
+
 /// The German easybank cards (bank code of the former issuer, listed as BAWAG)
 /// go to the easybank login, not to the Austrian BAWAG at Enable Banking (#2256).
 #[test]
