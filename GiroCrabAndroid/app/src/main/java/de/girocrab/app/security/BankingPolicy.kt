@@ -4,7 +4,9 @@ import android.content.Context
 import android.util.Base64
 import android.util.Log
 import de.girocrab.app.BuildConfig
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 import org.json.JSONObject
@@ -73,6 +75,18 @@ internal object BankingPolicyRules {
         block == null || block.isBlocked -> Verdict.BLOCKED
         withinGrace(checkedUnix, nowUnix) || withinGrace(buildUnix, nowUnix) -> Verdict.OPEN
         else -> Verdict.UNCHECKED
+    }
+
+    /** The whole stream, or null when it holds more than `limit` bytes (`readNBytes` needs Android 13). */
+    fun readUpTo(input: InputStream, limit: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (out.size() <= limit) {
+            val n = input.read(buffer)
+            if (n < 0) return out.toByteArray()
+            out.write(buffer, 0, n)
+        }
+        return null
     }
 }
 
@@ -176,7 +190,7 @@ object BankingPolicy {
         c.useCaches = false
         try {
             if (c.responseCode != 200) null
-            else c.inputStream.use { it.readNBytes(MAX_BYTES + 1) }.takeIf { it.size <= MAX_BYTES }
+            else c.inputStream.use { BankingPolicyRules.readUpTo(it, MAX_BYTES) }
         } finally {
             c.disconnect()
         }

@@ -50,4 +50,12 @@ class BankingPolicyRulesTest {
         assertEquals(Verdict.BLOCKED, BankingPolicyRules.verdict(Block(all = true), now, now, now))
         assertEquals(Verdict.BLOCKED, BankingPolicyRules.verdict(null, now, now, now))
     }
+
+    @Test
+    fun aDownloadIsReadWholeUpToTheLimit() {
+        val exact = ByteArray(20_000) { (it % 251).toByte() }
+        assertTrue(exact.contentEquals(BankingPolicyRules.readUpTo(exact.inputStream(), 20_000)))
+        assertEquals(0, BankingPolicyRules.readUpTo(ByteArray(0).inputStream(), 10)?.size)
+        assertEquals(null, BankingPolicyRules.readUpTo(ByteArray(20_001).inputStream(), 20_000))
+    }
 }
