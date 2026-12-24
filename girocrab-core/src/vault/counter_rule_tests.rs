@@ -1,0 +1,628 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use rusqlite::params;
+
+use crate::models::*;
+use crate::test_support::TempDir;
+use crate::vault::Vault;
+
+const GIRO: &str = "DE89370400440532013000";
+const SAVINGS: &str = "DE75512108001245126199";
+const FOREIGN: &str = "DE12500105170648489890";
+
+struct Fx {
+    _d: TempDir,
+    v: Arc<Vault>,
+    giro: i64,
+    savings: i64,
+    cash: i64,
+    paypal: i64,
+    card: i64,
+    transfers: i64,
+    paypal_transfers: i64,
+    coffee: i64,
+    rule: i64,
+}
+
+fn fx() -> Fx {
+    let d = TempDir::new("counter-rule");
+    let v = Vault::open(d.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+    let db = v.db().unwrap();
+    db.execute("INSERT INTO account_groups(name) VALUES ('G')", [])
+        .unwrap();
+    let group = db.last_insert_rowid();
+    let account = |name: &str, kind: &str, iban: &str| {
+        db.execute(
+            "INSERT INTO accounts(group_id, external_ref, name, kind, iban) VALUES (?1, ?2, ?2, ?3, ?4)",
+            params![group, name, kind, iban],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+    let category = |name: &str, role: &str| {
+        db.execute(
+            "INSERT INTO categories(name, role) VALUES (?1, ?2)",
+            params![name, role],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+    let (giro, savings) = (
+        account("Giro", "checking", GIRO),
+        account("Tagesgeld", "savings", SAVINGS),
+    );
+    let (cash, paypal, card) = (
+        account("Bargeld", "cash", ""),
+        account("PayPal", "payment_service", ""),
+        account("Visa", "credit_card", ""),
+    );
+    let transfers = category("Umbuchungen", "neutral");
+    let paypal_transfers = category("Umbuchung PayPal", "neutral");
+    let coffee = category("Kaffee", "consumption");
+    let rule = insert_rule(
+        &db,
+        "counter_booking",
+        "umbuchung|einzahlung",
+        transfers,
+        100,
+    );
+    drop(db);
+    Fx {
+        _d: d,
+        v,
+        giro,
+        savings,
+        cash,
+        paypal,
+        card,
+        transfers,
+        paypal_transfers,
+        coffee,
+        rule,
+    }
+}
+
+/// Written directly: `save_rule` refuses the kind until the starter rule exists.
+fn insert_rule(db: &rusqlite::Connection, kind: &str, pattern: &str, cat: i64, prio: i32) -> i64 {
+    db.execute(
+        "INSERT INTO rules(name, category_id, field, match_kind, pattern, priority) VALUES (?2, ?3, 'any', ?1, ?2, ?4)",
+        params![kind, pattern, cat, prio],
+    )
+    .unwrap();
+    db.last_insert_rowid()
+}
+
+impl Fx {
+    /// A booking in March 2026.
+    fn add(&self, account: i64, day: u32, cents: i64, text: &str, iban: &str) -> i64 {
+        let db = self.v.db().unwrap();
+        db.execute(
+            "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents, counterparty, purpose, counterparty_iban, category_source)
+             VALUES (?1, 'x' || (SELECT count(*) FROM transactions), ?2, ?3, '', ?4, ?5, 'none')",
+            params![account, format!("2026-03-{day:02}"), cents, text, iban],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    }
+
+    fn set_manual(&self, id: i64, cat: i64) {
+        self.v
+            .db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET category_id = ?2, category_source = 'manual', rule_id = NULL WHERE id = ?1",
+                params![id, cat],
+            )
+            .unwrap();
+    }
+
+    fn rule(&self, pattern: &str, cat: i64, prio: i32) -> i64 {
+        insert_rule(&self.v.db().unwrap(), "keyword", pattern, cat, prio)
+    }
+
+    fn cat(&self, id: i64) -> Option<i64> {
+        self.v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT category_id FROM transactions WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// As after a fetch. A second run and a full one must leave the result alone.
+    fn run(&self) {
+        self.v.apply_rules(true).unwrap();
+        assert_eq!(self.v.apply_rules(true).unwrap(), 0, "second run");
+        assert_eq!(self.v.apply_rules(false).unwrap(), 0, "full run");
+    }
+}
+
+#[test]
+fn own_iban_is_enough() {
+    let f = fx();
+    let out = f.add(f.giro, 2, -500_00, "Rücklage", SAVINGS);
+    let own_only = f.add(f.giro, 20, -70_00, "Rücklage", SAVINGS);
+    let foreign = f.add(f.giro, 2, -30_00, "Miete", FOREIGN);
+    f.run();
+    assert_eq!(f.cat(out), Some(f.transfers));
+    assert_eq!(f.cat(own_only), Some(f.transfers));
+    assert_eq!(f.cat(foreign), None);
+}
+
+/// The side without the evidence follows, also when it arrives later.
+#[test]
+fn both_sides_are_assigned() {
+    for (text, iban) in [("Umbuchung", ""), ("Rücklage", SAVINGS)] {
+        for together in [true, false] {
+            let f = fx();
+            let out = f.add(f.giro, 2, -500_00, text, iban);
+            if !together {
+                f.run();
+            }
+            let back = f.add(f.savings, 5, 500_00, "Gutschrift", "");
+            f.run();
+            for id in [out, back] {
+                assert_eq!(f.cat(id), Some(f.transfers), "{text} {together}");
+            }
+        }
+    }
+}
+
+#[test]
+fn one_piece_of_evidence_is_not_enough() {
+    let f = fx();
+    let word = f.add(f.giro, 2, -500_00, "Umbuchung", "");
+    let ticket = f.add(f.giro, 10, -15_00, "Konzertticket", "");
+    let pocket_money = f.add(f.cash, 11, 15_00, "Taschengeld", "");
+    // outside the window, and in another currency
+    let (early, late) = (
+        f.add(f.giro, 14, -80_00, "Umbuchung", ""),
+        f.add(f.cash, 18, 80_00, "", ""),
+    );
+    let (eur, usd) = (
+        f.add(f.giro, 24, -90_00, "Umbuchung", ""),
+        f.add(f.cash, 24, 90_00, "", ""),
+    );
+    f.v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET currency = 'USD' WHERE id = ?1",
+            [usd],
+        )
+        .unwrap();
+    f.run();
+    for id in [word, ticket, pocket_money, early, late, eur, usd] {
+        assert_eq!(f.cat(id), None);
+    }
+}
+
+#[test]
+fn ambiguous_counter_bookings_stay_open() {
+    let f = fx();
+    let out = f.add(f.giro, 2, -50_00, "Umbuchung", "");
+    let one = f.add(f.savings, 3, 50_00, "", "");
+    let two = f.add(f.cash, 3, 50_00, "", "");
+    f.run();
+    for id in [out, one, two] {
+        assert_eq!(f.cat(id), None);
+    }
+    // the own IBAN names the account, so only one of them is left
+    let out = f.add(f.giro, 12, -50_00, "", SAVINGS);
+    let one = f.add(f.savings, 13, 50_00, "", "");
+    let two = f.add(f.cash, 13, 50_00, "", "");
+    f.run();
+    assert_eq!(
+        [f.cat(out), f.cat(one), f.cat(two)],
+        [Some(f.transfers), Some(f.transfers), None]
+    );
+}
+
+/// A counter booking that already belongs to another transfer is no free choice.
+#[test]
+fn a_settled_pair_takes_no_third_booking() {
+    let f = fx();
+    let out = f.add(f.giro, 2, -50_00, "", "");
+    let back = f.add(f.savings, 3, 50_00, "", "");
+    f.set_manual(out, f.transfers);
+    f.set_manual(back, f.transfers);
+    let third = f.add(f.cash, 4, -50_00, "Umbuchung", "");
+    f.run();
+    assert_eq!(f.cat(third), None);
+}
+
+/// Neutral by hand on one side: the other gets the same category, not the rule's.
+#[test]
+fn takes_the_neutral_category_of_the_other_side() {
+    let f = fx();
+    let out = f.add(f.giro, 2, -20_00, "Abbuchung", "");
+    let back = f.add(f.cash, 2, 20_00, "", "");
+    f.set_manual(out, f.paypal_transfers);
+    f.run();
+    assert_eq!(f.cat(back), Some(f.paypal_transfers));
+    assert_eq!(f.cat(out), Some(f.paypal_transfers));
+    assert_eq!(f.v.apply_rule(f.rule, true).unwrap(), 0);
+    assert_eq!(f.v.apply_rule(f.rule, false).unwrap(), 0);
+}
+
+/// The coffee fund of ADR 0003: an earlier rule files the payment, so the receipt is left
+/// alone, whichever booking comes first and also when they arrive in separate fetches.
+#[test]
+fn coffee_fund_is_left_alone_in_any_order() {
+    for payment_first in [true, false] {
+        for together in [true, false] {
+            let f = fx();
+            f.rule("kasse", f.coffee, 1);
+            let pay = || f.add(f.giro, 2, -10_00, "Kasse", SAVINGS);
+            let receive = || f.add(f.savings, 2, 10_00, "Einzahlung", GIRO);
+            let settle = || {
+                if !together {
+                    f.v.apply_rules(true).unwrap();
+                }
+            };
+            let (paid, received) = if payment_first {
+                let p = pay();
+                settle();
+                (p, receive())
+            } else {
+                let r = receive();
+                settle();
+                (pay(), r)
+            };
+            f.run();
+            assert_eq!(f.cat(paid), Some(f.coffee));
+            assert_eq!(f.cat(received), None, "{payment_first} {together}");
+        }
+    }
+}
+
+/// Changing one side by hand gives the other back; a manual category is never touched.
+#[test]
+fn manual_category_wins_and_releases_the_other_side() {
+    let f = fx();
+    let out = f.add(f.giro, 2, -500_00, "Umbuchung", "");
+    let back = f.add(f.savings, 2, 500_00, "", "");
+    f.run();
+    assert_eq!(f.cat(back), Some(f.transfers));
+    f.set_manual(out, f.coffee);
+    f.run();
+    assert_eq!([f.cat(out), f.cat(back)], [Some(f.coffee), None]);
+    assert_eq!(f.v.apply_rule(f.rule, false).unwrap(), 0);
+    assert_eq!(f.cat(out), Some(f.coffee));
+}
+
+/// An ordinary rule in the list: whichever stands first wins.
+#[test]
+fn list_position_decides() {
+    for (prio, coffee_wins) in [(1, true), (200, false)] {
+        let f = fx();
+        f.rule("rücklage", f.coffee, prio);
+        let out = f.add(f.giro, 2, -500_00, "Rücklage", SAVINGS);
+        f.run();
+        let want = if coffee_wins { f.coffee } else { f.transfers };
+        assert_eq!(f.cat(out), Some(want));
+    }
+}
+
+#[test]
+fn split_and_investment_bookings_stay() {
+    let f = fx();
+    let split = f.add(f.giro, 2, -500_00, "Umbuchung", "");
+    let back = f.add(f.savings, 2, 500_00, "", "");
+    f.v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transaction_splits(uuid, position, transaction_id, category_id, amount_cents) VALUES ('s1', 0, ?1, ?2, -50000)",
+            params![split, f.coffee],
+        )
+        .unwrap();
+    let plan = f.add(f.giro, 9, -25_00, "Sparplan", SAVINGS);
+    f.run();
+    for id in [split, back, plan] {
+        assert_eq!(f.cat(id), None);
+    }
+}
+
+#[test]
+fn payment_service_and_card_pairs() {
+    let f = fx();
+    let payout = f.add(f.paypal, 2, -20_00, "Auszahlung", "");
+    let credit = f.add(f.giro, 4, 20_00, "PayPal", FOREIGN);
+    // seven days apart, only the card's text names the settlement
+    let settled = f.add(f.card, 10, 45_90, "AUSGLEICH", "");
+    let debit = f.add(f.giro, 16, -45_90, "Karte 03", "");
+    // the bank funds a purchase: no transfer
+    let funding = f.add(f.giro, 22, -30_00, "PayPal", "");
+    let top_up = f.add(f.paypal, 22, 30_00, "Bankgutschrift", "");
+    let shop = f.add(f.paypal, 22, -30_00, "Bestellung", "");
+    f.run();
+    for id in [payout, credit, settled, debit] {
+        assert_eq!(f.cat(id), Some(f.transfers));
+    }
+    for id in [funding, top_up, shop] {
+        assert_eq!(f.cat(id), None);
+    }
+}
+
+/// Without a neutral target, switched off, or limited to another account: nothing.
+#[test]
+fn assigns_nothing_without_a_usable_rule() {
+    for case in ["category", "disabled", "account"] {
+        let f = fx();
+        {
+            let db = f.v.db().unwrap();
+            let set = |sql: &str, value: i64| {
+                db.execute(&format!("UPDATE rules SET {sql} = ?1"), [value])
+                    .unwrap();
+            };
+            match case {
+                "category" => set("category_id", f.coffee),
+                "disabled" => set("enabled", 0),
+                _ => {
+                    set("account_id", f.cash);
+                    crate::rules::store_rule_accounts(&db, f.rule, &[f.cash]).unwrap();
+                }
+            }
+        }
+        let out = f.add(f.giro, 2, -500_00, "Umbuchung", SAVINGS);
+        f.run();
+        assert_eq!(f.cat(out), None, "{case}");
+    }
+}
+
+#[test]
+fn preview_apply_and_run_agree() {
+    let f = fx();
+    let out = f.add(f.giro, 2, -500_00, "Umbuchung", "");
+    let back = f.add(f.savings, 2, 500_00, "", "");
+    f.add(f.giro, 20, -7_00, "Umbuchung", "");
+    let rule = f.v.list_rules().unwrap().remove(0);
+    assert_eq!(rule.match_kind, MatchKind::CounterBooking);
+    let shown = f.v.preview_rule(rule.clone(), 10).unwrap();
+    let shown: HashSet<i64> = shown.iter().map(|b| b.id).collect();
+    assert_eq!(shown, HashSet::from([out, back]));
+    assert_eq!(f.v.apply_rule(f.rule, true).unwrap(), 2);
+    f.run();
+    let skips = f.v.rule_skipped_matches(f.rule, true).unwrap();
+    assert_eq!(skips.already_applied, 2);
+    // not before the schema step that keeps older builds out
+    assert!(f.v.save_rule(rule).is_err());
+}
+
+/// No rule runs on an archived account, so an earlier rule that would match its booking does
+/// not keep the other side from being assigned.
+#[test]
+fn archived_counter_booking_is_evidence() {
+    let f = fx();
+    f.rule("sparplan", f.coffee, 1);
+    let out = f.add(f.giro, 2, -100_00, "Umbuchung", "");
+    let back = f.add(f.savings, 2, 100_00, "Sparplan", "");
+    f.v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET archived_unix = 1 WHERE id = ?1",
+            [f.savings],
+        )
+        .unwrap();
+    f.run();
+    assert_eq!([f.cat(out), f.cat(back)], [Some(f.transfers), None]);
+}
+
+/// The bank debits the bill through a collective account, the card has an IBAN of its own.
+#[test]
+fn card_with_iban_is_settled_through_a_foreign_iban() {
+    let f = fx();
+    f.v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET iban = 'DE02120300000000202051' WHERE id = ?1",
+            [f.card],
+        )
+        .unwrap();
+    let settled = f.add(f.card, 10, 45_90, "AUSGLEICH", "");
+    let debit = f.add(f.giro, 12, -45_90, "Karte 03", FOREIGN);
+    f.run();
+    for id in [settled, debit] {
+        assert_eq!(f.cat(id), Some(f.transfers));
+    }
+}
+
+/// The tag counts of the rule list include a counter-booking rule that adds tags.
+#[test]
+fn counts_tags_of_a_counter_booking_rule() {
+    let f = fx();
+    f.add(f.giro, 2, -500_00, "Rücklage", SAVINGS);
+    let tag = f.v.create_tag("intern".into(), String::new()).unwrap().id;
+    let keyword = f.rule("rücklage", f.coffee, 200);
+    let tagged = |rule: i64| {
+        f.v.db()
+            .unwrap()
+            .execute(
+                "UPDATE rules SET tag_uuids = CASE WHEN id = ?1 THEN (SELECT json_array(uuid) FROM tags WHERE id = ?2) ELSE '' END",
+                [rule, tag],
+            )
+            .unwrap();
+        f.v.apply_rules(false).unwrap();
+        let counts = f.v.rule_tag_counts().unwrap();
+        counts
+            .iter()
+            .map(|c| (c.rule_id, c.booking_count))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tagged(f.rule), [(f.rule, 1)]);
+    assert_eq!(tagged(keyword), [(keyword, 1)]);
+}
+
+/// A second possible counter booking arrives later: the pair is no longer clear, and a fetch
+/// takes the assignment back like a full run.
+#[test]
+fn a_later_second_candidate_releases_the_pair() {
+    let f = fx();
+    let out = f.add(f.giro, 2, -50_00, "Umbuchung", "");
+    let back = f.add(f.savings, 3, 50_00, "", "");
+    // the own IBAN is enough by itself, whatever else arrives
+    let named = f.add(f.giro, 12, -70_00, "", SAVINGS);
+    f.run();
+    assert_eq!(f.cat(out), Some(f.transfers));
+    assert_eq!(f.cat(back), Some(f.transfers));
+    let third = f.add(f.cash, 4, 50_00, "", "");
+    f.add(f.savings, 12, 70_00, "", "");
+    f.add(f.savings, 13, 70_00, "", "");
+    f.run();
+    assert_eq!([f.cat(out), f.cat(back), f.cat(third)], [None; 3]);
+    assert_eq!(f.cat(named), Some(f.transfers));
+}
+
+/// The counter booking is gone (its account was removed): a fetch keeps the assignment.
+#[test]
+fn a_fetch_keeps_the_assignment_without_the_counter_booking() {
+    let f = fx();
+    let out = f.add(f.giro, 2, -50_00, "Umbuchung", "");
+    f.add(f.savings, 3, 50_00, "", "");
+    f.run();
+    f.v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET deleted_ms = 1 WHERE id = ?1",
+            [f.savings],
+        )
+        .unwrap();
+    assert_eq!(f.v.apply_rules(true).unwrap(), 0);
+    assert_eq!(f.cat(out), Some(f.transfers));
+}
+
+/// The bank funds a purchase on the payment service: no transfer, even if the wording of the
+/// top-up is one of the rule's own words.
+#[test]
+fn funding_of_a_purchase_is_no_transfer_whatever_the_wording() {
+    let f = fx();
+    let funding = f.add(f.giro, 22, -30_00, "PayPal", "");
+    let top_up = f.add(f.paypal, 22, 30_00, "Einzahlung", "");
+    let shop = f.add(f.paypal, 22, -30_00, "Bestellung", "");
+    // without a purchase it is one
+    let (sent, received) = (
+        f.add(f.giro, 10, -40_00, "", ""),
+        f.add(f.paypal, 10, 40_00, "Einzahlung", ""),
+    );
+    f.run();
+    for id in [funding, top_up, shop] {
+        assert_eq!(f.cat(id), None);
+    }
+    for id in [sent, received] {
+        assert_eq!(f.cat(id), Some(f.transfers));
+    }
+}
+
+/// Only separators: no wording, so an empty booking text is no evidence.
+#[test]
+fn a_pattern_without_words_is_no_evidence() {
+    let f = fx();
+    f.v.db()
+        .unwrap()
+        .execute("UPDATE rules SET pattern = '|' WHERE id = ?1", [f.rule])
+        .unwrap();
+    let ticket = f.add(f.giro, 2, -15_00, "Konzertticket", "");
+    let pocket_money = f.add(f.cash, 2, 15_00, "Taschengeld", "");
+    let named = f.add(f.giro, 12, -70_00, "", SAVINGS);
+    f.run();
+    assert_eq!([f.cat(ticket), f.cat(pocket_money)], [None; 2]);
+    assert_eq!(f.cat(named), Some(f.transfers));
+}
+
+/// An amount without a counterpart of opposite sign is skipped.
+#[test]
+fn the_smallest_amount_is_skipped() {
+    let f = fx();
+    let one = f.add(f.giro, 2, i64::MIN, "Umbuchung", "");
+    let two = f.add(f.savings, 2, i64::MIN, "", "");
+    let rule = f.v.list_rules().unwrap().remove(0);
+    assert!(f.v.preview_rule(rule, 10).unwrap().is_empty());
+    assert_eq!([f.cat(one), f.cat(two)], [None; 2]);
+}
+
+/// Another neutral category chosen by hand on one side: the other follows on a fetch, and
+/// goes back to the rule's once that choice is taken back.
+#[test]
+fn follows_a_changed_neutral_category() {
+    let f = fx();
+    let out = f.add(f.giro, 2, -50_00, "Umbuchung", "");
+    let back = f.add(f.savings, 3, 50_00, "", "");
+    f.run();
+    assert_eq!(f.cat(back), Some(f.transfers));
+    f.set_manual(out, f.paypal_transfers);
+    f.run();
+    assert_eq!([f.cat(out), f.cat(back)], [Some(f.paypal_transfers); 2]);
+    f.v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET category_id = NULL, category_source = 'none' WHERE id = ?1",
+            [out],
+        )
+        .unwrap();
+    f.run();
+    assert_eq!([f.cat(out), f.cat(back)], [Some(f.transfers); 2]);
+}
+
+/// The purchase the bank funds arrives after the pair was assigned.
+#[test]
+fn a_later_purchase_releases_its_funding() {
+    let f = fx();
+    let funding = f.add(f.giro, 22, -30_00, "PayPal", "");
+    let top_up = f.add(f.paypal, 22, 30_00, "Bankgutschrift", "");
+    f.run();
+    assert_eq!([f.cat(funding), f.cat(top_up)], [Some(f.transfers); 2]);
+    let shop = f.add(f.paypal, 23, -30_00, "Bestellung", "");
+    f.run();
+    assert_eq!([f.cat(funding), f.cat(top_up), f.cat(shop)], [None; 3]);
+}
+
+/// Card pairs may lie seven days apart, but only with the wording of a settlement.
+#[test]
+fn a_distant_card_pair_needs_settlement_wording() {
+    let f = fx();
+    let credit = f.add(f.card, 10, 45_90, "Erstattung", "");
+    let debit = f.add(f.giro, 16, -45_90, "Umbuchung", "");
+    f.run();
+    assert_eq!([f.cat(credit), f.cat(debit)], [None; 2]);
+}
+
+/// A rule of this kind for one account, before the general one: both sides get its category,
+/// whichever booking arrives first.
+#[test]
+fn a_special_rule_decides_for_both_sides_in_any_order() {
+    for order in ["together", "out first", "back first"] {
+        let f = fx();
+        {
+            let db = f.v.db().unwrap();
+            let special = insert_rule(&db, "counter_booking", "umbuchung", f.paypal_transfers, 1);
+            db.execute(
+                "UPDATE rules SET account_id = ?1 WHERE id = ?2",
+                [f.savings, special],
+            )
+            .unwrap();
+            crate::rules::store_rule_accounts(&db, special, &[f.savings]).unwrap();
+        }
+        let send = || f.add(f.giro, 2, -500_00, "Umbuchung", SAVINGS);
+        let receive = || f.add(f.savings, 2, 500_00, "", GIRO);
+        let (out, back) = match order {
+            "out first" => {
+                let out = send();
+                f.run();
+                assert_eq!(f.cat(out), Some(f.transfers));
+                (out, receive())
+            }
+            "back first" => {
+                let back = receive();
+                f.run();
+                (send(), back)
+            }
+            _ => (send(), receive()),
+        };
+        f.run();
+        let got = [f.cat(out), f.cat(back)];
+        assert_eq!(got, [Some(f.paypal_transfers); 2], "{order}");
+    }
+}

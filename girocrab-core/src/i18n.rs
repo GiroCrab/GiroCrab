@@ -248,6 +248,25 @@ fn default_name_en(de: &str) -> Option<&'static str> {
 /// English text for a German source string; `None` = no translation.
 fn english(de: &str) -> Option<&'static str> {
     Some(match de {
+        "Tresor-Abgleich: {0} nicht abgeschlossen ({1})" => "Vault sync: {0} not completed ({1})",
+        "Öffnen des Ordners" => "opening the folder",
+        "Lesen eines anderen Geräts" => "reading another device",
+        "Übernehmen eines anderen Geräts" => "merging another device",
+        "Schreiben des eigenen Stands" => "writing this device's snapshot",
+        "Schlüssel passt nicht" => "key does not match",
+        "Tresor-Schema {0} ist neuer als das der App, {1}" => {
+            "vault schema {0} is newer than the app's, {1}"
+        }
+        "Datenbankfehler" => "database error",
+        "Zugriff verweigert" => "access denied",
+        "nicht gefunden oder nicht erreichbar" => "not found or not reachable",
+        "Dateifehler, Code {0}" => "file error, code {0}",
+        "Dateifehler" => "file error",
+        "unterbrochen" => "interrupted",
+        "Ursache unbekannt" => "cause unknown",
+        "Das App-Protokoll konnte nicht gelöscht werden: {0}" => {
+            "The app log could not be deleted: {0}"
+        }
         "Die Datei ist zu groß (mehr als 5 MB)." => "The file is too large (more than 5 MB).",
         "Die Datei ist leer." => "The file is empty.",
         "Die erste Zeile braucht Spalten für Datum und Kurs (z. B. „Datum;Kurs;Währung“ oder „Date,Close“)." => {
@@ -465,6 +484,27 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "{0}: Daueraufträge – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Daueraufträge bleiben unverändert." => {
             "{0}: standing orders – The bank did not allow this request ({1}). The stored standing orders stay as they are."
+        }
+        "Für diese Bank werden Terminüberweisungen nicht geändert." => {
+            "Scheduled transfers cannot be changed for this bank."
+        }
+        "Terminüberweisungen lassen sich nur bei FinTS-Konten ändern." => {
+            "Scheduled transfers can only be changed for FinTS accounts."
+        }
+        "Die Terminüberweisung ist nicht mehr vorhanden. Bitte die Konten neu abrufen." => {
+            "The scheduled transfer no longer exists. Please fetch the accounts again."
+        }
+        "Die Bank hat für diese Terminüberweisung keine Auftragsnummer gemeldet. Bitte die Konten neu abrufen." => {
+            "The bank did not report an order number for this scheduled transfer. Please fetch the accounts again."
+        }
+        "Die Bank erlaubt nicht, diese Terminüberweisung zu ändern." => {
+            "The bank does not allow changing this scheduled transfer."
+        }
+        "Die Bank erlaubt nicht, diese Terminüberweisung zu löschen." => {
+            "The bank does not allow deleting this scheduled transfer."
+        }
+        "Dieses Konto oder diese Bank erlaubt diese Änderung an der Terminüberweisung per FinTS ({0}) nicht. Bitte in der Banking-App ändern." => {
+            "This account or bank does not allow this change to the scheduled transfer via FinTS ({0}). Please change it in your banking app."
         }
         "Die Bank lieferte die Terminüberweisungen nicht vollständig (zu viele Seiten)." => {
             "The bank did not return the scheduled transfers completely (too many pages)."
@@ -852,6 +892,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Keine Tresor-Datei" => "Not a vault file",
         "Ein Tresor mit diesem Namen existiert bereits" => "A vault with this name already exists",
         "Ungültiger Tresorname" => "Invalid vault name",
+        "Kein Tresor mit dieser Kennung" => "No vault with this id",
         // ------------------------------------------------------------ connectors (catalog, sessions, persist)
         "VR-NetKey oder Alias" => "VR-NetKey or alias",
         "Online-Banking-PIN" => "Online banking PIN",
@@ -2308,6 +2349,13 @@ fn english(de: &str) -> Option<&'static str> {
         }
         // ------------------------------------------------------------ importers/moneymoney_db.rs
         "Datenimport" => "Data import",
+        "Datei-Import" => "File import",
+        "Datei-Import: {0} neue Buchungen, {1} bereits vorhanden, {2} ergänzt" => {
+            "File import: {0} new bookings, {1} already present, {2} updated"
+        }
+        "Die Datei wurde nicht übernommen. Den Grund nennt die Meldung beim Import." => {
+            "The file was not imported. The message shown during the import gives the reason."
+        }
         "Konten der Datenbank in {0} und {1} können nicht in dasselbe Konto übernommen werden – es wurde nichts übernommen." => {
             "Accounts in {0} and {1} from the database cannot be imported into the same account – nothing was imported."
         }
@@ -2478,6 +2526,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Der Suchausdruck eines manuellen Darlehens steht in dessen Einstellungen." => {
             "The search expression of a manual loan is kept in its settings."
         }
+        "Zu viele Sondertilgungen." => "Too many extra repayments.",
         "Der Tilgungssatz darf höchstens 30 % betragen und nicht negativ sein." => {
             "The repayment rate can be at most 30 % and can't be negative."
         }
@@ -2626,6 +2675,9 @@ fn english(de: &str) -> Option<&'static str> {
             "A category can’t be moved into itself."
         }
         "Die Zielkategorie existiert nicht mehr." => "The target category no longer exists.",
+        "Diese Regelart lässt sich noch nicht speichern." => {
+            "This kind of rule cannot be saved yet."
+        }
         "Das Suchmuster ist leer." => "The pattern is empty.",
         "Die Regel braucht eine Kategorie oder mindestens einen Tag." => {
             "The rule needs a category or at least one tag."

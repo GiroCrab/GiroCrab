@@ -2,9 +2,11 @@ package de.girocrab.app.model
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.StandingOrderRequest
 import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
+import de.girocrab.app.security.TransferTemplate
 import java.time.LocalDate
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -43,12 +45,22 @@ class AppViewModelMerchantHistoryTest {
         private val historyCallCount = AtomicInteger(0)
         private var stored = VaultSnapshot()
 
+        override fun listVaults(): List<de.girocrab.app.security.ManagedVault> = emptyList()
+        override fun createVault(name: String): de.girocrab.app.security.ManagedVault =
+            throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
+        override fun deleteVault(id: String): Unit =
+            throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
+
         override val accountCount: Int get() = 0
         override val accountNames: List<String> get() = emptyList()
         override fun writeBackup(destPath: String, password: String) = Unit
         override fun restoreBackup(backupPath: String, password: String) = Unit
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long) = 0L
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun = notWired()
+        override fun listTransferTemplates(): List<TransferTemplate> = emptyList()
+        override fun saveTransferTemplate(template: TransferTemplate): Long = notWired()
+        override fun deleteTransferTemplate(id: Long) = notWired()
+        override fun beginStandingOrder(request: StandingOrderRequest, secret: String, demo: Boolean): TransferRun = notWired()
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun = notWired()
         override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun = notWired()
         override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun = notWired()
@@ -74,6 +86,14 @@ class AppViewModelMerchantHistoryTest {
             CoreRuleSkips(0u, 0u, 0u, 0u, 0u)
         override fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking> = notWired()
         override fun knownRecipients(): List<CoreKnownRecipient> = emptyList()
+        override fun markBookingRecurring(
+            bookingId: Long,
+            interval: RecurrenceInterval,
+            customDates: List<String>,
+        ) = notWired()
+
+        override fun setMerchantDomain(merchantKey: String, domain: String?): String? = notWired()
+        override suspend fun fetchLogo(domain: String): ByteArray? = null
 
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = notWired()
         override fun updateTransactionNote(bookingId: Long, note: String) = notWired()

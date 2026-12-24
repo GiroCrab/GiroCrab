@@ -178,6 +178,8 @@ fn match_kind_str(kind: MatchKind) -> &'static str {
         MatchKind::Keyword => "keyword",
         MatchKind::Regex => "regex",
         MatchKind::Expression => "expression",
+        // not read back yet (`match_kind_from`), like `save_rule`
+        MatchKind::CounterBooking => "counter_booking",
     }
 }
 

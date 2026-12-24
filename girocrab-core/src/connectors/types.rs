@@ -854,6 +854,17 @@ pub trait BankConnector: Send {
             message: tr("Für diese Bank werden Daueraufträge nicht unterstützt.").into(),
         })
     }
+    /// Change or delete a scheduled transfer (HKCSA/HKCSL). Same session rules as
+    /// `send_transfer`.
+    async fn send_scheduled_transfer(
+        &mut self,
+        _ctx: &ConnectContext,
+        _job: &ScheduledTransferJob,
+    ) -> CoreResult<Phase> {
+        Err(CoreError::InvalidInput {
+            message: tr("Für diese Bank werden Terminüberweisungen nicht geändert.").into(),
+        })
+    }
     /// Submit a direct debit collection (SEPA-Lastschrift, HKDSE/HKDME/…).
     /// Same session rules as `send_transfer`.
     async fn send_direct_debit(
@@ -870,6 +881,10 @@ pub trait BankConnector: Send {
     /// Default: executed as a regular transfer.
     fn transfer_result(&self) -> TransferResult {
         TransferResult::default()
+    }
+    /// The order number the bank gave a changed scheduled transfer, when it said so.
+    fn new_order_id(&self) -> Option<String> {
+        None
     }
     /// true once the order itself was handed to the bank. A connection error
     /// after that point means the result is unknown, not "not executed".
@@ -952,6 +967,28 @@ pub struct RemoteScheduledTransfer {
     pub execution_date: String,
     pub can_change: bool,
     pub can_delete: bool,
+}
+
+/// A scheduled transfer to change or delete at the bank (HKCSA / HKCSL). The data is what goes
+/// into the order: the new values for `Change`, the stored ones for `Delete`.
+#[derive(Debug, Clone)]
+pub struct ScheduledTransferJob {
+    pub action: crate::models::ScheduledTransferAction,
+    /// `planned_transfers.id` of the order, to mirror the result locally.
+    pub row_id: i64,
+    pub source_iban: String,
+    pub source_owner: String,
+    /// The bank's order id.
+    pub order_id: String,
+    /// The EndToEndId of the order; empty when the bank has none of this app's.
+    pub end_to_end_id: String,
+    pub recipient_name: String,
+    pub recipient_iban: String,
+    pub recipient_bic: Option<String>,
+    pub amount_cents: i64,
+    pub purpose: String,
+    /// `YYYY-MM-DD`.
+    pub execution_date: String,
 }
 
 /// A standing order to create, change or delete at the bank (#496). The data

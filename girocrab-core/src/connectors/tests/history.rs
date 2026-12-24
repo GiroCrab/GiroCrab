@@ -473,3 +473,27 @@ fn a_pending_full_fetch_can_be_called_off() {
     assert_eq!(v.pending_full_history(id).unwrap(), None);
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn a_listed_period_grows_only_without_a_gap() {
+    let day = |d: &str| crate::dates::parse_iso(d).unwrap();
+    let first = history::ListedPeriod::after_listing(None, "2026-01-01", day("2026-06-01"));
+    // not synced for months: from shortly before the last listing, not only 90 days back
+    assert_eq!(
+        first.next_start("2026-01-01", day("2026-12-01")),
+        "2026-05-22"
+    );
+    // a listing that joins on keeps the earlier start
+    let joined =
+        history::ListedPeriod::after_listing(Some(&first), "2026-05-22", day("2026-12-01"));
+    assert_eq!(
+        joined.next_start("2026-01-01", day("2026-12-02")),
+        "2026-09-03"
+    );
+    // one that leaves a gap does not
+    let gap = history::ListedPeriod::after_listing(Some(&first), "2026-07-01", day("2026-12-01"));
+    assert_eq!(
+        gap.next_start("2026-01-01", day("2026-12-02")),
+        "2026-01-01"
+    );
+}

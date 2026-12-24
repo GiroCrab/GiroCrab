@@ -85,7 +85,9 @@ internal fun syncLogMessageLabel(entry: SyncLogEntry, privacyMode: Boolean): Str
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SyncLogSheet(state: AppUiState, vm: AppViewModel, onDismiss: () -> Unit) {
-    LaunchedEffect(Unit) { vm.loadSyncLog() }
+    // Beim Öffnen einmal lesen; schreibt ein Abruf danach eine Zeile, steigt die Revision und
+    // das offene Protokoll liest neu — sonst fehlt der Eintrag bis zum Schließen/Öffnen.
+    LaunchedEffect(state.syncLogRevision) { vm.loadSyncLog() }
 
     var search by remember { mutableStateOf("") }
     var onlyErrors by remember { mutableStateOf(false) }

@@ -15,7 +15,7 @@ fn back(days: i64) -> String {
 }
 
 /// Reads one HTTP request (headers and `Content-Length` body).
-fn read_request(s: &mut std::net::TcpStream) -> String {
+pub(super) fn read_request(s: &mut std::net::TcpStream) -> String {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
