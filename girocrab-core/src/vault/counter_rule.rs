@@ -6,9 +6,8 @@
 //! The rules before it are asked for both sides first, so the order in which bookings are read
 //! does not matter. If the other side has a non-neutral category, nothing is assigned, and an
 //! earlier assignment of the rule is given back (ADR 0003); so it is when a later booking makes
-//! the counter booking ambiguous or turns out to be the purchase it funds. A top-up that funds a
-//! purchase is never a transfer, not even with an own IBAN; a debit that is known to be a payout
-//! is no purchase.
+//! the counter booking ambiguous. A top-up of a payment service is a transfer even if it funds a
+//! purchase of the same amount: the payment to the shop is the spending, and only that.
 
 use std::collections::{HashMap, HashSet};
 
@@ -199,11 +198,7 @@ fn counter_hits(
     let cards = Pairs::with(Vault::card_candidates(conn, true)?);
     let mut kinds = [counter, services, cards];
 
-    let purchases = Vault::funded_purchases(conn, |iban, by_hand| {
-        own_ibans.contains(&normalize_iban(iban)) || by_hand.is_some_and(is_neutral)
-    })?;
     let mut needed: HashSet<i64> = kinds.iter().flat_map(|p| p.of.keys().copied()).collect();
-    needed.extend(&purchases);
     needed.extend(
         in_scope
             .iter()
@@ -233,7 +228,7 @@ fn counter_hits(
             _ => earlier(&row),
         };
         let side = match category {
-            _ if split || purchases.contains(&row.id) => Side::Other,
+            _ if split => Side::Other,
             None => Side::Open,
             Some(c) if is_neutral(c) => Side::Neutral(c),
             Some(_) => Side::Other,
@@ -265,7 +260,7 @@ fn counter_hits(
             has_candidates && kinds.iter().all(|p| p.eligible(id, &legs).next().is_none());
         if let (Some(category), true) = (leg.row.category_id, leg.own_earlier) {
             // without any candidate (its account was removed) the assignment stays
-            let now = if blocked || purchases.contains(&id) {
+            let now = if blocked {
                 None
             } else if has_candidates {
                 transfer_category(rule, leg, &kinds, &legs, &own_ibans)
