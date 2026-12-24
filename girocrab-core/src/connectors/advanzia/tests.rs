@@ -552,6 +552,47 @@ fn deleted_login_lists_its_profile_for_removal() {
     assert!(listed(&v).lines().any(|l| l == profile));
 }
 
+/// Restoring a login brings its profile back into use: the app must no longer remove
+/// what belongs to it, while entries of other logins stay.
+#[test]
+fn a_restored_login_keeps_its_profile() {
+    let (v, id, dir) = setup();
+    let key = || crate::vault::accounts::PORTAL_STORES_REMOVED.to_string();
+    let profile = v.advanzia_profile(id).unwrap().profile_id;
+    let backup = dir.path().join("a.bak").to_string_lossy().to_string();
+    v.write_backup(backup.clone(), "password-123".into())
+        .unwrap();
+    v.set_setting(key(), "of-another-login".into()).unwrap();
+    v.delete_bank_connection(id).unwrap();
+    assert!(v.get_setting(key()).unwrap().unwrap().contains(&profile));
+
+    v.restore_backup(backup, "password-123".into()).unwrap();
+    assert_eq!(v.advanzia_profile(id).unwrap().profile_id, profile);
+    assert_eq!(
+        v.get_setting(key()).unwrap().as_deref(),
+        Some("of-another-login")
+    );
+}
+
+/// A password written while its login disappeared is listed for removal again, also
+/// when the first clean-up is already through. A live login's is not.
+#[test]
+fn a_password_written_for_a_deleted_login_is_listed_again() {
+    let (v, id, _dir) = setup();
+    let key = || crate::vault::accounts::PORTAL_STORES_REMOVED.to_string();
+    let profile = v.advanzia_profile(id).unwrap().profile_id;
+    assert!(!v.advanzia_password_written(profile.clone()).unwrap());
+    assert_eq!(v.get_setting(key()).unwrap(), None);
+
+    v.delete_bank_connection(id).unwrap();
+    v.removed_stores_done(vec![profile.clone()]).unwrap();
+    assert!(v.advanzia_password_written(profile.clone()).unwrap());
+    assert_eq!(
+        v.get_setting(key()).unwrap().as_deref(),
+        Some(profile.as_str())
+    );
+}
+
 /// Taking removed stores off the list leaves an entry that was added meanwhile.
 #[test]
 fn removed_stores_leave_the_list_one_by_one() {

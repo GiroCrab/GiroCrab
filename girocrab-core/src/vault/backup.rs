@@ -377,7 +377,7 @@ impl Vault {
         Self::migrate(&mut main)?;
         Self::restored_life_wins(&main)?;
         Self::repair(&main);
-        Ok(())
+        Self::keep_stores_in_use(&main)
     }
 
     /// A restore says "this state counts" (#1090): the backup's live bank

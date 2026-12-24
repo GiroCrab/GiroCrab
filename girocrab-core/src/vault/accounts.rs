@@ -192,6 +192,25 @@ impl Vault {
         Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &removed)
     }
 
+    /// After a restore: a login that came back keeps its browser data (and password), so
+    /// what it uses is no longer to be removed.
+    pub(crate) fn keep_stores_in_use(db: &Connection) -> Result<(), CoreError> {
+        let listed = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
+        let mut left = Vec::new();
+        for store in listed.lines().filter(|l| !l.is_empty()) {
+            let own_store: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM settings
+                  WHERE key LIKE 'web.portal_store.%' AND key <> ?1 AND value = ?2)",
+                [PORTAL_STORES_REMOVED, store],
+                |r| r.get(0),
+            )?;
+            if !own_store && !crate::connectors::advanzia::profile_in_use(db, store)? {
+                left.push(store);
+            }
+        }
+        Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &left.join("\n"))
+    }
+
     /// Removes the device-local settings of deleted login `connection_id`: stored
     /// PIN, RAH-10 keys, portal cookies, its Enable Banking application, document
     /// settings and the account choice. Runs for local deletes and for deletions a merge brings in.

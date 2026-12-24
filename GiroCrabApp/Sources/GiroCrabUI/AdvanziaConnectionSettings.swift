@@ -73,16 +73,15 @@ final class AdvanziaConnectionSettingsState {
                 if !store || oldID != profileID { try AdvanziaLocalSecrets.delete(oldID, using: keychain) }
                 if !store, oldID != profileID { try AdvanziaLocalSecrets.delete(profileID, using: keychain) }
             }.value
+            if store, !(await model.keepsAdvanziaPassword(profile: profileID, pin: pin, keychain: keychain)) {
+                await model.advanziaSettingsDidSave(pin: pin)
+                return nil
+            }
             password = ""
             hasSavedPassword = store
             await model.advanziaSettingsDidSave(pin: pin)
             guard model.isCurrent(pin), !Task.isCancelled else { return nil }
-            guard let saved = model.connections.first(where: { $0.id == id }) else {
-                // deleted meanwhile (another device): its cleanup may have run before the password was written
-                try await Task.detached { try AdvanziaLocalSecrets.delete(profileID, using: keychain) }.value
-                return nil
-            }
-            return saved
+            return model.connections.first { $0.id == id }
         } catch {
             self.error = String(localized: "Advanzia-Einstellungen konnten nicht vollständig gespeichert werden. Prüfen Sie Benutzername und Passwort und versuchen Sie es erneut.")
             return nil

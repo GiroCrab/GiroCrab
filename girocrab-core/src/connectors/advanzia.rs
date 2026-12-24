@@ -145,6 +145,23 @@ pub(crate) fn list_profile_for_removal(db: &Connection, id: i64) -> CoreResult<(
     Vault::list_removed_store(db, &profile)
 }
 
+/// Whether a live login keeps its browser data and password under `profile`.
+pub(crate) fn profile_in_use(db: &Connection, profile: &str) -> CoreResult<bool> {
+    let mut st = db.prepare(
+        "SELECT state_json FROM bank_connections WHERE connector='advanzia' AND deleted_ms IS NULL",
+    )?;
+    let states = st.query_map([], |r| r.get::<_, SecretJson>(0))?;
+    for raw in states {
+        if raw?
+            .decode::<State>()
+            .is_ok_and(|s| s.profile_id == profile)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn connection(db: &Connection, id: i64) -> CoreResult<(String, State)> {
     let row: Option<(String, String, SecretJson)> = db.query_row(
         "SELECT connector,display_name,state_json FROM bank_connections WHERE id=?1 AND deleted_ms IS NULL",
@@ -330,6 +347,17 @@ impl Vault {
                 && state.bank_account_id.is_some()
                 && state.login_scope == login_scope(&db, connection_id)?,
         )
+    }
+
+    /// The app has just written a password under `profile_id`. If its login was deleted
+    /// meanwhile, the profile goes (back) on the list of what the app removes; true then.
+    pub fn advanzia_password_written(&self, profile_id: String) -> CoreResult<bool> {
+        let db = self.db()?;
+        if profile_in_use(&db, &profile_id)? {
+            return Ok(false);
+        }
+        Vault::list_removed_store(&db, &profile_id)?;
+        Ok(true)
     }
 
     /// Initializes only a random namespace in the encrypted vault. No bank access.
