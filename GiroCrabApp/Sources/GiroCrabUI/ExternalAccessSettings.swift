@@ -9,6 +9,7 @@ import GiroCrabCore
 /// The access token is shown once, only its hash is stored.
 struct ExternalAccessSettings: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.privacyModeRedaction) private var privacyMode
     @State private var confirmRevoke = false
     /// The bundled MCP helper, looked up when the pane appears (not on every redraw).
     @State private var helper: URL?
@@ -117,6 +118,9 @@ struct ExternalAccessSettings: View {
         } header: { Text("Änderungen").appSectionHeader() }
     }
 
+    /// Privacy mode hides the key: what is hidden must not reach the clipboard either.
+    private var keyHidden: Bool { privacyMode.effective.contains(.personal) }
+
     private var tokenSection: some View {
         Section {
             if let newToken = model.localApiNewToken {
@@ -127,6 +131,7 @@ struct ExternalAccessSettings: View {
                             .sensitive()
                         Button("Kopieren", systemImage: "doc.on.doc") { VaultKeyManager.copyToPasteboard(newToken) }
                             .labelStyle(.iconOnly)
+                            .disabled(keyHidden)
                     }
                 }
                 Text("Der Schlüssel wird nur jetzt angezeigt. Tragen Sie ihn im Programm ein, das zugreifen soll. Kopiert bleibt er 60 Sekunden in der Zwischenablage.")
@@ -201,6 +206,7 @@ struct ExternalAccessSettings: View {
                         // With the key in it: cleared from the clipboard after 60 s.
                         if token != nil { VaultKeyManager.copyToPasteboard(config) } else { copyToPasteboard(config) }
                     }
+                    .disabled(token != nil && keyHidden)
                     Button("Programmpfad kopieren") { copyToPasteboard(helper.path) }
                     Button("Verbindung testen") { startCheck(helper) }
                         .disabled(check == .running)
