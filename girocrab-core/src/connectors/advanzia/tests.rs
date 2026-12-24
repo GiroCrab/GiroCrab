@@ -551,3 +551,16 @@ fn deleted_login_lists_its_profile_for_removal() {
     v.delete_bank_connection(id).unwrap();
     assert!(listed(&v).lines().any(|l| l == profile));
 }
+
+/// Taking removed stores off the list leaves an entry that was added meanwhile.
+#[test]
+fn removed_stores_leave_the_list_one_by_one() {
+    let (v, _, _dir) = setup();
+    let key = || crate::vault::accounts::PORTAL_STORES_REMOVED.to_string();
+    v.set_setting(key(), "first\nsecond".into()).unwrap();
+    v.removed_stores_done(vec!["first".into(), "unknown".into()])
+        .unwrap();
+    assert_eq!(v.get_setting(key()).unwrap().as_deref(), Some("second"));
+    v.removed_stores_done(vec!["second".into()]).unwrap();
+    assert_eq!(v.get_setting(key()).unwrap(), None);
+}

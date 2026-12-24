@@ -56,6 +56,26 @@ final class AdvanziaAddTests: XCTestCase {
         let connections = try await pin.run { try $0.listBankConnections() }
         XCTAssertEqual(connections.filter { $0.connector == .advanzia && $0.loginName == "demo" }.count, 1)
     }
+    /// The login is deleted (another device) while its settings are being saved: the
+    /// password written last must not stay behind.
+    func testPasswordOfALoginDeletedDuringTheSaveIsRemoved() async throws {
+        let added = await draft().save(pin: pin, model: model)
+        let connection = try XCTUnwrap(added)
+        let profile = try await pin.run { try $0.advanziaProfile(connectionId: connection.id) }
+        let vault = try XCTUnwrap(model.vault), id = connection.id
+        var client = fake.client
+        let update = client.update
+        client.update = { query, attributes in
+            try? vault.deleteBankConnection(connectionId: id)
+            return update(query, attributes)
+        }
+        let settings = AdvanziaConnectionSettingsState(keychain: client)
+        await settings.load(connectionID: id, model: model)
+        settings.password = "another-password"
+        let saved = await settings.save(connection: connection, name: "", login: "demo", model: model)
+        XCTAssertNil(saved)
+        XCTAssertFalse(try AdvanziaLocalSecrets.hasPassword(profile.profileId, using: fake.client))
+    }
     func testTagesgeldPortalIsStoredBeforeTheFirstFetch() async throws {
         let state = draft(); state.portal = .tagesgeld
         let saved = await state.save(pin: pin, model: model)

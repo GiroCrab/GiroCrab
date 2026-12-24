@@ -181,9 +181,6 @@ impl Vault {
         Self::purge_connection_secrets(db, connection_id)
     }
 
-    /// Removes the device-local settings of deleted login `connection_id`: stored
-    /// PIN, RAH-10 keys, portal cookies, its Enable Banking application, document
-    /// settings and the account choice. Runs for local deletes and for deletions a merge brings in.
     /// Puts the identifier of a deleted login's browser data store on the list of
     /// stores the app still has to remove (with what it keeps under that identifier).
     pub(crate) fn list_removed_store(db: &Connection, store: &str) -> Result<(), CoreError> {
@@ -195,6 +192,9 @@ impl Vault {
         Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &removed)
     }
 
+    /// Removes the device-local settings of deleted login `connection_id`: stored
+    /// PIN, RAH-10 keys, portal cookies, its Enable Banking application, document
+    /// settings and the account choice. Runs for local deletes and for deletions a merge brings in.
     pub(crate) fn purge_connection_secrets(
         db: &Connection,
         connection_id: i64,
