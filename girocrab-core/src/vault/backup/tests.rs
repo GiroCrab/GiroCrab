@@ -609,3 +609,50 @@ fn account_deleted_in_the_backup_stays_deleted_on_the_next_fetch() {
         .unwrap();
     assert_eq!(deleted, (1, 1));
 }
+
+/// A key no login reads (`pin.conn.01`) must not stop the restore or land on a login.
+#[test]
+fn restore_drops_a_login_setting_with_an_unusual_number() {
+    let (src, _) = filled(1);
+    let there = add_login(&src, "37050198", "max");
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let (dst, _) = filled(2);
+    let here = add_login(&dst, "37050198", "max");
+    dst.set_connection_pin(here, Some("pin-max".into()))
+        .unwrap();
+    dst.set_setting(format!("pin.conn.0{here}"), "stray".into())
+        .unwrap();
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let get = |k: String| dst.get_setting(k).unwrap();
+    assert_eq!(get(format!("pin.conn.{there}")).as_deref(), Some("pin-max"));
+    assert_eq!(get(format!("pin.conn.0{here}")), None);
+    assert_eq!(get(format!("pin.conn.0{there}")), None);
+}
+
+/// Two logins the device cannot tell apart: the settings stay with the login
+/// that kept its number, as before, and do not move to the other one.
+#[test]
+fn restore_keeps_settings_of_look_alike_logins_at_their_number() {
+    let (src, _) = filled(1);
+    let first = add_login(&src, "37050198", "max");
+    let second = add_login(&src, "37050198", "max");
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let (dst, _) = filled(2);
+    assert_eq!(add_login(&dst, "37050198", "max"), first);
+    assert_eq!(add_login(&dst, "37050198", "max"), second);
+    dst.set_setting(format!("fints.tan_medium.{second}"), "medium-second".into())
+        .unwrap();
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+
+    let get = |k: String| dst.get_setting(k).unwrap();
+    assert_eq!(
+        get(format!("fints.tan_medium.{second}")).as_deref(),
+        Some("medium-second")
+    );
+    assert_eq!(get(format!("fints.tan_medium.{first}")), None);
+}
