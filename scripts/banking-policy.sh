@@ -375,7 +375,7 @@ case "$cmd" in
       esac
     done
     [ -n "$MIN" ] || die "set: --minimum X.Y.Z is required"
-    for d in ${DISTS//,/ }; do [[ "$d" =~ ^(developer-id|mac-app-store|ios)$ ]] || die "unknown distribution '$d'"; done
+    for d in ${DISTS//,/ }; do [[ "$d" =~ ^(developer-id|mac-app-store|ios|linux|windows|android)$ ]] || die "unknown distribution '$d'"; done
     for c in ${CHANS//,/ }; do [[ "$c" =~ ^(stable|beta|nightly)$ ]] || die "unknown channel '$c'"; done
     [ -z "$ADVISORY" ] || [[ "$ADVISORY" == https://* ]] || die "--advisory must be an https URL"
     [ -z "$CONNS" ] || warn_unknown_connectors "$CONNS"
@@ -438,6 +438,9 @@ PY
     add_key_line "$pub" 0
     echo "$account" > "$ACCOUNT_FILE"
     echo "==> New signing key '$account'; its public key was ADDED to $SWIFT_FILE."
+    echo "    The other apps keep their own list: add the same key by hand to PUBLIC_KEYS in"
+    echo "    GiroCrabLinux/src/banking_policy.rs, GiroCrabWindows/src/policy.rs and"
+    echo "    GiroCrabAndroid/app/src/main/java/de/girocrab/app/security/BankingPolicy.kt, or they refuse the new file."
     echo "    1. Commit, release over all distributions (scripts/banking-policy.sh check-app <app> verifies the build)."
     echo "       The published file stays valid: it is signed with the old key, which is still listed."
     echo "    2. Right away: scripts/banking-policy.sh clear --bump 1000   (or set …, signed with the new key)"

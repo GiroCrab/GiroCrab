@@ -2162,6 +2162,7 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            if (!demo) BankingPolicy.refresh()
             val coreRequest = CoreStandingOrderRequest(
                 accountId = request.accountId,
                 action = when (request.action) {
@@ -2191,6 +2192,7 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            if (!demo) BankingPolicy.refresh()
             val payments = request.payments.map {
                 CoreBatchPaymentInput(
                     name = it.name,
@@ -2249,6 +2251,7 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            if (!demo) BankingPolicy.refresh()
             val coreItems = request.items.map {
                 CoreCollectionItem(
                     mandateId = it.mandateId,

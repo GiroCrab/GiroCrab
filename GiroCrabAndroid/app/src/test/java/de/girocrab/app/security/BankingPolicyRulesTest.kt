@@ -58,4 +58,20 @@ class BankingPolicyRulesTest {
         assertEquals(0, BankingPolicyRules.readUpTo(ByteArray(0).inputStream(), 10)?.size)
         assertEquals(null, BankingPolicyRules.readUpTo(ByteArray(20_001).inputStream(), 20_000))
     }
+
+    @Test
+    fun aBetaBuildIsItsOwnChannel() {
+        assertEquals("beta", BankingPolicyRules.channel("0.8.0-beta.1"))
+        assertEquals("nightly", BankingPolicyRules.channel("0.9.5-nightly.20261223"))
+        assertEquals("nightly", BankingPolicyRules.channel("0.9.4.7"))
+        assertEquals("stable", BankingPolicyRules.channel("0.9.4"))
+    }
+
+    @Test
+    fun aCheckFromTheFutureIsNotFresh() {
+        val quarter = 15 * 60 * 1000L
+        assertTrue(BankingPolicyRules.isFresh(nowMs = 10_000, lastMs = 9_000, windowMs = quarter))
+        assertFalse(BankingPolicyRules.isFresh(nowMs = 10_000 + quarter, lastMs = 10_000, windowMs = quarter))
+        assertFalse(BankingPolicyRules.isFresh(nowMs = 10_000, lastMs = 86_400_000, windowMs = quarter))
+    }
 }

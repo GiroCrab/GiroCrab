@@ -47,8 +47,15 @@ internal object BankingPolicyRules {
         return false
     }
 
-    fun channel(version: String): String =
-        if ('-' in version || version.split('.').size >= 4) "nightly" else "stable"
+    /** `0.8.0-beta.1` is a beta, any other suffix or a fourth part a nightly build. */
+    fun channel(version: String): String = when {
+        version.substringAfter('-', "").startsWith("beta") -> "beta"
+        '-' in version || version.split('.').size >= 4 -> "nightly"
+        else -> "stable"
+    }
+
+    /** Within `window` since the last check; a clock set back since then does not count as fresh. */
+    fun isFresh(nowMs: Long, lastMs: Long, windowMs: Long): Boolean = (nowMs - lastMs) in 0 until windowMs
 
     /** What `rules` block for `version`. */
     fun block(rules: List<Rule>, version: String): Block {
@@ -175,11 +182,16 @@ object BankingPolicy {
         null
     }
 
-    private fun save(ctx: Context, s: Signed) {
+    private fun save(ctx: Context, s: Signed): Boolean {
         fun b64(b: ByteArray) = Base64.encodeToString(b, Base64.NO_WRAP)
         val o = JSONObject().put("json", b64(s.json)).put("signature", b64(s.sig))
             .put("pq_signature", b64(s.pq)).put("checked", s.checked)
-        runCatching { store(ctx).writeText(o.toString()) }
+        // complete or not at all: a half-written file would count as "nothing stored"
+        val tmp = File(ctx.filesDir, "$FILE.tmp")
+        return runCatching {
+            tmp.writeText(o.toString())
+            check(tmp.renameTo(store(ctx))) { "rename failed" }
+        }.isSuccess
     }
 
     private fun get(address: String): ByteArray? = try {
@@ -204,7 +216,7 @@ object BankingPolicy {
      */
     fun refresh() {
         val ctx = synchronized(this) { context } ?: return
-        if (synchronized(this) { System.currentTimeMillis() - lastCheckMs < FRESH_MS }) return
+        if (synchronized(this) { BankingPolicyRules.isFresh(System.currentTimeMillis(), lastCheckMs, FRESH_MS) }) return
         val json = get(SOURCE)
         val sig = get("$SOURCE.sig")
         if (json != null && sig != null) {
@@ -216,8 +228,8 @@ object BankingPolicy {
                 // an older file than the one known changes nothing
                 if (sequence != null && sequence >= known) {
                     online = fetched
-                    lastCheckMs = System.currentTimeMillis()
-                    save(ctx, fetched)
+                    // not stored: the next call tries again instead of waiting 15 minutes
+                    if (save(ctx, fetched)) lastCheckMs = System.currentTimeMillis()
                 }
             }
         }
