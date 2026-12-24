@@ -30,6 +30,7 @@ Rust core (`girocrab-core`, UniFFI + serde) + native apps: `GiroCrabApp/` (macOS
 - `girocrab-mcp/` – MCP stdio adapter for that socket (own crate, no core dependency outside tests; architecture, bundling, local testing: `docs/local-api-entwicklung.md`)
 - [`docs/adr/`](docs/adr/README.md) – architecture decisions. Read the relevant ADR before changing architecture.
   Follow accepted decisions and their successors. Revisit rejected or superseded options only with new evidence or arguments.
+- `girocrab-core/src/app_log.rs` – diagnostics log outside the vault (ADR 0007): events with typed details, never free text
 - `girocrab-core/src/report_sanitizer.rs` – scrubs log/diagnostics text for public bug reports (`sanitize_report_text`)
 - `girocrab-core/src/sys.rs` – the only `unsafe` code (libc wrappers); exceptions to `scripts/lint-no-obfuscation.sh` (CI, #948) go in that script.
 - `GiroCrabApp/Sources/GiroCrabUI/PrivacyRedaction.swift` – `.sensitive()` modifier; `BugReport.swift` / `BugReportUI.swift` – Hilfe › Problem melden

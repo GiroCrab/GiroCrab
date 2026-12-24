@@ -3,12 +3,16 @@ package de.girocrab.app.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -34,6 +38,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,11 +60,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -70,11 +79,16 @@ import de.girocrab.app.model.AppViewModel
 import de.girocrab.app.model.Booking
 import de.girocrab.app.model.MerchantHistory
 import de.girocrab.app.model.MerchantHistoryState
+import de.girocrab.app.model.MerchantLogoState
 import de.girocrab.app.model.MerchantTally
+import de.girocrab.app.model.RecurrenceInterval
 import de.girocrab.app.model.TransferCause
+import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.Category
 import de.girocrab.app.model.SplitPart
 import de.girocrab.app.model.ownAccountFor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
@@ -139,7 +153,18 @@ fun BookingDetailSheet(
     val ctx = LocalContext.current
     val masked = state.privacyMode
     val account = state.data.accounts.firstOrNull { it.id == booking.accountId }
+    // 4.8b: nur ein Logo zeigen, das zur aktuellen Domain dieser Buchung gehört.
+    val bookingLogo = state.merchantLogo?.takeIf { it.domain == booking.merchantDomain.trim() }
     val sepa = remember(booking.purpose) { parseSepaFields(booking.purpose) }
+    // Der Sheet-Aufrufer kann den ursprünglich geöffneten Stand halten; nach einer
+    // Textkorrektur zählt der aktuelle Snapshot (CodeRabbit #3738).
+    val currentBooking = state.data.bookings.firstOrNull { it.id == booking.id } ?: booking
+    val recurringSeries = remember(
+        currentBooking.id,
+        currentBooking.recurrenceKey,
+        currentBooking.amountCents,
+        state.recurring,
+    ) { recurringSeriesFor(currentBooking, state.recurring) }
     // #3148: eine Kategorie auf einer Splitbuchung entfernt die Teile. Erst nachfragen.
     var pendingSplitCategory by remember(booking.id) { mutableStateOf<PendingSplitCategory?>(null) }
     // 4.5a: Gegenpartei/Verwendungszweck korrigieren (iOS `TextEditButton`).
@@ -228,6 +253,20 @@ fun BookingDetailSheet(
                     )
                 }
             }
+            }
+
+            // 4.8b: Domain des Händlers samt Logo (iOS `MerchantDomainRow`), auch zum Setzen und
+            // Entfernen einer manuellen Zuordnung; im Privatmodus maskiert.
+            if (booking.merchantKey.isNotBlank() || booking.merchantDomain.isNotBlank()) {
+                MerchantDomainRow(
+                    domain = booking.merchantDomain,
+                    domainSource = booking.merchantDomainSource,
+                    isPerson = booking.merchantIsPerson,
+                    logo = bookingLogo,
+                    masked = masked,
+                    editable = state.vaultState == VaultState.Own && booking.merchantKey.isNotBlank(),
+                    onSetDomain = { vm.setMerchantDomain(booking.merchantKey, it) },
+                )
             }
 
             // Geprüft
@@ -321,6 +360,21 @@ fun BookingDetailSheet(
                     sepa.creditorId?.let { DetailRow("Gläubiger-ID", it, masked) }
                 }
             }
+
+            // 4.5: als wiederkehrend markieren / Turnus ändern (iOS `RecurringCard`).
+            RecurringCard(
+                booking = currentBooking,
+                series = recurringSeries,
+                masked = masked,
+                onSetInterval = { vm.markBookingRecurring(currentBooking.id, it) },
+                onSaveCustomDates = { dates ->
+                    vm.markBookingRecurring(currentBooking.id, RecurrenceInterval.Custom, dates)
+                },
+                onReset = vm::resetRecurring,
+                onIgnore = vm::ignoreRecurring,
+                pending = state.recurringPending,
+                recurringError = state.recurringError,
+            )
 
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -482,6 +536,187 @@ fun CategorySuggestion(booking: Booking, state: AppUiState, onApply: (String) ->
     Column {
         AssistChip(onClick = { onApply(suggestion.categoryId) }, label = { Text("⟲ Vorschlag übernehmen: $name") })
         Text(suggestion.reasonText(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+private fun merchantDomainSourceLabel(source: String): String = when (source) {
+    "dictionary" -> "Wörterbuch"
+    "company" -> "Firmenname"
+    "person" -> "Privatperson"
+    "override" -> "manuell"
+    else -> "erkannt"
+}
+
+/**
+ * 4.8b: Dekodiert ein Logo für die 28-dp-Zeile. Zuerst werden nur die Maße gelesen; unplausible
+ * Maße (> 4096 px) werden verworfen und größere Bilder vor dem Dekodieren herunterskaliert
+ * (`inSampleSize`), damit ein kleines komprimiertes Bild keinen riesigen Bitmap erzeugen kann
+ * (#928).
+ */
+private fun decodeLogoBitmap(data: ByteArray): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+    val width = bounds.outWidth
+    val height = bounds.outHeight
+    if (width <= 0 || height <= 0 || width > 4096 || height > 4096) return null
+    var sample = 1
+    while (width / sample > 128 || height / sample > 128) sample *= 2
+    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(data, 0, data.size, options)?.asImageBitmap()
+}
+
+/**
+ * 4.8b: Domain-Zeile des Händlers (iOS `MerchantDomainRow`): zeigt Domain und Quelle, das
+ * geladene Logo, und erlaubt das Setzen oder Entfernen der manuellen Zuordnung (`setMerchantDomain`).
+ * [masked] verdeckt Domain und Logo wie überall im Datenschutzmodus; ein Logofehler bleibt sichtbar.
+ */
+@Composable
+fun MerchantDomainRow(
+    domain: String,
+    domainSource: String = "",
+    isPerson: Boolean = false,
+    logo: MerchantLogoState? = null,
+    masked: Boolean = false,
+    editable: Boolean = true,
+    onSetDomain: (String?) -> Unit = {},
+) {
+    var editing by remember(domain) { mutableStateOf(false) }
+    var text by remember(domain) { mutableStateOf(domain) }
+    // Dekodieren läuft auf `Dispatchers.Default` und höchstens in Anzeigegröße: ein großes oder
+    // präpariertes Bild darf weder den Frame blockieren noch einen Riesen-Bitmap allozieren
+    // (#928, #938).
+    // Das Ergebnis trägt die Byte-Identität mit, für die es dekodiert wurde: `produceState`
+    // merkt sich seinen Wert ohne den Key (Compose 1.8.3), daher würde während eines
+    // Domain-/Logo-Wechsels sonst kurz das alte Bild unter der neuen Domain erscheinen (#957).
+    val decodedLogo by produceState<Pair<ByteArray, ImageBitmap?>?>(initialValue = null, logo) {
+        value = null
+        val data = logo?.bytes ?: return@produceState
+        val bitmap = withContext(Dispatchers.Default) {
+            runCatching { decodeLogoBitmap(data) }.getOrNull()
+        }
+        value = data to bitmap
+    }
+    val logoBitmap = decodedLogo
+        ?.takeIf { it.first === logo?.bytes }
+        ?.second
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (editing) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OutlinedTextField(
+                    value = if (masked) "••••••" else text,
+                    onValueChange = { if (!masked) text = it },
+                    singleLine = true,
+                    enabled = !masked,
+                    placeholder = { Text("z. B. enbw.com") },
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = {
+                    if (!masked) {
+                        onSetDomain(text.trim().ifEmpty { null })
+                        editing = false
+                    }
+                }) { Text("Logo laden") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (domainSource == "override") {
+                    TextButton(
+                        onClick = {
+                            if (!masked) {
+                                onSetDomain(null)
+                                editing = false
+                            }
+                        },
+                        enabled = !masked,
+                    ) { Text("Automatische Erkennung wiederherstellen") }
+                }
+                TextButton(onClick = { editing = false }) { Text("Abbrechen") }
+            }
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val bitmap = logoBitmap
+                if (bitmap != null && !masked) {
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = if (masked) null else "Logo $domain",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.White)
+                            .padding(3.dp),
+                    )
+                } else {
+                    Icon(
+                        Icons.Filled.Language,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = when {
+                        // Im Datenschutzmodus darf auch die Person-Kennzeichnung einer leeren
+                        // Domain nicht verraten, wie die Gegenpartei eingeordnet ist (#977).
+                        masked -> "••••••"
+                        domain.isBlank() ->
+                            if (isPerson) "Privatperson – kein Logo" else "Domain festlegen"
+                        else -> domain
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (!masked && domain.isNotBlank()) {
+                    Text(
+                        "· ${merchantDomainSourceLabel(domainSource)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (editable) {
+                    IconButton(
+                        onClick = {
+                            text = domain
+                            editing = true
+                        },
+                        enabled = !masked,
+                    ) {
+                        Icon(
+                            Icons.Filled.Edit,
+                            contentDescription = "Domain bearbeiten",
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+        if (logo?.loading == true) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                )
+                Text(
+                    "Logo wird geladen …",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        logo?.error?.let { message ->
+            Text(
+                if (masked) "••••••••" else message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
     }
 }
 

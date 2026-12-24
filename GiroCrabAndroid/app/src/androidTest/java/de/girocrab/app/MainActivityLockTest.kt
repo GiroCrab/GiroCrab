@@ -263,6 +263,8 @@ private class LockVault(
     override fun applyRule(ruleId: Long, onlyUncategorized: Boolean): Int = unused("applyRule")
     override fun previewRule(rule: CoreRule, limit: Int): List<uniffi.girocrab_core.Booking> = unused("previewRule")
     override fun knownRecipients(): List<CoreKnownRecipient> = emptyList()
+    override fun setMerchantDomain(merchantKey: String, domain: String?): String? = unused("setMerchantDomain")
+    override suspend fun fetchLogo(domain: String): ByteArray? = null
     override fun listBankConnections(): List<uniffi.girocrab_core.BankConnection> = emptyList()
     // setCategory liest den Split-Status im Kern (#3148); dieser Fake hat keine Teile.
     override fun listTransactionSplits(bookingId: Long): List<uniffi.girocrab_core.TransactionSplit> =
@@ -272,6 +274,11 @@ private class LockVault(
         splits: List<uniffi.girocrab_core.TransactionSplitInput>,
     ): Unit = throw UnsupportedOperationException("Splits laufen hier nicht über den Kern")
     override fun seedDemoData(): Int = unused("seedDemoData")
+    override fun markBookingRecurring(
+        bookingId: Long,
+        interval: de.girocrab.app.model.RecurrenceInterval,
+        customDates: List<String>,
+    ) = unused("markBookingRecurring")
     override fun setTransactionCategory(bookingId: Long, categoryId: Long?) {
         categoryError?.let { throw it }
     }

@@ -943,11 +943,34 @@ impl Vault {
         collect_visa: bool,
     ) -> Result<BalanceHistoryWithVisa, CoreError> {
         let accounts = Self::list_accounts_locked(db)?;
+        Self::balance_history_of(
+            db,
+            &accounts,
+            "EUR",
+            account_ids,
+            days,
+            aggregate,
+            collect_visa,
+        )
+    }
+
+    /// [`Self::balance_history_with_visa_locked`] over an account list the caller already loaded
+    /// under the same lock (`Vault::wealth_history` reads several series from one list). `currency`
+    /// is the one an aggregate sums (a single account is shown in its own).
+    pub(crate) fn balance_history_of(
+        db: &rusqlite::Connection,
+        accounts: &[Account],
+        currency: &str,
+        account_ids: Vec<i64>,
+        days: u32,
+        aggregate: bool,
+        collect_visa: bool,
+    ) -> Result<BalanceHistoryWithVisa, CoreError> {
         let single_account = account_ids.len() == 1;
         let chosen: Vec<&Account> = accounts
             .iter()
             .filter(|a| {
-                (single_account || a.currency == "EUR")
+                (single_account || a.currency == currency)
                     && if account_ids.is_empty() {
                         a.in_history
                     } else {
@@ -983,36 +1006,7 @@ impl Vault {
         let loan_known_from: Option<String> = manual_loans.iter().map(|l| l.1.clone()).min();
         let today = crate::dates::today();
         let days = if days == 0 {
-            let mut oldest: Option<String> = None;
-            for id in &ids {
-                let booked: Option<String> = db.query_row(
-                    "SELECT MIN(booking_date) FROM transactions
-                      WHERE account_id = ?1 AND deleted_ms IS NULL",
-                    params![id],
-                    |r| r.get(0),
-                )?;
-                // A manual loan may keep own bookings after a kind change round trip: its course
-                // still starts at the anchor when that is earlier.
-                let anchor = manual_loans
-                    .iter()
-                    .find(|l| l.0 == *id)
-                    .map(|l| l.1.clone());
-                let first = match (booked, anchor) {
-                    (Some(b), Some(a)) => Some(b.min(a)),
-                    (b, a) => b.or(a),
-                };
-                oldest = match (oldest, first) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (a, b) => a.or(b),
-                };
-            }
-            // one extra point: the balance before the first booking
-            oldest
-                .as_deref()
-                .and_then(crate::dates::parse_iso)
-                .map_or(1, |d| {
-                    (crate::dates::days_between(d, today) + 2).clamp(1, i64::from(u32::MAX)) as u32
-                })
+            Self::whole_history_days(db, &ids, &manual_loans, today)?
         } else {
             days
         };
@@ -1331,19 +1325,75 @@ impl Vault {
         })
     }
 
+    /// `days == 0` of [`Self::balance_history`]: the days from the one before the oldest booking (or
+    /// manual-loan anchor, #3016) of `ids` up to today, at least 1.
+    ///
+    /// `ids` may include depots: they rarely have bookings, so a caller with depots widens the
+    /// range itself from the first depot value.
+    pub(crate) fn whole_history_days(
+        db: &rusqlite::Connection,
+        ids: &[i64],
+        manual_loans: &[(i64, String)],
+        today: jiff::civil::Date,
+    ) -> CoreResult<u32> {
+        let mut oldest: Option<String> = None;
+        for id in ids {
+            let booked: Option<String> = db.query_row(
+                "SELECT MIN(booking_date) FROM transactions
+                  WHERE account_id = ?1 AND deleted_ms IS NULL",
+                params![id],
+                |r| r.get(0),
+            )?;
+            // A manual loan may keep own bookings after a kind change round trip: its course
+            // still starts at the anchor when that is earlier.
+            let anchor = manual_loans
+                .iter()
+                .find(|l| l.0 == *id)
+                .map(|l| l.1.clone());
+            let first = match (booked, anchor) {
+                (Some(b), Some(a)) => Some(b.min(a)),
+                (b, a) => b.or(a),
+            };
+            oldest = match (oldest, first) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        // one extra point: the balance before the first booking
+        Ok(oldest
+            .as_deref()
+            .and_then(crate::dates::parse_iso)
+            .map_or(1, |d| {
+                (crate::dates::days_between(d, today) + 2).clamp(1, i64::from(u32::MAX)) as u32
+            }))
+    }
+
     fn depot_value_history_inner(
         &self,
         account_ids: Vec<i64>,
         days: u32,
         aggregate: bool,
     ) -> Result<Vec<DepotValuePoint>, CoreError> {
-        let accounts = self.list_accounts()?;
+        let db = self.db()?;
+        let accounts = Self::list_accounts_locked(&db)?;
+        Self::depot_value_history_of(&db, &accounts, "EUR", account_ids, days, aggregate)
+    }
+
+    /// [`Self::depot_value_history_inner`] under a lock the caller holds, over its account list.
+    pub(crate) fn depot_value_history_of(
+        db: &rusqlite::Connection,
+        accounts: &[Account],
+        currency: &str,
+        account_ids: Vec<i64>,
+        days: u32,
+        aggregate: bool,
+    ) -> Result<Vec<DepotValuePoint>, CoreError> {
         let single = account_ids.len() == 1;
         let ids: Vec<i64> = accounts
             .iter()
             .filter(|a| {
                 a.kind == AccountKind::Brokerage
-                    && (single || a.currency == "EUR")
+                    && (single || a.currency == currency)
                     && if account_ids.is_empty() {
                         a.in_history
                     } else {
@@ -1359,8 +1409,7 @@ impl Vault {
         } else {
             crate::depot_values::ArchiveCutoff::ThroughArchiveDay
         };
-        let Some(series) =
-            crate::depot_values::series(&*self.db()?, &ids, start, today, false, cutoff)?
+        let Some(series) = crate::depot_values::series(db, &ids, start, today, false, cutoff)?
         else {
             return Ok(vec![]);
         };

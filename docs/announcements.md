@@ -57,7 +57,7 @@ silent. No tracking, no counting who read what.
 | `id` | Stable; the "dismissed" state is stored per `id`. Never reuse. |
 | `severity` | `info` (default) or `important` (accent-coloured symbol only). Unknown = `info`. |
 | `from` / `until` | UTC dates, optional. |
-| `distribution` | Optional: `developer-id`, `mac-app-store`, `ios`. Use it for anything that must not be shown in the App Store build (e.g. payment or donation hints, Guideline 3.1.1). |
+| `distribution` | Optional: `developer-id`, `mac-app-store`, `ios`, `android`. Use it for anything that must not be shown in the App Store build (e.g. payment or donation hints, Guideline 3.1.1) and to target Android only. |
 | `minVersion` / `maxVersion` | Optional, compared like Sparkle. |
 | `title`, `summary`, `body` | Language code → text. Fallback `en`. Inline Markdown only. |
 | `link` | Optional, https only. |

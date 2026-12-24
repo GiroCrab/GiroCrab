@@ -100,7 +100,7 @@ for i, a in enumerate(items):
     if a.get("severity") == "important" and not a.get("until"): bad.append(f"{w}: important announcements need an until date")
     if a.get("link") and not str(a["link"]).startswith("https://"): bad.append(f"{w}: link must be https")
     for dist in a.get("distribution") or []:
-        if dist not in ("developer-id", "mac-app-store", "ios"): bad.append(f"{w}: unknown distribution {dist}")
+        if dist not in ("developer-id", "mac-app-store", "ios", "android"): bad.append(f"{w}: unknown distribution {dist}")
 if bad:
     print("\n".join("announcements: " + b for b in bad), file=sys.stderr)
     sys.exit(1)

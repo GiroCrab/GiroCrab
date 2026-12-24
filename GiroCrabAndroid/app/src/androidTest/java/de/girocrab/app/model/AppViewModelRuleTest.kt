@@ -146,6 +146,9 @@ class AppViewModelRuleTest {
         // #2401: die Empfängerliste kommt aus dem Kern; dieser Test handelt von Regeln.
         override fun knownRecipients(): List<CoreKnownRecipient> = emptyList()
 
+        override fun setMerchantDomain(merchantKey: String, domain: String?): String? = notWired()
+        override suspend fun fetchLogo(domain: String): ByteArray? = null
+
         // Not part of this test: the write path of #1430 has its own.
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = notWired()
         override fun updateTransactionNote(bookingId: Long, note: String) = notWired()
@@ -191,6 +194,12 @@ class AppViewModelRuleTest {
         ): List<de.girocrab.app.model.CoreCategoryBudgetProgress> = emptyList()
 
         override fun bookingKpiShares(ids: List<Long>): List<de.girocrab.app.model.CoreKpiShare> = emptyList()
+
+        override fun markBookingRecurring(
+            bookingId: Long,
+            interval: RecurrenceInterval,
+            customDates: List<String>,
+        ) = notWired()
 
         private fun notWired(): Nothing = throw UnsupportedOperationException("not part of this test")
     }

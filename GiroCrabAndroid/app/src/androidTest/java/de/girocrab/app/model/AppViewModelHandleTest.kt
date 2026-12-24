@@ -115,6 +115,10 @@ class AppViewModelHandleTest {
         // #2401: kein Empfänger in diesem Test - ein Wurf landete als Fehlermeldung im Zustand.
         override fun knownRecipients(): List<uniffi.girocrab_core.KnownRecipient> = emptyList()
 
+        override fun setMerchantDomain(merchantKey: String, domain: String?): String? =
+            notWired("setMerchantDomain")
+        override suspend fun fetchLogo(domain: String): ByteArray? = null
+
         // #1430: this file is about the handle's lifetime, not about writing; the write calls are
         // covered by AppViewModelWriteTest and NativeVaultWriteTest. A fake that silently accepted
         // them would hide a missed re-wiring here.
@@ -165,6 +169,12 @@ class AppViewModelHandleTest {
         ): List<de.girocrab.app.model.CoreCategoryBudgetProgress> = emptyList()
 
         override fun bookingKpiShares(ids: List<Long>): List<de.girocrab.app.model.CoreKpiShare> = emptyList()
+
+        override fun markBookingRecurring(
+            bookingId: Long,
+            interval: RecurrenceInterval,
+            customDates: List<String>,
+        ) = notWired("markBookingRecurring")
 
         private fun notWired(member: String): Nothing = throw UnsupportedOperationException(member)
     }

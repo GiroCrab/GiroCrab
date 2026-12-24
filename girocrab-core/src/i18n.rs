@@ -248,6 +248,25 @@ fn default_name_en(de: &str) -> Option<&'static str> {
 /// English text for a German source string; `None` = no translation.
 fn english(de: &str) -> Option<&'static str> {
     Some(match de {
+        "Tresor-Abgleich: {0} nicht abgeschlossen ({1})" => "Vault sync: {0} not completed ({1})",
+        "Öffnen des Ordners" => "opening the folder",
+        "Lesen eines anderen Geräts" => "reading another device",
+        "Übernehmen eines anderen Geräts" => "merging another device",
+        "Schreiben des eigenen Stands" => "writing this device's snapshot",
+        "Schlüssel passt nicht" => "key does not match",
+        "Tresor-Schema {0} ist neuer als das der App, {1}" => {
+            "vault schema {0} is newer than the app's, {1}"
+        }
+        "Datenbankfehler" => "database error",
+        "Zugriff verweigert" => "access denied",
+        "nicht gefunden oder nicht erreichbar" => "not found or not reachable",
+        "Dateifehler, Code {0}" => "file error, code {0}",
+        "Dateifehler" => "file error",
+        "unterbrochen" => "interrupted",
+        "Ursache unbekannt" => "cause unknown",
+        "Das App-Protokoll konnte nicht gelöscht werden: {0}" => {
+            "The app log could not be deleted: {0}"
+        }
         "Die Datei ist zu groß (mehr als 5 MB)." => "The file is too large (more than 5 MB).",
         "Die Datei ist leer." => "The file is empty.",
         "Die erste Zeile braucht Spalten für Datum und Kurs (z. B. „Datum;Kurs;Währung“ oder „Date,Close“)." => {

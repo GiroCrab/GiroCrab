@@ -256,6 +256,8 @@ object VaultSnapshotMapper {
         // `merchant_history`, die Domain steht auf der Händler-Historie-Karte.
         merchantKey = row.merchant.key,
         merchantDomain = row.merchant.domain,
+        merchantDomainSource = row.merchant.domainSource,
+        merchantIsPerson = row.merchant.isPerson,
         paymentMethod = row.paymentMethod,
         categoryId = row.categoryId?.toString(),
         categoryByRule = row.categorySource == CoreCategorySource.RULE,
@@ -263,6 +265,7 @@ object VaultSnapshotMapper {
         checked = row.checked,
         counterpartyIban = row.counterpartyIban,
         bookingText = row.bookingText,
+        recurrenceKey = row.recurrenceKey,
         // Existing data has to arrive too, or a search by note finds nothing on this device.
         note = row.note,
         tagIds = row.tags.map { it.id.toString() }.toSet(),
