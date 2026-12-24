@@ -37,6 +37,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,7 +106,7 @@ data class BatchRowDraft(
         }
 
     val purposeError: String?
-        get() = if (purpose.length > 140) "Verwendungszweck höchstens 140 Zeichen." else null
+        get() = if (purpose.trim().length > 140) "Verwendungszweck höchstens 140 Zeichen." else null
 
     /** First validation problem of this row, null when the row can be sent. */
     val error: String? get() = nameError ?: ibanError ?: bicError ?: amountError ?: purposeError
@@ -155,6 +157,56 @@ data class BatchTransferDraft(
     val totalCents: Long get() = rows.sumOf { it.cents ?: 0L }
 }
 
+/** Saves the batch rows as flat strings so an open sheet survives recreation. */
+private val batchRowsSaver = listSaver<List<BatchRowDraft>, String>(
+    save = { rows -> rows.flatMap { listOf(it.name, it.iban, it.bic, it.amountText, it.purpose) } },
+    restore = { flat ->
+        flat.chunked(5).filter { it.size == 5 }.map { p ->
+            BatchRowDraft(name = p[0], iban = p[1], bic = p[2], amountText = p[3], purpose = p[4])
+        }.ifEmpty { listOf(BatchRowDraft()) }
+    },
+)
+
+/** Saves the whole batch draft (rows included) so `retainedBatch` survives process death. */
+internal val BatchTransferDraftSaver = listSaver<BatchTransferDraft?, String>(
+    save = { draft ->
+        if (draft == null) {
+            listOf("0")
+        } else {
+            buildList {
+                add("1")
+                add(draft.accountId.orEmpty())
+                add(if (draft.batchBooking) "1" else "0")
+                add(draft.executionDate?.toString().orEmpty())
+                draft.rows.forEach { row ->
+                    add(row.name)
+                    add(row.iban)
+                    add(row.bic)
+                    add(row.amountText)
+                    add(row.purpose)
+                }
+            }
+        }
+    },
+    restore = { saved ->
+        if (saved.getOrNull(0) != "1") {
+            null
+        } else {
+            val rows = saved.drop(4).chunked(5).filter { it.size == 5 }.map { p ->
+                BatchRowDraft(name = p[0], iban = p[1], bic = p[2], amountText = p[3], purpose = p[4])
+            }
+            BatchTransferDraft(
+                accountId = saved.getOrNull(1)?.takeIf { it.isNotEmpty() },
+                rows = rows.ifEmpty { listOf(BatchRowDraft()) },
+                batchBooking = saved.getOrNull(2) == "1",
+                executionDate = saved.getOrNull(3)?.takeIf { it.isNotEmpty() }?.let { iso ->
+                    runCatching { LocalDate.parse(iso) }.getOrNull()
+                },
+            )
+        }
+    },
+)
+
 /** Sum of the rows' valid amounts, for the sheet's summary line. */
 fun batchRowSummary(rows: List<BatchRowDraft>): String =
     "${rows.count { it.isValid }} von ${rows.size} Zahlungen gültig"
@@ -170,13 +222,16 @@ fun BatchTransferSheet(
 ) {
     val offered = remember(state.data.accounts) { batchAccounts(state.data.accounts) }
     // Keep a manual selection while the account list refreshes; fall back only if it disappears.
-    var pickedAccountId by remember(initial) { mutableStateOf(initial?.accountId) }
+    var pickedAccountId by rememberSaveable(initial) { mutableStateOf(initial?.accountId) }
     val accountId = pickedAccountId?.takeIf { id -> offered.any { it.id == id } }
         ?: offered.firstOrNull { it.id == state.selectedAccountId }?.id
         ?: offered.firstOrNull()?.id
-    var rows by remember(initial) { mutableStateOf(initial?.rows ?: listOf(BatchRowDraft())) }
-    var batchBooking by remember(initial) { mutableStateOf(initial?.batchBooking ?: true) }
-    var date by remember(initial) { mutableStateOf(initial?.executionDate) }
+    var rows by rememberSaveable(initial, stateSaver = batchRowsSaver) {
+        mutableStateOf(initial?.rows ?: listOf(BatchRowDraft()))
+    }
+    var batchBooking by rememberSaveable(initial) { mutableStateOf(initial?.batchBooking ?: true) }
+    var dateDay by rememberSaveable(initial) { mutableStateOf(initial?.executionDate?.toEpochDay()) }
+    val date = dateDay?.let(LocalDate::ofEpochDay)
     var pickDate by remember { mutableStateOf(false) }
     var accountOpen by remember { mutableStateOf(false) }
     var pin by remember { mutableStateOf("") }
@@ -184,7 +239,8 @@ fun BatchTransferSheet(
     val draft = BatchTransferDraft(accountId, rows, batchBooking, date)
     val problem = draft.problem()
         ?: date?.takeIf { !it.isAfter(today) }?.let { "Ausführungsdatum muss in der Zukunft liegen." }
-    val canSend = problem == null && !state.demoActive
+    val canSend = problem == null && !state.demoActive && !state.transferBusy &&
+        !state.collectionBusy && state.debitProgress == null
     val masked = state.privacyMode
 
     ModalBottomSheet(
@@ -306,7 +362,7 @@ fun BatchTransferSheet(
                             onValueChange = { v -> rows = rows.mapIndexed { i, r -> if (i == index) r.copy(purpose = v) else r } },
                             label = { Text("Verwendungszweck") },
                             isError = row.purposeError != null,
-                            supportingText = { Text(row.purposeError ?: "${row.purpose.length}/140") },
+                            supportingText = { Text(row.purposeError ?: "${row.purpose.trim().length}/140") },
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -338,7 +394,7 @@ fun BatchTransferSheet(
                 OutlinedButton(onClick = { pickDate = true }) {
                     Text(date?.format(dateFmt) ?: "Ausführung: sofort")
                 }
-                if (date != null) TextButton(onClick = { date = null }) { Text("Zurücksetzen") }
+                if (date != null) TextButton(onClick = { dateDay = null }) { Text("Zurücksetzen") }
             }
 
             Text(
@@ -399,7 +455,7 @@ fun BatchTransferSheet(
                         val d = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
                         // Only a date after today schedules the batch; anything else leaves the
                         // existing execution date untouched (never silently falls back to immediate).
-                        if (d.isAfter(today)) date = d
+                        if (d.isAfter(today)) dateDay = d.toEpochDay()
                     }
                     pickDate = false
                 }) { Text("OK") }

@@ -568,7 +568,9 @@ fun PaymentsScreen(
     // The banking PIN is deliberately not kept here — it belongs only to the open sheet, as for
     // transfers.
     var retainedStanding by remember { mutableStateOf<StandingOrderDraft?>(null) }
-    var retainedBatch by remember { mutableStateOf<BatchTransferDraft?>(null) }
+    var retainedBatch by rememberSaveable(stateSaver = BatchTransferDraftSaver) {
+        mutableStateOf<BatchTransferDraft?>(null)
+    }
     var pasteProblem by remember { mutableStateOf<String?>(null) }
     // Zählt erfolgreiche Einfüge-Vorgänge: ein zweiter identischer Einfüge-Inhalt ändert
     // `prefill` nicht, muss die Formularfelder aber trotzdem neu befüllen.
@@ -576,9 +578,14 @@ fun PaymentsScreen(
     val masked = state.privacyMode
 
     LaunchedEffect(state.transferDoneSeq, state.transferDone, state.transferDoneIsStanding) {
-        if (state.transferDone != null) {
-            if (state.transferDoneIsStanding) retainedStanding = null
-            else { retained = null; retainedBatch = null }
+        val done = state.transferDone ?: return@LaunchedEffect
+        // Only the draft whose own run finished is cleared: a completed single transfer must not
+        // discard a retained batch (and vice versa).
+        when {
+            state.transferDoneIsStanding -> retainedStanding = null
+            done.startsWith("Sammelüberweisung") -> retainedBatch = null
+            done.startsWith("Überweisung") || done.startsWith("Echtzeitüberweisung") -> retained = null
+        }
         }
     }
 

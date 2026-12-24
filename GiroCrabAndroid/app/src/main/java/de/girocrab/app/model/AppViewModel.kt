@@ -1656,6 +1656,9 @@ class AppViewModel(
                     "Datei konnte nicht gespeichert werden (${e.javaClass.simpleName}: ${e.message})."
                 }
             }
+            // The vault may have been locked or privacy mode enabled while the document provider
+            // was writing; a stale completion must not post into the fresh state.
+            if (_state.value.privacyMode || _state.value.vaultState != VaultState.Own) return@launch
             if (problem != null) {
                 _state.update { it.copy(collectionError = problem) }
             } else {
@@ -4135,6 +4138,11 @@ class AppViewModel(
                     }
                 }
                 is TransferStep.InstantDeclined -> {
+                    if (activeTransferKind == ActiveTransferKind.Debit) {
+                        // Nothing was sent for this file either: clear the run and its progress.
+                        abortDebitRun(vault)
+                        return
+                    }
                     // Nothing was sent: the draft stays, the form can offer a normal transfer.
                     closeTransfer()
                     _state.update {
@@ -4728,7 +4736,7 @@ class AppViewModel(
                     transferCancelNotice = null,
                     debitProgress = null, collectionOpen = false, collectionFiles = emptyList(),
                     collectionDue = null, collectionError = null,
-                    transferDone = if (outcome.recordError == null) {
+                    transferDone = if (outcome.recordError == null && it.transferSentNotBooked == null) {
                         "Lastschriften eingereicht und unter „Geplant“ vorgemerkt"
                     } else null,
                 )
@@ -4738,7 +4746,10 @@ class AppViewModel(
         }
         run.remaining = remaining
         _state.update {
-            it.copy(debitProgress = DebitProgress(done = done, total = run.total), transferChallenge = null, transferPayee = null)
+            it.copy(
+                transferBusy = true, debitProgress = DebitProgress(done = done, total = run.total),
+                transferChallenge = null, transferPayee = null,
+            )
         }
         val vaultNow = vault
         if (vaultNow == null || paymentStale(vaultNow, generation)) {
@@ -4896,8 +4907,14 @@ class AppViewModel(
                         )
                     }
                 }
-                WriteOutcome.WrittenStaleSnapshot -> _state.update {
-                    it.copy(collectionBusy = false, collectionError = it.error ?: "Gespeichert, aber die Liste ist veraltet.")
+                WriteOutcome.WrittenStaleSnapshot -> {
+                    builtCollection = null
+                    _state.update {
+                        it.copy(
+                            collectionBusy = false, collectionFiles = emptyList(), collectionDue = null,
+                            collectionError = it.error ?: "Gespeichert, aber die Liste ist veraltet.",
+                        )
+                    }
                 }
                 WriteOutcome.Failed -> _state.update {
                     it.copy(collectionBusy = false, collectionError = it.error ?: "Markieren fehlgeschlagen.")

@@ -162,7 +162,7 @@ fun CollectionSheet(
     val busy = state.collectionBusy || state.saving || state.transferBusy || state.debitProgress != null
     val masked = state.privacyMode
     val own = state.vaultState == VaultState.Own && !state.demoActive
-    val canBuild = own && !busy && files.isEmpty() && state.creditorId != null &&
+    val canBuild = own && !busy && files.isEmpty() && !state.creditorId.isNullOrBlank() &&
         creditorText.trim() == state.creditorId.orEmpty() &&
         includedCount > 0 && invalidCount == 0
     val canSubmit = own && files.isNotEmpty() && !busy && !(hasB2b && !b2bConfirmed)
