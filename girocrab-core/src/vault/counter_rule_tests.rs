@@ -831,6 +831,28 @@ fn service_and_card_pairs_need_the_same_currency() {
     }
 }
 
+/// A credit in another currency did not fund the debit, so that one is no purchase.
+#[test]
+fn a_credit_in_another_currency_makes_no_purchase() {
+    for (currency, is_transfer) in [("USD", true), ("EUR", false)] {
+        let f = fx();
+        let payout = f.add(f.paypal, 2, -20_00, "Weiter", "");
+        let other = f.add(f.paypal, 2, 20_00, "Rückzahlung", "");
+        f.v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET currency = ?2 WHERE id = ?1",
+                params![other, currency],
+            )
+            .unwrap();
+        let credit = f.add(f.giro, 3, 20_00, "PayPal", "");
+        f.run();
+        let expected = is_transfer.then_some(f.transfers);
+        assert_eq!([f.cat(payout), f.cat(credit)], [expected; 2], "{currency}");
+        assert_eq!(f.cat(other), None, "{currency}");
+    }
+}
+
 /// One search finds a counter booking on the savings account, another one on the card.
 #[test]
 fn different_partners_in_two_searches_are_ambiguous() {

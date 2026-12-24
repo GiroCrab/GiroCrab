@@ -58,10 +58,10 @@ fn names_payout(pp_text: &str) -> bool {
 /// Last column: the text of a debit on a payment service next to a credit of the same amount, so
 /// rather a purchase than a payout; either leg can be it when both accounts are services.
 fn pairs_sql(any_category: bool) -> String {
-    let funded = |leg: &str| {
+    let funded = |leg: &str, currency: &str| {
         format!(
             "EXISTS (SELECT 1 FROM transactions m WHERE m.account_id = {leg}.account_id \
-             AND m.id != {leg}.id AND m.deleted_ms IS NULL AND {})",
+             AND m.id != {leg}.id AND m.deleted_ms IS NULL {currency} AND {})",
             opposite_near("m", leg, WINDOW_DAYS)
         )
     };
@@ -70,12 +70,12 @@ fn pairs_sql(any_category: bool) -> String {
             "CASE WHEN p.amount_cents < 0 AND {} THEN p.counterparty || ' ' || p.purpose \
              WHEN b.amount_cents < 0 AND ba.kind = 'payment_service' AND {} \
              THEN b.counterparty || ' ' || b.purpose END",
-            funded("p"),
-            funded("b")
+            funded("p", "AND m.currency = p.currency"),
+            funded("b", "AND m.currency = b.currency")
         );
         (purchase, String::new())
     } else {
-        ("NULL".to_string(), format!("AND NOT {}", funded("p")))
+        ("NULL".to_string(), format!("AND NOT {}", funded("p", "")))
     };
     format!(
         "SELECT p.id, b.id, b.counterparty || ' ' || b.purpose, p.counterparty || ' ' || p.purpose, {purchase} \
