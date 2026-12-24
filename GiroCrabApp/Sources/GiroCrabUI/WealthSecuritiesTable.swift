@@ -56,7 +56,7 @@ struct WealthSecuritiesTable: View {
                     table(shown)
                 }
                 if !sold.isEmpty {
-                    SoldPositionsSection(positions: sold) { historyRequest = PriceHistoryRequest(position: $0.value) }
+                    SoldPositionsSection(positions: sold) { historyRequest = PriceHistoryRequest(position: $0.value, account: $0.accountId) }
                 }
             }
         }
@@ -109,7 +109,11 @@ struct WealthSecuritiesTable: View {
             let names = Self.holding(p, depots: depots, assets: assets).map(\.name)
             return names.isEmpty ? nil : names.joined(separator: ", ")
         }
-        .priceHistory(available: { PriceHistoryRequest(position: $0) != nil }, open: { historyRequest = PriceHistoryRequest(position: $0) })
+        .priceHistory(available: { PriceHistoryRequest(position: $0, accounts: []) != nil }, open: { p in
+            // on a past day the position may be sold by now: any depot may have held it
+            let holding = Self.holding(p, depots: depots, assets: assets)
+            historyRequest = PriceHistoryRequest(position: p, accounts: (holding.isEmpty ? depots : holding).map(\.id))
+        })
     }
 
     private func reload() async {

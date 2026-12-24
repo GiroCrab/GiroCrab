@@ -14,7 +14,8 @@ struct PriceImportSheet: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.privacyModeRedaction) private var privacyMode
     @Environment(\.reportRedaction) private var redaction
-    let isin: String
+    /// ISIN, or `crypto:BTC` for a coin.
+    let key: String
     let name: String
     /// Called after an import, with what it did.
     let onImported: (String) -> Void
@@ -67,10 +68,10 @@ struct PriceImportSheet: View {
         .onChange(of: locked) { if locked { confirming = false } }
         .task {
             let pin = model.pinVault()
-            draft.open(isin, in: pin)
-            let isin = isin
-            holdingCurrency = (try? await pin?.run { try $0.securityHoldingCurrency(key: isin) }) ?? nil
-            range = PricePageRange(start: (try? await pin?.run { try $0.securityHistoryStart(key: isin) }) ?? nil)
+            draft.open(key, in: pin)
+            let key = key
+            holdingCurrency = (try? await pin?.run { try $0.securityHoldingCurrency(key: key) }) ?? nil
+            range = PricePageRange(start: (try? await pin?.run { try $0.securityHistoryStart(key: key) }) ?? nil)
         }
     }
 
@@ -78,35 +79,12 @@ struct PriceImportSheet: View {
 
     /// The way to the data: symbol, price page in the browser, reading it in. The last step works without the others.
     private var steps: some View {
-        let ticker = model.ticker(for: isin)
+        let ticker = model.ticker(for: key), coin = PriceSeries.isCoin(key)
         let page = ticker.flatMap { symbol in range.flatMap { PricePageLink.dailyPrices(symbol: symbol, years: $0.years) } }
         return VStack(alignment: .leading, spacing: 14) {
-            step(1) {
-                if let ticker {
-                    Text("Tickersymbol \(ticker)").sensitive().appFont(.callout, weight: .semibold)
-                    note("Änderbar unter „Stammdaten bearbeiten“.")
-                } else {
-                    Text("Kein Tickersymbol").appFont(.callout, weight: .semibold).foregroundStyle(Theme.warning)
-                    note("Unter „Stammdaten bearbeiten“ eintragen oder ermitteln.")
-                }
-            }
-            step(2) {
-                Button("Kursseite bei Yahoo öffnen", systemImage: "safari") { if let page { openURL(page) } }
-                    .disabled(page == nil || !model.exportAllowed)
-                    .help("Öffnet die Seite im Browser. Der Anbieter sieht das Tickersymbol und den Zeitraum, keine Beträge.")
-                if let range {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { rangeLine(range) }
-                        VStack(alignment: .leading, spacing: 4) { rangeLine(range) }
-                    }
-                }
-                #if os(macOS)
-                note("Dort alles kopieren (⌘A, ⌘C) oder die Seite als Datei sichern.")
-                #else
-                note("Dort alles auswählen und kopieren oder die Seite als Datei sichern.")
-                #endif
-            }
-            step(3) {
+            // without a symbol for the page of a coin only its last step is left
+            if !coin || ticker != nil { pageSteps(ticker: ticker, coin: coin, page: page) }
+            step(coin && ticker == nil ? nil : 3) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) { sourceButtons }
                     VStack(alignment: .leading, spacing: 8) { sourceButtons }
@@ -114,6 +92,35 @@ struct PriceImportSheet: View {
                 .disabled(draft.busy)
                 note("Auch eine CSV-Datei mit Datum und Kurs.")
             }
+        }
+    }
+
+    @ViewBuilder
+    private func pageSteps(ticker: String?, coin: Bool, page: URL?) -> some View {
+        step(1) {
+            if let ticker {
+                Text("Tickersymbol \(ticker)").sensitive().appFont(.callout, weight: .semibold)
+                if !coin { note("Änderbar unter „Stammdaten bearbeiten“.") }
+            } else {
+                Text("Kein Tickersymbol").appFont(.callout, weight: .semibold).foregroundStyle(Theme.warning)
+                note("Unter „Stammdaten bearbeiten“ eintragen oder ermitteln.")
+            }
+        }
+        step(2) {
+            Button("Kursseite bei Yahoo öffnen", systemImage: "safari") { if let page { openURL(page) } }
+                .disabled(page == nil || !model.exportAllowed)
+                .help("Öffnet die Seite im Browser. Der Anbieter sieht das Tickersymbol und den Zeitraum, keine Beträge.")
+            if let range {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { rangeLine(range) }
+                    VStack(alignment: .leading, spacing: 4) { rangeLine(range) }
+                }
+            }
+            #if os(macOS)
+            note("Dort alles kopieren (⌘A, ⌘C) oder die Seite als Datei sichern.")
+            #else
+            note("Dort alles auswählen und kopieren oder die Seite als Datei sichern.")
+            #endif
         }
     }
 
@@ -143,10 +150,13 @@ struct PriceImportSheet: View {
         Button("Datei wählen …", systemImage: "doc") { picking = true }
     }
 
-    private func step(_ number: Int, @ViewBuilder _ content: () -> some View) -> some View {
+    /// `number`: nil for a step on its own.
+    private func step(_ number: Int?, @ViewBuilder _ content: () -> some View) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(verbatim: "\(number)").appFont(.caption, weight: .semibold, monospacedDigit: true).foregroundStyle(Theme.secondary)
-                .padding(.horizontal, 7).padding(.vertical, 3).background(Circle().fill(Theme.secondary.opacity(0.15)))
+            if let number {
+                Text(verbatim: "\(number)").appFont(.caption, weight: .semibold, monospacedDigit: true).foregroundStyle(Theme.secondary)
+                    .padding(.horizontal, 7).padding(.vertical, 3).background(Circle().fill(Theme.secondary.opacity(0.15)))
+            }
             VStack(alignment: .leading, spacing: 4) { content() }
         }
     }
@@ -220,7 +230,7 @@ struct PriceImportSheet: View {
         if let own = p.differsFromHolding {
             warning(Text("Die Kurse sind nicht in \(own) wie die Position. Es wird nichts umgerechnet. Prüfen Sie, ob es die richtige Börse ist."))
         }
-        if let symbol = p.fileSymbol, let ticker = model.ticker(for: isin), ticker != symbol {
+        if let symbol = p.fileSymbol, let ticker = model.ticker(for: key), ticker != symbol {
             warning(Text("Die Datei nennt das Symbol \(redaction.masking(symbol)), gespeichert ist \(redaction.masking(ticker)). Prüfen Sie, ob es die richtige Datei ist."))
         }
         if choice.isEmpty {

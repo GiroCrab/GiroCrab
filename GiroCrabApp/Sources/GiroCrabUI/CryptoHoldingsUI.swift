@@ -14,6 +14,8 @@ import GiroCrabCore
     /// The position whose removal is being asked.
     var deleting: CryptoPositionRequest?
     var refreshing = false
+    /// The daily prices of a coin are being loaded (`loadMissingPrices`).
+    var loadingPrices = false
     /// Counts the changes, so the depot view reloads even when the balance stays the same.
     var revision = 0
 }
@@ -89,6 +91,7 @@ private struct CryptoHoldingSheetsModifier: ViewModifier {
                 model.cryptoStore.editor = nil
                 model.cryptoStore.deleting = nil
                 model.cryptoStore.refreshing = false
+                model.cryptoStore.loadingPrices = false
             }
     }
 }
