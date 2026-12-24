@@ -1545,6 +1545,10 @@ public final class AppModel {
         case "rule-edit":
             // a rule opened in the editor (#179 pattern field)
             openRuleEditor(draft: rules.first)
+        case let s where s.hasPrefix("rule-edit:"):
+            // the rule whose name contains the text
+            let q = s.dropFirst("rule-edit:".count)
+            openRuleEditor(draft: rules.first { $0.name.lowercased().contains(q) })
         case "rule-tags":
             // a rule that only adds tags (#580)
             reloadRules()
