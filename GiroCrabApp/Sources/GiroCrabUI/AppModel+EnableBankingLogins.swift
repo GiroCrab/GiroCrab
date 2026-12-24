@@ -119,6 +119,7 @@ extension AppModel {
                     // marked as shared, so the next sync uploads it again instead of taking
                     // over the store's older state.
                     enableBankingKeyLog.info("login upload failed: \((error as NSError).code, privacy: .public)")
+                    AppLog.shared.record(event: .keySyncFailed(cause: .of(error)))
                 }
             }
             return saved

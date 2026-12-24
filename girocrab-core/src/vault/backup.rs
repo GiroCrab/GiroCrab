@@ -11,6 +11,7 @@ use rusqlite::{Connection, params};
 use zeroize::Zeroizing;
 
 use super::Vault;
+use crate::app_log::{AppLogCause, AppLogEvent, record_beside};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
 use crate::schema::has_table;
@@ -294,12 +295,20 @@ impl Vault {
             .and_then(|_| conn.query_row("SELECT sqlcipher_export('prefints')", [], |_| Ok(())))
             .and_then(|_| conn.execute_batch(&format!("PRAGMA prefints.user_version = {version}")));
         let _ = conn.execute_batch("DETACH DATABASE prefints");
-        let renamed = copied.is_ok() && std::fs::rename(&tmp, &dest).is_ok();
+        let failure = match copied {
+            Err(_) => Some(AppLogCause::Database),
+            Ok(()) => std::fs::rename(&tmp, &dest)
+                .err()
+                .map(|e| AppLogCause::File {
+                    code: e.raw_os_error(),
+                }),
+        };
         remove_with_sidecars(&tmp);
-        if !renamed {
+        if let Some(cause) = failure {
             eprintln!("vault: pre-FinTS safety backup failed");
+            record_beside(vault_path, AppLogEvent::SafetyBackupFailed { cause });
         }
-        renamed
+        failure.is_none()
     }
 
     /// Copies the backup into `staging` under the device key, then over the

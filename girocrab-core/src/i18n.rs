@@ -249,6 +249,20 @@ fn default_name_en(de: &str) -> Option<&'static str> {
 fn english(de: &str) -> Option<&'static str> {
     Some(match de {
         "Tresor-Abgleich: {0} nicht abgeschlossen ({1})" => "Vault sync: {0} not completed ({1})",
+        "Tresor nicht geöffnet ({0})" => "Vault not opened ({0})",
+        "Sicherung nicht wiederhergestellt ({0})" => "Backup not restored ({0})",
+        "Enable-Banking-Schlüssel nicht abgeglichen ({0})" => {
+            "Enable Banking key not synced ({0})"
+        }
+        "Sicherheitskopie des Tresors nicht angelegt ({0})" => {
+            "Safety copy of the vault not made ({0})"
+        }
+        "Verbindung zum Tresor nach einem Absturz im Core wiederhergestellt" => {
+            "Connection to the vault restored after a crash in the core"
+        }
+        "Schlüssel fehlt im Schlüsselspeicher" => "key missing in the key store",
+        "Fehler im Schlüsselspeicher, Code {0}" => "key store error, code {0}",
+        "Geräteanmeldung nicht verfügbar" => "device authentication not available",
         "Öffnen des Ordners" => "opening the folder",
         "Lesen eines anderen Geräts" => "reading another device",
         "Übernehmen eines anderen Geräts" => "merging another device",

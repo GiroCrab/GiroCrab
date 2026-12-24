@@ -47,6 +47,16 @@ final class AppLogRecordingTests: XCTestCase {
         XCTAssertEqual(AppLogCause.of(NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))), .accessDenied)
         XCTAssertEqual(AppLogCause.of(NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))), .file(code: ENOSPC))
         XCTAssertEqual(AppLogCause.of(NSError(domain: secret, code: 1)), .unknown)
+        XCTAssertEqual(AppLogCause.of(VaultKeyManager.KeyError.keyMissing), .keyMissing)
+        XCTAssertEqual(AppLogCause.of(VaultKeyManager.KeyError.keychain(-25308)), .keyStore(code: -25308))
+        XCTAssertEqual(AppLogCause.of(VaultKeyManager.KeyError.biometryUnavailable(secret)), .deviceAuthUnavailable)
+        XCTAssertEqual(AppLogCause.of(NSError(domain: NSOSStatusErrorDomain, code: -34018)), .keyStore(code: -34018))
+    }
+
+    func testAFailedUnlockIsRecordedButNotACancelledOne() async {
+        XCTAssertNil(AppLog.recordUnlockFailure(VaultKeyManager.KeyError.cancelled))
+        await AppLog.recordUnlockFailure(CoreError.WrongKey)?.value
+        XCTAssertEqual(AppLog.shared.entries().count, 1)
     }
 
     func testAnUnreachablePickedFolderCountsAsNotFound() {
@@ -126,7 +136,10 @@ final class AppLogRecordingTests: XCTestCase {
         recordOne()
         let refused = await model.restoreBackup(from: backup, password: "falsch")
         XCTAssertFalse(refused)
-        XCTAssertEqual(AppLog.shared.entries().count, 1)
+        XCTAssertEqual(AppLog.shared.entries().count, 1, "a mistyped password is no failure")
+        let unreadable = await model.restoreBackup(from: backup.appendingPathExtension("weg"), password: "falsch")
+        XCTAssertFalse(unreadable)
+        XCTAssertEqual(AppLog.shared.entries().count, 2)
         let restored = await model.restoreBackup(from: backup, password: "Krabbe am Strand 7")
         XCTAssertTrue(restored, model.toast ?? "")
         XCTAssertEqual(shownInPrivacyMode(model), model.toast)

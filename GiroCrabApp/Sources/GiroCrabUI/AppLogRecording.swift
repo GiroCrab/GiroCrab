@@ -1,5 +1,6 @@
 import Foundation
 import GiroCrabCore
+import Security
 
 // Diagnostics log outside the vault (ADR 0007, GiroCrab/GiroCrab#2171). The core owns the
 // file and its texts; the app only names the failed step and its cause.
@@ -18,6 +19,29 @@ extension AppLog {
 
     static func recordSyncFailure(_ step: AppLogSyncStep, _ error: Error) {
         shared.record(event: .vaultSyncFailed(step: step, cause: .of(error)))
+    }
+
+    /// Records from the main actor without waiting for the file.
+    @discardableResult
+    static func recordInBackground(_ event: AppLogEvent) -> Task<Void, Never> {
+        Task.detached(priority: .utility) { shared.record(event: event) }
+    }
+
+    /// The error of a failed unlock. Cancelling the prompt is no failure.
+    @discardableResult
+    static func recordUnlockFailure(_ error: Error) -> Task<Void, Never>? {
+        if case VaultKeyManager.KeyError.cancelled = error { return nil }
+        return recordInBackground(.vaultUnlockFailed(cause: .of(error)))
+    }
+
+    /// Runs `work`; an error is recorded and thrown on. A wrong password or a file
+    /// that is no backup (`InvalidInput`) is an input to correct, not a failure.
+    static func recordingRestoreFailure<T>(_ work: () throws -> T) throws -> T {
+        do { return try work() } catch {
+            if case CoreError.InvalidInput = error { throw error }
+            shared.record(event: .backupRestoreFailed(cause: .of(error)))
+            throw error
+        }
     }
 
     /// Runs `work`; an error is recorded as a failure of `step` and thrown on.
@@ -51,8 +75,19 @@ extension AppLogCause {
             return .schemaTooNew(vaultVersion: vaultVersion, appVersion: appVersion)
         case CoreError.Database: return .database
         case is CoreError: return .unknown
+        case let error as VaultKeyManager.KeyError: return ofKey(error)
         case is CancellationError: return .interrupted
         default: return ofSystem(error as NSError)
+        }
+    }
+
+    private static func ofKey(_ error: VaultKeyManager.KeyError) -> AppLogCause {
+        switch error {
+        case .keyMissing: return .keyMissing
+        case .keychain(let status), .keyNotRestored(let status): return .keyStore(code: status)
+        case .biometryUnavailable: return .deviceAuthUnavailable
+        case .iCloudSyncUnavailable: return .keyStore(code: errSecMissingEntitlement)
+        case .cancelled: return .interrupted
         }
     }
 
@@ -68,6 +103,8 @@ extension AppLogCause {
             case .userCancelled: return .interrupted
             default: return .file(code: Int32(exactly: error.code))
             }
+        case NSOSStatusErrorDomain: // the key stores (`EnableBankingKeyStore`)
+            return Int32(exactly: error.code).map { .keyStore(code: $0) } ?? .unknown
         case NSPOSIXErrorDomain:
             let code = Int32(exactly: error.code)
             if code == EACCES || code == EPERM { return .accessDenied }
