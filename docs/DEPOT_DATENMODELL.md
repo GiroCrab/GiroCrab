@@ -180,16 +180,20 @@ Tageskurse nach, und nur auf Klick (unten).
     Positionen geben. Bei sieben verbreiteten Coins entscheidet der übliche Name.
   - *Verkauft*: Eine Position ohne ISIN nennt dann kein Kürzel mehr. Bekannt bleibt sie im eigenen Bestand (der Name ist das
     Kürzel) und in Bitcoin- und Ethereum-Wallets, in gemischten Depots nicht.
+  - *Grenzen*: Verglichen werden die heutigen Bestände. Folgt im selben Depot auf einen verkauften Coin ein anderer mit gleichem
+    Kürzel, übernimmt er dessen Kursreihe. Umsätze einer verkauften Aktie ohne ISIN, die Name und Kürzel mit einem Coin des
+    Depots teilt, erscheinen als dessen Marken. In beiden Fällen nennt keine Quelle ein Merkmal, das sie unterscheidet.
 - **Fehlende Kurse nachladen** (`security_prices/load.rs`, `Vault::load_missing_prices`): holt je Tag ohne gespeicherten Kurs den
   Euro-Kurs, vom Beginn der Position (mindestens ein Jahr) bis gestern, neueste zuerst, höchstens 1.000 Tage je Klick. Quelle ist
   dieselbe wie bei „Kurse aktualisieren“; die Anfrage nennt nur Kürzel und Tag. Gespeichert wird mit `service`, Importe und
-  Kurse von Hand gehen vor. Kennt die Quelle 40 Tage hintereinander nicht, endet der Lauf; ältere Tage gelten als offen, nicht als
-  „ohne Kurs“. Der nächste Klick macht dort weiter, wo der Lauf endete (`continue_before`), und fragt dann alle offenen Tage ab,
-  damit Tage ohne Kurs keine älteren verdrängen; gemerkt wird die Stelle nur, solange das Fenster offen ist. Ein Kurs unter einem
+  Kurse von Hand gehen vor. Der erste Lauf endet, sobald ein ganzer Block aus 40 abgefragten Tagen ohne Kurs bleibt; ältere Tage gelten
+  als offen, nicht als „ohne Kurs“. Der nächste Klick macht dort weiter, wo der Lauf endete (`continue_before`), ohne diese
+  Abbruchregel, damit Tage ohne Kurs keine älteren verdrängen; gemerkt wird die Stelle nur, solange das Fenster offen ist. Ein Kurs unter einem
   Millionstel Euro wird nicht gespeichert. Depotwerte entstehen daraus nicht.
   Der Lauf endet beim Sperren, beim Wechsel des Tresors, bei einer Wiederherstellung und beim Schließen des Fensters
-  (`cancel_price_load`): Es beginnt keine Anfrage mehr, und es wird nichts mehr geschrieben, auch nicht ins Abrufprotokoll. Fertige
-  Blöcke von 40 Tagen bleiben. Geprüft wird vor jeder Anfrage und vor dem Schreiben mit gehaltener Verbindung.
+  (`cancel_price_load`): Es beginnt keine Anfrage mehr, laufende (höchstens acht) enden
+  ungenutzt, ein Eintrag im Abrufprotokoll entfällt. Fertige Blöcke von 40 Tagen bleiben, auch einer, dessen Speichern schon
+  begonnen hatte. Geprüft wird vor jeder Anfrage und vor dem Schreiben mit gehaltener Verbindung.
 
 ## Wertverlauf eines Depots (`depot_observations` → `depot_values`, Schritt 28)
 

@@ -3,8 +3,8 @@
 //! names the ticker and the day, never quantities or amounts.
 //!
 //! A run belongs to a ticket ([`Vault::price_load_ticket`]). [`Vault::cancel_price_load`] ends it: when the
-//! vault is locked, swapped or restored, and when the user closes the price history. No request starts and
-//! nothing is written after that; the batches stored before stay.
+//! vault is locked, swapped or restored, and when the user closes the price history. No request starts after
+//! that; those under way end unused. The batches stored before stay, also one whose writing had begun.
 
 use std::sync::atomic::Ordering;
 
@@ -17,7 +17,7 @@ use crate::crypto::prices::{PriceSource, Spot};
 use crate::dates::{iso, parse_iso, today};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
-use crate::sync_log::SyncLogOutcome;
+use crate::sync_log::{SyncLogOutcome, SyncLogSource, store_now};
 use crate::vault::Vault;
 
 /// A series reaches back at least this far, also for a position that is new.
@@ -192,11 +192,8 @@ impl Vault {
         let result = self
             .load_from(&source, (&key, ticker), before, ticket)
             .await;
-        if self.load_cancelled(ticket) {
-            return result; // the vault is closed or replaced: no log entry either
-        }
         // the log names no ticker: it says what the user holds
-        match &result {
+        let (outcome, message, loaded) = match &result {
             Ok(r) => {
                 let outcome = match (&r.error, r.loaded) {
                     (None, _) => SyncLogOutcome::Ok,
@@ -207,12 +204,21 @@ impl Vault {
                     "Crypto-Verlauf: Kurse für {0} Tage nachgeladen",
                     &[&r.loaded],
                 );
-                self.log_price_fetch(outcome, message, r.loaded);
+                (outcome, message, r.loaded)
             }
             Err(e) => {
                 let message = trf("Crypto-Verlauf: {0}", &[&e.to_string()]);
-                self.log_price_fetch(SyncLogOutcome::Error, message, 0);
+                (SyncLogOutcome::Error, message, 0)
             }
+        };
+        // checked with the connection held, like the prices: no entry in a closed or restored vault
+        if let Ok(db) = self.db()
+            && !self.load_cancelled(ticket)
+        {
+            let _ = store_now(
+                &db,
+                (None, SyncLogSource::Manual, outcome, &message, loaded),
+            );
         }
         result
     }
