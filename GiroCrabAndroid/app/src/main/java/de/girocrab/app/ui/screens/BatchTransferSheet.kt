@@ -37,8 +37,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -157,56 +155,6 @@ data class BatchTransferDraft(
     val totalCents: Long get() = rows.sumOf { it.cents ?: 0L }
 }
 
-/** Saves the batch rows as flat strings so an open sheet survives recreation. */
-private val batchRowsSaver = listSaver<List<BatchRowDraft>, String>(
-    save = { rows -> rows.flatMap { listOf(it.name, it.iban, it.bic, it.amountText, it.purpose) } },
-    restore = { flat ->
-        flat.chunked(5).filter { it.size == 5 }.map { p ->
-            BatchRowDraft(name = p[0], iban = p[1], bic = p[2], amountText = p[3], purpose = p[4])
-        }.ifEmpty { listOf(BatchRowDraft()) }
-    },
-)
-
-/** Saves the whole batch draft (rows included) so `retainedBatch` survives process death. */
-internal val BatchTransferDraftSaver = listSaver<BatchTransferDraft?, String>(
-    save = { draft ->
-        if (draft == null) {
-            listOf("0")
-        } else {
-            buildList {
-                add("1")
-                add(draft.accountId.orEmpty())
-                add(if (draft.batchBooking) "1" else "0")
-                add(draft.executionDate?.toString().orEmpty())
-                draft.rows.forEach { row ->
-                    add(row.name)
-                    add(row.iban)
-                    add(row.bic)
-                    add(row.amountText)
-                    add(row.purpose)
-                }
-            }
-        }
-    },
-    restore = { saved ->
-        if (saved.getOrNull(0) != "1") {
-            null
-        } else {
-            val rows = saved.drop(4).chunked(5).filter { it.size == 5 }.map { p ->
-                BatchRowDraft(name = p[0], iban = p[1], bic = p[2], amountText = p[3], purpose = p[4])
-            }
-            BatchTransferDraft(
-                accountId = saved.getOrNull(1)?.takeIf { it.isNotEmpty() },
-                rows = rows.ifEmpty { listOf(BatchRowDraft()) },
-                batchBooking = saved.getOrNull(2) == "1",
-                executionDate = saved.getOrNull(3)?.takeIf { it.isNotEmpty() }?.let { iso ->
-                    runCatching { LocalDate.parse(iso) }.getOrNull()
-                },
-            )
-        }
-    },
-)
-
 /** Sum of the rows' valid amounts, for the sheet's summary line. */
 fun batchRowSummary(rows: List<BatchRowDraft>): String =
     "${rows.count { it.isValid }} von ${rows.size} Zahlungen gültig"
@@ -215,29 +163,34 @@ fun batchRowSummary(rows: List<BatchRowDraft>): String =
 @Composable
 fun BatchTransferSheet(
     state: AppUiState,
-    initial: BatchTransferDraft? = null,
     today: LocalDate = LocalDate.now(),
     onDismiss: () -> Unit,
+    onDraftChange: (BatchTransferDraft) -> Unit,
     onSubmit: (BatchTransferDraft, String) -> Unit,
 ) {
+    // The draft lives in ViewModel memory only and is never written to saved state: recipient
+    // names, IBANs, amounts and purposes must not enter the plaintext process-death bundle.
+    // Android recreates the ViewModel after process death, so the sheet then opens fresh — the
+    // intentional privacy tradeoff that supersedes round-4 findings 1254/1274.
     val offered = remember(state.data.accounts) { batchAccounts(state.data.accounts) }
+    // Local editing state is seeded from the ViewModel draft on entry; every edit is handed to
+    // the ViewModel as well, so a reopened sheet restores the entries without saved state.
+    var draft by remember { mutableStateOf(state.batchDraft ?: BatchTransferDraft()) }
+    val updateDraft: (BatchTransferDraft) -> Unit = { next -> draft = next; onDraftChange(next) }
     // Keep a manual selection while the account list refreshes; fall back only if it disappears.
-    var pickedAccountId by rememberSaveable(initial) { mutableStateOf(initial?.accountId) }
-    val accountId = pickedAccountId?.takeIf { id -> offered.any { it.id == id } }
+    val accountId = draft.accountId?.takeIf { id -> offered.any { it.id == id } }
         ?: offered.firstOrNull { it.id == state.selectedAccountId }?.id
         ?: offered.firstOrNull()?.id
-    var rows by rememberSaveable(initial, stateSaver = batchRowsSaver) {
-        mutableStateOf(initial?.rows ?: listOf(BatchRowDraft()))
-    }
-    var batchBooking by rememberSaveable(initial) { mutableStateOf(initial?.batchBooking ?: true) }
-    var dateDay by rememberSaveable(initial) { mutableStateOf(initial?.executionDate?.toEpochDay()) }
-    val date = dateDay?.let(LocalDate::ofEpochDay)
+    val rows = draft.rows
+    val batchBooking = draft.batchBooking
+    val date = draft.executionDate
     var pickDate by remember { mutableStateOf(false) }
     var accountOpen by remember { mutableStateOf(false) }
     var pin by remember { mutableStateOf("") }
 
-    val draft = BatchTransferDraft(accountId, rows, batchBooking, date)
-    val problem = draft.problem()
+    // The effective account (explicit pick or fallback) is what validation and the core see.
+    val effective = draft.copy(accountId = accountId)
+    val problem = effective.problem()
         ?: date?.takeIf { !it.isAfter(today) }?.let { "Ausführungsdatum muss in der Zukunft liegen." }
     val canSend = problem == null && !state.demoActive && !state.transferBusy &&
         !state.collectionBusy && state.debitProgress == null
@@ -277,7 +230,7 @@ fun BatchTransferSheet(
                     offered.forEach { a ->
                         DropdownMenuItem(
                             text = { Text("${a.name} · ${a.bankName}") },
-                            onClick = { pickedAccountId = a.id; accountOpen = false },
+                            onClick = { updateDraft(draft.copy(accountId = a.id)); accountOpen = false },
                         )
                     }
                 }
@@ -300,13 +253,13 @@ fun BatchTransferSheet(
                         ) {
                             Text("Zahlung ${index + 1}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
                             IconButton(
-                                onClick = { rows = rows.filterIndexed { i, _ -> i != index } },
+                                onClick = { updateDraft(draft.copy(rows = rows.filterIndexed { i, _ -> i != index })) },
                                 enabled = rows.size > 1,
                             ) { Icon(Icons.Default.Delete, "Zeile entfernen") }
                         }
                         OutlinedTextField(
                             value = row.name,
-                            onValueChange = { v -> rows = rows.mapIndexed { i, r -> if (i == index) r.copy(name = v) else r } },
+                            onValueChange = { v -> updateDraft(draft.copy(rows = rows.mapIndexed { i, r -> if (i == index) r.copy(name = v) else r })) },
                             label = { Text("Empfänger") },
                             singleLine = true,
                             isError = row.name.isNotBlank() && row.nameError != null,
@@ -317,7 +270,7 @@ fun BatchTransferSheet(
                         )
                         OutlinedTextField(
                             value = row.iban,
-                            onValueChange = { v -> rows = rows.mapIndexed { i, r -> if (i == index) r.copy(iban = formatIban(v)) else r } },
+                            onValueChange = { v -> updateDraft(draft.copy(rows = rows.mapIndexed { i, r -> if (i == index) r.copy(iban = formatIban(v)) else r })) },
                             label = { Text("IBAN") },
                             singleLine = true,
                             isError = row.iban.isNotBlank() && row.ibanError != null,
@@ -332,7 +285,7 @@ fun BatchTransferSheet(
                         )
                         OutlinedTextField(
                             value = row.bic,
-                            onValueChange = { v -> rows = rows.mapIndexed { i, r -> if (i == index) r.copy(bic = v.uppercase(Locale.ROOT)) else r } },
+                            onValueChange = { v -> updateDraft(draft.copy(rows = rows.mapIndexed { i, r -> if (i == index) r.copy(bic = v.uppercase(Locale.ROOT)) else r })) },
                             label = { Text("BIC (optional)") },
                             singleLine = true,
                             isError = row.bic.isNotBlank() && row.bicError != null,
@@ -347,7 +300,7 @@ fun BatchTransferSheet(
                         )
                         OutlinedTextField(
                             value = row.amountText,
-                            onValueChange = { v -> rows = rows.mapIndexed { i, r -> if (i == index) r.copy(amountText = v) else r } },
+                            onValueChange = { v -> updateDraft(draft.copy(rows = rows.mapIndexed { i, r -> if (i == index) r.copy(amountText = v) else r })) },
                             label = { Text("Betrag (EUR)") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -359,7 +312,7 @@ fun BatchTransferSheet(
                         )
                         OutlinedTextField(
                             value = row.purpose,
-                            onValueChange = { v -> rows = rows.mapIndexed { i, r -> if (i == index) r.copy(purpose = v) else r } },
+                            onValueChange = { v -> updateDraft(draft.copy(rows = rows.mapIndexed { i, r -> if (i == index) r.copy(purpose = v) else r })) },
                             label = { Text("Verwendungszweck") },
                             isError = row.purposeError != null,
                             supportingText = { Text(row.purposeError ?: "${row.purpose.trim().length}/140") },
@@ -370,7 +323,7 @@ fun BatchTransferSheet(
             }
 
             OutlinedButton(
-                onClick = { rows = rows + BatchRowDraft() },
+                onClick = { updateDraft(draft.copy(rows = rows + BatchRowDraft())) },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Zahlung hinzufügen") }
 
@@ -387,14 +340,14 @@ fun BatchTransferSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(batchBooking, { batchBooking = it })
+                Switch(batchBooking, { updateDraft(draft.copy(batchBooking = it)) })
             }
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { pickDate = true }) {
                     Text(date?.format(dateFmt) ?: "Ausführung: sofort")
                 }
-                if (date != null) TextButton(onClick = { dateDay = null }) { Text("Zurücksetzen") }
+                if (date != null) TextButton(onClick = { updateDraft(draft.copy(executionDate = null)) }) { Text("Zurücksetzen") }
             }
 
             Text(
@@ -430,7 +383,7 @@ fun BatchTransferSheet(
                 TextButton(onClick = onDismiss) { Text("Abbrechen") }
                 Button(
                     enabled = canSend,
-                    onClick = { onSubmit(draft, pin) },
+                    onClick = { onSubmit(effective, pin) },
                 ) { Text("Weiter zur Freigabe") }
             }
         }
@@ -455,7 +408,7 @@ fun BatchTransferSheet(
                         val d = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
                         // Only a date after today schedules the batch; anything else leaves the
                         // existing execution date untouched (never silently falls back to immediate).
-                        if (d.isAfter(today)) dateDay = d.toEpochDay()
+                        if (d.isAfter(today)) updateDraft(draft.copy(executionDate = d))
                     }
                     pickDate = false
                 }) { Text("OK") }

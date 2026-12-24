@@ -534,10 +534,14 @@ fun PaymentsScreen(
     onDeleteTransferTemplate: (Long) -> Unit = {},
     onSubmitStandingOrder: (StandingOrderDraft, String) -> Unit = { _, _ -> },
     onSubmitBatchTransfer: (BatchTransferDraft, String) -> Unit = { _, _ -> },
+    onBatchDraftChange: (BatchTransferDraft) -> Unit = {},
+    onCloseBatch: () -> Unit = {},
     onOpenCollection: () -> Unit = {},
     onCloseCollection: () -> Unit = {},
     onSelectCollectionAccount: (String) -> Unit = {},
     onSaveCreditorId: (String) -> Unit = {},
+    onEditCollectionLines: (List<CollectionLineDraft>) -> Unit = {},
+    onChangeCollectionDue: (LocalDate) -> Unit = {},
     onBuildCollection: (Long, List<CollectionItem>, String) -> Unit = { _, _, _ -> },
     onSubmitCollection: (Boolean, String) -> Unit = { _, _ -> },
     onMarkCollected: (String) -> Unit = {},
@@ -568,9 +572,9 @@ fun PaymentsScreen(
     // The banking PIN is deliberately not kept here — it belongs only to the open sheet, as for
     // transfers.
     var retainedStanding by remember { mutableStateOf<StandingOrderDraft?>(null) }
-    var retainedBatch by rememberSaveable(stateSaver = BatchTransferDraftSaver) {
-        mutableStateOf<BatchTransferDraft?>(null)
-    }
+    // The batch draft lives in ViewModel memory only (state.batchDraft) and is never written to
+    // saved state, so recipient names, IBANs, amounts and purposes cannot outlive the process
+    // outside the encrypted vault. Process death therefore clears the batch draft intentionally.
     var pasteProblem by remember { mutableStateOf<String?>(null) }
     // Zählt erfolgreiche Einfüge-Vorgänge: ein zweiter identischer Einfüge-Inhalt ändert
     // `prefill` nicht, muss die Formularfelder aber trotzdem neu befüllen.
@@ -580,13 +584,9 @@ fun PaymentsScreen(
     LaunchedEffect(state.transferDoneSeq, state.transferDone, state.transferDoneIsStanding) {
         val done = state.transferDone ?: return@LaunchedEffect
         // Only the draft whose own run finished is cleared: a completed single transfer must not
-        // discard a retained batch (and vice versa).
-        when {
-            state.transferDoneIsStanding -> retainedStanding = null
-            done.startsWith("Sammelüberweisung") -> retainedBatch = null
-            done.startsWith("Überweisung") || done.startsWith("Echtzeitüberweisung") -> retained = null
-        }
-        }
+        // discard a retained batch (the ViewModel clears the batch draft for a batch run).
+        if (state.transferDoneIsStanding) retainedStanding = null
+        if (done.startsWith("Überweisung") || done.startsWith("Echtzeitüberweisung")) retained = null
     }
 
     Scaffold(
@@ -728,11 +728,10 @@ fun PaymentsScreen(
     if (showBatch) {
         BatchTransferSheet(
             state = state,
-            initial = retainedBatch,
             today = today,
-            onDismiss = { showBatch = false },
+            onDismiss = { onCloseBatch(); showBatch = false },
+            onDraftChange = onBatchDraftChange,
             onSubmit = { draft, pin ->
-                retainedBatch = draft
                 onSubmitBatchTransfer(draft, pin)
                 showBatch = false
             },
@@ -764,6 +763,8 @@ fun PaymentsScreen(
             onDismiss = onCloseCollection,
             onSelectAccount = onSelectCollectionAccount,
             onSaveCreditorId = onSaveCreditorId,
+            onEditLines = onEditCollectionLines,
+            onDueChange = onChangeCollectionDue,
             onBuild = onBuildCollection,
             onSubmit = onSubmitCollection,
             onMarkCollected = onMarkCollected,

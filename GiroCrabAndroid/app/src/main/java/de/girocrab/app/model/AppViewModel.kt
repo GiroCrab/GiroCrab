@@ -35,6 +35,7 @@ import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.SyncStep
 import de.girocrab.app.security.SyncSummary
 import de.girocrab.app.ui.screens.BatchTransferDraft
+import de.girocrab.app.ui.screens.CollectionLineDraft
 import de.girocrab.app.ui.screens.MAX_FILE_IMPORT_BYTES
 import de.girocrab.app.ui.screens.SepaTransferDraft
 import de.girocrab.app.ui.screens.StandingOrderDraft
@@ -44,6 +45,7 @@ import de.girocrab.app.ui.screens.resolveInitialImportTarget
 import de.girocrab.app.ui.screens.validateFileImportSize
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.time.LocalDate
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -358,6 +360,23 @@ data class AppUiState(
     val collectionBusy: Boolean = false,
     /** While files are submitted one after the other: done and total files. */
     val debitProgress: DebitProgress? = null,
+    /**
+     * The batch-transfer sheet's draft, kept in ViewModel memory only. It is deliberately never
+     * written to saved state: recipient names, IBANs, amounts and purposes must not live in the
+     * plaintext process-death bundle outside the encrypted vault. Recreating the ViewModel after
+     * process death therefore starts a fresh sheet, the intentional privacy tradeoff that
+     * supersedes retaining the draft across process death (round-4 findings 1254/1274).
+     */
+    val batchDraft: BatchTransferDraft? = null,
+    /**
+     * The lines the user edited in the open collection sheet, kept in ViewModel memory (not saved
+     * state). A failed submission or a recreated composition returns to the entered amounts,
+     * purposes and inclusion choices instead of mandate defaults, without putting payment data
+     * into saved state.
+     */
+    val collectionLines: List<CollectionLineDraft>? = null,
+    /** Due date chosen in the open collection sheet; ViewModel memory only, like [collectionLines]. */
+    val collectionDraftDue: LocalDate? = null,
 ) {
     val demoActive get() = vaultState == VaultState.Demo
     val isUnlocked get() = vaultState != VaultState.Locked
@@ -701,7 +720,8 @@ class AppViewModel(
                     // Das Lastschriftformular gehört zum Tresor: ein Wechsel/Kaltstart schließt es.
                     collectionOpen = false, collectionAccountId = null, collectionFiles = emptyList(),
                     collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
-                    debitProgress = null,
+                    debitProgress = null, batchDraft = null, collectionLines = null,
+                    collectionDraftDue = null,
                 )
             }
             // Die Übernahme leert die KPI-Auswahl; eine Antwort des alten Laufs darf sie danach
@@ -1064,7 +1084,8 @@ class AppViewModel(
                     selectedBookingIds = emptySet(),
                     collectionOpen = false, collectionAccountId = null, collectionFiles = emptyList(),
                     collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
-                    debitProgress = null,
+                    debitProgress = null, batchDraft = null, collectionLines = null,
+                    collectionDraftDue = null,
                 )
             }
             if (!discard) {
@@ -1656,9 +1677,12 @@ class AppViewModel(
                     "Datei konnte nicht gespeichert werden (${e.javaClass.simpleName}: ${e.message})."
                 }
             }
-            // The vault may have been locked or privacy mode enabled while the document provider
-            // was writing; a stale completion must not post into the fresh state.
-            if (_state.value.privacyMode || _state.value.vaultState != VaultState.Own) return@launch
+            // The vault may have been locked, privacy mode enabled or the collection changed while
+            // the document provider was writing; a stale completion must not post into the fresh
+            // state (the file must still belong to the current collection).
+            if (_state.value.privacyMode || _state.value.vaultState != VaultState.Own ||
+                file !in _state.value.collectionFiles
+            ) return@launch
             if (problem != null) {
                 _state.update { it.copy(collectionError = problem) }
             } else {
@@ -1670,7 +1694,7 @@ class AppViewModel(
     @MainThread
     fun collectionExportPickerUnavailable() {
         pendingCollectionExport = null
-        _state.update { it.copy(error = "Die Dateiauswahl ist nicht verfügbar.") }
+        _state.update { it.copy(collectionError = "Die Dateiauswahl ist nicht verfügbar.") }
     }
 
     @MainThread
@@ -3988,7 +4012,7 @@ class AppViewModel(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (generation == transferGeneration) failTransfer(e)
+                if (generation == transferGeneration) failTransfer(e, generation)
             }
         }
     }
@@ -4005,7 +4029,7 @@ class AppViewModel(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (generation == transferGeneration) failTransfer(e)
+                if (generation == transferGeneration) failTransfer(e, generation)
             }
         }
     }
@@ -4021,7 +4045,7 @@ class AppViewModel(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (generation == transferGeneration) failTransfer(e)
+                if (generation == transferGeneration) failTransfer(e, generation)
             }
         }
     }
@@ -4041,7 +4065,7 @@ class AppViewModel(
                     is TransferCancel.Cancelled -> {
                         val standing = activeTransferIsStanding || _state.value.transferIsStanding
                         if (kind == ActiveTransferKind.Debit) {
-                            abortDebitRun(ownVault)
+                            abortDebitRun(ownVault, generation)
                         } else {
                             closeTransfer()
                             activeTransferKind = ActiveTransferKind.Single
@@ -4052,6 +4076,8 @@ class AppViewModel(
                                     transferPayee = null,
                                     transferCancelNotice = null,
                                     transferIsStanding = false,
+                                    // A cancelled batch is done: the sheet starts fresh next time.
+                                    batchDraft = if (kind == ActiveTransferKind.Batch) null else it.batchDraft,
                                     transferDone = when {
                                         kind == ActiveTransferKind.Batch -> "Sammelüberweisung abgebrochen — es wurde nichts gesendet."
                                         standing -> "Dauerauftrag abgebrochen — es wurde nichts gesendet."
@@ -4060,7 +4086,6 @@ class AppViewModel(
                                     transferDoneSeq = it.transferDoneSeq + 1,
                                     transferDoneIsStanding = standing,
                                 )
-                            }
                         }
                     }
                     else -> _state.update {
@@ -4070,7 +4095,7 @@ class AppViewModel(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (generation == transferGeneration) failTransfer(e)
+                if (generation == transferGeneration) failTransfer(e, generation)
             }
         }
     }
@@ -4140,7 +4165,7 @@ class AppViewModel(
                 is TransferStep.InstantDeclined -> {
                     if (activeTransferKind == ActiveTransferKind.Debit) {
                         // Nothing was sent for this file either: clear the run and its progress.
-                        abortDebitRun(vault)
+                        abortDebitRun(vault, generation)
                         return
                     }
                     // Nothing was sent: the draft stays, the form can offer a normal transfer.
@@ -4231,10 +4256,10 @@ class AppViewModel(
         }
     }
 
-    private suspend fun failTransfer(e: Throwable) {
+    private suspend fun failTransfer(e: Throwable, generation: Int) {
         val standing = activeTransferIsStanding || _state.value.transferIsStanding
         when (activeTransferKind) {
-            ActiveTransferKind.Debit -> failDebitRun(e, ownVault)
+            ActiveTransferKind.Debit -> failDebitRun(e, ownVault, generation)
             ActiveTransferKind.Batch -> {
                 closeTransfer()
                 activeTransferKind = ActiveTransferKind.Single
@@ -4294,8 +4319,19 @@ class AppViewModel(
     private fun paymentMessage(e: Throwable, fallback: String): String =
         e.message?.takeIf { it.isNotBlank() } ?: fallback
 
+    /**
+     * Keeps the batch sheet's draft in ViewModel memory only. It is deliberately never written to
+     * saved state, so payment data cannot outlive the process in the plaintext bundle.
+     */
+    fun updateBatchDraft(draft: BatchTransferDraft) = _state.update { it.copy(batchDraft = draft) }
+
+    /** Drops the batch draft when the user dismisses the sheet without submitting. */
+    fun clearBatchDraft() = _state.update { it.copy(batchDraft = null) }
+
     /** Starts the batch transfer drafted in the sheet (`begin_batch_transfer`). */
     fun startBatchTransfer(draft: BatchTransferDraft, pin: String = "") {
+        // Remember the typed draft for a refused/declined start in memory (never in saved state).
+        _state.update { it.copy(batchDraft = draft) }
         val request = draft.toRequest()
         if (request == null) {
             _state.update { it.copy(error = draft.problem() ?: "Die Sammelüberweisung ist unvollständig.") }
@@ -4362,7 +4398,7 @@ class AppViewModel(
                 pendingRun?.let { runCatching { it.close() } }
                 throw e
             } catch (e: Exception) {
-                if (generation == transferGeneration) failTransfer(e)
+                if (generation == transferGeneration) failTransfer(e, generation)
             }
         }
     }
@@ -4392,6 +4428,8 @@ class AppViewModel(
                 transferPayee = null,
                 transferCancelNotice = null,
                 transferDone = if (booked) "Sammelüberweisung freigegeben und vorgemerkt" else null,
+                // The booked batch is done: drop the draft so reopening cannot resubmit the same rows.
+                batchDraft = if (booked) null else it.batchDraft,
                 transferSentNotBooked = outcome.recordError?.let { reason -> "Gesendet, aber nicht gebucht: $reason" },
             )
         }
@@ -4429,10 +4467,22 @@ class AppViewModel(
             it.copy(
                 collectionOpen = true, collectionAccountId = chosen.id, collectionFiles = emptyList(),
                 collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
-                debitProgress = null,
+                debitProgress = null, collectionLines = null, collectionDraftDue = null,
             )
         }
         loadCreditorId(chosenId, collectionGen)
+    }
+
+    /** Stores the lines the user is editing in the open collection sheet (ViewModel memory only). */
+    fun updateCollectionLines(lines: List<CollectionLineDraft>) {
+        if (_state.value.collectionAccountId == null) return
+        _state.update { it.copy(collectionLines = lines) }
+    }
+
+    /** Stores the due date picked in the open collection sheet (ViewModel memory only). */
+    fun updateCollectionDraftDue(due: LocalDate) {
+        if (_state.value.collectionAccountId == null) return
+        _state.update { it.copy(collectionDraftDue = due) }
     }
 
     fun selectCollectionAccount(accountId: String) {
@@ -4447,6 +4497,7 @@ class AppViewModel(
             it.copy(
                 collectionAccountId = account.id, collectionFiles = emptyList(), collectionDue = null,
                 creditorId = null, collectionError = null, debitProgress = null,
+                collectionLines = null, collectionDraftDue = null,
             )
         }
         loadCreditorId(accountIdLong, collectionGen)
@@ -4572,7 +4623,9 @@ class AppViewModel(
                         _state.update {
                             it.copy(
                                 collectionBusy = false, collectionFiles = files,
-                                collectionDue = collectionDate, collectionError = null,
+                                collectionDue = collectionDate,
+                                collectionDraftDue = runCatching { LocalDate.parse(collectionDate) }.getOrNull(),
+                                collectionError = null,
                             )
                         }
                     },
@@ -4608,7 +4661,7 @@ class AppViewModel(
             it.copy(
                 collectionOpen = false, collectionAccountId = null, collectionFiles = emptyList(),
                 collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
-                debitProgress = null,
+                debitProgress = null, collectionLines = null, collectionDraftDue = null,
             )
         }
     }
@@ -4674,7 +4727,7 @@ class AppViewModel(
         var pending: TransferRun? = null
         try {
             if (paymentStale(vault, generation)) {
-                abortDebitRun(vault)
+                abortDebitRun(vault, generation)
                 return
             }
             val session = withContext(Dispatchers.IO) {
@@ -4683,7 +4736,7 @@ class AppViewModel(
             if (paymentStale(vault, generation)) {
                 pending = null
                 runCatching { session.close() }
-                abortDebitRun(vault)
+                abortDebitRun(vault, generation)
                 return
             }
             pending = null
@@ -4694,7 +4747,7 @@ class AppViewModel(
             pending?.let { runCatching { it.close() } }
             throw e
         } catch (e: Exception) {
-            if (generation == transferGeneration) failDebitRun(e, vault)
+            failDebitRun(e, vault, generation)
         }
     }
 
@@ -4736,6 +4789,7 @@ class AppViewModel(
                     transferCancelNotice = null,
                     debitProgress = null, collectionOpen = false, collectionFiles = emptyList(),
                     collectionDue = null, collectionError = null,
+                    collectionLines = null, collectionDraftDue = null,
                     transferDone = if (outcome.recordError == null && it.transferSentNotBooked == null) {
                         "Lastschriften eingereicht und unter „Geplant“ vorgemerkt"
                     } else null,
@@ -4753,7 +4807,7 @@ class AppViewModel(
         }
         val vaultNow = vault
         if (vaultNow == null || paymentStale(vaultNow, generation)) {
-            abortDebitRun(vaultNow)
+            abortDebitRun(vaultNow, generation)
             return null
         }
         val file = remaining.first()
@@ -4772,12 +4826,12 @@ class AppViewModel(
             pendingNext?.let { runCatching { it.close() } }
             throw e
         } catch (e: Exception) {
-            failDebitRun(e, vaultNow)
+            failDebitRun(e, vaultNow, generation)
             return null
         }
         if (paymentStale(vaultNow, generation)) {
             runCatching { nextRun.close() }
-            abortDebitRun(vaultNow)
+            abortDebitRun(vaultNow, generation)
             return null
         }
         activeTransfer = nextRun
@@ -4786,7 +4840,7 @@ class AppViewModel(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            failDebitRun(e, vaultNow)
+            failDebitRun(e, vaultNow, generation)
             return null
         }
         _state.update { it.copy(transferCancelNotice = null) }
@@ -4799,7 +4853,12 @@ class AppViewModel(
      * (and the earlier ones) to the bank a second time on the next attempt, so clear them and
      * reload the core like the partial-abort path.
      */
-    private suspend fun failDebitRun(e: Throwable, vault: OwnVault? = null) {
+    private suspend fun failDebitRun(e: Throwable, vault: OwnVault?, generation: Int) {
+        // The vault may have been locked/replaced or the run retired while the bank IO was in
+        // flight: a stale completion must not resurrect the sheet or overwrite the fresh state.
+        if (generation != transferGeneration || cleared || vault == null || ownVault !== vault ||
+            _state.value.vaultState != VaultState.Own
+        ) return
         val progress = _state.value.debitProgress
         val done = progress?.done ?: 0
         val total = progress?.total ?: 0
@@ -4819,15 +4878,21 @@ class AppViewModel(
                     paymentMessage(e, "Der Einzug ist fehlgeschlagen: ${e.javaClass.simpleName}")
                 } else null,
                 transferDone = if (done > 0) {
-                    "Lastschriften teilweise eingereicht ($done von $total) — die weiteren Dateien wurden nicht gesendet."
+                    "Lastschriften teilweise eingereicht ($done von $total) — die weiteren Dateien " +
+                        "wurden nicht gesendet. Grund: ${paymentMessage(e, e.javaClass.simpleName)}"
                 } else null,
             )
         }
-        if (done > 0 && vault != null) runWrite("Lastschriften laden", vault) { }
+        if (done > 0) runWrite("Lastschriften laden", vault) { }
     }
 
     /** Confirmed cancellation of the file in flight. Files already accepted stay recorded. */
-    private suspend fun abortDebitRun(vault: OwnVault?) {
+    private suspend fun abortDebitRun(vault: OwnVault?, generation: Int) {
+        // Same stale-completion guard as [failDebitRun]: a lock/vault switch retires the run and
+        // must not be overwritten by this late answer.
+        if (generation != transferGeneration || cleared || vault == null || ownVault !== vault ||
+            _state.value.vaultState != VaultState.Own
+        ) return
         val progress = _state.value.debitProgress
         val done = progress?.done ?: 0
         val total = progress?.total ?: 0
@@ -4851,7 +4916,7 @@ class AppViewModel(
                 } else null,
             )
         }
-        if (done > 0 && vault != null) runWrite("Lastschriften laden", vault) { }
+        if (done > 0) runWrite("Lastschriften laden", vault) { }
     }
 
     private suspend fun debitOutcomeUnknown(reason: String, endToEndId: String, vault: OwnVault?) {
@@ -4903,7 +4968,8 @@ class AppViewModel(
                         it.copy(
                             collectionBusy = false, collectionOpen = false, collectionAccountId = null,
                             collectionFiles = emptyList(), collectionDue = null, creditorId = null,
-                            collectionError = null, notice = "Mandate als eingezogen markiert",
+                            collectionError = null, collectionLines = null, collectionDraftDue = null,
+                            notice = "Mandate als eingezogen markiert",
                         )
                     }
                 }

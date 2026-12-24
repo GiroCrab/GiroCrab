@@ -32,10 +32,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -123,6 +125,8 @@ fun CollectionSheet(
     onDismiss: () -> Unit,
     onSelectAccount: (String) -> Unit,
     onSaveCreditorId: (String) -> Unit,
+    onEditLines: (List<CollectionLineDraft>) -> Unit,
+    onDueChange: (LocalDate) -> Unit,
     onBuild: (Long, List<CollectionItem>, String) -> Unit,
     onSubmit: (Boolean, String) -> Unit,
     onMarkCollected: (String) -> Unit,
@@ -134,14 +138,13 @@ fun CollectionSheet(
     val sourceLines = remember(state.collectionAccountId, state.data.mandates) {
         account?.let { collectionLines(state.data.mandates, it.id) } ?: emptyList()
     }
-    var editedLines by remember(state.collectionAccountId, state.data.mandates) {
-        mutableStateOf(sourceLines)
-    }
-    var due by remember(state.collectionAccountId) {
-        mutableStateOf(
-            state.collectionDue?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: today.plusDays(5),
-        )
-    }
+    // Edited lines and the due date are kept in ViewModel memory (not saved state): a failed
+    // submission or a recreated composition returns to the user's entries instead of mandate
+    // defaults, while the payment data never enters the plaintext process-death bundle (1312).
+    val editedLines = state.collectionLines ?: sourceLines
+    val due = state.collectionDraftDue
+        ?: state.collectionDue?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        ?: today.plusDays(5)
     var pickDate by remember { mutableStateOf(false) }
     var accountOpen by remember { mutableStateOf(false) }
     var creditorText by remember(state.collectionAccountId, state.creditorId) {
@@ -168,9 +171,19 @@ fun CollectionSheet(
     val canSubmit = own && files.isNotEmpty() && !busy && !(hasB2b && !b2bConfirmed)
     val canMark = own && files.isNotEmpty() && !busy
 
+    // Ignoring onDismissRequest while busy does not keep a ModalBottomSheet visible: it would
+    // still animate to Hidden while collectionOpen stays true, and the remembered sheet state
+    // would stay hidden when the sheet is opened again (1314). Block the Hidden transition while
+    // a write/build/submission is in flight and read the current busy flag through the state.
+    val busyState = rememberUpdatedState(busy)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { value -> value != SheetValue.Hidden || !busyState.value },
+    )
+
     ModalBottomSheet(
-        onDismissRequest = { if (!busy) onDismiss() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        onDismissRequest = { if (!busyState.value) onDismiss() },
+        sheetState = sheetState,
     ) {
         excludeWindowFromAutofill()
         LazyColumn(
@@ -294,7 +307,7 @@ fun CollectionSheet(
                                 Checkbox(
                                     checked = line.included,
                                     onCheckedChange = { on ->
-                                        editedLines = editedLines.map { if (it.mandateId == line.mandateId) it.copy(included = on) else it }
+                                        onEditLines(editedLines.map { if (it.mandateId == line.mandateId) it.copy(included = on) else it })
                                     },
                                     enabled = !busy,
                                 )
@@ -319,7 +332,7 @@ fun CollectionSheet(
                                     value = if (masked) "••••••" else line.amountText,
                                     onValueChange = { v ->
                                         if (!masked) {
-                                            editedLines = editedLines.map { if (it.mandateId == line.mandateId) it.copy(amountText = v) else it }
+                                            onEditLines(editedLines.map { if (it.mandateId == line.mandateId) it.copy(amountText = v) else it })
                                         }
                                     },
                                     label = { Text("Betrag") },
@@ -338,7 +351,7 @@ fun CollectionSheet(
                                     value = if (masked) "••••••" else line.purpose,
                                     onValueChange = { v ->
                                         if (!masked) {
-                                            editedLines = editedLines.map { if (it.mandateId == line.mandateId) it.copy(purpose = v.take(140)) else it }
+                                            onEditLines(editedLines.map { if (it.mandateId == line.mandateId) it.copy(purpose = v.take(140)) else it })
                                         }
                                     },
                                     label = { Text("Verwendungszweck") },
@@ -357,7 +370,7 @@ fun CollectionSheet(
                                     Switch(
                                         checked = line.lastCollection,
                                         onCheckedChange = { on ->
-                                            editedLines = editedLines.map { if (it.mandateId == line.mandateId) it.copy(lastCollection = on) else it }
+                                            onEditLines(editedLines.map { if (it.mandateId == line.mandateId) it.copy(lastCollection = on) else it })
                                         },
                                         enabled = line.included && !busy,
                                     )
@@ -531,7 +544,8 @@ fun CollectionSheet(
                 TextButton(onClick = {
                     st.selectedDateMillis?.let { ms ->
                         val d = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
-                        due = d.takeIf { it >= today } ?: due
+                        val picked = d.takeIf { it >= today }
+                        if (picked != null) onDueChange(picked)
                     }
                     pickDate = false
                 }) { Text("OK") }

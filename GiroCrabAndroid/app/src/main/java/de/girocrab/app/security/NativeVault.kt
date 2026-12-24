@@ -2129,8 +2129,9 @@ class NativeVaultOpener {
         }
 
         override fun creditorId(accountId: Long): String =
-            callWith("creditorId", accountId) as? String
-                ?: throw IllegalStateException("creditorId did not return a string")
+            // The core returns null while no creditor id is stored for the account; that is the
+            // documented empty string, not a failed read. Dispatch failures still throw in callWith.
+            callWith("creditorId", accountId) as? String ?: ""
 
         override fun setCreditorId(accountId: Long, creditorId: String) {
             callWith("setCreditorId", accountId, creditorId)
