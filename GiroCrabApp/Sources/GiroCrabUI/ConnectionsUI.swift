@@ -35,7 +35,12 @@ struct PinSheet: View {
                 Spacer()
                 SyncBatchProgressLabel()
             }
-            if model.demoActive || connection.bankCode == "99999999" { DemoHintBanner(style: .credentials) { login = "demo"; secret = "12345" } }
+            if model.demoActive || connection.bankCode == "99999999" {
+                DemoHintBanner(style: .credentials) {
+                    if connection.connector != .bitvavo { login = "demo" }
+                    secret = "12345"
+                }
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(d?.loginLabel ?? String(localized: "Anmeldung")).appFont(.caption).foregroundStyle(Theme.secondary)
                 TextField(d?.loginLabel ?? String(localized: "Anmeldung"), text: $login)
@@ -182,13 +187,14 @@ struct ConnectionEditSheet: View {
 
     @State private var name = ""
     @State private var sameBitvavoAccount = false
+    @State private var initialBitvavoKey = ""
     static func normalizedLogin(_ login: String, for connector: ConnectorKind) -> String {
         if connector == .tradeRepublic { return normalizePhoneNumber(input: login) }
         return login.trimmingCharacters(in: connector == .bitvavo ? .whitespacesAndNewlines : .whitespaces)
     }
     private var editedLogin: String { Self.normalizedLogin(login, for: connection.connector) }
     private var changingBitvavoKey: Bool {
-        connection.connector == .bitvavo && editedLogin != connection.loginName
+        connection.connector == .bitvavo && editedLogin != initialBitvavoKey
     }
     private var keyChangeBlocked: Bool {
         changingBitvavoKey && (!sameBitvavoAccount || editedLogin.isEmpty
@@ -949,7 +955,7 @@ struct ConnectionEditSheet: View {
     }
     /// Something in the sheet differs from what was loaded (name, login, PIN, settings, account selection).
     private var hasChanges: Bool {
-        if name != connection.displayName || editedLogin != connection.loginName { return true }
+        if name != connection.displayName || editedLogin != (connection.connector == .bitvavo ? initialBitvavoKey : connection.loginName) { return true }
         if usesPin, storePin != (status?.hasPin ?? false) || !pin.isEmpty { return true }
         if values != initialValues { return true }
         if isFinTs, tanMedium.trimmingCharacters(in: .whitespaces) != initialTanMedium { return true }
@@ -1047,6 +1053,7 @@ struct ConnectionEditSheet: View {
     private func load() {
         name = connection.displayName
         login = connection.loginName
+        if connection.connector == .bitvavo { initialBitvavoKey = login }
         status = model.connectionStatus(connection.id)
         storePin = status?.hasPin ?? false
         if isComdirect || isConsorsbankFinTS, connection.connector == .finTsGeneric { postbox = model.comdirectPostboxEnabled(connection.id) }
@@ -1159,9 +1166,11 @@ struct ConnectionEditSheet: View {
             model.setSharinboxRights(connection.id, rightsFetch)
             initialRightsFetch = rightsFetch
         }
-        if changingBitvavoKey {
+        if connection.connector == .bitvavo {
             guard model.updateConnectionWithSecret(connection.id, name: name, login: editedLogin,
-                                                   secret: storePin ? pin : nil) else { return false }
+                                                   expectedLogin: initialBitvavoKey, secret: storePin ? pin : nil) else { return false }
+            initialBitvavoKey = editedLogin
+            sameBitvavoAccount = false
         } else {
             model.updateConnection(connection.id, name: name, login: editedLogin)
             if usesPin, !model.saveConnectionSecret(connection.id, store: storePin, entered: pin) { return false }

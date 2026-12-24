@@ -351,11 +351,12 @@ async fn incomplete_cash_history_preserves_the_request_and_successful_depot() {
     let prices = r#"[{"market":"BTC-EUR","price":"25"}]"#;
     let last = format!(r#"{{"currentPage":2,"totalPages":2,"items":[{TRADE}]}}"#);
     let conflict = last.replace("100.00", "101.00");
-    for (page_two, incomplete, requeue) in [
-        (None, true, false),
-        (Some(conflict.as_str()), true, false),
-        (Some(last.as_str()), false, true),
-        (Some(last.as_str()), false, false),
+    for (page_two, incomplete, requeue, disable_cash) in [
+        (None, true, false, false),
+        (Some(conflict.as_str()), true, false, false),
+        (Some(last.as_str()), true, false, true),
+        (Some(last.as_str()), false, true, false),
+        (Some(last.as_str()), false, false, false),
     ] {
         let api = fixture(&[
             ("balance ", Some(balances)),
@@ -378,9 +379,21 @@ async fn incomplete_cash_history_preserves_the_request_and_successful_depot() {
                 .request_full_history(id, HistoryRange::Maximum)
                 .unwrap();
         }
+        if disable_cash {
+            vault
+                .clone()
+                .set_connection_account_choices(id, vec![DEPOT.into()])
+                .unwrap();
+        }
         let SyncStep::Finished { summary } = session.start().await.unwrap() else {
             panic!("unexpected challenge")
         };
+        if disable_cash {
+            vault
+                .clone()
+                .set_connection_account_choices(id, vec![CASH.into(), DEPOT.into()])
+                .unwrap();
+        }
         assert_eq!(summary.history_incomplete, incomplete);
         assert_eq!(summary.warnings.len(), if incomplete { 2 } else { 1 });
         assert_eq!(
@@ -408,6 +421,29 @@ async fn incomplete_cash_history_preserves_the_request_and_successful_depot() {
         assert_eq!(depot.balance_cents, 2_500);
         assert_eq!(vault.list_holdings(depot.id).unwrap()[0].quantity, 1.0);
     }
+}
+
+#[tokio::test]
+async fn old_fetch_cannot_write_into_a_reopened_connection() {
+    let dir = crate::test_support::TempDir::new("bitvavo-reopen");
+    let vault = Vault::open(dir.join("test.db").to_string_lossy().into(), vec![4; 32]).unwrap();
+    let add = || {
+        vault
+            .add_bank_connection(ConnectorKind::Bitvavo, "Demo".into(), "fixture-key".into())
+            .unwrap()
+    };
+    let id = add();
+    let session = vault
+        .clone()
+        .begin_sync(id, "fixture-secret".into(), true)
+        .unwrap();
+    vault.delete_bank_connection(id).unwrap();
+    assert_eq!(add(), id);
+    let request = vault.pending_full_history(id).unwrap();
+    assert!(request.is_some());
+    assert!(session.start().await.is_err());
+    assert_eq!(vault.pending_full_history(id).unwrap(), request);
+    assert!(vault.list_accounts().unwrap().is_empty());
 }
 
 fn context() -> ConnectContext {
@@ -688,7 +724,13 @@ fn rotation_rolls_back_login_and_secret_when_secret_write_fails() {
         .set_connection_pin(id, Some("old-secret".into()))
         .unwrap();
     let rotate = |key: &str, secret: Option<String>| {
-        vault.update_bank_connection_with_secret(id, "Updated".into(), key.into(), secret)
+        vault.update_bank_connection_with_secret(
+            id,
+            "Updated".into(),
+            key.into(),
+            "fixture-one".into(),
+            secret,
+        )
     };
     let stored = || {
         vault
@@ -745,6 +787,19 @@ fn rotation_rolls_back_login_and_secret_when_secret_write_fails() {
     assert_eq!(stored_pair.login_name, "fixture-two");
     assert_eq!(stored_pair.secret.expose(), "new-secret");
     assert_eq!(sync("typed").secret.expose(), "typed");
+    assert!(rotate("fixture-one", Some(String::new())).is_err());
+    assert!(rotate("fixture-four", Some("stale".into())).is_err());
+    vault
+        .update_bank_connection_with_secret(
+            id,
+            "Renamed".into(),
+            "fixture-two".into(),
+            "fixture-two".into(),
+            Some(String::new()),
+        )
+        .unwrap();
+    assert_eq!(stored().as_deref(), Some("new-secret"));
+    assert_eq!(login().login_name, "fixture-two");
     for pin in [Some("stale-secret".into()), None] {
         assert!(
             vault
@@ -764,7 +819,15 @@ fn rotation_rolls_back_login_and_secret_when_secret_write_fails() {
     vault
         .set_connection_pin(id, Some("current".into()))
         .unwrap();
-    rotate("fixture-three", None).unwrap();
+    vault
+        .update_bank_connection_with_secret(
+            id,
+            "Updated".into(),
+            "fixture-three".into(),
+            "fixture-two".into(),
+            None,
+        )
+        .unwrap();
     assert!(sync("").secret.is_empty());
     assert_eq!(login().login_name, "fixture-three");
     assert!(stored().is_none());

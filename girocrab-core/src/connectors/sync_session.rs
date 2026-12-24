@@ -144,6 +144,8 @@ pub struct SyncSession {
     /// The pending full fetch (#1043) this sync reaches back for: done once
     /// its result is stored.
     history: Option<String>,
+    /// Bitvavo rejects results of an earlier login or a deleted and revived connection.
+    pub(super) connection_version: Option<(i64, i64)>,
 }
 
 impl SyncSession {
@@ -162,6 +164,7 @@ impl SyncSession {
             fetching: AtomicBool::new(false),
             state: AsyncMutex::new(Some(State::Login(Box::new(Active { connector, ctx })))),
             history,
+            connection_version: None,
         }
     }
 
@@ -353,14 +356,27 @@ impl SyncSession {
                         data.keep_only(only);
                     }
                     data.tan_medium_entered = f.tan_medium_entered;
-                    let summary = store_fetch(&self.vault, self.kind, f.connection_id, data)?;
+                    let summary = if self.kind == ConnectorKind::Bitvavo {
+                        super::persist::store_fetch_inner(
+                            &self.vault,
+                            self.kind,
+                            f.connection_id,
+                            data,
+                            false,
+                            self.connection_version,
+                            self.history.as_deref(),
+                        )?
+                    } else {
+                        store_fetch(&self.vault, self.kind, f.connection_id, data)?
+                    };
                     // Done once stored, also with warnings (an account that failed, a list cut
                     // at its page limit): kept, every sync would ask for the whole period again,
                     // and for a TAN, without ever finishing. The warnings say what is missing;
                     // `request_full_history` asks for the period again.
-                    if let Some(history) = &self.history {
+                    if self.kind != ConnectorKind::Bitvavo
+                        && let Some(history) = &self.history
+                    {
                         let retry_incomplete = match self.kind {
-                            ConnectorKind::Bitvavo => true,
                             ConnectorKind::EnableBanking => matches!(
                                 super::HistoryRange::parse(history),
                                 super::HistoryRange::Days { .. }

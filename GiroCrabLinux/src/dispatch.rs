@@ -2351,7 +2351,7 @@ vault_methods! {
     add_enable_banking_connection(aspsp, country, display_name, login_name)
     delete_bank_connection(connection_id) delete_account(account_id)
     update_bank_connection(connection_id, display_name, login_name)
-    update_bank_connection_with_secret(connection_id, display_name, login_name, secret)
+    update_bank_connection_with_secret(connection_id, display_name, login_name, expected_login, secret)
     set_connection_pin(connection_id, pin) connection_status(connection_id)
     set_connection_pin_for_login(connection_id, expected_login, pin)
     export_connection_capabilities(connection_id)
@@ -2578,13 +2578,13 @@ mod tests {
             "add_bank_connection",
             json!({"connector": "Bitvavo", "display_name": "Demo", "login_name": "demo"}),
         );
-        for (login, secret) in [
-            ("fixture-two", Some("fixture-secret")),
-            ("fixture-three", None),
+        for (expected, login, secret) in [
+            ("demo", "fixture-two", Some("fixture-secret")),
+            ("fixture-two", "fixture-three", None),
         ] {
             call_ok(
                 "update_bank_connection_with_secret",
-                json!({"connection_id": id, "display_name": "Demo", "login_name": login, "secret": secret}),
+                json!({"connection_id": id, "display_name": "Demo", "login_name": login, "expected_login": expected, "secret": secret}),
             );
             let stale = json!({"connection_id": id, "expected_login": "demo", "pin": "stale"});
             let response: Value = serde_json::from_str(&call_json(

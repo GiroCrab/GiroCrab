@@ -59,7 +59,7 @@ Sheet {
         DemoHintBanner {
             visible: AppModel.demoActive || (sheet.connection && sheet.connection.bank_code === "99999999")
             Layout.fillWidth: true
-            onFill: { login.text = "demo"; secret.text = "12345" }
+            onFill: { if (!sheet.isBitvavo) login.text = "demo"; secret.text = "12345" }
         }
         ColumnLayout { spacing: 4; Layout.fillWidth: true
             Text { text: sheet.d ? sheet.d.login_label : qsTr("Anmeldung"); font.pixelSize: Theme.caption; color: Theme.secondary }

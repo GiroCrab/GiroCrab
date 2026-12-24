@@ -2681,9 +2681,9 @@ QtObject {
         run(() => core("switch_comdirect_access", { connection_id: id })); reloadAll()
         return true
     }
-    function updateConnectionWithSecret(id, name, login, secret) {
+    function updateConnectionWithSecret(id, name, login, expectedLogin, secret) {
         const updated = run(() => {
-            core("update_bank_connection_with_secret", { connection_id: id, display_name: name, login_name: login, secret: secret })
+            core("update_bank_connection_with_secret", { connection_id: id, display_name: name, login_name: login, expected_login: expectedLogin, secret: secret })
             return true
         })
         if (updated) reloadAccounts()

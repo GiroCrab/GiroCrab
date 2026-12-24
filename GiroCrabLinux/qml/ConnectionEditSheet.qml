@@ -12,8 +12,9 @@ Sheet {
     sheetWidth: 560
     property string name: ""
     property string login: ""
+    property string initialBitvavoKey: ""
     property string pin: ""
-    readonly property bool changingBitvavoKey: kind === "Bitvavo" && !!connection && login.trim() !== connection.login_name
+    readonly property bool changingBitvavoKey: kind === "Bitvavo" && !!connection && login.trim() !== initialBitvavoKey
     readonly property bool keyChangeBlocked: changingBitvavoKey && (!sameAccount.checked || !login.trim() || (storePin && !pin.trim()))
     onLoginChanged: sameAccount.checked = false
     property bool storePin: false
@@ -40,7 +41,7 @@ Sheet {
     readonly property bool hasChanges: {
         if (!connection) return false
         const l = isTR ? AppModel.coreOrNull("normalize_phone_number", { input: login }) || login : login.trim()
-        if (name !== connection.display_name || l !== connection.login_name) return true
+        if (name !== connection.display_name || l !== (kind === "Bitvavo" ? initialBitvavoKey : connection.login_name)) return true
         if (usesPin && (storePin !== (status ? status.has_pin : false) || pin !== "") && !pinMissing) return true
         if (JSON.stringify(values) !== initialValues) return true
         if (documentsSupported && documentsFetch !== initialDocumentsFetch) return true
@@ -143,6 +144,7 @@ Sheet {
         name = connection.display_name
         sameAccount.checked = false
         login = connection.login_name
+        initialBitvavoKey = kind === "Bitvavo" ? login : ""
         pin = ""
         status = AppModel.connectionStatus(connection.id)
         storePin = status ? status.has_pin : false
@@ -213,8 +215,10 @@ Sheet {
         const l = isTR ? AppModel.core("normalize_phone_number", { input: login }) : login.trim()
         // Advanzia: another login is another profile with its own session (AdvanziaConnectionSettingsState.save)
         if (kind === "Advanzia" && l !== connection.login_name) AppModel.forgetWebCookies(connection.id)
-        if (changingBitvavoKey) {
-            if (!AppModel.updateConnectionWithSecret(connection.id, name, l, storePin ? pin : null)) return false
+        if (kind === "Bitvavo") {
+            if (!AppModel.updateConnectionWithSecret(connection.id, name, l, initialBitvavoKey, storePin ? pin : null)) return false
+            initialBitvavoKey = l
+            sameAccount.checked = false
         } else {
             AppModel.updateConnection(connection.id, name, l)
             // a secret the vault did not take: the sheet stays open with the draft for another try

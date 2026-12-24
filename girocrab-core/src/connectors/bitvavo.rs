@@ -23,7 +23,7 @@ use crate::money::{cents_rounded, decimal};
 
 const HOST: &str = "https://api.bitvavo.com";
 const TICKER: &str = "/v2/ticker/price";
-const CASH: &str = "bitvavo-eur";
+pub(super) const CASH: &str = "bitvavo-eur";
 const DEPOT: &str = "bitvavo-crypto";
 
 pub struct BitvavoConnector {

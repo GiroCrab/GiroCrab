@@ -42,7 +42,7 @@ Die Einrichtung ist unter macOS, iOS und Linux verfügbar. Die Banksuche unter W
 2. Wenn du **API-Geheimnis im Tresor speichern** aktivierst, gib das neue Geheimnis ein. Andernfalls entfernt GiroCrab beim Wechsel das bisherige Geheimnis und fragt beim nächsten Abruf danach.
 3. Speichere den Zugang. Ist der Schlüssel schon einem anderen Zugang zugeordnet oder scheitert das Speichern, bleiben die bisherigen Zugangsdaten erhalten.
 
-Wenn ein zweites Gerät den geänderten Schlüssel beim Tresorabgleich übernimmt, entfernt es das dort gespeicherte alte Geheimnis. Gib das neue Geheimnis auf diesem Gerät beim nächsten Abruf ein. War bei der Änderung noch ein Anmeldedialog für den bisherigen Schlüssel offen, bricht GiroCrab den Versuch ab. Starte den Abruf mit dem neuen Schlüssel erneut. Eine reine Umbenennung des Zugangs lässt das Geheimnis unverändert.
+Wenn ein zweites Gerät den geänderten Schlüssel beim Tresorabgleich übernimmt, entfernt es das dort gespeicherte alte Geheimnis. Gib das neue Geheimnis auf diesem Gerät beim nächsten Abruf ein. War bei der Änderung noch ein Anmelde- oder Bearbeitungsdialog für den bisherigen Schlüssel offen, verwirft GiroCrab die veraltete Eingabe beim Speichern. Öffne den Zugang erneut und prüfe den aktuellen Schlüssel. Eine reine Umbenennung des Zugangs lässt das Geheimnis unverändert.
 
 ## 📊 Was du siehst
 
@@ -74,7 +74,9 @@ Wähle beim Bitvavo-Zugang unter **Umsätze → Beim nächsten Abruf** den gewü
 
 GiroCrab überspringt fehlerhafte Einträge, etwa einen Betrag ohne Währung, und zeigt ihre Anzahl an. Die übrigen Buchungen werden übernommen. Wenn Buchungen fehlen, kannst du den Zeitraum erneut anfordern.
 
-Erscheint dieselbe Buchung auf mehreren Seiten, übernimmt GiroCrab sie nur einmal. Liefert Bitvavo widersprüchliche Angaben zur selben Transaktions-ID oder fehlt eine Seite, übernimmt GiroCrab aus diesem Abruf keine EUR-Buchungen. Der vorgemerkte Zeitraum bleibt für den nächsten Abruf erhalten. Das gilt auch, wenn du das EUR-Konto abwählst. Wenn du während eines laufenden Abrufs denselben Zeitraum abbestellst und erneut vormerkst, bleibt die neue Anforderung für den nächsten Abruf erhalten.
+Erscheint dieselbe Buchung auf mehreren Seiten, übernimmt GiroCrab sie nur einmal. Liefert Bitvavo widersprüchliche Angaben zur selben Transaktions-ID oder fehlt eine Seite, übernimmt GiroCrab aus diesem Abruf keine EUR-Buchungen. Der vorgemerkte Zeitraum bleibt für den nächsten Abruf erhalten. Das gilt auch, wenn du das EUR-Konto während des Abrufs abwählst. Sobald du es wieder aktivierst, lässt sich der vorgemerkte Zeitraum erneut abrufen.
+
+Wenn du während eines laufenden Abrufs denselben Zeitraum abbestellst und erneut vormerkst, bleibt die neue Anforderung erhalten. Löschst du den Zugang und legst ihn neu an, übernimmt GiroCrab keine Ergebnisse aus dem noch laufenden Abruf des alten Zugangs.
 
 ## 💬 Rückmeldungen
 

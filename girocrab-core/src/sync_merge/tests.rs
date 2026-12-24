@@ -912,6 +912,7 @@ fn bitvavo_merge_invalidates_only_the_secret_for_a_replaced_key() {
         id,
         "Demo".into(),
         "fixture-two".into(),
+        "fixture-one".into(),
         Some("peer-secret".into()),
     )
     .unwrap();

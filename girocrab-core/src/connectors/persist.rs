@@ -1412,7 +1412,7 @@ impl ImportRun<'_> {
         self.store_portal(kind, data, false)
     }
 
-    /// See [`store_fetch_with_portal_context`].
+    /// See [`store_fetch_inner`].
     pub(crate) fn store_portal(
         &self,
         kind: ConnectorKind,
@@ -1420,7 +1420,7 @@ impl ImportRun<'_> {
         unkeyed_capture: bool,
     ) -> CoreResult<SyncSummary> {
         let id = self.connection_id;
-        let summary = store_fetch_with_portal_context(self.vault, kind, id, data, unkeyed_capture)?;
+        let summary = store_fetch_inner(self.vault, kind, id, data, unkeyed_capture, None, None)?;
         let before = self.stored.get().unwrap_or(0);
         self.stored
             .set(Some(before + summary.transactions_imported));
@@ -1478,17 +1478,19 @@ pub(crate) fn store_fetch(
     connection_id: i64,
     data: FetchResult,
 ) -> CoreResult<SyncSummary> {
-    store_fetch_with_portal_context(vault, kind, connection_id, data, false)
+    store_fetch_inner(vault, kind, connection_id, data, false, None, None)
 }
 
 /// A keyed portal card can also have the login's base reference. Only the
 /// capture knows whether the portal actually supplied a key.
-pub(crate) fn store_fetch_with_portal_context(
+pub(super) fn store_fetch_inner(
     vault: &Vault,
     kind: ConnectorKind,
     connection_id: i64,
     mut data: FetchResult,
     unkeyed_capture: bool,
+    version: Option<(i64, i64)>,
+    bitvavo_history: Option<&str>,
 ) -> CoreResult<SyncSummary> {
     {
         let db = vault.db()?;
@@ -1512,6 +1514,17 @@ pub(crate) fn store_fetch_with_portal_context(
             return Err(CoreError::NotFound {
                 what: trf("Bankverbindung {0}", &[&connection_id]),
             });
+        }
+        if let Some((created, login)) = version {
+            let unchanged: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM bank_connections
+                 WHERE id = ?1 AND connector = ?2 AND created_ms = ?3 AND login_ms = ?4)",
+                params![connection_id, kind.as_str(), created, login],
+                |r| r.get(0),
+            )?;
+            if !unchanged {
+                return Err(CoreError::SessionClosed);
+            }
         }
         if kind == ConnectorKind::Advanzia {
             super::advanzia::prepare_import(&tx, connection_id, &mut data)?;
@@ -2871,6 +2884,16 @@ pub(crate) fn store_fetch_with_portal_context(
                 [connection_id],
             )?;
         }
+        if let Some(request) = bitvavo_history
+            && !data.history_incomplete
+        {
+            if data.simulated || account_ids.contains_key(super::bitvavo::CASH) {
+                super::history::finish(&tx, connection_id, kind, request)?;
+            } else {
+                data.history_incomplete = true;
+                data.warnings.push(tr("Bitvavo: Das EUR-Konto ist abgewählt. Der angeforderte Zeitraum bleibt vorgemerkt.").into());
+            }
+        }
         // Accounts by the name they carry here instead of their bank reference (an IBAN),
         // in warnings and hints alike (e.g. "Depotbestand … nicht angeboten", #1743).
         let mut warnings = std::mem::take(&mut data.warnings);
@@ -3445,6 +3468,7 @@ impl Vault {
             kind,
             key_str,
             login,
+            version,
             secret,
             state,
             ctx_settings,
@@ -3464,11 +3488,11 @@ impl Vault {
                 secret
             };
             let secret = SecretString::new(secret);
-            let (kind, login, state): (String, String, SecretJson) = db
+            let (kind, login, state, created_ms, login_ms): (String, String, SecretJson, i64, i64) = db
                 .query_row(
-                    "SELECT connector, login_name, state_json FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+                    "SELECT connector, login_name, state_json, created_ms, login_ms FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
                     [connection_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()?
                 .ok_or_else(|| CoreError::NotFound {
@@ -3657,6 +3681,7 @@ impl Vault {
                 kind,
                 key_str,
                 login,
+                (kind == ConnectorKind::Bitvavo).then_some((created_ms, login_ms)),
                 secret,
                 state,
                 settings,
@@ -3727,13 +3752,9 @@ impl Vault {
                 since,
             ));
         }
-        Ok(Arc::new(SyncSession::new(
-            self.clone(),
-            kind,
-            connector,
-            ctx,
-            history,
-        )))
+        let mut session = SyncSession::new(self.clone(), kind, connector, ctx, history);
+        session.connection_version = version;
+        Ok(Arc::new(session))
     }
 
     /// `Some(oldest document date)` when this sync also fetches the comdirect

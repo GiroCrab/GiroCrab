@@ -452,7 +452,10 @@ pub(crate) fn set_pin_inner(
 
 enum SecretUpdate {
     Unspecified,
-    Replace(Option<SecretString>),
+    Checked {
+        expected_login: String,
+        secret: Option<SecretString>,
+    },
 }
 
 #[uniffi::export]
@@ -473,26 +476,25 @@ impl Vault {
         )
     }
 
-    /// Updates login and secret together. None explicitly removes the stored secret.
+    /// Checks the original login and updates both fields. None removes the secret.
+    /// An untouched empty field keeps it only when the login is unchanged.
     pub fn update_bank_connection_with_secret(
         &self,
         connection_id: i64,
         display_name: String,
         login_name: String,
+        expected_login: String,
         secret: Option<String>,
     ) -> Result<(), CoreError> {
         let secret = secret.map(SecretString::new);
-        if secret
-            .as_ref()
-            .is_some_and(|s| s.expose().trim().is_empty())
-        {
-            return Err(CoreError::invalid(tr("PIN ist leer")));
-        }
         self.update_bank_connection_inner(
             connection_id,
             display_name,
             login_name,
-            SecretUpdate::Replace(secret),
+            SecretUpdate::Checked {
+                expected_login,
+                secret,
+            },
         )
     }
 }
@@ -520,6 +522,23 @@ impl Vault {
         let baseline = crate::sync_merge::key_of_connection(&kind, &old_login, &bank_code);
         let kind = ConnectorKind::from_str(&kind).ok_or_else(|| CoreError::invalid(kind))?;
         let login = normalize_login(kind, &login_name);
+        if let SecretUpdate::Checked {
+            expected_login,
+            secret,
+        } = &secret
+        {
+            if *expected_login != old_login {
+                return Err(CoreError::invalid(tr(
+                    "Der Zugang hat sich geändert. Bitte den Dialog erneut öffnen.",
+                )));
+            }
+            if let Some(value) = secret
+                && value.expose().trim().is_empty()
+                && (login != old_login || !value.expose().is_empty())
+            {
+                return Err(CoreError::invalid(tr("PIN ist leer")));
+            }
+        }
         if kind == ConnectorKind::Bitvavo && login != old_login {
             if login.is_empty()
                 || tx.query_row(
@@ -566,9 +585,12 @@ impl Vault {
             params![name, connection_id, old_name, generic],
         )?;
         match secret {
-            SecretUpdate::Replace(value) => {
+            SecretUpdate::Checked { secret, .. } => {
                 deduplicate_inner(&tx, Some(connection_id))?;
-                set_pin_inner(&tx, connection_id, value.as_ref().map(SecretString::expose))?;
+                let value = secret.as_ref().map(SecretString::expose);
+                if value != Some("") {
+                    set_pin_inner(&tx, connection_id, value)?;
+                }
             }
             SecretUpdate::Unspecified => {
                 deduplicate(&tx)?;
@@ -1375,6 +1397,7 @@ mod tests {
                     second,
                     "Test".into(),
                     " FIRST ".into(),
+                    "second".into(),
                     secret
                 )
                 .is_err()
