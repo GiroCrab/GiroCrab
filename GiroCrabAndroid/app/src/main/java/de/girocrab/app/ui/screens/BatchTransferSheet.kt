@@ -8,9 +8,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Warning
@@ -56,6 +56,10 @@ import java.util.Locale
 /** Largest single payment SEPA allows (`MAX_AMOUNT_CENTS` in the core). */
 const val SEPA_MAX_AMOUNT_CENTS = 99_999_999_999L
 
+private val batchRowIdCounter = java.util.concurrent.atomic.AtomicLong(0L)
+
+private fun nextBatchRowId(): Long = batchRowIdCounter.incrementAndGet()
+
 /** ISO 9362 BIC: 4-letter bank, 2-letter country, 2-char location, optional 3-char branch. */
 fun isValidBic(raw: String): Boolean =
     raw.trim().matches(Regex("^[A-Za-z]{4}[A-Za-z]{2}[A-Za-z0-9]{2}([A-Za-z0-9]{3})?$"))
@@ -71,6 +75,8 @@ data class BatchRowDraft(
     val bic: String = "",
     val amountText: String = "",
     val purpose: String = "",
+    /** Stable Compose key for the lazy batch editor; preserved by [copy]. */
+    val id: Long = nextBatchRowId(),
 ) {
     val cents: Long? get() = parseCents(amountText)
 
@@ -204,48 +210,54 @@ fun BatchTransferSheet(
     ) {
         // Die Banking-PIN gehört in den Tresor, nicht in einen Passwortmanager.
         excludeWindowFromAutofill()
-        Column(
-            Modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
+        LazyColumn(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (state.demoActive) DemoHintBanner()
-            Text("Sammelüberweisung", style = MaterialTheme.typography.titleLarge)
+            if (state.demoActive) item { DemoHintBanner() }
+            item { Text("Sammelüberweisung", style = MaterialTheme.typography.titleLarge) }
             if (state.demoActive) {
-                Text(
-                    "Im Demo-Tresor werden Sammelüberweisungen nicht an eine Bank gesendet. " +
-                        "Zum Senden einen eigenen Tresor öffnen.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            Text("Von Konto", style = MaterialTheme.typography.labelMedium)
-            Column {
-                OutlinedButton(onClick = { accountOpen = true }) {
+                item {
                     Text(
-                        offered.firstOrNull { it.id == accountId }?.let { "${it.name} · ${it.bankName}" }
-                            ?: "Konto wählen",
-                        maxLines = 1,
+                        "Im Demo-Tresor werden Sammelüberweisungen nicht an eine Bank gesendet. " +
+                            "Zum Senden einen eigenen Tresor öffnen.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                DropdownMenu(expanded = accountOpen, onDismissRequest = { accountOpen = false }) {
-                    offered.forEach { a ->
-                        DropdownMenuItem(
-                            text = { Text("${a.name} · ${a.bankName}") },
-                            onClick = { updateDraft(draft.copy(accountId = a.id)); accountOpen = false },
+            }
+
+            item { Text("Von Konto", style = MaterialTheme.typography.labelMedium) }
+            item {
+                Column {
+                    OutlinedButton(onClick = { accountOpen = true }) {
+                        Text(
+                            offered.firstOrNull { it.id == accountId }?.let { "${it.name} · ${it.bankName}" }
+                                ?: "Konto wählen",
+                            maxLines = 1,
                         )
+                    }
+                    DropdownMenu(expanded = accountOpen, onDismissRequest = { accountOpen = false }) {
+                        offered.forEach { a ->
+                            DropdownMenuItem(
+                                text = { Text("${a.name} · ${a.bankName}") },
+                                onClick = { updateDraft(draft.copy(accountId = a.id)); accountOpen = false },
+                            )
+                        }
                     }
                 }
             }
             if (offered.isEmpty()) {
-                Text(
-                    "Kein FinTS-Konto mit IBAN vorhanden — Sammelüberweisungen brauchen ein FinTS-Konto.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
+                item {
+                    Text(
+                        "Kein FinTS-Konto mit IBAN vorhanden — Sammelüberweisungen brauchen ein FinTS-Konto.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
 
-            rows.forEachIndexed { index, row ->
+            itemsIndexed(rows, key = { _, row -> row.id }) { index, row ->
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
@@ -335,69 +347,83 @@ fun BatchTransferSheet(
                 }
             }
 
-            OutlinedButton(
-                onClick = { updateDraft(draft.copy(rows = rows + BatchRowDraft())) },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Zahlung hinzufügen") }
-
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Sammelbuchung", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        if (batchBooking) "Eine Buchung für die Summe" else "Eine Buchung pro Zahlung",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(batchBooking, { updateDraft(draft.copy(batchBooking = it)) })
+            item {
+                OutlinedButton(
+                    onClick = { updateDraft(draft.copy(rows = rows + BatchRowDraft())) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Zahlung hinzufügen") }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { pickDate = true }) {
-                    Text(date?.format(dateFmt) ?: "Ausführung: sofort")
+            item {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Sammelbuchung", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            if (batchBooking) "Eine Buchung für die Summe" else "Eine Buchung pro Zahlung",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(batchBooking, { updateDraft(draft.copy(batchBooking = it)) })
                 }
-                if (date != null) TextButton(onClick = { updateDraft(draft.copy(executionDate = null)) }) { Text("Zurücksetzen") }
             }
 
-            Text(
-                "${rows.size} Zahlungen · Summe ${formatMoney(draft.totalCents, masked = masked)} · " +
-                    batchRowSummary(rows),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { pickDate = true }) {
+                        Text(date?.format(dateFmt) ?: "Ausführung: sofort")
+                    }
+                    if (date != null) TextButton(onClick = { updateDraft(draft.copy(executionDate = null)) }) { Text("Zurücksetzen") }
+                }
+            }
+
+            item {
+                Text(
+                    "${rows.size} Zahlungen · Summe ${formatMoney(draft.totalCents, masked = masked)} · " +
+                        batchRowSummary(rows),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (problem != null) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Default.Warning, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
-                    Text(problem, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Default.Warning, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
+                        Text(problem, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
 
             if (!state.demoActive) {
-                OutlinedTextField(
-                    value = pin,
-                    onValueChange = { pin = it },
-                    label = { Text("Banking-PIN") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    supportingText = { Text("Leer lassen, wenn die PIN im Tresor gespeichert ist") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                item {
+                    OutlinedTextField(
+                        value = pin,
+                        onValueChange = { pin = it },
+                        label = { Text("Banking-PIN") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        supportingText = { Text("Leer lassen, wenn die PIN im Tresor gespeichert ist") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
 
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-            ) {
-                TextButton(onClick = onDismiss) { Text("Abbrechen") }
-                Button(
-                    enabled = canSend,
-                    onClick = { onSubmit(effective, pin) },
-                ) { Text("Weiter zur Freigabe") }
+            item {
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                ) {
+                    TextButton(onClick = onDismiss) { Text("Abbrechen") }
+                    Button(
+                        enabled = canSend,
+                        onClick = { onSubmit(effective, pin) },
+                    ) { Text("Weiter zur Freigabe") }
+                }
             }
         }
     }

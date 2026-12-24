@@ -242,15 +242,16 @@ fun CollectionSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         OutlinedTextField(
-                            value = creditorText,
-                            onValueChange = { creditorText = it },
+                            value = if (masked) "••••••" else creditorText,
+                            onValueChange = { if (!masked) creditorText = it },
                             label = { Text("Gläubiger-ID") },
                             singleLine = true,
                             // Built files embed the stored id; editing stays locked until they are discarded.
-                            enabled = own && !busy && files.isEmpty() && state.creditorId != null,
+                            enabled = own && !busy && !masked && files.isEmpty() && state.creditorId != null,
                             supportingText = {
                                 Text(
                                     when {
+                                        masked -> "Im Datenschutzmodus ausgeblendet"
                                         !own -> "Nur im eigenen Tresor"
                                         state.creditorId == null -> "wird gelesen …"
                                         state.creditorId.isNullOrBlank() -> "Noch keine Gläubiger-ID hinterlegt"
@@ -263,7 +264,7 @@ fun CollectionSheet(
                         )
                         OutlinedButton(
                             onClick = { onSaveCreditorId(creditorText.trim()) },
-                            enabled = own && !busy && files.isEmpty() &&
+                            enabled = own && !busy && !masked && files.isEmpty() &&
                                 creditorText.trim() != state.creditorId.orEmpty(),
                         ) { Text("Speichern") }
                     }

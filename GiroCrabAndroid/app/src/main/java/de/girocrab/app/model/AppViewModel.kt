@@ -1657,18 +1657,33 @@ class AppViewModel(
     /** Writes one built `pain.008` file to the document the user picked from the sheet. */
     @MainThread
     fun finishCollectionExport(uri: Uri?, app: Context, file: DebitFile?): Job? {
-        if (file == null || uri == null) return null
-        if (_state.value.privacyMode || _state.value.vaultState != VaultState.Own ||
-            file !in _state.value.collectionFiles
-        ) {
+        val exportFile = file ?: return null
+        val target = uri ?: return null
+        fun exportAllowed(): Boolean {
+            val state = _state.value
+            return !state.privacyMode && state.vaultState == VaultState.Own &&
+                exportFile in state.collectionFiles
+        }
+        if (!exportAllowed()) {
             _state.update { it.copy(collectionError = "Die Datei lässt sich nicht exportieren.") }
             return null
         }
         return viewModelScope.launch {
             val problem = withContext(ioDispatcher) {
                 try {
-                    app.contentResolver.openOutputStream(uri)?.use { output ->
-                        output.write(file.xml.toByteArray(Charsets.UTF_8))
+                    // A lock or privacy switch during a slow SAF provider must stop the write itself,
+                    // not just suppress the success notice afterwards.
+                    if (!exportAllowed()) throw CancellationException("Export nicht mehr erlaubt.")
+                    app.contentResolver.openOutputStream(target)?.use { output ->
+                        val bytes = exportFile.xml.toByteArray(Charsets.UTF_8)
+                        var offset = 0
+                        while (offset < bytes.size) {
+                            if (!exportAllowed()) throw CancellationException("Export nicht mehr erlaubt.")
+                            val count = minOf(4096, bytes.size - offset)
+                            output.write(bytes, offset, count)
+                            offset += count
+                        }
+                        if (!exportAllowed()) throw CancellationException("Export nicht mehr erlaubt.")
                     } ?: error("Zieldatei lässt sich nicht öffnen")
                     null
                 } catch (e: CancellationException) {
@@ -1680,13 +1695,11 @@ class AppViewModel(
             // The vault may have been locked, privacy mode enabled or the collection changed while
             // the document provider was writing; a stale completion must not post into the fresh
             // state (the file must still belong to the current collection).
-            if (_state.value.privacyMode || _state.value.vaultState != VaultState.Own ||
-                file !in _state.value.collectionFiles
-            ) return@launch
+            if (!exportAllowed()) return@launch
             if (problem != null) {
                 _state.update { it.copy(collectionError = problem, notice = null) }
             } else {
-                _state.update { it.copy(collectionError = null, notice = "Datei gespeichert: ${file.fileName}") }
+                _state.update { it.copy(collectionError = null, notice = "Datei gespeichert: ${exportFile.fileName}") }
             }
         }
     }
@@ -4456,12 +4469,20 @@ class AppViewModel(
             return
         }
         val accounts = debitAccounts(_state.value.data.accounts)
-        val chosen = accounts.firstOrNull { it.id == accountId }
-            ?: accounts.firstOrNull { acc -> _state.value.data.mandates.any { it.collectableFrom(acc.id) } }
-            ?: accounts.firstOrNull()
+        val chosen = if (accountId == null) {
+            accounts.firstOrNull { acc -> _state.value.data.mandates.any { it.collectableFrom(acc.id) } }
+                ?: accounts.firstOrNull()
+        } else {
+            accounts.firstOrNull { it.id == accountId }
+        }
         val chosenId = chosen?.id?.toLongOrNull()
         if (chosen == null || chosenId == null) {
-            _state.update { it.copy(error = "Kein FinTS-Girokonto mit IBAN für Lastschriften vorhanden.") }
+            _state.update {
+                it.copy(
+                    error = if (accountId != null) "Das gewählte Konto ist für Lastschriften nicht verfügbar."
+                    else "Kein FinTS-Girokonto mit IBAN für Lastschriften vorhanden.",
+                )
+            }
             return
         }
         val gen = synchronized(recipientLock) {
@@ -4581,7 +4602,14 @@ class AppViewModel(
                     if (gen != collectionGen) return@launch
                     when (outcome) {
                         WriteOutcome.Written, WriteOutcome.WrittenStaleSnapshot -> {
-                            _state.update { it.copy(collectionError = null) }
+                            // Built files embed the previous creditor id; changing it invalidates them.
+                            builtCollection = null
+                            _state.update {
+                                it.copy(
+                                    collectionError = null, collectionFiles = emptyList(),
+                                    collectionDue = null,
+                                )
+                            }
                             reload = true
                         }
                         WriteOutcome.Failed -> _state.update {
@@ -4951,13 +4979,26 @@ class AppViewModel(
         debitRun = null
         activeTransferKind = ActiveTransferKind.Single
         _state.update {
+            val progress = it.debitProgress
+            val done = progress?.done ?: 0
+            val total = progress?.total ?: 0
+            val partial = done > 0
             it.copy(
                 transferBusy = false, transferChallenge = null, transferPayee = null,
                 transferCancelNotice = null,
                 debitProgress = null, collectionOpen = true, collectionFiles = emptyList(),
                 collectionDue = null,
-                collectionError = "Ob die Bank den Einzug angenommen hat, ist unklar. Bitte erst im " +
-                    "Online-Banking prüfen und die Einzüge nicht erneut einreichen, bevor das geklärt ist. " + reason,
+                // Rebuilding retained edited lines would resend mandates whose file already succeeded.
+                collectionLines = if (partial) null else it.collectionLines,
+                collectionDraftDue = if (partial) null else it.collectionDraftDue,
+                collectionError = if (partial) {
+                    "Die ersten $done von $total Dateien wurden bereits eingereicht. Ob die Bank die " +
+                        "nächste Datei angenommen hat, ist unklar. Bitte erst im Online-Banking prüfen " +
+                        "und die weiteren Einzüge nicht erneut einreichen, bevor das geklärt ist. $reason"
+                } else {
+                    "Ob die Bank den Einzug angenommen hat, ist unklar. Bitte erst im " +
+                        "Online-Banking prüfen und die Einzüge nicht erneut einreichen, bevor das geklärt ist. $reason"
+                },
             )
         }
         if (vault != null) runWrite("Lastschriften laden", vault) { }
