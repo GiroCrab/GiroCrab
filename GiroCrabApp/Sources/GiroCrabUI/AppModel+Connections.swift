@@ -477,20 +477,26 @@ extension AppModel {
         if connections.first(where: { $0.id == id })?.connector == .tradeRepublic {
             Task { await WebLoginSheet.clearAllTradeRepublicWebData() }
         }
-        // A portal with a sheet of its own keeps its session in the shared browser store,
-        // one per portal: it goes with the last login of that portal.
-        let kind = connections.first(where: { $0.id == id })?.connector
-        let lastOfPortal = kind.map { k in
-            !k.portalHosts.isEmpty && !connections.contains { $0.id != id && $0.connector == k }
-        } ?? false
+        let portal = portalSignedOut(byRemoving: id)
         let enableBankingKey = (try? vault.listEnableBankingLogins())?.first { $0.connectionId == id }?.syncKey
         var deleted = false
         runCore { try vault.deleteBankConnection(connectionId: id); deleted = true }
         // its own portal session (#3001): the core listed the store with the deletion
         if deleted { Task { await removeDeletedPortalStores() } }
-        if deleted, lastOfPortal, let kind { Task { await clearPortalSession(kind) } }
+        // a sign-in still open in the main window would write the session back
+        if deleted, webLoginConnection?.id == id { webLoginConnection = nil }
+        if deleted, let portal { Task { await clearPortalSession(portal) } }
         if deleted, let enableBankingKey { forgetEnableBankingLogin(syncKey: enableBankingKey) }
         reloadAll()
+    }
+
+    /// The portal whose session in the shared browser store goes with login `id`: a portal
+    /// with a sheet of its own keeps one there, until its last login is removed. None in
+    /// the demo: that store is the user's own.
+    func portalSignedOut(byRemoving id: Int64) -> ConnectorKind? {
+        guard !isDemo, let kind = connections.first(where: { $0.id == id })?.connector, !kind.portalHosts.isEmpty,
+              !connections.contains(where: { $0.id != id && $0.connector == kind }) else { return nil }
+        return kind
     }
 
     // MARK: - Connection details
