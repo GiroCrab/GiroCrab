@@ -464,6 +464,76 @@ fn new_rules_go_before_a_trailing_counter_rule() {
     assert_eq!(names(), [transfers.as_str(), "eins", "zwei", "drei"]);
 }
 
+/// Without a free number before it, the rule for transfers keeps its own number and edit time: a
+/// newer time would win a merge over a change made on another device.
+#[test]
+fn a_new_rule_never_changes_the_trailing_counter_rule() {
+    for start in [0, 1, 20, i32::MAX] {
+        let f = fx();
+        let mut transfers = f.v.list_rules().unwrap().remove(0);
+        transfers.priority = start;
+        f.v.save_rule(transfers.clone()).unwrap();
+        let edited = || -> (i32, i64) {
+            f.v.db()
+                .unwrap()
+                .query_row(
+                    "SELECT priority, updated_ms FROM rules WHERE id = ?1",
+                    [transfers.id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap()
+        };
+        f.v.db()
+            .unwrap()
+            .execute("UPDATE rules SET updated_ms = 5", [])
+            .unwrap();
+        let mut expected = Vec::new();
+        for n in 0..25 {
+            let name = format!("Regel {n}");
+            let mut rule = transfers.clone();
+            rule.id = 0;
+            rule.name = name.clone();
+            rule.pattern = name.clone();
+            rule.match_kind = MatchKind::Keyword;
+            rule.priority = start.saturating_add(1);
+            f.v.save_rule(rule).unwrap();
+            expected.push(name);
+        }
+        expected.push(transfers.name.clone());
+        let names: Vec<String> =
+            f.v.list_rules()
+                .unwrap()
+                .into_iter()
+                .map(|r| r.name)
+                .collect();
+        assert_eq!(names, expected, "start {start}");
+        assert_eq!(edited(), (start, 5), "start {start}");
+    }
+}
+
+/// A rule that stopped being one for transfers since it was looked up gets no special place.
+#[test]
+fn a_rule_edited_to_another_kind_is_not_overtaken() {
+    let f = fx();
+    let mut last = f.v.list_rules().unwrap().remove(0);
+    let trailing = Some(last.id);
+    last.match_kind = MatchKind::Keyword;
+    last.pattern = "umbuchung".into();
+    f.v.save_rule(last.clone()).unwrap();
+    let mut rule = last.clone();
+    rule.id = 0;
+    rule.name = "neu".into();
+    rule.priority = last.priority + 1;
+    f.v.save_rule_before(rule, trailing).unwrap();
+    let names: Vec<String> =
+        f.v.list_rules()
+            .unwrap()
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+    assert_eq!(names, [last.name.as_str(), "neu"]);
+}
+
 /// A new vault recognises transfers from the start and can still be replaced by an import.
 #[test]
 fn new_vaults_get_the_rule_last() {

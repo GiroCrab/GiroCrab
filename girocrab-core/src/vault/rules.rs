@@ -51,33 +51,28 @@ impl Vault {
     }
 
     /// Where a new rule meant for the end of the list goes when it has to stay before `trailing`.
-    /// That one moves only when no number is free before it: moving is an edit and would win a
-    /// merge over one made on another device, such as switching the rule off.
+    /// That one is never changed: a new number would be an edit and win a merge over one made on
+    /// another device, such as switching the rule off. With no number free in between, the new
+    /// rule shares the one of the rule before it; equal numbers run in the order of their ids.
     fn priority_before(conn: &Connection, trailing: i64, priority: i32) -> CoreResult<i32> {
         let rules = Self::load_rules(conn)?;
+        // read again: the rule may have been edited since `trailing` was looked up
         let Some((last, others)) = rules
             .split_last()
             .filter(|(r, _)| r.id == trailing && r.priority <= priority)
+            .filter(|(r, _)| r.match_kind == MatchKind::CounterBooking)
         else {
             return Ok(priority);
         };
-        let before = others.last().map_or(0, |r| r.priority);
-        if let Some(free) = [10, 1]
+        let before = others
+            .last()
+            .map_or(last.priority.saturating_sub(1).min(0), |r| r.priority);
+        // none fits if the two last rules share a number: then the new one goes to the end
+        Ok([10, 1, 0]
             .into_iter()
             .map(|step| before.saturating_add(step))
             .find(|p| *p < last.priority)
-        {
-            return Ok(free);
-        }
-        conn.execute(
-            "UPDATE rules SET priority = ?2, updated_ms = ?3 WHERE id = ?1",
-            params![
-                last.id,
-                priority.max(last.priority.saturating_add(1)),
-                crate::dates::now_ms()
-            ],
-        )?;
-        Ok(last.priority)
+            .unwrap_or(priority))
     }
 
     pub(crate) fn load_rules(conn: &Connection) -> CoreResult<Vec<Rule>> {
