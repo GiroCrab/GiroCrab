@@ -4,6 +4,8 @@
 //! rule that matches wins. Manually categorised transactions are never
 //! touched by rules.
 
+use std::collections::{HashMap, HashSet};
+
 use regex::{Regex, RegexBuilder};
 
 use crate::error::{CoreError, CoreResult};
@@ -13,6 +15,8 @@ use crate::search_expr::{ExprInput, Prepared, SearchExpr, SearchExprError};
 
 /// The text fields of a transaction a rule can look at.
 pub struct RuleInput<'a> {
+    /// The booking (0 = not stored); a counter-booking rule knows its matches by id.
+    pub id: i64,
     pub account_id: i64,
     pub amount_cents: i64,
     pub counterparty: &'a str,
@@ -72,6 +76,7 @@ impl RuleRow {
     pub(crate) fn borrowed_input<'r>(r: &'r rusqlite::Row<'_>) -> rusqlite::Result<RuleInput<'r>> {
         let text = |i| r.get_ref(i)?.as_str().map_err(rusqlite::Error::from);
         Ok(RuleInput {
+            id: r.get(0)?,
             account_id: r.get(1)?,
             amount_cents: r.get(2)?,
             counterparty: text(3)?,
@@ -86,6 +91,7 @@ impl RuleRow {
 
     pub(crate) fn input(&self) -> RuleInput<'_> {
         RuleInput {
+            id: self.id,
             account_id: self.account_id,
             amount_cents: self.amount_cents,
             counterparty: &self.counterparty,
@@ -106,6 +112,12 @@ impl RuleRow {
 enum Matcher {
     Regex(Regex),
     Expr(SearchExpr),
+    /// Counter-booking rule (#3510): `words` finds the transfer wording; `hits`, booking id to
+    /// category, is filled by `Vault::resolve_counter_rules` and empty until then.
+    Counter {
+        words: Regex,
+        hits: HashMap<i64, i64>,
+    },
 }
 
 pub struct CompiledRule {
@@ -136,7 +148,7 @@ impl CompiledRule {
         // lower limit in characters and its message names it.
         let expr = match rule.match_kind {
             MatchKind::Expression => Some(parse_expr(&rule.pattern)?),
-            MatchKind::Keyword | MatchKind::Regex => None,
+            MatchKind::Keyword | MatchKind::Regex | MatchKind::CounterBooking => None,
         };
         if rule.pattern.len() > MAX_PATTERN_LEN {
             return Err(CoreError::invalid(tr("Das Suchmuster ist zu lang.")));
@@ -149,7 +161,7 @@ impl CompiledRule {
         }
         let source = match rule.match_kind {
             MatchKind::Regex | MatchKind::Expression => rule.pattern.clone(),
-            MatchKind::Keyword => {
+            MatchKind::Keyword | MatchKind::CounterBooking => {
                 let words: Vec<String> = rule
                     .pattern
                     // one keyword per line works too (multi-line field, #179)
@@ -159,8 +171,8 @@ impl CompiledRule {
                     .map(regex::escape)
                     .collect();
                 if words.is_empty() {
-                    // never matches
-                    "$^".to_string()
+                    // never matches, not even an empty text (`$^` would)
+                    r"[^\s\S]".to_string()
                 } else {
                     format!("(?:{})", words.join("|"))
                 }
@@ -170,10 +182,14 @@ impl CompiledRule {
             .case_insensitive(!rule.case_sensitive)
             .size_limit(1 << 20)
             .build()?;
-        Ok(CompiledRule {
-            rule,
-            matcher: Matcher::Regex(matcher),
-        })
+        let matcher = match rule.match_kind {
+            MatchKind::CounterBooking => Matcher::Counter {
+                words: matcher,
+                hits: HashMap::new(),
+            },
+            _ => Matcher::Regex(matcher),
+        };
+        Ok(CompiledRule { rule, matcher })
     }
 
     pub fn matches(&self, t: &RuleInput) -> bool {
@@ -190,11 +206,29 @@ impl CompiledRule {
         if !r.admits(t.account_id, t.amount_cents) {
             return false;
         }
-        let matcher = match &self.matcher {
-            Matcher::Expr(expr) => return expr.matches_prepared(prepared),
-            Matcher::Regex(re) => re,
-        };
-        match r.field {
+        match &self.matcher {
+            Matcher::Expr(expr) => expr.matches_prepared(prepared),
+            Matcher::Regex(re) => self.field_matches(re, t),
+            Matcher::Counter { hits, .. } => hits.contains_key(&t.id),
+        }
+    }
+
+    /// Whether the booking carries the transfer wording of a counter-booking rule.
+    pub(crate) fn has_transfer_words(&self, t: &RuleInput) -> bool {
+        matches!(&self.matcher, Matcher::Counter { words, .. } if self.field_matches(words, t))
+    }
+
+    /// The category the rule gives a booking it matches.
+    pub(crate) fn category_for(&self, t: &RuleInput) -> i64 {
+        match &self.matcher {
+            Matcher::Counter { hits, .. } => hits.get(&t.id).copied(),
+            _ => None,
+        }
+        .unwrap_or(self.rule.category_id)
+    }
+
+    fn field_matches(&self, matcher: &Regex, t: &RuleInput) -> bool {
+        match self.rule.field {
             RuleField::Any => {
                 matcher.is_match(t.counterparty)
                     || matcher.is_match(t.purpose)
@@ -240,6 +274,8 @@ fn expr_input<'a>(t: &RuleInput<'a>) -> ExprInput<'a> {
 
 pub struct RuleSet {
     rules: Vec<CompiledRule>,
+    /// Bookings a counter-booking rule categorised before and has to give back or change.
+    released: HashSet<i64>,
 }
 
 impl RuleSet {
@@ -249,7 +285,41 @@ impl RuleSet {
             .into_iter()
             .map(CompiledRule::compile)
             .collect::<CoreResult<Vec<_>>>()?;
-        Ok(RuleSet { rules: compiled })
+        Ok(RuleSet {
+            rules: compiled,
+            released: HashSet::new(),
+        })
+    }
+
+    pub(crate) fn rules(&self) -> &[CompiledRule] {
+        &self.rules
+    }
+
+    pub(crate) fn released(&self) -> &HashSet<i64> {
+        &self.released
+    }
+
+    /// Fills in what the counter-booking rule at `index` matches (booking id to category).
+    pub(crate) fn set_counter_hits(
+        &mut self,
+        index: usize,
+        found: HashMap<i64, i64>,
+        released: HashSet<i64>,
+    ) {
+        if let Matcher::Counter { hits, .. } = &mut self.rules[index].matcher {
+            *hits = found;
+            self.released.extend(released);
+        }
+    }
+
+    /// Splits off the last rule: `(the rules before it, the rule alone)`.
+    pub(crate) fn split_last(mut self) -> (RuleSet, RuleSet) {
+        let rules = self.rules.split_off(self.rules.len().saturating_sub(1));
+        let last = RuleSet {
+            rules,
+            released: HashSet::new(),
+        };
+        (self, last)
     }
 
     /// Returns (rule id, category id) of the first matching rule that sets a
@@ -260,7 +330,7 @@ impl RuleSet {
             .iter()
             .filter(|r| r.rule.category_id != 0)
             .find(|r| r.matches_in(t, &prepared))
-            .map(|r| (r.rule.id, r.rule.category_id))
+            .map(|r| (r.rule.id, r.category_for(t)))
     }
 
     /// Whether any rule adds tags.
@@ -388,6 +458,7 @@ mod tests {
 
     fn input<'a>(cp: &'a str, amount: i64) -> RuleInput<'a> {
         RuleInput {
+            id: 0,
             account_id: 1,
             amount_cents: amount,
             counterparty: cp,

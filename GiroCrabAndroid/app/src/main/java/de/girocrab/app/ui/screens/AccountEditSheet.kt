@@ -59,7 +59,14 @@ private val ACCOUNT_COLORS = listOf(
 
 private fun argb(hex: String): Long = 0xFF000000L or hex.removePrefix("#").toLongOrNull(16)!!
 
-private fun centsInput(cents: Long): String = String.format(Locale.GERMANY, "%.2f", cents / 100.0)
+/**
+ * Exakte Cent-Formatierung ohne Double-Umweg: oberhalb von 2^53 Cent verliert ein `Double`
+ * einzelne Cent und ein uneditierter Entwurf würde beim Speichern einen verschobenen Wert
+ * zurückschreiben. Ganze und Nachkommastellen bleiben auch bei `Long.MIN_VALUE` im Long-Bereich.
+ */
+internal fun centsInput(cents: Long): String =
+    (if (cents < 0) "-" else "") +
+        String.format(Locale.ROOT, "%d,%02d", kotlin.math.abs(cents / 100), kotlin.math.abs(cents % 100))
 
 /**
  * 4.2 Konten pflegen: Stammdaten eines Kontos, gespiegelt an iOS `SidebarView`/`AccountSettingsView`.
@@ -95,8 +102,8 @@ fun AccountEditSheet(
     // Der Kern prüft selbst; wir blenden den Knopf nur dort ein, wo er nicht sicher scheitert.
     val canCorrect = account.connectionId == null && !account.archived &&
         account.kind != AccountKind.Depot && account.kind != AccountKind.Loan
-    val openingCents = parseCents(opening)
-    val correctionCents = parseCents(correctionTarget)
+    val openingCents = parseBalanceCents(opening)
+    val correctionCents = parseBalanceCents(correctionTarget)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -158,28 +165,42 @@ fun AccountEditSheet(
             )
             if (showOpening) {
                 OutlinedTextField(
-                    value = opening,
-                    onValueChange = { opening = it },
+                    value = if (privacyMode) "••••••" else opening,
+                    onValueChange = { if (!privacyMode) opening = it },
                     label = { Text("Startsaldo") },
-                    supportingText = { Text("Leer löscht das Startsaldo.") },
-                    isError = opening.isNotBlank() && openingCents == null,
+                    supportingText = {
+                        Text(
+                            if (privacyMode) "Zum Bearbeiten den Datenschutzmodus ausschalten."
+                            else "Leer löscht das Startsaldo.",
+                        )
+                    },
+                    isError = !privacyMode && opening.isNotBlank() && openingCents == null,
                     singleLine = true,
+                    readOnly = privacyMode,
+                    visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
             if (canCorrect) {
                 Text("Saldo korrigieren", style = MaterialTheme.typography.titleSmall)
                 OutlinedTextField(
-                    value = correctionTarget,
-                    onValueChange = { correctionTarget = it },
+                    value = if (privacyMode) "••••••" else correctionTarget,
+                    onValueChange = { if (!privacyMode) correctionTarget = it },
                     label = { Text("Neuer Saldo") },
-                    supportingText = { Text("Die Differenz wird als eigene Buchung angelegt.") },
-                    isError = correctionTarget.isNotBlank() && correctionCents == null,
+                    supportingText = {
+                        Text(
+                            if (privacyMode) "Zum Bearbeiten den Datenschutzmodus ausschalten."
+                            else "Die Differenz wird als eigene Buchung angelegt.",
+                        )
+                    },
+                    isError = !privacyMode && correctionTarget.isNotBlank() && correctionCents == null,
                     singleLine = true,
+                    readOnly = privacyMode,
+                    visualTransformation = if (privacyMode) PasswordVisualTransformation() else VisualTransformation.None,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 TextButton(
-                    enabled = correctionCents != null,
+                    enabled = !privacyMode && correctionCents != null,
                     onClick = { confirmCorrection = true },
                     contentPadding = PaddingValues(
                         horizontal = 0.dp,
@@ -189,25 +210,30 @@ fun AccountEditSheet(
             }
 
             Text("Farbe", style = MaterialTheme.typography.titleSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                ACCOUNT_COLORS.forEach { hex ->
-                    val value = argb(hex)
-                    Box(
-                        Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(Color(value))
-                            .selectable(selected = color == value, onClick = { color = value })
-                            .semantics(mergeDescendants = true) {
-                                contentDescription = "Farbe $hex"
-                                stateDescription = if (color == value) "ausgewählt" else "nicht ausgewählt"
-                            }
-                            .then(
-                                if (color == value) {
-                                    Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                } else Modifier,
-                            ),
-                    )
+            ACCOUNT_COLORS.chunked(6).forEach { row ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    row.forEach { hex ->
+                        val value = argb(hex)
+                        Box(
+                            Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color(value))
+                                .selectable(selected = color == value, onClick = { color = value })
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "Farbe $hex"
+                                    stateDescription = if (color == value) "ausgewählt" else "nicht ausgewählt"
+                                }
+                                .then(
+                                    if (color == value) {
+                                        Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                    } else Modifier,
+                                ),
+                        )
+                    }
                 }
             }
             TextButton(

@@ -1,3 +1,4 @@
+mod rule_results;
 mod stored_files;
 
 use std::sync::Arc;

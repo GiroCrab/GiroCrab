@@ -1,5 +1,6 @@
 // test: serial-defaults
 import XCTest
+import SwiftUI
 import GiroCrabCore
 @testable import GiroCrabUI
 
@@ -196,6 +197,34 @@ final class SubscriptionsTests: XCTestCase {
         XCTAssertNotNil(SubscriptionAttention.deadlineSoon.color)
         XCTAssertNotNil(SubscriptionAttention.cancelledRunning.color)
         XCTAssertNil(SubscriptionAttention.ended.color)
+    }
+
+    @MainActor
+    func testSelectionKeepsContractStatusAndAmountColoursLegible() throws {
+        for look in AppColorLook.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                for contrast in [ColorSchemeContrast.standard, .increased] {
+                    let palette = ListSelectionPalette.resolve(look, scheme: scheme, contrast: contrast)
+                    let ink = SubscriptionInk(selection: palette)
+                    let row = try XCTUnwrap(palette.fill.hexRGB)
+                    let minimum = contrast == .increased ? 7.0 : 4.5
+                    XCTAssertNil(ink.status(.ended))
+                    XCTAssertNil(ink.status(.none))
+                    XCTAssertEqual(ink.status(.cancelledRunning), palette.positive)
+                    XCTAssertEqual(ink.status(.deadlineSoon), ink.warning)
+                    XCTAssertNotEqual(ink.warning, ink.inflow)
+                    for style in NegativeAmountStyle.allCases {
+                        let colours = [ink.warning, ink.inflow, ink.secondary,
+                                       ink.amount(1, style: style), ink.amount(-1, style: style)]
+                        for colour in colours {
+                            let hex = try XCTUnwrap(colour.hexRGB)
+                            XCTAssertGreaterThanOrEqual(ReadableColor.contrast(hex, row), minimum,
+                                                        "\(look) \(scheme) \(contrast) \(style) \(hex)")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     func testAmountBasisConvertsFromTheYearlyAmount() {

@@ -582,7 +582,7 @@ jobs:
             dpkg-dev perl libdbus-1-dev qt6-base-dev qt6-declarative-dev qt6-declarative-private-dev \
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
             qml6-module-qtquick-shapes qml6-module-qtquick-dialogs qml6-module-qt-labs-qmlmodels \
-            qml6-module-qtcore qml6-module-org-kde-kirigami
+            qml6-module-qtcore qml6-module-org-kde-kirigami qml6-module-qttest qt6-declarative-dev-tools
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -604,6 +604,8 @@ jobs:
         run: |
           export XDG_DATA_HOME="$RUNNER_TEMP/data" XDG_CONFIG_HOME="$RUNNER_TEMP/config"
           cargo test
+      - name: Test that dimmed rows stay covered in bug report pictures
+        run: GiroCrabLinux/scripts/test-sensitive-cover.sh
       - name: Build .deb
         if: needs.changes.outputs.deb == 'true'
         working-directory: GiroCrabLinux

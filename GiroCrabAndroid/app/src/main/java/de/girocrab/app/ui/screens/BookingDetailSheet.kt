@@ -499,8 +499,11 @@ fun MerchantHistoryCard(
 ) {
     val all = history.all
     val own = history.account
-    // iOS zeigt die Kontohistorie nur, wenn sie weniger Buchungen hat als alle Konten.
-    val showOwn = own.count > 0 && own.count < all.count
+    // `history.all` rechnet der Kern in EUR; `history.account` in der Kontowährung.
+    // Bei fremder Kontowährung ist `own` eine eigene, nicht verschachtelte Menge und darf
+    // trotz gleicher/kleinerer Zahl stehen.
+    val showOwn = own.count > 0 &&
+        (own.count < all.count || !accountCurrency.equals("EUR", ignoreCase = true))
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Händler-Historie", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)

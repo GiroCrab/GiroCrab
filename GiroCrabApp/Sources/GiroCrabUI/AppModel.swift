@@ -2444,6 +2444,10 @@ public final class AppModel {
         // Complete any already started Visa write before dropping the vault,
         // and reject writes queued by the sheet after this transition.
         visaPortalWriteGate.close()
+        #if os(macOS)
+        // Before the main view and its toolbar go away (see `ToolbarSearch.endEditing`).
+        ToolbarSearch.endEditing()
+        #endif
         newCategoryRequest = nil
         splitCategoryRequest = nil
         scheduledBankSyncPaused = false

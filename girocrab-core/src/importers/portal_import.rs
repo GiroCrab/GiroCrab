@@ -18,10 +18,7 @@ use regex::Regex;
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
-use crate::connectors::{
-    FetchResult, RemoteAccount, RemoteTransaction, SyncSummary, store_fetch,
-    store_fetch_with_portal_context,
-};
+use crate::connectors::{FetchResult, ImportRun, RemoteAccount, RemoteTransaction, SyncSummary};
 use crate::dates::{day_month_on_or_before, de_dates, iso, month_from_name};
 use crate::error::CoreError;
 use crate::i18n::{tr, trf};
@@ -2416,7 +2413,7 @@ impl Vault {
 
     fn import_parsed(
         &self,
-        connection_id: i64,
+        run: &ImportRun<'_>,
         parsed: Vec<Parsed>,
         holds: Vec<Parsed>,
         balance: Option<i64>,
@@ -2424,6 +2421,7 @@ impl Vault {
         unkeyed_capture: bool,
         credit: CardCredit,
     ) -> Result<SyncSummary, CoreError> {
+        let connection_id = run.connection_id;
         let (kind, name) = self.portal_connection(connection_id)?;
         // A live balance alone is worth storing (a card without bookings).
         let visa = kind == ConnectorKind::AmazonVisa;
@@ -2442,8 +2440,7 @@ impl Vault {
         let reference = stored_account_ref(&*self.db()?, kind, connection_id)?;
         let mut fetch = fetch_into(&reference, &name, kind, parsed, holds, balance);
         credit.add_to(&mut fetch, &reference);
-        let summary =
-            store_fetch_with_portal_context(self, kind, connection_id, fetch, unkeyed_capture)?;
+        let summary = run.store_portal(kind, fetch, unkeyed_capture)?;
         if kind != ConnectorKind::AmazonVisa
             && let Some(account) = self.portal_account(kind, connection_id)?
         {
@@ -2467,8 +2464,6 @@ impl Vault {
                 ));
             }
         }
-        // Fold the import into the main file; best effort, it is committed.
-        let _ = self.checkpoint();
         Ok(summary)
     }
 
@@ -2535,8 +2530,8 @@ impl Vault {
 
     #[allow(clippy::too_many_arguments)]
     fn import_visa_with_cutoff(
-        self: &Arc<Self>,
-        connection_id: i64,
+        &self,
+        run: &ImportRun<'_>,
         json_bodies: Vec<String>,
         card_keys: Vec<String>,
         cards: Vec<PortalCard>,
@@ -2544,13 +2539,14 @@ impl Vault {
         target: VisaPortalHistory,
         complete: bool,
     ) -> Result<VisaPortalImportResult, CoreError> {
+        let connection_id = run.connection_id;
         let receipt = self.remember_visa_history(connection_id, &target)?;
         let check_holds = complete && receipt.is_some();
         let hold_bodies = check_holds.then(|| json_bodies.clone());
         let verified_empty_visa =
             check_holds && target.since.is_none() && (target.maximum || target.bootstrap());
-        let summary = self.clone().import_portal_capture_cards_inner(
-            connection_id,
+        let summary = self.import_capture(
+            run,
             json_bodies,
             card_keys,
             cards,
@@ -3030,38 +3026,28 @@ impl Vault {
         target: VisaPortalHistory,
         complete: bool,
     ) -> Result<VisaPortalImportResult, CoreError> {
-        use crate::sync_log::{SyncLogOutcome, SyncLogSource};
-        let mut result = self.import_visa_with_cutoff(
+        use crate::sync_log::SyncLogOutcome;
+        let (mut result, log_id) = self.logged_import_with_outcome(
             connection_id,
-            json_bodies,
-            card_keys,
-            cards,
-            dom_rows_json,
-            target,
-            complete,
-        );
-        let (outcome, message, imported) = match &result {
-            Ok(result) => (
-                SyncLogOutcome::Partial,
-                String::new(),
-                result.summary.transactions_imported,
-            ),
-            Err(error) => (SyncLogOutcome::Error, error.to_string(), 0),
-        };
-        let log_id = self
-            .log_sync_at(
+            |run| {
+                self.import_visa_with_cutoff(
+                    run,
+                    json_bodies,
+                    card_keys,
+                    cards,
+                    dom_rows_json,
+                    target,
+                    complete,
+                )
+            },
+            |result| {
                 (
-                    Some(connection_id),
-                    SyncLogSource::Manual,
-                    outcome,
-                    &message,
-                    imported,
-                ),
-                crate::dates::now_ms(),
-                crate::sync_log::KEEP_MS,
-                crate::sync_log::MAX_BYTES,
-            )
-            .ok();
+                    SyncLogOutcome::Partial,
+                    result.summary.warnings.join(" / "),
+                    result.summary.transactions_imported,
+                )
+            },
+        );
         if let Ok(result) = &mut result
             && let Some(completion) = &mut result.completion
         {
@@ -3094,27 +3080,23 @@ impl Vault {
         cards: Vec<PortalCard>,
         dom_rows_json: String,
     ) -> Result<SyncSummary, CoreError> {
-        self.import_portal_capture_cards_inner(
-            connection_id,
-            json_bodies,
-            card_keys,
-            cards,
-            dom_rows_json,
-            false,
-        )
+        self.logged_import(connection_id, |run| {
+            self.import_capture(run, json_bodies, card_keys, cards, dom_rows_json, false)
+        })
     }
 }
 
 impl Vault {
-    fn import_portal_capture_cards_inner(
-        self: Arc<Self>,
-        connection_id: i64,
+    fn import_capture(
+        &self,
+        run: &ImportRun<'_>,
         json_bodies: Vec<String>,
         card_keys: Vec<String>,
         cards: Vec<PortalCard>,
         dom_rows_json: String,
         verified_empty_visa: bool,
     ) -> Result<SyncSummary, CoreError> {
+        let connection_id = run.connection_id;
         let (kind, name) = self.portal_connection(connection_id)?;
         let visa = kind == ConnectorKind::AmazonVisa;
         let stored = if visa || card_keys.iter().any(|k| !k.trim().is_empty()) {
@@ -3174,9 +3156,8 @@ impl Vault {
                 .iter()
                 .map(|a| a.external_ref.clone())
                 .collect();
-            let summary = store_fetch(&self, kind, connection_id, fetch)?;
+            let summary = run.store(kind, fetch)?;
             self.settle_holds(kind, connection_id, &refs)?;
-            let _ = self.checkpoint();
             return Ok(summary);
         }
         if !allow_unkeyed {
@@ -3259,15 +3240,7 @@ impl Vault {
             });
         }
         let unkeyed = cards.is_empty() && card_keys.iter().all(|key| key.trim().is_empty());
-        self.import_parsed(
-            connection_id,
-            parsed,
-            pending,
-            balance,
-            listed_empty,
-            unkeyed,
-            credit,
-        )
+        self.import_parsed(run, parsed, pending, balance, listed_empty, unkeyed, credit)
     }
 }
 
@@ -3323,17 +3296,19 @@ impl Vault {
         bytes: Vec<u8>,
         pdf_text_hint: String,
     ) -> Result<SyncSummary, CoreError> {
-        let (kind, _) = self.portal_connection(connection_id)?;
-        let parsed = parse_statement_bytes(&file_name, &bytes, &pdf_text_hint, kind);
-        self.import_parsed(
-            connection_id,
-            parsed,
-            Vec::new(),
-            None,
-            false,
-            false,
-            CardCredit::default(),
-        )
+        self.logged_import(connection_id, |run| {
+            let (kind, _) = self.portal_connection(connection_id)?;
+            let parsed = parse_statement_bytes(&file_name, &bytes, &pdf_text_hint, kind);
+            self.import_parsed(
+                run,
+                parsed,
+                Vec::new(),
+                None,
+                false,
+                false,
+                CardCredit::default(),
+            )
+        })
     }
 
     /// Pending charges (#629) the captured portal pages no longer list as open and whose
@@ -3791,6 +3766,7 @@ mod tests {
         assert_eq!(bal, Some(-687930));
     }
     use super::*;
+    use crate::connectors::store_fetch;
 
     #[test]
     fn dates() {
@@ -4127,9 +4103,11 @@ mod tests {
         let logs = v
             .list_sync_log(crate::sync_log::SyncLogFilter::default())
             .unwrap();
-        assert_eq!(logs.len(), 4);
-        assert_eq!(logs[0].outcome, crate::sync_log::SyncLogOutcome::Ok);
-        assert_eq!(logs[1].outcome, crate::sync_log::SyncLogOutcome::Partial);
+        use crate::sync_log::SyncLogOutcome::{Ok as Success, Partial};
+        assert_eq!(
+            logs.iter().map(|log| log.outcome).collect::<Vec<_>>(),
+            vec![Success, Partial, Partial, Success, Success, Success],
+        );
     }
 
     #[test]
@@ -4260,10 +4238,12 @@ mod tests {
             v.pending_full_history(conn).unwrap(),
             Some(HistoryRange::Maximum)
         );
-        assert_eq!(
-            v.list_sync_log(SyncLogFilter::default()).unwrap()[0].outcome,
-            SyncLogOutcome::Partial
-        );
+        let logs = v.list_sync_log(SyncLogFilter::default()).unwrap();
+        assert_eq!(logs.len(), 2);
+        assert_eq!(Some(logs[0].id), prepared.log_id);
+        assert_eq!(logs[0].outcome, SyncLogOutcome::Partial);
+        assert_eq!(logs[1].outcome, SyncLogOutcome::Ok);
+        let first_partial_id = logs[0].id;
 
         // Simulate process termination or lock between storing and close.
         drop(v);
@@ -4324,15 +4304,19 @@ mod tests {
         v.clone()
             .discard_portal_holds(conn, holds.into_iter().map(|hold| hold.id).collect())
             .unwrap();
+        let completed_id = prepared.log_id.unwrap();
         assert!(
             v.finish_amazon_visa_portal_history(conn, target, prepared)
                 .unwrap()
         );
         assert_eq!(v.pending_full_history(conn).unwrap(), None);
-        assert_eq!(
-            v.list_sync_log(SyncLogFilter::default()).unwrap()[0].outcome,
-            SyncLogOutcome::Ok
-        );
+        let logs = v.list_sync_log(SyncLogFilter::default()).unwrap();
+        assert_eq!(logs.len(), 4);
+        assert_eq!(logs[0].outcome, SyncLogOutcome::Ok); // ordinary capture
+        assert_eq!(logs[1].id, completed_id);
+        assert_eq!(logs[1].outcome, SyncLogOutcome::Ok);
+        assert_eq!(logs[2].id, first_partial_id);
+        assert_eq!(logs[2].outcome, SyncLogOutcome::Partial);
     }
 
     #[test]
@@ -5456,6 +5440,82 @@ mod tests {
             )
             .unwrap();
         assert_eq!(live, 2);
+    }
+
+    /// The bank may post another amount than it authorised, and rules can match amounts: the
+    /// posted booking gets the category of the rule that fits it, not the one of its hold.
+    #[test]
+    fn a_posted_booking_does_not_inherit_the_rule_result_of_its_hold() {
+        use crate::models::{MatchKind, Rule, RuleField};
+        let rule = |category_id, min_amount_cents, max_amount_cents| Rule {
+            id: 0,
+            name: "r".into(),
+            category_id,
+            field: RuleField::Any,
+            match_kind: MatchKind::Keyword,
+            pattern: "MUSTER SHOP".into(),
+            case_sensitive: false,
+            min_amount_cents,
+            max_amount_cents,
+            account_ids: Vec::new(),
+            priority: 10,
+            enabled: true,
+            match_count: 0,
+            tag_ids: Vec::new(),
+        };
+        // unstamped as after a fetch, stamped as after "apply rule"
+        let posted = [0, 100].map(|stamp| {
+            let dir = crate::test_support::TempDir::new("girocrab-openbank-rule-hold");
+            let v = Vault::open(
+                dir.join("v.db").to_string_lossy().to_string(),
+                vec![3u8; 32],
+            )
+            .unwrap();
+            let conn = v
+                .add_bank_connection(
+                    ConnectorKind::AmazonVisa,
+                    String::new(),
+                    "Amazon Visa".into(),
+                )
+                .unwrap();
+            let category = |name: &str| {
+                v.create_category(name.into(), None, String::new(), String::new())
+                    .unwrap()
+            };
+            v.save_rule(rule(category("Small"), Some(-2200), None))
+                .unwrap();
+            v.save_rule(rule(category("Large"), None, Some(-2201)))
+                .unwrap();
+            let stored = || -> String {
+                v.db()
+                    .unwrap()
+                    .query_row(
+                        "SELECT c.name || '/' || t.category_source || t.amount_cents
+                           FROM transactions t JOIN categories c ON c.id = t.category_id
+                          WHERE t.deleted_ms IS NULL",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap()
+            };
+            let hold = r#"{"elements":[{"id":"A","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-20}],"transactionStatusCode":"AUTHORIZED"}]}"#;
+            v.clone()
+                .import_portal_capture(conn, vec![hold.into()], "[]".into())
+                .unwrap();
+            assert_eq!(stored(), "Small/rule-2000");
+            v.db()
+                .unwrap()
+                .execute("UPDATE transactions SET category_ms = ?1", [stamp])
+                .unwrap();
+            let booked = hold
+                .replace("AUTHORIZED", "LIQUIDATED")
+                .replace("-20", "-25");
+            v.clone()
+                .import_portal_capture(conn, vec![booked], "[]".into())
+                .unwrap();
+            stored()
+        });
+        assert_eq!(posted, ["Large/rule-2500"; 2]);
     }
 
     #[test]
@@ -6650,6 +6710,7 @@ mod hold_tests {
 #[cfg(test)]
 mod card_tests {
     use super::*;
+    use crate::connectors::store_fetch;
 
     #[test]
     fn amex_partner_cards_are_named() {

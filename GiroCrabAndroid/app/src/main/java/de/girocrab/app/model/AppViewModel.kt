@@ -1,12 +1,15 @@
 package de.girocrab.app.model
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.annotation.MainThread
+import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.security.ManagedVault
 import de.girocrab.app.security.CoreBuiltinMerchant
 import de.girocrab.app.security.CoreFileImportPreview
 import de.girocrab.app.security.CoreRecurringSeries
@@ -19,13 +22,17 @@ import de.girocrab.app.security.TransferOutcome
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
 import de.girocrab.app.security.TransferStep
+import de.girocrab.app.security.TransferTemplate
 import de.girocrab.app.security.TransferUnknown
+import de.girocrab.app.security.StandingOrderAction
+import de.girocrab.app.security.StandingOrderRequest
 import de.girocrab.app.security.SyncChallenge
 import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.SyncStep
 import de.girocrab.app.security.SyncSummary
 import de.girocrab.app.ui.screens.MAX_FILE_IMPORT_BYTES
 import de.girocrab.app.ui.screens.SepaTransferDraft
+import de.girocrab.app.ui.screens.StandingOrderDraft
 import de.girocrab.app.ui.screens.formatFileImportNotice
 import de.girocrab.app.ui.screens.isValidIban
 import de.girocrab.app.ui.screens.resolveInitialImportTarget
@@ -89,6 +96,14 @@ data class MerchantHistoryState(
     val error: String? = null,
 )
 
+/** 4.1a: Ein Leseergebnis der Dokumentliste samt Zählern und Konto-Menüs. */
+private data class DocumentsRead(
+    val documents: List<DocumentInfo>,
+    val unseen: Int,
+    val accountIds: List<Long>,
+    val connectionIds: List<Long>,
+)
+
 data class AppUiState(
     val vaultState: VaultState = VaultState.Locked,
     /** True once the own vault may contain real data; demo must then never overwrite it. */
@@ -147,6 +162,8 @@ data class AppUiState(
     /** Abrufprotokoll aus dem eigenen Tresor (#238); leer in der Demo. Meldungen sind kernbereinigt. */
     val syncLog: List<SyncLogEntry> = emptyList(),
     val syncLogError: String? = null,
+    /** Zählt erfolgreiche Protokoll-Schreibvorgänge; ein offenes Abrufprotokoll liest danach neu. */
+    val syncLogRevision: Int = 0,
     /**
      * Der laufende Abruf (Stufe 3.2): Bank-Roundtrip, TAN-Warten oder eine Frage während des
      * Abrufs. Getrennt von [saving], weil ein Abruf auch auf eine Freigabe in der Bank-App wartet.
@@ -208,6 +225,21 @@ data class AppUiState(
      * offen oder Detail geschlossen. Im Demo-Modus bleibt sie leer.
      */
     val merchantHistory: MerchantHistoryState? = null,
+    /**
+     * 4.1a: Dokumentliste aus `list_all_documents` mit dem zuletzt geladenen Filter. Leer im Demo
+     * und solange nichts gelesen wurde.
+     */
+    val documents: List<DocumentInfo> = emptyList(),
+    /** Ungelesene Dokumente für das Abzeichen (`unseen_document_count`), 0 im Demo. */
+    val unseenDocuments: Int = 0,
+    /** Wahr, solange der Kern die Dokumentliste liest. */
+    val documentsLoading: Boolean = false,
+    /** Warum die Dokumentliste nicht gelesen werden konnte; `null` = kein Fehler. */
+    val documentsError: String? = null,
+    /** Konten mit mindestens einem Dokument (`document_account_ids`). */
+    val documentAccountIds: List<Long> = emptyList(),
+    /** Konten, die der gewählte Verbindungsfilter zählt (`document_connection_account_ids`). */
+    val documentConnectionAccountIds: List<Long> = emptyList(),
     /** Wahr, solange die Kernabfrage für [flowTotals] läuft — kein dauerhaftes „Lädt …" nach Fehler. */
     val flowTotalsLoading: Boolean = false,
     /**
@@ -283,6 +315,24 @@ data class AppUiState(
     val transferSentNotBooked: String? = null,
     /** One line about the last finished transfer. */
     val transferDone: String? = null,
+    /**
+     * Monotonic counter for finished payments. The demo reuses the same constant [transferDone]
+     * string synchronously, so the screen keys its draft-clearing effect on this instead and a
+     * repeated identical demo transfer still clears the retained draft.
+     */
+    val transferDoneSeq: Int = 0,
+    /**
+     * Whether [transferDone] belongs to a standing order. The screen clears only that kind's
+     * retained draft, so finishing one payment does not discard the other's unfinished draft.
+     */
+    val transferDoneIsStanding: Boolean = false,
+    /**
+     * The open transfer run is a standing order: success and failure lines say "Dauerauftrag", and
+     * the unknown/cancel dialogs do not call it an Überweisung.
+     */
+    val transferIsStanding: Boolean = false,
+    /** Saved transfer templates (`list_transfer_templates`), loaded when the form opens. */
+    val transferTemplates: List<TransferTemplate> = emptyList(),
 ) {
     val demoActive get() = vaultState == VaultState.Demo
     val isUnlocked get() = vaultState != VaultState.Locked
@@ -308,6 +358,20 @@ data class BackupUiState(
     val busy: Boolean = false,
     val problem: String? = null,
     val restoreFileName: String? = null,
+)
+
+/**
+ * Named vaults in the app-private vault directory (#1472). [activePath] is the file the open
+ * handle came from; that vault is never offered for deletion.
+ */
+data class VaultManagementState(
+    val vaults: List<ManagedVault> = emptyList(),
+    val activePath: String? = null,
+    val loading: Boolean = false,
+    val busy: Boolean = false,
+    val error: String? = null,
+    /** Error of the create action alone, so a list-reload failure never keeps its dialog open. */
+    val createError: String? = null,
 )
 
 /** Zustand des Datei-Imports (CSV/XML/CAMT/MT940) für Vorschau und Ausführung. */
@@ -343,11 +407,22 @@ class AppViewModel(
     private val _fileImport = MutableStateFlow(FileImportUiState())
     val fileImport: StateFlow<FileImportUiState> = _fileImport.asStateFlow()
 
+    private val _vaults = MutableStateFlow(VaultManagementState())
+    val vaults: StateFlow<VaultManagementState> = _vaults.asStateFlow()
+
     private var pendingFileImportBytes: ByteArray? = null
     private var fileImportJob: Job? = null
 
     // Activity results can arrive after a rotation. Keep the password in memory until consumed.
     private var pendingExportPassword: String? = null
+    private var pendingExportVault: ManagedVault? = null
+    private var pendingExportToken: Int = 0
+    private var pendingExportGen: Int = 0
+    private var exportTokenSeq: Int = 0
+    /** Non-zero while a vault export owns the writer exclusion; sync must not start then. */
+    @Volatile private var activeExportToken: Int = 0
+    /** Zählt Tresorlisten- und -aktionen; ein später Abschluss darf keinen neueren Stand überschreiben. */
+    @Volatile private var vaultMgmtGen: Int = 0
     private var awaitingRestoreDocument = false
     private var pendingRestoreFile: File? = null
 
@@ -356,6 +431,10 @@ class AppViewModel(
 
     /** Das Lesen der Tresor-Einstellungen (#1430); die Tests warten darauf wie auf [demoLoad]. */
     var settingsLoad: Job? = null
+        private set
+
+    /** Das Lesen der benannten Tresore (#1472); die Tests warten darauf wie auf [settingsLoad]. */
+    var vaultsLoad: Job? = null
         private set
 
     /** Das Lesen der Bankzugänge; die Tests warten darauf wie auf [demoLoad]. */
@@ -384,6 +463,14 @@ class AppViewModel(
 
     /** 4.8a: das Lesen der Händler-Historie; Tests warten darauf statt zu schlafen. */
     var merchantHistoryLoad: Job? = null
+        private set
+
+    /** 4.1a: das Lesen der Dokumentliste; Tests warten darauf statt zu schlafen. */
+    var documentsLoad: Job? = null
+        private set
+
+    /** 4.1a: das Stagen einer Vorschau; Tests warten darauf statt zu schlafen. */
+    var documentPreviewLoad: Job? = null
         private set
 
     /** Bookings after scope, search and filter, newest first. */
@@ -418,6 +505,39 @@ class AppViewModel(
     @Volatile private var flowTotalsGen = 0
     @Volatile private var analyticsGen = 0
     @Volatile private var selectionKpiGen = 0
+    /** Zählt die Händler-Historie-Reads: eine späte Antwort darf keine neuere Buchung überschreiben. */
+    @Volatile private var merchantHistoryGen = 0
+    /** 4.1a: Generation der Dokumentliste; ein älterer Filter darf keinen neueren Stand überschreiben. */
+    @Volatile private var documentsGen = 0
+    /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
+    @Volatile private var documentFilter = DocumentFilter()
+    /**
+     * Entschlüsselte Vorschauen in `cacheDir/documents`, in der Reihenfolge ihrer Nutzung; höchstens
+     * [MAX_RETAINED_PREVIEWS] bleiben liegen. Zugriff nur unter [recipientLock].
+     */
+    private val previewFiles = LinkedHashSet<File>()
+    /**
+     * Vorschauen, die an einen externen Viewer übergeben wurden, mit dem Zeitpunkt der Freigabe.
+     * Solange eine Datei hier steht, darf die Verdichtung sie nicht löschen — der Viewer liest
+     * sie möglicherweise noch, auch nach der Rückkehr in den Vordergrund oder einem
+     * Prozessneustart. Entfernt wird sie erst durch eine ausdrückliche Bereinigung (Sperren,
+     * Datenschutzmodus, Demo, onCleared) oder nach Ablauf von [PREVIEW_LEASE_TTL_MS].
+     * Zugriff nur unter [recipientLock].
+     */
+    private val previewInUse = mutableMapOf<File, Long>()
+    /**
+     * Zuletzt gesehener `cacheDir`. Nach einem Prozessneustart bleibt [previewDir] bis zur ersten
+     * Vorschau sonst leer, und Reste eines früheren Laufs würden beim Sperren nicht entfernt.
+     */
+    private var attachedCacheDir: File? = null
+    /** Ordner der entschlüsselten Vorschauen, damit Sperren auch Reste eines früheren Laufs entfernt. */
+    private var previewDir: File? = null
+    /**
+     * Zählt Bereinigungen der Vorschauen. Ein Schreibvorgang, der vor einer Bereinigung begann,
+     * darf danach keine Datei mehr anlegen (z. B. Datenschutzmodus während des Schreibens).
+     */
+    @Volatile private var previewGen = 0
+
     /** Zählt die kategorie-/tag-gefilterten Kernabfragen für die Teilbetragsanzeige der Splitbuchung (#3148). */
     @Volatile private var splitShownGen = 0
     /** Die letzte Abfrage für die Split-Teile; Tests warten darauf statt zu schlafen (#3148). */
@@ -426,8 +546,6 @@ class AppViewModel(
     /** Laufende Kernabfrage für Kategorie-Vorschläge (#664); Tests warten darauf. */
     var categorySuggestionsLoad: Job? = null
         private set
-    /** Zählt die Händler-Historie-Reads: eine späte Antwort darf keine neuere Buchung überschreiben. */
-    @Volatile private var merchantHistoryGen = 0
     /** Die letzte Analyse-Ladung; Tests warten darauf, statt zu schlafen. */
     var analyticsLoad: Job? = null
         private set
@@ -504,6 +622,7 @@ class AppViewModel(
                 // Vorzeigen desselben Handles (z. B. nach showDemo) behält die gemerkten Zugänge.
                 autoSyncAttemptedThisSession.clear()
                 retireSync()
+                ++templateGeneration
                 closeOwnVault()
             }
             ownVault = vault
@@ -522,9 +641,19 @@ class AppViewModel(
                     vaultState = VaultState.Own, vaultMayHoldRealData = true, loading = false,
                     data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                     selectedBookingIds = emptySet(),
+                    // Ein anderer Tresor-Handle beginnt mit leerem Belegzustand; entschlüsselte
+                    // Metadaten des vorherigen Tresors dürfen nicht stehen bleiben (#3669 review).
+                    documents = if (sameHandle) it.documents else emptyList(),
+                    documentsLoading = if (sameHandle) it.documentsLoading else false,
+                    documentsError = if (sameHandle) it.documentsError else null,
+                    documentAccountIds = if (sameHandle) it.documentAccountIds else emptyList(),
+                    documentConnectionAccountIds = if (sameHandle) it.documentConnectionAccountIds else emptyList(),
+                    // Ein anderer Tresor-Handle beginnt mit einem leeren Beleg-Abzeichen.
+                    unseenDocuments = if (sameHandle) it.unseenDocuments else 0,
                     backgroundLocked = locked || it.backgroundLocked,
                     bankConnections = if (sameHandle) it.bankConnections else emptyList(),
                     offlineAccountIds = if (sameHandle) it.offlineAccountIds else emptySet(),
+                    transferTemplates = if (sameHandle) it.transferTemplates else emptyList(),
                     tanChoice = if (sameHandle) it.tanChoice else null,
                     syncSchedule = if (sameHandle) it.syncSchedule else null,
                     // Die Auswertung gehört zum Tresor/dem Modus, nicht in den nächsten
@@ -537,8 +666,8 @@ class AppViewModel(
                     analyticsBudgetProgress = emptyList(),
                     selectionKpi = null,
                     flowTotals = null,
-                    splitShownCents = null,
                     merchantHistory = null,
+                    splitShownCents = null,
                     categorySuggestions = emptyMap(),
                 )
             }
@@ -849,6 +978,9 @@ class AppViewModel(
             val discard = onlyWhileNoRealData && _state.value.vaultMayHoldRealData
             if (!discard) {
                 ++flowTotalsGen
+                ++merchantHistoryGen
+                ++documentsGen
+                clearPreviewFilesLocked()
                 ++splitShownGen
                 // Ein echter Moduswechsel leert `selectionKpi`; eine späte KPI-Antwort darf nach
                 // Demo → Own nicht wieder auftauchen.
@@ -865,6 +997,10 @@ class AppViewModel(
                     bankConnections = emptyList(), tanChoice = null, syncSchedule = null,
                     // 4.5b: Offline-Konten gehören zum eigenen Tresor, nicht in die Demo.
                     offlineAccountIds = emptySet(),
+                    // 4.1a: Belege & Postbox gehören zum eigenen Tresor, nicht in die Demo.
+                    documents = emptyList(), unseenDocuments = 0, documentsLoading = false,
+                    documentsError = null, documentAccountIds = emptyList(),
+                    documentConnectionAccountIds = emptyList(),
                     // Die Empfänger gehören zum eigenen Tresor und nicht in die Demo (#2401).
                     knownRecipients = emptyList(),
                     recoveryKey = null,
@@ -885,12 +1021,16 @@ class AppViewModel(
                     analyticsBudgetProgress = emptyList(),
                     selectionKpi = null,
                     flowTotals = null, flowTotalsLoading = false,
-                    splitShownCents = null,
                     merchantHistory = null,
+                    splitShownCents = null,
                     categorySuggestions = demoSuggestions,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                     selectedBookingIds = emptySet(),
                 )
+            }
+            if (!discard) {
+                // Tresorverwaltung gehört zum vorherigen eigenen Tresor, nicht in die Demo.
+                resetVaultManagement()
             }
         }
     }
@@ -931,6 +1071,18 @@ class AppViewModel(
 
     /** Rückkehr in den Vordergrund: nur nach abgelaufener Frist sperrt [lockForBackground]. */
     fun appCameToForeground(nowMs: Long) {
+        // Die Rückkehr sagt nicht, dass der externe Viewer die URI nicht mehr liest. Nur
+        // abgelaufene Freigaben werden gelöst; frische bleiben geschützt, bis eine ausdrückliche
+        // Bereinigung (Sperren, Datenschutzmodus) oder der Ablauf sie freigibt.
+        synchronized(recipientLock) {
+            val retained = previewLeasesAfterForeground(previewInUse, nowMs)
+            if (retained.size != previewInUse.size) {
+                previewInUse.clear()
+                previewInUse.putAll(retained)
+                persistPreviewLeasesLocked()
+            }
+            trimPreviewFilesLocked()
+        }
         val since = backgroundedAtMs ?: return
         backgroundedAtMs = null
         if (nowMs - since >= backgroundLockGraceMs) lockForBackground()
@@ -973,6 +1125,9 @@ class AppViewModel(
         // gesperrte Liste nicht wieder füllt.
         synchronized(recipientLock) {
             ++splitShownGen
+            // In-flight template reads/writes belong to the vault being closed; the full state
+            // reset below also clears `transferTemplates` (recipient names and IBANs).
+            ++templateGeneration
             closeOwnVault()
             ownSnapshot = null
             pendingBackgroundLock = false
@@ -983,6 +1138,357 @@ class AppViewModel(
             // Die Build-Eigenschaft hängt nicht am Tresor: gesperrt bleibt der Status, sonst
             // zeigen Einstellungen und Bank-Dialog nach dem Sperren eine falsche Warnung.
             _state.update { AppUiState(privacyMode = it.privacyMode, vaultMayHoldRealData = it.vaultMayHoldRealData, fintsBuiltinAvailable = it.fintsBuiltinAvailable, selectedBookingIds = emptySet()) }
+        }
+    }
+
+    // ---- Tresorverwaltung (#1472) ----
+
+    private fun requireOpenVault(what: String, isCreate: Boolean = false): OwnVault? {
+        val vault = ownVault?.takeIf { _state.value.vaultState == VaultState.Own }
+        if (vault == null) {
+            val message = "$what: kein Tresor geöffnet."
+            _vaults.update {
+                it.copy(
+                    loading = false,
+                    error = message,
+                    createError = if (isCreate) message else it.createError,
+                )
+            }
+        }
+        return vault
+    }
+
+    /** One canonical spelling for the open path and every listed path, so the UI can compare them. */
+    private fun canonicalVaultPath(path: String): String =
+        runCatching { File(path).canonicalPath }.getOrElse {
+            runCatching { File(path).absolutePath }.getOrDefault(path)
+        }
+
+    private fun activeVaultPath(vault: OwnVault): String? =
+        vault.openVaultPath?.let(::canonicalVaultPath)
+
+    private fun canonicalVaults(rows: List<ManagedVault>): List<ManagedVault> =
+        rows.map { it.copy(path = canonicalVaultPath(it.path)) }
+
+    /** Drops the vault list and invalidates every in-flight list/action of the old session. */
+    private fun resetVaultManagement() {
+        ++vaultMgmtGen
+        pendingExportVault = null
+        pendingExportToken = 0
+        pendingExportGen = 0
+        activeExportToken = 0
+        _vaults.value = VaultManagementState()
+    }
+
+    private fun clearExportToken(token: Int) {
+        if (token != 0 && activeExportToken == token) activeExportToken = 0
+    }
+
+    /** Reads the named vaults in the open vault's directory; a failure stays visible in [vaults]. */
+    fun loadVaults(): Job? {
+        val vault = requireOpenVault("Tresorliste") ?: return null
+        val current = _vaults.value
+        if (current.busy || current.loading) return vaultsLoad
+        val generation = ++vaultMgmtGen
+        val active = activeVaultPath(vault)
+        _vaults.update { it.copy(loading = true, error = null, activePath = active) }
+        val job = viewModelScope.launch(ioDispatcher) {
+            val listed: Result<List<ManagedVault>> = try {
+                Result.success<List<ManagedVault>>(canonicalVaults(vault.listVaults()))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure<List<ManagedVault>>(e)
+            }
+            synchronized(recipientLock) {
+                if (cleared || generation != vaultMgmtGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) return@launch
+                _vaults.update { s ->
+                    listed.fold(
+                        onSuccess = { rows ->
+                            s.copy(vaults = rows, activePath = active, loading = false, error = null)
+                        },
+                        onFailure = { e -> s.copy(loading = false, error = errorText("Tresore lesen", e)) },
+                    )
+                }
+            }
+        }
+        vaultsLoad = job
+        return job
+    }
+
+    /** Clears any earlier create failure so reopening the dialog starts with a clean error state. */
+    fun clearVaultCreateError() {
+        _vaults.update { it.copy(error = null, createError = null) }
+    }
+
+    /** Shared path for create/delete: run on IO, reload the list, and publish any failure. */
+    private fun runVaultAction(
+        what: String,
+        isCreate: Boolean = false,
+        action: (OwnVault) -> String?,
+    ): Job? {
+        val vault = requireOpenVault(what, isCreate) ?: return null
+        val current = _vaults.value
+        if (current.busy || current.loading) {
+            val message = "Es läuft bereits eine Tresor-Aktion."
+            _vaults.update {
+                it.copy(
+                    error = message,
+                    createError = if (isCreate) message else it.createError,
+                )
+            }
+            return null
+        }
+        val generation = ++vaultMgmtGen
+        val active = activeVaultPath(vault)
+        _vaults.update {
+            it.copy(
+                busy = true,
+                error = null,
+                activePath = active,
+                createError = if (isCreate) null else it.createError,
+            )
+        }
+        return viewModelScope.launch(ioDispatcher) {
+            // The job may have waited behind other core work while the vault was locked or another
+            // one opened. Check and run the directory-based FFI under the same holder as lock(), so
+            // a handle cannot be closed between the check and the action (#1088). The native
+            // handle also rejects directory calls once closed.
+            val outcome: Result<String?> = synchronized(recipientLock) {
+                val stale = cleared || generation != vaultMgmtGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                if (stale) return@launch
+                try {
+                    Result.success<String?>(action(vault))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure<String?>(e)
+                }
+            }
+            val staleBeforeReload = synchronized(recipientLock) {
+                cleared || generation != vaultMgmtGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+            }
+            if (staleBeforeReload) return@launch
+            val listed: Result<List<ManagedVault>> = try {
+                Result.success<List<ManagedVault>>(canonicalVaults(vault.listVaults()))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure<List<ManagedVault>>(e)
+            }
+            synchronized(recipientLock) {
+                if (cleared || generation != vaultMgmtGen || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) return@launch
+                val actionFailure = outcome.exceptionOrNull()
+                val listFailure = listed.exceptionOrNull()
+                val actionError = actionFailure?.let { errorText(what, it) }
+                _vaults.update { s ->
+                    s.copy(
+                        vaults = listed.getOrNull() ?: s.vaults,
+                        activePath = active,
+                        busy = false,
+                        loading = false,
+                        error = when {
+                            actionError != null -> actionError
+                            listFailure != null -> errorText("Tresorliste lesen", listFailure)
+                            else -> null
+                        },
+                        createError = if (isCreate) actionError else s.createError,
+                    )
+                }
+                val notice = outcome.getOrNull()
+                if (actionFailure == null && notice != null) {
+                    val suffix = if (listFailure != null) " Die Liste konnte nicht neu geladen werden." else ""
+                    _state.update { it.copy(notice = notice + suffix) }
+                }
+            }
+        }
+    }
+
+    /** Creates a named vault; the core owns name validation and duplicate detection. */
+    fun createVault(name: String): Job? = runVaultAction("Tresor anlegen", isCreate = true) { vault ->
+        val created = vault.createVault(name)
+        "Tresor „${created.name}“ angelegt."
+    }
+
+    /** Deletes a named vault; the open vault itself is never deleted. */
+    fun deleteVault(vault: ManagedVault): Job? {
+        val active = _vaults.value.activePath ?: ownVault?.let(::activeVaultPath)
+        if (active != null && sameVaultPath(vault.path, active)) {
+            _vaults.update { it.copy(error = "Der geöffnete Tresor kann nicht gelöscht werden.") }
+            return null
+        }
+        return runVaultAction("Tresor löschen") {
+            it.deleteVault(vault.id)
+            "Tresor „${vault.name}“ gelöscht."
+        }
+    }
+
+    /** Fail closed: an unresolvable comparison counts as the same vault, never as distinct. */
+    private fun sameVaultPath(a: String, b: String): Boolean {
+        val left = runCatching { File(a).canonicalFile }.getOrNull()
+        val right = runCatching { File(b).canonicalFile }.getOrNull()
+        if (left != null && right != null) return left == right
+        val absLeft = runCatching { File(a).absoluteFile }.getOrNull()
+        val absRight = runCatching { File(b).absoluteFile }.getOrNull()
+        if (absLeft != null && absRight != null) return absLeft == absRight
+        return true
+    }
+
+    @MainThread
+    fun prepareVaultExport(vault: ManagedVault): String? {
+        val open = ownVault?.takeIf { _state.value.vaultState == VaultState.Own }
+        if (open == null) {
+            _vaults.update { it.copy(error = "Export: kein Tresor geöffnet.") }
+            return null
+        }
+        val current = _vaults.value
+        if (current.busy || current.loading) {
+            _vaults.update { it.copy(error = "Es läuft bereits eine Tresor-Aktion.") }
+            return null
+        }
+        // A sync writes through the same handle outside the write lock; exports need it quiet.
+        if (activeSync != null || syncStarting || _state.value.syncBusy ||
+            lastSync?.isActive == true || autoSyncTickJob?.isActive == true
+        ) {
+            _vaults.update { it.copy(error = "Export: während eines Abrufs nicht möglich.") }
+            return null
+        }
+        if (!File(vault.path).isFile) {
+            _vaults.update { it.copy(error = "Tresordatei nicht gefunden: ${vault.path}") }
+            return null
+        }
+        // No autoSyncStop() here: activeExportToken below blocks ticks while the picker is open,
+        // and picker-unavailable/cancel paths clear it again, so the scheduler never stays stopped.
+        val generation = ++vaultMgmtGen
+        val token = ++exportTokenSeq
+        pendingExportVault = vault
+        pendingExportToken = token
+        pendingExportGen = generation
+        activeExportToken = token
+        _vaults.update { it.copy(busy = true, error = null, activePath = activeVaultPath(open)) }
+        return "${vault.name}.girocrab"
+    }
+
+    @MainThread
+    fun vaultExportPickerUnavailable() {
+        val token = pendingExportToken
+        val generation = pendingExportGen
+        pendingExportVault = null
+        pendingExportToken = 0
+        pendingExportGen = 0
+        clearExportToken(token)
+        if (cleared || generation != vaultMgmtGen) return
+        _vaults.update { it.copy(busy = false, error = "Die Dateiauswahl ist nicht verfügbar.") }
+    }
+
+    /** Copies the chosen `.girocrab` file to the SAF URI; cancelling leaves the vault untouched. */
+    @MainThread
+    fun finishVaultExport(uri: Uri?, app: Context): Job? {
+        val vault = pendingExportVault
+        val token = pendingExportToken
+        val generation = pendingExportGen
+        pendingExportVault = null
+        pendingExportToken = 0
+        pendingExportGen = 0
+        if (vault == null) {
+            clearExportToken(token)
+            if (uri != null && !cleared && generation == vaultMgmtGen) {
+                _vaults.update { it.copy(busy = false, error = "Der Export wurde unterbrochen. Bitte erneut starten.") }
+            }
+            return null
+        }
+        if (uri == null) {
+            clearExportToken(token)
+            if (!cleared && generation == vaultMgmtGen) {
+                _vaults.update { it.copy(busy = false) }
+            }
+            return null
+        }
+        val open = ownVault
+        val stillOpen = open != null && _state.value.vaultState == VaultState.Own && open === ownVault
+        return viewModelScope.launch {
+            var problem: String? = null
+            var stale = !stillOpen
+            var staged: File? = null
+            try {
+                if (!stale) {
+                    stale = withContext(ioDispatcher) {
+                        // Hold the writer lock only for the checkpoint and the local staged copy:
+                        // the checkpoint makes the main file self-contained, and the provider
+                        // receives the staged copy after the lock is released. Provider I/O then
+                        // cannot stall writers (#1085, #1090), and later vault writes or syncs
+                        // cannot tear the snapshot being exported (#1083).
+                        writeLock.withLock {
+                            if (open == null || cleared || generation != vaultMgmtGen ||
+                                ownVault !== open || _state.value.vaultState != VaultState.Own
+                            ) return@withLock true
+                            val active = open.openVaultPath
+                            if (active != null && sameVaultPath(vault.path, active)) {
+                                // Recheck and checkpoint share recipientLock with lock()/closeOwnVault()
+                                // so the handle cannot be closed between the check and the native call
+                                // (#1108). writeLock is always acquired before recipientLock (same order
+                                // as the writer/reload paths), so no reverse-order deadlock is possible.
+                                synchronized(recipientLock) {
+                                    if (cleared || generation != vaultMgmtGen || ownVault !== open ||
+                                        _state.value.vaultState != VaultState.Own
+                                    ) return@withLock true
+                                    open.checkpoint()
+                                }
+                            }
+                            val source = File(vault.path)
+                            if (!source.isFile) error("Tresordatei wurde nicht gefunden.")
+                            val file = File.createTempFile(
+                                "girocrab-export-", ".girocrab", app.cacheDir,
+                            )
+                            staged = file
+                            source.copyTo(file, overwrite = true)
+                            false
+                        }
+                    }
+                }
+                // The vault can be locked or replaced while the staged copy is written: re-check
+                // the generation, handle and state before opening the picked destination (#1100).
+                if (!stale) {
+                    stale = synchronized(recipientLock) {
+                        cleared || generation != vaultMgmtGen || open == null ||
+                            ownVault !== open || _state.value.vaultState != VaultState.Own
+                    }
+                }
+                if (!stale) {
+                    val file = staged ?: error("Exportdatei wurde nicht vorbereitet.")
+                    withContext(ioDispatcher) {
+                        app.contentResolver.openOutputStream(uri)?.use { output ->
+                            file.inputStream().use { input -> input.copyTo(output) }
+                        } ?: error("Zieldatei lässt sich nicht öffnen")
+                    }
+                }
+            } catch (e: CancellationException) {
+                clearExportToken(token)
+                if (!cleared && generation == vaultMgmtGen) {
+                    _vaults.update { it.copy(busy = false) }
+                }
+                throw e
+            } catch (e: Throwable) {
+                problem = "Export nicht möglich (${e.javaClass.simpleName}: ${e.message})"
+            } finally {
+                staged?.delete()
+            }
+            clearExportToken(token)
+            synchronized(recipientLock) {
+                if (cleared || generation != vaultMgmtGen || open == null || ownVault !== open ||
+                    _state.value.vaultState != VaultState.Own
+                ) return@launch
+                _vaults.update { it.copy(busy = false, error = problem) }
+                if (problem == null && !stale) {
+                    _state.update { it.copy(notice = "Tresor „${vault.name}“ exportiert.") }
+                }
+            }
         }
     }
 
@@ -1041,19 +1547,30 @@ class AppViewModel(
             return null
         }
         return runBackup("Sicherung nicht erstellt") {
-            withContext(ioDispatcher) {
-                checkpointVault(vault)?.let { return@withContext it }
-                // Copy only after the core finished writing the portable encrypted backup (#2687).
-                val staged = File.createTempFile("girocrab-backup-", ".girocrab-backup", app.cacheDir)
-                try {
-                    vault.writeBackup(staged.path, password)
+            var staged: File? = null
+            try {
+                // Same writer exclusion as the vault export: the checkpoint and backup read must
+                // not race a vault write or a simultaneous raw export. The SAF copy happens after
+                // the lock is released, from the closed temporary file.
+                val problem = writeLock.withLock {
+                    withContext(ioDispatcher) {
+                        checkpointVault(vault)?.let { return@withContext it }
+                        val file = File.createTempFile("girocrab-backup-", ".girocrab-backup", app.cacheDir)
+                        staged = file
+                        vault.writeBackup(file.path, password)
+                        null
+                    }
+                }
+                if (problem != null) return@runBackup problem
+                val file = staged ?: error("Sicherung wurde nicht erstellt")
+                withContext(ioDispatcher) {
                     app.contentResolver.openOutputStream(uri)?.use { output ->
-                        staged.inputStream().use { it.copyTo(output) }
+                        file.inputStream().use { it.copyTo(output) }
                     } ?: error("Zieldatei lässt sich nicht öffnen")
-                } finally {
-                    staged.delete()
                 }
                 null
+            } finally {
+                staged?.delete()
             }
         }
     }
@@ -1117,7 +1634,9 @@ class AppViewModel(
             try {
                 if (vault == null) return@runBackup "Kein Tresor geöffnet — Wiederherstellen nicht möglich."
                 try {
-                    withContext(ioDispatcher) { vault.restoreBackup(staged.path, password) }
+                    writeLock.withLock {
+                        withContext(ioDispatcher) { vault.restoreBackup(staged.path, password) }
+                    }
                 } finally {
                     // Der Kern kann die Datenbank bereits verändert haben, wenn er einen Fehler
                     // meldet (#2706). Den betroffenen Tresor schließen und beim Entsperren neu lesen.
@@ -1142,6 +1661,7 @@ class AppViewModel(
     @MainThread
     fun stageFileImport(uri: Uri?, app: Context): Job? {
         if (uri == null) return null
+        if (_fileImport.value.importing) return null
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             _fileImport.value = FileImportUiState(
@@ -1178,7 +1698,7 @@ class AppViewModel(
                     }
                     Triple(name, bytes, initialTarget to effectivePreview)
                 }
-                if (!isCurrent(vault) || !_fileImport.value.open) return@launch
+                if (!isActive || !isCurrent(vault) || !_fileImport.value.open) return@launch
                 val (name, bytes, targetAndPreview) = staged
                 pendingFileImportBytes = bytes
                 _fileImport.value = FileImportUiState(
@@ -1191,7 +1711,7 @@ class AppViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (!isCurrent(vault) || !_fileImport.value.open) return@launch
+                if (!isActive || !isCurrent(vault) || !_fileImport.value.open) return@launch
                 // Die Bytes bleiben, damit die Zielkontowahl trotz Vorschaufehler möglich ist.
                 pendingFileImportBytes = loadedBytes
                 _fileImport.update {
@@ -1229,12 +1749,12 @@ class AppViewModel(
                 val preview = withContext(ioDispatcher) {
                     vault.previewFileImport(bytes, fileName, accountId)
                 }
-                if (!isCurrent(vault) || !_fileImport.value.open) return@launch
+                if (!isActive || !isCurrent(vault) || !_fileImport.value.open) return@launch
                 _fileImport.update { it.copy(preview = preview, loading = false, error = null) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (!isCurrent(vault) || !_fileImport.value.open) return@launch
+                if (!isActive || !isCurrent(vault) || !_fileImport.value.open) return@launch
                 _fileImport.update { it.copy(loading = false, error = errorText("Datei-Vorschau", e)) }
             }
         }
@@ -1243,7 +1763,7 @@ class AppViewModel(
     @MainThread
     fun runFileImport(preserveCategories: Boolean, preserveNotes: Boolean): Job? {
         val current = _fileImport.value
-        if (!current.open || current.importing || current.loading) return null
+        if (!current.open || current.importing || current.loading || current.preview == null) return null
         val bytes = pendingFileImportBytes ?: return null
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
@@ -1329,6 +1849,23 @@ class AppViewModel(
         _fileImport.value = FileImportUiState()
     }
 
+    private fun readBoundedFile(file: File, maxBytes: Long): ByteArray =
+        file.inputStream().use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw IllegalArgumentException("Die Datei ist zu groß (maximal 25 MB).")
+                }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
+
     private fun readBoundedBytes(app: Context, uri: Uri, maxBytes: Long): ByteArray {
         app.contentResolver.openInputStream(uri)?.use { input ->
             val out = ByteArrayOutputStream()
@@ -1403,6 +1940,7 @@ class AppViewModel(
             // Die Empfänger gehören zum geschlossenen Tresor (#2401) - nicht in den nächsten zeigen.
             // Dasselbe für wiederkehrende Zahlungen: ein anderer Tresor darf keine Serien erben.
             ++merchantHistoryGen
+            resetVaultManagement()
             _state.update {
                 it.copy(
                     knownRecipients = emptyList(),
@@ -1413,6 +1951,9 @@ class AppViewModel(
                     recurringEpoch = it.recurringEpoch + 1,
                 )
             }
+            // Beim Sperren/Schließen die Vorschau-Dateien löschen; entschlüsselte Belege dürfen nicht
+            // außerhalb des Tresors liegen bleiben (gleiche Regel wie im Apple-Client).
+            clearPreviewFilesLocked()
             if (vault != null) closeQuietly(vault)
         }
     }
@@ -1430,6 +1971,7 @@ class AppViewModel(
         cleared = true
         autoSyncStop()
         pendingExportPassword = null
+        pendingExportVault = null
         pendingRestoreFile?.delete()
         pendingRestoreFile = null
         retireTransfer()
@@ -1444,7 +1986,14 @@ class AppViewModel(
 
     // ---- Selection / search / filters ----
 
-    fun togglePrivacy() = _state.update { it.copy(privacyMode = !it.privacyMode) }
+    fun togglePrivacy() {
+        val next = !_state.value.privacyMode
+        // Ein noch nicht angezeigter Hinweis könnte Buchungsdetails enthalten: beim Einschalten
+        // des Datenschutzmodus darf er nicht nachträglich im Snackbar erscheinen.
+        _state.update { it.copy(privacyMode = next, notice = if (next) null else it.notice) }
+        // Datenschutzmodus an: bereits entschlüsselte Vorschauen verlassen den Cache.
+        if (next) synchronized(recipientLock) { clearPreviewFilesLocked() }
+    }
 
     fun setSearch(text: String) {
         _state.update { it.copy(search = text, selectedBookingIds = emptySet()) }
@@ -1585,6 +2134,617 @@ class AppViewModel(
                 if (current) _state.update { it.copy(flowTotals = flow, flowTotalsLoading = false) }
             }
         }
+    }
+
+    // ---- Dokumente lesen (Block 4.1a) ----
+
+    /**
+     * Liest nur das Abzeichen (`unseen_document_count`) im eigenen Tresor — für den Einstieg in
+     * „Mehr“. Läuft auf [ioDispatcher] und prüft Handle und Modus unter [recipientLock]; ein
+     * Fehler lässt das Abzeichen bei 0, statt den Start mit einer Meldung zu stören.
+     */
+    fun loadDocumentBadge() {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            synchronized(recipientLock) { ++documentsGen }
+            _state.update { it.copy(unseenDocuments = 0) }
+            return
+        }
+        // Dieselbe Generation wie die Dokumentliste: ein älterer Abzeichen-Read darf den Zähler
+        // nicht zurücksetzen, nachdem `loadDocuments` (z. B. nach „gelesen“) ihn neuer publiziert hat.
+        val gen = synchronized(recipientLock) { documentsGen }
+        viewModelScope.launch(ioDispatcher) {
+            val count = try {
+                vault.unseenDocumentCount()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@launch
+            }
+            synchronized(recipientLock) {
+                if (
+                    cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                    documentsGen != gen
+                ) {
+                    return@launch
+                }
+                _state.update { it.copy(unseenDocuments = count) }
+            }
+        }
+    }
+
+    /**
+     * 4.1a: Lädt Dokumentliste, Ungelesen-Zahl und die Konto-Ids aus dem Kern
+     * (`list_all_documents`, `unseen_document_count`, `document_account_ids`). Der Filter geht
+     * unverändert an den Kern; die App rechnet nur den Scope (Belege/Postbox) lokal. Nur im
+     * eigenen Tresor und auf [ioDispatcher], das Ergebnis wird unter [recipientLock] gegen Handle,
+     * Modus und Generation geprüft. [silent] wird für Hintergrund-Refreshes (Bank-Abruf) genutzt:
+     * dabei bleibt die angezeigte Liste samt Ladezustand unangetastet.
+     */
+    fun loadDocuments(filter: DocumentFilter = DocumentFilter(), silent: Boolean = false) {
+        val vault = ownVault
+        val own = vault != null && _state.value.vaultState == VaultState.Own
+        val gen = synchronized(recipientLock) {
+            documentFilter = filter
+            ++documentsGen
+            _state.update {
+                it.copy(
+                    documentsLoading = own && !silent,
+                    documentsError = null,
+                    // Ein Hintergrund-Refresh nach einem Bank-Abruf darf die sichtbare Liste nicht
+                    // kurz leeren oder das Ladezeichen aufblenden.
+                    documents = if (!own) emptyList() else if (silent) it.documents else emptyList(),
+                    // Ein fehlgeschlagener Filter-Reload im selben eigenen Tresor darf das
+                    // Ungelesen-Abzeichen nicht löschen; der Erfolgspfad ersetzt den Zähler,
+                    // ein Tresor- oder Moduswechsel setzt ihn zurück.
+                    unseenDocuments = if (own) it.unseenDocuments else 0,
+                    documentAccountIds = if (!own) emptyList() else if (silent) it.documentAccountIds else emptyList(),
+                    documentConnectionAccountIds = if (own && silent) it.documentConnectionAccountIds else emptyList(),
+                )
+            }
+            documentsGen
+        }
+        if (!own || vault == null) return
+        // Ein älterer Load darf nicht weiter gegen denselben Kern-Handle laufen, nachdem ein
+        // neuer Filter (z. B. bei jeder Suchtaste) angefordert wurde.
+        documentsLoad?.cancel()
+        documentsLoad = viewModelScope.launch(ioDispatcher) {
+            val outcome = try {
+                val docs = vault.listAllDocuments(filter)
+                val unseen = vault.unseenDocumentCount()
+                val accountIds = vault.documentAccountIds()
+                val connectionIds = filter.connectionId?.let { vault.documentConnectionAccountIds(it) }
+                    ?: emptyList()
+                Result.success(DocumentsRead(docs, unseen, accountIds, connectionIds))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            synchronized(recipientLock) {
+                if (
+                    cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own ||
+                    documentsGen != gen
+                ) {
+                    return@launch
+                }
+                outcome.fold(
+                    onSuccess = { read ->
+                        _state.update {
+                            it.copy(
+                                documents = read.documents,
+                                unseenDocuments = read.unseen,
+                                documentsLoading = false,
+                                documentsError = null,
+                                documentAccountIds = read.accountIds,
+                                documentConnectionAccountIds = read.connectionIds,
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        _state.update {
+                            it.copy(
+                                documentsLoading = false,
+                                documentsError = errorText("Dokumente", e),
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    /** 4.1a: Markiert Dokumente über den Kern gelesen/ungelesen; danach wird neu gelesen. */
+    fun markDocumentsSeen(docIds: List<Long>, seen: Boolean) {
+        if (docIds.isEmpty()) return
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) return
+        queueWriteWithAfter(
+            what = if (seen) "Dokument als gelesen markieren" else "Dokument als ungelesen markieren",
+            write = { v -> v.markDocumentsSeen(docIds, seen) },
+            after = { loadDocuments(documentFilter) },
+        )
+    }
+
+    /** 4.1a: Markiert alle ungelesenen Dokumente gelesen (`mark_all_documents_seen`), ohne Optimismus. */
+    fun markAllDocumentsSeen() {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) return
+        queueWriteWithAfter(
+            what = "Alle Dokumente als gelesen markieren",
+            write = { v -> v.markAllDocumentsSeen(null) },
+            after = { loadDocuments(documentFilter) },
+        )
+    }
+
+    // ---- Dokumente zuordnen und ablegen (Block 4.1b) ----
+
+    /**
+     * Führt einen Dokument-Schreibzugriff aus und liest die Liste mit demselben Filter neu.
+     * Nichts wird optimistisch geändert; der Kern ist die Wahrheit. Auch nach einem Fehler wird
+     * neu gelesen, weil ein Mehrfachzugriff schon vorher geschriebene Dokumente haben kann.
+     */
+    private fun queueDocumentWrite(
+        what: String,
+        reloadOnFailedWrite: Boolean = false,
+        write: (OwnVault) -> Unit,
+    ) {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) return
+        lastWrite = viewModelScope.launch {
+            // Ein Batch kann teilweise geschrieben haben, bevor er den ersten Fehler wirft:
+            // dann muss der Kern-Snapshot trotzdem neu gelesen werden (Buchungs-/Konto-Abzeichen),
+            // während die ursprüngliche Fehlermeldung erhalten bleibt.
+            runWrite(what, vault, reloadOnFailedWrite = reloadOnFailedWrite, write = write)
+            loadDocuments(documentFilter)
+        }
+    }
+
+    /**
+     * Mehrere Dokumente einzeln ändern: ein Fehler hält die übrigen nicht auf, der erste wird
+     * danach gemeldet (wie iOS `changeDocuments`). Der Reload folgt in [queueDocumentWrite].
+     */
+    private fun queueDocumentBatch(what: String, docIds: List<Long>, change: (OwnVault, Long) -> Unit) {
+        if (docIds.isEmpty()) return
+        queueDocumentWrite(what, reloadOnFailedWrite = true) { v ->
+            var failure: Throwable? = null
+            for (id in docIds) {
+                try {
+                    change(v, id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (failure == null) failure = e
+                }
+            }
+            failure?.let { throw it }
+        }
+    }
+
+    /** 4.1b: Hängt einen Beleg an eine Buchung (`attach_document_to_booking`), danach neu lesen. */
+    fun attachDocumentToBooking(bookingId: Long, fileName: String, bytes: ByteArray) {
+        queueDocumentWrite("Beleg an Buchung anhängen") { v ->
+            v.attachDocumentToBooking(bookingId, fileName, bytes)
+        }
+    }
+
+    /** 4.1b: Legt ein Dokument ohne Buchung an einem Konto ab (`attach_document_to_account`). */
+    fun attachDocumentToAccount(
+        accountId: Long,
+        title: String,
+        fileName: String,
+        bytes: ByteArray,
+        docType: String,
+    ) {
+        queueDocumentWrite("Dokument am Konto ablegen") { v ->
+            v.attachDocumentToAccount(accountId, title, fileName, bytes, docType)
+        }
+    }
+
+    /** 4.1b: Verknüpft ein Dokument mit einer Buchung oder hebt die Zuordnung auf. */
+    fun linkDocument(docId: Long, bookingId: Long?) {
+        queueDocumentWrite(if (bookingId == null) "Zuordnung aufheben" else "Dokument zuordnen") { v ->
+            v.linkDocument(docId, bookingId)
+        }
+    }
+
+    /** 4.1b: Ordnet mehrere Dokumente einer Buchung zu. */
+    fun linkDocuments(docIds: List<Long>, bookingId: Long) {
+        queueDocumentBatch("Dokumente zuordnen", docIds) { v, id -> v.linkDocument(id, bookingId) }
+    }
+
+    /** 4.1b: Hebt die Buchungszuordnung mehrerer Dokumente auf. */
+    fun unlinkDocuments(docIds: List<Long>) {
+        queueDocumentBatch("Zuordnung aufheben", docIds) { v, id -> v.linkDocument(id, null) }
+    }
+
+    /** 4.1b: Ordnet ein Dokument einem Konto zu oder nimmt die Konto-Zuordnung weg. */
+    fun setDocumentAccount(docId: Long, accountId: Long?) {
+        queueDocumentWrite(if (accountId == null) "Konto-Zuordnung aufheben" else "Dokument einem Konto zuordnen") { v ->
+            v.setDocumentAccount(docId, accountId)
+        }
+    }
+
+    /** 4.1b: Ordnet mehrere Dokumente einem Konto zu (`null` = ohne Konto). */
+    fun setDocumentsAccount(docIds: List<Long>, accountId: Long?) {
+        queueDocumentBatch(
+            if (accountId == null) "Konto-Zuordnung aufheben" else "Dokumente einem Konto zuordnen",
+            docIds,
+        ) { v, id -> v.setDocumentAccount(id, accountId) }
+    }
+
+    /** 4.1b: Löscht ein gespeichertes Dokument (`delete_document`). */
+    fun deleteDocument(docId: Long) {
+        queueDocumentWrite("Dokument löschen") { v ->
+            v.deleteDocument(docId)
+            synchronized(recipientLock) { clearPreviewFilesForDocumentsLocked(setOf(docId)) }
+        }
+    }
+
+    /** 4.1b: Löscht mehrere Dokumente; ein Fehler hält die übrigen nicht auf. */
+    fun deleteDocuments(docIds: List<Long>) {
+        queueDocumentBatch("Dokumente löschen", docIds) { v, id ->
+            v.deleteDocument(id)
+            synchronized(recipientLock) { clearPreviewFilesForDocumentsLocked(setOf(id)) }
+        }
+    }
+
+    /**
+     * 4.1b: Legt eine über SAF gewählte Datei ab. Die Bytes liegen bereits im Zwischenspeicher
+     * (`cacheDir`), werden hier im IO-Thread gelesen und an den Kern gereicht. Der Kern ordnet
+     * die Datei automatisch zu — im gewählten Konto (`documentFilter.accountId` bzw. [accountId]),
+     * sonst über alle Konten; ohne Treffer bleibt sie in „Belege & Postbox“. Danach wird neu
+     * gelesen, der Zwischenspeicher gelöscht und die Kern-Zusammenfassung als Hinweis gezeigt.
+     */
+    fun importDocument(fileName: String, stagedPath: String, accountId: Long? = null) {
+        val staged = File(stagedPath)
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            runCatching { staged.delete() }
+            _state.update { it.copy(notice = "Belege können nur im eigenen Tresor abgelegt werden.") }
+            return
+        }
+        validateFileImportSize(staged.length())?.let { message ->
+            runCatching { staged.delete() }
+            _state.update { it.copy(notice = message) }
+            return
+        }
+        val targetAccount = accountId ?: documentFilter.accountId
+        lastWrite = viewModelScope.launch {
+            var summary: String? = null
+            val outcome = runWrite("Beleg ablegen", vault) { v ->
+                val bytes = readBoundedFile(staged, MAX_FILE_IMPORT_BYTES)
+                summary = v.autoMatchDocumentForAccount(fileName, bytes, null, targetAccount)
+            }
+            withContext(Dispatchers.IO) { runCatching { staged.delete() } }
+            if (outcome == WriteOutcome.Written || outcome == WriteOutcome.WrittenStaleSnapshot) {
+                // Die Kern-Zusammenfassung nennt Händler, Betrag und Datum; im Datenschutzmodus
+                // darf sie nicht über den Snackbar der Root-Vorschau erscheinen (#3669 review).
+                // Und nach einem Tresorwechsel während des Imports gehört sie nicht in den
+                // neuen Kontext (gleiche Prüfung wie loadDocuments/openDocument).
+                val currentVault = synchronized(recipientLock) {
+                    !cleared && ownVault === vault && _state.value.vaultState == VaultState.Own
+                }
+                if (currentVault) {
+                    val message = if (_state.value.privacyMode) {
+                        "Beleg abgelegt."
+                    } else {
+                        summary?.let { "Beleg zugeordnet: $it" }
+                            ?: if (targetAccount != null) {
+                                "Kein passender Umsatz gefunden – beim Konto abgelegt"
+                            } else {
+                                "Kein passender Umsatz gefunden – in „Belege & Postbox“ abgelegt"
+                            }
+                    }
+                    _state.update { it.copy(notice = message) }
+                }
+            }
+            loadDocuments(documentFilter)
+        }
+    }
+
+    /**
+     * 4.1a: Schreibt die Bytes eines gespeicherten Dokuments im IO-Thread in `cacheDir/documents`
+     * und öffnet die Datei über [FileProvider] mit `ACTION_VIEW`. Die Bytes bleiben in der
+     * IO-Koroutine und werden nie im UI-Zustand gehalten; Link-Belege (negative Id, keine Bytes)
+     * werden nicht geöffnet. Nach erfolgreichem Öffnen wird das Dokument als gelesen markiert.
+     */
+    @MainThread
+    fun openDocument(app: Context, doc: DocumentInfo): Job? {
+        if (!doc.canPreview) {
+            _state.update {
+                it.copy(
+                    notice = if (doc.isLinkReceipt) {
+                        "Link-Belege haben keine gespeicherte Datei zum Öffnen."
+                    } else {
+                        "Dieses Dokument hat keine gespeicherte Datei."
+                    },
+                )
+            }
+            return null
+        }
+        val state = _state.value
+        if (state.privacyMode || state.backgroundLocked) {
+            _state.update { it.copy(notice = "Belege werden im Datenschutzmodus nicht geöffnet.") }
+            return null
+        }
+        val vault = ownVault
+        if (vault == null || state.vaultState != VaultState.Own) return null
+        // Generation beim Start: eine Bereinigung während des Schreibens (z. B. Datenschutzmodus
+        // an und wieder aus) macht diesen Lauf ungültig, auch wenn der Zustand danach wieder passt.
+        val genAtStart = synchronized(recipientLock) { previewGen }
+        val job = viewModelScope.launch {
+            var produced: File? = null
+            val stored = try {
+                withContext(ioDispatcher) {
+                    // Vorschauen dürfen nicht größer sein als ein Import; sonst lädt der Kern
+                    // eine beliebig große Bankdatei vollständig in den Heap (#3669 review).
+                    if (doc.sizeBytes > MAX_FILE_IMPORT_BYTES) {
+                        throw IllegalArgumentException("Die Datei ist zu groß (maximal 25 MB).")
+                    }
+                    val bytes = vault.getDocumentBytes(doc.id)
+                    if (bytes.isEmpty()) return@withContext null
+                    val dir = File(app.cacheDir, "documents").apply { mkdirs() }
+                    synchronized(recipientLock) {
+                        attachedCacheDir = app.cacheDir
+                        previewDir = dir
+                    }
+                    // Id und laufbezogene UUID im Namen: gleichnamige Belege und parallele
+                    // Vorschau-Jobs überschreiben sich nicht gegenseitig.
+                    val uuid = java.util.UUID.randomUUID().toString()
+                    val target = File(dir, previewDocumentFileName(doc.id, doc.fileName, doc.mimeType, uuid))
+                    writePreviewFile(target) { it.writeBytes(bytes) }
+                    // Erst nach erfolgreichem Schreiben als erzeugt merken; ein Fehlerpfad im
+                    // Helfer löscht die angefangene Datei selbst.
+                    produced = target
+                    target
+                }
+            } catch (e: CancellationException) {
+                // Auch ein Abbruch nach blockierendem writeBytes darf keine Datei zurücklassen.
+                produced?.let { runCatching { it.delete() } }
+                throw e
+            } catch (e: Exception) {
+                produced?.let { runCatching { it.delete() } }
+                synchronized(recipientLock) {
+                    val current = _state.value
+                    if (
+                        previewWriteAccepted(
+                            cleared = cleared,
+                            ownVaultMatches = ownVault === vault,
+                            ownVaultOpen = current.vaultState == VaultState.Own,
+                            privacyMode = current.privacyMode,
+                            backgroundLocked = current.backgroundLocked,
+                            previewGenAtStart = genAtStart,
+                            previewGen = previewGen,
+                        )
+                    ) {
+                        _state.update { it.copy(notice = errorText("Dokument öffnen", e)) }
+                    }
+                }
+                return@launch
+            }
+            if (stored == null) {
+                _state.update { it.copy(notice = "Dieses Dokument hat keine gespeicherte Datei.") }
+                return@launch
+            }
+            // Ein blockierendes writeBytes endet auch nach Abbruch: erst nach dem Schreiben prüfen,
+            // ob der Tresor noch offen und entsperrt, nicht im Datenschutzmodus und seit dem Start
+            // nicht bereinigt wurde. Sonst die Datei wieder löschen, statt sie als Vorschau liegen
+            // zu lassen.
+            val accepted = synchronized(recipientLock) {
+                val current = _state.value
+                if (
+                    !previewWriteAccepted(
+                        cleared = cleared,
+                        ownVaultMatches = ownVault === vault,
+                        ownVaultOpen = current.vaultState == VaultState.Own,
+                        privacyMode = current.privacyMode,
+                        backgroundLocked = current.backgroundLocked,
+                        previewGenAtStart = genAtStart,
+                        previewGen = previewGen,
+                    )
+                ) {
+                    false
+                } else {
+                    previewInUse[stored] = System.currentTimeMillis()
+                    rememberPreviewFileLocked(stored)
+                    persistPreviewLeasesLocked()
+                    true
+                }
+            }
+            if (!accepted) {
+                runCatching { stored.delete() }
+                if (_state.value.privacyMode) {
+                    _state.update { it.copy(notice = "Belege werden im Datenschutzmodus nicht geöffnet.") }
+                }
+                return@launch
+            }
+            try {
+                val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", stored)
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, doc.mimeType.ifBlank { "application/octet-stream" })
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                app.startActivity(intent)
+            } catch (e: Exception) {
+                forgetPreviewFile(stored)
+                _state.update { it.copy(notice = "Keine App zum Öffnen dieses Dokuments gefunden.") }
+                return@launch
+            }
+            if (!doc.seen) markDocumentsSeen(listOf(doc.id), true)
+        }
+        documentPreviewLoad = job
+        return job
+    }
+
+    /** Merkt eine Vorschau; über [MAX_RETAINED_PREVIEWS] hinaus fliegt die älteste freie Datei. */
+    private fun rememberPreviewFileLocked(file: File) {
+        previewFiles.remove(file)
+        previewFiles.add(file)
+        trimPreviewFilesLocked()
+    }
+
+    /**
+     * Verdichtet [previewFiles] auf [MAX_RETAINED_PREVIEWS], ohne eine Datei zu löschen, die ein
+     * Viewer noch nutzt ([previewInUse]). Sind mehr Dateien in Nutzung, bleiben sie bis zur
+     * Freigabe liegen; die nächste Verdichtung räumt sie dann ab.
+     */
+    private fun trimPreviewFilesLocked() {
+        // Freigaben verfallen auch ohne Hintergrund-/Vordergrundwechsel (etwa in einer
+        // durchgehenden Sitzung). Abgelaufene zuerst lösen, sonst blieben ihre Dateien für immer
+        // als „in Nutzung“ geschützt und überschritten die 8-Dateien-/1-Stunden-Grenze.
+        val now = System.currentTimeMillis()
+        val active = previewLeasesAfterForeground(previewInUse, now)
+        if (active.size != previewInUse.size) {
+            previewInUse.clear()
+            previewInUse.putAll(active)
+            persistPreviewLeasesLocked()
+        }
+        val victims = previewEvictionVictims(previewFiles, previewInUse.keys, MAX_RETAINED_PREVIEWS)
+        for (victim in victims) {
+            previewFiles.remove(victim)
+            runCatching { victim.delete() }
+        }
+    }
+
+    /** Die Vorschau wurde nicht angezeigt: Datei und Merk-Eintrag entfernen. */
+    private fun forgetPreviewFile(file: File) {
+        synchronized(recipientLock) {
+            previewFiles.remove(file)
+            previewInUse.remove(file)
+            runCatching { file.delete() }
+            persistPreviewLeasesLocked()
+        }
+    }
+
+    /**
+     * Löscht alle entschlüsselten Vorschauen (Sperren, Tresorwechsel, Demo, onCleared) samt Resten
+     * eines früheren Laufs im Cache-Ordner. Nur unter [recipientLock] aufrufen.
+     */
+    private fun clearPreviewFilesLocked() {
+        ++previewGen
+        val tracked = previewFiles.toList()
+        previewFiles.clear()
+        previewInUse.clear()
+        attachedCacheDir?.let { runCatching { File(it, PREVIEW_LEASE_FILE).delete() } }
+        tracked.forEach { runCatching { it.delete() } }
+        // Ohne je geöffnete Vorschau ist [previewDir] nach einem Prozessneustart noch leer; der
+        // zuletzt gemeldete `cacheDir` nennt denselben Ordner trotzdem.
+        val dir = previewDir ?: attachedCacheDir?.let { File(it, "documents") }
+        dir?.listFiles()?.forEach { runCatching { it.delete() } }
+        clearStagedImportFilesLocked()
+    }
+
+    /**
+     * Löscht zwischengespeicherte SAF-Belegimporte (`beleg-*.import`) im Cache-Wurzelordner.
+     * Sie enthalten den Klartext eines gewählten Belegs und dürfen wie Vorschauen beim Sperren,
+     * Datenschutzmodus, Demo oder Prozessstart nicht liegen bleiben. Nur unter [recipientLock].
+     */
+    private fun clearStagedImportFilesLocked() {
+        val cacheDir = attachedCacheDir ?: previewDir?.parentFile ?: return
+        cacheDir.listFiles()?.forEach { file ->
+            if (
+                file.isFile &&
+                file.name.startsWith(STAGED_IMPORT_PREFIX) &&
+                file.name.endsWith(STAGED_IMPORT_SUFFIX)
+            ) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
+    /**
+     * Löscht entschlüsselte Vorschauen gelöschter Dokumente samt Freigaben, ohne Vorschauen
+     * anderer Dokumente zu beschädigen. Dateinamen beginnen mit `"<docId>-"` (auch Altnamen ohne
+     * UUID). Nur unter [recipientLock] aufrufen.
+     */
+    private fun clearPreviewFilesForDocumentsLocked(docIds: Set<Long>) {
+        if (docIds.isEmpty()) return
+        ++previewGen
+        val prefixes = docIds.map { "$it-" }
+        fun belongs(file: File): Boolean = prefixes.any { file.name.startsWith(it) }
+        val removedTracked = previewFiles.filter { belongs(it) }
+        previewFiles.removeAll { belongs(it) }
+        removedTracked.forEach { runCatching { it.delete() } }
+        val removedInUse = previewInUse.keys.filter { belongs(it) }
+        removedInUse.forEach { previewInUse.remove(it) }
+        if (removedInUse.isNotEmpty()) persistPreviewLeasesLocked()
+        val dir = previewDir ?: attachedCacheDir?.let { File(it, "documents") }
+        dir?.listFiles()?.forEach { file ->
+            if (belongs(file)) runCatching { file.delete() }
+        }
+    }
+
+    /**
+     * Merkt den Cache-Ordner der App, damit Reste eines früheren Prozesses auch ohne vorherige
+     * Vorschau beim Sperren oder Start entfernt werden. Ist bereits ein eigener Tresor offen,
+     * bleibt der Cache unangetastet (dort können entschlüsselte Vorschauen liegen).
+     */
+    fun attachCacheDir(cacheDir: File) {
+        synchronized(recipientLock) {
+            attachedCacheDir = cacheDir
+            if (previewDir == null) previewDir = File(cacheDir, "documents")
+            val state = _state.value
+            if (state.vaultState != VaultState.Own) {
+                // Nach einem Prozessneustart im Sperrzustand dürfen keine entschlüsselten
+                // Vorschauen liegen bleiben — auch nicht mit Freigabe eines früheren Viewers,
+                // dessen Prozess mit dem Neustart bereits tot ist.
+                clearPreviewFilesLocked()
+            } else {
+                // Freigaben eines früheren Prozesses überleben den Neustart: nur so bleibt eine
+                // Datei, die ein danach gestarteter Viewer noch liest, vor der Bereinigung geschützt.
+                restorePreviewLeasesLocked(cacheDir)
+            }
+        }
+    }
+
+    /** Schreibt die aktiven Freigaben (nur Dateiname und Zeitpunkt) für den nächsten Prozess. */
+    private fun persistPreviewLeasesLocked() {
+        val cacheDir = attachedCacheDir ?: return
+        val sidecar = File(cacheDir, PREVIEW_LEASE_FILE)
+        if (previewInUse.isEmpty()) {
+            runCatching { sidecar.delete() }
+            return
+        }
+        val text = previewInUse.entries.joinToString("\n") { (file, at) -> "${file.name}\t$at" }
+        val tmp = File(cacheDir, "$PREVIEW_LEASE_FILE.tmp")
+        runCatching {
+            tmp.writeText(text)
+            if (!tmp.renameTo(sidecar)) {
+                tmp.delete()
+                sidecar.writeText(text)
+            }
+        }
+    }
+
+    /**
+     * Liest die Freigaben eines früheren Prozesses. Abgelaufene oder nicht mehr vorhandene Dateien
+     * werden verworfen; aktive rücken wieder in [previewFiles] ein, damit sie nach Ablauf der Frist
+     * bei der nächsten Verdichtung gelöscht werden können.
+     */
+    private fun restorePreviewLeasesLocked(cacheDir: File) {
+        val dir = previewDir ?: File(cacheDir, "documents").also { previewDir = it }
+        val sidecar = File(cacheDir, PREVIEW_LEASE_FILE)
+        val raw = runCatching { sidecar.readText() }.getOrNull() ?: return
+        val now = System.currentTimeMillis()
+        val restored = decodePreviewLeases(raw)
+            .mapNotNull { (name, sharedAt) ->
+                val file = File(dir, name)
+                if (
+                    file.name == name && file.isFile &&
+                    previewLeaseActive(sharedAt, now, PREVIEW_LEASE_TTL_MS)
+                ) {
+                    file to sharedAt
+                } else {
+                    null
+                }
+            }
+            .sortedBy { it.second }
+        for ((file, sharedAt) in restored) {
+            previewInUse[file] = sharedAt
+            previewFiles.add(file)
+        }
+        if (restored.isEmpty()) runCatching { sidecar.delete() } else persistPreviewLeasesLocked()
     }
 
     /**
@@ -2163,6 +3323,10 @@ class AppViewModel(
                     },
                 )
             },
+            // Ein späterer Setter kann scheitern, nachdem ein früherer schon geschrieben hat;
+            // dann muss der neu gelesene Kernstand den alten Snapshot ersetzen (wie bei
+            // saveAccountDetails).
+            reloadOnFailedWrite = true,
         ) { v ->
             val id = coreId(account.id)
             basic.name?.let { v.renameAccount(id, it) }
@@ -2365,14 +3529,256 @@ class AppViewModel(
 
     private var activeTransfer: TransferRun? = null
 
+    /** True while the open run belongs to `beginStandingOrder` (same TAN rail, other wording). */
+    private var activeTransferIsStanding = false
+
     /**
      * Counts up on every start, on a lock and on teardown. A late answer of an older run therefore
      * finds no open run and writes nothing into the fresh state (#2311 review).
      */
     private var transferGeneration = 0
 
+    /** Counts up on every template read/write and vault change; older template answers are dropped. */
+    private var templateGeneration = 0
+
     /** Der laufende Überweisungslauf; die Tests warten darauf wie auf [lastWrite]. */
     var lastTransfer: Job? = null
+
+    /** Der letzte Vorlagen-Lesevorgang; Tests warten darauf wie auf [lastWrite]. */
+    var lastTemplates: Job? = null
+
+    /**
+     * Loads the saved transfer templates (`Vault::list_transfer_templates`) for the open form.
+     * Results from an older generation or a replaced/locked vault are dropped; the list belongs
+     * to the vault that was asked, never to the next one.
+     */
+    fun loadTransferTemplates() {
+        val vault = ownVault
+        val generation = ++templateGeneration
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update { it.copy(transferTemplates = emptyList()) }
+            return
+        }
+        lastTemplates = viewModelScope.launch {
+            // The read shares the write lock: a template write committed on IO must not be
+            // overtaken by a list that was read just before it and lands afterwards.
+            val outcome = writeLock.withLock {
+                // Waiting behind another core write can span a lock or vault replacement. Do not
+                // touch the old handle or let a stale read through (mirrors templateWrite).
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                    return@withLock Result.success(emptyList<TransferTemplate>())
+                }
+                try {
+                    Result.success(withContext(Dispatchers.IO) { vault.listTransferTemplates() })
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            if (generation != templateGeneration || cleared || ownVault !== vault ||
+                _state.value.vaultState != VaultState.Own
+            ) {
+                return@launch
+            }
+            outcome.fold(
+                onSuccess = { rows -> _state.update { it.copy(transferTemplates = rows) } },
+                onFailure = { e -> _state.update { it.copy(error = errorText("Vorlagen lesen", e)) } },
+            )
+        }
+    }
+
+    /**
+     * Saves a template (`Vault::save_transfer_template`) and reloads the list from the vault.
+     * Uses [lastWrite] and [writeLock] like every other core write, and refuses to write while
+     * privacy mode hides the data — the core's message is shown on failure.
+     */
+    fun saveTransferTemplate(template: TransferTemplate) {
+        if (_state.value.privacyMode) {
+            _state.update { it.copy(error = "Im Datenschutzmodus lassen sich keine Vorlagen speichern.") }
+            return
+        }
+        templateWrite("Vorlage speichern") { v -> v.saveTransferTemplate(template) }
+    }
+
+    /** Deletes a template (`Vault::delete_transfer_template`) and reloads the list. */
+    fun deleteTransferTemplate(id: Long) {
+        if (_state.value.privacyMode) {
+            _state.update { it.copy(error = "Im Datenschutzmodus lassen sich keine Vorlagen löschen.") }
+            return
+        }
+        templateWrite("Vorlage löschen") { v -> v.deleteTransferTemplate(id) }
+    }
+
+    /**
+     * One template write plus list reload under [writeLock]. The vault-identity and generation
+     * checks after the IO work mirror [runWrite]: a lock or vault switch drops the result.
+     */
+    private fun templateWrite(
+        what: String,
+        write: (OwnVault) -> Unit,
+    ) {
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update { it.copy(error = "Überweisungsvorlagen gibt es nur im eigenen Tresor.") }
+            return
+        }
+        val generation = ++templateGeneration
+        lastWrite = viewModelScope.launch {
+            writeLock.withLock {
+                // The write may have waited behind another core write while the vault was locked
+                // or replaced. It must not paint into the current state or touch the old handle;
+                // returning before setting `saving` also keeps that flag from sticking when the
+                // identity check later skips the finally reset.
+                if (cleared || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                    return@withLock
+                }
+                // Privacy mode may have been switched on while this write waited behind another
+                // core write; template writes must stay blocked in masked mode.
+                if (_state.value.privacyMode) {
+                    _state.update { it.copy(error = "Im Datenschutzmodus lassen sich keine Vorlagen ändern.") }
+                    return@withLock
+                }
+                // A retry must not keep showing the previous attempt's failure: clear the stale
+                // error as the write starts (mirrors the transfer state reset), so a successful
+                // save cannot still read as failed in the sheet or templates dialog.
+                _state.update { it.copy(saving = true, error = null) }
+                try {
+                    // Write and reload are separate steps (mirrors runWrite): once the core has
+                    // committed, a failed reload must not read as a failed save/delete, and a retry
+                    // of the write would duplicate the template.
+                    var committed = false
+                    val outcome: Result<List<TransferTemplate>> = withContext(Dispatchers.IO) {
+                        try {
+                            write(vault)
+                            committed = true
+                            Result.success(vault.listTransferTemplates())
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Result.failure(e)
+                        }
+                    }
+                    if (generation == templateGeneration && !cleared && ownVault === vault &&
+                        _state.value.vaultState == VaultState.Own
+                    ) {
+                        outcome.fold(
+                            onSuccess = { rows -> _state.update { it.copy(transferTemplates = rows) } },
+                            onFailure = { e ->
+                                if (committed) {
+                                    _state.update { it.copy(error = staleText(what, e)) }
+                                    loadTransferTemplates()
+                                } else {
+                                    _state.update { it.copy(error = errorText(what, e)) }
+                                }
+                            },
+                        )
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (generation == templateGeneration && !cleared && ownVault === vault &&
+                        _state.value.vaultState == VaultState.Own
+                    ) {
+                        _state.update { it.copy(error = errorText(what, e)) }
+                    }
+                } finally {
+                    if (!cleared) _state.update { it.copy(saving = false) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Starts a standing order (`Vault::begin_standing_order`). It runs through the same TAN rail
+     * as [startTransfer]; only the success/cancel/unknown wording differs. The vault must be open
+     * (no demo bank), and the core validates the order (FinTS only, date, rhythm, IBAN).
+     */
+    fun startStandingOrder(draft: StandingOrderDraft, pin: String = "") {
+        if (_state.value.privacyMode) {
+            _state.update { it.copy(error = "Im Datenschutzmodus lassen sich keine Daueraufträge anlegen.") }
+            return
+        }
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update { it.copy(error = "Daueraufträge lassen sich nur im eigenen Tresor anlegen.") }
+            return
+        }
+        if (_state.value.transferBusy || activeTransfer != null) {
+            _state.update { it.copy(error = "Es läuft bereits eine Überweisung.") }
+            return
+        }
+        val accountId = draft.accountId.toLongOrNull()
+        if (accountId == null) {
+            _state.update { it.copy(error = "Dieser Dauerauftrag braucht ein Konto aus dem Tresor.") }
+            return
+        }
+        val bic = draft.bic.trim().uppercase(java.util.Locale.ROOT).ifEmpty { null }
+        val request = StandingOrderRequest(
+            accountId = accountId,
+            action = StandingOrderAction.CREATE,
+            orderRowId = null,
+            recipientName = draft.recipient.trim(),
+            recipientIban = draft.iban.filter { !it.isWhitespace() }.uppercase(java.util.Locale.ROOT),
+            recipientBic = bic,
+            amountCents = draft.amountCents,
+            purpose = draft.purpose.trim(),
+            firstDate = draft.firstDate.toString(),
+            lastDate = draft.lastDate?.toString(),
+            timeUnit = draft.unit,
+            interval = draft.interval,
+            execDay = draft.execDay,
+        )
+        _state.update {
+            it.copy(
+                transferBusy = true,
+                error = null,
+                transferDone = null,
+                transferChallenge = null,
+                transferPayee = null,
+                transferInstantDeclined = null,
+                transferUnknown = null,
+                transferSentNotBooked = null,
+                transferIsStanding = true,
+                transferDoneIsStanding = false,
+            )
+        }
+        val generation = ++transferGeneration
+        lastTransfer = viewModelScope.launch {
+            var pendingRun: TransferRun? = null
+            try {
+                if (generation != transferGeneration || cleared || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@launch
+                }
+                val run = withContext(Dispatchers.IO) {
+                    vault.beginStandingOrder(request, pin, demo = false).also { pendingRun = it }
+                }
+                // A slow bank session can outlive an auto-lock or vault replacement: close the
+                // run and drop it before it becomes active or triggers a bank dialogue/TAN for a
+                // vault this app no longer owns.
+                if (generation != transferGeneration || cleared || ownVault !== vault ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    pendingRun = null
+                    runCatching { run.close() }
+                    return@launch
+                }
+                pendingRun = null
+                activeTransfer = run
+                activeTransferIsStanding = true
+                _state.update { it.copy(transferCancelNotice = null) }
+                driveTransfer(run, withContext(Dispatchers.IO) { run.start() }, vault, generation)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // A lock cancels this job while the core may already have created the session.
+                pendingRun?.let { runCatching { it.close() } }
+                throw e
+            } catch (e: Exception) {
+                if (generation == transferGeneration) failTransfer(e)
+            }
+        }
+    }
 
     /**
      * Starts a transfer. Without a vault (demo) the booking is only marked locally, as before — the
@@ -2384,7 +3790,12 @@ class AppViewModel(
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             submitTransfer(draft)
             _state.update {
-                it.copy(transferDone = "Demo-Tresor: Überweisung nur vorgemerkt — es wurde nichts gesendet.")
+                it.copy(
+                    transferIsStanding = false,
+                    transferDone = "Demo-Tresor: Überweisung nur vorgemerkt — es wurde nichts gesendet.",
+                    transferDoneSeq = it.transferDoneSeq + 1,
+                    transferDoneIsStanding = false,
+                )
             }
             return
         }
@@ -2416,11 +3827,13 @@ class AppViewModel(
                 transferBusy = true,
                 error = null,
                 transferDone = null,
+                transferDoneIsStanding = false,
                 transferChallenge = null,
                 transferPayee = null,
                 transferInstantDeclined = null,
                 transferUnknown = null,
                 transferSentNotBooked = null,
+                transferIsStanding = false,
             )
         }
         val generation = ++transferGeneration
@@ -2493,6 +3906,7 @@ class AppViewModel(
             try {
                 when (val outcome = withContext(Dispatchers.IO) { run.cancel() }) {
                     is TransferCancel.Cancelled -> {
+                        val standing = activeTransferIsStanding || _state.value.transferIsStanding
                         closeTransfer()
                         _state.update {
                             it.copy(
@@ -2500,7 +3914,14 @@ class AppViewModel(
                                 transferChallenge = null,
                                 transferPayee = null,
                                 transferCancelNotice = null,
-                                transferDone = "Überweisung abgebrochen — es wurde nichts gesendet.",
+                                transferIsStanding = false,
+                                transferDone = if (standing) {
+                                    "Dauerauftrag abgebrochen — es wurde nichts gesendet."
+                                } else {
+                                    "Überweisung abgebrochen — es wurde nichts gesendet."
+                                },
+                                transferDoneSeq = it.transferDoneSeq + 1,
+                                transferDoneIsStanding = standing,
                             )
                         }
                     }
@@ -2526,6 +3947,8 @@ class AppViewModel(
             transferUnknown = null,
             transferSentNotBooked = null,
             transferDone = null,
+            transferDoneIsStanding = false,
+            transferIsStanding = false,
         )
     }
 
@@ -2568,21 +3991,28 @@ class AppViewModel(
                     // Nothing was sent: the draft stays, the form can offer a normal transfer.
                     closeTransfer()
                     _state.update {
-                        it.copy(transferBusy = false, transferChallenge = null, transferInstantDeclined = current.reason)
+                        it.copy(
+                            transferBusy = false,
+                            transferChallenge = null,
+                            transferInstantDeclined = current.reason,
+                            transferIsStanding = false,
+                        )
                     }
                     return
                 }
                 is TransferStep.OutcomeUnknown -> {
+                    val standing = activeTransferIsStanding || _state.value.transferIsStanding
                     closeTransfer()
                     _state.update {
                         it.copy(
                             transferBusy = false,
                             transferChallenge = null,
                             transferUnknown = TransferUnknown(current.reason, current.endToEndId),
+                            transferIsStanding = standing,
                         )
                     }
                     // The core stored a booking marked "Status unklar" unless that write failed too.
-                    if (vault != null) runWrite("Überweisung laden", vault) { }
+                    if (vault != null) runWrite(if (standing) "Dauerauftrag laden" else "Überweisung laden", vault) { }
                     return
                 }
             }
@@ -2602,13 +4032,15 @@ class AppViewModel(
             if (step !is TransferStep.StillWaiting) return step
             if (expiresAt != null && System.currentTimeMillis() > expiresAt) {
                 // Not a success and not a failure of the app: the bank stopped waiting.
-                throw IllegalStateException("Die Freigabe ist abgelaufen. Bitte die Überweisung neu starten.")
+                val what = if (_state.value.transferIsStanding) "den Dauerauftrag" else "die Überweisung"
+                throw IllegalStateException("Die Freigabe ist abgelaufen. Bitte $what neu starten.")
             }
             _state.update { it.copy(transferChallenge = step.challenge) }
         }
     }
 
     private suspend fun finishTransfer(outcome: TransferOutcome, vault: OwnVault?) {
+        val standing = activeTransferIsStanding || _state.value.transferIsStanding
         closeTransfer()
         val booked = outcome.recordError == null
         _state.update {
@@ -2617,31 +4049,45 @@ class AppViewModel(
                 transferChallenge = null,
                 transferPayee = null,
                 transferCancelNotice = null,
+                transferIsStanding = false,
                 // A booked transfer gets the success line; an unbooked one must not look like it.
                 transferDone = when {
                     !booked -> null
+                    standing -> "Dauerauftrag angelegt"
                     outcome.instant -> "Echtzeitüberweisung freigegeben und vorgemerkt"
                     else -> "Überweisung freigegeben und vorgemerkt"
                 },
+                transferDoneSeq = it.transferDoneSeq + (if (booked) 1 else 0),
+                transferDoneIsStanding = standing && booked,
                 // The order went out but storing it failed: no booking exists, and it must not be sent
                 // again — the core says so in `record_error`. Own field, because the reload below
                 // clears `error` (#2311 review).
                 transferSentNotBooked = outcome.recordError?.let { reason -> "Gesendet, aber nicht gebucht: $reason" },
             )
         }
-        if (vault != null) runWrite("Überweisung laden", vault) { }
+        if (vault != null) {
+            runWrite(if (standing) "Dauerauftrag laden" else "Überweisung laden", vault) { }
+        }
     }
 
     private fun failTransfer(e: Throwable) {
+        val standing = activeTransferIsStanding || _state.value.transferIsStanding
         closeTransfer()
         _state.update {
-            it.copy(transferBusy = false, transferChallenge = null, transferPayee = null, error = errorText("Überweisung", e))
+            it.copy(
+                transferBusy = false,
+                transferChallenge = null,
+                transferPayee = null,
+                transferIsStanding = false,
+                error = errorText(if (standing) "Dauerauftrag" else "Überweisung", e),
+            )
         }
     }
 
     private fun closeTransfer() {
         runCatching { activeTransfer?.close() }
         activeTransfer = null
+        activeTransferIsStanding = false
     }
 
     /**
@@ -2765,7 +4211,7 @@ class AppViewModel(
      */
     fun reorderTags(ids: List<String>) {
         if (ids == _state.value.data.tags.map { it.id }) return
-        writeThrough("Tag-Reihenfolge speichern", local = { it }) { v ->
+        writeThrough("Tag-Reihenfolge speichern", local = { it.reorderTagsLocal(ids) }) { v ->
             v.reorderTags(ids.map(::coreId))
         }
     }
@@ -2842,7 +4288,7 @@ class AppViewModel(
         val siblings = _state.value.data.categories.filter { it.parentId == parentId }.map { it.id }
         if (ids.size != siblings.size || ids.toSet() != siblings.toSet()) return
         if (ids == siblings) return
-        writeThrough("Kategorie-Reihenfolge speichern", local = { it }) { v ->
+        writeThrough("Kategorie-Reihenfolge speichern", local = { it.reorderCategoriesLocal(parentId, ids) }) { v ->
             v.reorderCategories(parentId?.let(::coreId), ids.map(::coreId))
         }
     }
@@ -2962,7 +4408,7 @@ class AppViewModel(
     /** 4.3: Konto in eine Gruppe (oder `null` = „Ohne Gruppe“) verschieben, ans Ende. */
     fun moveAccountToGroup(accountId: String, groupUuid: String?) {
         val target = groupUuid?.takeIf { it.isNotEmpty() }
-        writeThrough("Konto verschieben", local = { it }) { v ->
+        writeThrough("Konto verschieben", local = { it.moveAccountToGroupLocal(accountId, target) }) { v ->
             v.moveAccountToGroup(coreId(accountId), target, null)
         }
     }
@@ -2972,7 +4418,7 @@ class AppViewModel(
         val current = _state.value.data.userGroups.filterNot { it.isUngrouped }.map { it.uuid }
         val next = uuids.filter { it.isNotEmpty() }
         if (next == current) return
-        writeThrough("Gruppenreihenfolge speichern", local = { it }) { v ->
+        writeThrough("Gruppenreihenfolge speichern", local = { it.reorderUserGroupsLocal(next) }) { v ->
             v.reorderUserGroups(next)
         }
     }
@@ -2988,7 +4434,7 @@ class AppViewModel(
         }
         val current = group?.accountIds
         if (current != null && accountIds == current) return
-        writeThrough("Kontoreihenfolge speichern", local = { it }) { v ->
+        writeThrough("Kontoreihenfolge speichern", local = { it.reorderAccountsInGroupLocal(target, accountIds) }) { v ->
             v.reorderAccountsInGroup(target, accountIds.map(::coreId))
         }
     }
@@ -3692,6 +5138,10 @@ class AppViewModel(
                         // Eine laufende Händler-Historie gehört zu den alten Daten; der Effekt lädt
                         // sie über `analyticsEpoch` neu, sobald eine Buchung offen ist.
                         ++merchantHistoryGen
+                        // Ein Bank-Abruf kann neue Dokumente/Postfach-Belege schreiben, ohne den
+                        // Snapshot der Dokumentliste zu ändern: laufende Listen-/Abzeichen-Reads
+                        // sofort invalidieren und danach mit dem aktuellen Filter neu lesen.
+                        ++documentsGen
                         _state.update {
                             if (it.vaultState == VaultState.Own) {
                                 // Nach jedem Write ist die Auswertung alt (# CodeRabbit #3189 review):
@@ -3707,6 +5157,7 @@ class AppViewModel(
                         }
                     }
                     pruneSelection()
+                    if (_state.value.vaultState == VaultState.Own) loadDocuments(documentFilter, silent = true)
                     reloadFlowTotals()
                     reloadSplitShownCents()
                     WriteOutcome.Written
@@ -3769,6 +5220,10 @@ class AppViewModel(
 
     /** Öffnet die PIN-Abfrage für einen Zugang. Die PIN geht je Lauf an die Bank, nicht in den Tresor. */
     fun requestSync(connection: BankConnection) {
+        if (activeExportToken != 0) {
+            _state.update { it.copy(error = "Während des Tresor-Exports ist kein Abruf möglich.") }
+            return
+        }
         if (activeSync != null || syncStarting) {
             _state.update { it.copy(error = "Es läuft bereits ein Abruf.") }
             return
@@ -3862,6 +5317,7 @@ class AppViewModel(
      * gemeinsamen SQLCipher-DB blockieren.
      */
     fun autoSyncTick(nowUnix: Long = System.currentTimeMillis() / 1000) {
+        if (activeExportToken != 0) return
         if (autoSyncTickJob?.isActive == true) return
         // Ein laufender Abruf besitzt `lastSync`; der Tick darf ihn nicht überschreiben, sonst
         // träfe ein späteres `cancelSync`/`retireSync` den falschen Job.
@@ -3869,6 +5325,7 @@ class AppViewModel(
         val job = viewModelScope.launch {
             try {
                 val lookup = withContext(Dispatchers.IO) { findDueAutoSyncConnection(nowUnix) }
+                if (activeExportToken != 0) return@launch
                 val due = lookup.connection ?: return@launch
                 // Zwischen IO-Lookup und Start konnte ein Transfer, Dialog, Abruf oder eine
                 // Sperre dazukommen: Blocker vor dem Start erneut prüfen (Review-Befund).
@@ -3919,7 +5376,7 @@ class AppViewModel(
     )
 
     /** Prüft alle Blocker des Zeitplans gegen den aktuellen Zustand; auch nach der IO-Suspension. */
-    private fun autoSyncCanRun(state: AppUiState): Boolean = AutoSync.canRunTick(
+    private fun autoSyncCanRun(state: AppUiState): Boolean = activeExportToken == 0 && AutoSync.canRunTick(
         vaultUnlocked = state.vaultState == VaultState.Own && !state.demoActive,
         backgroundLocked = state.backgroundLocked,
         syncActive = activeSync != null || syncStarting || state.syncBusy,
@@ -3932,6 +5389,7 @@ class AppViewModel(
 
     /** Läuft auf IO; alle Tresoraufrufe hier sind synchron und teilen sich den DB-Mutex. */
     private fun findDueAutoSyncConnection(nowUnix: Long): AutoSyncLookup {
+        if (activeExportToken != 0) return AutoSyncLookup(null)
         val vault = ownVault ?: return AutoSyncLookup(null)
         val state = _state.value
         if (!autoSyncCanRun(state)) return AutoSyncLookup(null)
@@ -3986,6 +5444,10 @@ class AppViewModel(
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             _state.update { it.copy(error = "Ein Abruf braucht einen offenen Tresor.") }
+            return
+        }
+        if (activeExportToken != 0) {
+            _state.update { it.copy(error = "Während des Tresor-Exports ist kein Abruf möglich.") }
             return
         }
         if (activeSync != null || syncStarting) {
@@ -4222,6 +5684,12 @@ class AppViewModel(
 
     /** Gemeinsamer Start: Zugangsprüfung, Aufräumen der Meldungen, Maschine des Kerns fahren. */
     private fun launchSync(connectionId: Long? = null, open: (OwnVault) -> SyncRun) {
+        if (activeExportToken != 0) {
+            _state.update {
+                it.copy(syncPinFor = null, error = "Während des Tresor-Exports ist kein Abruf möglich.")
+            }
+            return
+        }
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             _state.update {
@@ -4663,8 +6131,15 @@ class AppViewModel(
         outcome: CoreSyncLogOutcome, message: String, imported: Int,
     ) {
         if (vault == null || connectionId == null) return
-        withContext(Dispatchers.IO) {
+        val written = withContext(Dispatchers.IO) {
             runCatching { vault.logSync(connectionId, source, outcome, message, imported) }
+        }
+        if (written.isSuccess) {
+            synchronized(recipientLock) {
+                if (ownVault === vault && _state.value.vaultState == VaultState.Own) {
+                    _state.update { it.copy(syncLogRevision = it.syncLogRevision + 1) }
+                }
+            }
         }
     }
 
@@ -4839,9 +6314,11 @@ class AppViewModel(
         // laufender Abruf/Schreibzugriff bleibt über `activeSync`/`saving` sichtbar.
         lastWrite = viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    vault.setSetting("fints.product_id", value)
-                    vault.setFintsProductIdMode("own")
+                writeLock.withLock {
+                    withContext(Dispatchers.IO) {
+                        vault.setSetting("fints.product_id", value)
+                        vault.setFintsProductIdMode("own")
+                    }
                 }
                 // iOS `OwnProductIDField`: das getippte Feld wird geleert — die Nummer wird nie
                 // im Klartext angezeigt, auch nicht nach dem Speichern.
@@ -4902,6 +6379,9 @@ class AppViewModel(
          * the count is what the user reads, and nobody scrolls 10 000 rows in a dialog (#1880).
          */
         const val PREVIEW_LIMIT = 200
+
+        /** Höchstzahl entschlüsselter Beleg-Vorschauen im Cache; ältere werden zuerst gelöscht. */
+        private const val MAX_RETAINED_PREVIEWS = 8
 
         /** Schlüssel der eigenen FinTS-Produkt-ID im Kern (`connectors::fints::product_id::OWN_KEY`). */
         const val FINTS_PRODUCT_ID_KEY = "fints.product_id"
@@ -4997,4 +6477,129 @@ internal fun computeDemoCategorySuggestions(bookings: List<Booking>): Map<String
         )
     }
     return result
+}
+
+
+/** Maximale Länge eines Dateinamen-Segments auf ext4/F2FS/APFS/NTFS in Bytes. */
+private const val MAX_PREVIEW_FILE_NAME_BYTES = 255
+
+internal fun extensionForMime(mimeType: String): String = when {
+    mimeType == "application/pdf" -> "pdf"
+    mimeType == "image/png" -> "png"
+    mimeType == "image/jpeg" || mimeType == "image/jpg" -> "jpg"
+    mimeType == "image/webp" -> "webp"
+    else -> "bin"
+}
+
+/**
+ * Baut den Vorschau-Dateinamen mit Id, laufbezogener UUID und bereinigtem Basenamen. Der
+ * Basename wird so gekürzt, dass der vollständige Name 255 Bytes nicht überschreitet: sonst
+ * scheitert das Anlegen im Cache mit `ENAMETOOLONG`. Alle Bestandteile sind ASCII, daher
+ * entspricht die Zeichenlänge der Byte-Länge. Die UUID bleibt erhalten, damit parallele
+ * Vorschauen sich nicht gegenseitig überschreiben.
+ */
+internal fun previewDocumentFileName(
+    docId: Long,
+    fileName: String,
+    mimeType: String,
+    uuid: String,
+): String {
+    val safeName = fileName.ifBlank { "beleg-$docId" }.replace(Regex("[^A-Za-z0-9._-]"), "_")
+    val extension = safeName.substringAfterLast('.', "").takeIf { it.isNotBlank() }
+        ?: extensionForMime(mimeType)
+    val ext = extension.take(16)
+    val prefix = "$docId-$uuid-"
+    val maxBase = (MAX_PREVIEW_FILE_NAME_BYTES - prefix.length - 1 - ext.length).coerceAtLeast(1)
+    val base = safeName.substringBeforeLast('.').take(maxBase).trimEnd('.').ifEmpty { "beleg" }
+    return "$prefix$base.$ext"
+}
+
+
+/**
+ * Schreibt eine Vorschau und löscht die Zieldatei bei jedem Fehler — auch wenn erst ein Teil
+ * geschrieben wurde. [write] ist injizierbar, damit der Teilschreibfehler im JVM-Test nachgestellt
+ * werden kann.
+ */
+internal fun writePreviewFile(target: File, write: (File) -> Unit) {
+    try {
+        write(target)
+    } catch (e: Throwable) {
+        // Auch ein Fehler nach Teilschreiben lässt keine halbe Datei zurück.
+        runCatching { target.delete() }
+        throw e
+    }
+}
+
+/**
+ * Entscheidet, ob eine während des Schreibens veränderte Sitzung die fertige Vorschau noch
+ * übernehmen darf. Ein Datenschutzwechsel erhöht [previewGen]; auch ein kurzes An- und Ausschalten
+ * verwirft den Lauf dadurch, selbst wenn der Zustand danach wieder passt.
+ */
+internal fun previewWriteAccepted(
+    cleared: Boolean,
+    ownVaultMatches: Boolean,
+    ownVaultOpen: Boolean,
+    privacyMode: Boolean,
+    backgroundLocked: Boolean,
+    previewGenAtStart: Int,
+    previewGen: Int,
+): Boolean =
+    !cleared && ownVaultMatches && ownVaultOpen && !privacyMode && !backgroundLocked &&
+        previewGenAtStart == previewGen
+
+/** Wie lange eine an einen externen Viewer übergebene Vorschau als in Nutzung gilt. */
+internal const val PREVIEW_LEASE_TTL_MS = 60 * 60 * 1000L
+
+/** Datei im App-Cache mit Dateinamen und Zeitpunkt der aktiven Viewer-Freigaben. */
+private const val PREVIEW_LEASE_FILE = ".preview-in-use"
+
+/** Präfix und Endung der zwischengespeicherten SAF-Belegimporte im Cache-Wurzelordner. */
+private const val STAGED_IMPORT_PREFIX = "beleg-"
+private const val STAGED_IMPORT_SUFFIX = ".import"
+
+/** Eine Freigabe bleibt gültig, solange ihr Alter die Frist nicht erreicht (Uhrenrücklauf schützt). */
+internal fun previewLeaseActive(sharedAtMs: Long, nowMs: Long, ttlMs: Long): Boolean =
+    nowMs - sharedAtMs < ttlMs
+
+/**
+ * Freigaben nach der Rückkehr in den Vordergrund: frische bleiben erhalten, weil die Rückkehr
+ * nicht bedeutet, dass der externe Viewer die URI nicht mehr liest; nur abgelaufene fallen weg.
+ */
+internal fun previewLeasesAfterForeground(
+    inUse: Map<File, Long>,
+    nowMs: Long,
+    ttlMs: Long = PREVIEW_LEASE_TTL_MS,
+): Map<File, Long> = inUse.filterValues { previewLeaseActive(it, nowMs, ttlMs) }
+
+/** Liest das Zeilenformat `Dateiname<TAB>Zeitpunkt`; kaputte Zeilen werden verworfen. */
+internal fun decodePreviewLeases(text: String): Map<String, Long> =
+    text.lineSequence().mapNotNull { line ->
+        val tab = line.lastIndexOf('\t')
+        if (tab <= 0) return@mapNotNull null
+        val sharedAt = line.substring(tab + 1).toLongOrNull() ?: return@mapNotNull null
+        val name = line.substring(0, tab)
+        if (name.isBlank()) null else name to sharedAt
+    }.toMap()
+
+/**
+ * Älteste nicht in Nutzung befindliche Vorschauen, die über [maxRetained] hinausgehen.
+ * Eine Datei in [inUse] wird nie als Opfer genannt, auch wenn die Liste dadurch länger bleibt;
+ * nach Freigabe räumt der nächste Aufruf sie ab. Reine Entscheidungshilfe, damit die Regel
+ * ohne Android-Viewer im JVM-Test prüfbar ist.
+ */
+internal fun previewEvictionVictims(
+    files: Collection<File>,
+    inUse: Set<File>,
+    maxRetained: Int,
+): List<File> {
+    var excess = files.size - maxRetained
+    if (excess <= 0) return emptyList()
+    val victims = mutableListOf<File>()
+    for (file in files) {
+        if (excess <= 0) break
+        if (file in inUse) continue
+        victims += file
+        excess--
+    }
+    return victims
 }

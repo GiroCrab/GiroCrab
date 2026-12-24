@@ -654,3 +654,35 @@ fn switching_comdirect_takes_over_two_depots_by_number() {
     assert!(archived_of(&v, "Depot B"));
     assert!(!archived_of(&v, "Depot A"));
 }
+
+/// #1081: the login's sync time says nothing about an account that was switched
+/// off meanwhile, so a connector gets the last stored fetch per account.
+#[test]
+fn a_switched_off_account_keeps_the_day_of_its_last_stored_fetch() {
+    let (_d, v) = open("girocrab-accsel-last-fetch");
+    let kind = ConnectorKind::VolkswagenBank;
+    let conn = login(&v, kind.as_str(), "VW");
+    let both = || fetch(vec![acc("A", "", "111"), acc("B", "", "222")]);
+    store_fetch(&v, kind, conn, both()).unwrap();
+    let day = |n: i64| crate::dates::iso(crate::dates::today() - crate::dates::days(n));
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE bank_balance_observations SET fetched_ms = unixepoch(?1) * 1000",
+            [day(120)],
+        )
+        .unwrap();
+    v.clone()
+        .set_connection_account_choices(conn, vec!["A".into()])
+        .unwrap();
+    store_fetch(&v, kind, conn, both()).unwrap();
+    v.clone()
+        .set_connection_account_choices(conn, vec!["A".into(), "B".into()])
+        .unwrap();
+
+    let sync = v.clone().begin_sync(conn, "pin".into(), true).unwrap();
+    let last = sync.clone_context().unwrap().last_fetch_by_account;
+    assert_eq!(last["B"], day(120));
+    // a UTC day, so up to one off from the local one
+    assert!(last["A"] >= day(1), "{last:?}");
+}
