@@ -257,6 +257,10 @@ func clearPortalSession(_ kind: ConnectorKind) async {
 @MainActor
 @discardableResult
 func removePortalDataStore(_ id: UUID) async -> Bool {
+    // WebKit crashes (SIGSEGV in `removeDataStoreWithIdentifierImpl`) on a class-level
+    // data store call while this process has made no data store yet, as right after an
+    // unlock (#3210): make the default one first.
+    _ = WKWebsiteDataStore.default()
     do {
         try await WKWebsiteDataStore.remove(forIdentifier: id)
         return true
