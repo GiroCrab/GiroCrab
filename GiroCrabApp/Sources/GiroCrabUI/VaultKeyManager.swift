@@ -164,7 +164,9 @@ public final class VaultKeyManager: @unchecked Sendable {
     }
 
     private func writeBiometricsOff(_ off: Bool, key: Data) throws {
-        SecItemDelete(biometricsOffQuery() as CFDictionary)
+        // An item that stays would switch the prompt off again at the next unlock.
+        let removed = SecItemDelete(biometricsOffQuery() as CFDictionary)
+        guard removed == errSecSuccess || removed == errSecItemNotFound else { throw KeyError.keychain(removed) }
         if off {
             var q = biometricsOffQuery()
             q[kSecValueData as String] = Self.biometricsOffValue(for: key)
@@ -238,7 +240,7 @@ public final class VaultKeyManager: @unchecked Sendable {
         #if os(macOS)
         // macOS keeps the key without a biometric flag and asks by itself, so the key
         // can be read first: the item next to it says whether to ask.
-        if var key = try read(context: context) {
+        if var key = try read(context: context, mirroring: false) {
             biometricsOff = readBiometricsOff(key: key)
             if !biometricsOff {
                 do {
@@ -248,6 +250,11 @@ public final class VaultKeyManager: @unchecked Sendable {
                     throw error
                 }
             }
+            // Only now, with the owner's consent: the copy for builds without the entitlement
+            // (nothing happens where the login keychain has the key already).
+            if !syncViaICloudKeychain { mirrorToLoginKeychainIfNeeded(key) }
+            // The preference older versions read: gone, so one of them asks as well.
+            AppDefaults.store.removeObject(forKey: Self.requireBiometricsDefaultsKey)
             lastUnlockCreatedKey = false
             return key
         }
@@ -474,7 +481,8 @@ public final class VaultKeyManager: @unchecked Sendable {
     }
     #endif
 
-    private func read(context: LAContext) throws -> Data? {
+    /// `mirroring`: also copy a key found only in the data-protection keychain to the login one.
+    private func read(context: LAContext, mirroring: Bool = true) throws -> Data? {
         #if os(macOS)
         let order = syncViaICloudKeychain ? [true, false] : [false, true]
         #else
@@ -493,7 +501,7 @@ public final class VaultKeyManager: @unchecked Sendable {
             case errSecSuccess:
                 let data = out as? Data
                 #if os(macOS)
-                if dataProtection, !syncViaICloudKeychain, let data {
+                if mirroring, dataProtection, !syncViaICloudKeychain, let data {
                     mirrorToLoginKeychainIfNeeded(data)
                 }
                 #endif
