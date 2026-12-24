@@ -1618,7 +1618,9 @@ fn take_wealth(
     let (overview, go_on) = match overview {
         Ok(o) => (o, true),
         Err(e) => {
+            // 401: refused again although the token was just refreshed
             let stop = is_rate_limited(&e)
+                || matches!(&e, CoreError::Bank { code, .. } if code == "401")
                 || matches!(
                     e,
                     CoreError::Authentication { .. } | CoreError::Network { .. }
@@ -2915,21 +2917,13 @@ impl BankConnector for ScalableConnector {
             "first_sync={first_sync} full_fetch={}",
             ctx.full_fetch
         ));
-        // Tagesgeld, Festgeld und Wealth vor den Broker-Detail-Pässen abrufen, damit ein
+        // Tagesgeld und Festgeld vor den Broker-Detail-Pässen abrufen, damit ein
         // 429-Ratenlimit bei transactionDetails sie nicht still mitreißt.
         if let Err(e) = self.fetch_overnight(since, &account_id, &mut out).await {
             log(&format!("overnight fetch failed: {e}"));
         }
         if let Err(e) = self.fetch_fixed_term(&account_id, &mut out).await {
             log(&format!("fixed-term fetch failed: {e}"));
-        }
-        if self.fetch_wealth(ctx, &account_id, &mut out).await.is_err() {
-            // without the error text, see `loggable_error`
-            log("wealth fetch incomplete");
-            out.warnings.push(
-                tr("Scalable Capital: Wealth konnte nicht vollständig abgerufen werden – der bisherige Stand bleibt erhalten.")
-                    .into(),
-            );
         }
         // Erst Basisdaten aller Broker-Portfolios abrufen; Detail-Anreicherung folgt
         // in einem separaten Pass, damit ein 429 bei transactionDetails kein späteres
@@ -2946,6 +2940,16 @@ impl BankConnector for ScalableConnector {
             {
                 broker_inputs.push(input);
             }
+        }
+        // Wealth erst nach den Broker-Basisdaten: Ein Ratenlimit bricht dort den ganzen Abruf
+        // ab, bei Wealth und den Details nicht.
+        if self.fetch_wealth(ctx, &account_id, &mut out).await.is_err() {
+            // without the error text, see `loggable_error`
+            log("wealth fetch incomplete");
+            out.warnings.push(
+                tr("Scalable Capital: Wealth konnte nicht vollständig abgerufen werden – der bisherige Stand bleibt erhalten.")
+                    .into(),
+            );
         }
         let mut detail_budget = DETAIL_BATCH;
         let mut detail_run = DetailRun::default();
@@ -3285,6 +3289,7 @@ mod tests {
             (rate_limit_error(), 1),
             (CoreError::Authentication { message: message() }, 1),
             (CoreError::Network { message: message() }, 1),
+            (bank("401"), 1),
             (bank("500"), 2),
             (bank(""), 2),
             (CoreError::Protocol { message: message() }, 2),
