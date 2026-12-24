@@ -374,8 +374,18 @@ pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -
     )?;
     // What else the removed row stored under its id moves to the keeper where it has
     // none; the rest goes with the row, so a later login that gets this id starts
-    // without it. A portal session goes too: after a rename it may belong to another user.
-    let mut moving = vec!["fints.tan_medium.", "fints.tan_function."];
+    // without it. A portal session goes too: after a rename it may belong to another user,
+    // and so may the TAN choice of a row whose login was edited.
+    let renamed: bool = conn.query_row(
+        "SELECT login_ms > 0 FROM bank_connections WHERE id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    let mut moving = if renamed {
+        vec![]
+    } else {
+        vec!["fints.tan_medium.", "fints.tan_function."]
+    };
     let rah = "fints.rah10.private.";
     let has_key =
         |login: i64| Vault::setting_inner(conn, &format!("{rah}{login}")).map(|k| k.is_some());
@@ -2104,6 +2114,36 @@ mod tests {
             .unwrap();
         assert_eq!(left, Vec::<String>::new());
         drop(db);
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// Renaming a login into one that exists folds the two: the TAN medium stored for the
+    /// old login must not become the choice of the kept one.
+    #[test]
+    fn renaming_into_an_existing_login_leaves_the_old_tan_medium_behind() {
+        let p = crate::test_support::thread_temp_path("dedup-renamed.db");
+        let v = Vault::open(p.to_string_lossy().to_string(), vec![4u8; 32]).unwrap();
+        let add = |login: &str| {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO bank_connections(connector, display_name, login_name) VALUES ('fints:52090000', 'VB', ?1)", [login]).unwrap();
+            db.last_insert_rowid()
+        };
+        let (kept, renamed) = (add("max"), add("erika"));
+        v.set_setting(
+            format!("fints.tan_medium.{renamed}"),
+            "Erikas Telefon".into(),
+        )
+        .unwrap();
+        v.update_bank_connection(renamed, "VB".into(), "max".into())
+            .unwrap();
+        let live = v.list_bank_connections().unwrap();
+        assert_eq!(live.len(), 1);
+        for id in [kept, renamed] {
+            assert_eq!(
+                v.get_setting(format!("fints.tan_medium.{id}")).unwrap(),
+                None
+            );
+        }
         let _ = std::fs::remove_file(p);
     }
 
