@@ -444,6 +444,11 @@ pub struct SecurityTransaction {
     pub booking_text: String,
     /// The matching cash booking on a settlement account, when found.
     pub cash_transaction_id: Option<i64>,
+    /// The bank named only what was paid out: `value_cents` is the net amount, gross and
+    /// withheld tax are unknown.
+    #[uniffi(default = false)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub net_only: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]

@@ -130,6 +130,7 @@ pub(crate) fn list(conn: &Connection, account_id: i64) -> CoreResult<Vec<Securit
          ORDER BY booking_date DESC, id DESC",
     )?;
     let rows = q.query_map([account_id], |r| {
+        let booking_text: String = r.get(17)?;
         Ok(SecurityTransaction {
             id: r.get(0)?,
             account_id: r.get(1)?,
@@ -148,7 +149,8 @@ pub(crate) fn list(conn: &Connection, account_id: i64) -> CoreResult<Vec<Securit
             taxes_cents: r.get(14)?,
             accrued_interest_cents: r.get(15)?,
             fx_rate: r.get(16)?,
-            booking_text: r.get(17)?,
+            net_only: booking_text.ends_with(NET_ONLY_SUFFIX),
+            booking_text,
             cash_transaction_id: r.get(18)?,
         })
     })?;

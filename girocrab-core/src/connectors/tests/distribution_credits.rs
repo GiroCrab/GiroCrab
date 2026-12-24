@@ -177,11 +177,13 @@ fn both_wordings_count_for_rest_and_fints_with_security_depot_and_year() {
         );
         assert_eq!(full.booking_date, "2026-01-15");
         assert_eq!(full.booking_text, "Erträgnisgutschrift");
+        assert!(!full.net_only);
         assert_eq!(
             (net.value_cents, net.taxes_cents, net.quantity),
             (98_28, 0, 1100.052)
         );
         assert_eq!(net.booking_text, "Erträgnisgutschrift (netto)");
+        assert!(net.net_only);
         assert!(list.iter().all(|t| t.cash_transaction_id.is_some()));
         // the view's own query: right year, net amount
         let year = |y: &str| {

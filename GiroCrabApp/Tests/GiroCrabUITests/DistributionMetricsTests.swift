@@ -104,11 +104,21 @@ final class DistributionMetricsTests: XCTestCase {
     }
 
     private func dividend(_ id: Int64, _ date: String, isin: String = "DE1", value: Int64, quantity: Double = 10,
-                          price: Int64 = 0, taxes: Int64 = 0, currency: String = "EUR") -> SecurityTransaction {
+                          price: Int64 = 0, taxes: Int64 = 0, currency: String = "EUR", netOnly: Bool = false) -> SecurityTransaction {
         SecurityTransaction(id: id, accountId: 1, externalId: "d\(id)", bookingDate: date, settlementDate: "", isin: isin,
                             wkn: "", name: "Aktie \(isin)", direction: .dividend, quantity: quantity, priceCents: price,
                             currency: currency, valueCents: value, feesCents: 0, taxesCents: taxes, accruedInterestCents: 0,
-                            fxRate: nil, bookingText: "", cashTransactionId: nil)
+                            fxRate: nil, bookingText: "", cashTransactionId: nil, netOnly: netOnly)
+    }
+
+    func testAnAmountKnownOnlyNetIsNotComparedWithAGrossOne() {
+        let list = [
+            dividend(1, "2024-05-07", value: 800, netOnly: true),
+            dividend(2, "2025-05-06", value: 880, netOnly: true),
+            dividend(3, "2026-05-06", value: 1_200, taxes: 200),
+        ]
+        XCTAssertEqual(DistributionPayment.month("2025-05", in: list)[0].changePercent ?? 0, 10, accuracy: 0.001)
+        XCTAssertNil(DistributionPayment.month("2026-05", in: list)[0].changePercent)
     }
 
     func testPaymentsOfAMonthCompareTheAmountPerShareWithTheYearBefore() {

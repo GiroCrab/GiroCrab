@@ -321,8 +321,8 @@ struct DistributionPayment: Identifiable, Equatable {
     static func month(_ month: String, in transactions: [SecurityTransaction]) -> [DistributionPayment] {
         let paid = transactions.filter { $0.direction == .dividend && !$0.bookingDate.isEmpty }
         // one event per security, currency and day: the bookings of one depot add up (regular and special
-        // payment), several depots paid the same per share
-        let events = Dictionary(grouping: paid) { "\(key($0))|\($0.currency)" }.mapValues { list in
+        // payment), several depots paid the same per share; an amount known only net compares with net ones
+        let events = Dictionary(grouping: paid) { "\(key($0))|\($0.currency)|\($0.netOnly)" }.mapValues { list in
             Dictionary(grouping: list, by: \.bookingDate).compactMapValues { day -> Int64? in
                 Dictionary(grouping: day, by: \.accountId).values
                     .compactMap { depot in
@@ -333,7 +333,7 @@ struct DistributionPayment: Identifiable, Equatable {
             }
         }
         return paid.filter { $0.bookingDate.hasPrefix(month + "-") }.map { t in
-            let days = events["\(key(t))|\(t.currency)"] ?? [:]
+            let days = events["\(key(t))|\(t.currency)|\(t.netOnly)"] ?? [:]
             let change: Double? = {
                 guard let now = days[t.bookingDate], let date = DateText.date(t.bookingDate),
                       let target = DistributionData.calendar.date(byAdding: .year, value: -1, to: date) else { return nil }

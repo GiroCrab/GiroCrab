@@ -223,7 +223,17 @@ struct DistributionsView: View {
                     .appFont(.caption, weight: .medium, monospacedDigit: true).foregroundStyle(Theme.text)
             }
             otherCurrencyNote
+            if hasNetOnly {
+                Text("Bei einzelnen Zahlungen nennt die Bank nur den Nettobetrag. Er zählt hier auch als Brutto; die Steuern fehlen.")
+                    .appFont(.caption).foregroundStyle(Theme.secondary)
+            }
         }
+    }
+
+    /// The shown period has a payment whose gross amount and taxes are unknown.
+    private var hasNetOnly: Bool {
+        let prefix = year.map { "\($0)-" } ?? ""
+        return transactions.contains { $0.direction == .dividend && $0.netOnly && $0.bookingDate.hasPrefix(prefix) }
     }
 
     /// "+10,7 % zum Vorjahr" (a closed year) or "+10,7 % zum Vorjahreszeitraum" (the running year up to
@@ -737,8 +747,8 @@ struct DistributionsView: View {
                     Text(DateText.medium(t.bookingDate)).monospacedDigit()
                     Text(t.quantity > 0 ? t.quantity.formatted(.number.precision(.fractionLength(0...4))) : "–").sensitive(.amounts).monospacedDigit()
                     Text(p.perShareCents.map { Money.format($0, currency: t.currency) } ?? "–").sensitive(.amounts).monospacedDigit()
-                    Text(Money.format(t.valueCents, currency: t.currency)).sensitive(.amounts).monospacedDigit()
-                    Text(Money.format(t.taxesCents, currency: t.currency)).sensitive(.amounts).monospacedDigit()
+                    Text(t.netOnly ? "–" : Money.format(t.valueCents, currency: t.currency)).sensitive(.amounts).monospacedDigit()
+                    Text(t.netOnly ? "–" : Money.format(t.taxesCents, currency: t.currency)).sensitive(.amounts).monospacedDigit()
                         .foregroundStyle(Theme.secondary)
                     if payments.contains(where: { $0.transaction.feesCents != 0 }) {
                         Text(Money.format(t.feesCents, currency: t.currency)).sensitive(.amounts).monospacedDigit()
@@ -769,8 +779,10 @@ struct DistributionsView: View {
                 if let share = p.perShareCents {
                     Text("Je Stück \(Money.format(share, currency: t.currency))").sensitive(.amounts)
                 }
-                Text("Brutto \(Money.format(t.valueCents, currency: t.currency))").sensitive(.amounts)
-                Text("Steuern \(Money.format(t.taxesCents, currency: t.currency))").sensitive(.amounts)
+                if !t.netOnly {
+                    Text("Brutto \(Money.format(t.valueCents, currency: t.currency))").sensitive(.amounts)
+                    Text("Steuern \(Money.format(t.taxesCents, currency: t.currency))").sensitive(.amounts)
+                }
                 if t.feesCents != 0 { Text("Gebühren \(Money.format(t.feesCents, currency: t.currency))").sensitive(.amounts) }
                 changeText(p.changePercent)
             }

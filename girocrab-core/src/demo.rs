@@ -2801,7 +2801,7 @@ impl Vault {
                         D::Dividend => (
                             // a fund's name as counterparty would classify the credit as an
                             // investment, not as income
-                            if t.booking_text == "Ausschüttung" {
+                            if t.booking_text.starts_with("Ausschüttung") {
                                 "Musterbank Depot".to_string()
                             } else {
                                 t.name.clone()
@@ -3595,8 +3595,15 @@ mod tests {
                     "{isin} {}",
                     t.booking_date
                 );
-                let gross = (t.quantity * t.price_cents as f64).round() as i64;
-                assert_eq!(t.value_cents, gross, "{isin} {}", t.booking_date);
+                // the fund's older payments are known only net: no amount per share, no tax
+                let net_only = isin == "IE00B3RBWM25" && t.booking_date.as_str() < "2024";
+                assert_eq!(t.net_only, net_only, "{isin} {}", t.booking_date);
+                if net_only {
+                    assert!(t.value_cents > 0 && t.price_cents == 0 && t.taxes_cents == 0);
+                } else {
+                    let gross = (t.quantity * t.price_cents as f64).round() as i64;
+                    assert_eq!(t.value_cents, gross, "{isin} {}", t.booking_date);
+                }
                 assert_eq!(t.currency == "USD", isin.starts_with("US"), "{isin}");
                 assert!(t.booking_date <= crate::dates::iso(today));
             }

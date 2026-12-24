@@ -9312,6 +9312,16 @@
         }
       }
     },
+    "Bei einzelnen Zahlungen nennt die Bank nur den Nettobetrag. Er zählt hier auch als Brutto; die Steuern fehlen." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For some payments the bank states only the net amount. It also counts as gross here; the taxes are missing."
+          }
+        }
+      }
+    },
     "Bei hellen Farben wird die Schrift dunkel." : {
       "extractionState" : "manual",
       "localizations" : {
