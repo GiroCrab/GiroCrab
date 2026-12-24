@@ -453,11 +453,10 @@ fun GiroCrabRoot(
     // The sheet's draft is kept in the holder while the lock hides it. Closing it on purpose
     // (cancel or create) must drop that draft; only the temporary lock keeps it.
     var discardOfflineAccountDraft by remember { mutableStateOf(false) }
-    // The holder key is bound to the own-vault session AND a process-scoped token: rotation keeps
-    // the same key (draft restored), while process death yields a new token even though the
-    // ViewModel's vaultSession restarts at 0 and later reaches the same number again. The session
-    // snapshot itself is deliberately NOT saved, so process death cannot trigger a false switch.
-    var offlineSheetSession by remember { mutableStateOf(state.vaultSession) }
+    // Saveable vault identity of the draft in the holder. Unlike the unsaved vaultSession, it is
+    // the same for the same vault after process death and different for a replacement vault:
+    // rotation and same-vault restore keep the visible draft, a different vault cannot read it.
+    var offlineDraftVaultKey by rememberSaveable { mutableStateOf<String?>(null) }
     // Saveable: a process kill in the background must not lose which dialog was open — the
     // user returns from a password safe into the same flow (#2886 report). The dialog CONTENT
     // state (steps, query) is kept by the holder below, not by the process.
@@ -535,19 +534,20 @@ fun GiroCrabRoot(
     LaunchedEffect(state.vaultState, state.analyticsEpoch) {
         if (state.vaultState == VaultState.Own) vm.loadDocumentBadge()
     }
-    // A new own-vault session must not inherit the previous vault's sheet visibility or draft.
-    // On process death both the ViewModel and this value start fresh at session 0, while the
-    // process-scoped token keeps any restored holder entry from a prior process unreachable.
-    LaunchedEffect(state.vaultSession) {
-        val previous = offlineSheetSession
-        if (previous != state.vaultSession) {
-            offlineAccountStateHolder.removeState(OfflineAccountDraftScope.key(previous))
-            offlineAccountStateHolder.removeState(OfflineAccountDraftScope.key(state.vaultSession))
+    // A vault adoption must not inherit another vault's sheet visibility or draft. On process death
+    // the ViewModel starts at session 0 with no vault key, so the restored holder stays untouched
+    // until unlock: the same vault keeps its draft, a replacement vault drops the old key.
+    LaunchedEffect(state.vaultSession, state.currentVaultKey) {
+        val dropped = OfflineAccountDraftScope.keysToDropOnAdoption(
+            state.vaultSession, state.currentVaultKey, offlineDraftVaultKey,
+        )
+        if (dropped.isNotEmpty()) {
+            dropped.forEach(offlineAccountStateHolder::removeState)
             showNewOfflineAccount = false
             discardOfflineAccountDraft = false
             vm.cancelOfflineAccountCreation()
-            offlineSheetSession = state.vaultSession
         }
+        if (state.vaultSession > 0) offlineDraftVaultKey = state.currentVaultKey
     }
     // Creation completion lives in the ViewModel: after Activity recreation the current
     // composition observes it and closes its restored sheet / drops its saved draft.
@@ -563,7 +563,7 @@ fun GiroCrabRoot(
     // cannot be overwritten by that disposal.
     SideEffect {
         if (discardOfflineAccountDraft) {
-            offlineAccountStateHolder.removeState(OfflineAccountDraftScope.key(state.vaultSession))
+            offlineAccountStateHolder.removeState(OfflineAccountDraftScope.key(state.currentVaultKey))
             discardOfflineAccountDraft = false
         }
     }
@@ -925,7 +925,10 @@ fun GiroCrabRoot(
                             onSync = { vm.startAccountSync(it.id) },
                             onEditAccount = { editingAccount = it },
                             onNewManualBooking = { accountId -> openManualBooking(ManualBookingRequest(accountId)) },
-                            onNewOfflineAccount = { showNewOfflineAccount = true },
+                            onNewOfflineAccount = {
+                                offlineDraftVaultKey = state.currentVaultKey
+                                showNewOfflineAccount = true
+                            },
                             onOpenWealth = {
                                 // Vermögen ist eine tresorweite Seite (wie „Vermögen“ in der iOS-Sidebar):
                                 // der zuletzt gewählte Kontofilter darf die Summen nicht auf ein Konto verzerren.
@@ -1126,9 +1129,9 @@ fun GiroCrabRoot(
             }
         }
         if (showNewOfflineAccount && state.vaultState == VaultState.Own &&
-            offlineSheetSession == state.vaultSession
+            state.currentVaultKey != null && offlineDraftVaultKey == state.currentVaultKey
         ) {
-            val sheetKey = OfflineAccountDraftScope.key(state.vaultSession)
+            val sheetKey = OfflineAccountDraftScope.key(state.currentVaultKey)
             offlineAccountStateHolder.SaveableStateProvider(sheetKey) {
                 OfflineAccountSheet(
                     masked = state.privacyMode,

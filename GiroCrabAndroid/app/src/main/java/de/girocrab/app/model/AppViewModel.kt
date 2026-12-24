@@ -48,8 +48,8 @@ import de.girocrab.app.ui.screens.resolveInitialImportTarget
 import de.girocrab.app.ui.screens.validateFileImportSize
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.MessageDigest
 import java.util.Base64
-import java.util.UUID
 import java.time.LocalDate
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
@@ -345,6 +345,12 @@ data class AppUiState(
     val analyticsLoading: Boolean = false,
     /** Steigt bei jeder Übernahme eines eigenen Tresor-Handles; UI-Drafts werden daran gebunden. */
     val vaultSession: Int = 0,
+    /**
+     * Stable identity of the open own vault, derived from its canonical file path. Unlike
+     * [vaultSession], it is identical after process death for the same vault and different for a
+     * replacement vault, so saved drafts can be scoped to the vault that created them.
+     */
+    val currentVaultKey: String? = null,
     /** Steigt bei Tresorübernahme und nach jedem Bank-Schreibzugriff; der Screen-Effekt lädt neu. */
     val analyticsEpoch: Int = 0,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
@@ -471,20 +477,43 @@ data class AppUiState(
 data class OfflineAccountCreation(val token: Int, val success: Boolean)
 
 /**
- * Process-scoped namespace for saveable offline account sheet drafts. The holder holding the
- * draft is backed by the Activity's saved instance state, so it survives process death, while
- * [AppUiState.vaultSession] restarts at 0 in the new process and can reach the same number again
- * after unlocking a different vault. A token generated once per process keeps the holder key
- * stable across in-process Activity recreation (rotation preserves the visible draft) but makes
- * drafts from a previous process unreachable.
+ * Vault-identity-scoped namespace for saveable offline account sheet drafts. The holder holding
+ * the draft is backed by the Activity's saved instance state, so it survives process death, while
+ * [AppUiState.vaultSession] restarts at 0 and can reach session 1 again after unlocking a
+ * different vault. Keying the draft by the canonical path of the open vault keeps a draft for the
+ * same vault reachable after process death (the user returns to the visible sheet and its draft),
+ * while a replacement vault gets a different key and can never read or submit the old draft.
  */
 object OfflineAccountDraftScope {
-    val processToken: String = UUID.randomUUID().toString()
+    /** Stable per-vault identity derived from its canonical path; unchanged across process death. */
+    fun vaultKey(canonicalVaultPath: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(canonicalVaultPath.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+    }
 
-    fun key(vaultSession: Int): String = keyFor(processToken, vaultSession)
+    /** SaveableStateHolder key for the draft of [vaultKey] (`null` when no own vault is open). */
+    fun key(vaultKey: String?): String = "offline-account-${vaultKey ?: "none"}"
 
-    fun keyFor(processToken: String, vaultSession: Int): String =
-        "offline-account-$processToken-$vaultSession"
+    /**
+     * Holder keys whose saved draft must be dropped when the ViewModel reports [vaultSession]
+     * and [currentVaultKey], given the [savedVaultKey] restored with the Activity state.
+     *
+     * `vaultSession == 0` is the cold start before any vault was adopted in this process: the
+     * restored holder must stay untouched until unlock reveals whether the same vault or a
+     * replacement came back. Once a vault is adopted, a different key means a vault switch
+     * (in-process or after process death): both the old and any colliding new key are dropped.
+     * The same key means the same vault was restored or re-adopted, so its draft stays.
+     */
+    fun keysToDropOnAdoption(
+        vaultSession: Int,
+        currentVaultKey: String?,
+        savedVaultKey: String?,
+    ): List<String> = when {
+        vaultSession == 0 -> emptyList()
+        currentVaultKey == savedVaultKey -> emptyList()
+        else -> listOfNotNull(savedVaultKey, currentVaultKey).distinct().map(::key)
+    }
 }
 
 data class BackupUiState(
@@ -917,11 +946,15 @@ class AppViewModel(
             // survive — only a successful prompt clears it.
             val locked = pendingBackgroundLock
             pendingBackgroundLock = false
+            // Eine stabile Tresor-Kennung aus dem kanonischen Pfad überlebt den Prozessneustart
+            // und unterscheidet einen Ersatz-Tresor vom wiederhergestellten eigenen Tresor.
+            val vaultKey = vault?.let(::activeVaultPath)?.let(OfflineAccountDraftScope::vaultKey)
             _state.update {
                 it.copy(
                     vaultState = VaultState.Own, vaultMayHoldRealData = true, loading = false,
                     data = snapshot, scope = Scope.All, filter = BookingFilter(), search = "", error = null,
                     selectedBookingIds = emptySet(),
+                    currentVaultKey = vaultKey,
                     // Ein anderer Tresor-Handle beginnt mit leerem Belegzustand; entschlüsselte
                     // Metadaten des vorherigen Tresors dürfen nicht stehen bleiben (#3669 review).
                     documents = if (sameHandle) it.documents else emptyList(),
@@ -1324,6 +1357,7 @@ class AppViewModel(
                 if (discard) it.copy(loading = false)
                 else it.copy(
                     vaultState = VaultState.Demo, loading = false, data = demo,
+                    currentVaultKey = null,
                     // Bankzugänge gehören zum eigenen Tresor (#1431), nicht in die Demo.
                     bankConnections = emptyList(), tanChoice = null, syncSchedule = null,
                     // 4.5b: Offline-Konten gehören zum eigenen Tresor, nicht in die Demo.
