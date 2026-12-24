@@ -248,13 +248,15 @@ fn reconcile(conn: &Connection, mut pair: Pair, collision: bool) -> CoreResult<(
     )?;
     if may_write {
         // A note-only link can still carry a category supplied by an offline peer.
+        // Rules can advance category_ms. Compare only the user's original clear
+        // timestamp with the pair so a later manual assignment still wins.
         let source: Option<(Option<String>, i64)> = conn.query_row(
-            "SELECT CASE WHEN h.category_source='manual' THEN c.uuid END,h.category_ms
+            "SELECT c.uuid, CASE WHEN h.category_source='manual' THEN h.category_ms
+                                 ELSE h.advanzia_category_clear_ms END
              FROM transactions h
-             LEFT JOIN categories c ON c.id=h.category_id AND c.deleted_ms IS NULL
-             WHERE h.id=?1 AND ((h.category_source='manual' AND c.uuid IS NOT NULL)
-                   OR (h.category_source IN ('none','rule')
-                       AND h.advanzia_category_clear_ms>0 AND h.advanzia_category_clear_ms=h.category_ms))
+             LEFT JOIN categories c ON h.category_source='manual' AND c.id=h.category_id AND c.deleted_ms IS NULL
+             WHERE h.id=?1 AND (c.uuid IS NOT NULL
+                   OR (h.category_source IN ('none','rule') AND h.advanzia_category_clear_ms>0))
                 AND (h.deleted_ms IS NULL OR (h.advanzia_hold_ms<0 AND h.deleted_ms=-h.advanzia_hold_ms))",
             [pair.hold], |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional()?;

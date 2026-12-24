@@ -119,11 +119,18 @@ gelöschte Vormerkung bleibt gelöscht. Bereits vorhandene Löschmarkierungen oh
 Herkunftsangabe bleiben ebenfalls erhalten. Der gemeldete Kartensaldo bleibt in
 allen diesen Fällen maßgeblich.
 
-Endgültige Buchungen werden anhand ihrer Bankreferenz importiert. Bei der
-ersten passenden Buchung übernimmt GiroCrab die manuelle Kategorie und Notiz
-einer Vormerkung, wenn auf derselben Karte Verwendungszweck, Betrag, Währung
-und Transaktionsdatum übereinstimmen und das Paar eindeutig ist. Beim
-Verwendungszweck wird die Groß- und Kleinschreibung für A bis Z ignoriert.
+Endgültige Buchungen werden anhand ihrer Bankreferenz importiert. GiroCrab
+übernimmt die manuelle Kategorie und Notiz einer Vormerkung nur beim
+Erstimport der passenden endgültigen Buchung. War die Buchung schon vor der
+Vormerkung vorhanden, musst du die Angaben selbst übertragen.
+
+Auf derselben Karte müssen Verwendungszweck, Betrag, Währung und
+Transaktionsdatum übereinstimmen. Beim Verwendungszweck wird die Groß- und
+Kleinschreibung für A bis Z ignoriert. Das Paar muss unter den bereits
+gespeicherten Umsätzen eindeutig sein. Advanzia bestätigt die Zuordnung
+nicht durch eine gemeinsame Referenz. Trifft später eine weitere identische
+Zahlung ein, kann sich die ursprüngliche Zuordnung als falsch erweisen.
+
 Die Übernahme kann stattfinden, während die Vormerkung noch als offen gemeldet
 wird. Sobald die Kategorie tatsächlich übernommen wurde, wird sie an der
 Vormerkung entfernt. Ihre Notiz bleibt. Bereits auf der Buchung gesetzte

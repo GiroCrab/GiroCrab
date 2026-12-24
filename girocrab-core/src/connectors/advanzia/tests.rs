@@ -864,6 +864,55 @@ fn apply_hold_rule(v: &Vault, category: i64) {
 }
 
 #[test]
+fn advanzia_sync_preserves_clear_across_rule_revisions() {
+    let (a, id, dir) = setup();
+    sync_matching(&a, id, &[TRANSFER_HOLD]);
+    let hold = rows(&a)[0].0;
+    let original = transfer_category(&a, "Original");
+    let revised = transfer_category(&a, "Revised");
+    a.set_transaction_category(hold, Some(original)).unwrap();
+    let file = dir.join("peer.girocrab").to_string_lossy().into_owned();
+    a.write_snapshot(file.clone()).unwrap();
+    let b = Vault::open(file, vec![7; 32]).unwrap();
+    sync_matching(&b, id, &[TRANSFER_HOLD, TRANSFER_POST]);
+    let posting = rows(&b)[1].0;
+    assert_eq!(transaction_edits(&b, posting).0, Some(original));
+
+    a.set_transaction_category(hold, None).unwrap();
+    apply_hold_rule(&a, original);
+    assert_eq!(transaction_edits(&a, hold).0, Some(original));
+    let mut rule = a
+        .list_rules()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.name == "Test rule")
+        .unwrap();
+    rule.category_id = revised;
+    a.save_rule(rule).unwrap();
+    a.apply_rules(false).unwrap();
+    assert_eq!(transaction_edits(&a, hold).0, Some(revised));
+
+    b.merge_other_vault(a.file_path(), vec![7; 32]).unwrap();
+    a.merge_other_vault(b.file_path(), vec![7; 32]).unwrap();
+    for replica in [&a, &b] {
+        assert_eq!(transaction_edits(replica, posting).0, None);
+        assert_eq!(transaction_edits(replica, hold).0, Some(revised));
+        let stamps: (i64, i64) = replica
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT m.category_ms, h.advanzia_category_clear_ms
+             FROM advanzia_hold_matches m JOIN transactions h ON h.id=m.hold_id
+             WHERE h.id=?1 AND h.category_ms>h.advanzia_category_clear_ms",
+                [hold],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stamps.0, stamps.1);
+    }
+}
+
+#[test]
 fn advanzia_sync_distinguishes_explicit_hold_clears_from_other_empty_categories() {
     for (explicit, direct, refill) in [
         (true, false, false),
