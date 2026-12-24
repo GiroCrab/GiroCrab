@@ -124,24 +124,13 @@ struct ExternalAccessSettings: View {
         SecretClipboard.actionsBlocked(privacyEnabled: privacyMode, isUnlocked: model.isUnlocked)
     }
 
-    /// The MCP client entry. When it carries the access key (`hasSecret`), it is
-    /// marked sensitive so privacy mode hides it like the key itself.
-    @ViewBuilder private func configText(_ config: String, hasSecret: Bool) -> some View {
-        let base = Text(config)
-            .appFont(.caption, design: .monospaced)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        if hasSecret { base.sensitive() } else { base }
-    }
-
     private var tokenSection: some View {
         Section {
             if let newToken = model.localApiNewToken {
                 LabeledContent("Neuer Schlüssel") {
                     HStack {
-                        Text(newToken).appFont(.caption, design: .monospaced).textSelection(.enabled)
+                        SecretText(text: newToken).appFont(.caption, design: .monospaced)
                             .lineLimit(1).truncationMode(.middle)
-                            .sensitive() // the access key in clear text
                         Button("Kopieren", systemImage: "doc.on.doc") {
                             SecretClipboard.copy(newToken, privacyEnabled: privacyMode, isUnlocked: model.isUnlocked)
                         }
@@ -207,7 +196,9 @@ struct ExternalAccessSettings: View {
                 }
                 let token = model.localApiNewToken
                 let config = AppModel.localApiClientConfig(helper: helper, token: token)
-                configText(config, hasSecret: token != nil)
+                SecretText(text: config, hasSecret: token != nil)
+                    .appFont(.caption, design: .monospaced)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if token == nil {
                     Text("Den Schlüssel sehen Sie nur direkt nach dem Erzeugen: Ersetzen Sie „gcapi_…“ durch Ihren Schlüssel, oder erzeugen Sie einen neuen, dann steht er bereits im Eintrag.")
                         .appFont(.callout).foregroundStyle(.secondary)
