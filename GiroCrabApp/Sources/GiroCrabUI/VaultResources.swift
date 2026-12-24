@@ -1,4 +1,5 @@
 import Foundation
+import GiroCrabCore
 
 /// Everything the app persists for one vault (GitHub #241). „App zurücksetzen“
 /// works through this list instead of hard-coded paths, so a later
