@@ -118,6 +118,8 @@ final class PortalSessionStoreTests: XCTestCase {
     /// The shared browser store is the user's own: removing a demo login signs nobody out.
     /// With real data the session goes with the last login of its portal.
     func testTheSharedSessionGoesWithTheLastRealLoginOnly() throws {
+        clearBankingBlock()  // the policy check cannot reach the network in a test run
+        defer { clearBankingBlock() }
         let vault = try XCTUnwrap(model.vault)
         let first = try vault.addBankConnection(connector: .schwaebischHall, displayName: "", loginName: "eins")
         let second = try vault.addBankConnection(connector: .schwaebischHall, displayName: "", loginName: "zwei")
