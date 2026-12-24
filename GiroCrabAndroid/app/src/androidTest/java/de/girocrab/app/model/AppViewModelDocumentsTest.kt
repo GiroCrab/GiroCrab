@@ -73,10 +73,6 @@ class AppViewModelDocumentsTest {
         private var stored = VaultSnapshot()
         private var nextId = 100L
 
-        override fun listVaults(): List<de.girocrab.app.security.ManagedVault> = emptyList()
-        override fun createVault(name: String): de.girocrab.app.security.ManagedVault = notWired()
-        override fun deleteVault(id: String) = notWired()
-
         override val accountCount: Int get() = 0
         override val accountNames: List<String> get() = emptyList()
         override fun listVaults(): List<de.girocrab.app.security.ManagedVault> = emptyList()
