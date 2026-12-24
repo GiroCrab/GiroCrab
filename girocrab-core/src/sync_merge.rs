@@ -33,12 +33,14 @@ mod accounts;
 mod bookings;
 mod categories;
 pub(crate) mod connection_ids;
+mod reversal_ids;
 mod rules;
 pub(crate) mod twins;
 
 pub(crate) use accounts::{merge_accounts, merge_connections, merge_kind_owner_amount};
 pub(crate) use bookings::{fold_booking_edits, merge_bookings};
 pub(crate) use categories::{RoleEntry, merge_categories, role_winners};
+pub(crate) use reversal_ids::align_reversal_ids;
 pub(crate) use rules::merge_rules;
 
 /// Fixed namespace for the deterministic (v5) uuids.

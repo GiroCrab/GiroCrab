@@ -7,8 +7,14 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::*;
 
+/// Appended to the reference of the second direction. The control character
+/// keeps the id apart from any reference a bank sends.
+pub(crate) const REVERSAL_IN: &str = "\u{1f}in";
+pub(crate) const REVERSAL_OUT: &str = "\u{1f}out";
+
 /// Gives a booking whose reference already names one of the other direction
-/// (stored, or earlier in this fetch) the id `<reference>#in` or `#out`.
+/// (stored, or earlier in this fetch) the id `<reference>` + [`REVERSAL_IN`] or
+/// [`REVERSAL_OUT`].
 /// Stored rows keep their id, whatever the order or window of a later fetch.
 pub(super) fn separate_reversals(
     tx: &Connection,
@@ -29,7 +35,8 @@ pub(super) fn separate_reversals(
                 .query_row(params![connection_id, t.account_ref, id], |r| r.get(0))
                 .optional()?)
         };
-        let own = format!("{}#{}", t.external_id, if debit { "out" } else { "in" });
+        let suffix = if debit { REVERSAL_OUT } else { REVERSAL_IN };
+        let own = format!("{}{suffix}", t.external_id);
         let other = debit_under(&own)?.is_some() || {
             let plain = debit_under(&t.external_id)?;
             let key = (t.account_ref.clone(), t.external_id.clone());

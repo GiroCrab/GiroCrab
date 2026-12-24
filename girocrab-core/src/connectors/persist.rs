@@ -1212,6 +1212,7 @@ pub(crate) use switch_repair::{
 };
 mod reused_refs;
 mod reversal_refs;
+pub(crate) use reversal_refs::{REVERSAL_IN, REVERSAL_OUT};
 
 /// The row stored under a fetched booking's `(account_id, external_id)`,
 /// soft-deleted ones included: the one read that decides whether the booking

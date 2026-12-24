@@ -48,6 +48,31 @@ fn fetch(v: &Vault, conn: i64, transactions: Vec<RemoteTransaction>) {
     store_fetch(v, ConnectorKind::EnableBanking, conn, data).unwrap();
 }
 
+/// (amount, id, note) of every booking.
+fn rows(v: &Vault) -> Vec<(i64, String, String)> {
+    let db = v.db().unwrap();
+    let mut stmt = db
+        .prepare("SELECT amount_cents, external_id, note FROM transactions ORDER BY amount_cents")
+        .unwrap();
+    let rows = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+fn set_note(v: &Vault, cents: i64, note: &str) {
+    let id: i64 = v
+        .db()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM transactions WHERE amount_cents = ?1",
+            [cents],
+            |r| r.get(0),
+        )
+        .unwrap();
+    v.update_transaction_note(id, note.into()).unwrap();
+}
+
 fn amounts(v: &Vault) -> Vec<i64> {
     let db = v.db().unwrap();
     let mut stmt = db
@@ -73,7 +98,45 @@ fn a_refund_and_its_purchase_stay_two_bookings_in_any_order() {
 fn a_reversal_from_a_later_fetch_is_stored_beside_the_stored_booking() {
     let (v, conn, _dir) = setup();
     fetch(&v, conn, vec![booking("ref-b", -32_500)]);
+    set_note(&v, -32_500, "Kauf");
     fetch(&v, conn, vec![booking("ref-b", 32_500)]);
     fetch(&v, conn, vec![booking("ref-b", 32_500)]);
     assert_eq!(amounts(&v), [-32_500, 32_500]);
+    // the stored booking keeps its id and note
+    assert_eq!(rows(&v)[0], (-32_500, "ref-b".into(), "Kauf".into()));
+}
+
+/// Two devices saw the two directions in opposite order before they synced.
+#[test]
+fn devices_that_first_saw_opposite_directions_converge_on_two_bookings() {
+    for a_merges_first in [true, false] {
+        let (a, conn_a, _da) = setup();
+        let (b, conn_b, _db) = setup();
+        fetch(&a, conn_a, vec![booking("ref-c", -500)]);
+        fetch(&b, conn_b, vec![booking("ref-c", 500)]);
+        set_note(&a, -500, "Kauf");
+        set_note(&b, 500, "Erstattung");
+        fetch(&a, conn_a, vec![booking("ref-c", 500)]);
+        fetch(&b, conn_b, vec![booking("ref-c", -500)]);
+
+        let (first, second) = if a_merges_first { (&a, &b) } else { (&b, &a) };
+        for (into, from) in [(first, second), (second, first)] {
+            into.merge_other_vault(from.file_path(), vec![6u8; 32])
+                .unwrap();
+        }
+
+        for v in [&a, &b] {
+            let got = rows(v);
+            let notes: Vec<_> = got.iter().map(|r| (r.0, r.2.as_str())).collect();
+            assert_eq!(notes, [(-500, "Kauf"), (500, "Erstattung")]);
+        }
+        assert_eq!(rows(&a), rows(&b));
+        // a later fetch finds both again
+        fetch(
+            &a,
+            conn_a,
+            vec![booking("ref-c", 500), booking("ref-c", -500)],
+        );
+        assert_eq!(rows(&a), rows(&b));
+    }
 }
