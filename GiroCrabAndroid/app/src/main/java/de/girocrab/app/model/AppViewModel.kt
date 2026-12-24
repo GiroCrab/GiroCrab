@@ -2762,6 +2762,8 @@ class AppViewModel(
                     synchronized(recipientLock) {
                         merchantLogoCache.clear()
                         invalidateMerchantLogoLocked()
+                        ++depotGen
+                        ++positionHistoryGen
                         _state.update {
                             if (it.vaultState == VaultState.Own) {
                                 it.copy(
@@ -4548,6 +4550,8 @@ class AppViewModel(
                         synchronized(recipientLock) {
                             merchantLogoCache.clear()
                             invalidateMerchantLogoLocked()
+                            ++depotGen
+                            ++positionHistoryGen
                             // The demo may have replaced the screen while the write ran (`showDemo`):
                             // own data must not land under the demo banner.
                             _state.update {
@@ -4596,6 +4600,8 @@ class AppViewModel(
                                     synchronized(recipientLock) {
                                         merchantLogoCache.clear()
                                         invalidateMerchantLogoLocked()
+                                        ++depotGen
+                                        ++positionHistoryGen
                                         _state.update { st ->
                                             if (st.vaultState == VaultState.Own) {
                                                 st.copy(
@@ -7846,6 +7852,9 @@ class AppViewModel(
                         // Eine laufende Händler-Historie gehört zu den alten Daten; der Effekt lädt
                         // sie über `analyticsEpoch` neu, sobald eine Buchung offen ist.
                         ++merchantHistoryGen
+                        // 4.7a: ein laufender Depot-Read/Positionsverlauf gehört zum alten Stand.
+                        ++depotGen
+                        ++positionHistoryGen
                         // Auch dieser volle Snapshot-Reload kann Einstellungen wie die
                         // Online-Logos mitgebracht haben; der Sitzungs-Cache darf die Kernprüfung
                         // nicht umgehen (#1013).

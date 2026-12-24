@@ -205,7 +205,7 @@ private fun PositionsTab(
         if (holdings.isEmpty()) {
             item { Text("Keine Positionen.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        items(holdings.sortedByDescending { it.valueCents }, key = { "holding:${it.key}" }) { h ->
+        itemsIndexed(holdings.sortedByDescending { it.valueCents }, key = { index, h -> "holding:${h.key}:$index" }) { _, h ->
             val positionKey = holdingPositionKey(h.isin, h.name)
             DepotHoldingRow(
                 h, currency, masked,
