@@ -35,8 +35,8 @@ extension AppModel {
         demoDismissedLock = false
         lockPreview = false
         restartAfterReset()
-        toast = [String(localized: "GiroCrab wurde zurückgesetzt"), logProblem]
-            .compactMap { $0 }.joined(separator: "\n")
+        showToast([String(localized: "GiroCrab wurde zurückgesetzt"), logProblem]
+            .compactMap { $0 }.joined(separator: "\n"))
     }
 
     private func restartAfterReset() {

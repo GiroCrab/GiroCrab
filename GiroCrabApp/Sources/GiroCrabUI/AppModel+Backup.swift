@@ -57,10 +57,10 @@ extension AppModel {
         // devices with the next sync; say so instead of syncing silently, but
         // only once that sync has started (it waits for one still running).
         let withLogProblem = { (text: String) in [text, logProblem].compactMap { $0 }.joined(separator: "\n") }
-        toast = withLogProblem(String(localized: "Tresor aus der Sicherung wiederhergestellt"))
+        showToast(withLogProblem(String(localized: "Tresor aus der Sicherung wiederhergestellt")))
         Task {
             await syncRestoredVault { [weak self] in
-                self?.toast = withLogProblem(String(localized: "Tresor aus der Sicherung wiederhergestellt. Der Stand wird mit Ihren anderen Geräten abgeglichen; das Ergebnis sehen Sie unter Einstellungen › Sicherheit › Abgleich zwischen Geräten."))
+                self?.showToast(withLogProblem(String(localized: "Tresor aus der Sicherung wiederhergestellt. Der Stand wird mit Ihren anderen Geräten abgeglichen; das Ergebnis sehen Sie unter Einstellungen › Sicherheit › Abgleich zwischen Geräten.")))
             }
         }
         return true

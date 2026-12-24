@@ -130,6 +130,7 @@ final class AppLogRecordingTests: XCTestCase {
         XCTAssertEqual(AppLog.shared.entries().count, 1)
         let restored = await model.restoreBackup(from: backup, password: "Krabbe am Strand 7")
         XCTAssertTrue(restored, model.toast ?? "")
+        XCTAssertEqual(shownInPrivacyMode(model), model.toast)
         XCTAssertEqual(AppLog.shared.entries().count, 0)
     }
 
@@ -149,5 +150,12 @@ final class AppLogRecordingTests: XCTestCase {
         await model.resetApp(resources: resources { "Protokoll noch da" }, authenticate: false)
         XCTAssertFalse(model.hasOwnVault)
         XCTAssertTrue(model.toast?.contains("Protokoll noch da") ?? false, model.toast ?? "")
+        XCTAssertEqual(shownInPrivacyMode(model), model.toast)
+    }
+
+    /// The notice names nothing personal: privacy mode must not hide the warning in it.
+    @MainActor
+    private func shownInPrivacyMode(_ model: AppModel) -> String? {
+        model.toast.map { ToastText.shown($0, hiding: model.toastHiding, redaction: .personal) }
     }
 }
