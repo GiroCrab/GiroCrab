@@ -225,6 +225,14 @@ data class AppUiState(
     val documentAccountIds: List<Long> = emptyList(),
     /** Konten, die der gewählte Verbindungsfilter zählt (`document_connection_account_ids`). */
     val documentConnectionAccountIds: List<Long> = emptyList(),
+    /**
+     * Verbindung, für die [documentConnectionAccountIds] zuletzt erfolgreich gelesen wurde;
+     * `null`, solange kein erfolgreicher Leselauf für eine Verbindung vorliegt. Schützt die
+     * Konto-Validierung im Screen vor veralteten und fehlgeschlagenen Läufen (#3602 follow-up).
+     */
+    val documentConnectionAccountIdsFor: Long? = null,
+    /** Generation des letzten erfolgreichen Dokumenten-Leselaufs; nur dann wird validiert. */
+    val documentsLoadedGen: Int = 0,
     /** Wahr, solange die Kernabfrage für [flowTotals] läuft — kein dauerhaftes „Lädt …" nach Fehler. */
     val flowTotalsLoading: Boolean = false,
     /**
@@ -1495,7 +1503,9 @@ class AppViewModel(
                     documents = if (own) it.documents else emptyList(),
                     unseenDocuments = if (own) it.unseenDocuments else 0,
                     documentAccountIds = if (own) it.documentAccountIds else emptyList(),
-                    documentConnectionAccountIds = emptyList(),
+                    // `documentConnectionAccountIds` und ihr Verbindungsnachweis bleiben bis zum
+                    // nächsten Erfolg stehen; bei Fehler oder verspäteter Antwort darf der Screen
+                    // nicht mit leeren/veralteten Ids validieren (#3602 follow-up).
                 )
             }
             documentsGen
@@ -1531,6 +1541,8 @@ class AppViewModel(
                                 documentsError = null,
                                 documentAccountIds = read.accountIds,
                                 documentConnectionAccountIds = read.connectionIds,
+                                documentConnectionAccountIdsFor = filter.connectionId,
+                                documentsLoadedGen = gen,
                             )
                         }
                     },

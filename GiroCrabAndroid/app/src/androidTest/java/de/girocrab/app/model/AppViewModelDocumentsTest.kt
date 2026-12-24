@@ -37,7 +37,7 @@ class AppViewModelDocumentsTest {
         private val unseen: Int = 0,
         private val accountIds: List<Long> = emptyList(),
         private val connectionIds: List<Long> = emptyList(),
-        private val failure: Exception? = null,
+        var failure: Exception? = null,
     ) : OwnVault {
         val filterCalls = mutableListOf<DocumentFilter>()
         val markCalls = mutableListOf<Pair<List<Long>, Boolean>>()
@@ -192,6 +192,8 @@ class AppViewModelDocumentsTest {
         assertEquals(4, state.unseenDocuments)
         assertEquals(listOf(7L, 8L), state.documentAccountIds)
         assertEquals(listOf(7L), state.documentConnectionAccountIds)
+        assertEquals(3L, state.documentConnectionAccountIdsFor)
+        assertTrue("der erfolgreiche Lauf hat eine Generation", state.documentsLoadedGen > 0L)
         assertNull(state.documentsError)
         assertEquals(false, state.documentsLoading)
     }
@@ -261,6 +263,31 @@ class AppViewModelDocumentsTest {
             state.documentsError?.contains("Dokumente") == true,
         )
         assertEquals(false, state.documentsLoading)
+    }
+
+    @Test
+    fun aFailedLoadDoesNotAdvanceTheSuccessfulConnectionProof() {
+        val vm = AppViewModel()
+        val vault = RecordingVault(
+            docs = listOf(doc(1, "Beleg")),
+            accountIds = listOf(7L),
+            connectionIds = listOf(7L),
+        )
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        vm.loadDocuments(DocumentFilter(connectionId = 3L))
+        await(vm.documentsLoad)
+        val loaded = vm.state.value
+
+        vault.failure = IllegalStateException("Kern nicht erreichbar")
+        vm.loadDocuments(DocumentFilter(connectionId = 4L))
+        await(vm.documentsLoad)
+        val failed = vm.state.value
+
+        assertEquals(3L, failed.documentConnectionAccountIdsFor)
+        assertEquals(loaded.documentsLoadedGen, failed.documentsLoadedGen)
+        assertEquals(listOf(7L), failed.documentConnectionAccountIds)
+        assertNotNull("der Fehler wird sichtbar gemeldet", failed.documentsError)
+        assertEquals(false, failed.documentsLoading)
     }
 
     @Test

@@ -81,24 +81,32 @@ fun DocumentsScreen(
     }
 
     val visible = filterDocumentsForUi(state.documents, scope, unseenOnly)
+    val connectionAccountsKnown = connectionId == null ||
+        (!state.documentsLoading && state.documentsError == null &&
+            state.documentConnectionAccountIdsFor == connectionId)
     val accounts = remember(
         state.data.accounts, state.documentAccountIds, state.documentConnectionAccountIds,
-        connectionId, state.documentsLoading,
+        connectionId, connectionAccountsKnown,
     ) {
         state.data.accounts.filter { account ->
             val id = account.id.toLongOrNull()
             val hasDocs = state.documentAccountIds.isEmpty() || id in state.documentAccountIds
-            // Bevor der erste Leselauf zur gewählten Verbindung zurückkam, ist die
-            // Verbindungs-Menge noch nicht bekannt; danach schränkt sie die Auswahl ein.
-            val pending = state.documentsLoading && state.documentConnectionAccountIds.isEmpty()
-            val inConnection = connectionId == null || pending || id in state.documentConnectionAccountIds
+            // Bevor der Leselauf zur gewählten Verbindung zurückkam (oder wenn er fehlschlug),
+            // ist die Verbindungs-Menge nicht bekannt; danach schränkt sie die Auswahl ein.
+            val inConnection = connectionId == null || !connectionAccountsKnown ||
+                id in state.documentConnectionAccountIds
             hasDocs && inConnection
         }
     }
     // Ein Konto, das nicht zur neu gewählten Verbindung gehört, darf nicht als Filter stehen
-    // bleiben (iOS `selectDocumentsConnection`); eines aus der connectionId-Menge bleibt erhalten.
-    LaunchedEffect(connectionId, state.documentConnectionAccountIds, state.documentsLoading) {
-        if (connectionId != null && !state.documentsLoading &&
+    // bleiben (iOS `selectDocumentsConnection`). Validiert wird ausschließlich nach einem
+    // erfolgreichen Leselauf für die aktuell gewählte Verbindung: weder eine veraltete Antwort
+    // der vorherigen Verbindung noch ein fehlgeschlagener Lauf darf die Auswahl löschen
+    // (#3602 follow-up).
+    LaunchedEffect(state.documentsLoadedGen, connectionId) {
+        if (connectionId != null && state.documentsLoadedGen > 0 &&
+            !state.documentsLoading && state.documentsError == null &&
+            state.documentConnectionAccountIdsFor == connectionId &&
             accountId != null && accountId !in state.documentConnectionAccountIds
         ) {
             accountId = null
