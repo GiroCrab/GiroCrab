@@ -74,7 +74,7 @@ struct PriceHistorySheet: View {
             await reload()
             // (developer) `--demo-sheet price-import|stored-prices`: the sheets of this one
             if model.options.demoSheetName == "price-import" { importing = true }
-            if model.options.demoSheetName == "stored-prices", model.options.demoSeed, let isin = request.isin {
+            if model.options.demoSheetName == "stored-prices", model.isDemo, let isin = request.isin {
                 _ = try? await model.vaultOffMain { vault in
                     for p in try vault.securityPriceSeries(key: isin).suffix(12) {
                         try vault.setSecurityPrice(isin: isin, date: p.date, priceMicros: p.priceMicros, currency: p.currency)
