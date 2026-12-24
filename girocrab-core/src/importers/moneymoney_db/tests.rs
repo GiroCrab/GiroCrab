@@ -3056,24 +3056,20 @@ fn comdirect_can_be_connected_via_fints() {
     assert_eq!(giro.connection_id, Some(fints.id));
 }
 
-/// #1377: the FinTS endpoint URL MoneyMoney stores in `banks.server` is
-/// taken over to `fints.url.<blz>`. Without this the connection settings
-/// show an empty URL field and the user has to copy it from the DK list by
-/// hand. The server URL wins over GiroCrab's built-in directory entry, so a
-/// bank that moved to a new host keeps the MoneyMoney address.
+/// #1377: the import stores the FinTS endpoint as `fints.url.<blz>`. Without
+/// this the connection settings show an empty URL field and the user has to
+/// copy it from the DK list by hand. For a bank in GiroCrab's directory it is
+/// the directory's address, as for a login added by hand, whatever
+/// `banks.server` holds.
 #[test]
-fn fints_server_url_is_imported_from_moneymoney() {
+fn fints_url_of_a_directory_bank_comes_from_the_directory() {
     // Sparkasse Rosenheim-Bad/Aibling (BLZ 71150000) is in the FinTS directory,
-    // so it maps to `ConnectorKind::FinTsGeneric`. MoneyMoney stores its own
-    // URL which may differ from the bundled directory (bank-side migrations).
-    const MM_URL: &str = "https://banking-by2.s-fints-pt-by.de/fints30";
-    let extra = format!(
-        "INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
-         VALUES (4, 'DE', '71150000', 'max.m', 'max.m', 'GEHEIM-4', 'Sparkasse Rosenheim', '{MM_URL}', 'SYS', 'LS');
+    // so it maps to `ConnectorKind::FinTsGeneric`.
+    let extra = "INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+         VALUES (4, 'DE', '71150000', 'max.m', 'max.m', 'GEHEIM-4', 'Sparkasse Rosenheim', 'https://fints.example.org/fints30', 'SYS', 'LS');
          INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) \
-         VALUES (5, 4, '4713', '71150000', 0, '', 'EUR', 'Sparkassen-Konto', 'Max Mustermann', 0, 0, 5, 0, 1, 'GEHEIM');"
-    );
-    let path = fake_db_with(false, &extra);
+         VALUES (5, 4, '4713', '71150000', 0, '', 'EUR', 'Sparkassen-Konto', 'Max Mustermann', 0, 0, 5, 0, 1, 'GEHEIM');";
+    let path = fake_db_with(false, extra);
     let v = vault();
     let p = v
         .preview_moneymoney_database(path.clone(), PW.into(), None)
@@ -3086,9 +3082,53 @@ fn fints_server_url_is_imported_from_moneymoney() {
         v.get_setting("fints.url.71150000".into())
             .unwrap()
             .as_deref(),
-        Some(MM_URL),
-        "MoneyMoney's banks.server URL must be stored as fints.url.<blz>"
+        crate::connectors::fints_directory::url_for_blz("71150000"),
     );
+}
+
+/// A Postbank bank code the directory does not list: the address comes from
+/// `banks.server`, but only for a login the import creates. The setting is per
+/// bank code, so a login of that bank code that is already set up keeps its
+/// address (here: none yet).
+#[test]
+fn fints_url_from_the_file_only_for_a_new_login() {
+    const BLZ: &str = "80010090";
+    assert!(crate::connectors::fints_directory::url_for_blz(BLZ).is_none());
+    const MM_URL: &str = "https://fints.example.org/fints30";
+    let extra = format!(
+        "INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+         VALUES (4, 'DE', '{BLZ}', 'max.m', 'max.m', 'GEHEIM-4', 'Postbank', '{MM_URL}', 'SYS', 'LS');
+         INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) \
+         VALUES (5, 4, '4713', '{BLZ}', 0, '', 'EUR', 'Postbank-Konto', 'Max Mustermann', 0, 0, 5, 0, 1, 'GEHEIM');"
+    );
+    let url = |v: &Vault| v.get_setting(format!("fints.url.{BLZ}")).unwrap();
+
+    let path = fake_db_with(false, &extra);
+    let v = vault();
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO bank_connections(connector, display_name, login_name, bank_code)
+             VALUES (?1, 'Postbank', 'erika', ?2)",
+            [ConnectorKind::fints_key(BLZ), BLZ.to_string()],
+        )
+        .unwrap();
+    }
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    v.import_moneymoney_database(path, PW.into(), options_from(&p, true))
+        .unwrap();
+    assert_eq!(url(&v), None);
+
+    let path = fake_db_with(false, &extra);
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    v.import_moneymoney_database(path, PW.into(), options_from(&p, true))
+        .unwrap();
+    assert_eq!(url(&v).as_deref(), Some(MM_URL));
 }
 
 /// A bogus or http URL in `banks.server` must not be written through. The
