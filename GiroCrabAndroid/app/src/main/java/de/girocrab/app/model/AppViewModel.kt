@@ -382,7 +382,8 @@ data class AppUiState(
      * Accounts whose collection submission ended with an unknown bank outcome. Their sheet must
      * not fall back to the selected default lines or build/submit again until the user confirms
      * checking the bank; clearing [collectionLines] alone would show [CollectionSheet]'s defaults.
-     * Memory only and cleared by an explicit confirmation, a lock or a vault/demo switch.
+     * Memory only and cleared by an explicit confirmation, a lock or a replacement with a
+     * different vault; a temporary demo visit keeps the markers for the retained vault session.
      */
     val collectionUncertainAccountIds: Set<String> = emptySet(),
 ) {
@@ -477,8 +478,14 @@ class AppViewModel(
     @Volatile private var vaultMgmtGen: Int = 0
     // Same for the built collection file behind the SAF picker: a recreated activity still resolves it.
     private var pendingCollectionExport: DebitFile? = null
-    /** Invalidates a slow SAF export; independent of the collection sheet that started it. */
+    /**
+     * Shared invalidation for slow SAF exports (privacy changes, locking, vault/mode changes).
+     * Starting another export does not bump this, so separate exports do not cancel each other.
+     */
     private var collectionExportGeneration = 0
+    /** Independent per-export tokens; an export stays allowed while its own token is active. */
+    private val activeCollectionExportTokens = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+    private val collectionExportTokenSeq = java.util.concurrent.atomic.AtomicInteger(0)
     private var awaitingRestoreDocument = false
     private var pendingRestoreFile: File? = null
 
@@ -732,7 +739,10 @@ class AppViewModel(
                     collectionOpen = false, collectionAccountId = null, collectionFiles = emptyList(),
                     collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
                     debitProgress = null, batchDraft = null, collectionLines = null,
-                    collectionDraftDue = null, collectionUncertainAccountIds = emptySet(),
+                    collectionDraftDue = null,
+                    // Ein kurzer Demo-Besuch behält die gemerkten Konten desselben Tresors; nur die
+                    // Bestätigung im Online-Banking oder ein anderer Tresor darf sie löschen.
+                    collectionUncertainAccountIds = if (sameHandle) it.collectionUncertainAccountIds else emptySet(),
                 )
             }
             // Die Übernahme leert die KPI-Auswahl; eine Antwort des alten Laufs darf sie danach
@@ -1111,7 +1121,9 @@ class AppViewModel(
                     collectionOpen = false, collectionAccountId = null, collectionFiles = emptyList(),
                     collectionDue = null, creditorId = null, collectionError = null, collectionBusy = false,
                     debitProgress = null, batchDraft = null, collectionLines = null,
-                    collectionDraftDue = null, collectionUncertainAccountIds = emptySet(),
+                    collectionDraftDue = null,
+                    // `collectionUncertainAccountIds` bleibt auch im Demo-Modus erhalten, damit
+                    // showOwnVault() denselben Tresor nicht ohne Bestätigung wieder freigibt.
                 )
             }
             if (!discard) {
@@ -1681,11 +1693,20 @@ class AppViewModel(
         return file
     }
 
-    /** Removes a destination created by the SAF picker; documents providers may expose deletion either way. */
-    private fun deleteCollectionExportDestination(app: Context, target: Uri) {
+    /**
+     * Removes a destination created by the SAF picker; documents providers may expose deletion
+     * either way. Returns whether the destination was actually removed, so the caller can warn
+     * about a possible partial file when cleanup failed.
+     */
+    private fun deleteCollectionExportDestination(app: Context, target: Uri): Boolean {
         val deleted = runCatching { DocumentsContract.deleteDocument(app.contentResolver, target) }.getOrDefault(false)
-        if (!deleted) runCatching { app.contentResolver.delete(target, null, null) }
+        return deleted || runCatching { app.contentResolver.delete(target, null, null) > 0 }.getOrDefault(false)
     }
+
+    /** Names a possible partial file when a failed export could not remove its destination. */
+    private fun collectionExportCleanupWarning(target: Uri, removed: Boolean): String =
+        if (removed) "" else " Die Zieldatei (${target.lastPathSegment ?: "Ziel"}) konnte nicht " +
+            "entfernt werden; es bleibt möglicherweise eine unvollständige Datei zurück."
 
     private class CollectionExportAborted : Exception()
 
@@ -1703,91 +1724,104 @@ class AppViewModel(
         }
         if (vault == null || !startAllowed()) {
             // The file may have left the collection (closed sheet / edit lines) while the picker
-            // was open: do not leave the empty destination behind.
-            deleteCollectionExportDestination(app, target)
-            _state.update { state ->
-                val sameSheet = state.collectionOpen && state.collectionAccountId == exportAccountId
-                state.copy(
-                    collectionError = if (sameSheet) "Die Datei lässt sich nicht exportieren." else state.collectionError,
-                    error = if (sameSheet) state.error else "Die Datei lässt sich nicht exportieren.",
-                )
+            // was open: do not leave the empty destination behind. Provider IPC belongs on IO.
+            return viewModelScope.launch(ioDispatcher) {
+                val removed = deleteCollectionExportDestination(app, target)
+                val message = "Die Datei lässt sich nicht exportieren." +
+                    collectionExportCleanupWarning(target, removed)
+                _state.update { state ->
+                    val sameSheet = state.collectionOpen && state.collectionAccountId == exportAccountId
+                    state.copy(
+                        collectionError = if (sameSheet) message else state.collectionError,
+                        error = if (sameSheet) state.error else message,
+                    )
+                }
             }
-            return null
         }
-        val generation = ++collectionExportGeneration
-        // Validity combines the export's own generation with the vault/privacy guard; the
-        // collection file list still invalidates an export when the sheet leaves that file.
+        val token = collectionExportTokenSeq.incrementAndGet()
+        val invalidationEpoch = collectionExportGeneration
+        activeCollectionExportTokens.add(token)
+        // Validity combines this export's own token with the shared invalidation for privacy
+        // changes, locking and vault changes; starting another export must not cancel this one.
+        // The collection file list still invalidates an export when the sheet leaves that file.
         fun exportAllowed(): Boolean {
             val state = _state.value
-            return !cleared && generation == collectionExportGeneration && ownVault === vault &&
+            return !cleared && activeCollectionExportTokens.contains(token) &&
+                invalidationEpoch == collectionExportGeneration && ownVault === vault &&
                 state.vaultState == VaultState.Own && !state.privacyMode &&
                 exportFile in state.collectionFiles
         }
-        fun reportFailure(message: String) {
+        fun reportFailure(message: String, destinationRemoved: Boolean = true) {
             if (cleared || ownVault !== vault) return
             val state = _state.value
             if (state.vaultState != VaultState.Own) return
+            val text = message + collectionExportCleanupWarning(target, destinationRemoved)
             _state.update {
                 val sameSheet = it.collectionOpen && it.collectionAccountId == exportAccountId
                 it.copy(
-                    collectionError = if (sameSheet) message else it.collectionError,
+                    collectionError = if (sameSheet) text else it.collectionError,
                     // Keep the explanation visible even after the sheet closed or switched to
                     // its lines; the global error survives that transition and is shown as snackbar.
-                    error = message,
+                    error = text,
                     notice = null,
                 )
             }
         }
         return viewModelScope.launch {
             var aborted = false
-            val problem = withContext(ioDispatcher) {
-                try {
-                    // A lock, privacy switch or newer export during a slow SAF provider must stop
-                    // the write itself, not just suppress the success notice afterwards.
-                    if (!exportAllowed()) throw CollectionExportAborted()
-                    app.contentResolver.openOutputStream(target)?.use { output ->
-                        val bytes = exportFile.xml.toByteArray(Charsets.UTF_8)
-                        var offset = 0
-                        while (offset < bytes.size) {
-                            if (!exportAllowed()) throw CollectionExportAborted()
-                            val count = minOf(4096, bytes.size - offset)
-                            output.write(bytes, offset, count)
-                            offset += count
-                        }
+            var destinationRemoved = true
+            try {
+                val problem = withContext(ioDispatcher) {
+                    try {
+                        // A lock, privacy switch or vault change during a slow SAF provider must
+                        // stop the write itself, not just suppress the success notice afterwards.
                         if (!exportAllowed()) throw CollectionExportAborted()
-                    } ?: error("Zieldatei lässt sich nicht öffnen")
-                    null
-                } catch (_: CollectionExportAborted) {
-                    aborted = true
-                    // The destination can hold a truncated file after the last chunk.
-                    deleteCollectionExportDestination(app, target)
-                    null
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    deleteCollectionExportDestination(app, target)
-                    throw e
-                } catch (e: Exception) {
-                    deleteCollectionExportDestination(app, target)
-                    "Datei konnte nicht gespeichert werden (${e.javaClass.simpleName}: ${e.message})."
+                        app.contentResolver.openOutputStream(target)?.use { output ->
+                            val bytes = exportFile.xml.toByteArray(Charsets.UTF_8)
+                            var offset = 0
+                            while (offset < bytes.size) {
+                                if (!exportAllowed()) throw CollectionExportAborted()
+                                val count = minOf(4096, bytes.size - offset)
+                                output.write(bytes, offset, count)
+                                offset += count
+                            }
+                            if (!exportAllowed()) throw CollectionExportAborted()
+                        } ?: error("Zieldatei lässt sich nicht öffnen")
+                        null
+                    } catch (_: CollectionExportAborted) {
+                        aborted = true
+                        // The destination can hold a truncated file after the last chunk.
+                        destinationRemoved = deleteCollectionExportDestination(app, target)
+                        null
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        deleteCollectionExportDestination(app, target)
+                        throw e
+                    } catch (e: Exception) {
+                        destinationRemoved = deleteCollectionExportDestination(app, target)
+                        "Datei konnte nicht gespeichert werden (${e.javaClass.simpleName}: ${e.message})."
+                    }
                 }
-            }
-            if (aborted) {
-                reportFailure("Export unterbrochen — die Datei wurde nicht gespeichert.")
-                return@launch
-            }
-            if (problem != null) {
-                reportFailure(problem)
-                return@launch
-            }
-            // The vault may have been locked, privacy mode enabled or a newer export started
-            // while the document provider was writing; a stale completion must not post into the
-            // fresh state. The complete file is left in place.
-            if (!exportAllowed()) return@launch
-            _state.update { state ->
-                val sameSheet = state.collectionOpen && state.collectionAccountId == exportAccountId
-                state.copy(
-                    collectionError = if (sameSheet) null else state.collectionError,
-                    notice = "Datei gespeichert: ${exportFile.fileName}",
-                )
+                if (aborted) {
+                    reportFailure("Export unterbrochen — die Datei wurde nicht gespeichert.", destinationRemoved)
+                    return@launch
+                }
+                if (problem != null) {
+                    reportFailure(problem, destinationRemoved)
+                    return@launch
+                }
+                // The vault may have been locked or privacy mode enabled while the document
+                // provider was writing; a stale completion must not post into the fresh state.
+                // The complete file is left in place.
+                if (!exportAllowed()) return@launch
+                _state.update { state ->
+                    val sameSheet = state.collectionOpen && state.collectionAccountId == exportAccountId
+                    state.copy(
+                        collectionError = if (sameSheet) null else state.collectionError,
+                        notice = "Datei gespeichert: ${exportFile.fileName}",
+                    )
+                }
+            } finally {
+                activeCollectionExportTokens.remove(token)
             }
         }
     }
@@ -4638,7 +4672,7 @@ class AppViewModel(
             _state.update { it.copy(collectionError = "Im Datenschutzmodus lässt sich der Einzug nicht freigeben.") }
             return
         }
-        synchronized(recipientLock) {
+        val gen = synchronized(recipientLock) {
             if (accountId !in _state.value.collectionUncertainAccountIds) return
             collectionGen++
             builtCollection = null
@@ -4649,7 +4683,11 @@ class AppViewModel(
                     collectionLines = null, collectionDraftDue = null, collectionError = null,
                 )
             }
+            collectionGen
         }
+        // The generation bump discards the creditor-ID read started by `openCollection`; restart it
+        // under the new generation so acknowledging does not leave `creditorId` null.
+        accountId.toLongOrNull()?.let { loadCreditorId(it, gen) }
     }
 
     fun selectCollectionAccount(accountId: String) {

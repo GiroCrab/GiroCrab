@@ -588,10 +588,12 @@ fun PaymentsScreen(
 
     LaunchedEffect(state.transferDoneSeq, state.transferDone, state.transferDoneIsStanding) {
         val done = state.transferDone ?: return@LaunchedEffect
-        // Only the draft whose own run finished is cleared: a completed single transfer must not
-        // discard a retained batch (the ViewModel clears the batch draft for a batch run).
+        // Only the draft whose own run finished is cleared: a completed single transfer (including
+        // the demo's local-only completion) must not discard a retained batch or debit draft.
         if (state.transferDoneIsStanding) retainedStanding = null
-        if (done.startsWith("Überweisung") || done.startsWith("Echtzeitüberweisung")) retained = null
+        if (done.startsWith("Überweisung") || done.startsWith("Echtzeitüberweisung") ||
+            done.startsWith("Demo-Tresor: Überweisung")
+        ) retained = null
     }
 
     Scaffold(
