@@ -260,6 +260,10 @@ public final class VaultKeyManager: @unchecked Sendable {
         }
         #endif
         try await authenticate(context: context, reason: reason)
+        #if os(macOS)
+        // no key found: it is pasted next, without coming through here again
+        AppDefaults.store.removeObject(forKey: Self.requireBiometricsDefaultsKey)
+        #endif
         if let key = try read(context: context) {
             lastUnlockCreatedKey = false
             return key
