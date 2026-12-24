@@ -173,6 +173,8 @@ pub struct EnableBankingConnector {
     client: Option<reqwest::Client>,
     jwt: String,
     expected_state: String,
+    /// Where the open consent is given, to ask again after an input that was no address.
+    consent_url: Option<String>,
     /// Sanitized `/auth` context (matched ASPSP + request), for error messages.
     auth_diag: String,
     st: PsdState,
@@ -839,6 +841,7 @@ impl EnableBankingConnector {
             client: None,
             jwt: String::new(),
             expected_state: String::new(),
+            consent_url: None,
             auth_diag: String::new(),
             st: PsdState::default(),
         }
@@ -854,6 +857,7 @@ impl EnableBankingConnector {
             client: None,
             jwt: String::new(),
             expected_state: String::new(),
+            consent_url: None,
             auth_diag: String::new(),
             st: PsdState::default(),
         }
@@ -1352,6 +1356,27 @@ fn extract_code(input: &str, expected_state: &str) -> CoreResult<String> {
     Ok(input.to_string())
 }
 
+impl EnableBankingConnector {
+    /// The prompt for the consent that is open, with `message` as its text.
+    fn consent_prompt(&self, message: String) -> Challenge {
+        Challenge {
+            kind: ChallengeKind::Redirect,
+            title: if self.card_mode() {
+                tr("Zustimmung beim Kartenherausgeber erteilen")
+            } else {
+                tr("Zustimmung bei der Bank erteilen")
+            }
+            .into(),
+            message,
+            method_name: tr("PSD2-Weiterleitung").into(),
+            redirect_url: self.consent_url.clone(),
+            image: None,
+            expires_in_seconds: Some(900),
+            poll_interval_seconds: 0,
+        }
+    }
+}
+
 #[async_trait]
 impl BankConnector for EnableBankingConnector {
     async fn begin(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
@@ -1484,21 +1509,8 @@ impl BankConnector for EnableBankingConnector {
         let url = v["url"]
             .as_str()
             .ok_or_else(|| CoreError::protocol("no consent URL"))?;
-        Ok(Phase::Challenge(Challenge {
-            kind: ChallengeKind::Redirect,
-            title: if self.card_mode() {
-                tr("Zustimmung beim Kartenherausgeber erteilen")
-            } else {
-                tr("Zustimmung bei der Bank erteilen")
-            }
-            .into(),
-            message: tr("Seite öffnen, anmelden und Zugriff erlauben. Danach die Adresse einfügen, auf die der Browser weitergeleitet wurde.").into(),
-            method_name: tr("PSD2-Weiterleitung").into(),
-            redirect_url: Some(url.to_string()),
-            image: None,
-            expires_in_seconds: Some(900),
-            poll_interval_seconds: 0,
-        }))
+        self.consent_url = Some(url.to_string());
+        Ok(Phase::Challenge(self.consent_prompt(tr("Seite öffnen, anmelden und Zugriff erlauben. Danach die Adresse einfügen, auf die der Browser weitergeleitet wurde.").into())))
     }
 
     async fn respond(
@@ -1511,8 +1523,14 @@ impl BankConnector for EnableBankingConnector {
                 "Bitte die Weiterleitungsadresse einfügen",
             )));
         };
-        let code = extract_code(input.expose(), &self.expected_state)
-            .map_err(|e| with_auth_diag(e, &self.auth_diag))?;
+        let code = match extract_code(input.expose(), &self.expected_state) {
+            // No address (a bare code, nothing): the consent is still good, ask again
+            // instead of ending the login.
+            Err(CoreError::InvalidInput { message }) => {
+                return Ok(Phase::Challenge(self.consent_prompt(message)));
+            }
+            code => code.map_err(|e| with_auth_diag(e, &self.auth_diag))?,
+        };
         let v = self
             .call(
                 reqwest::Method::POST,
@@ -3500,5 +3518,34 @@ mod content_id_tests {
         let t = split_transactions(&[bad, missing, item("2026-11-05", "1.00", "X")], "DE11");
         assert_eq!(t.len(), 1);
         assert_eq!(t[0].amount_cents, -100);
+    }
+}
+
+#[cfg(test)]
+mod consent_prompt_tests {
+    use super::*;
+
+    /// A code instead of the address must not end the login: the consent given in
+    /// the browser is still good, so the prompt comes back with a hint.
+    #[tokio::test]
+    async fn an_input_without_address_asks_again() {
+        let mut c = EnableBankingConnector::for_aspsp("DKB", "DE");
+        c.expected_state = "s1".into();
+        let ctx = ConnectContext::default();
+        for input in [" xyz ", "", "https://localhost/cb?state=s1"] {
+            let answer = ChallengeResponse::Code(input.to_string().into());
+            let Ok(Phase::Challenge(again)) = c.respond(&ctx, answer).await else {
+                panic!("{input:?} must ask again");
+            };
+            assert_eq!(again.kind, ChallengeKind::Redirect);
+            assert!(!again.message.is_empty(), "the hint is the text");
+        }
+        // an address that belongs to another consent still ends it
+        let other =
+            ChallengeResponse::Code("https://localhost/cb?code=a&state=bad".to_string().into());
+        assert!(matches!(
+            c.respond(&ctx, other).await,
+            Err(CoreError::Authentication { .. })
+        ));
     }
 }
