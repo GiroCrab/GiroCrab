@@ -1305,6 +1305,18 @@ struct WebLoginSheet: View {
         await data.removeData(ofTypes: types, for: records.filter { isTradeRepublicHost($0.displayName) || $0.displayName.lowercased().contains("traderepublic.com") })
     }
 
+    nonisolated static let earlierWebDataClearedKey = "girocrab.tradeRepublic.earlierWebDataCleared"
+
+    /// Once per device, when the own vault opens: the login window may not open for
+    /// weeks while the session in the vault is valid, and the copy earlier versions
+    /// left in the shared store would stay that long.
+    @MainActor
+    static func clearEarlierWebDataOnce() async {
+        guard !AppDefaults.store.bool(forKey: earlierWebDataClearedKey) else { return }
+        await clearAllTradeRepublicWebData()
+        AppDefaults.store.set(true, forKey: earlierWebDataClearedKey)
+    }
+
     @MainActor
     static func trCookies(in store: WKWebsiteDataStore) async -> String? {
         let cookies = await store.httpCookieStore.allCookies()
