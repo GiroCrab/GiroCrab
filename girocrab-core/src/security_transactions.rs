@@ -15,6 +15,11 @@ use crate::error::CoreResult;
 use crate::models::{SecurityDirection, SecurityTransaction};
 use crate::schema::has_table;
 
+/// End of the booking text of a distribution whose bank names only what was paid out: gross
+/// amount and withheld tax are unknown, `value_cents` is the net amount. It is part of the
+/// stored text, so it reads as such everywhere and travels with the row to other devices.
+pub(crate) const NET_ONLY_SUFFIX: &str = " (netto)";
+
 /// Schema step 73 (#3575): Trade Republic stored a Vorabpauschale as a dividend worth the charge
 /// plus the same charge again as its tax (the detail screen's "Steuer"). It becomes the tax line
 /// a fresh import writes: worth the charge, without units, price, fees or taxes. A charge of 0

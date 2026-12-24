@@ -59,6 +59,13 @@ Umsätze eines Depots, getrennt von den Geldbuchungen (`transactions`).
 - `quantity`, `price_cents`, `currency`, `value_cents`, `fees_cents`, `taxes_cents`, `accrued_interest_cents`,
   `fx_rate` (NULL = keine Fremdwährung), `booking_text`.
 - `cash_transaction_id` verweist (`ON DELETE SET NULL`) auf die zugehörige Geldbuchung (`link_cash_bookings`).
+- **Aus einer Kontobuchung abgeleitete Ausschüttungen** (`external_id` beginnt mit `ertrag:`): Manche Banken melden
+  eine Ausschüttung nur als Gutschrift auf dem Verrechnungskonto. `connectors/distribution_credits.rs` liest sie bei
+  jedem Abruf aus allen gespeicherten Buchungen des Zugangs, bisher nur für comdirect (REST und FinTS). Regeln gibt
+  es nur für Banken mit belegtem Wortlaut. Die Kennung besteht aus WKN, Ertragstag, Nettobetrag und Währung und ist
+  deshalb bei jedem Abrufweg gleich. Bleibt offen, zu welchem Depot die Zahlung gehört, entsteht keine Zeile.
+- Endet `booking_text` mit „ (netto)“ (`NET_ONLY_SUFFIX`), nennt die Bank nur den ausgezahlten Betrag: `value_cents`
+  ist dann netto, Brutto und Steuer sind unbekannt.
 - Abgleich: `changed_ms` (neuester Stand gewinnt), `deleted_ms` als weiches Löschen. Indizes auf
   `(account_id, booking_date, deleted_ms)` und `(isin, deleted_ms)`.
 - Aus ihr lässt sich die **Menge zu einem Tag** zurückrechnen (Käufe/Verkäufe), soweit der Umsatzverlauf reicht.
@@ -79,7 +86,7 @@ aktuelle Gesamtwert des Kontos. Die historischen Werte stehen getrennt davon in 
 | Daten | Schreibt | Liest |
 |---|---|---|
 | `holdings` | `connectors/persist.rs` (`store_fetch`), Datenbank-Importer (`importers/`) | Depotansicht, Vermögen, Klassifizierung |
-| `security_transactions` | `connectors/persist.rs` (`security_transactions::upsert` beim Abruf); ein Import schreibt keine Umsätze | Aktivitäten im Depot, Kennzahlen |
+| `security_transactions` | `connectors/persist.rs` (`security_transactions::upsert` beim Abruf), `connectors/distribution_credits.rs`; ein Import schreibt keine Umsätze | Aktivitäten im Depot, Kennzahlen |
 | `security_classifications` | `set_asset_class_override`, `set_instrument_override` (Kontextmenü) | Zusammensetzung (`classified_assets`) |
 
 ## Tickersymbole (`security_symbols`, Schritt 76)

@@ -1,0 +1,567 @@
+//! comdirect distributions from the credits on the settlement account. The wording is the bank's
+//! (#1626, #3088), every name, number and amount is made up.
+
+use crate::connectors::{
+    FetchResult, RemoteAccount, RemoteHolding, RemoteSecurityTransaction, RemoteTransaction,
+    store_fetch,
+};
+use crate::models::{
+    AccountKind, BookingFilter, ConnectorKind, Holding, SecurityDirection, SecurityTransaction,
+};
+use crate::vault::Vault;
+use std::sync::Arc;
+
+const WKN: &str = "A0B1C2";
+const ISIN: &str = "IE00B0000000";
+/// With gross and tax.
+const FULL: &str = "ERTRAEGNISGUTSCHRIFT VOM 14.01.26 DEPOTBESTAND:            100,000 \
+                    MUSTERF.WORLD U.ETF DLD A0B1C2             USD 2,90 \
+                    Abr.Betrag Brutto 250,00 EUR Steuerabzug 46,16- EUR";
+/// Without.
+const NET: &str = "ERTRAEGNISGUTSCHRIFT VOM 15.04.26 DEPOTBESTAND:           1100,052 \
+                   MUSTERF.WORLD U.ETF DLD A0B1C2             USD 0,498268";
+
+struct Bank {
+    _dir: crate::test_support::TempDir,
+    v: Arc<Vault>,
+    conn: i64,
+    kind: ConnectorKind,
+}
+
+fn connect(v: &Vault, fints_blz: Option<&str>) -> (ConnectorKind, i64) {
+    match fints_blz {
+        Some(blz) => {
+            let (id, _) = Vault::add_bank_connection_keyed(
+                &v.db().unwrap(),
+                ConnectorKind::FinTsGeneric,
+                &format!("fints:{blz}"),
+                Some(blz),
+                String::new(),
+                "login".into(),
+            )
+            .unwrap();
+            (ConnectorKind::FinTsGeneric, id)
+        }
+        None => {
+            let id = v
+                .add_bank_connection(ConnectorKind::Comdirect, String::new(), "login".into())
+                .unwrap();
+            (ConnectorKind::Comdirect, id)
+        }
+    }
+}
+
+fn bank(fints_blz: Option<&str>) -> Bank {
+    let dir = crate::test_support::TempDir::new("girocrab-distribution-credits");
+    let path = dir.join("v.db").to_string_lossy().to_string();
+    let v = Vault::open(path, vec![8u8; 32]).unwrap();
+    let (kind, conn) = connect(&v, fints_blz);
+    Bank {
+        _dir: dir,
+        v,
+        conn,
+        kind,
+    }
+}
+
+fn rest() -> Bank {
+    bank(None)
+}
+
+fn account(external_ref: &str, kind: AccountKind) -> RemoteAccount {
+    RemoteAccount {
+        external_ref: external_ref.into(),
+        name: external_ref.into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: external_ref.into(),
+        currency: "EUR".into(),
+        kind,
+        balance_cents: 1_000_00,
+        balance_date: "2026-05-01".into(),
+    }
+}
+
+fn booking(id: &str, date: &str, cents: i64, purpose: &str) -> RemoteTransaction {
+    RemoteTransaction {
+        account_ref: "cash".into(),
+        external_id: id.into(),
+        booking_date: date.into(),
+        value_date: date.into(),
+        amount_cents: cents,
+        currency: "EUR".into(),
+        purpose: purpose.into(),
+        ..Default::default()
+    }
+}
+
+fn position(depot: &str, isin: &str, wkn: &str) -> RemoteHolding {
+    RemoteHolding {
+        classification: Default::default(),
+        direct_crypto: false,
+        account_ref: depot.into(),
+        holding: Holding {
+            isin: isin.into(),
+            wkn: wkn.into(),
+            name: "Musterfonds World UCITS ETF".into(),
+            quantity: 100.0,
+            ..Default::default()
+        },
+    }
+}
+
+/// The settlement account and `depots`, each holding the security.
+fn fetch(depots: &[&str], transactions: Vec<RemoteTransaction>) -> FetchResult {
+    let mut accounts = vec![account("cash", AccountKind::Checking)];
+    accounts.extend(depots.iter().map(|d| account(d, AccountKind::Brokerage)));
+    FetchResult {
+        accounts,
+        transactions,
+        holdings: depots.iter().map(|d| position(d, ISIN, WKN)).collect(),
+        ..Default::default()
+    }
+}
+
+impl Bank {
+    fn store(&self, data: FetchResult) {
+        store_fetch(&self.v, self.kind, self.conn, data).unwrap();
+    }
+
+    fn account_id(&self, name: &str) -> i64 {
+        account_id(&self.v, name)
+    }
+
+    fn of(&self, depot: &str) -> Vec<SecurityTransaction> {
+        distributions(&self.v, depot)
+    }
+
+    /// Distributions after one fetch of `transactions` with one depot.
+    fn after(&self, transactions: Vec<RemoteTransaction>) -> Vec<SecurityTransaction> {
+        self.store(fetch(&["depot"], transactions));
+        self.of("depot")
+    }
+}
+
+fn account_id(v: &Vault, name: &str) -> i64 {
+    let accounts = v.list_accounts().unwrap();
+    accounts.iter().find(|a| a.name == name).unwrap().id
+}
+
+fn distributions(v: &Vault, depot: &str) -> Vec<SecurityTransaction> {
+    let mut all = v.list_security_transactions(account_id(v, depot)).unwrap();
+    all.retain(|t| t.direction == SecurityDirection::Dividend);
+    all
+}
+
+#[test]
+fn both_wordings_count_for_rest_and_fints_with_security_depot_and_year() {
+    for blz in [None, Some("20041155")] {
+        let b = bank(blz);
+        b.store(fetch(
+            &["depot"],
+            vec![
+                booking("b1", "2026-01-15", 203_84, FULL),
+                booking("b2", "2026-04-16", 98_28, NET),
+            ],
+        ));
+        let list = b.of("depot");
+        assert_eq!(list.len(), 2, "{blz:?}");
+        let (net, full) = (&list[0], &list[1]);
+        assert_eq!(
+            (full.value_cents, full.taxes_cents, full.quantity),
+            (250_00, 4_616, 100.0)
+        );
+        assert_eq!(
+            (full.isin.as_str(), full.wkn.as_str(), full.name.as_str()),
+            (ISIN, WKN, "Musterfonds World UCITS ETF")
+        );
+        assert_eq!(full.booking_date, "2026-01-15");
+        assert_eq!(full.booking_text, "Erträgnisgutschrift");
+        assert_eq!(
+            (net.value_cents, net.taxes_cents, net.quantity),
+            (98_28, 0, 1100.052)
+        );
+        assert_eq!(net.booking_text, "Erträgnisgutschrift (netto)");
+        assert!(list.iter().all(|t| t.cash_transaction_id.is_some()));
+        // the view's own query: right year, net amount
+        let year = |y: &str| {
+            b.v.distribution_summary(vec![], format!("{y}-01-01"), format!("{y}-12-31"))
+                .unwrap()
+        };
+        assert_eq!(year("2026")[0].amounts.net_cents, 203_84 + 98_28);
+        assert_eq!(year("2026")[0].securities[0].key, ISIN);
+        assert!(year("2025").is_empty());
+    }
+}
+
+#[test]
+fn other_banks_are_left_alone() {
+    let b = bank(Some("12030000"));
+    assert!(
+        b.after(vec![booking("b1", "2026-01-15", 203_84, FULL)])
+            .is_empty()
+    );
+}
+
+#[test]
+fn events_that_are_no_distribution_stay_out() {
+    let tail = "DEPOTBESTAND: 100,000 MUSTERF.WORLD U.ETF DLD A0B1C2";
+    for (cents, purpose) in [
+        (-12_34, format!("Steuerbelastung auf Vorabpauschale gem. § 18 InvStG {tail} EUR 12,34")),
+        (12_34, format!("Steuererstattung auf Vorabpauschale gem. § 18 InvStG {tail} EUR 12,34")),
+        (12_34, format!("STEUERERSTATTUNG ERTRAEGNISGUTSCHRIFT VOM 14.01.26 {tail} EUR 0,12")),
+        (4947_25, "MUSTERF.WORLD U.ETF WPKNR: A0B1C2 ISIN: IE00B0000000 Abr.Betrag Brutto 5.000,00 EUR Steuerabzug 52,75- EUR".into()),
+        (1000_00, format!("TILGUNG VOM 14.01.26 {tail} EUR 100,00")),
+        (3_10, "STUECKZINSEN MUSTERANL. 24/30 A0B1C2".into()),
+        (1_99, "Abschluss Guthabenzinsen per 31.12.25".into()),
+        (12_34, format!("ERTRAEGNISGUTSCHRIFT VOM 14.01.26 {tail} EUR 0,12 THESAURIERUNG")),
+        // a coupon is stated in percent
+        (52_50, format!("ERTRAEGNISGUTSCHRIFT VOM 14.01.26 {tail} EUR 5,25 %")),
+        // no security, no day, not a credit
+        (203_84, "ERTRAEGNISGUTSCHRIFT".into()),
+        (203_84, "ERTRAEGNISGUTSCHRIFT VOM 14.01.26 DEPOTBESTAND: 100,000".into()),
+        (203_84, format!("ERTRAEGNISGUTSCHRIFT {tail} USD 2,90")),
+        (-203_84, FULL.into()),
+        // the amounts contradict the booking
+        (200_00, FULL.into()),
+        (300_00, FULL.into()),
+        // a tax line in a form no example shows
+        (255_00, format!("ERTRAEGNISGUTSCHRIFT VOM 14.01.26 {tail} USD 2,90 Abr.Betrag Brutto 250,00 EUR Steuererstattung 5,00 EUR")),
+        (203_84, format!("ERTRAEGNISGUTSCHRIFT VOM 14.01.26 {tail} USD 2,90 Steuer 46,16 EUR")),
+    ] {
+        let list = rest().after(vec![booking("b1", "2026-01-15", cents, &purpose)]);
+        assert!(list.is_empty(), "{purpose}");
+    }
+}
+
+#[test]
+fn a_provisional_booking_counts_once_it_is_booked() {
+    let b = rest();
+    let hold = booking("pending-hold-comdirect-1", "2026-01-15", 203_84, FULL);
+    assert!(b.after(vec![hold]).is_empty());
+    assert_eq!(
+        b.after(vec![booking("b1", "2026-01-15", 203_84, FULL)])
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn gross_without_tax_is_complete_only_when_it_was_paid_in_full() {
+    let gross = |s: &str| format!("{} {s}", NET);
+    for (tail, want) in [
+        (
+            "Abr.Betrag Brutto 98,28 EUR",
+            (98_28, 0, "Erträgnisgutschrift"),
+        ),
+        (
+            "Abr.Betrag Brutto 120,00 EUR",
+            (98_28, 0, "Erträgnisgutschrift (netto)"),
+        ),
+        // another currency than the booking's: nothing to calculate with
+        (
+            "Abr.Betrag Brutto 106,00 USD Steuerabzug 1,00- USD",
+            (98_28, 0, "Erträgnisgutschrift (netto)"),
+        ),
+    ] {
+        let list = rest().after(vec![booking("b1", "2026-04-16", 98_28, &gross(tail))]);
+        let t = &list[0];
+        assert_eq!(
+            (t.value_cents, t.taxes_cents, t.booking_text.as_str()),
+            want,
+            "{tail}"
+        );
+    }
+}
+
+#[test]
+fn a_foreign_currency_account_keeps_its_currency() {
+    let mut t = booking("b1", "2026-01-15", 203_84, &FULL.replace(" EUR", " USD"));
+    t.currency = "USD".into();
+    let list = rest().after(vec![t]);
+    assert_eq!(
+        (
+            list[0].currency.as_str(),
+            list[0].value_cents,
+            list[0].taxes_cents
+        ),
+        ("USD", 250_00, 4_616)
+    );
+}
+
+#[test]
+fn fetching_again_and_changing_the_access_never_doubles_a_payment() {
+    let mut b = rest();
+    b.after(vec![booking("rest-1", "2026-01-15", 203_84, FULL)]);
+    let first = b.after(vec![booking("rest-1", "2026-01-15", 203_84, FULL)]);
+    assert_eq!(first.len(), 1);
+    // The same account by FinTS: another id, other line breaks, a day later.
+    b.v.switch_comdirect_access(b.conn).unwrap();
+    b.kind = ConnectorKind::FinTsGeneric;
+    let again = FULL.split_whitespace().collect::<Vec<_>>().join(" ");
+    let list = b.after(vec![booking("camt:X/7", "2026-01-16", 203_84, &again)]);
+    assert_eq!(list, first, "the row stays exactly as it was");
+}
+
+#[test]
+fn bookings_stored_earlier_are_recognised_by_the_next_fetch_and_stay_untouched() {
+    let b = rest();
+    // Stored by a version without these rules: the rows of the first fetch go.
+    b.after(vec![
+        booking("b1", "2026-01-15", 203_84, FULL),
+        booking("b2", "2026-04-16", 98_28, NET),
+    ]);
+    b.v.db()
+        .unwrap()
+        .execute("DELETE FROM security_transactions", [])
+        .unwrap();
+    let cash = b.account_id("cash");
+    let page = || {
+        let filter = BookingFilter {
+            account_ids: vec![cash],
+            ..Default::default()
+        };
+        b.v.list_transactions(filter).unwrap()
+    };
+    let note = page().transactions[0].id;
+    b.v.update_transaction_note(note, "meine Notiz".into())
+        .unwrap();
+    let (rows, balance) = (format!("{:?}", page().transactions), balance(&b.v, cash));
+    // two fetches that bring nothing new
+    let first = b.after(vec![]);
+    assert_eq!(first.len(), 2);
+    assert_eq!(b.after(vec![]), first);
+    assert_eq!(format!("{:?}", page().transactions), rows);
+    assert_eq!(self::balance(&b.v, cash), balance);
+}
+
+fn balance(v: &Vault, id: i64) -> i64 {
+    let accounts = v.list_accounts().unwrap();
+    accounts.iter().find(|a| a.id == id).unwrap().balance_cents
+}
+
+#[test]
+fn a_reversal_removes_the_payment_until_it_is_paid_again() {
+    let b = rest();
+    let paid = booking("b1", "2026-01-15", 203_84, FULL);
+    assert_eq!(b.after(vec![paid.clone()]).len(), 1);
+    let storno = booking("b2", "2026-01-20", -203_84, &format!("STORNO {FULL}"));
+    assert!(b.after(vec![storno]).is_empty());
+    assert!(
+        b.after(vec![paid]).is_empty(),
+        "fetched again, still reversed"
+    );
+    let list = b.after(vec![booking("b3", "2026-01-22", 203_84, FULL)]);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].booking_date, "2026-01-22");
+}
+
+#[test]
+fn a_reversal_takes_back_the_payment_of_the_day_it_names() {
+    let b = rest();
+    let of = |day: &str| FULL.replace("14.01.26", day);
+    let list = b.after(vec![
+        booking("b1", "2026-01-15", 203_84, FULL),
+        booking("b2", "2026-04-16", 203_84, &of("15.04.26")),
+        booking("b3", "2026-04-20", -203_84, FULL),
+    ]);
+    let dates: Vec<_> = list.iter().map(|t| t.booking_date.as_str()).collect();
+    assert_eq!(dates, ["2026-04-16"]);
+}
+
+#[test]
+fn a_deleted_booking_takes_its_distribution_along_an_edited_one_does_not() {
+    let b = rest();
+    b.after(vec![booking("b1", "2026-01-15", 203_84, FULL)]);
+    let sql = |s: &str| b.v.db().unwrap().execute(s, []).unwrap();
+    sql("UPDATE transactions SET purpose = 'Dividende', text_ms = 1");
+    assert_eq!(b.after(vec![]).len(), 1);
+    sql("UPDATE transactions SET deleted_ms = 1");
+    assert!(b.after(vec![]).is_empty());
+}
+
+#[test]
+fn the_depot_must_be_certain() {
+    // both depots hold the security
+    let b = rest();
+    let paid = || vec![booking("b1", "2026-01-15", 203_84, FULL)];
+    b.store(fetch(&["depot", "depot 2"], paid()));
+    assert!(b.of("depot").is_empty() && b.of("depot 2").is_empty());
+
+    // only the second one does
+    let b = rest();
+    let mut f = fetch(&["depot", "depot 2"], paid());
+    f.holdings.remove(0);
+    b.store(f);
+    assert!(b.of("depot").is_empty());
+    assert_eq!(b.of("depot 2").len(), 1);
+    // it moves to the first later: the payment stays where it was
+    let mut f = fetch(&["depot", "depot 2"], vec![]);
+    f.holdings.remove(1);
+    f.holdings_fetched = vec!["depot".into(), "depot 2".into()];
+    b.store(f);
+    assert!(b.of("depot").is_empty());
+    assert_eq!(b.of("depot 2").len(), 1);
+
+    // sold before the first fetch: one depot leaves no doubt, two do
+    for (depots, want) in [(&["depot"][..], 1), (&["depot", "depot 2"][..], 0)] {
+        let b = rest();
+        let mut f = fetch(depots, paid());
+        f.holdings.clear();
+        b.store(f);
+        assert_eq!(b.of("depot").len(), want, "{depots:?}");
+        assert!(
+            b.of("depot")
+                .iter()
+                .all(|t| t.isin.is_empty() && t.wkn == WKN)
+        );
+    }
+
+    // a depot of another login does not count, nor does a login without one
+    let b = rest();
+    b.store(fetch(&[], paid()));
+    let (kind, other) = connect(&b.v, Some("12030000"));
+    store_fetch(&b.v, kind, other, {
+        let mut f = fetch(&["depot"], vec![]);
+        f.accounts.remove(0);
+        f
+    })
+    .unwrap();
+    b.store(fetch(&[], vec![]));
+    assert!(b.of("depot").is_empty());
+}
+
+/// The other depot was never taken into the vault: it may be the one that was paid.
+#[test]
+fn a_depot_left_out_of_the_selection_leaves_doubt() {
+    for (chosen, want) in [
+        (vec!["cash", "depot"], 0),
+        (vec!["cash", "depot", "depot 2"], 1),
+    ] {
+        let b = rest();
+        let both = || {
+            let paid = booking("b1", "2026-01-15", 203_84, FULL);
+            let mut f = fetch(&["depot", "depot 2"], vec![paid]);
+            f.holdings.pop();
+            f
+        };
+        b.store(FetchResult {
+            confirm_new_accounts: true,
+            ..both()
+        });
+        let chosen = chosen.into_iter().map(String::from).collect();
+        b.v.clone()
+            .set_connection_account_choices(b.conn, chosen)
+            .unwrap();
+        b.store(both());
+        assert_eq!(b.of("depot").len(), want);
+    }
+}
+
+#[test]
+fn the_isin_comes_from_a_trade_when_the_positions_lack_it() {
+    let b = rest();
+    let mut f = fetch(
+        &["depot"],
+        vec![
+            booking(
+                "b0",
+                "2025-12-01",
+                -500_00,
+                "MUSTERF.WORLD U.ETF WPKNR: A0B1C2  ISIN: IE00B0000000",
+            ),
+            booking("b1", "2026-01-15", 203_84, FULL),
+        ],
+    );
+    f.holdings.clear();
+    b.store(f);
+    assert_eq!(b.of("depot")[0].isin, ISIN);
+}
+
+#[test]
+fn a_wkn_glued_to_the_name_counts_only_for_a_known_security() {
+    let glued = FULL.replace("DLD A0B1C2", "DLDA0B1C2");
+    let b = rest();
+    assert_eq!(
+        b.after(vec![booking("b1", "2026-01-15", 203_84, &glued)])[0].wkn,
+        WKN
+    );
+    let b = rest();
+    let mut f = fetch(
+        &["depot"],
+        vec![booking("b1", "2026-01-15", 203_84, &glued)],
+    );
+    f.holdings.clear();
+    b.store(f);
+    assert!(b.of("depot").is_empty());
+}
+
+#[test]
+fn a_distribution_the_bank_reports_itself_is_not_doubled() {
+    let b = rest();
+    let mut f = fetch(&["depot"], vec![booking("b1", "2026-01-15", 203_84, FULL)]);
+    f.security_transactions.push(RemoteSecurityTransaction {
+        account_ref: "depot".into(),
+        external_id: "own".into(),
+        cash_external_id: "b1".into(),
+        transaction: SecurityTransaction {
+            booking_date: "2026-01-15".into(),
+            isin: ISIN.into(),
+            direction: SecurityDirection::Dividend,
+            value_cents: 250_00,
+            taxes_cents: 4_616,
+            ..Default::default()
+        },
+    });
+    b.store(f);
+    let ids: Vec<_> = b.of("depot").into_iter().map(|t| t.external_id).collect();
+    assert_eq!(ids, ["own"]);
+}
+
+/// Two devices fetch the same payment on different ways and merge back and forth; a reversal
+/// seen by one of them reaches the other.
+#[test]
+fn merged_devices_keep_one_row_per_payment() {
+    let a = rest();
+    let b = bank(Some("20041155"));
+    a.after(vec![booking("rest-1", "2026-01-15", 203_84, FULL)]);
+    let path = a._dir.join("copy.db").to_string_lossy().to_string();
+    let merge = |from: &Bank, into: &Bank| {
+        let _ = std::fs::remove_file(&path);
+        from.v.write_snapshot(path.clone()).unwrap();
+        into.v
+            .merge_other_vault(path.clone(), vec![8u8; 32])
+            .unwrap();
+    };
+    // the second device starts as a copy of the first
+    merge(&a, &b);
+    let conn: i64 =
+        b.v.db()
+            .unwrap()
+            .query_row(
+                "SELECT connection_id FROM accounts WHERE name = 'depot'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+    let on_b = |t: Vec<RemoteTransaction>| {
+        store_fetch(&b.v, ConnectorKind::Comdirect, conn, fetch(&["depot"], t)).unwrap();
+    };
+    on_b(vec![booking("camt:X/7", "2026-01-16", 203_84, FULL)]);
+    merge(&b, &a);
+    merge(&a, &b);
+    a.after(vec![]);
+    assert_eq!(a.of("depot").len(), 1);
+    assert_eq!(b.of("depot").len(), 1);
+    on_b(vec![booking(
+        "camt:X/8",
+        "2026-01-20",
+        -203_84,
+        &format!("STORNO {FULL}"),
+    )]);
+    assert!(b.of("depot").is_empty());
+    merge(&b, &a);
+    assert!(a.of("depot").is_empty());
+    a.after(vec![]);
+    assert!(a.of("depot").is_empty());
+}

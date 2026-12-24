@@ -13,6 +13,9 @@ erwartete Zahlungen gibt es deshalb nicht. Was die Bank nicht als Aktivität lie
 - Beträge: Brutto ist `value_cents`; Steuern und Gebühren sind die, die die Bank auf der Ausschüttung selbst
   einbehalten hat. Netto = Brutto − Steuern − Gebühren. Eigene Steuerzeilen (`tax`) gehören zu keiner einzelnen
   Ausschüttung und zählen nicht mit.
+- comdirect meldet Ausschüttungen nur als Gutschrift auf dem Verrechnungskonto; der Kern legt daraus die Aktivität
+  beim Depot an (`docs/DEPOT_DATENMODELL.md`). Nennt die Bank nur den Nettobetrag, gilt er auch als Brutto, und der
+  Buchungstext endet mit „(netto)“.
 - Währungen (#569): Summen, Kopfzeile, Diagramm und Tabelle sind in einer Währung: Euro, oder die andere, wenn nie
   in Euro gezahlt wurde (`DistributionData.currency`). Andere Währungen kommen „zusätzlich“: eine Zeile in der Kopfkarte für den
   gewählten Zeitraum, in der Tabelle je Währung eine Spalte „Zusätzlich ‹Währung›“, in Monatskacheln und Monatsdetail mit

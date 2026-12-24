@@ -422,6 +422,27 @@ pub(super) fn skipped_refs(db: &Connection, connection_id: i64) -> CoreResult<Ve
     Ok(refs)
 }
 
+/// Whether the selection of a login leaves out a depot (switched off, not chosen yet or deleted)
+/// that is no account in the vault. Only its reference and name tell that it is one.
+pub(super) fn hides_depot(db: &Connection, connection_id: i64) -> CoreResult<bool> {
+    let mut stored = db.prepare(
+        "SELECT EXISTS(SELECT 1 FROM accounts
+                        WHERE connection_id = ?1 AND external_ref = ?2 AND deleted_ms IS NULL)",
+    )?;
+    for c in load(db, connection_id)? {
+        let depot = [&c.account_ref, &c.name]
+            .iter()
+            .any(|s| s.to_lowercase().contains("depot"));
+        if (!c.enabled || c.pending)
+            && depot
+            && !stored.query_row(params![connection_id, c.account_ref], |r| r.get(0))?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Retain only pending accounts for an immediate replay after the user chooses.
 pub(super) fn deferred(data: &FetchResult, pending: &HashSet<String>) -> FetchResult {
     let mut copy = data.clone();

@@ -76,6 +76,7 @@ pub use account_selection::ConnectionAccountChoice;
 pub(crate) mod capabilities_export;
 mod catalog;
 mod depot_split;
+mod distribution_credits;
 pub(crate) mod history;
 mod html;
 pub(crate) mod http;
