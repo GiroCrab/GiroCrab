@@ -276,30 +276,92 @@ extension AppModel {
     /// The login's own data store, made on first use. The session the portal kept in the
     /// shared store before is dropped then: it may belong to another login. Locked vault:
     /// a store that keeps nothing, never the shared one.
+    ///
+    /// A deleted login never gets a store: if the connection disappeared while the
+    /// identifier was written (e.g. an iCloud merge), the identifier is dropped before
+    /// any persistent store is made. After instantiating the store the live connection
+    /// is checked once more, so a deletion that slipped in meanwhile retires the store.
+    /// All checks and writes run against the vault pinned at the start; a vault swap
+    /// meanwhile returns the nonpersistent fallback instead of acting on another vault.
     func portalDataStore(_ c: BankConnection) async -> WKWebsiteDataStore {
+        guard let pin = pinVault() else { return .nonPersistent() }
         let key = Self.portalStoreKey(c.id)
-        let found = try? await vaultOffMain { v -> (String, Bool) in
-            if let s = try v.getSetting(key: key), UUID(uuidString: s) != nil { return (s, false) }
-            let s = UUID().uuidString
-            try v.setSetting(key: key, value: s)
-            return (s, true)
+        let found: (id: String?, created: Bool, stale: Bool)?
+        do {
+            found = try await pin.run { v -> (id: String?, created: Bool, stale: Bool) in
+                let alive = try v.listBankConnections().contains { $0.id == c.id }
+                if let s = try v.getSetting(key: key), UUID(uuidString: s) != nil {
+                    if alive { return (s, false, false) }
+                    try v.queuePortalStoreRemoval(storeId: s)
+                    try v.setSetting(key: key, value: "")
+                    return (nil, false, true)
+                }
+                let s = UUID().uuidString
+                try v.setSetting(key: key, value: s)
+                if alive { return (s, true, false) }
+                // Deleted while this first store was being allocated: do not leave an
+                // unlisted persistent store behind (the purge may have run before the write).
+                try? v.setSetting(key: key, value: "")
+                return (nil, true, false)
+            }
+        } catch {
+            found = nil
         }
-        guard let found, let id = UUID(uuidString: found.0) else { return .nonPersistent() }
-        if found.1 { await clearPortalSession(c.connector) }
-        return WKWebsiteDataStore(forIdentifier: id)
+        guard isCurrent(pin), let found else { return .nonPersistent() }
+        if found.stale {
+            await removeDeletedPortalStores()
+            return .nonPersistent()
+        }
+        guard let storeID = found.id, let id = UUID(uuidString: storeID) else {
+            return .nonPersistent()
+        }
+        if found.created {
+            await clearPortalSession(c.connector)
+            guard isCurrent(pin) else { return .nonPersistent() }
+        }
+        var store: WKWebsiteDataStore? = WKWebsiteDataStore(forIdentifier: id)
+        let alive: Bool?
+        do {
+            alive = try await pin.run { v -> Bool in
+                try v.listBankConnections().contains { $0.id == c.id }
+            }
+        } catch {
+            alive = nil
+        }
+        guard isCurrent(pin) else {
+            store = nil
+            return .nonPersistent()
+        }
+        if alive == true, let store { return store }
+        store = nil
+        guard alive == false else { return .nonPersistent() }
+        // Deleted between the identifier write and the store's creation: the purge may
+        // already have run, so queue and remove this late store ourselves.
+        _ = try? await pin.run { v -> Void in
+            try v.queuePortalStoreRemoval(storeId: id.uuidString)
+            if let stored = try v.getSetting(key: key), stored == id.uuidString {
+                try v.setSetting(key: key, value: "")
+            }
+        }
+        if isCurrent(pin) { await removeDeletedPortalStores() }
+        return .nonPersistent()
     }
 
-    /// "Web-Sitzung löschen" of one login: its own store, and the portal's leftovers in
-    /// the shared one. The store is looked up first: a vault locked meanwhile must not
-    /// leave the session in place.
-    func forgetPortalSession(_ c: BankConnection) async {
+    /// "Web-Sitzung löschen" of one login: its own store, and the login's leftovers in
+    /// the shared one. `storeID` is read while the vault is open (see `portalStoreID`);
+    /// without it the pinned vault still supplies it if the vault locks meanwhile.
+    func forgetPortalSession(_ c: BankConnection, storeID: UUID? = nil) async {
         let key = Self.portalStoreKey(c.id)
-        let stored = try? await vaultOffMain { try $0.getSetting(key: key) }
+        var store = storeID
+        if store == nil, let pin = pinVault() {
+            let stored = try? await pin.run { try $0.getSetting(key: key) }
+            store = (stored ?? nil).flatMap(UUID.init(uuidString:))
+        }
         await clearPortalSession(c.connector)
-        guard let s = stored ?? nil, let id = UUID(uuidString: s) else { return }
-        let store = WKWebsiteDataStore(forIdentifier: id)
+        guard let store else { return }
+        let data = WKWebsiteDataStore(forIdentifier: store)
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
-        await store.removeData(ofTypes: types, for: await store.dataRecords(ofTypes: types))
+        await data.removeData(ofTypes: types, for: await data.dataRecords(ofTypes: types))
     }
 
     /// Setting the core lists the stores of deleted logins in, whichever path deleted
@@ -337,8 +399,7 @@ extension AppModel {
         }
         guard !done.isEmpty else { return }
         _ = try? await vaultOffMain { [done] v in
-            let now = (try v.getSetting(key: key) ?? "").split(whereSeparator: \.isNewline).map(String.init)
-            try v.setSetting(key: key, value: now.filter { !done.contains($0) }.joined(separator: "\n"))
+            try v.forgetPortalStoreRemovals(storeIds: done)
         }
     }
 }

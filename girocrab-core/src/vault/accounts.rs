@@ -26,6 +26,21 @@ pub(crate) const IN_TOTAL_SQL: &str =
 pub(crate) const PORTAL_STORES_REMOVED: &str = "web.portal_store.removed";
 
 impl Vault {
+    /// Adds a browser-store identifier to the removal list, without duplicates.
+    /// Caller holds the database lock (and transaction): purge and app queueing
+    /// both use this, so neither overwrites the other's entry (#3001, #3805).
+    pub(crate) fn add_portal_store_removal(db: &Connection, store_id: &str) -> CoreResult<()> {
+        let mut removed = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
+        if !removed.lines().any(|l| l == store_id) {
+            if !removed.is_empty() {
+                removed.push('\n');
+            }
+            removed.push_str(store_id);
+            Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &removed)?;
+        }
+        Ok(())
+    }
+
     /// Fills `initial_balance_cents` from the largest historical absolute
     /// balance, reconstructed backwards from the current balance over the
     /// account's own bookings. Never overwrites an existing value, nor an
@@ -206,12 +221,7 @@ impl Vault {
         // moves to the list of stores the app still has to remove
         let store_key = format!("web.portal_store.{connection_id}");
         if let Some(store) = Self::setting_inner(db, &store_key)? {
-            let mut removed = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
-            if !removed.lines().any(|l| l == store) {
-                removed.push('\n');
-                removed.push_str(&store);
-            }
-            Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &removed)?;
+            Self::add_portal_store_removal(db, &store)?;
             db.execute("DELETE FROM settings WHERE key = ?1", [store_key])?;
         }
         // stored secrets of this connection (PIN, portal user name `pin.conn.<id>.login`);
@@ -352,6 +362,35 @@ impl Vault {
             }
         }
         Ok(out)
+    }
+
+    /// Queues a browser data store for removal by the app (#3001, #3805) in one
+    /// transaction, so a deletion that purges its login meanwhile cannot lose
+    /// this or its own identifier.
+    pub fn queue_portal_store_removal(&self, store_id: String) -> Result<(), CoreError> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        Self::add_portal_store_removal(&tx, &store_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Takes the store identifiers the app removed off the list in one transaction;
+    /// identifiers queued meanwhile stay listed.
+    pub fn forget_portal_store_removals(&self, store_ids: Vec<String>) -> Result<(), CoreError> {
+        if store_ids.is_empty() {
+            return Ok(());
+        }
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let removed = Self::setting_inner(&tx, PORTAL_STORES_REMOVED)?.unwrap_or_default();
+        let kept: Vec<&str> = removed
+            .lines()
+            .filter(|line| !store_ids.iter().any(|id| id.as_str() == *line))
+            .collect();
+        Self::set_setting_inner(&tx, PORTAL_STORES_REMOVED, &kept.join("\n"))?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Connector key of a bank login (`fints:<BLZ>`,

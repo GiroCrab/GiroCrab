@@ -7936,6 +7936,31 @@ fn deleting_a_login_hands_its_portal_store_to_the_app() {
     );
 }
 
+/// Queueing and forgetting app-removed stores are single core calls on the same
+/// list the purge writes, so neither path overwrites an entry of the other.
+#[test]
+fn portal_store_removals_are_appended_and_forgotten_without_losing_others() {
+    let dir = temp_dir("portalstore_queue");
+    let v = open(&dir, "a.db");
+    let removed = || v.get_setting("web.portal_store.removed".into()).unwrap();
+    v.queue_portal_store_removal("store-a".into()).unwrap();
+    v.queue_portal_store_removal("store-b".into()).unwrap();
+    v.queue_portal_store_removal("store-a".into()).unwrap();
+    assert_eq!(removed().as_deref(), Some("store-a\nstore-b"));
+
+    v.forget_portal_store_removals(vec!["store-b".into()])
+        .unwrap();
+    assert_eq!(removed().as_deref(), Some("store-a"));
+    v.queue_portal_store_removal("store-c".into()).unwrap();
+    v.forget_portal_store_removals(vec!["store-a".into()])
+        .unwrap();
+    assert_eq!(removed().as_deref(), Some("store-c"));
+
+    v.forget_portal_store_removals(vec!["store-c".into()])
+        .unwrap();
+    assert_eq!(removed(), None, "an empty list removes the setting");
+}
+
 fn connection_settings(v: &Vault, c: i64) -> i64 {
     n(
         v,
