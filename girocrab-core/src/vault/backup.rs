@@ -19,11 +19,11 @@ use crate::schema::has_table;
 pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
 
 /// Settings that belong to this device, not to the data: where logins are sent,
-/// stored PINs, the unattended-fetch interval, the local API share (#136) and the
-/// browser data of deleted logins the app still has to remove here. A
+/// stored PINs, the unattended-fetch interval and the local API share (#136). A
 /// restore keeps this device's values and drops the backup's, so a backup file can
 /// never repoint a bank endpoint that later receives a PIN, nor bring back a local
 /// API key that was revoked or replaced after the backup was written.
+// Also the browser data of deleted logins the app still has to remove on this device.
 const DEVICE_SETTINGS_WHERE: &str = "key LIKE 'fints.url.%' OR key LIKE 'fints.tan_medium.%' \
      OR key LIKE 'pin.%' OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope' \
      OR key = 'web.portal_store.removed'";
