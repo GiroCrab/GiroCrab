@@ -637,6 +637,84 @@ fn a_refund_to_the_bank_does_not_pair_with_the_purchase() {
     assert_eq!([f.cat(shop), f.cat(refund)], [None; 2]);
 }
 
+/// Paid from the balance, so nothing tells the shop from a payout: the refund pairs with it until
+/// the user files it as spending. Then it is a refund, and the purchase counts again.
+#[test]
+fn a_refund_filed_by_hand_reduces_the_spending() {
+    let f = fx();
+    let shop = f.add(f.paypal, 22, -30_00, "Bestellung", "");
+    let refund = f.add(f.giro, 24, 30_00, "PayPal", "");
+    f.run();
+    assert_eq!([f.cat(shop), f.cat(refund)], [Some(f.transfers); 2]);
+    f.set_manual(refund, f.coffee);
+    f.run();
+    assert_eq!([f.cat(shop), f.cat(refund)], [None, Some(f.coffee)]);
+    let page = f.v.list_transactions(BookingFilter::default()).unwrap();
+    assert_eq!((page.consumption_cents, page.income_cents), (0, 0));
+    f.v.apply_rule(f.rule, false).unwrap();
+    assert_eq!(f.cat(refund), Some(f.coffee));
+}
+
+/// A purchase and, days later, its refund, both by way of the payment service: only the payment to
+/// the shop and the shop's refund count, and with the refund filed as spending they cancel out.
+#[test]
+fn a_refund_by_way_of_the_service_leaves_only_shop_bookings() {
+    let f = fx();
+    let bought = [
+        f.add(f.giro, 2, -30_00, "PayPal", ""),
+        f.add(f.paypal, 2, 30_00, "Bankgutschrift", ""),
+    ];
+    let shop = f.add(f.paypal, 2, -30_00, "Bestellung", "");
+    f.run();
+    let refund = f.add(f.paypal, 12, 30_00, "Rückzahlung", "");
+    let back = [
+        f.add(f.paypal, 12, -30_00, "Auszahlung", ""),
+        f.add(f.giro, 14, 30_00, "PayPal", ""),
+    ];
+    f.run();
+    assert_eq!(
+        [bought, back]
+            .concat()
+            .iter()
+            .map(|id| f.cat(*id))
+            .collect::<Vec<_>>(),
+        [Some(f.transfers); 4]
+    );
+    assert_eq!([f.cat(shop), f.cat(refund)], [None; 2]);
+    f.set_manual(shop, f.coffee);
+    f.set_manual(refund, f.coffee);
+    f.run();
+    let page = f.v.list_transactions(BookingFilter::default()).unwrap();
+    assert_eq!((page.consumption_cents, page.income_cents), (0, 0));
+}
+
+/// A debit right after a top-up of the same amount looks like a purchase, unless its own text,
+/// an own IBAN or the rule's wording shows the payout.
+#[test]
+fn a_debit_next_to_a_top_up_needs_evidence_of_a_payout() {
+    for (text, iban, clear) in [
+        ("Weiter", "", false),
+        ("Shop, Bankeinzug", "", false),
+        ("Weiter", GIRO, true),
+        ("Umbuchung", "", true),
+        ("Auszahlung", "", true),
+    ] {
+        let f = fx();
+        let bank = f.add(f.giro, 22, -30_00, "PayPal", "");
+        let top_up = f.add(f.paypal, 22, 30_00, "Bankgutschrift", "");
+        let payout = f.add(f.paypal, 23, -30_00, text, iban);
+        let received = f.add(f.giro, 24, 30_00, "PayPal", "");
+        f.run();
+        assert_eq!([f.cat(bank), f.cat(top_up)], [Some(f.transfers); 2]);
+        let expected = clear.then_some(f.transfers);
+        assert_eq!(
+            [f.cat(payout), f.cat(received)],
+            [expected; 2],
+            "{text} {iban}"
+        );
+    }
+}
+
 /// Parking paid with PayPal on three days: which debit funds which top-up is open, but all of them
 /// are transfers. Until the last debit arrives, the bookings near the gap stay open.
 #[test]

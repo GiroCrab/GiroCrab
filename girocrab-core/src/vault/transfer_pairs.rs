@@ -31,10 +31,23 @@ const PAYOUT_WORDS: [&str; 10] = [
     "überweisung auf",
 ];
 
+/// Those of them only a payout carries: a purchase can name how it was funded.
+const WITHDRAWAL_WORDS: [&str; 4] = [
+    "auszahlung",
+    "withdraw",
+    "transfer to bank",
+    "überweisung auf",
+];
+
 fn has_indicator(bank_text: &str, pp_text: &str) -> bool {
     let b = bank_text.to_lowercase();
     let p = pp_text.to_lowercase();
     b.contains("paypal") || PAYOUT_WORDS.iter().any(|w| p.contains(w))
+}
+
+fn names_payout(pp_text: &str) -> bool {
+    let p = pp_text.to_lowercase();
+    WITHDRAWAL_WORDS.iter().any(|w| p.contains(w))
 }
 
 /// Candidate pairs: every uncategorised payment-service booking with each
@@ -42,14 +55,20 @@ fn has_indicator(bank_text: &str, pp_text: &str) -> bool {
 /// payment-service accounts outermost, so `p` is read by account.
 /// `any_category`: also categorised bookings, for the counter-booking rule (#3510). To it, a
 /// top-up is a transfer even next to a purchase of the same amount: the purchase is the spending.
+/// Last column: a debit next to a credit of the same amount, so rather a purchase than a payout.
 fn pairs_sql(any_category: bool) -> String {
-    let top_up = if any_category {
-        "p.amount_cents > 0 OR"
+    let funded = format!(
+        "EXISTS (SELECT 1 FROM transactions m WHERE m.account_id = p.account_id \
+         AND m.id != p.id AND m.deleted_ms IS NULL AND {})",
+        opposite_near("m", "p", WINDOW_DAYS)
+    );
+    let (purchase, only) = if any_category {
+        (format!("p.amount_cents < 0 AND {funded}"), String::new())
     } else {
-        ""
+        ("0".to_string(), format!("AND NOT {funded}"))
     };
     format!(
-        "SELECT p.id, b.id, b.counterparty || ' ' || b.purpose, p.counterparty || ' ' || p.purpose \
+        "SELECT p.id, b.id, b.counterparty || ' ' || b.purpose, p.counterparty || ' ' || p.purpose, {purchase} \
          FROM accounts pa CROSS JOIN transactions p ON p.account_id = pa.id \
          JOIN transactions b ON b.account_id != p.account_id AND {b} \
          JOIN accounts ba ON ba.id = b.account_id AND ba.deleted_ms IS NULL \
@@ -58,11 +77,9 @@ fn pairs_sql(any_category: bool) -> String {
            AND p.deleted_ms IS NULL AND b.deleted_ms IS NULL \
            {open} AND p.amount_cents != 0 \
            AND NOT (ba.kind = 'payment_service' AND ba.iban = '' AND b.id < p.id) \
-           AND ({top_up} NOT EXISTS (SELECT 1 FROM transactions m WHERE m.account_id = p.account_id \
-                AND m.id != p.id AND m.deleted_ms IS NULL AND {m}))",
+           {only}",
         open = open_sql(any_category),
         b = opposite_near("b", "p", WINDOW_DAYS),
-        m = opposite_near("m", "p", WINDOW_DAYS),
     )
 }
 
@@ -207,13 +224,16 @@ impl Vault {
             return Ok(Vec::new());
         }
         let mut st = db.prepare(&pairs_sql(any_category))?;
-        let rows = st
-            .query_map([], |r| {
-                let (bank_text, pp_text): (String, String) = (r.get(2)?, r.get(3)?);
-                Ok((r.get(0)?, r.get(1)?, has_indicator(&bank_text, &pp_text)))
-            })?
-            .collect::<Result<_, _>>()?;
-        Ok(rows)
+        let mut rows = st.query([])?;
+        let mut candidates = Vec::new();
+        while let Some(r) = rows.next()? {
+            let (bank_text, pp_text): (String, String) = (r.get(2)?, r.get(3)?);
+            // the refund of a purchase, passed on to the bank, says so
+            if !r.get::<_, bool>(4)? || names_payout(&pp_text) {
+                candidates.push((r.get(0)?, r.get(1)?, has_indicator(&bank_text, &pp_text)));
+            }
+        }
+        Ok(candidates)
     }
 
     /// Ids of both legs of every unambiguous, uncategorised card settlement: the credit on
