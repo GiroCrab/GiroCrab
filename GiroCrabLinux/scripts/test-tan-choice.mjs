@@ -114,7 +114,7 @@ test("a failed TAN write leaves the period of the next fetch unchanged", () => {
     vm.runInContext([
         fn("saveFullHistoryIfChanged(force)", sheet),
         fn("saveTanChoiceIfChanged()", sheet),
-        fn("save()", sheet),
+        fn("save(forceHistory)", sheet),
         fn("saveAll(thenSync)", sheet),
         fn("saveThen(action, fetches)", sheet),
     ].join("\n"), s);
@@ -125,4 +125,31 @@ test("a failed TAN write leaves the period of the next fetch unchanged", () => {
     assert.deepEqual(periods, [], "nothing stored before the TAN method");
     assert.equal(s.initialFullHistory, "");
     assert.equal(s.closed, 0, "the sheet stays open with the draft");
+});
+
+test("a stale Bitvavo edit cannot cancel or replace history or erase a newly stored secret", () => {
+    for (const period of ["", "365", "max"]) {
+        const writes = [];
+        const s = {
+            kind: "Bitvavo", isFinTs: false, isTR: false, keyChangeBlocked: false,
+            changingBitvavoKey: false, connection: { id: 7 }, name: "Rename", login: "old",
+            initialBitvavoKey: "old", initialBitvavoStored: false, storePin: false, pin: "",
+            documentsSupported: false, syncSchedule: 0, initialSyncSchedule: 0,
+            fullHistory: period, initialFullHistory: "max",
+            AppModel: {
+                setFullHistory() { writes.push("history"); return true },
+                updateConnectionWithSecret(id, name, login, expected, secret) {
+                    writes.push([expected, secret]); return false
+                },
+            },
+        };
+        vm.createContext(s);
+        for (const sig of ["saveFullHistoryIfChanged(force)", "saveTanChoiceIfChanged()", "save(forceHistory)", "saveAll(thenSync)", "saveThen(action, fetches)"])
+            vm.runInContext(fn(sig, sheet), s);
+        assert.equal(s.save(), false);
+        s.saveAll(true);
+        s.saveThen(() => assert.fail("no action"), true);
+        assert.deepEqual(writes, [["old", ""], ["old", ""], ["old", ""]]);
+        assert.equal(s.initialFullHistory, "max");
+    }
 });

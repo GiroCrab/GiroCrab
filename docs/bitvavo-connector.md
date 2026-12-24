@@ -42,7 +42,7 @@ Die Einrichtung ist unter macOS, iOS und Linux verfügbar. Die Banksuche unter W
 2. Wenn du **API-Geheimnis im Tresor speichern** aktivierst, gib das neue Geheimnis ein. Andernfalls entfernt GiroCrab beim Wechsel das bisherige Geheimnis und fragt beim nächsten Abruf danach.
 3. Speichere den Zugang. Ist der Schlüssel schon einem anderen Zugang zugeordnet oder scheitert das Speichern, bleiben die bisherigen Zugangsdaten erhalten.
 
-Wenn ein zweites Gerät den geänderten Schlüssel beim Tresorabgleich übernimmt, entfernt es das dort gespeicherte alte Geheimnis. Gib das neue Geheimnis auf diesem Gerät beim nächsten Abruf ein. War bei der Änderung noch ein Anmelde- oder Bearbeitungsdialog für den bisherigen Schlüssel offen, verwirft GiroCrab die veraltete Eingabe beim Speichern. Öffne den Zugang erneut und prüfe den aktuellen Schlüssel. Eine reine Umbenennung des Zugangs lässt das Geheimnis unverändert.
+Wenn ein zweites Gerät den geänderten Schlüssel beim Tresorabgleich übernimmt, entfernt es das dort gespeicherte alte Geheimnis. Gib das neue Geheimnis auf diesem Gerät beim nächsten Abruf ein. War bei der Änderung noch ein Anmelde- oder Bearbeitungsdialog für den bisherigen Schlüssel offen, verwirft GiroCrab die veraltete Eingabe beim Speichern. Öffne den Zugang erneut und prüfe den aktuellen Schlüssel. Eine reine Umbenennung des Zugangs lässt das aktuell gespeicherte Geheimnis unverändert. Lehnt GiroCrab eine veraltete Eingabe ab, bleibt auch der vorgemerkte Abrufzeitraum erhalten.
 
 ## 📊 Was du siehst
 

@@ -188,6 +188,13 @@ struct ConnectionEditSheet: View {
     @State private var name = ""
     @State private var sameBitvavoAccount = false
     @State private var initialBitvavoKey = ""
+    @State private var initialBitvavoStored = false
+
+    static func bitvavoSecret(changingKey: Bool, stored: Bool, store: Bool, entered: String) -> String? {
+        if store { return entered }
+        return changingKey || stored ? nil : ""
+    }
+
     static func normalizedLogin(_ login: String, for connector: ConnectorKind) -> String {
         if connector == .tradeRepublic { return normalizePhoneNumber(input: login) }
         return login.trimmingCharacters(in: connector == .bitvavo ? .whitespacesAndNewlines : .whitespaces)
@@ -1027,7 +1034,8 @@ struct ConnectionEditSheet: View {
     /// The login's settings and the account selection, saved together; a fetch only starts after
     /// the selection is stored (a switched-off account must not be fetched).
     private func saveAll(thenSync: Bool = false) {
-        guard saveTanChoiceIfChanged(), !thenSync || saveFullHistoryIfChanged(force: true) else { return }
+        let bitvavo = connection.connector == .bitvavo
+        guard saveTanChoiceIfChanged(), bitvavo || !thenSync || saveFullHistoryIfChanged(force: true) else { return }
         if connection.connector == .advanzia {
             guard saveSyncScheduleIfChanged(), saveFullHistoryIfChanged() else { return }
             Task { @MainActor in
@@ -1037,7 +1045,7 @@ struct ConnectionEditSheet: View {
             }
             return
         }
-        guard save() else { return }
+        guard save(forceHistory: bitvavo && thenSync) else { return }
         let id = connection.id
         let draft = selection
         Task { @MainActor in
@@ -1056,6 +1064,7 @@ struct ConnectionEditSheet: View {
         if connection.connector == .bitvavo { initialBitvavoKey = login }
         status = model.connectionStatus(connection.id)
         storePin = status?.hasPin ?? false
+        initialBitvavoStored = storePin
         if isComdirect || isConsorsbankFinTS, connection.connector == .finTsGeneric { postbox = model.comdirectPostboxEnabled(connection.id) }
         documentsSupported = model.documentsFetchSupported(connection.id)
         documentsFetch = model.documentsFetchEnabled(connection.id)
@@ -1139,7 +1148,7 @@ struct ConnectionEditSheet: View {
             || user.trimmingCharacters(in: .whitespacesAndNewlines) != initialUser
     }
 
-    private func save() -> Bool {
+    private func save(forceHistory: Bool = false) -> Bool {
         guard !keyChangeBlocked else { return false }
         let saveCredentials = savesPortalLogin && Self.shouldSavePortalCredentials(
             amazonVisa: connection.connector == .amazonVisa, store: storePortalLogin,
@@ -1157,7 +1166,17 @@ struct ConnectionEditSheet: View {
                 : String(localized: "Bitte das zu speichernde Passwort eingeben.")
             return false
         }
-        guard saveTanChoiceIfChanged(), saveSyncScheduleIfChanged(), saveFullHistoryIfChanged() else { return false }
+        if connection.connector == .bitvavo {
+            let secret = Self.bitvavoSecret(changingKey: changingBitvavoKey, stored: initialBitvavoStored,
+                                             store: storePin, entered: pin)
+            guard model.updateConnectionWithSecret(connection.id, name: name, login: editedLogin,
+                                                   expectedLogin: initialBitvavoKey, secret: secret) else { return false }
+            initialBitvavoKey = editedLogin
+            initialBitvavoStored = storePin
+            sameBitvavoAccount = false
+            pin = ""
+        }
+        guard saveTanChoiceIfChanged(), saveSyncScheduleIfChanged(), saveFullHistoryIfChanged(force: forceHistory) else { return false }
         if documentsSupported, documentsFetch != initialDocumentsFetch {
             model.setDocumentsFetch(connection.id, documentsFetch)
             initialDocumentsFetch = documentsFetch
@@ -1166,12 +1185,7 @@ struct ConnectionEditSheet: View {
             model.setSharinboxRights(connection.id, rightsFetch)
             initialRightsFetch = rightsFetch
         }
-        if connection.connector == .bitvavo {
-            guard model.updateConnectionWithSecret(connection.id, name: name, login: editedLogin,
-                                                   expectedLogin: initialBitvavoKey, secret: storePin ? pin : nil) else { return false }
-            initialBitvavoKey = editedLogin
-            sameBitvavoAccount = false
-        } else {
+        if connection.connector != .bitvavo {
             model.updateConnection(connection.id, name: name, login: editedLogin)
             if usesPin, !model.saveConnectionSecret(connection.id, store: storePin, entered: pin) { return false }
         }

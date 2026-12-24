@@ -472,7 +472,7 @@ Sheet {
             GridLayout {
                 columns: 2; columnSpacing: 12; rowSpacing: 8; Layout.fillWidth: true
                 Text { text: kf.d ? kf.d.login_label : ""; color: Theme.text }
-                TextField { id: login; Layout.fillWidth: true; placeholderText: kf.loginRequired ? "" : qsTr("Optional"); Sensitive {} }
+                TextField { id: login; Layout.fillWidth: true; placeholderText: kf.loginRequired ? "" : qsTr("Optional"); Sensitive { when: kf.kind === "Bitvavo" } }
                 Text { text: qsTr("Verfahren"); color: Theme.text }
                 Text { text: kf.d ? kf.d.protocol : ""; color: Theme.secondary }
                 Text { visible: kf.d && kf.d.bank_code !== ""; text: qsTr("Bankleitzahl"); color: Theme.text }

@@ -1412,7 +1412,7 @@ impl ImportRun<'_> {
         self.store_portal(kind, data, false)
     }
 
-    /// See [`store_fetch_inner`].
+    /// See [`store_fetch_with_portal_context`].
     pub(crate) fn store_portal(
         &self,
         kind: ConnectorKind,
@@ -1420,7 +1420,7 @@ impl ImportRun<'_> {
         unkeyed_capture: bool,
     ) -> CoreResult<SyncSummary> {
         let id = self.connection_id;
-        let summary = store_fetch_inner(self.vault, kind, id, data, unkeyed_capture, None, None)?;
+        let summary = store_fetch_with_portal_context(self.vault, kind, id, data, unkeyed_capture)?;
         let before = self.stored.get().unwrap_or(0);
         self.stored
             .set(Some(before + summary.transactions_imported));
@@ -1478,18 +1478,36 @@ pub(crate) fn store_fetch(
     connection_id: i64,
     data: FetchResult,
 ) -> CoreResult<SyncSummary> {
-    store_fetch_inner(vault, kind, connection_id, data, false, None, None)
+    store_fetch_with_portal_context(vault, kind, connection_id, data, false)
 }
 
 /// A keyed portal card can also have the login's base reference. Only the
 /// capture knows whether the portal actually supplied a key.
+pub(crate) fn store_fetch_with_portal_context(
+    vault: &Vault,
+    kind: ConnectorKind,
+    connection_id: i64,
+    data: FetchResult,
+    unkeyed_capture: bool,
+) -> CoreResult<SyncSummary> {
+    store_fetch_inner(
+        vault,
+        kind,
+        connection_id,
+        data,
+        unkeyed_capture,
+        None,
+        None,
+    )
+}
+
 pub(super) fn store_fetch_inner(
     vault: &Vault,
     kind: ConnectorKind,
     connection_id: i64,
     mut data: FetchResult,
     unkeyed_capture: bool,
-    version: Option<(i64, i64)>,
+    version: Option<&(i64, i64, SecretString)>,
     bitvavo_history: Option<&str>,
 ) -> CoreResult<SyncSummary> {
     {
@@ -1515,11 +1533,18 @@ pub(super) fn store_fetch_inner(
                 what: trf("Bankverbindung {0}", &[&connection_id]),
             });
         }
-        if let Some((created, login)) = version {
+        if let Some((created, login_ms, login)) = version {
             let unchanged: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM bank_connections
-                 WHERE id = ?1 AND connector = ?2 AND created_ms = ?3 AND login_ms = ?4)",
-                params![connection_id, kind.as_str(), created, login],
+                 WHERE id = ?1 AND connector = ?2 AND created_ms = ?3 AND login_ms = ?4
+                     AND login_name = ?5 COLLATE BINARY)",
+                params![
+                    connection_id,
+                    kind.as_str(),
+                    created,
+                    login_ms,
+                    login.expose()
+                ],
                 |r| r.get(0),
             )?;
             if !unchanged {
@@ -3467,8 +3492,8 @@ impl Vault {
         let (
             kind,
             key_str,
-            login,
             version,
+            login,
             secret,
             state,
             ctx_settings,
@@ -3680,8 +3705,9 @@ impl Vault {
             (
                 kind,
                 key_str,
+                (kind == ConnectorKind::Bitvavo)
+                    .then(|| (created_ms, login_ms, SecretString::new(login.clone()))),
                 login,
-                (kind == ConnectorKind::Bitvavo).then_some((created_ms, login_ms)),
                 secret,
                 state,
                 settings,

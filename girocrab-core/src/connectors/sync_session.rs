@@ -145,7 +145,7 @@ pub struct SyncSession {
     /// its result is stored.
     history: Option<String>,
     /// Bitvavo rejects results of an earlier login or a deleted and revived connection.
-    pub(super) connection_version: Option<(i64, i64)>,
+    pub(super) connection_version: Option<(i64, i64, SecretString)>,
 }
 
 impl SyncSession {
@@ -363,7 +363,7 @@ impl SyncSession {
                             f.connection_id,
                             data,
                             false,
-                            self.connection_version,
+                            self.connection_version.as_ref(),
                             self.history.as_deref(),
                         )?
                     } else {

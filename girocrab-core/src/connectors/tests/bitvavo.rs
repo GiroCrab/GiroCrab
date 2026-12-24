@@ -437,6 +437,33 @@ async fn old_fetch_cannot_write_into_a_reopened_connection() {
         .clone()
         .begin_sync(id, "fixture-secret".into(), true)
         .unwrap();
+    // Replica tie-break: the login changes while both timestamps stay the same.
+    vault
+        .db()
+        .unwrap()
+        .execute(
+            "UPDATE bank_connections SET login_name = 'fixture-other' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    assert!(matches!(
+        session.start().await,
+        Err(CoreError::SessionClosed)
+    ));
+    assert!(vault.pending_full_history(id).unwrap().is_some());
+    assert!(vault.list_accounts().unwrap().is_empty());
+    vault
+        .db()
+        .unwrap()
+        .execute(
+            "UPDATE bank_connections SET login_name = 'fixture-key' WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    let session = vault
+        .clone()
+        .begin_sync(id, "fixture-secret".into(), true)
+        .unwrap();
     vault.delete_bank_connection(id).unwrap();
     assert_eq!(add(), id);
     let request = vault.pending_full_history(id).unwrap();

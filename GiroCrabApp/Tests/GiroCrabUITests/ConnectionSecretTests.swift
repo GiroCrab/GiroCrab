@@ -5,6 +5,15 @@ import GiroCrabCore
 
 @MainActor
 final class ConnectionSecretTests: XCTestCase {
+    func testBitvavoRenameKeepsTheCurrentSecretUnlessStorageWasSwitchedOff() {
+        let secret = ConnectionEditSheet.bitvavoSecret
+        XCTAssertEqual(secret(false, false, false, ""), "")
+        XCTAssertEqual(secret(false, true, true, ""), "")
+        XCTAssertEqual(secret(false, false, true, "new"), "new")
+        XCTAssertNil(secret(false, true, false, ""))
+        XCTAssertNil(secret(true, false, false, ""))
+    }
+
     func testBitvavoKeyRotationNormalizesPastedKeysAndReportsRejectedChanges() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let vault = try XCTUnwrap(model.vault)

@@ -13,6 +13,7 @@ Sheet {
     property string name: ""
     property string login: ""
     property string initialBitvavoKey: ""
+    property bool initialBitvavoStored: false
     property string pin: ""
     readonly property bool changingBitvavoKey: kind === "Bitvavo" && !!connection && login.trim() !== initialBitvavoKey
     readonly property bool keyChangeBlocked: changingBitvavoKey && (!sameAccount.checked || !login.trim() || (storePin && !pin.trim()))
@@ -148,6 +149,7 @@ Sheet {
         pin = ""
         status = AppModel.connectionStatus(connection.id)
         storePin = status ? status.has_pin : false
+        initialBitvavoStored = storePin
         postbox = (isComdirect || isConsorsbankFinTS) && kind === "FinTsGeneric" ? AppModel.comdirectPostbox(connection.id) : false
         documentsSupported = AppModel.documentsFetchSupported(connection.id)
         documentsFetch = AppModel.documentsFetchEnabled(connection.id)
@@ -200,10 +202,18 @@ Sheet {
     /// False when the period of the next fetch, the TAN method or the document retrieval was not
     /// stored (the error is shown, nothing else saved): „Speichern & abrufen“ must not fetch with
     /// the previous switch.
-    function save() {
+    function save(forceHistory) {
         if (keyChangeBlocked) return false
         if (!saveTanChoiceIfChanged()) return false
-        if (!saveFullHistoryIfChanged(false)) return false
+        if (kind === "Bitvavo") {
+            const secret = storePin ? pin : (changingBitvavoKey || initialBitvavoStored ? null : "")
+            if (!AppModel.updateConnectionWithSecret(connection.id, name, login.trim(), initialBitvavoKey, secret)) return false
+            initialBitvavoKey = login.trim()
+            initialBitvavoStored = storePin
+            sameAccount.checked = false
+            pin = ""
+        }
+        if (!saveFullHistoryIfChanged(forceHistory)) return false
         if (documentsSupported && documentsFetch !== initialDocumentsFetch) {
             if (!AppModel.setDocumentsFetch(connection.id, documentsFetch)) return false
             initialDocumentsFetch = documentsFetch
@@ -215,11 +225,7 @@ Sheet {
         const l = isTR ? AppModel.core("normalize_phone_number", { input: login }) : login.trim()
         // Advanzia: another login is another profile with its own session (AdvanziaConnectionSettingsState.save)
         if (kind === "Advanzia" && l !== connection.login_name) AppModel.forgetWebCookies(connection.id)
-        if (kind === "Bitvavo") {
-            if (!AppModel.updateConnectionWithSecret(connection.id, name, l, initialBitvavoKey, storePin ? pin : null)) return false
-            initialBitvavoKey = l
-            sameAccount.checked = false
-        } else {
+        if (kind !== "Bitvavo") {
             AppModel.updateConnection(connection.id, name, l)
             // a secret the vault did not take: the sheet stays open with the draft for another try
             if (usesPin) {
@@ -261,8 +267,8 @@ Sheet {
     function saveAll(thenSync) {
         if (keyChangeBlocked) return
         if (!saveTanChoiceIfChanged()) return
-        if (thenSync && !saveFullHistoryIfChanged(true)) return
-        if (!save()) return
+        if (thenSync && kind !== "Bitvavo" && !saveFullHistoryIfChanged(true)) return
+        if (!save(thenSync && kind === "Bitvavo")) return
         const id = connection.id
         selection.saveIfChanged((ok, message) => {
             if (ok) {
@@ -282,8 +288,8 @@ Sheet {
     /// (like `saveAll(true)`); the statement import fetches nothing and passes false.
     function saveThen(action, fetches) {
         if (!saveTanChoiceIfChanged()) return
-        if (fetches && !saveFullHistoryIfChanged(true)) return
-        if (!save()) return
+        if (fetches && kind !== "Bitvavo" && !saveFullHistoryIfChanged(true)) return
+        if (!save(fetches && kind === "Bitvavo")) return
         const id = connection.id
         const fallback = current()
         selection.saveIfChanged((ok, message) => {
