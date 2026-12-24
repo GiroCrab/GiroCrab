@@ -159,9 +159,8 @@ struct AccountsSectionHeader: View {
 struct UserGroupHeader: View {
     @Environment(AppModel.self) private var model
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
-    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var visaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
-    @AppStorage(ViewLayout.advanziaUsedCreditKey) private var advanziaUsedCredit = ""
-    private var showVisaUsedCredit: Bool { _ = advanziaUsedCredit; return visaUsedCredit }
+    @AppStorage(ViewLayout.usedCreditAccountsKey) private var usedCreditAccounts = ""
+    private var usedCreditIDs: Set<Int64> { UsedCreditDisplay.ids(usedCreditAccounts) }
     @Environment(\.selectedSidebarPalette) private var selection
     private var selected: Bool { model.sidebarRowSelection(for: .userGroup(group.uuid)).isSelected }
     let group: UserGroup
@@ -229,7 +228,7 @@ struct UserGroupHeader: View {
 
     private var groupTotals: some View {
         // One amount per currency, EUR last, stacked under the first one (#1844).
-        let totals = model.displayUserGroupBalances(group, enabled: showVisaUsedCredit)
+        let totals = model.displayUserGroupBalances(group, enabled: usedCreditIDs)
         return VStack(alignment: .trailing, spacing: 1) {
             ForEach(totals, id: \.currency) { total in
                 Text(Money.format(groupSumCents(total.cents), currency: total.currency))

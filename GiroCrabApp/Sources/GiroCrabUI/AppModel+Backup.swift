@@ -48,7 +48,8 @@ extension AppModel {
             return false
         }
         // Restoring can reuse numeric account IDs for different cards.
-        AppDefaults.store.removeObject(forKey: ViewLayout.advanziaUsedCreditKey)
+        AppDefaults.store.removeObject(forKey: ViewLayout.usedCreditAccountsKey)
+        AppDefaults.store.removeObject(forKey: ViewLayout.legacyAmazonVisaUsedCreditKey)
         // also from the demo an empty vault shows on a new device
         useVault(v, demo: false)
         // The restored state wins in the merge (#1090) and goes to the other

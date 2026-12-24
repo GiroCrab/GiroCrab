@@ -134,9 +134,8 @@ struct SidebarView: View {
     /// The account whose settings sheet is open.
     @State private var editedAccount: IDBox?
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
-    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var visaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
-    @AppStorage(ViewLayout.advanziaUsedCreditKey) private var advanziaUsedCredit = ""
-    private var showVisaUsedCredit: Bool { _ = advanziaUsedCredit; return visaUsedCredit }
+    @AppStorage(ViewLayout.usedCreditAccountsKey) private var usedCreditAccounts = ""
+    private var usedCreditIDs: Set<Int64> { UsedCreditDisplay.ids(usedCreditAccounts) }
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     /// Where a drop would land: a thin line above or below one row.
     @State private var dropLine: DropLine?
@@ -497,7 +496,7 @@ struct SidebarView: View {
             // Plain rows instead of List sections: macOS would otherwise
             // restore its own saved collapse state for sidebar sections.
             SectionHeader(
-                name: group.name, sfSymbol: group.sfSymbol, balanceCents: UsedCreditDisplay.adjust(group.balanceCents, accounts: group.accounts.filter(\.inTotal), enabled: showVisaUsedCredit),
+                name: group.name, sfSymbol: group.sfSymbol, balanceCents: UsedCreditDisplay.adjust(group.balanceCents, accounts: group.accounts.filter(\.inTotal), enabled: usedCreditIDs),
                 item: .group(group.id),
                 isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                 isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
@@ -535,7 +534,7 @@ struct SidebarView: View {
                     }
                 }
                 SectionHeader(
-                    name: group.name, sfSymbol: group.sfSymbol, balanceCents: UsedCreditDisplay.adjust(group.balanceCents, accounts: group.accounts.filter(\.inTotal), enabled: showVisaUsedCredit),
+                    name: group.name, sfSymbol: group.sfSymbol, balanceCents: UsedCreditDisplay.adjust(group.balanceCents, accounts: group.accounts.filter(\.inTotal), enabled: usedCreditIDs),
                     item: .bank(group.id),
                     isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                     isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
@@ -1004,9 +1003,8 @@ private struct SidebarSelectionList<Content: View>: View {
     #if os(macOS)
     @FocusState private var focused: Bool
     @State private var sidebarWidth: CGFloat = 0
-    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var visaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
-    @AppStorage(ViewLayout.advanziaUsedCreditKey) private var advanziaUsedCredit = ""
-    private var showVisaUsedCredit: Bool { _ = advanziaUsedCredit; return visaUsedCredit }
+    @AppStorage(ViewLayout.usedCreditAccountsKey) private var usedCreditAccounts = ""
+    private var usedCreditIDs: Set<Int64> { UsedCreditDisplay.ids(usedCreditAccounts) }
 
     private var valueColumns: SidebarValueColumns {
         if density == .compact {
@@ -1021,17 +1019,17 @@ private struct SidebarSelectionList<Content: View>: View {
         // Only a badge on the same row competes with the amount for space.
         let accountWidths = model.allAccounts.lazy.filter { !$0.isArchived }
             .map { account in
-                let width = amountWidth(account.sidebarBalanceCents(showUsedCredit: showVisaUsedCredit),
+                let width = amountWidth(account.sidebarBalanceCents(showUsedCredit: usedCreditIDs),
                                         currency: account.currency)
                 return SidebarValueColumns.accountValueWidth(width, newCount: Int(account.newCount), textScale: textScale)
             }
-        let overallWidths = AllAccountsTotal.totals(of: model.allAccounts, showUsedCredit: showVisaUsedCredit)
+        let overallWidths = AllAccountsTotal.totals(of: model.allAccounts, showUsedCredit: usedCreditIDs)
             .map { amountWidth($0.cents, currency: $0.currency) }
         let groupWidths = model.userGroups.flatMap { group in
-            model.displayUserGroupBalances(group, enabled: showVisaUsedCredit).map { amountWidth($0.cents, currency: $0.currency) }
+            model.displayUserGroupBalances(group, enabled: usedCreditIDs).map { amountWidth($0.cents, currency: $0.currency) }
         }
-        let sectionWidths = model.groups.map { amountWidth(UsedCreditDisplay.adjust($0.balanceCents, accounts: $0.accounts.filter(\.inTotal), enabled: showVisaUsedCredit)) }
-            + model.bankGroups.map { amountWidth(UsedCreditDisplay.adjust($0.balanceCents, accounts: $0.accounts.filter(\.inTotal), enabled: showVisaUsedCredit)) }
+        let sectionWidths = model.groups.map { amountWidth(UsedCreditDisplay.adjust($0.balanceCents, accounts: $0.accounts.filter(\.inTotal), enabled: usedCreditIDs)) }
+            + model.bankGroups.map { amountWidth(UsedCreditDisplay.adjust($0.balanceCents, accounts: $0.accounts.filter(\.inTotal), enabled: usedCreditIDs)) }
         func categoryWidth(_ nodes: [CategoryNode]) -> CGFloat {
             nodes.reduce(0) { widest, node in
                 max(widest, amountWidth(node.category.totalCents, currency: model.categorySumCurrency),
@@ -1421,9 +1419,8 @@ struct AccountRow: View {
     @Environment(\.textScale) private var textScale
     @Environment(\.sidebarUsesLargeText) private var usesLargeText
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
-    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var visaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
-    @AppStorage(ViewLayout.advanziaUsedCreditKey) private var advanziaUsedCredit = ""
-    private var showVisaUsedCredit: Bool { _ = advanziaUsedCredit; return visaUsedCredit }
+    @AppStorage(ViewLayout.usedCreditAccountsKey) private var usedCreditAccounts = ""
+    private var usedCreditIDs: Set<Int64> { UsedCreditDisplay.ids(usedCreditAccounts) }
     let account: Account
     var syncing: Bool = false
 
@@ -1684,7 +1681,7 @@ struct AccountRow: View {
     /// their own calm tone, an order account's negative balance is the evidence value
     /// (sum of the orders) — plain text colour, no alarm (#337).
     private var balanceColor: Color {
-        if let used = account.usedCreditForDisplay(enabled: showVisaUsedCredit) {
+        if let used = account.usedCreditForDisplay(enabled: usedCreditIDs) {
             return used > 0 ? Theme.negative : Theme.text
         }
         if account.kind == .loan { return Theme.loan }
@@ -1693,8 +1690,8 @@ struct AccountRow: View {
     }
 
     private func balance(_ style: Font.TextStyle) -> some View {
-        let amount = Money.format(account.sidebarBalanceCents(showUsedCredit: showVisaUsedCredit), currency: account.currency)
-        let used = account.usedCreditForDisplay(enabled: showVisaUsedCredit) != nil
+        let amount = Money.format(account.sidebarBalanceCents(showUsedCredit: usedCreditIDs), currency: account.currency)
+        let used = account.usedCreditForDisplay(enabled: usedCreditIDs) != nil
         return Text(amount)
             .accessibilityLabel(Text(verbatim: used ? "\(String(localized: "Verbraucht")): \(amount)" : amount))
             .sensitive(.amounts)

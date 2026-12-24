@@ -6058,17 +6058,6 @@
         }
       }
     },
-    "Amazon Visa: Verbraucht statt Kontostand anzeigen" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Amazon Visa: Show used credit instead of account balance"
-          }
-        }
-      }
-    },
     "Amazon hat eine unerwartete Antwort geliefert." : {
       "extractionState" : "manual",
       "localizations" : {
