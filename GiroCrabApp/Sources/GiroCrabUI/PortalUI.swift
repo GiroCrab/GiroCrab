@@ -1911,6 +1911,10 @@ struct PortalWebSheet: View {
             try Data(dump.utf8).write(to: file, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
             model.toast = String(localized: "Struktur gespeichert: \(file.path) (\(browser.bodies.count) Antworten, ohne Werte)")
+            #if os(macOS)
+            // The toast is brief and hidden in privacy mode; nobody finds this folder by hand.
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+            #endif
         } catch {
             model.errorMessage = describe(error)
         }
