@@ -601,3 +601,23 @@ fn account_deleted_in_the_backup_stays_deleted_on_the_next_fetch() {
         .unwrap();
     assert_eq!(deleted, (1, 1));
 }
+
+/// Writing a backup reads the vault only: automatic sync must not take it for a
+/// change, and nothing stays behind next to the vault, also when it fails.
+#[test]
+fn writing_a_backup_leaves_the_vault_and_its_folder_alone() {
+    let (src, vault) = filled(1);
+    src.set_connection_pin(7, Some("4711".into())).unwrap();
+    let before = src.change_count();
+    let backup = temp_path("bak");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    assert_eq!(src.change_count(), before);
+
+    let nowhere = temp_path("missing").join("x.bak");
+    assert!(src.write_backup(path(&nowhere), PASSWORD.into()).is_err());
+    assert!(!nowhere.exists());
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let staging = format!("{}.backup{suffix}", path(&vault));
+        assert!(!Path::new(&staging).exists(), "{staging}");
+    }
+}

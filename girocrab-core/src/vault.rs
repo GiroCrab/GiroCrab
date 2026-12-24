@@ -569,8 +569,7 @@ impl Vault {
     /// Writes a consistent copy of this vault to `dest_path` (replacing it),
     /// encrypted with `key` (`x'…'` raw key or a password). Runs under the
     /// connection lock, so concurrent writes never end up half in the copy.
-    /// `trim` is SQL run on the copy (schema `snap`) before it is closed.
-    fn export_to(&self, dest_path: &str, key: &str, trim: &str) -> Result<(), CoreError> {
+    fn export_to(&self, dest_path: &str, key: &str) -> Result<(), CoreError> {
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let p = format!("{dest_path}{suffix}");
             if std::path::Path::new(&p).exists() {
@@ -591,9 +590,7 @@ impl Vault {
         let res = conn
             .query_row("SELECT sqlcipher_export('snap')", [], |_| Ok(()))
             .and_then(|_| {
-                conn.execute_batch(&format!(
-                    "PRAGMA snap.user_version = {SCHEMA_VERSION}; {trim}"
-                ))
+                conn.execute_batch(&format!("PRAGMA snap.user_version = {SCHEMA_VERSION}"))
             });
         let _ = conn.execute_batch("DETACH DATABASE snap");
         res?;
@@ -916,7 +913,7 @@ impl Vault {
     /// so concurrent writes never end up half in the copy.
     pub fn write_snapshot(&self, dest_path: String) -> Result<(), CoreError> {
         let raw_key = Zeroizing::new(format!("x'{}'", hex::encode(&**self.kept_key())));
-        self.export_to(&dest_path, &raw_key, "")
+        self.export_to(&dest_path, &raw_key)
     }
 
     /// Number of rows changed through this vault since it was opened; the
