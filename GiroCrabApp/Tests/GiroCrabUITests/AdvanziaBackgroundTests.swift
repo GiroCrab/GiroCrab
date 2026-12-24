@@ -1,5 +1,9 @@
 import XCTest
 import GiroCrabCore
+#if os(macOS)
+import AppKit
+import SwiftUI
+#endif
 @testable import GiroCrabUI
 
 @MainActor
@@ -293,4 +297,94 @@ final class AdvanziaBackgroundTests: XCTestCase {
         XCTAssertEqual(account?.currency, "EUR")
         XCTAssertEqual(account?.balanceCents, 10050)
     }
+    func testDelayedHoldSuggestionRequiresConfirmationBeforeCopying() async throws {
+        let job = try XCTUnwrap(flow)
+        let id = job.connection.id
+        let accountID = try XCTUnwrap(fake.accountID)
+        let profileID = fake.profile.profileId
+        job.cancel()
+
+        let pending = #"{"transactions":[{"status":"PENDING","uniqueReference":"demo-hold","amount":-12.34,"currency":"EUR","transactionDate":"2026-11-17","merchantName":"Fiktiver Laden","text":"Fiktiver Auftrag"}]}"#
+        let booked = #"{"transactions":[{"status":"APPROVED","reference":"demo-booked","amount":-12.34,"currency":"EUR","transactionDate":"2026-11-17","merchantName":"Fiktiver Laden","text":"FIKTIVER AUFTRAG"}]}"#
+        let syntheticAccount = try await pin.run { v in
+            _ = try v.importAdvanziaCapture(connectionId: id, bankAccountId: accountID,
+                profileId: profileID, jsonBodies: [pending], balanceJsonNumber: "0", targetAccountId: nil)
+            return try v.listAccounts().first { $0.connectionId == id }?.id
+        }
+
+        var scope = model.listFilter
+        scope.accountIds = [try XCTUnwrap(syntheticAccount)]
+        scope.dateFrom = nil
+        scope.dateTo = nil
+        let filter = scope
+        let hold = try await pin.run { try $0.listTransactions(filter: filter).transactions.first }
+        let holdID = try XCTUnwrap(hold?.id)
+        let posting = try await pin.run { v in
+            try v.updateTransactionNote(transactionId: holdID, note: "Fiktive Notiz")
+            for body in [#"{"transactions":[]}"#, booked] {
+                _ = try v.importAdvanziaCapture(connectionId: id, bankAccountId: accountID,
+                    profileId: profileID, jsonBodies: [body], balanceJsonNumber: "-12.34", targetAccountId: nil)
+            }
+            return try v.listTransactions(filter: filter).transactions.first
+        }
+        let postingID = try XCTUnwrap(posting?.id)
+        XCTAssertEqual(posting?.note, "")
+        let candidate = try await pin.run { try $0.advanziaDelayedHoldMatch(postingId: postingID) }
+        XCTAssertEqual(candidate, holdID)
+
+        #if os(macOS)
+        if let folder = ProcessInfo.processInfo.environment["GIROCRAB_ADVANZIA_REVIEW_SCREENSHOTS"] {
+            try await captureDelayedHoldReview(postingID: postingID, folder: folder)
+        }
+        #endif
+
+        let stale = await model.confirmAdvanziaDelayedHold(postingID: postingID, holdID: holdID, revision: model.vaultRevision - 1)
+        XCTAssertFalse(stale)
+        let rejected = await model.confirmAdvanziaDelayedHold(postingID: postingID, holdID: postingID, revision: model.vaultRevision)
+        XCTAssertFalse(rejected)
+        let retained = try await pin.run { try $0.advanziaDelayedHoldMatch(postingId: postingID) }
+        XCTAssertEqual(retained, holdID)
+        let revision = model.advanziaHoldRevision
+        let confirmed = await model.confirmAdvanziaDelayedHold(postingID: postingID, holdID: holdID, revision: model.vaultRevision)
+        XCTAssertTrue(confirmed)
+        XCTAssertGreaterThan(model.advanziaHoldRevision, revision)
+        let result = try await pin.run { v in
+            (try v.listTransactions(filter: filter).transactions.first?.note,
+             try v.advanziaDelayedHoldMatch(postingId: postingID))
+        }
+        XCTAssertEqual(result.0, "Fiktive Notiz")
+        XCTAssertNil(result.1)
+    }
+
+    #if os(macOS)
+    private func captureDelayedHoldReview(postingID: Int64, folder: String) async throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 150),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        defer { window.orderOut(nil); window.contentView = nil }
+        let directory = URL(fileURLWithPath: folder, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        for (name, showsAction) in [("vorher", false), ("nachher", true)] {
+            let host = NSHostingView(rootView: VStack(alignment: .leading, spacing: 12) {
+                Text("Fiktiver Laden").font(.headline)
+                Text("Kartenumsatz · −12,34 €")
+                if showsAction { AdvanziaDelayedHoldAction(bookingID: postingID) }
+            }
+            .padding(18)
+            .frame(width: 400, height: 150, alignment: .topLeading)
+            .background(Color(nsColor: .windowBackgroundColor))
+            .environment(model))
+            window.contentView = host
+            window.orderFront(nil)
+            try await Task.sleep(for: .milliseconds(300))
+            host.layoutSubtreeIfNeeded()
+            let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: image)
+            let data = try XCTUnwrap(image.representation(using: .png, properties: [:]))
+            try data.write(to: directory.appendingPathComponent("advanzia-vormerkung-\(name).png"))
+        }
+    }
+    #endif
+
 }

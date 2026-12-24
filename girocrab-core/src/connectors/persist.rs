@@ -2558,12 +2558,13 @@ pub(crate) fn store_fetch_with_portal_context(
                     })?;
                     rows.collect::<Result<_, _>>()?
                 };
+                if kind == ConnectorKind::Advanzia && !inserted_ids.is_empty() {
+                    super::advanzia::matches::take_over_open(&tx, &stale, &inserted_ids)?;
+                }
                 let mut vanished = Vec::new();
                 for (row_id, ext) in stale {
                     if !current.contains(ext.as_str()) {
                         if kind == ConnectorKind::Advanzia {
-                            // hidden, not gone: it comes back with its entries, so
-                            // they are not copied to a booking as well
                             super::advanzia::withdraw_hold(&tx, row_id, observed_ms)?;
                         } else {
                             crate::sync_merge::soft_delete_booking(&tx, row_id)?;
@@ -4728,26 +4729,31 @@ fn take_over_hold_entries(
             .filter(|id| id.as_ref().map_or(true, |id| inserted.contains(id)))
             .collect::<Result<_, _>>()?;
         let [booking] = booked[..] else { continue };
-        // SET expressions see the old values of the booking
-        const TAKE: &str = "transactions.category_source <> 'manual' AND h.category_source = 'manual' AND h.category_id IS NOT NULL";
-        tx.execute(
-            &format!(
-                "UPDATE transactions SET
-                    note = CASE WHEN transactions.note = '' THEN h.note ELSE transactions.note END,
-                    note_ms = CASE WHEN transactions.note = '' AND h.note <> '' THEN h.note_ms ELSE transactions.note_ms END,
-                    category_id = CASE WHEN {TAKE} THEN h.category_id ELSE transactions.category_id END,
-                    category_ms = CASE WHEN {TAKE} THEN h.category_ms ELSE transactions.category_ms END,
-                    rule_id = CASE WHEN {TAKE} THEN NULL ELSE transactions.rule_id END,
-                    category_source = CASE WHEN {TAKE} THEN 'manual' ELSE transactions.category_source END
-                   FROM (SELECT note, note_ms, category_id, category_ms, category_source
-                           FROM transactions WHERE id = ?2) AS h
-                  WHERE transactions.id = ?1"
-            ),
-            params![booking, hold],
-        )?;
-        // an adopted import may be split: no category of its own next to the parts (#1662)
-        crate::planning::enforce_split_rules_for(tx, booking)?;
+        copy_hold_entries(tx, *hold, booking)?;
     }
+    Ok(())
+}
+
+fn copy_hold_entries(tx: &rusqlite::Connection, hold: i64, booking: i64) -> CoreResult<()> {
+    // SET expressions see the old values of the booking
+    const TAKE: &str = "transactions.category_source <> 'manual' AND h.category_source = 'manual' AND h.category_id IS NOT NULL";
+    tx.execute(
+        &format!(
+            "UPDATE transactions SET
+                note = CASE WHEN transactions.note = '' THEN h.note ELSE transactions.note END,
+                note_ms = CASE WHEN transactions.note = '' AND h.note <> '' THEN h.note_ms ELSE transactions.note_ms END,
+                category_id = CASE WHEN {TAKE} THEN h.category_id ELSE transactions.category_id END,
+                category_ms = CASE WHEN {TAKE} THEN h.category_ms ELSE transactions.category_ms END,
+                rule_id = CASE WHEN {TAKE} THEN NULL ELSE transactions.rule_id END,
+                category_source = CASE WHEN {TAKE} THEN 'manual' ELSE transactions.category_source END
+               FROM (SELECT note, note_ms, category_id, category_ms, category_source
+                       FROM transactions WHERE id = ?2) AS h
+              WHERE transactions.id = ?1"
+        ),
+        params![booking, hold],
+    )?;
+    // an adopted import may be split: no category of its own next to the parts (#1662)
+    crate::planning::enforce_split_rules_for(tx, booking)?;
     Ok(())
 }
 

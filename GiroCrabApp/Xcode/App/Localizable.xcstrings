@@ -6394,6 +6394,17 @@
         }
       }
     },
+    "Angaben aus Vormerkung übernehmen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfer details from pending transaction …"
+          }
+        }
+      }
+    },
     "Angaben fehlen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7892,6 +7903,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Hidden (%lld)"
+          }
+        }
+      }
+    },
+    "Ausgeblendete Vormerkung zuordnen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Match withdrawn pending transaction?"
           }
         }
       }
@@ -10172,6 +10194,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Order value"
+          }
+        }
+      }
+    },
+    "Bestätigen Sie nur, wenn Vormerkung und Buchung dieselbe Zahlung betreffen. Bereits bearbeitete Angaben auf der Buchung bleiben erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirm only if the pending and posted transactions refer to the same payment. Any edits already made to the posted transaction are kept."
           }
         }
       }
@@ -15155,6 +15188,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The link is for reference only. Transactions, account balances and reports stay unchanged."
+          }
+        }
+      }
+    },
+    "Die Vormerkung kann dieser Buchung nicht mehr zugeordnet werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This pending transaction can no longer be matched to the posting."
           }
         }
       }
@@ -24819,6 +24863,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Rename Category"
+          }
+        }
+      }
+    },
+    "Kategorie und Notiz übernehmen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfer category and note"
           }
         }
       }

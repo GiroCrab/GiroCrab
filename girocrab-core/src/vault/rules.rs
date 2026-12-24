@@ -234,8 +234,10 @@ impl Vault {
             "SELECT {}
              FROM transactions t LEFT JOIN accounts a ON a.id = t.account_id
              WHERE a.archived_unix IS NULL AND a.deleted_ms IS NULL AND t.deleted_ms IS NULL AND {source_sql}{ids_sql}
-               AND NOT EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id = t.id)",
-            RuleRow::COLUMNS
+               AND NOT EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id = t.id)
+               AND {}",
+            RuleRow::COLUMNS,
+            crate::connectors::advanzia::matches::CAN_CATEGORIZE
         ))?;
         let rows: Vec<RuleRow> = stmt
             .query_map(params_from_iter(ids_json), RuleRow::read)?
@@ -487,8 +489,10 @@ impl Vault {
                  WHERE {LIVE_BOOKINGS_SQL} AND a.archived_unix IS NULL
                    AND (NOT ?1 OR t.category_id IS NULL)
                    AND (?4 OR t.category_id IS NOT ?2 OR t.rule_id IS NOT ?3)
-                   AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)",
-                RuleRow::COLUMNS
+                   AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
+                   AND {}",
+                RuleRow::COLUMNS,
+                crate::connectors::advanzia::matches::CAN_CATEGORIZE
             ))?;
             let mut matching = Vec::<(i64, i64)>::new();
             // a counter-booking rule can give another category than its own

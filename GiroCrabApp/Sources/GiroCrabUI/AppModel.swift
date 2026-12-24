@@ -128,11 +128,14 @@ public final class AppModel {
     var categoryTree: [CategoryNode] = []
     var bookings: [Booking] = [] {
         didSet {
+            advanziaHoldRevision &+= 1
             rebuildBookingIndex(); loadListSuggestions(); refreshAccountMarkerVisibility()
             // Edits to splits, categories or refunds can change shares without changing selection.
             if isMultiSelection { refreshSelectionShares() }
         }
     }
+    /// Recheck delayed Advanzia matches even when the inspector keeps the same booking selected.
+    var advanziaHoldRevision = 0
     /// Booking rows show which account they belong to (more than one account in the list).
     /// Stored and set with the list instead of computed from `sidebarSelection`: every row reads
     /// it, so a computed value made all visible rows re-run at the click, with the old bookings.
