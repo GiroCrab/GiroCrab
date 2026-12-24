@@ -49,6 +49,12 @@ class DocumentUiTest {
         compose.waitForIdle()
     }
 
+    /** Die 300 ms Filter-Entprellung im Test vorziehen, statt auf Echtzeit zu warten. */
+    private fun advanceFilterDebounce() {
+        compose.mainClock.advanceTimeBy(350L)
+        compose.waitForIdle()
+    }
+
     private fun doc(
         id: Long,
         title: String,
@@ -129,10 +135,10 @@ class DocumentUiTest {
         compose.onNodeWithText("Kontoauszug").assertDoesNotExist()
         compose.onNodeWithText("Link-Beleg").assertDoesNotExist()
 
-        // „Ohne Buchung“ geht als Filter an den Kern.
+        // „Ohne Buchung“ geht als Filter an den Kern (entprellt).
         filters.clear()
         compose.onNodeWithTag("document-unlinked").performClick()
-        compose.waitForIdle()
+        advanceFilterDebounce()
         assertEquals(true, filters.lastOrNull()?.unlinkedOnly)
 
         // Gelesen/Ungelesen schreibt über den Kern; der Link-Beleg hat keine Aktion.
@@ -175,7 +181,7 @@ class DocumentUiTest {
         filters.clear()
 
         compose.onNodeWithTag("document-search").performTextInput("Kasse")
-        compose.waitForIdle()
+        advanceFilterDebounce()
 
         assertEquals("Kasse", filters.lastOrNull()?.search)
     }

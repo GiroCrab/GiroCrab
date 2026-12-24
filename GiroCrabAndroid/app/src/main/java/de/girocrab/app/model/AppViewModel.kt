@@ -608,10 +608,12 @@ class AppViewModel(
         // A second adoption (import after an unlock) must not leak the handle it replaces.
         // Handle und Zustand wechseln unter `recipientLock` (#2536 review): sonst kann der
         // Lesevorgang der Empfänger Tresor A prüfen und erst nach dem Wechsel zu B schreiben.
+        var handleChanged = false
         synchronized(recipientLock) {
             // Der Handwechsel wird gemerkt: die Bankliste des alten Tresors darf nicht stehen bleiben,
             // sonst träfe ein Löschen die Id des anderen Tresors.
             val sameHandle = ownVault === vault
+            handleChanged = !sameHandle
             // Eine laufende Händler-Historie gehört zur vorherigen Buchung/Tresor.
             ++merchantHistoryGen
             // Ein anderer Tresor heißt: der alte Abruf gehört niemandem mehr (#2660 review). Ohne
@@ -625,6 +627,7 @@ class AppViewModel(
                 ++templateGeneration
                 closeOwnVault()
             }
+            documentFilter = DocumentFilter()
             ownVault = vault
             ownSnapshot = snapshot
             // Bankzugänge führt der Kern in einer eigenen Tabelle; sie kommen nicht mit dem Snapshot.
@@ -674,6 +677,13 @@ class AppViewModel(
             // Die Übernahme leert die KPI-Auswahl; eine Antwort des alten Laufs darf sie danach
             // nicht wieder füllen (auch wenn derselbe Handle erneut adoptiert wird).
             ++selectionKpiGen
+        }
+        // Ein anderer Tresor-Handle beginnt mit leerem Belegzustand; weder MainActivity noch
+        // DocumentsScreen lösen bei einer zweiten Übernahme auf `Own` einen Reload aus. Liste und
+        // Abzeichen müssen hier für den neuen Tresor neu gelesen werden (#3669 review).
+        if (handleChanged) {
+            loadDocuments()
+            loadDocumentBadge()
         }
         autoSyncStart()
         reloadFlowTotals()

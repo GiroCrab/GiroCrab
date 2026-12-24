@@ -68,7 +68,23 @@ internal fun VaultSnapshot.reorderUserGroupsLocal(uuids: List<String>): VaultSna
 internal fun VaultSnapshot.reorderAccountsInGroupLocal(groupUuid: String?, accountIds: List<String>): VaultSnapshot {
     val target = groupUuid?.takeIf { it.isNotEmpty() }
     val validIds = accounts.mapTo(HashSet()) { it.id }
-    val updatedGroups = userGroups.map { g ->
+    // Demo-Daten enthalten keine `userGroups`: die Oberfläche zeigt „Ohne Gruppe“ synthetisch
+    // aus den Konten. Für eine Reihenfolge ohne Gruppen-UUID diese Zeile vor dem Sortieren
+    // materialisieren, sonst bleibt die Aktion unwirksam. Die Bank-Kontenreihenfolge bleibt
+    // unverändert.
+    val groups = if (target == null && userGroups.none { it.isUngrouped }) {
+        val named = userGroups.mapTo(HashSet()) { it.uuid }
+        val ungroupedIds = accounts.filter { it.userGroupUuid == null || it.userGroupUuid !in named }.map { it.id }
+        userGroups + UserGroup(
+            uuid = "",
+            name = "Ohne Gruppe",
+            sfSymbol = "tray",
+            sortOrder = Int.MAX_VALUE,
+            isUngrouped = true,
+            accountIds = ungroupedIds,
+        )
+    } else userGroups
+    val updatedGroups = groups.map { g ->
         val matches = if (target == null) g.isUngrouped else g.uuid == target
         if (matches) {
             val current = g.accountIds.filter { it in validIds }.distinct()

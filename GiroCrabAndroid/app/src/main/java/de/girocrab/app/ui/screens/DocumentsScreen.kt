@@ -46,6 +46,7 @@ import de.girocrab.app.model.DocumentFilter
 import de.girocrab.app.model.DocumentInfo
 import de.girocrab.app.model.DocumentScope
 import de.girocrab.app.model.VaultState
+import kotlinx.coroutines.delay
 
 /**
  * 4.1a: „Belege & Postbox“ — Dokumente aus dem Kern (`list_all_documents`). Scope (Alle/Belege/
@@ -87,7 +88,12 @@ fun DocumentsScreen(
     )
 
     LaunchedEffect(filter, state.vaultState) {
-        if (state.vaultState == VaultState.Own) onLoad(filter)
+        if (state.vaultState == VaultState.Own) {
+            // Eingabe entprellen: jeder Tastendruck darf nicht sofort Core-Reads starten; die
+            // vorherige Koroutine wird beim nächsten Filterwechsel abgebrochen.
+            delay(300)
+            onLoad(filter)
+        }
     }
 
     val visible = filterDocumentsForUi(state.documents, scope, unseenOnly)
