@@ -28,6 +28,37 @@ enum UsedCreditDisplay {
         defaults.removeObject(forKey: legacy)
     }
 
+    // A restore can reuse account IDs. Flush both preferences before Core can
+    // replace the database, even if the app never returns from the restore.
+    static func withVaultReplacement(defaults: UserDefaults, restore: () throws -> Void) throws {
+        let cards = ViewLayout.usedCreditAccountsKey
+        let legacy = ViewLayout.legacyAmazonVisaUsedCreditKey
+        let previous = defaults.object(forKey: cards)
+        let oldSwitch = defaults.object(forKey: legacy)
+        guard previous != nil || oldSwitch != nil else { return try restore() }
+        defaults.removeObject(forKey: cards)
+        defaults.removeObject(forKey: legacy)
+        func undo() {
+            defaults.set(previous, forKey: cards)
+            defaults.set(oldSwitch, forKey: legacy)
+        }
+        guard defaults.synchronize() else {
+            undo()
+            throw CocoaError(.fileWriteUnknown)
+        }
+        do {
+            try restore()
+        } catch {
+            // Invalid input and unsupported schemas are rejected before the copy.
+            // A database error can occur after replacement, so leave IDs cleared.
+            switch error {
+            case CoreError.InvalidInput, CoreError.SchemaTooNew: undo()
+            default: break
+            }
+            throw error
+        }
+    }
+
     /// The issuer figures and the booked contribution used by one history request.
     /// A later account refresh (or a change of group membership) must not correct an older series.
     struct HistorySnapshot: Equatable, Sendable {
