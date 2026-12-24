@@ -125,9 +125,9 @@ final class PriceImportTests: XCTestCase {
         }
         XCTAssertEqual(PriceSeries.parse("1.234", locale: de), 1_234_000_000)
         XCTAssertEqual(PriceSeries.parse("1.234", locale: en), 1_234_000)
-        for bad in ["", "0", "-5", "abc", "1,2,3", "1.23.456", "1,1234567", ","] { XCTAssertNil(PriceSeries.parse(bad, locale: de), bad) }
+        for bad in ["", "0", "-5", "abc", "1,2,3", "1.23.456", "1,1234567", ",", ",5", "99999999999999"] { XCTAssertNil(PriceSeries.parse(bad, locale: de), bad) }
         for locale in [de, en, Locale(identifier: "ar_EG"), Locale(identifier: "de_CH")] {
-            for micros in [12, 1_234_000, 1_234_560_000, 100_000_000] as [Int64] {
+            for micros in [12, 1_234_000, 1_234_560_000, 100_000_000, 1_000_000_000_000_000] as [Int64] {
                 XCTAssertEqual(PriceSeries.parse(PriceSeries.editable(micros, locale: locale), locale: locale), micros)
             }
         }

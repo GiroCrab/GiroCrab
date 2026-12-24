@@ -146,7 +146,7 @@ struct PriceSeries {
     }
 
     private static func micros(_ whole: String, _ fraction: String) -> Int64? {
-        guard (1...9).contains(whole.count), fraction.count <= 6, (whole + fraction).allSatisfy({ $0.isASCII && $0.isNumber }),
+        guard !whole.isEmpty, fraction.count <= 6, (whole + fraction).allSatisfy({ $0.isASCII && $0.isNumber }),
               let value = Int64(whole + fraction.padding(toLength: 6, withPad: "0", startingAt: 0)), value > 0 else { return nil }
         return value
     }
