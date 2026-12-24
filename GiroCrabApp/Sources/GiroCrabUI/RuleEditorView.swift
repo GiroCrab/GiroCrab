@@ -494,7 +494,7 @@ struct RuleForm: View {
                             Text("Stichwörter mit | trennen oder eines pro Zeile.")
                             #endif
                         } else if rule.matchKind == .counterBooking {
-                            Text("Erkennt Umbuchungen an der IBAN eines eigenen Kontos. Ohne IBAN braucht es eine eindeutige Gegenbuchung auf einem eigenen Konto und eines dieser Wörter. Kreditkartenabrechnungen (bis 7 Tage Abstand) und Buchungen von Zahlungsdiensten wie PayPal erkennt sie auch ohne diese Wörter.")
+                            Text("Erkennt Umbuchungen an der IBAN eines eigenen Kontos. Ohne IBAN braucht es eine eindeutige Gegenbuchung auf einem eigenen Konto und eines dieser Wörter oder eine neutrale Kategorie auf einer der beiden Seiten. Kreditkartenabrechnungen (bis 7 Tage Abstand) und Buchungen von Zahlungsdiensten wie PayPal erkennt sie auch ohne diese Wörter.")
                         }
                     }
                     .appFont(.caption)

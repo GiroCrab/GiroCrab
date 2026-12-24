@@ -169,7 +169,7 @@ Item {
                         text: form.isExpression
                               ? qsTr("Mit AND, OR, NOT, Klammern, „Wortgruppen“, * und ?, /Regex/, Feldern wie name: oder purpose: und Beträgen wie amount<0.")
                               : form.rule !== null && form.rule.match_kind === "CounterBooking"
-                              ? qsTr("Erkennt Umbuchungen an der IBAN eines eigenen Kontos. Ohne IBAN braucht es eine eindeutige Gegenbuchung auf einem eigenen Konto und eines dieser Wörter. Kreditkartenabrechnungen (bis 7 Tage Abstand) und Buchungen von Zahlungsdiensten wie PayPal erkennt sie auch ohne diese Wörter.")
+                              ? qsTr("Erkennt Umbuchungen an der IBAN eines eigenen Kontos. Ohne IBAN braucht es eine eindeutige Gegenbuchung auf einem eigenen Konto und eines dieser Wörter oder eine neutrale Kategorie auf einer der beiden Seiten. Kreditkartenabrechnungen (bis 7 Tage Abstand) und Buchungen von Zahlungsdiensten wie PayPal erkennt sie auch ohne diese Wörter.")
                               : qsTr("Stichwörter mit | trennen oder eines pro Zeile.")
                     }
                 }

@@ -957,13 +957,14 @@ type StarterRule = (
 );
 
 /// The starter rule for transfers between own accounts (#3510). The words are those the core
-/// reads as a transfer without a category (`merchants::text_signals`).
+/// reads as a transfer without a category (`merchants::text_signals`), but not "Bankeinzug": a
+/// purchase can name how it was funded, and top-ups of a payment service need no wording.
 const TRANSFER_RULE: StarterRule = (
     "Umbuchungen erkennen",
     "Umbuchungen",
     "any",
     "counter_booking",
-    "Umbuchung|Übertrag|eigenes Konto|eigene Konten|Zahlung erhalten|Einzahlung|Bankeinzug|\
+    "Umbuchung|Übertrag|eigenes Konto|eigene Konten|Zahlung erhalten|Einzahlung|\
      Kreditkartenabrechnung|Visa-Kartenabrechnung|Monatsabrechnung Visa",
     None,
     None,

@@ -554,6 +554,34 @@ fn imported_rules_keep_their_order() {
     }
 }
 
+/// The target's category of the same name is no neutral one: the preview says so, not only the
+/// import. A switched-off rule comes in.
+#[test]
+fn import_preview_names_a_missing_neutral_category() {
+    let source = fx();
+    for enabled in [true, false] {
+        source
+            .v
+            .db()
+            .unwrap()
+            .execute("UPDATE rules SET enabled = ?1", [enabled])
+            .unwrap();
+        let file = source.v.export_rules(vec![source.rule]).unwrap();
+        let target = fx();
+        target.v.delete_rule(target.rule).unwrap();
+        target
+            .v
+            .db()
+            .unwrap()
+            .execute("UPDATE categories SET role = 'consumption'", [])
+            .unwrap();
+        let preview = target.v.preview_rules_and_tags(file.clone()).unwrap();
+        assert_eq!(preview.rules[0].problem.is_some(), enabled);
+        target.v.import_rules_and_tags(file).unwrap();
+        assert_eq!(target.v.list_rules().unwrap().is_empty(), enabled);
+    }
+}
+
 /// The tag counts of the rule list include a counter-booking rule that adds tags.
 #[test]
 fn counts_tags_of_a_counter_booking_rule() {

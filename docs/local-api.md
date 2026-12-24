@@ -207,7 +207,9 @@ nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `coun
 
 - Umbuchungsregeln (`counter_booking`) berücksichtigen alle eigenen Konten, auch nicht geteilte. An
   Kategorie und `flow` einer geteilten Buchung lässt sich deshalb erkennen, dass es eine Gegenbuchung
-  auf einem eigenen Konto gibt, nicht auf welchem. Eine geänderte Kategorie kann beim nächsten Abruf
+  auf einem eigenen Konto gibt. Trägt sie eine neutrale Kategorie, übernimmt die geteilte Buchung sie;
+  ihr Name kann auf das Konto hinweisen. Steht die Umbuchungsregel nicht am Ende der Liste, kann auch
+  `changed_transactions` von nicht geteilten Konten abhängen. Eine geänderte Kategorie kann beim nächsten Abruf
   auch die Zuordnung der Gegenbuchung zurücknehmen.
 
 `create_rule` nur mit „Regeln anlegen erlauben“, sonst `read_only`:
@@ -222,7 +224,8 @@ nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `coun
   vorhandene Tags; anders als `set_tags` legt `create_rule` keine an) oder eine Regel ohne Kategorie und
   ohne Tags ergibt `invalid_params`.
 - Die Regel ist eingeschaltet und greift nach allen vorhandenen Regeln, also nie vor einer des Nutzers.
-  Nur die Startregel „Umbuchungen erkennen“ bleibt dahinter, solange sie am Ende der Liste steht.
+  Ausnahme: Steht am Ende der Liste eine Umbuchungsregel wie die Startregel „Umbuchungen erkennen“,
+  kommt die neue Regel davor.
   Die neue Regel gilt auch für künftig abgerufene Buchungen.
 - `apply`: `none` (Standard) oder `uncategorized`: Die Regel ordnet dann sofort die passenden Buchungen
   ohne Kategorie zu und vergibt ihre Tags, wie „Regeln jetzt anwenden“; gesetzte Kategorien bleiben.

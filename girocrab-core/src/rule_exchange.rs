@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
-use crate::models::{MatchKind, Rule, RuleField};
+use crate::models::{CategoryRole, MatchKind, Rule, RuleField};
 use crate::vault::Vault;
 
 /// `format` of the file; the import refuses anything else.
@@ -199,6 +199,7 @@ struct CategoryRow {
     id: i64,
     uuid: String,
     builtin_role: Option<String>,
+    neutral: bool,
     path: Vec<String>,
 }
 
@@ -210,6 +211,7 @@ fn categories(conn: &Connection) -> CoreResult<Vec<CategoryRow>> {
         )?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
         .collect::<Result<_, _>>()?;
+    let roles = Vault::category_roles(conn)?;
     let by_id: HashMap<i64, (Option<i64>, String)> = rows
         .iter()
         .map(|(id, parent, name, _, _)| (*id, (*parent, name.clone())))
@@ -232,6 +234,7 @@ fn categories(conn: &Connection) -> CoreResult<Vec<CategoryRow>> {
                 id: *id,
                 uuid: uuid.clone().unwrap_or_default(),
                 builtin_role: role.clone().filter(|r| !r.is_empty()),
+                neutral: roles.get(id).is_some_and(|r| r.0 == CategoryRole::Neutral),
                 path,
             }
         })
@@ -542,6 +545,12 @@ fn plan_rule(
         return Plan::Skip(
             tr("Die Regel braucht eine Kategorie oder mindestens einen Tag.").into(),
         );
+    }
+    if match_kind == MatchKind::CounterBooking
+        && e.enabled
+        && !cats.iter().any(|c| c.id == category_id && c.neutral)
+    {
+        return Plan::Skip(tr("Diese Regel braucht eine Kategorie mit der Rolle Neutral.").into());
     }
     let probe = Rule {
         id: 0,
