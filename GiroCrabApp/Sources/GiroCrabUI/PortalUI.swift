@@ -390,9 +390,14 @@ struct PortalDomains: Sendable {
         self.init(kind.portalHosts + [kind.portalURL?.host].compactMap { $0 }, kind: kind)
     }
 
+    /// Domains under which anyone can host a page: a host there stands for itself only.
+    static let sharedHostingDomains: Set<String> = ["herokuapp.com"]
+
     /// Last two labels ("portal.fnz.de" -> "fnz.de"); enough for the portals' TLDs.
+    /// A host on a shared hosting domain has no base domain of its own.
     static func baseDomain(_ host: String) -> String {
-        host.split(separator: ".").suffix(2).joined(separator: ".")
+        let base = host.split(separator: ".").suffix(2).joined(separator: ".")
+        return sharedHostingDomains.contains(base) ? host : base
     }
 
     func allows(_ host: String?) -> Bool {
