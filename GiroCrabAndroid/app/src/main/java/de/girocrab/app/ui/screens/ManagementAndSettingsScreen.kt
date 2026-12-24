@@ -21,12 +21,17 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -63,6 +68,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -260,6 +266,11 @@ fun AddBankDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier
+            .padding(horizontal = 16.dp, vertical = 24.dp)
+            .widthIn(max = 560.dp)
+            .fillMaxWidth(),
         title = { Text("Bank hinzufügen") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -490,6 +501,11 @@ fun RuleEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier
+            .padding(horizontal = 16.dp, vertical = 24.dp)
+            .widthIn(max = 560.dp)
+            .fillMaxWidth(),
         title = { Text(if (initial == null) "Neue Regel" else "Regel bearbeiten") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -636,6 +652,7 @@ private fun List<String>.moved(from: Int, to: Int): List<String> {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TagManagerDialog(
     state: AppUiState,
@@ -657,9 +674,14 @@ fun TagManagerDialog(
     val shown = state.data.tags.filter { t -> !onlyNoRule || state.data.rules.none { t.id in it.tagIds } }
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier
+            .padding(horizontal = 16.dp, vertical = 24.dp)
+            .widthIn(max = 560.dp)
+            .fillMaxWidth(),
         title = { Text("Tags verwalten") },
         text = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (state.error != null) {
                     Text(
                         state.error.orEmpty(),
@@ -668,7 +690,10 @@ fun TagManagerDialog(
                     )
                     TextButton(onClick = onClearError) { Text("Meldung schließen") }
                 }
-                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OutlinedTextField(name, { name = it }, label = { Text("Neuer Tag") }, singleLine = true, modifier = Modifier.weight(1f))
                     TextButton(enabled = name.isNotBlank(), onClick = { onAdd(name.trim()); name = "" }) { Text("Erstellen") }
                 }
@@ -688,43 +713,72 @@ fun TagManagerDialog(
                         val upNeighbour = shown.getOrNull(visibleIndex - 1)?.id
                         val downNeighbour = shown.getOrNull(visibleIndex + 1)?.id
                         val canReorder = state.vaultState == VaultState.Own
-                        ListItem(
-                            leadingContent = { Box(Modifier.size(14.dp).background(Color(t.colorHex), CircleShape)) },
-                            headlineContent = {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text("#${t.name}")
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(Modifier.size(12.dp).background(Color(t.colorHex), CircleShape))
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "#${t.name}",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                     Text(
                                         "${if (uses == 1) "1 Buchung" else "$uses Buchungen"} · $ruleText",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        IconButton(
-                                            enabled = canReorder && upNeighbour != null,
-                                            onClick = {
-                                                val from = allIds.indexOf(t.id)
-                                                val to = upNeighbour?.let { allIds.indexOf(it) } ?: -1
-                                                if (from >= 0 && to >= 0) onReorder(allIds.moved(from, to))
-                                            },
-                                        ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben") }
-                                        IconButton(
-                                            enabled = canReorder && downNeighbour != null,
-                                            onClick = {
-                                                val from = allIds.indexOf(t.id)
-                                                val to = downNeighbour?.let { allIds.indexOf(it) } ?: -1
-                                                if (from >= 0 && to >= 0) onReorder(allIds.moved(from, to))
-                                            },
-                                        ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten") }
-                                        TextButton(onClick = { renameFor = t.id; renameText = t.name }) { Text("Umbenennen") }
-                                        TextButton(onClick = { colorFor = t.id }) { Text("Farbe") }
-                                        TextButton(onClick = {
-                                            mergeFrom = if (mergeFrom == t.id) null else t.id
-                                        }) { Text(if (mergeFrom == t.id) "Abbrechen" else "Verschmelzen") }
-                                        IconButton(onClick = { onDelete(t.id) }) { Icon(Icons.Default.Delete, "Löschen") }
-                                    }
                                 }
-                            },
-                        )
+                                IconButton(
+                                    enabled = canReorder && upNeighbour != null,
+                                    onClick = {
+                                        val from = allIds.indexOf(t.id)
+                                        val to = upNeighbour?.let { allIds.indexOf(it) } ?: -1
+                                        if (from >= 0 && to >= 0) onReorder(allIds.moved(from, to))
+                                    },
+                                ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben", modifier = Modifier.size(20.dp)) }
+                                IconButton(
+                                    enabled = canReorder && downNeighbour != null,
+                                    onClick = {
+                                        val from = allIds.indexOf(t.id)
+                                        val to = downNeighbour?.let { allIds.indexOf(it) } ?: -1
+                                        if (from >= 0 && to >= 0) onReorder(allIds.moved(from, to))
+                                    },
+                                ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten", modifier = Modifier.size(20.dp)) }
+                                IconButton(
+                                    onClick = { onDelete(t.id) },
+                                ) { Icon(Icons.Default.Delete, "Löschen", modifier = Modifier.size(18.dp)) }
+                            }
+                            FlowRow(
+                                Modifier.padding(start = 22.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                TextButton(
+                                    onClick = { renameFor = t.id; renameText = t.name },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text("Umbenennen") }
+                                TextButton(
+                                    onClick = { colorFor = t.id },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text("Farbe") }
+                                TextButton(
+                                    onClick = { mergeFrom = if (mergeFrom == t.id) null else t.id },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text(if (mergeFrom == t.id) "Abbrechen" else "Verschmelzen") }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        }
                     }
                 }
                 mergeFrom?.let { source ->
@@ -740,7 +794,7 @@ fun TagManagerDialog(
                         }
                     }
                 }
-                Text("Regeln können Tags vergeben (Kategorie: Keine (nur Tags)).", style = MaterialTheme.typography.bodySmall)
+                Text("Regeln können Tags vergeben (Kategorie: Keine (nur Tags)).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Fertig") } },
@@ -790,6 +844,7 @@ fun TagManagerDialog(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CategoryManagerDialog(
     state: AppUiState,
@@ -802,50 +857,109 @@ fun CategoryManagerDialog(
 ) {
     var name by remember { mutableStateOf("") }
     var parent by remember { mutableStateOf<String?>(null) }
+    var parentMenuOpen by remember { mutableStateOf(false) }
     var roleFor by remember { mutableStateOf<Category?>(null) }
     val roots = state.data.categories.filter { it.parentId == null }
+    val parentIsStale = parent != null && roots.none { it.id == parent }
+    val selectedParentLabel = if (parent == null) "Oberste Ebene" else roots.firstOrNull { it.id == parent }?.name ?: "Gelöschte Kategorie"
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier
+            .padding(horizontal = 16.dp, vertical = 24.dp)
+            .widthIn(max = 560.dp)
+            .fillMaxWidth(),
         title = { Text("Kategorien verwalten") },
         text = {
-            Column {
-                OutlinedTextField(name, { name = it }, label = { Text("Neue Kategorie") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(Modifier.horizontalScrollCompat(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = parent == null, onClick = { parent = null }, label = { Text("Oberkategorie") })
-                    roots.forEach { c -> FilterChip(selected = parent == c.id, onClick = { parent = c.id }, label = { Text("in ${c.name}") }) }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(name, { name = it }, label = { Text("Neue Kategorie") }, singleLine = true, modifier = Modifier.weight(1f))
+                    TextButton(enabled = name.isNotBlank() && !parentIsStale, onClick = { onAdd(name, parent); name = "" }) { Text("Hinzufügen") }
                 }
-                TextButton(enabled = name.isNotBlank(), onClick = { onAdd(name, parent); name = "" }) { Text("Hinzufügen") }
+                ExposedDropdownMenuBox(
+                    expanded = parentMenuOpen,
+                    onExpandedChange = { parentMenuOpen = it },
+                ) {
+                    OutlinedTextField(
+                        value = selectedParentLabel,
+                        onValueChange = {},
+                        readOnly = true,
+                        singleLine = true,
+                        label = { Text("Übergeordnete Kategorie") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(parentMenuOpen) },
+                        modifier = Modifier
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth(),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = parentMenuOpen,
+                        onDismissRequest = { parentMenuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Oberste Ebene") },
+                            onClick = { parent = null; parentMenuOpen = false },
+                        )
+                        roots.forEach { c ->
+                            DropdownMenuItem(
+                                text = { Text(c.name) },
+                                onClick = { parent = c.id; parentMenuOpen = false },
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                 LazyColumn(Modifier.weight(1f, fill = false)) {
                     val ordered = roots.flatMap { r -> listOf(r to 0) + state.data.categories.filter { it.parentId == r.id }.map { it to 1 } }
                     items(ordered, key = { it.first.id }) { (c, depth) ->
                         // Nur die Geschwister: der Parent bleibt beim Tauschen unverändert (#4.6a).
                         val siblings = state.data.categories.filter { it.parentId == c.parentId }.map { it.id }
                         val siblingIndex = siblings.indexOf(c.id)
-                        ListItem(
-                            modifier = Modifier.padding(start = (depth * 20).dp),
-                            leadingContent = { Box(Modifier.size(14.dp).background(Color(c.colorHex), CircleShape)) },
-                            headlineContent = { Text(c.name) },
-                            trailingContent = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(
-                                        enabled = state.vaultState == VaultState.Own && siblingIndex > 0,
-                                        onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex - 1)) },
-                                    ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben") }
-                                    IconButton(
-                                        enabled = state.vaultState == VaultState.Own &&
-                                            siblingIndex in 0 until siblings.lastIndex,
-                                        onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex + 1)) },
-                                    ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten") }
-                                    // Rollen gibt es nur mit Kern-Handle: im Demo-Modus kämen die
-                                    // Beschriftungen aus Kotlin statt aus dem Kern, und schreiben
-                                    // ließe sich dort nichts (#931).
-                                    if (state.vaultState == VaultState.Own) {
-                                        TextButton(onClick = { roleFor = c }) { Text("Rolle") }
-                                    }
-                                    IconButton(onClick = { onDelete(c.id) }) { Icon(Icons.Default.Delete, "Löschen") }
-                                }
-                            },
-                        )
+                        Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = (depth * 16).dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(12.dp).background(Color(c.colorHex), CircleShape))
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                c.name,
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            IconButton(
+                                enabled = state.vaultState == VaultState.Own && siblingIndex > 0,
+                                onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex - 1)) },
+                            ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben", modifier = Modifier.size(20.dp)) }
+                            IconButton(
+                                enabled = state.vaultState == VaultState.Own &&
+                                    siblingIndex in 0 until siblings.lastIndex,
+                                onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex + 1)) },
+                            ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten", modifier = Modifier.size(20.dp)) }
+                            // Rollen gibt es nur mit Kern-Handle: im Demo-Modus kämen die
+                            // Beschriftungen aus Kotlin statt aus dem Kern, und schreiben
+                            // ließe sich dort nichts (#931).
+                            if (state.vaultState == VaultState.Own) {
+                                TextButton(
+                                    onClick = { roleFor = c },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text("Rolle") }
+                            }
+                            IconButton(
+                                onClick = {
+                                    onDelete(c.id)
+                                    if (parent == c.id) parent = null
+                                },
+                            ) { Icon(Icons.Default.Delete, "Löschen", modifier = Modifier.size(18.dp)) }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        }
                     }
                 }
             }
