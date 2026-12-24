@@ -1406,11 +1406,7 @@ private struct SplitCategoryPicker: View {
             PillSearchField(placeholder: "Kategorie suchen …", text: $query, focused: $searchFocused)
                 .sensitive(.labels)
                 .onKeyPress(.escape) {
-                    if query.isEmpty {
-                        open = false
-                    } else {
-                        query = ""
-                    }
+                    handleEscape()
                     return .handled
                 }
                 .padding(10)
@@ -1446,7 +1442,16 @@ private struct SplitCategoryPicker: View {
                 }
             }
         }
+        .onExitCommand { handleEscape() }
         .onDisappear { query = "" }
+    }
+
+    private func handleEscape() {
+        if query.isEmpty {
+            open = false
+        } else {
+            query = ""
+        }
     }
 
     private func row(title: String, symbol: String, color: Color, selected: Bool, id: Int64?) -> some View {
@@ -1461,7 +1466,8 @@ private struct SplitCategoryPicker: View {
                     .accessibilityHidden(true)
                 Text(title)
                     .foregroundStyle(color)
-                    .lineLimit(1)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
                     .sensitive(.labels)
                 Spacer(minLength: 4)
                 if selected {
