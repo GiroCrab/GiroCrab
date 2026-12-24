@@ -116,6 +116,9 @@ import de.girocrab.app.model.Account
 import de.girocrab.app.model.AppViewModel
 import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.Scope
+import de.girocrab.app.model.manualBookingSessionKey
+import de.girocrab.app.model.nextManualBookingSession
+import de.girocrab.app.model.safeDocumentFileName
 import de.girocrab.app.security.AndroidCipherPrompt
 import de.girocrab.app.security.ImportResult
 import de.girocrab.app.security.ManagedVault
@@ -307,10 +310,16 @@ fun GiroCrabRoot(
     val vaultManagement by vm.vaults.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<Booking?>(null) }
     // 4.8a: Händler-Historie der offenen Buchung kommt aus dem Kern; beim Schließen die Karte leeren.
+    // Der aktuelle Snapshot statt der beim Klick gelesenen Buchung: eine Textkorrektur kann den
+    // `merchantKey` ändern, ohne dass `analyticsEpoch` steigt. Der Effekt lädt dann mit dem neuen
+    // Schlüssel neu, statt die Historie bis zum nächsten Öffnen vermissen zu lassen (#3670 review).
+    val currentDetail = detail?.let { captured ->
+        state.data.bookings.firstOrNull { it.id == captured.id } ?: captured
+    }
     // `analyticsEpoch` steigt bei Tresorübernahme und nach jedem Bank-Schreibzugriff: eine automatisch
     // synchronisierte Buchung lädt die Historie damit neu, statt bis zum nächsten Öffnen alt zu bleiben.
-    LaunchedEffect(detail?.id, detail?.merchantKey, state.vaultState, state.analyticsEpoch) {
-        val booking = detail
+    LaunchedEffect(currentDetail?.id, currentDetail?.merchantKey, state.vaultState, state.analyticsEpoch) {
+        val booking = currentDetail
         if (booking == null) vm.clearMerchantHistory() else vm.loadMerchantHistory(booking)
     }
     var showSyncLog by remember { mutableStateOf(false) }
@@ -327,6 +336,20 @@ fun GiroCrabRoot(
     val accountEditStateHolder = rememberSaveableStateHolder()
     val manualBookingStateHolder = rememberSaveableStateHolder()
     val fileImportStateHolder = rememberSaveableStateHolder()
+    // Session-Zähler und -Schlüssel überleben die Activity-Neuerstellung: sonst könnte nach
+    // Recreation dieselbe Nummer vergeben und der alte Entwurf aus dem SaveableStateHolder
+    // wiederhergestellt werden (#3670 review).
+    var manualBookingSession by rememberSaveable { mutableStateOf(0) }
+    var manualBookingKey by rememberSaveable { mutableStateOf(manualBookingSessionKey(0)) }
+    val openManualBooking: (ManualBookingRequest) -> Unit = { request ->
+        manualBookingSession = nextManualBookingSession(manualBookingSession)
+        manualBookingKey = manualBookingSessionKey(manualBookingSession)
+        manualBooking = request
+    }
+    val closeManualBooking: () -> Unit = {
+        manualBookingStateHolder.removeState(manualBookingKey)
+        manualBooking = null
+    }
     var tab by rememberSaveable { mutableStateOf(MainTab.Bookings) }
     var tabHistory by rememberSaveable(
         stateSaver = listSaver(
@@ -375,7 +398,9 @@ fun GiroCrabRoot(
         if (tab == MainTab.Payments && state.vaultState == VaultState.Own) vm.loadRecurring()
     }
     // 4.1a: Das Ungelesen-Abzeichen am Einstieg „Mehr“ kommt aus dem Kern, nur im eigenen Tresor.
-    LaunchedEffect(state.vaultState) {
+    // `analyticsEpoch` steigt auch nach einem Bank-Schreibzugriff, der neue ungelesene PDFs
+    // ablegen kann, ohne den Tresorzustand zu ändern (#3670 review).
+    LaunchedEffect(state.vaultState, state.analyticsEpoch) {
         if (state.vaultState == VaultState.Own) vm.loadDocumentBadge()
     }
 
@@ -531,9 +556,10 @@ fun GiroCrabRoot(
     val snackbarHostState = remember { SnackbarHostState() }
     // #1430 rule: a rejected write has to be VISIBLE. While locked the snackbar would run
     // 4 s unseen and clear the error, so only show and clear it when unlocked; the message
-    // then appears right after the unlock.
-    LaunchedEffect(state.error, locked) {
-        if (locked) return@LaunchedEffect
+    // then appears right after the unlock. While the account editor is open, its own error
+    // text stays visible inside the sheet instead of disappearing behind the modal (#3670 review).
+    LaunchedEffect(state.error, locked, editingAccount) {
+        if (locked || editingAccount != null) return@LaunchedEffect
         val message = state.error ?: return@LaunchedEffect
         // Fehler bleiben stehen, bis man sie schließt: ein Abruf, der beim PIN-Eintrag scheitert,
         // verschwand sonst nach Sekunden — der Nutzer sah „keine Fehlermeldung" (#2848).
@@ -717,7 +743,7 @@ fun GiroCrabRoot(
                             onSelectAccount = { vm.selectAccount(it); navigateTo(MainTab.Bookings) },
                             onSync = { vm.startAccountSync(it.id) },
                             onEditAccount = { editingAccount = it },
-                            onNewManualBooking = { accountId -> manualBooking = ManualBookingRequest(accountId) },
+                            onNewManualBooking = { accountId -> openManualBooking(ManualBookingRequest(accountId)) },
                             onOpenWealth = {
                                 // Vermögen ist eine tresorweite Seite (wie „Vermögen“ in der iOS-Sidebar):
                                 // der zuletzt gewählte Kontofilter darf die Summen nicht auf ein Konto verzerren.
@@ -872,33 +898,30 @@ fun GiroCrabRoot(
                 current, state, vm,
                 onDismiss = { detail = null },
                 onEditManualBooking = { booking ->
-                    manualBooking = ManualBookingRequest(booking.accountId, booking)
+                    openManualBooking(ManualBookingRequest(booking.accountId, booking))
                     detail = null
                 },
             )
         }
         manualBooking?.let { request ->
-            manualBookingStateHolder.SaveableStateProvider("manual-booking") {
+            manualBookingStateHolder.SaveableStateProvider(manualBookingKey) {
                 key(request.booking?.id ?: request.accountId) {
                     ManualBookingSheet(
                         request = request,
                         state = state,
                         onDismiss = {
-                            manualBookingStateHolder.removeState("manual-booking")
-                            manualBooking = null
+                            closeManualBooking()
                         },
                         onClearError = vm::clearError,
                         onSave = { accountId, bookingId, date, cents, counterparty, purpose, categoryId, note ->
                             vm.saveManualBooking(
                                 accountId, bookingId, date, cents, counterparty, purpose, categoryId, note,
                             )
-                            manualBookingStateHolder.removeState("manual-booking")
-                            manualBooking = null
+                            closeManualBooking()
                         },
                         onDelete = { id ->
                             vm.deleteManualBooking(id)
-                            manualBookingStateHolder.removeState("manual-booking")
-                            manualBooking = null
+                            closeManualBooking()
                         },
                     )
                 }
@@ -1458,10 +1481,10 @@ private fun documentName(context: android.content.Context, uri: android.net.Uri)
             if (cursor.moveToFirst()) {
                 val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
                 if (index >= 0) {
-                    cursor.getString(index)?.takeIf { it.isNotBlank() }?.let { return it }
+                    cursor.getString(index)?.takeIf { it.isNotBlank() }?.let { return safeDocumentFileName(it) }
                 }
             }
         }
     }
-    return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "beleg"
+    return safeDocumentFileName(uri.lastPathSegment)
 }
