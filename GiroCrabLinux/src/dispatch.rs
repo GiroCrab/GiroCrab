@@ -2351,6 +2351,7 @@ vault_methods! {
     add_enable_banking_connection(aspsp, country, display_name, login_name)
     delete_bank_connection(connection_id) delete_account(account_id)
     update_bank_connection(connection_id, display_name, login_name)
+    update_bank_connection_with_secret(connection_id, display_name, login_name, secret)
     set_connection_pin(connection_id, pin) connection_status(connection_id)
     export_connection_capabilities(connection_id)
     // Ausschüttungen (DistributionsView.qml, #3070): sums by month and security, read only
@@ -2567,6 +2568,35 @@ mod tests {
 
     /// The tests share the process-wide vault slots.
     use super::PIN_SERIAL as SERIAL;
+
+    #[test]
+    fn bitvavo_rotation_stores_or_removes_the_secret_in_one_call() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let id = call_ok(
+            "add_bank_connection",
+            json!({"connector": "Bitvavo", "display_name": "Demo", "login_name": "demo"}),
+        );
+        for (login, secret) in [
+            ("fixture-two", Some("fixture-secret")),
+            ("fixture-three", None),
+        ] {
+            call_ok(
+                "update_bank_connection_with_secret",
+                json!({"connection_id": id, "display_name": "Demo", "login_name": login, "secret": secret}),
+            );
+            let status = call_ok("connection_status", json!({"connection_id": id}));
+            assert_eq!(status["has_pin"], json!(secret.is_some()));
+            let connections = call_ok("list_bank_connections", json!({}));
+            assert!(
+                connections
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["id"] == id && c["login_name"] == login)
+            );
+        }
+    }
 
     #[test]
     fn refund_mutation_rejects_replaced_vault_and_superseded_pin() {

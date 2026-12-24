@@ -36,7 +36,7 @@ Die Einrichtung ist unter macOS, iOS und Linux verfügbar. Die Banksuche unter W
 
 ### API-Schlüssel wechseln
 
-Öffne den bestehenden Bankzugang nur dann zum Schlüsselwechsel, wenn der neue Schlüssel zum selben Bitvavo-Konto gehört. Bestätige das im Zugang. Wenn du das Geheimnis speichern möchtest, gib das neue Geheimnis ein. Beim Schlüsselwechsel wird das bisherige Geheimnis aus dem Tresor entfernt. Für ein anderes Bitvavo-Konto lege einen neuen Zugang an. Die abgerufenen Daten enthalten keine eindeutige Kontokennung, mit der GiroCrab die Konten unterscheiden könnte.
+Öffne den bestehenden Bankzugang nur dann zum Schlüsselwechsel, wenn der neue Schlüssel zum selben Bitvavo-Konto gehört. Bestätige das im Zugang. Wenn du das Geheimnis speichern möchtest, gib das neue Geheimnis ein. GiroCrab speichert den neuen Schlüssel und das neue Geheimnis gemeinsam. Wenn du das Geheimnis nicht speichern möchtest, entfernt GiroCrab das bisherige beim Wechsel. Scheitert der Schreibvorgang, bleiben die bisherigen Zugangsdaten im Tresor erhalten. Für ein anderes Bitvavo-Konto lege einen neuen Zugang an. Die abgerufenen Daten enthalten keine eindeutige Kontokennung, mit der GiroCrab die Konten unterscheiden könnte.
 
 ## 📊 Was du siehst
 

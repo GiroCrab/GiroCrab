@@ -4,6 +4,23 @@ import GiroCrabCore
 
 @MainActor
 final class ConnectionSecretTests: XCTestCase {
+    func testBitvavoKeyRotationNormalizesPastedKeysAndReportsRejectedChanges() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        let id = try vault.addBankConnection(connector: .bitvavo, displayName: "Demo", loginName: "demo")
+        let login = ConnectionEditSheet.normalizedLogin(" fixture-two\r\n", for: .bitvavo)
+        XCTAssertEqual(login, "fixture-two")
+        XCTAssertEqual(ConnectionEditSheet.normalizedLogin("demo\n", for: .bitvavo), "demo")
+        XCTAssertTrue(model.updateConnectionWithSecret(id, name: "Demo", login: login, secret: "invented-secret"))
+        XCTAssertEqual(model.connections.first { $0.id == id }?.loginName, login)
+        XCTAssertTrue(try vault.connectionStatus(connectionId: id).hasPin)
+        XCTAssertFalse(model.updateConnectionWithSecret(id, name: "Demo", login: "", secret: nil))
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertTrue(try vault.connectionStatus(connectionId: id).hasPin)
+        XCTAssertTrue(model.updateConnectionWithSecret(id, name: "Demo", login: "fixture-three", secret: nil))
+        XCTAssertFalse(try vault.connectionStatus(connectionId: id).hasPin)
+    }
+
     func testRemovingStoredSecretReportsFailureAndKeepsTheConnectionLogin() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let vault = try XCTUnwrap(model.vault)

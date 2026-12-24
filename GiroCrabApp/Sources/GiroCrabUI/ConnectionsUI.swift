@@ -176,11 +176,16 @@ struct ConnectionEditSheet: View {
 
     @State private var name = ""
     @State private var sameBitvavoAccount = false
+    static func normalizedLogin(_ login: String, for connector: ConnectorKind) -> String {
+        if connector == .tradeRepublic { return normalizePhoneNumber(input: login) }
+        return login.trimmingCharacters(in: connector == .bitvavo ? .whitespacesAndNewlines : .whitespaces)
+    }
+    private var editedLogin: String { Self.normalizedLogin(login, for: connection.connector) }
     private var changingBitvavoKey: Bool {
-        connection.connector == .bitvavo && login.trimmingCharacters(in: .whitespaces) != connection.loginName
+        connection.connector == .bitvavo && editedLogin != connection.loginName
     }
     private var keyChangeBlocked: Bool {
-        changingBitvavoKey && (!sameBitvavoAccount || login.trimmingCharacters(in: .whitespaces).isEmpty
+        changingBitvavoKey && (!sameBitvavoAccount || editedLogin.isEmpty
             || (storePin && pin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
     }
     @State private var login = ""
@@ -938,8 +943,7 @@ struct ConnectionEditSheet: View {
     }
     /// Something in the sheet differs from what was loaded (name, login, PIN, settings, account selection).
     private var hasChanges: Bool {
-        let l = isTR ? normalizePhoneNumber(input: login) : login.trimmingCharacters(in: .whitespaces)
-        if name != connection.displayName || l != connection.loginName { return true }
+        if name != connection.displayName || editedLogin != connection.loginName { return true }
         if usesPin, storePin != (status?.hasPin ?? false) || !pin.isEmpty { return true }
         if values != initialValues { return true }
         if isFinTs, tanMedium.trimmingCharacters(in: .whitespaces) != initialTanMedium { return true }
@@ -1149,10 +1153,13 @@ struct ConnectionEditSheet: View {
             model.setSharinboxRights(connection.id, rightsFetch)
             initialRightsFetch = rightsFetch
         }
-        let l = isTR ? normalizePhoneNumber(input: login) : login.trimmingCharacters(in: .whitespaces)
-        model.updateConnection(connection.id, name: name, login: l)
-        if changingBitvavoKey && !model.connections.contains(where: { $0.id == connection.id && $0.loginName == l }) { return false }
-        if usesPin, !model.saveConnectionSecret(connection.id, store: storePin, entered: pin) { return false }
+        if changingBitvavoKey {
+            guard model.updateConnectionWithSecret(connection.id, name: name, login: editedLogin,
+                                                   secret: storePin ? pin : nil) else { return false }
+        } else {
+            model.updateConnection(connection.id, name: name, login: editedLogin)
+            if usesPin, !model.saveConnectionSecret(connection.id, store: storePin, entered: pin) { return false }
+        }
         if saveCredentials {
             let key = AppModel.portalLoginKey(connection.id)
             let user = connection.connector == .amazonVisa

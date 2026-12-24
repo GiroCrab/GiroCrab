@@ -213,12 +213,15 @@ Sheet {
         const l = isTR ? AppModel.core("normalize_phone_number", { input: login }) : login.trim()
         // Advanzia: another login is another profile with its own session (AdvanziaConnectionSettingsState.save)
         if (kind === "Advanzia" && l !== connection.login_name) AppModel.forgetWebCookies(connection.id)
-        const updated = AppModel.updateConnection(connection.id, name, l)
-        if (changingBitvavoKey && !updated) return false
-        // a secret the vault did not take: the sheet stays open with the draft for another try
-        if (usesPin) {
-            if (!storePin && !AppModel.setConnectionPin(connection.id, null)) return false
-            if (storePin && pin !== "" && !AppModel.setConnectionPin(connection.id, pin)) return false
+        if (changingBitvavoKey) {
+            if (!AppModel.updateConnectionWithSecret(connection.id, name, l, storePin ? pin : null)) return false
+        } else {
+            AppModel.updateConnection(connection.id, name, l)
+            // a secret the vault did not take: the sheet stays open with the draft for another try
+            if (usesPin) {
+                if (!storePin && !AppModel.setConnectionPin(connection.id, null)) return false
+                if (storePin && pin !== "" && !AppModel.setConnectionPin(connection.id, pin)) return false
+            }
         }
         if (!saveSettings(keys.concat(advancedKeys, postboxKeys))) return false
         if (keys.concat(advancedKeys).some(isEBAppKey)) {

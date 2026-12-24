@@ -500,6 +500,21 @@ extension AppModel {
         }
     }
 
+    func updateConnectionWithSecret(_ id: Int64, name: String, login: String, secret: String?) -> Bool {
+        guard let vault else {
+            errorMessage = String(localized: "Tresor gesperrt")
+            return false
+        }
+        do {
+            try vault.updateBankConnectionWithSecret(connectionId: id, displayName: name, loginName: login, secret: secret)
+            reloadAccounts()
+            return true
+        } catch {
+            errorMessage = describe(error)
+            return false
+        }
+    }
+
     func updateConnection(_ id: Int64, name: String, login: String) {
         guard let vault else { return }
         runCore { try vault.updateBankConnection(connectionId: id, displayName: name, loginName: login) }

@@ -630,3 +630,81 @@ fn key_rotation_keeps_the_account_but_never_another_logins_secret_or_history() {
             .any(|c| c.id == other && c.login_name == "fixture-two")
     );
 }
+
+#[test]
+fn rotation_rolls_back_login_and_secret_when_secret_write_fails() {
+    let dir = crate::test_support::TempDir::new("bitvavo-rollback");
+    let vault = Vault::open(dir.join("test.db").to_string_lossy().into(), vec![4; 32]).unwrap();
+    let add = |key: &str| {
+        vault
+            .add_bank_connection(ConnectorKind::Bitvavo, "Demo".into(), key.into())
+            .unwrap()
+    };
+    let id = add("fixture-one");
+    assert_eq!(add(" FIXTURE-ONE "), id);
+    let known = FetchResult {
+        accounts: vec![account(CASH, "Bitvavo EUR", AccountKind::Checking, 2_500)],
+        balances_reported: vec![CASH.into()],
+        ..Default::default()
+    };
+    super::super::persist::store_fetch(&vault, ConnectorKind::Bitvavo, id, known).unwrap();
+    let account_id = vault.list_accounts().unwrap()[0].id;
+    let history = crate::connectors::HistoryRange::Maximum;
+    vault.request_full_history(id, history).unwrap();
+    vault.db().unwrap().execute(
+        "UPDATE bank_connections SET state_json = '{\"refresh_token\":\"fixture\"}' WHERE id = ?1",
+        [id],
+    ).unwrap();
+    vault
+        .set_connection_pin(id, Some("old-secret".into()))
+        .unwrap();
+    let rotate = |key: &str, secret: Option<String>| {
+        vault.update_bank_connection_with_secret(id, "Updated".into(), key.into(), secret)
+    };
+    let stored = || {
+        vault
+            .get_setting(crate::vault::connections::pin_key(id))
+            .unwrap()
+    };
+    let login = || {
+        vault
+            .list_bank_connections()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == id)
+            .unwrap()
+    };
+    vault
+        .db()
+        .unwrap()
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_secret BEFORE INSERT ON settings
+         WHEN NEW.key LIKE 'pin.conn.%' BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+        )
+        .unwrap();
+    assert!(rotate("fixture-two", Some("new-secret".into())).is_err());
+    assert_eq!(login().login_name, "fixture-one");
+    assert_eq!(login().display_name, "Demo");
+    assert!(vault.connection_status(id).unwrap().has_session);
+    assert_eq!(stored().as_deref(), Some("old-secret"));
+    vault
+        .db()
+        .unwrap()
+        .execute_batch("DROP TRIGGER fail_secret")
+        .unwrap();
+    assert_ne!(add("fixture-other"), id);
+    assert!(rotate(" FIXTURE-OTHER ", Some("new-secret".into())).is_err());
+    assert!(rotate("fixture-two", Some("  ".into())).is_err());
+    assert_eq!(login().login_name, "fixture-one");
+    assert_eq!(stored().as_deref(), Some("old-secret"));
+    rotate(" fixture-two\n", Some("new-secret".into())).unwrap();
+    assert_eq!(login().login_name, "fixture-two");
+    assert_eq!(login().display_name, "Updated");
+    assert!(!vault.connection_status(id).unwrap().has_session);
+    assert_eq!(vault.list_accounts().unwrap()[0].id, account_id);
+    assert_eq!(vault.pending_full_history(id).unwrap(), Some(history));
+    assert_eq!(stored().as_deref(), Some("new-secret"));
+    rotate("fixture-three", None).unwrap();
+    assert_eq!(login().login_name, "fixture-three");
+    assert!(stored().is_none());
+}

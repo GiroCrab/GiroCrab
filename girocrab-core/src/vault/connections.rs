@@ -445,6 +445,11 @@ pub(crate) fn set_pin_inner(
     Ok(())
 }
 
+enum SecretUpdate {
+    Unspecified,
+    Replace(Option<SecretString>),
+}
+
 #[uniffi::export]
 impl Vault {
     /// Edits a bank login (display name, Benutzerkennung / phone number).
@@ -455,6 +460,46 @@ impl Vault {
         display_name: String,
         login_name: String,
     ) -> Result<(), CoreError> {
+        self.update_bank_connection_inner(
+            connection_id,
+            display_name,
+            login_name,
+            SecretUpdate::Unspecified,
+        )
+    }
+
+    /// Updates login and secret together. None explicitly removes the stored secret.
+    pub fn update_bank_connection_with_secret(
+        &self,
+        connection_id: i64,
+        display_name: String,
+        login_name: String,
+        secret: Option<String>,
+    ) -> Result<(), CoreError> {
+        let secret = secret.map(SecretString::new);
+        if secret
+            .as_ref()
+            .is_some_and(|s| s.expose().trim().is_empty())
+        {
+            return Err(CoreError::invalid(tr("PIN ist leer")));
+        }
+        self.update_bank_connection_inner(
+            connection_id,
+            display_name,
+            login_name,
+            SecretUpdate::Replace(secret),
+        )
+    }
+}
+
+impl Vault {
+    fn update_bank_connection_inner(
+        &self,
+        connection_id: i64,
+        display_name: String,
+        login_name: String,
+        secret: SecretUpdate,
+    ) -> CoreResult<()> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         let (kind, old_name, old_login, bank_code): (String, String, String, String) = tx
@@ -483,7 +528,9 @@ impl Vault {
                     "Bitvavo: Der API-Schlüssel fehlt oder gehört bereits zu einem anderen Zugang.",
                 )));
             }
-            set_pin_inner(&tx, connection_id, None)?;
+            if matches!(secret, SecretUpdate::Unspecified) {
+                set_pin_inner(&tx, connection_id, None)?;
+            }
         }
         let generic = crate::connectors::descriptor(kind).name;
         let name = if display_name.trim().is_empty() {
@@ -501,6 +548,9 @@ impl Vault {
                      ELSE login_ms END WHERE id = ?3",
             params![name, login, connection_id, baseline, crate::dates::now_ms()],
         )?;
+        if let SecretUpdate::Replace(value) = secret {
+            set_pin_inner(&tx, connection_id, value.as_ref().map(SecretString::expose))?;
+        }
         // A stored session (cookies, refresh token) belongs to the old login:
         // keeping it would fetch that login's data under the new one.
         if login != old_login {
@@ -517,7 +567,10 @@ impl Vault {
         tx.commit()?;
         Ok(())
     }
+}
 
+#[uniffi::export]
+impl Vault {
     /// Stores (Some) or removes (None / empty) the PIN of a login inside the
     /// encrypted vault. Used by `begin_sync` when no PIN is typed.
     pub fn set_connection_pin(
@@ -1286,11 +1339,16 @@ mod tests {
                 .unwrap();
         };
         store(&v);
+        v.set_connection_pin(c, Some("fixture-pin".into())).unwrap();
         v.update_bank_connection(c, "Firma".into(), "a@b.de".into())
             .unwrap();
         assert!(v.connection_status(c).unwrap().has_session);
         v.update_bank_connection(c, "Firma".into(), "x@y.de".into())
             .unwrap();
+        assert_eq!(
+            v.get_setting(pin_key(c)).unwrap().as_deref(),
+            Some("fixture-pin")
+        );
         assert!(!v.connection_status(c).unwrap().has_session);
     }
 
