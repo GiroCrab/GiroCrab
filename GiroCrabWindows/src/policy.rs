@@ -119,10 +119,6 @@ fn build_unix() -> Option<u64> {
 
 /// What applies to `version` at `now`: the block and the message for the core.
 fn decide(online: Option<&Stored>, version: &str, now: SystemTime) -> (Block, &'static str) {
-    let closed = Block {
-        all: true,
-        connector_ids: vec![],
-    };
     // the higher sequence wins; a stored file that no longer verifies does not count
     let online = online.filter(|s| sequence(s).is_some_and(|n| n >= bundled_sequence()));
     let block = match online {
@@ -134,17 +130,25 @@ fn decide(online: Option<&Stored>, version: &str, now: SystemTime) -> (Block, &'
         ),
         None => evaluate(BUNDLED_JSON, BUNDLED_SIG, BUNDLED_PQ_SIG, version),
     };
+    let checked = online.map(|s| s.checked);
+    let current = within_grace(checked, now) || within_grace(build_unix(), now);
+    conclude(block, current)
+}
+
+/// What a policy allows: `current` says whether an online check or the build still counts.
+/// Without it a policy that blocks some banks only says nothing about the others, so every
+/// bank contact stops.
+fn conclude(block: Option<Block>, current: bool) -> (Block, &'static str) {
+    let closed = Block {
+        all: true,
+        connector_ids: vec![],
+    };
     match block {
         None => (closed, BLOCKED),
+        Some(b) if b.all => (b, BLOCKED),
+        Some(_) if !current => (closed, UNCHECKED),
         Some(b) if b.is_blocked() => (b, BLOCKED),
-        Some(b) => {
-            let checked = online.map(|s| s.checked);
-            if within_grace(checked, now) || within_grace(build_unix(), now) {
-                (b, "")
-            } else {
-                (closed, UNCHECKED)
-            }
-        }
+        Some(b) => (b, ""),
     }
 }
 
@@ -373,6 +377,18 @@ mod tests {
         let recent = bundled_as_stored(late.duration_since(UNIX_EPOCH).unwrap().as_secs() - 60);
         assert!(open(Some(&recent), late));
         assert!(!open(Some(&recent), late + GRACE));
+    }
+
+    #[test]
+    fn an_expired_check_stops_the_banks_the_policy_leaves_open_too() {
+        let some = || Block {
+            all: false,
+            connector_ids: vec!["fints".into()],
+        };
+        assert_eq!(conclude(Some(some()), true), (some(), BLOCKED));
+        let (block, message) = conclude(Some(some()), false);
+        assert!(block.all && message == UNCHECKED);
+        assert_eq!(conclude(Some(Block::default()), true).1, "");
     }
 
     #[test]
