@@ -40,10 +40,10 @@ impl Vault {
                 None => return Ok(vec![]),
             }
         };
-        let start = today - crate::dates::days(i64::from(span) - 1);
-        let Some(values) = item_values(&db, &item_accounts, &item_ids, start, today)? else {
-            return Ok(vec![]);
-        };
+        let start = window_start(today, span)?;
+        // Without a contributing account (all archived before the window) the days stay, at 0.
+        let values = item_values(&db, &item_accounts, &item_ids, start, today)?
+            .unwrap_or_else(|| vec![0; span as usize]);
         Ok(values
             .into_iter()
             .enumerate()
@@ -58,6 +58,13 @@ impl Vault {
 /// Days from `first` to `today`, both included (at least 1).
 fn span_since(first: Date, today: Date) -> u32 {
     (crate::dates::days_between(first, today) + 1).clamp(1, i64::from(u32::MAX)) as u32
+}
+
+/// The first day of a window of `span` days up to and including `today`; an error past
+/// jiff's date range (e.g. `days = u32::MAX`).
+fn window_start(today: Date, span: u32) -> Result<Date, CoreError> {
+    crate::dates::add_days(today, 1 - i64::from(span))
+        .ok_or_else(|| CoreError::invalid(crate::i18n::tr("Ungültiger Zeitraum.")))
 }
 
 /// The Sachwerte accounts among `tangible` in `currency`.
@@ -153,6 +160,30 @@ mod tests {
         let house = item(&v, tangible, 2, 100_000, 300_000, AssetInterpolation::Step);
         let h = v.asset_items_history(vec![house], 0).unwrap();
         assert_eq!(cents(&h), vec![100_000, 100_000, 300_000]);
+    }
+
+    #[test]
+    fn an_archived_selection_keeps_its_days_at_zero() {
+        let (_dir, v) = open("wealth-history");
+        let tangible = v.create_tangible_account("Sachwerte".into()).unwrap();
+        let a = item(&v, tangible, 2, 100_000, 100_000, AssetInterpolation::Step);
+        let now = jiff::Timestamp::now().as_second();
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET archived_unix = ?1, archived_ms = ?2 WHERE id = ?3",
+                rusqlite::params![now, now * 1000, tangible],
+            )
+            .unwrap();
+        assert_eq!(cents(&v.asset_items_history(vec![a], 1).unwrap()), vec![0]);
+    }
+
+    #[test]
+    fn a_window_past_the_date_range_is_an_error() {
+        let (_dir, v) = open("wealth-history");
+        let tangible = v.create_tangible_account("Sachwerte".into()).unwrap();
+        let a = item(&v, tangible, 1, 100, 100, AssetInterpolation::Step);
+        assert!(v.asset_items_history(vec![a], u32::MAX).is_err());
     }
 
     #[test]
