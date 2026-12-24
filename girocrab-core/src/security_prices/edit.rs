@@ -3,7 +3,7 @@
 
 use rusqlite::{Connection, params};
 
-use super::csv::{changed_meanwhile, checked_isin, is_currency};
+use super::csv::{changed_meanwhile, checked_isin, is_currency, stored_imports};
 use super::{IMPORT, MANUAL, PriceCoverage};
 use crate::dates::{iso, now_ms, parse_iso, today};
 use crate::error::{CoreError, CoreResult};
@@ -82,19 +82,21 @@ impl Vault {
         imported(&*self.db()?, &isin.trim().to_uppercase())
     }
 
+    /// Those days, oldest first: what [`Self::delete_imported_prices`] takes as confirmed.
+    pub fn imported_price_days(&self, isin: String) -> CoreResult<Vec<String>> {
+        let stored = stored_imports(&*self.db()?, &isin.trim().to_uppercase())?;
+        Ok(stored.into_keys().collect())
+    }
+
     /// Deletes every imported price of `isin`, all or nothing, and returns how many days that were.
     /// Typed-in prices and what depot fetches state stay; a new import brings the days back.
-    /// `confirmed` is what the user was shown (`imported_price_coverage`): if something else is
-    /// stored by now, nothing is deleted.
-    pub fn delete_imported_prices(
-        &self,
-        isin: String,
-        confirmed: PriceCoverage,
-    ) -> CoreResult<u32> {
+    /// `confirmed` are the days the user was asked about (`imported_price_days`): if they are others
+    /// by now, nothing is deleted.
+    pub fn delete_imported_prices(&self, isin: String, confirmed: Vec<String>) -> CoreResult<u32> {
         let isin = checked_isin(&isin)?;
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        if imported(&tx, &isin)? != confirmed {
+        if !stored_imports(&tx, &isin)?.keys().eq(&confirmed) {
             return Err(changed_meanwhile());
         }
         tx.execute(
@@ -103,6 +105,6 @@ impl Vault {
             params![isin, IMPORT, now_ms()],
         )?;
         tx.commit()?;
-        Ok(confirmed.days)
+        Ok(u32::try_from(confirmed.len()).unwrap_or(u32::MAX))
     }
 }

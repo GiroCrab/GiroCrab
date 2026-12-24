@@ -30,3 +30,26 @@ struct FittingScrollView<Content: View>: View {
     private var cap: CGFloat { max(300, (NSScreen.main?.visibleFrame.height ?? 800) - 210) }
     #endif
 }
+
+extension View {
+    /// iPhone and iPad: the sheet is larger than its content, which starts at the top instead of the middle. On the Mac
+    /// the sheet is as tall as its content.
+    @ViewBuilder
+    func atTopOfSheet() -> some View {
+        #if os(macOS)
+        self
+        #else
+        frame(maxHeight: .infinity, alignment: .top)
+        #endif
+    }
+
+    /// iPhone and iPad: the text of a menu picker starts where the text around it does, without the inset the system adds.
+    @ViewBuilder
+    func menuPickerFlushLeft() -> some View {
+        #if os(macOS)
+        self
+        #else
+        padding(.leading, -12)
+        #endif
+    }
+}

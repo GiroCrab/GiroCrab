@@ -66,7 +66,7 @@ gleich anfühlen:
    (`PricePageRange`). Eine kleine Auswahl bietet stattdessen „Maximal (30 Jahre)“ an; sie wird nicht gespeichert. `max` nie:
    Dafür liefert die Seite Monatskurse, die der Import ablehnt), (3) „Aus Zwischenablage einfügen“ (⌘V; gelesen wird sie nur auf diesen Klick oder ⌘V) oder
    „Datei wählen …“, auch ohne Symbol. Sind Daten eingelesen, weichen die Schritte der Vorschau, „Andere Daten …“ holt sie zurück.
-   Ein Import ergänzt die importierten Kurse oder ersetzt sie; fallen dabei Tage weg, nennt eine Rückfrage deren Anzahl. Übernommen wird nur, was die Vorschau zeigt (`PriceImportDraft`). Im Privatmodus sind Übernehmen, Speichern und Löschen gesperrt. Beide
+   Ein Import ergänzt die importierten Kurse oder ersetzt sie; fallen dabei Tage weg, nennt eine Rückfrage deren Anzahl. Übernommen werden die Daten und die Währung der gezeigten Vorschau (`PriceImportDraft`); sind die wegfallenden Tage inzwischen andere, zeigt sie den neuen Stand, statt zu löschen. Im Privatmodus sind Übernehmen, Speichern und Löschen gesperrt. Beide
    Fenster sind so hoch wie ihr Inhalt und scrollen erst, wenn der Bildschirm nicht reicht (`FittingScrollView`). Positionen, die nicht mehr im
    Bestand sind, aber einen Verlauf haben, stehen eingeklappt unter „Verkaufte Positionen“.
    Im Einzeldepot ist der Stift einer Wertpapierzeile ein Menü: „Stammdaten bearbeiten“ und „Einstandskurs

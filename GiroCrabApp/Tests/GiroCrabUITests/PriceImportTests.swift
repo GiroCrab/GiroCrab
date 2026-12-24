@@ -222,8 +222,8 @@ final class PriceImportTests: XCTestCase {
         let isin = isin
         let days = try await model.vaultOffMain {
             try $0.setSecurityPrice(isin: isin, date: "2023-01-03", priceMicros: 99_000_000, currency: "EUR")
-            let before = try $0.importedPriceCoverage(isin: isin)
-            return try (before.days, $0.deleteImportedPrices(isin: isin, confirmed: before), $0.importedPriceCoverage(isin: isin).days)
+            let before = try $0.importedPriceDays(isin: isin)
+            return try (before.count, $0.deleteImportedPrices(isin: isin, confirmed: before), $0.importedPriceDays(isin: isin).count)
         }
         XCTAssertEqual(days?.0, 3, "the day under the typed-in price counts")
         XCTAssertEqual(days?.1, 3)

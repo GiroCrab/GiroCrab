@@ -473,13 +473,16 @@ struct Plan {
 }
 
 /// A price of an earlier import.
-struct Stored {
+pub(super) struct Stored {
     micros: i64,
     currency: String,
     units_date: String,
 }
 
-fn stored_imports(conn: &Connection, isin: &str) -> CoreResult<BTreeMap<String, Stored>> {
+pub(super) fn stored_imports(
+    conn: &Connection,
+    isin: &str,
+) -> CoreResult<BTreeMap<String, Stored>> {
     let mut q = conn.prepare(
         "SELECT date, price_micros, currency, units_date FROM security_prices
          WHERE key = ?1 AND source = ?2 AND price_micros > 0",

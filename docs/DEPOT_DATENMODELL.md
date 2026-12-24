@@ -120,8 +120,9 @@ Gespeichert werden nur Kurse aus einem **manuellen** Import je Position; die App
   Kurs eine spätere Löschung auf einem anderen Gerät überstimmen; und eine Korrektur von Hand, die beim Löschen noch nicht
   abgeglichen war, bleibt erhalten.
 - **Bestätigter Umfang:** Beim Ersetzen der Reihe und bei „Alle importierten Kurse löschen“ gibt die App mit, was die Rückfrage
-  genannt hat (die wegfallenden Tage bzw. Anzahl, Zeitraum und Währungen). Ist inzwischen etwas anderes gespeichert, etwa nach
-  einem Abgleich, schreibt der Core nichts, und die App zeigt den neuen Umfang.
+  gezählt hat: die Tage, deren importierter Kurs wegfällt. Sind es inzwischen andere, etwa nach einem Abgleich, schreibt der Core
+  nichts, und die App zeigt den neuen Umfang. Geprüft werden nur diese Tage: Ein inzwischen abgeglichener Kurs eines anderen
+  Tages wird beim Übernehmen durch den Kurs der Datei ersetzt.
 - **CSV** (`security_prices/csv.rs`): `Datum;Kurs(;Währung)` oder die Historie eines Kursportals (`Close` zählt, nicht `Adj Close`).
   `a/b/JJJJ` wird nur gelesen, wenn die Datei Tag oder Monat beweist. Ob `1.234` Tausender enthält, entscheiden die übrigen Kurse
   der Datei; geben sie keinen Hinweis, wird die Datei abgelehnt.

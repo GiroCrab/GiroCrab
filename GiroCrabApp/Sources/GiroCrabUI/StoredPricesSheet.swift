@@ -16,8 +16,8 @@ struct StoredPricesSheet: View {
     @State private var editing: String?
     @State private var text = ""
     @State private var deleting: SecurityPricePoint?
-    /// The imported prices, whatever the search shows; also of days a typed-in price covers.
-    @State private var imported: PriceCoverage?
+    /// The days with an imported price, whatever the search shows; also those a typed-in price covers.
+    @State private var importedDays: [String] = []
     @State private var deletingImported = false
     @State private var busy = false
     @State private var error: String?
@@ -38,11 +38,11 @@ struct StoredPricesSheet: View {
             list
             if let error { Text(error).appFont(.caption).foregroundStyle(Theme.negative) }
             HStack {
-                if let imported, imported.days > 0 {
+                if !importedDays.isEmpty {
                     Button("Alle importierten Kurse löschen …", role: .destructive) { deletingImported = true }
                         .disabled(busy || locked)
-                        .confirmationDialog(Self.importedTitle(imported.days), isPresented: $deletingImported, titleVisibility: .visible) {
-                            Button("Löschen", role: .destructive) { deleteImported(imported) }
+                        .confirmationDialog(Self.importedTitle(importedDays.count), isPresented: $deletingImported, titleVisibility: .visible) {
+                            Button("Löschen", role: .destructive) { deleteImported(importedDays) }
                             Button("Abbrechen", role: .cancel) {}
                         } message: {
                             Text("Von Hand eingetragene Kurse und Kurse aus dem Depotabruf bleiben. Ein neuer Import kann die gelöschten Kurse zurückbringen.")
@@ -140,10 +140,10 @@ struct StoredPricesSheet: View {
         let isin = isin
         do {
             let loaded = try await pin.run {
-                (prices: PriceSeries.stored(try $0.securityPriceSeries(key: isin)), imported: try $0.importedPriceCoverage(isin: isin))
+                (prices: PriceSeries.stored(try $0.securityPriceSeries(key: isin)), imported: try $0.importedPriceDays(isin: isin))
             }
             prices = loaded.prices.reversed()
-            imported = loaded.imported
+            importedDays = loaded.imported
         } catch {
             prices = prices ?? []
             self.error = describe(error)
@@ -161,13 +161,13 @@ struct StoredPricesSheet: View {
         change { try $0.deleteSecurityPrice(isin: isin, date: price.date) }
     }
 
-    private static func importedTitle(_ days: UInt32) -> String {
+    private static func importedTitle(_ days: Int) -> String {
         days == 1 ? String(localized: "Den importierten Kurs von 1 Tag löschen?")
             : String(localized: "Die importierten Kurse von \(days.formatted()) Tagen löschen?")
     }
 
-    /// `confirmed`: what the question named. The core deletes nothing if something else is stored by now.
-    private func deleteImported(_ confirmed: PriceCoverage) {
+    /// `confirmed`: the days the question counted. The core deletes nothing if they are others by now.
+    private func deleteImported(_ confirmed: [String]) {
         let isin = isin
         change { _ = try $0.deleteImportedPrices(isin: isin, confirmed: confirmed) }
     }

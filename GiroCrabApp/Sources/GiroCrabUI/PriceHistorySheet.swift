@@ -69,6 +69,7 @@ struct PriceHistorySheet: View {
         #if os(macOS)
         .frame(width: 640 * textScale)
         #endif
+        .atTopOfSheet()
         .task {
             await reload()
             // (developer) `--demo-sheet price-import|stored-prices`: the sheets of this one

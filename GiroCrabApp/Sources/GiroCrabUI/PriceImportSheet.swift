@@ -48,7 +48,7 @@ struct PriceImportSheet: View {
                     .disabled(locked || draft.busy || draft.choice?.canImport != true)
             }
         }
-        .padding(20).macFrame(width: 520)
+        .padding(20).macFrame(width: 520).atTopOfSheet()
         .interactiveDismissDisabled(draft.busy)
         .fileImporter(isPresented: $picking, allowedContentTypes: [.commaSeparatedText, .tabSeparatedText, .json, .plainText, .data]) { result in
             switch result {
@@ -123,7 +123,7 @@ struct PriceImportSheet: View {
                 Text(range.fittingTitle).tag(false)
                 Text("Maximal (\(PricePageLink.mostYears.formatted()) Jahre)").tag(true)
             }
-            .pickerStyle(.menu).labelsHidden().controlSize(.small).fixedSize()
+            .pickerStyle(.menu).labelsHidden().controlSize(.small).fixedSize().menuPickerFlushLeft()
         }
     }
 
@@ -135,6 +135,8 @@ struct PriceImportSheet: View {
             .keyboardShortcut("v", modifiers: .command)
         #else
         PaymentPasteButton { paste($0) }
+            // the system button has no baseline of its own: that of its text, for the number of the step
+            .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 5 }
         #endif
         Button("Datei wählen …", systemImage: "doc") { picking = true }
     }
@@ -162,7 +164,7 @@ struct PriceImportSheet: View {
                 Text("Bitte wählen").tag("")
                 ForEach(currencyChoices, id: \.self) { Text(verbatim: $0).tag($0) }
             }
-            .fixedSize().disabled(draft.saving)
+            .fixedSize().menuPickerFlushLeft().disabled(draft.saving)
             note("Die Datei nennt keine Währung.")
         }
     }

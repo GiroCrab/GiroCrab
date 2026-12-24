@@ -25,7 +25,7 @@ struct PriceImportChoice {
 }
 
 /// The data „Kurse importieren“ has read and what the vault said about it. Every change drops the preview at once and
-/// only the newest request may set one, so an import takes exactly what the preview shows.
+/// only the newest request may set one, so an import takes the data and currency of the preview shown.
 @MainActor @Observable
 final class PriceImportDraft {
     /// A chosen file or what was pasted; both are read the same way.

@@ -962,7 +962,10 @@ fn all_imported_prices_of_one_security_can_be_deleted() {
 
     let stored = |v: &Vault, isin: &str| v.imported_price_coverage(isin.into()).unwrap();
     let days = |v: &Vault, isin: &str| stored(v, isin).days;
-    let delete = |v: &Vault| v.delete_imported_prices(PM.to_lowercase(), stored(v, PM));
+    let delete = |v: &Vault| {
+        let confirmed = v.imported_price_days(PM.into()).unwrap();
+        v.delete_imported_prices(PM.to_lowercase(), confirmed)
+    };
     let both = PriceCoverage {
         days: 2,
         date_from: Some("2026-01-02".into()),
@@ -1001,8 +1004,8 @@ fn a_deletion_of_other_days_than_the_confirmed_ones_writes_nothing() {
         let days = days.iter().map(|d| d.to_string()).collect();
         v.import_price_data(PM.into(), file.into(), None, Some(days))
     };
-    let coverage = || v.imported_price_coverage(PM.into()).unwrap();
-    let confirmed = coverage();
+    let days = || v.imported_price_days(PM.into()).unwrap();
+    let confirmed = days();
     assert_eq!(preview(&v, two.as_str(), None).not_in_file.len(), 0);
     let one = csv(&[("02", "100")]);
     assert_eq!(preview(&v, one.as_str(), None).not_in_file, ["2026-01-05"]);
@@ -1019,6 +1022,21 @@ fn a_deletion_of_other_days_than_the_confirmed_ones_writes_nothing() {
 
     let r = replace_as(&one, &["2026-01-05", "2026-01-06"]).unwrap();
     assert_eq!((r.removed, shown(&v).len()), (2, 1));
-    assert_eq!(v.delete_imported_prices(PM.into(), coverage()).unwrap(), 1);
+    assert_eq!(v.delete_imported_prices(PM.into(), days()).unwrap(), 1);
     assert_eq!(shown(&v), []);
+}
+
+#[test]
+fn deleting_all_imported_prices_compares_the_days_not_their_number() {
+    let (_dir, v) = vault("prices-exchanged-day");
+    import(&v, csv(&[("02", "100"), ("05", "101"), ("08", "102")]));
+    let coverage = || v.imported_price_coverage(PM.into()).unwrap();
+    let (confirmed, seen) = (v.imported_price_days(PM.into()).unwrap(), coverage());
+    // a merge takes the 5th away and brings the 6th
+    put(&v, "2026-01-05", 0, "USD", "import", 9);
+    put(&v, "2026-01-06", 101_000_000, "USD", "import", 9);
+    assert_eq!(coverage(), seen, "same number, span and currency");
+    let before = shown(&v);
+    assert!(v.delete_imported_prices(PM.into(), confirmed).is_err());
+    assert_eq!(shown(&v), before);
 }
