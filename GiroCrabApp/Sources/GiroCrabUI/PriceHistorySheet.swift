@@ -115,9 +115,7 @@ struct PriceHistorySheet: View {
         // closing the sheet cancels it: what was loaded so far stays
         .task(id: loadRequest) {
             guard loadRequest > 0 else { return }
-            // the holdings may have changed since the sheet opened: ask again which prices are meant
-            await reload()
-            if let key = priceKey { await loadMissing(key) }
+            if let key = await reload() { await loadMissing(key) }
         }
         .capturableSheet(isPresented: $importing) {
             if let key = priceKey {
@@ -221,11 +219,11 @@ struct PriceHistorySheet: View {
                 if model.cryptoStore.loadingPrices { ProgressView().controlSize(.small) }
             }
         }
-        Button("Kurse importieren …", systemImage: "square.and.arrow.down") { importing = true }
+        Button("Kurse importieren …", systemImage: "square.and.arrow.down") { Task { if await reload() != nil { importing = true } } }
         if stored > 0 {
             Button("Gespeicherte Kurse (\(stored.formatted())) …", systemImage: "list.bullet") {
                 outcome = nil // may not hold any more after a correction
-                editingPrices = true
+                Task { if await reload() != nil { editingPrices = true } }
             }
         }
     }
@@ -304,7 +302,10 @@ struct PriceHistorySheet: View {
         await reload()
     }
 
-    private func reload() async {
+    /// The key of the prices that may be changed now. Loading, importing and editing ask for it again: the holdings may
+    /// have changed since the sheet opened. nil: none, or the vault was locked or swapped meanwhile.
+    @discardableResult
+    private func reload() async -> String? {
         let request = request
         do {
             let loaded = try await model.vaultOffMain {
@@ -313,11 +314,13 @@ struct PriceHistorySheet: View {
                         key: stored, imported: try stored.map($0.importedPriceCoverage))
             }
             // nil: locked or swapped meanwhile
-            guard !Task.isCancelled, let loaded else { return }
+            guard !Task.isCancelled, let loaded else { return nil }
             load = .loaded(loaded.series, key: loaded.key, imported: loaded.imported)
+            return loaded.key
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return nil }
             load = .failed(describe(error))
+            return nil
         }
     }
 }
