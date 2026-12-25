@@ -302,15 +302,26 @@ fn a_foreign_currency_account_keeps_its_currency() {
 #[test]
 fn fetching_again_and_changing_the_access_never_doubles_a_payment() {
     let mut b = rest();
-    b.after(vec![booking("rest-1", "2026-01-15", 203_84, FULL)]);
-    let first = b.after(vec![booking("rest-1", "2026-01-15", 203_84, FULL)]);
+    const IBAN: &str = "DE00000000000000000001";
+    // REST names the account by an id of its own, FinTS by its IBAN
+    let on = |account: &str, mut t: RemoteTransaction| {
+        t.account_ref = account.into();
+        let mut f = fetch(&["depot"], vec![t]);
+        f.accounts[0].external_ref = account.into();
+        f.accounts[0].iban = IBAN.into();
+        f
+    };
+    b.store(on("cash", booking("rest-1", "2026-01-15", 203_84, FULL)));
+    b.store(on("cash", booking("rest-1", "2026-01-15", 203_84, FULL)));
+    let first = b.of("depot");
     assert_eq!(first.len(), 1);
+    assert!(!first[0].external_id.contains(IBAN));
     // The same account by FinTS: another id, other line breaks, a day later.
     b.v.switch_comdirect_access(b.conn).unwrap();
     b.kind = ConnectorKind::FinTsGeneric;
     let again = FULL.split_whitespace().collect::<Vec<_>>().join(" ");
-    let list = b.after(vec![booking("camt:X/7", "2026-01-16", 203_84, &again)]);
-    assert_eq!(list, first, "the row stays exactly as it was");
+    b.store(on(IBAN, booking("camt:X/7", "2026-01-16", 203_84, &again)));
+    assert_eq!(b.of("depot"), first, "the row stays exactly as it was");
 }
 
 #[test]
@@ -459,6 +470,16 @@ fn the_depot_must_be_certain() {
     b.store(f);
     assert!(b.of("depot").is_empty());
     assert_eq!(b.of("depot 2").len(), 1);
+    // bought there only after the day of the payment: the other depot may have been paid
+    for (day, want) in [("2026-04-29", 0), ("2026-04-20", 1)] {
+        let b = rest();
+        let mut f = fetch(&["depot", "depot 2"], now());
+        f.holdings.remove(0);
+        f.security_transactions = vec![trade("t", day, Buy, 100.0)];
+        b.store(f);
+        assert!(b.of("depot").is_empty());
+        assert_eq!(b.of("depot 2").len(), want, "{day}");
+    }
     // it moves to the first later: the payment stays where it was
     let mut f = fetch(&["depot", "depot 2"], vec![]);
     f.holdings.remove(1);
@@ -672,6 +693,105 @@ fn the_same_credit_on_two_accounts_is_two_payments_and_a_reversal_takes_back_its
             )
             .unwrap();
     assert_eq!(of, cash);
+}
+
+/// Two equal payments on two accounts: which of them a device knows changes nothing in the id.
+#[test]
+fn the_id_of_a_payment_does_not_depend_on_the_other_accounts() {
+    let paid = |accounts: &[&str]| {
+        let list = accounts.iter().map(|a| {
+            let mut t = booking(&format!("on {a}"), "2026-01-15", 203_84, FULL);
+            t.account_ref = a.to_string();
+            t
+        });
+        let mut f = fetch(&["depot"], list.collect());
+        f.accounts.push(account("cash 2", AccountKind::Checking));
+        f
+    };
+    let ids = |b: &Bank| -> Vec<String> {
+        let list = b.of("depot").into_iter();
+        list.map(|t| t.external_id).collect()
+    };
+    let only = |account: &str| {
+        let b = rest();
+        b.store(paid(&[account]));
+        let [id] = ids(&b).try_into().unwrap();
+        id
+    };
+    let (first, second) = (only("cash"), only("cash 2"));
+    for (gone, left) in [("cash", &second), ("cash 2", &first)] {
+        let b = rest();
+        b.store(paid(&["cash", "cash 2"]));
+        assert_eq!(ids(&b).len(), 2);
+        b.v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET deleted_ms = 1 WHERE external_id = ?1",
+                [format!("on {gone}")],
+            )
+            .unwrap();
+        b.store(paid(&[]));
+        assert_eq!(ids(&b), *std::slice::from_ref(left), "without {gone}");
+    }
+
+    assert_ne!(first, second);
+
+    // each device knows one of them, then they merge
+    let (a, b) = (rest(), rest());
+    a.store(paid(&["cash"]));
+    b.store(paid(&["cash 2"]));
+    let path = a._dir.join("copy.db").to_string_lossy().to_string();
+    b.v.write_snapshot(path.clone()).unwrap();
+    a.v.merge_other_vault(path, vec![8u8; 32]).unwrap();
+    a.store(paid(&[]));
+    let mut both = ids(&a);
+    both.sort();
+    let mut want = [first, second];
+    want.sort();
+    assert_eq!(both, want);
+}
+
+/// The IBAN changes the id of the payment: the row under the old one gives way.
+#[test]
+fn an_iban_that_comes_later_does_not_double_the_payment() {
+    let b = rest();
+    let first = b.after(vec![booking("b1", "2026-01-15", 203_84, FULL)]);
+    b.v.db()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET iban = 'DE00000000000000000001' WHERE name = 'cash'",
+            [],
+        )
+        .unwrap();
+    let list = b.after(vec![]);
+    assert_eq!(list.len(), 1);
+    assert_ne!(list[0].external_id, first[0].external_id);
+}
+
+/// Amount and day alone linked the dividend of another security to the credit.
+#[test]
+fn a_dividend_of_another_security_does_not_stand_for_the_payment() {
+    const OTHER: &str = "IE00B0000001";
+    let b = rest();
+    let mut f = fetch(&["depot"], vec![booking("b1", "2026-01-15", 203_84, FULL)]);
+    let mut own = reported(250_00, "2026-01-15");
+    own.transaction.isin = OTHER.into();
+    own.transaction.wkn = "A0B1C3".into();
+    f.security_transactions.push(own);
+    b.store(f);
+    let isins = |b: &Bank| -> Vec<String> {
+        let mut list: Vec<_> = b.of("depot").into_iter().map(|t| t.isin).collect();
+        list.sort();
+        list
+    };
+    assert_eq!(isins(&b), [ISIN, OTHER]);
+    // its own credit comes later and finds it
+    let text = FULL.replace(WKN, "A0B1C3");
+    b.after(vec![booking("b2", "2026-01-15", 203_84, &text)]);
+    assert_eq!(isins(&b), [ISIN, OTHER]);
+    let list = b.of("depot");
+    assert!(list[0].cash_transaction_id.is_some() && list[1].cash_transaction_id.is_some());
+    assert_ne!(list[0].cash_transaction_id, list[1].cash_transaction_id);
 }
 
 /// Two devices fetch the same payment on different ways and merge back and forth; a reversal

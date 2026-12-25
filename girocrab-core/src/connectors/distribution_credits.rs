@@ -7,8 +7,8 @@
 //!
 //! [`derive`] looks at all stored bookings of a login at every fetch, not only at the fetched
 //! ones, so bookings stored by an earlier version are recognised too. A payment is identified by
-//! its content ([`Credit::external_id`]), never by the id of the booking: REST, FinTS, a file
-//! import and another device name the same booking differently.
+//! its content and its account ([`Credit::external_id`]), never by the id of the booking: REST,
+//! FinTS, a file import and another device name the same booking differently.
 //!
 //! When in doubt there is no row: a missing distribution is visible, a wrong one is not.
 
@@ -55,9 +55,10 @@ struct Credit {
 }
 
 impl Credit {
-    fn external_id(&self, net_cents: i64, currency: &str) -> String {
+    /// `account`: [`crate::sync_merge::account_mark`] of the account it was paid to.
+    fn external_id(&self, net_cents: i64, currency: &str, account: &str) -> String {
         format!(
-            "{ID_PREFIX}{}:{}:{net_cents}:{currency}",
+            "{ID_PREFIX}{}:{}:{net_cents}:{currency}:{account}",
             self.wkn, self.date
         )
     }
@@ -172,7 +173,7 @@ fn rule_for(
 
 struct Booking {
     id: i64,
-    /// The cash account, by IBAN where it has one: the same on every device and way of access.
+    /// [`crate::sync_merge::account_mark`] of the cash account.
     account: String,
     date: String,
     value_date: String,
@@ -229,6 +230,10 @@ pub(super) fn derive(conn: &Connection, connection_id: i64, kind: ConnectorKind)
         return Ok(());
     }
     let depots = Depots::load(conn, connection_id)?;
+    // all of them first: a row set free may belong to another payment
+    for p in payments.values() {
+        release_other_securities(conn, p, &depots.isin_of(&p.credit.wkn))?;
+    }
     for (external_id, p) in &payments {
         let rows: Vec<Row> = stored
             .extract_if(.., |r| r.external_id == *external_id)
@@ -286,49 +291,64 @@ pub(super) fn derive(conn: &Connection, connection_id: i64, kind: ConnectorKind)
             )?;
         }
     }
-    // Rows no booking stands for any more: the booking was deleted. One whose text the user
-    // changed is still there and keeps its row.
-    stored.retain(|r| r.booking_deleted);
+    // Rows no booking stands for any more: it was deleted, or it counts under another id (the
+    // IBAN of the account became known later). One whose text the user changed keeps its row.
+    let counted: BTreeSet<i64> = payments
+        .values()
+        .flat_map(|p| p.bookings.iter().map(|b| b.id))
+        .collect();
+    stored.retain(|r| r.booking_deleted || r.booking.is_some_and(|b| counted.contains(&b)));
     remove(conn, &stored)
 }
 
 /// The payments the login's bookings report, by [`Credit::external_id`]. The same payment on a
-/// second settlement account is one of its own, its id ends with a number.
+/// second settlement account is one of its own; two equal ones on one account count once.
 fn payments(
     conn: &Connection,
     connection_id: i64,
     rule: &DistributionRule,
 ) -> CoreResult<BTreeMap<String, Payment>> {
     let mut q = conn.prepare(
-        "SELECT t.id, t.booking_date, t.value_date, t.amount_cents, t.currency, t.purpose,
-                IIF(a.iban != '', a.iban, 'id ' || a.id)
+        "SELECT t.id, t.booking_date, t.value_date, t.amount_cents, t.currency, t.purpose, a.id
            FROM transactions t JOIN accounts a ON a.id = t.account_id
           WHERE a.connection_id = ?1 AND a.deleted_ms IS NULL AND a.kind != 'brokerage'
             AND t.deleted_ms IS NULL AND t.external_id NOT LIKE 'pending-%'
             AND (t.purpose LIKE ?2 OR t.purpose LIKE '%storno%' OR t.purpose LIKE '%ckbuchung%')
           ORDER BY t.booking_date, t.id",
     )?;
-    let bookings = q
+    let mut bookings = q
         .query_map(params![connection_id, rule.marker], |r| {
-            Ok(Booking {
+            let account: i64 = r.get(6)?;
+            let booking = Booking {
                 id: r.get(0)?,
                 date: r.get(1)?,
                 value_date: r.get(2)?,
                 cents: r.get(3)?,
                 currency: r.get(4)?,
                 purpose: r.get(5)?,
-                account: r.get(6)?,
-            })
+                account: String::new(),
+            };
+            Ok((account, booking))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    let mut out: BTreeMap<(String, String), Payment> = BTreeMap::new();
-    let (credits, debits): (Vec<_>, Vec<_>) = bookings.into_iter().partition(|b| b.cents > 0);
+    let mut marks: BTreeMap<i64, String> = BTreeMap::new();
+    for (account, b) in &mut bookings {
+        if !marks.contains_key(account) {
+            marks.insert(*account, crate::sync_merge::account_mark(conn, *account)?);
+        }
+        b.account = marks[account].clone();
+    }
+    let mut out: BTreeMap<String, Payment> = BTreeMap::new();
+    let (credits, debits): (Vec<_>, Vec<_>) = bookings
+        .into_iter()
+        .map(|(_, b)| b)
+        .partition(|b| b.cents > 0);
     for b in credits {
         let Some(credit) = (rule.parse)(&b.purpose) else {
             continue;
         };
         let p = out
-            .entry((credit.external_id(b.cents, &b.currency), b.account.clone()))
+            .entry(credit.external_id(b.cents, &b.currency, &b.account))
             .or_insert_with(|| Payment {
                 credit: credit.clone(),
                 bookings: Vec::new(),
@@ -367,13 +387,7 @@ fn payments(
             p.cancelled = Some(d.date);
         }
     }
-    let mut accounts: BTreeMap<String, u32> = BTreeMap::new();
-    let numbered = out.into_iter().map(|((id, _), p)| {
-        let n = accounts.entry(id.clone()).or_default();
-        *n += 1;
-        (if *n > 1 { format!("{id}:{n}") } else { id }, p)
-    });
-    Ok(numbered.collect())
+    Ok(out)
 }
 
 /// Whether a text names the day `iso` the way the bank writes it (`22.05.24`).
@@ -404,9 +418,27 @@ fn stored_rows(conn: &Connection, connection_id: i64) -> CoreResult<Vec<Row>> {
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Another source already wrote this distribution: a row linked to one of the bookings, or one
-/// without a link that has the same security, net amount and day. The latter gets the link, so it
-/// stands for one payment only.
+/// Takes the link from distributions of other securities that hold a booking of this payment:
+/// [`crate::security_transactions::link_cash_bookings`] goes by amount and day alone. What names
+/// too little to tell the securities apart keeps it. A link is local to the vault: no new stamp.
+fn release_other_securities(conn: &Connection, p: &Payment, isin: &str) -> CoreResult<()> {
+    let mut release = conn.prepare_cached(
+        "UPDATE security_transactions SET cash_transaction_id = NULL
+          WHERE cash_transaction_id = ?1 AND direction = 'dividend'
+            AND deleted_ms IS NULL AND external_id NOT LIKE ?2
+            AND CASE WHEN isin != '' AND ?4 != '' THEN isin != ?4
+                     WHEN wkn != '' THEN wkn != ?3
+                     ELSE isin LIKE 'DE000%' AND isin NOT LIKE 'DE000' || ?3 || '_' END",
+    )?;
+    for b in &p.bookings {
+        release.execute(params![b.id, format!("{ID_PREFIX}%"), p.credit.wkn, isin])?;
+    }
+    Ok(())
+}
+
+/// Another source already wrote this distribution: a row linked to one of the bookings (after
+/// [`release_other_securities`]), or one without a link that has the same security, net amount and
+/// day. The latter gets the link, so it stands for one payment only.
 fn reported_elsewhere(
     conn: &Connection,
     connection_id: i64,
@@ -625,7 +657,8 @@ impl Depots {
     }
 
     /// Whether the depot held the units the credit names on its day: as the bank reported them
-    /// around it, as they were before the trades since, or as the trades up to it add up.
+    /// around it with no trade in between, as they were before the trades since, or as the trades
+    /// up to it add up.
     fn held_then(&self, depot: i64, credit: &Credit, isin: &str) -> bool {
         let fits = |units: Option<f64>| units.is_some_and(|u| (u - credit.quantity).abs() < 0.001);
         let Some(day) = crate::dates::parse_iso(&credit.date) else {
@@ -651,9 +684,10 @@ impl Depots {
             .iter()
             .filter(|r| r.depot == depot && !isin.is_empty() && r.isin == isin)
             .any(|r| {
+                let (from, to) = ((&r.date).min(&credit.date), (&r.date).max(&credit.date));
                 let near = crate::dates::parse_iso(&r.date).is_some_and(|d| {
                     crate::dates::days_between(day, d).abs() <= REPORTED_WITHIN_DAYS
-                });
+                }) && !trades.iter().any(|t| &t.date >= from && &t.date <= to);
                 let since = || sum(&credit.date, &r.date).map(|s| r.units - s);
                 (near && fits(Some(r.units)))
                     || (reaches_back && r.date > credit.date && fits(since()))
