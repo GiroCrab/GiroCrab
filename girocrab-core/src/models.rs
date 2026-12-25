@@ -107,6 +107,9 @@ pub enum ConnectorKind {
     /// BW-Bank credit cards via "Kartenservice online", the card portal's JSON API
     /// (card number + PIN, unofficial; #2084).
     BwBankCard,
+    /// LBS Süd (Landesbausparkasse): building-savings contracts and loans via the web pages of
+    /// its "Online-Vertragsauskunft" (online ID + PIN, unofficial).
+    LbsSued,
     /// Bitpanda depot and fiat wallets via the official Bitpanda Public API (read-only API key).
     Bitpanda,
     /// Ethereum addresses, watch-only: ETH balance via a node's JSON-RPC
@@ -160,6 +163,7 @@ impl ConnectorKind {
             ConnectorKind::AirPlus => "airplus",
             ConnectorKind::AyvensBank => "ayvens",
             ConnectorKind::BwBankCard => "bwbank",
+            ConnectorKind::LbsSued => "lbssued",
             ConnectorKind::Bitpanda => "bitpanda",
             ConnectorKind::Ethereum => "ethereum",
         }
@@ -239,6 +243,7 @@ impl ConnectorKind {
             ConnectorKind::AirPlus,
             ConnectorKind::AyvensBank,
             ConnectorKind::BwBankCard,
+            ConnectorKind::LbsSued,
             ConnectorKind::Bitpanda,
             ConnectorKind::Ethereum,
         ]
@@ -1098,8 +1103,8 @@ pub enum MatchKind {
     Expression,
     /// Transfers between own accounts (#3510): an own IBAN, or the counter booking on another
     /// own account plus a second piece of evidence. `pattern` holds the transfer words, as
-    /// for `Keyword`. Cannot be saved yet: the starter rule brings the schema step that keeps
-    /// older builds, which would read it as `Keyword`, from merging it.
+    /// for `Keyword`. Builds before schema 81 would read it as `Keyword`; that step keeps them from
+    /// merging it.
     CounterBooking,
 }
 
@@ -1238,6 +1243,30 @@ pub struct DepotValuePoint {
     /// breaks the line here. Not set where an archived depot leaves a fully covered sum (#2781).
     #[uniffi(default = false)]
     #[cfg_attr(feature = "serde", serde(default))]
+    pub coverage_changed: bool,
+}
+
+/// One day of the overall wealth history (`Vault::wealth_history`, #3728), EUR only. Every class
+/// comes from its own history (bookings, depot values, Sachwert valuations); a class has 0 before
+/// its first value and after its last day (archived accounts, #2781).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct WealthHistoryPoint {
+    pub date: String,
+    pub cash_cents: i64,
+    pub securities_cents: i64,
+    pub tangibles_cents: i64,
+    /// The positive balances of the card and loan accounts (>= 0): an asset, also without debts.
+    pub card_credit_cents: i64,
+    /// The negative balances of the card and loan accounts (<= 0).
+    pub liabilities_cents: i64,
+    /// cash + securities + tangibles + card credit.
+    pub gross_cents: i64,
+    /// gross + liabilities.
+    pub net_cents: i64,
+    /// Coverage of `securities_cents` as in [`DepotValuePoint`]; 0 of 0 without depot values.
+    pub covered_depots: u32,
+    pub total_depots: u32,
     pub coverage_changed: bool,
 }
 

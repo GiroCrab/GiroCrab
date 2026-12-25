@@ -68,6 +68,7 @@ Die Tabellen unten werden aus dem Konnektor-Katalog erzeugt (`scripts/sync_docs.
 | ING Business | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht [#721](https://github.com/GiroCrab/GiroCrab/issues/721) |
 | Interactive Brokers (IBKR) | Offizielle API | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Test gesucht |
 | [Kontist](kontist-connector.md) | Offizielle API | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
+| [LBS Süd (Bausparen)](lbs-sued-connector.md) | Browser-Portal (inoffiziell) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht |
 | [Miles & More Kreditkarte (Deutsche Bank)](miles-and-more-connector.md) | FinTS 3.0 | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
 | [Monefit SmartSaver](monefit-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht |
 | N26 | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
@@ -137,6 +138,7 @@ Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-
 | ING Business | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted [#721](https://github.com/GiroCrab/GiroCrab/issues/721) |
 | Interactive Brokers (IBKR) | Official API | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Testing wanted |
 | [Kontist](kontist-connector.md) | Official API | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
+| [LBS Süd (Bausparen)](lbs-sued-connector.md) | Browser portal (unofficial) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted |
 | [Miles & More Kreditkarte (Deutsche Bank)](miles-and-more-connector.md) | FinTS 3.0 | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
 | [Monefit SmartSaver](monefit-connector.md) | Direct API (unofficial) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted |
 | N26 | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |

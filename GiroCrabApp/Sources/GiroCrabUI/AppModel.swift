@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 import Observation
@@ -1725,7 +1726,8 @@ public final class AppModel {
 
     /// A new demo vault at `url`. Unit tests open hundreds of them: there each one is a copy of a
     /// template that the first test of the run seeds. A copy is as separate as a vault of its own.
-    nonisolated private static func openSeededDemoVault(at url: URL, key: Data, language: String) throws -> Vault {
+    /// In unit tests there must be no file at `url` yet.
+    nonisolated static func openSeededDemoVault(at url: URL, key: Data, language: String = AppLanguage.coreCode) throws -> Vault {
         if runningUnitTests {
             // the template's name promises this language, whatever the core spoke before
             GiroCrabCore.setLanguage(code: language)
@@ -1738,17 +1740,19 @@ public final class AppModel {
     }
 
     /// Shared by the processes of one `swift test --parallel` run, which have the same parent. The
-    /// demo counts its dates from today and has its texts in the core's language. Under Xcode the
-    /// parent outlives a run and can serve several checkouts: the name also carries the build time
-    /// of the test binary, so no other build's demo data or schema is reused. It ends in the
-    /// parent's process id: `sweptStaleTestVaults` removes the file once that process is gone.
+    /// demo counts its dates from today and has its texts in the core's language; a copy opens only
+    /// with the template's key. Under Xcode the parent outlives a run and can serve several
+    /// checkouts: the name also carries the build time of the test binary, so no other build's demo
+    /// data or schema is reused. It ends in the parent's process id: `sweptStaleTestVaults` removes
+    /// the file once that process is gone.
     nonisolated private static func demoVaultTemplate(key: Data, language: String) throws -> URL {
         let day = Date().formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
         guard let binary = Bundle(for: AppModel.self).executableURL,
               let built = try FileManager.default.attributesOfItem(atPath: binary.path)[.modificationDate] as? Date
         else { throw CocoaError(.fileReadUnknown) }
         let build = Int(built.timeIntervalSince1970 * 1000)
-        let template = tempVaultURL("GiroCrab-Demo-Template-\(language)-\(day)-\(build)", unitTests: true, pid: getppid())
+        let keyTag = SHA256.hash(data: key).prefix(4).map { String(format: "%02x", $0) }.joined()
+        let template = tempVaultURL("GiroCrab-Demo-Template-\(keyTag)-\(language)-\(day)-\(build)", unitTests: true, pid: getppid())
         if FileManager.default.fileExists(atPath: template.path) { return template }
         let draft = tempVaultURL("GiroCrab-Demo-Draft-\(UUID().uuidString)", unitTests: true)
         try autoreleasepool {

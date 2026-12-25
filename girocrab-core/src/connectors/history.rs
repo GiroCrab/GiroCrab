@@ -98,6 +98,7 @@ fn max_days(kind: ConnectorKind) -> i64 {
         | ConnectorKind::AyvensBank
         | ConnectorKind::HanseaticBank
         | ConnectorKind::Bhw
+        | ConnectorKind::LbsSued
         | ConnectorKind::Uberspace
         | ConnectorKind::Ibkr
         | ConnectorKind::ScalableCapital
