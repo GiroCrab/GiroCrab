@@ -530,10 +530,9 @@ extension AppModel {
     func resetBatchDraft() {
         let account = batchDraft.accountID
         let unsent = batchDraft.rows.filter { !activeBatchRows.contains($0.id) }
-        let note = batchDraft.importNote
         batchDraft = BatchDraft()
         batchDraft.accountID = account
-        if !unsent.isEmpty { (batchDraft.rows, batchDraft.importNote) = (unsent, note) }
+        if !unsent.isEmpty { batchDraft.rows = unsent }  // without the import note: it counted rows that are gone
         activeTransferIsBatch = false
     }
 }

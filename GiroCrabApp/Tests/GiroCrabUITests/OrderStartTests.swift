@@ -648,6 +648,7 @@ final class OrderStartTests: XCTestCase {
         model.batchDraft.accountID = account.id
         model.batchDraft.rows = [batchRow("60,00", 1), batchRow("40,00", 2), batchRow("20,00", 3)]
         model.batchDraft.singleBookings = true
+        model.batchDraft.importNote = "3 Zahlungen aus „liste.csv“ übernommen"
         undo.beginUndoGrouping()
         model.batchDraft.remove([model.batchDraft.rows[1].id], undo: undo)
         undo.endUndoGrouping()
@@ -664,6 +665,7 @@ final class OrderStartTests: XCTestCase {
         guard case .finished = step else { return XCTFail("no finished step: \(String(describing: step))") }
         model.handleTransfer(try XCTUnwrap(step), connection: connection)
         XCTAssertEqual(model.batchDraft.rows.map(\.amountText), ["40,00"])
+        XCTAssertNil(model.batchDraft.importNote, "the note counts rows that are gone")
         let orders = try await executedOrders()
         XCTAssertEqual(orders.map(\.amountCents).sorted(), [-6_000, -2_000], "control: what the bank got")
     }
