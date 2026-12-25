@@ -572,15 +572,71 @@ fn build_series(
         };
         match decision(stored, &key, shared.as_deref()) {
             Some(s) if s.ignored => {}
-            Some(s) => out.extend(make_series(
-                key.clone(),
-                &key,
-                &list,
-                s.interval,
-                s.custom_dates.clone(),
-                RecurringSource::Manual,
-                today,
-            )),
+            Some(s) => {
+                // An explicit decision for one amount sub-series belongs to that contract.
+                // The base-key decision stays the fallback for its siblings instead of
+                // merging both contracts into one manual series (CodeRabbit #3738).
+                let found: Vec<Found<'_>> = amount_clusters(&list)
+                    .into_iter()
+                    .filter_map(|c| {
+                        let med = median(c.iter().map(|b| b.amount_cents.abs()).collect());
+                        let i = detect_group(&c)?;
+                        Some((format!("{key}#{med}"), c, i))
+                    })
+                    .collect();
+                let live: Vec<bool> = found
+                    .iter()
+                    .map(|(sub, c, i)| {
+                        decision(stored, sub, shared_sub(sub).as_deref())
+                            .is_some_and(|x| !x.ignored)
+                            || make_series(
+                                sub.clone(),
+                                &key,
+                                c,
+                                *i,
+                                Vec::new(),
+                                RecurringSource::Detected,
+                                today,
+                            )
+                            .is_some()
+                    })
+                    .collect();
+                let split = concurrent(&found, &live)
+                    && found.iter().any(|(sub, ..)| {
+                        decision(stored, sub, shared_sub(sub).as_deref()).is_some()
+                    });
+                if split {
+                    for (sub, cluster, _) in found {
+                        let own = decision(stored, &sub, shared_sub(&sub).as_deref());
+                        if own.is_some_and(|x| x.ignored) {
+                            continue;
+                        }
+                        let (interval, custom) = match own {
+                            Some(x) => (x.interval, x.custom_dates.clone()),
+                            None => (s.interval, s.custom_dates.clone()),
+                        };
+                        out.extend(make_series(
+                            sub,
+                            &key,
+                            &cluster,
+                            interval,
+                            custom,
+                            RecurringSource::Manual,
+                            today,
+                        ));
+                    }
+                } else {
+                    out.extend(make_series(
+                        key.clone(),
+                        &key,
+                        &list,
+                        s.interval,
+                        s.custom_dates.clone(),
+                        RecurringSource::Manual,
+                        today,
+                    ));
+                }
+            }
             None => {
                 let found: Vec<Found<'_>> = amount_clusters(&list)
                     .into_iter()
@@ -629,19 +685,16 @@ fn build_series(
                     continue;
                 }
                 for (sub, cluster, i) in found {
-                    if decision(stored, &sub, shared_sub(&sub).as_deref())
-                        .is_some_and(|s| s.ignored)
-                    {
-                        continue;
-                    }
+                    let (interval, custom, source) =
+                        match decision(stored, &sub, shared_sub(&sub).as_deref()) {
+                            Some(s) if s.ignored => continue,
+                            Some(s) => {
+                                (s.interval, s.custom_dates.clone(), RecurringSource::Manual)
+                            }
+                            None => (i, Vec::new(), RecurringSource::Detected),
+                        };
                     out.extend(make_series(
-                        sub,
-                        &key,
-                        &cluster,
-                        i,
-                        Vec::new(),
-                        RecurringSource::Detected,
-                        today,
+                        sub, &key, &cluster, interval, custom, source, today,
                     ));
                 }
             }
@@ -908,6 +961,46 @@ impl Vault {
         custom_dates: Vec<String>,
     ) -> Result<(), CoreError> {
         let key = self.booking_series_key(booking_id)?;
+        let custom = if interval == RecurrenceInterval::Custom {
+            let c = normalize_custom_dates(&custom_dates);
+            if c.is_empty() {
+                return Err(CoreError::InvalidInput {
+                    message: tr("Bitte mindestens ein Datum angeben (z. B. 15.03.).").into(),
+                });
+            }
+            c
+        } else {
+            Vec::new()
+        };
+        self.db()?.execute(
+            "INSERT INTO recurring_series(series_key, status, interval, custom_dates)
+             VALUES (?1, 'manual', ?2, ?3)
+             ON CONFLICT(series_key) DO UPDATE SET status = 'manual',
+                interval = excluded.interval, custom_dates = excluded.custom_dates",
+            params![key, interval.as_str(), custom.join(",")],
+        )?;
+        Ok(())
+    }
+
+    /// Marks the series identified by `series_key` (e.g. an amount-specific sub-series
+    /// `base#median`) as recurring with the given interval. The decision belongs to that
+    /// series only; sibling contracts of the same payee keep their own state.
+    /// `custom_dates` (only for `Custom`) accepts "15.03." or "03-15".
+    pub fn mark_series_recurring(
+        &self,
+        series_key: String,
+        interval: RecurrenceInterval,
+        custom_dates: Vec<String>,
+    ) -> Result<(), CoreError> {
+        let key = series_key.trim();
+        if key.is_empty() {
+            return Err(CoreError::InvalidInput {
+                message: tr(
+                    "Buchung ohne Gegenpartei kann nicht als wiederkehrend markiert werden.",
+                )
+                .into(),
+            });
+        }
         let custom = if interval == RecurrenceInterval::Custom {
             let c = normalize_custom_dates(&custom_dates);
             if c.is_empty() {

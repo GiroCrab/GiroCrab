@@ -246,7 +246,7 @@ struct DepotCoverageSection: View {
 
     private var withoutHistory: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Im Bestand ohne Verlauf (\(depot.heldWithoutHistory.count))")
+            Text("Im Bestand ohne Wertverlauf (\(depot.heldWithoutHistory.count))")
                 .appFont(.caption, weight: .semibold).foregroundStyle(Theme.secondary)
             ForEach(Array(depot.heldWithoutHistory.enumerated()), id: \.offset) { _, h in
                 Text(h.name.isEmpty ? h.isin : h.name).sensitive().appFont(.caption).lineLimit(1)
@@ -256,7 +256,7 @@ struct DepotCoverageSection: View {
 
     private var endedPositions: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Verlauf ohne Bestand (\(ended.count))")
+            Text("Wertverlauf ohne Bestand (\(ended.count))")
                 .appFont(.caption, weight: .semibold).foregroundStyle(Theme.secondary)
             ForEach(ended, id: \.position) { p in
                 timelineRow(title: "", detail: "\(DepotCoverageText.ended(p)) · \(DepotCoverageText.position(p))",

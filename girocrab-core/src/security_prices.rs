@@ -2,8 +2,8 @@
 //! (`docs/adr/0015-price-series-vs-value-history.md`).
 //!
 //! `security_prices` holds one price per ISIN, day and source. The file import ([`csv`],
-//! [`chart_json`]) writes source `import`; the other names are reserved. An import replaces only
-//! prices of its own source. When several sources know a day, [`SOURCE_PRECEDENCE`] decides which
+//! [`chart_json`]) writes source `import`, a correction by hand ([`edit`]) `manual`; `service` is
+//! reserved. An import replaces only prices of its own source. When several sources know a day, [`SOURCE_PRECEDENCE`] decides which
 //! one is shown. Prices are never converted and enter no sum.
 
 use rusqlite::{Connection, OptionalExtension};
@@ -13,6 +13,8 @@ use crate::vault::Vault;
 
 mod chart_json;
 pub mod csv;
+mod edit;
+pub mod series;
 #[cfg(test)]
 mod tests;
 
@@ -29,13 +31,19 @@ CREATE TABLE IF NOT EXISTS security_prices (
 ) WITHOUT ROWID;
 ";
 
+/// Prices the user typed in ([`edit`]).
+const MANUAL: &str = "manual";
 /// The source of prices read from a file.
 const IMPORT: &str = "import";
+/// Prices of an online service (reserved).
+const SERVICE: &str = "service";
+/// The bank's price; today derived from the depot fetches ([`series`]), not stored.
+const BANK: &str = "bank";
 
 /// Which source wins on a day several of them know; the first is the strongest, an unknown one
 /// (written by a newer version) the weakest. A bank's price is not restated after a split and may
 /// come from another exchange, so it only fills days nobody else knows.
-const SOURCE_PRECEDENCE: [&str; 4] = ["manual", IMPORT, "service", "bank"];
+const SOURCE_PRECEDENCE: [&str; 4] = [MANUAL, IMPORT, SERVICE, BANK];
 
 /// A price of a security on a day.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -112,6 +120,22 @@ fn holding_currency(conn: &Connection, key: &str) -> CoreResult<Option<String>> 
     Ok(None)
 }
 
+/// The first purchase or depot value of `key`, over all accounts that still count. A fee, tax or
+/// dividend proves no holding from that day on; `other` may be a delivery in either direction.
+fn history_start(conn: &Connection, key: &str) -> CoreResult<Option<String>> {
+    Ok(conn.query_row(
+        "SELECT MIN(day) FROM (
+             SELECT value_date AS day, account_id FROM depot_observations
+             WHERE kind = 'position' AND position = ?1 AND value_cents > 0
+             UNION ALL
+             SELECT booking_date, account_id FROM security_transactions
+             WHERE isin = ?1 AND direction = 'buy' AND deleted_ms IS NULL)
+         WHERE day <> '' AND account_id IN (SELECT id FROM accounts WHERE deleted_ms IS NULL)",
+        [key],
+        |r| r.get(0),
+    )?)
+}
+
 /// Merge with another device's vault (attached as `other`): the newest import per
 /// `(key, date, source)` wins. Equal stamps are broken by price, currency and units (the greater one), so
 /// both devices end up with the same row; a removed price (0) loses such a tie.
@@ -131,16 +155,16 @@ pub(crate) fn merge_attached(conn: &Connection) -> CoreResult<()> {
 
 #[uniffi::export]
 impl Vault {
-    /// The stored prices of `key` (ISIN), oldest first: one per day from the strongest source, each
-    /// in the currency its source stated. Nothing is filled in between, nothing converted.
-    pub fn security_price_series(&self, key: String) -> CoreResult<Vec<SecurityPricePoint>> {
-        stored(&*self.db()?, &key.trim().to_uppercase())
-    }
-
     /// The currency the holdings value `key` (ISIN) in: that of the latest fetch or import of the
     /// position, else of the latest trade. `None` without any.
     pub fn security_holding_currency(&self, key: String) -> CoreResult<Option<String>> {
         holding_currency(&*self.db()?, &key.trim().to_uppercase())
+    }
+
+    /// The first day (`YYYY-MM-DD`) with a purchase or a depot value of `key` (ISIN): how
+    /// far back price data has to reach to cover the position. `None` without any.
+    pub fn security_history_start(&self, key: String) -> CoreResult<Option<String>> {
+        history_start(&*self.db()?, &key.trim().to_uppercase())
     }
 
     /// Days with a stored price for `key` (ISIN) and the span they cover.

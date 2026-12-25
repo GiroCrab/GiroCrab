@@ -30,7 +30,8 @@ Je Zeile mit Startweg und je Modus ein Bild `<kind>-<view>-<mode>.png`; `manifes
 Exit 1, wenn ein Bild fehlt oder keine Zeile passt. Zeilen ohne Startweg (Sidebar, mobile Einstellungen) stehen im
 Manifest unter `skipped`: sie decken die XCUITests ab.
 macOS: `--screenshot` blendet Demo-Hinweise und Mitteilungen aus; Hauptfenster haben feste Größe (sonst gilt die
-gemerkte Position). iPhone/iPad (Simulator): eigene Bundle-ID (`de.girocrab.app.uiaudit`), feste Statusleiste (17:44),
+gemerkte Position), eigene Fenster (`--screenshot-window`) die Größe aus ihrem Startweg.
+iPhone/iPad (Simulator): eigene Bundle-ID (`de.girocrab.app.uiaudit`), feste Statusleiste (17:44),
 Textgröße „large“; Darstellung und Textgröße werden zurückgesetzt, die Statusleiste wird zurückgesetzt (ein schon gesetzter
 Override geht dabei verloren), auch nach Fehler oder Abbruch; schlägt das fehl, endet der Lauf mit Exit 1.
 Ein iOS-Bild gilt erst, wenn die App gestartet ist und der Bildschirm zweimal hintereinander gleich aussieht und die
@@ -292,7 +293,8 @@ def capture(platform, args):
                     if os.path.lexists(stale):
                         os.remove(stale)
                 if platform == "macos":
-                    size = ["--window-width", str(args.width), "--window-height", str(args.height)] if r["kind"] != "settings" else []
+                    own_size = r["kind"] == "settings" or "--window-width" in r["launch"]  # eigenes Fenster: Größe steht im Startweg
+                    size = [] if own_size else ["--window-width", str(args.width), "--window-height", str(args.height)]
                     err = shoot_macos(binary, r["launch"], size + [f"--{mode}"], png)
                 elif simctl("ui", udid, "appearance", mode).returncode:
                     err = "Darstellung setzen"

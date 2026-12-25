@@ -1526,6 +1526,10 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
         return Ok("Keine Bankverbindung eingerichtet.".into());
     }
     let rt = tokio_runtime()?;
+    // Before bank contact: the current policy (the demo bank contacts nobody).
+    if !demo {
+        policy::refresh(VERSION);
+    }
     let (mut done, mut imported, mut partial, mut problems) = (0u32, 0u32, 0u32, vec![]);
     for c in connections.iter().filter(|c| !c.all_accounts_archived) {
         if policy::apply(VERSION).all {
@@ -1542,7 +1546,6 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
         }
         if sync_flow::auth_for(c.connector) == sync_flow::Auth::FileImport {
             let result = import_export_file(&vault, c.id, &c.display_name);
-            log_file_import(&vault, c.id, &result);
             match result {
                 Ok(Some(s)) => {
                     done += 1;
@@ -2328,8 +2331,22 @@ fn pick_import_file() -> Option<PathBuf> {
     std::env::var_os("GIROCRAB_IMPORT_FILE").map(PathBuf::from)
 }
 
+/// Reads the picked export. The core logs only what it is handed, so a file that cannot be
+/// read is noted in the Abrufprotokoll here.
+fn read_export_logged(vault: &Vault, id: i64, path: &std::path::Path) -> Result<Vec<u8>, String> {
+    sync_flow::read_export(path).inspect_err(|e| {
+        let _ = vault.log_sync(
+            Some(id),
+            SyncLogSource::Manual,
+            SyncLogOutcome::Error,
+            e.clone(),
+            0,
+        );
+    })
+}
+
 /// File-import connection (Finpension, #975), called from the sync worker: the user picks the
-/// export, the core imports it into connection `id`. `Ok(None)` = dialog cancelled (skipped).
+/// export, the core imports it into connection `id` and logs it. `Ok(None)` = dialog cancelled (skipped).
 fn import_export_file(
     vault: &Arc<Vault>,
     id: i64,
@@ -2338,26 +2355,12 @@ fn import_export_file(
     let Some(path) = pick_export_file(bank) else {
         return Ok(None);
     };
-    let bytes = sync_flow::read_export(&path)?;
+    let bytes = read_export_logged(vault, id, &path)?;
     vault
         .clone()
         .import_finpension_export(id, bytes)
         .map(Some)
         .map_err(|e| sync_flow::import_error_text(&e.to_string()))
-}
-
-/// Sync-history entry of a file import; a cancelled pick (`Ok(None)`) leaves none.
-fn log_file_import(
-    vault: &Vault,
-    id: i64,
-    result: &Result<Option<girocrab_core::connectors::SyncSummary>, String>,
-) {
-    let (outcome, message, imported) = match result {
-        Ok(Some(s)) => (SyncLogOutcome::Ok, String::new(), s.transactions_imported),
-        Ok(None) => return,
-        Err(e) => (SyncLogOutcome::Error, e.clone(), 0),
-    };
-    let _ = vault.log_sync(Some(id), SyncLogSource::Manual, outcome, message, imported);
 }
 
 /// Native file dialog for a bank export (Windows). Elsewhere (development builds) there is none.
@@ -2494,7 +2497,12 @@ fn run_transfer(
     bank: &str,
     ui: &DialogBridge,
 ) -> Result<String, String> {
-    if policy::apply(VERSION).all {
+    let block = if demo {
+        policy::apply(VERSION)
+    } else {
+        policy::refresh(VERSION)
+    };
+    if block.all {
         return Err(
             "Überweisung gesperrt: Diese Version ist durch die Sicherheitssperre gesperrt.".into(),
         );
@@ -2700,6 +2708,14 @@ fn main() -> Result<(), slint::PlatformError> {
         &format!("start v{VERSION} tresor={}", vault_path_for_log()),
     );
     views_ui::purge_stale_documents();
+    // Banking policy: kept next to the vault, checked in the background at start (the
+    // demo vault contacts no bank and no server).
+    policy::init(&vault_path());
+    if !vault_key::bypassed() {
+        std::thread::spawn(|| {
+            policy::refresh(VERSION);
+        });
+    }
     let screenshot = screenshot_path_from_args(std::env::args().skip(1));
     if screenshot.is_some() && std::env::var_os("SLINT_BACKEND").is_none() {
         // Software rendering: the isolated window texture is capturable (Metal is not).
@@ -4139,45 +4155,15 @@ mod tests {
     }
 
     #[test]
-    fn file_import_is_logged_except_cancelled() {
-        use girocrab_core::connectors::SyncSummary;
-        use girocrab_core::sync_log::SyncLogFilter;
-        let db = TempDb::new("fileimp");
+    fn an_unreadable_export_is_logged() {
+        let db = TempDb::new("unreadable-export");
         let vault = Vault::open(db.path_string(), vec![5; 32]).unwrap();
-        let summary = SyncSummary {
-            accounts_updated: 1,
-            transactions_imported: 3,
-            transactions_categorized: 0,
-            transactions_skipped_archived: 0,
-            new_accounts: vec![],
-            revoked_accounts: vec![],
-            postbox_documents: None,
-            warnings: vec![],
-            hints: vec![],
-            documents_imported: 0,
-            security_transactions: 0,
-            holdings: 0,
-            history_incomplete: false,
-            history_remaining: 0,
-            history_total: 0,
-            documents_off: false,
-            approval_skipped: false,
-        };
-        log_file_import(&vault, 1, &Ok(None));
-        let none = SyncLogFilter::default();
-        assert!(vault.list_sync_log(none.clone()).unwrap().is_empty());
-        log_file_import(&vault, 1, &Ok(Some(summary)));
-        log_file_import(&vault, 1, &Err("kaputt".into()));
-        let log = vault.list_sync_log(none).unwrap();
-        assert_eq!(log.len(), 2);
-        assert!(
-            log.iter()
-                .any(|e| e.outcome == SyncLogOutcome::Ok && e.imported == 3)
-        );
-        assert!(
-            log.iter()
-                .any(|e| e.outcome == SyncLogOutcome::Error && e.message == "kaputt")
-        );
+        let missing = db.0.with_extension("missing");
+        let error = read_export_logged(&vault, 1, &missing).unwrap_err();
+        let log = vault.list_sync_log(Default::default()).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].outcome, SyncLogOutcome::Error);
+        assert_eq!(log[0].message, error);
     }
 
     #[test]

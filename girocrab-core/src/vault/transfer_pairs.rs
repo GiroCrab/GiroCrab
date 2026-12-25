@@ -31,31 +31,65 @@ const PAYOUT_WORDS: [&str; 10] = [
     "überweisung auf",
 ];
 
+/// Those of them only a payout carries: a purchase can name how it was funded.
+const WITHDRAWAL_WORDS: [&str; 4] = [
+    "auszahlung",
+    "withdraw",
+    "transfer to bank",
+    "überweisung auf",
+];
+
 fn has_indicator(bank_text: &str, pp_text: &str) -> bool {
     let b = bank_text.to_lowercase();
     let p = pp_text.to_lowercase();
     b.contains("paypal") || PAYOUT_WORDS.iter().any(|w| p.contains(w))
 }
 
+fn names_payout(pp_text: &str) -> bool {
+    let p = pp_text.to_lowercase();
+    WITHDRAWAL_WORDS.iter().any(|w| p.contains(w))
+}
+
 /// Candidate pairs: every uncategorised payment-service booking with each
 /// bank booking of the opposite amount in the window. CROSS JOIN keeps the
 /// payment-service accounts outermost, so `p` is read by account.
-fn pairs_sql() -> String {
+/// `any_category`: also categorised bookings, for the counter-booking rule (#3510). To it, a
+/// top-up is a transfer even next to a purchase of the same amount: the purchase is the spending.
+/// Last column: the text of a debit on a payment service next to a credit of the same amount, so
+/// rather a purchase than a payout; either leg can be it when both accounts are services.
+fn pairs_sql(any_category: bool) -> String {
+    let funded = |leg: &str, currency: &str| {
+        format!(
+            "EXISTS (SELECT 1 FROM transactions m WHERE m.account_id = {leg}.account_id \
+             AND m.id != {leg}.id AND m.deleted_ms IS NULL {currency} AND {})",
+            opposite_near("m", leg, WINDOW_DAYS)
+        )
+    };
+    let (purchase, only) = if any_category {
+        let purchase = format!(
+            "CASE WHEN p.amount_cents < 0 AND {} THEN p.counterparty || ' ' || p.purpose \
+             WHEN b.amount_cents < 0 AND ba.kind = 'payment_service' AND {} \
+             THEN b.counterparty || ' ' || b.purpose END",
+            funded("p", "AND m.currency = p.currency"),
+            funded("b", "AND m.currency = b.currency")
+        );
+        (purchase, String::new())
+    } else {
+        ("NULL".to_string(), format!("AND NOT {}", funded("p", "")))
+    };
     format!(
-        "SELECT p.id, b.id, b.counterparty || ' ' || b.purpose, p.counterparty || ' ' || p.purpose \
+        "SELECT p.id, b.id, b.counterparty || ' ' || b.purpose, p.counterparty || ' ' || p.purpose, {purchase} \
          FROM accounts pa CROSS JOIN transactions p ON p.account_id = pa.id \
          JOIN transactions b ON b.account_id != p.account_id AND {b} \
          JOIN accounts ba ON ba.id = b.account_id AND ba.deleted_ms IS NULL \
               AND ba.kind NOT IN ('loan', 'brokerage') \
          WHERE pa.kind = 'payment_service' AND pa.iban = '' AND pa.deleted_ms IS NULL \
            AND p.deleted_ms IS NULL AND b.deleted_ms IS NULL \
-           AND p.category_id IS NULL AND b.category_id IS NULL \
-           AND p.amount_cents != 0 \
+           {open} AND p.amount_cents != 0 \
            AND NOT (ba.kind = 'payment_service' AND ba.iban = '' AND b.id < p.id) \
-           AND NOT EXISTS (SELECT 1 FROM transactions m WHERE m.account_id = p.account_id \
-                AND m.id != p.id AND m.deleted_ms IS NULL AND {m})",
-        b = opposite_near_p("b", WINDOW_DAYS),
-        m = opposite_near_p("m", WINDOW_DAYS),
+           {only}",
+        open = open_sql(any_category),
+        b = opposite_near("b", "p", WINDOW_DAYS),
     )
 }
 
@@ -64,7 +98,7 @@ fn pairs_sql() -> String {
 /// card, no loan, no depot). Unlike `pairs_sql`, a purchase of the same amount on the card
 /// does not rule the pair out: a card settles the sum of a billing cycle, and with a single
 /// purchase in the cycle both amounts match (#3112).
-fn card_pairs_sql() -> String {
+fn card_pairs_sql(any_category: bool) -> String {
     format!(
         "SELECT p.id, b.id, p.amount_cents, p.counterparty || ' ' || p.purpose || ' ' || p.booking_text \
          FROM accounts pa CROSS JOIN transactions p ON p.account_id = pa.id \
@@ -73,21 +107,72 @@ fn card_pairs_sql() -> String {
               AND ba.kind NOT IN ('credit_card', 'loan', 'brokerage') \
          WHERE pa.kind = 'credit_card' AND pa.deleted_ms IS NULL \
            AND p.deleted_ms IS NULL AND b.deleted_ms IS NULL \
-           AND p.category_id IS NULL AND b.category_id IS NULL \
-           AND p.amount_cents > 0",
-        b = opposite_near_p("b", CARD_WINDOW_DAYS),
+           {open} AND p.amount_cents > 0",
+        open = open_sql(any_category),
+        b = opposite_near("b", "p", CARD_WINDOW_DAYS),
     )
 }
 
-/// Booking `t` has the opposite amount of `p` within `window` days. The BETWEEN
+/// Which pairs count: open ones for the detection on reading, for the rule those of any category
+/// in the same currency.
+fn open_sql(any_category: bool) -> &'static str {
+    if any_category {
+        "AND b.currency = p.currency"
+    } else {
+        "AND p.category_id IS NULL AND b.category_id IS NULL"
+    }
+}
+
+/// Amount and day of every booking, read from `tx_amount_date` alone: one pass over the index
+/// instead of a lookup per booking, which costs seconds on a large encrypted vault.
+const AMOUNT_DAYS_SQL: &str = "SELECT amount_cents, julianday(booking_date), id FROM transactions
+     WHERE amount_cents != 0";
+
+/// Of a JSON list of id pairs, those on two own accounts with the same currency (#3510). A loan
+/// account's bookings mirror the instalments; those follow their own category.
+const COUNTER_SQL: &str = "SELECT p.id, b.id FROM json_each(?1) pair
+     CROSS JOIN transactions p ON p.id = json_extract(pair.value, '$[0]')
+     CROSS JOIN transactions b ON b.id = json_extract(pair.value, '$[1]')
+     JOIN accounts pa ON pa.id = p.account_id AND pa.deleted_ms IS NULL AND pa.kind != 'loan'
+     JOIN accounts ba ON ba.id = b.account_id AND ba.deleted_ms IS NULL AND ba.kind != 'loan'
+     WHERE p.deleted_ms IS NULL AND b.deleted_ms IS NULL
+       AND b.account_id != p.account_id AND b.currency = p.currency";
+
+/// Every two bookings of opposite amount within `WINDOW_DAYS`, on any accounts.
+fn opposite_pairs(db: &rusqlite::Connection) -> rusqlite::Result<Vec<(i64, i64)>> {
+    // no day: a date that cannot be read; no negation: `i64::MIN`
+    let rows: Vec<(i64, Option<f64>, i64)> = db
+        .prepare(AMOUNT_DAYS_SQL)?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut rows: Vec<(i64, f64, i64)> = rows
+        .into_iter()
+        .filter_map(|(amount, day, id)| amount.checked_neg().and(Some((amount, day?, id))))
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let window = WINDOW_DAYS as f64;
+    let mut pairs = Vec::new();
+    for &(amount, day, id) in rows.iter().take_while(|r| r.0 < 0) {
+        let from = rows.partition_point(|r| r.0 < -amount || r.0 == -amount && r.1 < day - window);
+        pairs.extend(
+            rows[from..]
+                .iter()
+                .take_while(|r| r.0 == -amount && r.1 <= day + window)
+                .map(|r| (id, r.2)),
+        );
+    }
+    Ok(pairs)
+}
+
+/// Booking `t` has the opposite amount of `of` within `window` days. The BETWEEN
 /// bounds, a day wider than the window, let `tx_amount_date` find the
 /// candidates; the julianday test still decides.
-fn opposite_near_p(t: &'static str, window: i64) -> String {
+fn opposite_near(t: &str, of: &str, window: i64) -> String {
     let wide = window + 1;
     format!(
-        "{t}.amount_cents = -p.amount_cents \
-         AND {t}.booking_date BETWEEN date(p.booking_date, '-{wide} days') AND date(p.booking_date, '+{wide} days') \
-         AND abs(julianday({t}.booking_date) - julianday(p.booking_date)) <= {window}"
+        "{t}.amount_cents = -{of}.amount_cents \
+         AND {t}.booking_date BETWEEN date({of}.booking_date, '-{wide} days') AND date({of}.booking_date, '+{wide} days') \
+         AND abs(julianday({t}.booking_date) - julianday({of}.booking_date)) <= {window}"
     )
 }
 
@@ -137,17 +222,29 @@ impl Vault {
     /// debit next to the bank funding) is a funding leg, not a transfer; and a
     /// leg with more than one possible counterpart is left alone.
     fn payment_service_transfer_ids(db: &rusqlite::Connection) -> Result<HashSet<i64>, CoreError> {
+        Ok(unique_pairs(&Self::service_candidates(db, false)?))
+    }
+
+    /// `(payment-service leg, bank leg, wording fits)`, see `pairs_sql`.
+    pub(super) fn service_candidates(
+        db: &rusqlite::Connection,
+        any_category: bool,
+    ) -> Result<Vec<(i64, i64, bool)>, CoreError> {
         if !any_account(db, "kind = 'payment_service' AND iban = ''")? {
-            return Ok(HashSet::new());
+            return Ok(Vec::new());
         }
-        let mut st = db.prepare(&pairs_sql())?;
-        let rows: Vec<(i64, i64, bool)> = st
-            .query_map([], |r| {
-                let (bank_text, pp_text): (String, String) = (r.get(2)?, r.get(3)?);
-                Ok((r.get(0)?, r.get(1)?, has_indicator(&bank_text, &pp_text)))
-            })?
-            .collect::<Result<_, _>>()?;
-        Ok(unique_pairs(&rows))
+        let mut st = db.prepare(&pairs_sql(any_category))?;
+        let mut rows = st.query([])?;
+        let mut candidates = Vec::new();
+        while let Some(r) = rows.next()? {
+            let (bank_text, pp_text): (String, String) = (r.get(2)?, r.get(3)?);
+            // the refund of a purchase, passed on to the bank, says so
+            let purchase: Option<String> = r.get(4)?;
+            if purchase.is_none_or(|text| names_payout(&text)) {
+                candidates.push((r.get(0)?, r.get(1)?, has_indicator(&bank_text, &pp_text)));
+            }
+        }
+        Ok(candidates)
     }
 
     /// Ids of both legs of every unambiguous, uncategorised card settlement: the credit on
@@ -155,18 +252,62 @@ impl Vault {
     /// balance), the debit on the paying account may read anything. The wording is what
     /// tells the settlement from a refund on the card.
     fn card_settlement_ids(db: &rusqlite::Connection) -> Result<HashSet<i64>, CoreError> {
+        Ok(unique_pairs(&Self::card_candidates(db, false)?))
+    }
+
+    /// `(credit on the card, debit, wording fits)`, see `card_pairs_sql`.
+    pub(super) fn card_candidates(
+        db: &rusqlite::Connection,
+        any_category: bool,
+    ) -> Result<Vec<(i64, i64, bool)>, CoreError> {
         if !any_account(db, "kind = 'credit_card'")? {
-            return Ok(HashSet::new());
+            return Ok(Vec::new());
         }
-        let mut st = db.prepare(&card_pairs_sql())?;
-        let rows: Vec<(i64, i64, bool)> = st
+        let mut st = db.prepare(&card_pairs_sql(any_category))?;
+        let rows = st
             .query_map([], |r| {
                 let (amount, text): (i64, String) = (r.get(2)?, r.get(3)?);
                 let settles = crate::connectors::is_card_settlement(amount, &text);
                 Ok((r.get(0)?, r.get(1)?, settles))
             })?
             .collect::<Result<_, _>>()?;
-        Ok(unique_pairs(&rows))
+        Ok(rows)
+    }
+
+    /// The possible counter bookings (`COUNTER_SQL`) of `ids`, those of the counter bookings found
+    /// and so on: how bookings of the same amount pair up depends on the whole chain.
+    pub(super) fn counter_candidates(
+        db: &rusqlite::Connection,
+        ids: &HashSet<i64>,
+    ) -> Result<Vec<(i64, i64)>, CoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let opposite = opposite_pairs(db)?;
+        let mut near = ids.clone();
+        // sorted by amount and day: one pass there and one back follow most chains to their ends
+        loop {
+            let before = near.len();
+            for (a, b) in opposite.iter().chain(opposite.iter().rev()) {
+                if near.contains(a) || near.contains(b) {
+                    near.extend([*a, *b]);
+                }
+            }
+            if near.len() == before {
+                break;
+            }
+        }
+        let pairs: Vec<_> = opposite
+            .iter()
+            .filter(|(a, b)| near.contains(a) || near.contains(b))
+            .collect();
+        let rows = db
+            .prepare(COUNTER_SQL)?
+            .query_map([serde_json::to_string(&pairs)?], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
     }
 }
 
@@ -187,16 +328,18 @@ mod tests {
     fn pairing_uses_the_amount_index() {
         let f = fx();
         let db = f.v.db().unwrap();
-        let plan = crate::test_support::query_plan(&db, &super::pairs_sql(), []);
+        let plan = crate::test_support::query_plan(&db, &super::pairs_sql(false), []);
         let by_amount = plan
             .matches("USING INDEX tx_amount_date (amount_cents=?")
             .count();
         assert_eq!(by_amount, 2, "{plan}");
-        let plan = crate::test_support::query_plan(&db, &super::card_pairs_sql(), []);
+        let plan = crate::test_support::query_plan(&db, &super::card_pairs_sql(false), []);
         let by_amount = plan
             .matches("USING INDEX tx_amount_date (amount_cents=?")
             .count();
         assert_eq!(by_amount, 1, "{plan}");
+        let plan = crate::test_support::query_plan(&db, super::AMOUNT_DAYS_SQL, []);
+        assert!(plan.contains("COVERING INDEX tx_amount_date"), "{plan}");
     }
 
     struct Fx {

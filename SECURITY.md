@@ -10,6 +10,8 @@ Bitte keine öffentlichen Issues für Schwachstellen. Nutze auf GitHub „Securi
 (privater Security Advisory) im Repository `GiroCrab/GiroCrab`. Bitte keine echten Finanzdaten, IBANs oder
 Zugangsdaten mitschicken.
 
+Wir streben eine erste Rückmeldung innerhalb von 7 Kalendertagen nach Eingang der Meldung an.
+
 ### Architektur im Überblick
 
 GiroCrab ist eine lokale Anwendung: Ein Rust-Kern (`girocrab-core`) hält alle Daten, die Oberflächen
@@ -148,6 +150,8 @@ Eingesetzte Bibliotheken und Lizenzen: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NO
 
 Please do not open public issues for vulnerabilities. Use GitHub “Security › Report a vulnerability” (private
 security advisory) in `GiroCrab/GiroCrab`. Do not include real financial data, IBANs or credentials.
+
+We aim to provide an initial response within 7 calendar days of receiving the report.
 
 ### Architecture overview
 

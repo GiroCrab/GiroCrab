@@ -160,7 +160,7 @@ jobs:
         with:
           tool: cargo-deny
       - name: cargo deny (core workspace)
-        run: cargo deny --workspace check
+        run: cargo deny --workspace --locked check
       - name: cargo deny (GiroCrabLinux)
         if: ${{ !cancelled() }}
         run: cargo deny --manifest-path GiroCrabLinux/Cargo.toml --workspace --locked check
@@ -170,12 +170,15 @@ jobs:
       # A version bump in the root Cargo.toml changes girocrab-core's version in the front ends'
       # lockfiles too. Without them the release builds (`--locked`) fail on the tag (v0.9.1), and
       # a root-only change does not start the Linux jobs here. `cargo deny --locked` lets it pass.
-      - name: Front-end lockfiles match the workspace (GiroCrabLinux, GiroCrabWindows)
+      # The root lockfile too: Dependabot's update for GiroCrabWindows can raise a version in a root
+      # crate without it (#3746), and the Windows package builds girocrab-mcp from it (`--locked`).
+      - name: Lockfiles match their manifests (root, GiroCrabLinux, GiroCrabWindows)
         if: ${{ !cancelled() }}
         run: |
-          for m in GiroCrabLinux GiroCrabWindows; do
-            cargo metadata --locked --format-version 1 --manifest-path "$m/Cargo.toml" > /dev/null \
-              || { echo "::error file=$m/Cargo.lock::$m/Cargo.lock is out of date: cargo update -w --manifest-path $m/Cargo.toml"; exit 1; }
+          for m in Cargo.toml GiroCrabLinux/Cargo.toml GiroCrabWindows/Cargo.toml; do
+            lock="${m%.toml}.lock"
+            cargo metadata --locked --format-version 1 --manifest-path "$m" > /dev/null \
+              || { echo "::error file=$lock::$lock is out of date: cargo update -w --manifest-path $m"; exit 1; }
           done
 
   # `rust` and `swift` deliberately run in parallel and independently: a red
@@ -466,6 +469,12 @@ jobs:
     if: github.event_name != 'schedule' && needs.changes.outputs.swift == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
+    env:
+      # The Swift tests need a working core, not a small one: without LTO it builds in well under
+      # half the time. Nightly and release builds keep the full release profile.
+      # Same values in macos-rust-cache.yml: they are part of the Rust cache key.
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -479,13 +488,16 @@ jobs:
             generated/GiroCrabCorePackage
             generated/.stamp
           # rust-toolchain.toml: a new compiler builds the framework anew
-          key: xcf-macos-${{ runner.arch }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build-xcframework.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
+          # Same path and key in macos-rust-cache.yml, which fills this cache on main.
+          key: xcf-macos-nolto-${{ runner.arch }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build-xcframework.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
       - if: needs.changes.outputs.swift == 'true' && (steps.xcf-cache.outputs.cache-hit != 'true' || needs.changes.outputs.rust == 'true')
         run: rustup toolchain install  # version: rust-toolchain.toml
       - if: needs.changes.outputs.swift == 'true' && (steps.xcf-cache.outputs.cache-hit != 'true' || needs.changes.outputs.rust == 'true')
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # written by macos-rust-cache.yml; this job is mostly cancelled on main before it could
+          shared-key: swift
+          save-if: false
       - name: Build Rust core + UniFFI bindings (macOS only)
         if: needs.changes.outputs.swift == 'true' && steps.xcf-cache.outputs.cache-hit != 'true'
         run: ./build-xcframework.sh --macos-only
@@ -504,8 +516,14 @@ jobs:
       - name: Core tests of macOS-specific code (local API)
         if: needs.changes.outputs.swift == 'true' && needs.changes.outputs.macos-local-api == 'true'
         run: cargo test -p girocrab-core --lib local_api
-      - name: Build & Test SwiftUI app (parallel + serial-defaults)
+      - name: Build SwiftUI app and tests
         if: needs.changes.outputs.swift == 'true'
+        run: cd GiroCrabApp && swift build --build-tests
+      # Usually about 7 min. Over the limit a change made the tests slower (#3773 doubled the
+      # time unnoticed) or a test hangs: find the cause before raising it.
+      - name: Run Swift tests (parallel + serial-defaults)
+        if: needs.changes.outputs.swift == 'true'
+        timeout-minutes: 15
         run: scripts/swift-test-split.sh
 
   # ---------------------------------------------------------------------------------------
@@ -582,7 +600,7 @@ jobs:
             dpkg-dev perl libdbus-1-dev qt6-base-dev qt6-declarative-dev qt6-declarative-private-dev \
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
             qml6-module-qtquick-shapes qml6-module-qtquick-dialogs qml6-module-qt-labs-qmlmodels \
-            qml6-module-qtcore qml6-module-org-kde-kirigami
+            qml6-module-qtcore qml6-module-org-kde-kirigami qml6-module-qttest qt6-declarative-dev-tools
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -604,6 +622,8 @@ jobs:
         run: |
           export XDG_DATA_HOME="$RUNNER_TEMP/data" XDG_CONFIG_HOME="$RUNNER_TEMP/config"
           cargo test
+      - name: Test that dimmed rows stay covered in bug report pictures
+        run: GiroCrabLinux/scripts/test-sensitive-cover.sh
       - name: Build .deb
         if: needs.changes.outputs.deb == 'true'
         working-directory: GiroCrabLinux

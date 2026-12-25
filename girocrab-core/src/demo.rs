@@ -354,6 +354,59 @@ fn demo_split_bookings(
     Ok(entries.len() as u32)
 }
 
+/// The quantity of a position (in euros) on one day. Names the primary key of `depot_observations`
+/// from the left without a gap: it runs for every position and day, and without `kind` and
+/// `currency` each run read all rows of the account (1 s of the demo's start).
+const SET_OBSERVED_QUANTITY: &str = "UPDATE depot_observations SET quantity = ?1
+     WHERE account_id = ?2 AND kind = 'position' AND position = ?3 AND currency = 'EUR'
+       AND source = ?5 AND value_date = ?4";
+
+/// Two possible duplicates, one of each kind (`vault/duplicates.rs`), so Konten ›
+/// „Mögliche Duplikate …“ finds something: a bank booking next to its imported
+/// row, and one booking fetched twice under two bank ids.
+fn demo_duplicates(conn: &Connection, giro: i64, today: Date) -> CoreResult<u32> {
+    let entries = [
+        (
+            "demo-duplicate-import",
+            9,
+            -46_90,
+            "Buchhandlung Lesezeichen",
+            "Kartenzahlung girocard",
+        ),
+        (
+            "mm-demo-duplicate-import",
+            10,
+            -46_90,
+            "BUCHHANDLUNG LESEZEICHEN GMBH",
+            "Einkauf Bücher",
+        ),
+        (
+            "demo-duplicate-bank-1",
+            16,
+            -27_50,
+            "Gartencenter Grünwald",
+            "Kartenzahlung girocard 60318",
+        ),
+        (
+            "demo-duplicate-bank-2",
+            16,
+            -27_50,
+            "Gartencenter Grünwald",
+            "Kartenzahlung girocard 60318",
+        ),
+    ];
+    let mut ins = conn.prepare(
+        "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents,
+                                  currency, counterparty, counterparty_iban, purpose, booking_text, checked)
+         VALUES (?1, ?2, ?3, ?3, ?4, 'EUR', ?5, '', ?6, 'KARTENZAHLUNG', 1)",
+    )?;
+    for (ext, ago, cents, cp, purpose) in entries {
+        let date = crate::dates::iso(today - crate::dates::days(ago));
+        ins.execute(params![giro, ext, date, cents, cp, purpose])?;
+    }
+    Ok(entries.len() as u32)
+}
+
 /// Login name that switches a bank connection to the simulated demo bank
 /// (Apple App Review, guideline 2.1(a)): case-insensitive `demo`, PIN `12345`,
 /// any 4- or 6-digit TAN. No network access and no FinTS product ID needed.
@@ -827,21 +880,15 @@ pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
     if !current_cats && !legacy_cats {
         return Ok(false);
     }
-    let want_rules = |rules: &[StarterRule], allow_disabled_first: bool| {
+    let key = |(name, cat, field, kind, pattern, min, max): &StarterRule, prio: usize, enabled| {
+        let (min, max) = (opt(*min), opt(*max));
+        format!("{name}\t{cat}\t{field}\t{kind}\t{pattern}\t{min}\t{max}\t{prio}\t{enabled}\t1")
+    };
+    let want_rules = |rules: &[StarterRule], first_disabled: bool| -> Vec<String> {
         rules
             .iter()
             .enumerate()
-            .map(|(i, (name, cat, field, kind, pattern, min, max))| {
-                let (min, max, prio) = (opt(*min), opt(*max), (i + 1) * 10);
-                let enabled = if allow_disabled_first && i == 0 {
-                    "0"
-                } else {
-                    "1"
-                };
-                format!(
-                    "{name}\t{cat}\t{field}\t{kind}\t{pattern}\t{min}\t{max}\t{prio}\t{enabled}\t1"
-                )
-            })
+            .map(|(i, rule)| key(rule, (i + 1) * 10, u8::from(i > 0 || !first_disabled)))
             .collect()
     };
     let rules = "SELECT r.name || char(9) || IFNULL(c.name, '') || char(9) || r.field
@@ -853,8 +900,20 @@ pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
                     AND c.builtin_role IS c.name AND c.deleted_ms IS NULL)
            FROM rules r LEFT JOIN categories c ON c.id = r.category_id
           WHERE r.deleted_ms IS NULL";
+    // Vaults seeded before #3510 have no rule for transfers; a deleted one is an edit.
+    let had_transfer_rule: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM rules WHERE match_kind = 'counter_booking')",
+        [],
+        |r| r.get(0),
+    )?;
+    let untouched = |mut want: Vec<String>| {
+        if had_transfer_rule {
+            want.push(key(&TRANSFER_RULE, TRANSFER_RULE_PRIORITY, 1));
+        }
+        same_keys(conn, rules, want)
+    };
     if current_cats {
-        return same_keys(conn, rules, want_rules(starter_rules(), false));
+        return untouched(want_rules(starter_rules(), false));
     }
     // Pre-#3247 vaults carry the legacy "Saveback & Round up" category and starter rule
     // (enabled before step 75, disabled by step 75 with updated_ms = 0); keep treating
@@ -870,8 +929,7 @@ pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
         None,
     ));
     legacy.extend_from_slice(starter_rules());
-    Ok(same_keys(conn, rules, want_rules(&legacy, true))?
-        || same_keys(conn, rules, want_rules(&legacy, false))?)
+    Ok(untouched(want_rules(&legacy, true))? || untouched(want_rules(&legacy, false))?)
 }
 
 /// Whether `sql` yields exactly the keys in `want` (in any order).
@@ -898,7 +956,24 @@ type StarterRule = (
     Option<i64>,
 );
 
-/// The starter rules, in priority order.
+/// The starter rule for transfers between own accounts (#3510). The words are those the core
+/// reads as a transfer without a category (`merchants::text_signals`), but not "Bankeinzug": a
+/// purchase can name how it was funded, and top-ups of a payment service need no wording.
+const TRANSFER_RULE: StarterRule = (
+    "Umbuchungen erkennen",
+    "Umbuchungen",
+    "any",
+    "counter_booking",
+    "Umbuchung|Übertrag|eigenes Konto|eigene Konten|Zahlung erhalten|Einzahlung|\
+     Kreditkartenabrechnung|Visa-Kartenabrechnung|Monatsabrechnung Visa",
+    None,
+    None,
+);
+
+/// Far behind the others, so that new rules fit before it (`Vault::save_rule`).
+const TRANSFER_RULE_PRIORITY: usize = 1_000_000;
+
+/// The starter rules before [`TRANSFER_RULE`], in priority order.
 fn starter_rules() -> &'static [StarterRule] {
     &[
         (
@@ -1220,11 +1295,14 @@ fn starter_rules() -> &'static [StarterRule] {
 }
 
 fn rules(conn: &Connection, cat: &std::collections::HashMap<&'static str, i64>) -> CoreResult<()> {
-    for (i, (name, c, field, kind, pattern, min, max)) in starter_rules().iter().enumerate() {
+    let numbered = starter_rules().iter().zip(1..).map(|(r, i)| (r, i * 10));
+    for ((name, c, field, kind, pattern, min, max), priority) in
+        numbered.chain([(&TRANSFER_RULE, TRANSFER_RULE_PRIORITY)])
+    {
         conn.execute(
             "INSERT INTO rules(name, category_id, field, match_kind, pattern, min_amount_cents, max_amount_cents, priority, enabled)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)",
-            params![name, cat[c], field, kind, pattern, min, max, (i as i32 + 1) * 10],
+            params![name, cat[c], field, kind, pattern, min, max, priority as i64],
         )?;
     }
     Ok(())
@@ -1328,6 +1406,15 @@ const BOOKINGS: &[(usize, i64, i64, &str, &str, &str)] = &[
         "Tagesgeld Übertrag",
         "Tagesgeld Übertrag",
         "UMBUCHUNG",
+    ),
+    // the other side of the transfer above: only the counter booking tells (#3510)
+    (
+        1,
+        54,
+        30000,
+        "Erika Mustermann",
+        "Gutschrift vom Girokonto",
+        "GUTSCHRIFT",
     ),
     (
         0,
@@ -1666,6 +1753,15 @@ const BOOKINGS: &[(usize, i64, i64, &str, &str, &str)] = &[
         "Giro Musterbank",
         "Aufladung vom Girokonto",
         "GUTHABEN",
+    ),
+    // … and of the top-up above
+    (
+        0,
+        60,
+        -25000,
+        "PayPal Europe S.a.r.l. et Cie S.C.A",
+        "Guthaben PayPal-Konto",
+        "LASTSCHRIFT",
     ),
     (
         8,
@@ -2240,6 +2336,13 @@ impl Vault {
                 ],
             )?;
         }
+        // Two stocks have a ticker symbol, so the links that need one are there to try.
+        for (isin, symbol) in [("DE0007164600", "SAP.DE"), ("DE0007236101", "SIE.DE")] {
+            tx.execute(
+                "INSERT INTO security_symbols(isin, symbol, source, changed_ms) VALUES (?1, ?2, 'user', ?3)",
+                params![isin, symbol, crate::dates::now_ms()],
+            )?;
+        }
         // The demo broker reports the type of its stocks, as a connector with explicit labels
         // does; the ETFs, the bond and the gold ETC are left to the local rules.
         tx.execute(
@@ -2513,6 +2616,7 @@ impl Vault {
                     .max()
                     .unwrap_or(0);
                 let (mut fetched, mut imported) = (Vec::new(), Vec::new());
+                let mut shares_held = Vec::new();
                 for ago in (0..=first).rev() {
                     // a few gaps: prices are only recorded when the user refreshes them
                     // (three days, one day, two days, a week in the imported stretch)
@@ -2560,6 +2664,7 @@ impl Vault {
                             continue;
                         }
                         if key != "demo-krypto" {
+                            shares_held.push((p.code(), ago, shares));
                             out.push(value(KIND_POSITION, p.code(), p.name, ago, v));
                         }
                     }
@@ -2600,6 +2705,19 @@ impl Vault {
                     imported.extend(overlap);
                 }
                 record_as(&tx, id, SOURCE_FETCH, &fetched)?;
+                {
+                    // a fetch also reports the quantity: that makes it a price of the security
+                    let mut set = tx.prepare(SET_OBSERVED_QUANTITY)?;
+                    for (code, ago, shares) in shares_held {
+                        set.execute(params![
+                            shares,
+                            id,
+                            code,
+                            days[ago as usize].0,
+                            SOURCE_FETCH
+                        ])?;
+                    }
+                }
                 record_as(&tx, id, SOURCE_IMPORT, &imported)?;
                 crate::depot_values::rebuild(&tx, id, None)?;
             }
@@ -2716,6 +2834,7 @@ impl Vault {
         n += demo_pending_bookings(&tx, &acc_ids, today)?;
         n += demo_split_bookings(&tx, &acc_ids, &cats, today)?;
         n += demo_orders(&tx, visa, today)?;
+        n += demo_duplicates(&tx, acc_ids["demo-giro"], today)?;
         tx.execute(
             "UPDATE accounts SET balance_derived = 1 WHERE id = ?1",
             [visa],
@@ -2776,7 +2895,7 @@ impl Vault {
                         D::Dividend => (
                             // a fund's name as counterparty would classify the credit as an
                             // investment, not as income
-                            if t.booking_text == "Ausschüttung" {
+                            if t.booking_text.starts_with("Ausschüttung") {
                                 "Musterbank Depot".to_string()
                             } else {
                                 t.name.clone()
@@ -2991,6 +3110,28 @@ mod tests {
     }
     use crate::merchants::FlowKind;
     use crate::models::BookingFilter;
+
+    /// The transfer rule finds the other side of both demo transfers and files it like the first.
+    #[test]
+    fn transfer_rule_files_the_other_side_of_the_demo_transfers() {
+        let d = crate::test_support::TempDir::new("demo-transfers");
+        let v = Vault::open(d.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let db = v.db().unwrap();
+        let found: Vec<(i64, String)> = db
+            .prepare(
+                "SELECT t.amount_cents, c.name FROM transactions t
+                 JOIN rules r ON r.id = t.rule_id AND r.match_kind = 'counter_booking'
+                 JOIN categories c ON c.id = t.category_id ORDER BY t.amount_cents",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let want = [(-250_00, "Eigene Konten"), (300_00, "Tagesgeld")];
+        assert_eq!(found, want.map(|(cents, name)| (cents, name.to_string())));
+    }
 
     #[test]
     fn demo_documents_cover_accounts_origins_and_links_with_readable_pdfs() {
@@ -3570,8 +3711,15 @@ mod tests {
                     "{isin} {}",
                     t.booking_date
                 );
-                let gross = (t.quantity * t.price_cents as f64).round() as i64;
-                assert_eq!(t.value_cents, gross, "{isin} {}", t.booking_date);
+                // the fund's older payments are known only net: no amount per share, no tax
+                let net_only = isin == "IE00B3RBWM25" && t.booking_date.as_str() < "2024";
+                assert_eq!(t.net_only, net_only, "{isin} {}", t.booking_date);
+                if net_only {
+                    assert!(t.value_cents > 0 && t.price_cents == 0 && t.taxes_cents == 0);
+                } else {
+                    let gross = (t.quantity * t.price_cents as f64).round() as i64;
+                    assert_eq!(t.value_cents, gross, "{isin} {}", t.booking_date);
+                }
                 assert_eq!(t.currency == "USD", isin.starts_with("US"), "{isin}");
                 assert!(t.booking_date <= crate::dates::iso(today));
             }
@@ -4175,6 +4323,33 @@ mod tests {
         assert!(hi - lo > 0.3, "{}", hi - lo);
     }
 
+    #[test]
+    fn demo_positions_have_prices_of_their_own_that_match_the_trades() {
+        let dir = crate::test_support::TempDir::new("demo-price-series");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        for (isin, days) in [("IE00B4L5Y983", 1000), ("DE0007164600", 200)] {
+            let prices = v.security_price_series(isin.into()).unwrap();
+            assert!(prices.len() > days, "{isin}: {}", prices.len());
+            assert!(
+                prices
+                    .iter()
+                    .all(|p| p.source == "bank" && p.currency == "EUR")
+            );
+            let marks = v.security_trade_marks(isin.into()).unwrap();
+            let mut compared = 0;
+            for m in marks {
+                let Some(p) = prices.iter().find(|p| p.date == m.date) else {
+                    continue; // fetched since later
+                };
+                let off = (m.price_micros - p.price_micros).abs() as f64 / p.price_micros as f64;
+                assert!(off < 0.02, "{isin} {}: {off}", m.date);
+                compared += 1;
+            }
+            assert!(compared > 0, "{isin}: no trade on a day with a price");
+        }
+    }
+
     /// The demo keeps three gaps on purpose (an ETF, a share, the crypto depot): something to
     /// fill in later. Only the daily values are missing; buys, distributions and Giro bookings stay.
     #[test]
@@ -4373,6 +4548,48 @@ mod tests {
         let wrong = Vault::open(dir.to_string_lossy().to_string(), vec![8u8; 32]);
         assert!(matches!(wrong, Err(crate::error::CoreError::WrongKey)));
         let _ = std::fs::remove_file(&dir);
+    }
+
+    #[test]
+    fn observed_quantities_are_set_by_key() {
+        let dir = crate::test_support::TempDir::new("demo-quantity-plan");
+        let path = dir.join("v.db").to_string_lossy().to_string();
+        let v = Vault::open(path, vec![7u8; 32]).unwrap();
+        let plan = crate::test_support::query_plan(
+            &v.db().unwrap(),
+            SET_OBSERVED_QUANTITY,
+            params![1.0, 1, "DE0007164600", "2026-01-02", "fetch"],
+        );
+        assert!(
+            plan.contains(
+                "account_id=? AND kind=? AND position=? AND currency=? AND source=? AND value_date=?"
+            ),
+            "{plan}"
+        );
+    }
+
+    #[test]
+    fn demo_seed_has_one_possible_duplicate_of_each_kind() {
+        let dir = crate::test_support::TempDir::new("demo-duplicates");
+        let path = dir.join("v.db").to_string_lossy().to_string();
+        let v = Vault::open(path.clone(), vec![7u8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        drop(v);
+        // opening the vault repairs certain duplicates by itself: these must stay
+        let v = Vault::open(path, vec![7u8; 32]).unwrap();
+        let pairs: Vec<_> = v
+            .possible_duplicates()
+            .unwrap()
+            .iter()
+            .map(|p| format!("{:?}: {}", p.kind, p.bank.counterparty))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                "MoneyMoney: Buchhandlung Lesezeichen",
+                "Bank: Gartencenter Grünwald"
+            ]
+        );
     }
 
     #[test]

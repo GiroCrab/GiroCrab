@@ -28,6 +28,7 @@ use crate::iban::{normalize_iban, validate_iban};
 use crate::merchants::{FlowKind, MerchantResolver, MerchantRules};
 use crate::models::*;
 use crate::money::parse_cents;
+use crate::sync_log::SyncLogOutcome;
 use crate::text::parse_bool_loose;
 use crate::vault::{Vault, enrich};
 
@@ -3200,6 +3201,47 @@ impl Vault {
 
     /// Imports a MoneyMoney export. Idempotent (see module docs).
     pub fn import_moneymoney_data(
+        &self,
+        data: Vec<u8>,
+        file_name: String,
+        target_account_id: Option<i64>,
+        preserve_categories: bool,
+        preserve_notes: bool,
+    ) -> Result<MoneyMoneyImportResult, CoreError> {
+        let result = self.import_export_file(
+            data,
+            file_name,
+            target_account_id,
+            preserve_categories,
+            preserve_notes,
+        );
+        let (outcome, message, imported) = match &result {
+            Ok(r) => (
+                SyncLogOutcome::Ok,
+                trf(
+                    "Datei-Import: {0} neue Buchungen, {1} bereits vorhanden, {2} ergänzt",
+                    &[&r.imported, &r.duplicates, &r.enriched],
+                ),
+                r.imported,
+            ),
+            // Such an error can quote names from the file (accounts, categories). The vault
+            // does not know them, so a public bug report could not redact them.
+            Err(CoreError::InvalidInput { .. }) => (
+                SyncLogOutcome::Error,
+                tr("Die Datei wurde nicht übernommen. Den Grund nennt die Meldung beim Import.")
+                    .into(),
+                0,
+            ),
+            Err(e) => (SyncLogOutcome::Error, e.to_string(), 0),
+        };
+        // best effort: the log must not turn a finished import into an error
+        let _ = self.log_import(tr("Datei-Import"), outcome, &message, imported);
+        result
+    }
+}
+
+impl Vault {
+    fn import_export_file(
         &self,
         data: Vec<u8>,
         file_name: String,

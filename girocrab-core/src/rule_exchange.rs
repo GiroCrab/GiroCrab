@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
-use crate::models::{MatchKind, Rule, RuleField};
+use crate::models::{CategoryRole, MatchKind, Rule, RuleField};
 use crate::vault::Vault;
 
 /// `format` of the file; the import refuses anything else.
@@ -178,6 +178,7 @@ fn match_kind_str(kind: MatchKind) -> &'static str {
         MatchKind::Keyword => "keyword",
         MatchKind::Regex => "regex",
         MatchKind::Expression => "expression",
+        MatchKind::CounterBooking => "counter_booking",
     }
 }
 
@@ -186,6 +187,7 @@ fn match_kind_from(s: &str) -> Option<MatchKind> {
         "keyword" => Some(MatchKind::Keyword),
         "regex" => Some(MatchKind::Regex),
         "expression" => Some(MatchKind::Expression),
+        "counter_booking" => Some(MatchKind::CounterBooking),
         _ => None,
     }
 }
@@ -197,6 +199,7 @@ struct CategoryRow {
     id: i64,
     uuid: String,
     builtin_role: Option<String>,
+    neutral: bool,
     path: Vec<String>,
 }
 
@@ -208,6 +211,7 @@ fn categories(conn: &Connection) -> CoreResult<Vec<CategoryRow>> {
         )?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
         .collect::<Result<_, _>>()?;
+    let roles = Vault::category_roles(conn)?;
     let by_id: HashMap<i64, (Option<i64>, String)> = rows
         .iter()
         .map(|(id, parent, name, _, _)| (*id, (*parent, name.clone())))
@@ -230,6 +234,7 @@ fn categories(conn: &Connection) -> CoreResult<Vec<CategoryRow>> {
                 id: *id,
                 uuid: uuid.clone().unwrap_or_default(),
                 builtin_role: role.clone().filter(|r| !r.is_empty()),
+                neutral: roles.get(id).is_some_and(|r| r.0 == CategoryRole::Neutral),
                 path,
             }
         })
@@ -540,6 +545,12 @@ fn plan_rule(
         return Plan::Skip(
             tr("Die Regel braucht eine Kategorie oder mindestens einen Tag.").into(),
         );
+    }
+    if match_kind == MatchKind::CounterBooking
+        && e.enabled
+        && !cats.iter().any(|c| c.id == category_id && c.neutral)
+    {
+        return Plan::Skip(tr("Diese Regel braucht eine Kategorie mit der Rolle Neutral.").into());
     }
     let probe = Rule {
         id: 0,
@@ -874,7 +885,9 @@ impl Vault {
         let mut known = resolved;
         known.extend(tag_ids.iter().map(|(name, id)| (name.clone(), *id)));
 
-        // Rules: after the existing ones, in the file's order.
+        // Rules: after the existing ones, in the file's order. Only a counter-booking rule that
+        // was last before the import stays last, not one from the file.
+        let trailing = Vault::trailing_counter_rule(&existing);
         for e in chosen {
             let name = rule_name(e);
             let (category_id, field, match_kind, account_ids, missing) =
@@ -918,7 +931,7 @@ impl Vault {
                 match_count: 0,
                 tag_ids: rule_tags,
             };
-            match self.save_rule(rule.clone()) {
+            match self.save_rule_before(rule.clone(), trailing) {
                 Ok(id) => {
                     report.rules_imported += 1;
                     report.rules_imported_lines.push(if missing.is_empty() {

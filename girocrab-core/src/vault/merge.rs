@@ -47,6 +47,9 @@ impl Vault {
         // user groups and account fields (newest edit wins)
         st.groups_updated = crate::user_groups::merge_attached(&tx, &acc_map, &acc_inserted)?;
 
+        // before anything keys on a booking's external id (#3705)
+        crate::sync_merge::align_reversal_ids(&tx, &acc_map)?;
+
         // categories and rules (newest edit wins, deletions stay deleted)
         let cat_map = crate::sync_merge::merge_categories(&tx, &mut st)?;
         let rule_map = crate::sync_merge::merge_rules(&tx, &cat_map, &acc_map, legacy, &mut st)?;
@@ -61,6 +64,7 @@ impl Vault {
         // bookings, splits and tag sets (newest edit per field wins, deletions stay)
         let booking_map =
             crate::sync_merge::merge_bookings(&tx, &acc_map, &cat_map, &rule_map, &mut st)?;
+        crate::connectors::advanzia::matches::merge_attached(&tx, &booking_map)?;
         // refund links only write `refund_links`: the change delta is their count
         let before = tx.total_changes();
         crate::refunds::merge_attached(&tx, &booking_map)?;

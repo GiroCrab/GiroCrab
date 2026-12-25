@@ -21,7 +21,7 @@ Rust core (`girocrab-core`, UniFFI + serde) + native apps: `GiroCrabApp/` (macOS
 - `girocrab-core/src/merchants.rs` – merchant matching (`MerchantRules`: the bundled table with the user's changes, per vault);
   `merchants/custom.rs` – the user's merchant settings (#1373): master switch, switched-off bundled merchants, own merchants, iCloud merge
 - `girocrab-core/src/institutions.rs` – website domain of the institution behind a connection or account (for logos; docs: `docs/LOGOS_UI.md`): connector, BIC code, local Sparkasse/Volksbank → group brand
-- `girocrab-core/src/security_prices.rs` – daily prices per ISIN (schema step, precedence, merge); `security_prices/csv.rs` (import: preview/commit, CSV), `chart_json.rs` (saved chart answer); decision: ADR 0015
+- `girocrab-core/src/security_prices.rs` – daily prices per ISIN (schema step, precedence, merge); `security_prices/csv.rs` (import: preview/commit, CSV), `chart_json.rs` (saved chart answer), `edit.rs` (a price typed in or deleted by the user), `series.rs` (what the price chart shows: stored + bank prices, trade marks); decision: ADR 0015
 - `girocrab-core/src/recipients.rs` – known recipients of the transfer form (one per IBAN, cached), hidden IBANs + merge (#978)
 - `girocrab-core/src/documents.rs` – booking documents / PDF text extraction
 - `girocrab-core/src/document_links.rs` – linked receipts (#590): references to documents kept outside the vault (schema step, `impl Vault` API, iCloud merge by uuid), listed together with the stored files of `documents.rs`; `document_links/tests.rs`
@@ -30,7 +30,9 @@ Rust core (`girocrab-core`, UniFFI + serde) + native apps: `GiroCrabApp/` (macOS
 - `girocrab-mcp/` – MCP stdio adapter for that socket (own crate, no core dependency outside tests; architecture, bundling, local testing: `docs/local-api-entwicklung.md`)
 - [`docs/adr/`](docs/adr/README.md) – architecture decisions. Read the relevant ADR before changing architecture.
   Follow accepted decisions and their successors. Revisit rejected or superseded options only with new evidence or arguments.
+- `girocrab-core/src/app_log.rs` – diagnostics log outside the vault (ADR 0007): events with typed details, never free text
 - `girocrab-core/src/report_sanitizer.rs` – scrubs log/diagnostics text for public bug reports (`sanitize_report_text`)
+- `girocrab-core/src/privacy.rs` – how private a kind of data is (`privacy_level`), read by the apps for bug report pictures and privacy mode (#3760)
 - `girocrab-core/src/sys.rs` – the only `unsafe` code (libc wrappers); exceptions to `scripts/lint-no-obfuscation.sh` (CI, #948) go in that script.
 - `GiroCrabApp/Sources/GiroCrabUI/PrivacyRedaction.swift` – `.sensitive()` modifier; `BugReport.swift` / `BugReportUI.swift` – Hilfe › Problem melden
 - `GiroCrabApp/Sources/GiroCrabUI/AppModel.swift` – app state (all stored instance properties; static members stay in their feature file), init, vault lifecycle,
@@ -118,7 +120,8 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
   - iPhone/iPad screenshots (before/after for PRs): recipe in `docs/ui-audit.md` › iPhone (separate bundle id, announcements off).
 - Swift: `cd GiroCrabApp && swift test -q --filter <Suite>`; whole suite ~30 s. `AppModel` tests
   run against a demo vault: `AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))`,
-  pattern in `Tests/GiroCrabUITests/SelectionLoadTests.swift`. Run them before pushing.
+  pattern in `Tests/GiroCrabUITests/SelectionLoadTests.swift`. Run them before pushing. Every demo vault of a test run is
+  its own copy of one seeded file (`AppModel.openSeededDemoVault`): build a model per test, don't share one between tests.
 - Tests, die `UserDefaults.standard` nutzen, tragen `// test: serial-defaults` (läuft seriell nach der parallelen Phase, `scripts/swift-test-split.sh`). Eigene Suites immer über `testDefaultsSuite("<Label>")` (`scripts/lint-test-defaults.sh`).
 - **Fix-Proof** (CI job `fix-proof`, `tools/fix_proof.py`, `docs/fix-proof.md`): a `fix:` PR that changes Rust production
   code of the root workspace needs a Rust test that FAILS on the base without the fix and passes with it (Swift and port
@@ -192,7 +195,9 @@ Other windows (Hilfe, Abruf-Protokoll), alerts and print output are never captur
   names/initials/guessed domains, purposes, references, notes, documents and their previews.
   `.sensitive(.amounts)` on money and quantities: amounts, balances, sums, shares, chart axis values and readouts, loan
   figures; text mixing both gets `.sensitive([.personal, .amounts])` (a requested `.personal` redaction hides amounts too,
-  `ReportRedaction.effective`). `.sensitive(.labels)` for category, group, budget and security names
+  `ReportRedaction.effective`). `.sensitive(.tagNames)` for tag names; the core decides how private
+  a kind of data is (`girocrab-core/src/privacy.rs`, #3760).
+  `.sensitive(.labels)` for category, group, budget and security names
   (hidden only on request). Dates, bank/connector names, logos of known brands and error texts stay visible;
   a recipient's bank looked up from the IBAN is personal (it narrows down the IBAN).
 - The modifier does not draw the content (opacity 0) and puts a soft, fixed smudge in its place (gradients, no `.blur`),
@@ -206,6 +211,9 @@ Other windows (Hilfe, Abruf-Protokoll), alerts and print output are never captur
   or `--privacy` / `--privacy=all` (privacy mode).
   A dialog in the picture: `--demo-seed --demo-sheet report:<sheet>` (e.g. `report:transfer`, `report:category`)
   opens the report over that demo sheet.
+- Redaction tests compare the masked text (`redaction.masking`, pattern: `SelectionSummaryTests.testCategorizerHiddenAmountsAreAllAlike`),
+  not the bytes of two rendered pictures: the same content is not reliably drawn identically, so such a test fails at random.
+  `PrivacyModeTests` checks once that `.sensitive()` draws nothing of its content. For layout compare sizes, not pictures.
 - Text that goes into a public issue (log lines, messages) only via `sanitize_report_text` with the vault's known
   terms; never paste raw log or bank text. New log/diagnostic fields get a test in `report_sanitizer.rs` or
   `BugReportTests`.
@@ -251,6 +259,7 @@ The PR card (`tools/export-ai-provenance.py`, `docs/ai-transparency.md`) reads o
   `GiroCrabWindows/**` and the core, its release build + installer for `GiroCrabWindows/**`/`scripts/package-windows.ps1` only; `swift` for
   `GiroCrabApp/**` and the core. The cheap lint steps of `rust` always run. In PRs Debian/Flatpak build only amd64/x86_64 (arm64/aarch64 on main).
 - `rust` (fmt, lints, clippy, `cargo test --workspace`) runs on Ubuntu; the macOS-only branches of the local API are tested in `swift`.
+  The macOS caches of `swift` (XCFramework, Rust dependencies) are written by `macos-rust-cache.yml` on main; its cache keys must match `ci.yml`.
   Only `main` writes the Rust cache (`save-if`), PRs restore it: the repository's 10 GB Actions cache is small, branch caches evicted main's.
   `cache-cleanup.yml` deletes a PR's caches (`refs/pull/<N>/merge`) when it is closed or merged. Check the size: `gh api repos/GiroCrab/GiroCrab/actions/cache/usage`.
 - Branch from `upstream/main`, push to `origin` (fork), PR against `GiroCrab/GiroCrab`. PR title

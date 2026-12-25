@@ -202,7 +202,7 @@ def classify_threads(threads: list[dict]) -> tuple[list[dict], list[dict]]:
         if not nodes:
             continue
         authors = [((n.get("author") or {}).get("login") or "").lower() for n in nodes]
-        if not any("coderabbit" in a for a in authors):
+        if not any(is_coderabbit(a) for a in authors):
             continue
         all_bodies = "\n".join((n.get("body") or "") for n in nodes)
         first_body = nodes[0].get("body") or ""
@@ -274,6 +274,11 @@ def set_github_output(values: dict[str, str]) -> None:
                 fh.write(f"{k}={v}\n")
 
 
+def is_coderabbit(login: str) -> bool:
+    """The review bot's account: `coderabbitai` in GraphQL, `coderabbitai[bot]` in REST and events."""
+    return login.lower() in {"coderabbitai", "coderabbitai[bot]"}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--resolve-all", action="store_true")
@@ -324,7 +329,7 @@ def main() -> int:
             args.resolve_all = True
         if comment_body.startswith("/cr-autofix") and not args.export_prompt:
             return 0
-        if "coderabbit" in comment_author and "Comments resolved" in comment_body:
+        if is_coderabbit(comment_author) and "Comments resolved" in comment_body:
             # Keep GitHub GraphQL reviewThreads in sync when CodeRabbit confirms resolution (e.g. from AutoCraft).
             auto_resolvable, open_items = classify_threads(threads)
             targets = auto_resolvable + open_items

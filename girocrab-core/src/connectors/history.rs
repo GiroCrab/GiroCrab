@@ -98,6 +98,7 @@ fn max_days(kind: ConnectorKind) -> i64 {
         | ConnectorKind::AyvensBank
         | ConnectorKind::HanseaticBank
         | ConnectorKind::Bhw
+        | ConnectorKind::LbsSued
         | ConnectorKind::Uberspace
         | ConnectorKind::Ibkr
         | ConnectorKind::ScalableCapital
@@ -202,6 +203,42 @@ pub(crate) fn since_after_listing(
         bound
     } else {
         since.to_string()
+    }
+}
+
+/// The period an account's bookings were read for without a gap: every day from
+/// `from` to `on` (`YYYY-MM-DD`). FinTS keeps one per account.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ListedPeriod {
+    from: String,
+    on: String,
+}
+
+impl ListedPeriod {
+    /// Start of the account's next listing, from its `own` start:
+    /// [`since_after_listing`], unless `own` lies before what was read.
+    pub(crate) fn next_start(&self, own: &str, today: jiff::civil::Date) -> String {
+        if own < self.from.as_str() {
+            own.to_string()
+        } else {
+            since_after_listing(own, &self.on, today)
+        }
+    }
+
+    /// The period read once a complete listing from `start` is added to `earlier`.
+    pub(crate) fn after_listing(
+        earlier: Option<&Self>,
+        start: &str,
+        today: jiff::civil::Date,
+    ) -> Self {
+        let from = match earlier {
+            Some(e) if start <= e.on.as_str() => start.min(e.from.as_str()),
+            _ => start,
+        };
+        Self {
+            from: from.to_string(),
+            on: crate::dates::iso(today),
+        }
     }
 }
 

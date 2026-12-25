@@ -9,7 +9,7 @@ import GiroCrabCore
 /// The access token is shown once, only its hash is stored.
 struct ExternalAccessSettings: View {
     @Environment(AppModel.self) private var model
-    @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
+    @Environment(\.privacyModeRedaction) private var privacyMode
     @State private var confirmRevoke = false
     /// The bundled MCP helper, looked up when the pane appears (not on every redraw).
     @State private var helper: URL?
@@ -82,8 +82,8 @@ struct ExternalAccessSettings: View {
                 ForEach(group.accounts, id: \.id) { account in
                     Toggle(isOn: accountBinding(account.id)) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(account.name)
-                            Text(group.name).appFont(.caption).foregroundStyle(.secondary)
+                            Text(account.name).sensitive()
+                            Text(group.name).appFont(.caption).foregroundStyle(.secondary).sensitive(.labels)
                         }
                     }
                 }
@@ -119,9 +119,11 @@ struct ExternalAccessSettings: View {
     }
 
     /// Secrets must not be copied while privacy mode hides them or the vault is
-    /// locked (.coderabbit.yaml: GiroCrabApp privacy rule).
+    /// locked (.coderabbit.yaml: GiroCrabApp privacy rule). Any privacy scope counts,
+    /// `--privacy` / `--redact` included.
+    private var privacyOn: Bool { !privacyMode.isEmpty }
     private var secretActionsOff: Bool {
-        SecretClipboard.actionsBlocked(privacyEnabled: privacyMode, isUnlocked: model.isUnlocked)
+        SecretClipboard.actionsBlocked(privacyEnabled: privacyOn, isUnlocked: model.isUnlocked)
     }
 
     private var tokenSection: some View {
@@ -132,7 +134,7 @@ struct ExternalAccessSettings: View {
                         SecretText(text: newToken).appFont(.caption, design: .monospaced)
                             .lineLimit(1).truncationMode(.middle)
                         Button("Kopieren", systemImage: "doc.on.doc") {
-                            SecretClipboard.copy(newToken, privacyEnabled: privacyMode, isUnlocked: model.isUnlocked)
+                            SecretClipboard.copy(newToken, privacyEnabled: privacyOn, isUnlocked: model.isUnlocked)
                         }
                             .labelStyle(.iconOnly)
                             .disabled(secretActionsOff)
@@ -199,6 +201,7 @@ struct ExternalAccessSettings: View {
                 SecretText(text: config, hasSecret: token != nil)
                     .appFont(.caption, design: .monospaced)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .sensitive()
                 if token == nil {
                     Text("Den Schlüssel sehen Sie nur direkt nach dem Erzeugen: Ersetzen Sie „gcapi_…“ durch Ihren Schlüssel, oder erzeugen Sie einen neuen, dann steht er bereits im Eintrag.")
                         .appFont(.callout).foregroundStyle(.secondary)
@@ -207,7 +210,7 @@ struct ExternalAccessSettings: View {
                     Button("Eintrag kopieren") {
                         // With the key in it: cleared from the clipboard after 60 s.
                         if token != nil {
-                            SecretClipboard.copy(config, privacyEnabled: privacyMode, isUnlocked: model.isUnlocked)
+                            SecretClipboard.copy(config, privacyEnabled: privacyOn, isUnlocked: model.isUnlocked)
                         } else {
                             copyToPasteboard(config)
                         }

@@ -245,7 +245,16 @@ pub const RULE_FIELD_LABELS: [&str; 5] = [
     "Buchungstext",
     "IBAN der Gegenpartei",
 ];
-pub const RULE_KIND_LABELS: [&str; 3] = ["Stichwörter (a|b)", "Regulärer Ausdruck", "Suchausdruck"];
+pub const RULE_KIND_LABELS: [&str; 4] = [
+    "Stichwörter (a|b)",
+    "Regulärer Ausdruck",
+    "Suchausdruck",
+    "Umbuchungen (Gegenbuchung)",
+];
+
+/// Applying the form's rule writes one category to all matches, which a transfer rule does not do.
+pub const COUNTER_RULE_APPLY_HINT: &str =
+    "Eine Umbuchungsregel bitte speichern und dann „Regeln anwenden“ wählen.";
 
 pub fn rule_field(i: i32) -> RuleField {
     match i {
@@ -271,6 +280,7 @@ pub fn rule_kind(i: i32) -> MatchKind {
     match i {
         1 => MatchKind::Regex,
         2 => MatchKind::Expression,
+        3 => MatchKind::CounterBooking,
         _ => MatchKind::Keyword,
     }
 }
@@ -280,6 +290,7 @@ pub fn rule_kind_index(k: MatchKind) -> i32 {
         MatchKind::Keyword => 0,
         MatchKind::Regex => 1,
         MatchKind::Expression => 2,
+        MatchKind::CounterBooking => 3,
     }
 }
 
@@ -723,7 +734,7 @@ mod tests {
         for i in 0..5 {
             assert_eq!(rule_field_index(rule_field(i)), i);
         }
-        for i in 0..3 {
+        for i in 0..RULE_KIND_LABELS.len() as i32 {
             assert_eq!(rule_kind_index(rule_kind(i)), i);
         }
         let mut r = validate_rule(&form(), None, &cats(), 0).unwrap();

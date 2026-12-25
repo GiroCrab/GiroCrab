@@ -151,30 +151,15 @@ fun AccountGroupsSheet(
                         onMoveParent = { moveParentTarget = group },
                         onToggleTotal = { onUpdate(group, null, null, !group.includeInTotal) },
                         onDelete = { deleteTarget = group },
-                        onMoveUp = {
-                            val index = named.indexOfFirst { it.uuid == group.uuid }
-                            if (index > 0) {
-                                val order = named.map { it.uuid }.toMutableList()
-                                val item = order.removeAt(index)
-                                order.add(index - 1, item)
-                                onReorderGroups(order)
-                            }
-                        },
-                        onMoveDown = {
-                            val index = named.indexOfFirst { it.uuid == group.uuid }
-                            if (index >= 0 && index < named.lastIndex) {
-                                val order = named.map { it.uuid }.toMutableList()
-                                val item = order.removeAt(index)
-                                order.add(index + 1, item)
-                                onReorderGroups(order)
-                            }
-                        },
+                        onMoveUp = { movedGroupOrder(named, group, up = true)?.let(onReorderGroups) },
+                        onMoveDown = { movedGroupOrder(named, group, up = false)?.let(onReorderGroups) },
                     )
                     if (selectedUuid == group.uuid) {
                         GroupAccountsEditor(
                             group = group,
                             groups = groups,
                             accounts = state.data.accounts,
+                            masked = state.privacyMode,
                             onMoveAccount = onMoveAccount,
                             onReorderAccounts = onReorderAccounts,
                         )
@@ -395,6 +380,55 @@ private fun syntheticUngrouped(state: AppUiState, named: List<UserGroup>): UserG
     )
 }
 
+/**
+ * Flache Gruppenliste, nachdem [group] unter seinen Geschwistern (gleicher `parentUuid`) um einen
+ * Platz wandert; Unterbäume wandern als Block mit. Der Kern ordnet aus `sort_order` neu und baut
+ * den Baum, deshalb darf nicht mit dem flachen Nachbarn getauscht werden. `null` an der Grenze.
+ */
+internal fun movedGroupOrder(named: List<UserGroup>, group: UserGroup, up: Boolean): List<String>? {
+    val siblings = named.filter { it.parentUuid == group.parentUuid }
+    val index = siblings.indexOfFirst { it.uuid == group.uuid }
+    if (index < 0) return null
+    val neighbour = siblings.getOrNull(if (up) index - 1 else index + 1) ?: return null
+    val ids = named.map { it.uuid }
+    val parentOf = named.associate { it.uuid to it.parentUuid }
+    fun blockOf(g: UserGroup): List<String> {
+        val start = ids.indexOf(g.uuid)
+        val block = mutableListOf(g.uuid)
+        var i = start + 1
+        while (i < ids.size) {
+            var ancestor = parentOf[ids[i]]
+            var descendant = false
+            val seen = mutableSetOf<String>()
+            while (ancestor != null && seen.add(ancestor)) {
+                if (ancestor == g.uuid) {
+                    descendant = true
+                    break
+                }
+                ancestor = parentOf[ancestor]
+            }
+            if (!descendant) break
+            block += ids[i]
+            i++
+        }
+        return block
+    }
+    val groupBlock = blockOf(group)
+    val neighbourBlock = blockOf(neighbour)
+    val first = if (up) neighbourBlock else groupBlock
+    val second = if (up) groupBlock else neighbourBlock
+    val start = ids.indexOfFirst { it == first.first() }
+    val end = start + first.size + second.size
+    if (
+        start < 0 || end > ids.size ||
+        ids.subList(start, start + first.size) != first ||
+        ids.subList(start + first.size, end) != second
+    ) {
+        return null
+    }
+    return ids.subList(0, start) + second + first + ids.subList(end, ids.size)
+}
+
 @Composable
 private fun GroupManagerRow(
     group: UserGroup,
@@ -411,7 +445,9 @@ private fun GroupManagerRow(
     onMoveDown: () -> Unit,
 ) {
     var menuOpen by remember(group.uuid) { mutableStateOf(false) }
-    val index = named.indexOfFirst { it.uuid == group.uuid }
+    // Grenzen unter den Geschwistern (gleicher parentUuid), nicht in der flachen Liste.
+    val siblings = named.filter { it.parentUuid == group.parentUuid }
+    val index = siblings.indexOfFirst { it.uuid == group.uuid }
     Row(
         Modifier.fillMaxWidth()
             .background(
@@ -471,7 +507,7 @@ private fun GroupManagerRow(
                             leadingIcon = { Icon(Icons.Default.ExpandLess, contentDescription = null) },
                         )
                     }
-                    if (index >= 0 && index < named.lastIndex) {
+                    if (index >= 0 && index < siblings.lastIndex) {
                         DropdownMenuItem(
                             text = { Text("Nach unten") },
                             onClick = { menuOpen = false; onMoveDown() },
@@ -490,10 +526,11 @@ private fun GroupManagerRow(
 }
 
 @Composable
-private fun GroupAccountsEditor(
+internal fun GroupAccountsEditor(
     group: UserGroup,
     groups: List<UserGroup>,
     accounts: List<Account>,
+    masked: Boolean,
     onMoveAccount: (String, String?) -> Unit,
     onReorderAccounts: (String?, List<String>) -> Unit,
 ) {
@@ -518,6 +555,7 @@ private fun GroupAccountsEditor(
             GroupAccountRow(
                 account = account,
                 groups = groups,
+                masked = masked,
                 currentGroupUuid = group.uuid,
                 canMoveUp = index > 0,
                 canMoveDown = index < members.lastIndex,
@@ -545,7 +583,8 @@ private fun GroupAccountsEditor(
             DropdownMenu(expanded = addOpen, onDismissRequest = { addOpen = false }) {
                 addable.forEach { account ->
                     DropdownMenuItem(
-                        text = { Text(account.name) },
+                        text = { Text(if (masked) "••••••" else account.name) },
+                        enabled = !masked,
                         onClick = {
                             addOpen = false
                             onMoveAccount(account.id, target)
@@ -561,6 +600,7 @@ private fun GroupAccountsEditor(
 private fun GroupAccountRow(
     account: Account,
     groups: List<UserGroup>,
+    masked: Boolean,
     currentGroupUuid: String,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
@@ -571,11 +611,16 @@ private fun GroupAccountRow(
     var moveOpen by remember(account.id) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
-            Text(account.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (masked) "••••••" else account.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val detail = listOf(account.bankName, account.iban ?: "").filter { it.isNotBlank() }.joinToString(" · ")
             if (detail.isNotBlank()) {
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    if (masked) "••••••" else detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
         IconButton(onClick = onMoveUp, enabled = canMoveUp) {
@@ -584,20 +629,22 @@ private fun GroupAccountRow(
         IconButton(onClick = onMoveDown, enabled = canMoveDown) {
             Icon(Icons.Default.ExpandMore, contentDescription = "Konto nach unten")
         }
+        val moveTargets = groups.filter { target ->
+            val targetUuid = if (target.isUngrouped) null else target.uuid
+            targetUuid != currentGroupUuid.takeIf { it.isNotEmpty() }
+        }
         Box {
-            TextButton(onClick = { moveOpen = true }) { Text("Verschieben") }
+            TextButton(onClick = { moveOpen = true }, enabled = moveTargets.isNotEmpty()) { Text("Verschieben") }
             DropdownMenu(expanded = moveOpen, onDismissRequest = { moveOpen = false }) {
-                groups.forEach { target ->
+                moveTargets.forEach { target ->
                     val targetUuid = if (target.isUngrouped) null else target.uuid
-                    if (targetUuid != currentGroupUuid.takeIf { it.isNotEmpty() }) {
-                        DropdownMenuItem(
-                            text = { Text("\u2003".repeat(target.depth) + target.name) },
-                            onClick = {
-                                moveOpen = false
-                                onMoveTo(targetUuid)
-                            },
-                        )
-                    }
+                    DropdownMenuItem(
+                        text = { Text("\u2003".repeat(target.depth) + target.name) },
+                        onClick = {
+                            moveOpen = false
+                            onMoveTo(targetUuid)
+                        },
+                    )
                 }
             }
         }

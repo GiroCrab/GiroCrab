@@ -10,8 +10,6 @@ struct DepotData {
     let transactions: [SecurityTransaction]
     /// The depot's value history (all of it; the period cuts it for the chart).
     let valuePoints: [DepotValuePoint]
-    /// Held positions with a value history (#578) by `DepotPosition.id`, worked out once per load.
-    let heldHistory: [String: ValuePosition]
     /// Positions no longer held that have a history, the latest sale first.
     let soldPositions: [ValuePosition]
     /// Savings plans recognised in the activities (nil: not loaded).
@@ -30,15 +28,8 @@ struct DepotData {
         self.assets = assets
         self.transactions = transactions
         self.valuePoints = valuePoints
-        let held = Dictionary(valuePositions.filter(\.held).map { ($0.position, $0) }, uniquingKeysWith: { first, _ in first })
-        heldHistory = Dictionary(DepotPosition.make(assets).compactMap { p in
-            holdingPositionKey(isin: p.holding.isin, name: p.holding.name).flatMap { held[$0] }.map { (p.id, $0) }
-        }, uniquingKeysWith: { first, _ in first })
-        soldPositions = valuePositions.filter { !$0.held }.sorted { $0.lastDate > $1.lastDate }
+        soldPositions = valuePositions.filter(\.isSoldSecurity).sorted { $0.lastDate > $1.lastDate }
     }
-
-    /// The history of a held position.
-    func valuePosition(_ p: DepotPosition) -> ValuePosition? { heldHistory[p.id] }
 }
 
 enum DepotLoadState {
@@ -122,7 +113,7 @@ struct DepotDetailView: View {
     /// Positions behind the slice clicked in the composition card (nil: all).
     @State private var compositionFilter: Set<String>?
     @State private var editingClassification: ClassificationEditRequest?
-    @State private var historyRequest: PositionHistoryRequest?
+    @State private var historyRequest: PriceHistoryRequest?
     @State private var purchaseRequest: PurchasePriceRequest?
     @State private var demoSheetShown = false
     @State private var coverageShown = false
@@ -170,7 +161,7 @@ struct DepotDetailView: View {
         #if os(macOS)
         .capturableSheet(isPresented: $coverageShown) { DepotHistoryCoverageSheet(accountIds: [account.id]).environment(model) }
         #endif
-        .capturableSheet(item: $historyRequest) { PositionHistorySheet(request: $0).environment(model) }
+        .capturableSheet(item: $historyRequest) { PriceHistorySheet(request: $0).environment(model) }
         .capturableSheet(item: $purchaseRequest) { PurchasePriceSheet(request: $0) { reloadToken += 1 }.environment(model) }
         // the request names a position of this vault: another vault (demo / own) closes the sheet
         .onChange(of: model.vaultRevision) { purchaseRequest = nil }
@@ -307,11 +298,11 @@ extension DepotDetailView {
                 demoSheetShown = true
                 coverageShown = true
             }
-            // (developer) `--demo-sheet position-history`: once, the first position that has a history
-            if model.options.demoSheetName == "position-history", !demoSheetShown,
-               let p = DepotPosition.make(data.assets).lazy.compactMap({ data.valuePosition($0) }).first {
+            // (developer) `--demo-sheet position-history` (and the sheets it opens): once, the first position
+            if ["position-history", "price-import", "stored-prices"].contains(model.options.demoSheetName), !demoSheetShown,
+               let request = DepotPosition.make(data.assets).lazy.compactMap({ PriceHistoryRequest(position: $0) }).first {
                 demoSheetShown = true
-                historyRequest = PositionHistoryRequest(accountId: id, position: p)
+                historyRequest = request
             }
         } catch {
             guard !Task.isCancelled else { return }
@@ -488,7 +479,7 @@ extension DepotDetailView {
         heldPositions(data, wide: wide)
         let sold = data.soldPositions.map { SoldPosition(accountId: account.id, value: $0) }.filter { $0.matches(query) }
         if !sold.isEmpty, compositionFilter == nil {
-            SoldPositionsSection(positions: sold) { historyRequest = PositionHistoryRequest(accountId: $0.accountId, position: $0.value) }
+            SoldPositionsSection(positions: sold) { historyRequest = PriceHistoryRequest(position: $0.value) }
         }
     }
 
@@ -519,11 +510,7 @@ extension DepotDetailView {
                 let table = DepotPositionsTable(positions: shown, totalCount: positions.count, sort: $sort, wide: wide,
                                     currency: currency, onClassify: { editingClassification = $0 },
                                     copyAll: { model.copyHoldings(positions.map(\.clipboardLine).joined(separator: "\n")) })
-                    .valueHistory(available: { data.valuePosition($0) != nil },
-                                  open: { p in
-                                      guard let v = data.valuePosition(p) else { return }
-                                      historyRequest = PositionHistoryRequest(accountId: account.id, position: v)
-                                  })
+                    .priceHistory(available: { PriceHistoryRequest(position: $0) != nil }, open: { historyRequest = PriceHistoryRequest(position: $0) })
                     .activities(show: { p in
                         query = p.identifier
                         activityFilter = .all

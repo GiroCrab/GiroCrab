@@ -462,6 +462,90 @@ final class BankingPolicyTests: XCTestCase {
         XCTAssertFalse(isBankingBlocked(key: "comdirect"))
     }
 
+    /// An online check counts as long as the bundled policy of a build does: after
+    /// that the device is where one is that never reached GitHub.
+    func testOnlineCheckCountsForTheGracePeriod() async {
+        let store = MemoryStore()
+        let clock = Clock()
+        let build = clock.now.addingTimeInterval(-400 * day)
+        let ok = FakeFetcher(result: .success(signed(policyJSON(sequence: 3))))
+        await makePolicy(store: store, fetcher: ok, version: "9.9.9", buildDate: build, clock: clock).refresh(force: true)
+        XCTAssertEqual(store.value?.checked, clock.now)
+        let down = FakeFetcher(result: .failure(URLError(.timedOut)))
+        let bundled = signed(policyJSON(sequence: 1))
+        // GitHub out of reach from then on: nothing changes for 90 days …
+        clock.now = clock.now.addingTimeInterval(BankingPolicy.bundledGracePeriod - 1)
+        let p = makePolicy(store: store, fetcher: down, bundled: bundled, version: "9.9.9", buildDate: build, clock: clock)
+        await p.refresh(force: true)
+        XCTAssertNil(p.gate)
+        XCTAssertFalse(isBankingBlocked(key: "comdirect"))
+        // … then the bank contact stops until a check succeeds
+        clock.now = clock.now.addingTimeInterval(2)
+        await p.refresh(force: true)
+        XCTAssertEqual(p.gate?.reason, .checkUnavailable)
+        XCTAssertTrue(isBankingBlocked(key: "comdirect"))
+        p.accept(json: policyJSON(sequence: 3), signature: signed(policyJSON(sequence: 3)).signature)
+        XCTAssertNil(p.gate)
+        XCTAssertFalse(isBankingBlocked(key: "comdirect"))
+        // a newer build inside its own 90 days carries the device as well
+        clock.now = clock.now.addingTimeInterval(BankingPolicy.bundledGracePeriod + day)
+        let updated = makePolicy(store: store, fetcher: down, bundled: signed(policyJSON(sequence: 4)),
+                                 version: "9.9.10", buildDate: clock.now, clock: clock)
+        await updated.refresh(force: true)
+        XCTAssertNil(updated.gate)
+        XCTAssertTrue(updated.reliesOnBundledPolicy)
+    }
+
+    /// A stored policy that blocks some banks only says nothing current about the
+    /// others: once neither check nor build count, every bank contact stops.
+    func testExpiredCheckStopsTheBanksThePolicyLeavesOpenToo() async {
+        let store = MemoryStore()
+        let clock = Clock()
+        let partial = signed(policyJSON(sequence: 3, rules: blockFinTS))
+        let ok = FakeFetcher(result: .success(partial))
+        let build = clock.now.addingTimeInterval(-400 * day)
+        await makePolicy(store: store, fetcher: ok, buildDate: build, clock: clock).refresh(force: true)
+        XCTAssertTrue(isBankingBlocked(key: "fints:50050201"))
+        XCTAssertFalse(isBankingBlocked(key: "comdirect"))
+
+        clock.now = clock.now.addingTimeInterval(BankingPolicy.bundledGracePeriod + 1)
+        let p = makePolicy(store: store, fetcher: FakeFetcher(), buildDate: build, clock: clock)
+        XCTAssertTrue(isBankingBlocked(key: "comdirect"), "closed until the first try")
+        await p.refresh(force: true)
+        XCTAssertEqual(p.gate?.reason, .checkUnavailable)
+        XCTAssertTrue(isBankingBlocked(key: "comdirect"))
+        XCTAssertTrue(isBankingBlocked(key: "fints:50050201"))
+    }
+
+    /// The check counts, but the next start will not know of it: the user can see why.
+    func testAFailedSaveOfTheCheckIsReported() {
+        final class FullStore: BankingPolicyStore, @unchecked Sendable {
+            func load() -> StoredBankingPolicy? { nil }
+            func save(_ policy: StoredBankingPolicy) throws { throw CocoaError(.fileWriteOutOfSpace) }
+        }
+        let doc = signed(policyJSON(sequence: 3))
+        let p = BankingPolicy(publicKeys: [pub(key)], store: FullStore(), fetcher: nil, bundled: nil,
+                              distribution: .developerID, bundleVersion: "9.9.9")
+        p.accept(json: doc.json, signature: doc.signature)
+        XCTAssertNil(p.gate)
+        XCTAssertNotNil(p.lastFailure)
+        XCTAssertNotNil(p.lastSuccessfulCheck)
+    }
+
+    /// A policy stored by an older version carries no time: the period starts
+    /// with the first start of this version.
+    func testStoredPolicyWithoutCheckTimeStartsThePeriod() async {
+        let store = MemoryStore()
+        let clock = Clock()
+        let s = signed(policyJSON(sequence: 3))
+        store.value = StoredBankingPolicy(json: s.json, signature: s.signature, verifiedOnline: true)
+        let down = FakeFetcher(result: .failure(URLError(.timedOut)))
+        let p = makePolicy(store: store, fetcher: down, version: "9.9.9", clock: clock)
+        await p.refresh(force: true)
+        XCTAssertNil(p.gate)
+        XCTAssertEqual(store.value?.checked, clock.now)
+    }
+
     func testNewerStoredLockOutranksTheGraceOfAnOlderBuild() async {
         // Downgrade: the keychain holds a newer (bundled) policy that locks
         // this old build; its own fresh build date must not unlock it.

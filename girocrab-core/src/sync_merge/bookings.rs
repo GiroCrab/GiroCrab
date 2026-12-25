@@ -151,10 +151,14 @@ pub(crate) fn fold_booking_edits(conn: &Connection, keep: i64, duplicate: i64) -
     if kept.note_ms == 0 && other.note_ms == 0 && !kept.note.is_empty() {
         other.note.clone_from(&kept.note);
     }
+    // A rule result was found for the amount and text of its own row: the copy's is no candidate.
+    if Category::by_rule(&other.cat) {
+        other.cat.clone_from(&kept.cat);
+        other.category_ms = kept.category_ms;
+    }
     let old_cat = kept.cat.clone();
     kept.merge(&other);
-    // unstamped rule results: the kept row's own one stays, an empty category is filled
-    if kept.cat != old_cat && (kept.category_ms > 0 || old_cat.is_none()) {
+    if kept.category_ms > 0 && kept.cat != old_cat {
         conn.execute("UPDATE transactions SET category_id=(SELECT id FROM categories WHERE uuid=?2 AND deleted_ms IS NULL),
                        rule_id=(SELECT id FROM rules WHERE uuid=?3 AND deleted_ms IS NULL), category_source=?4 WHERE id=?1",
             params![keep, kept.cat.as_ref().map(|c| &c.uuid), kept.cat.as_ref().and_then(|c| c.rule.as_ref()),
@@ -366,8 +370,14 @@ fn canonical_external_id<'a>(a: &'a str, b: &'a str) -> &'a str {
 /// `mm-switch-pending-<e2e>`) pair as before, both forms of one transfer alike.
 pub(super) fn is_hold_id(ext: &str) -> bool {
     ext.starts_with("pending-hold-")
+        || crate::connectors::advanzia::is_advanzia_hold(ext)
         || ext.starts_with("mm-switch-pending-hold-")
         || (ext.starts_with("switch-stale-") && ext.contains(":pending-hold-"))
+}
+
+fn has_advanzia_bank_id(external_id: &str) -> bool {
+    external_id.starts_with("advanzia-post-")
+        || crate::connectors::advanzia::is_advanzia_hold(external_id)
 }
 
 /// Merges `other.transactions` and their splits: bookings are matched by
@@ -627,21 +637,29 @@ pub(crate) fn merge_bookings(
                 Some(&id) => Some((id, true)),
                 None => match by_fp.get_mut(&(acc, o.match_fp.clone(), is_hold_id(&o.external_id)))
                 {
-                    Some(bucket) if !bucket.is_empty() => {
-                        let (ext, id) = bucket.remove(0);
-                        let key = canonical_external_id(&ext, &o.external_id).to_string();
-                        let renamed = key != ext;
-                        if renamed {
-                            conn.execute(
-                                "UPDATE transactions SET external_id = ?2 WHERE id = ?1",
-                                params![id, key],
-                            )?;
-                            by_key.remove(&(acc, ext));
-                            by_key.insert((acc, key), id);
-                        }
-                        Some((id, renamed))
-                    }
-                    _ => None,
+                    Some(bucket) => bucket
+                        .iter()
+                        .position(|(ext, _)| {
+                            // Different bank IDs can be two real Advanzia payments,
+                            // even when separate devices have only seen one each.
+                            !has_advanzia_bank_id(ext) || !has_advanzia_bank_id(&o.external_id)
+                        })
+                        .map(|i| {
+                            let (ext, id) = bucket.remove(i);
+                            let key = canonical_external_id(&ext, &o.external_id).to_string();
+                            let renamed = key != ext;
+                            if renamed {
+                                conn.execute(
+                                    "UPDATE transactions SET external_id = ?2 WHERE id = ?1",
+                                    params![id, key],
+                                )?;
+                                by_key.remove(&(acc, ext));
+                                by_key.insert((acc, key), id);
+                            }
+                            Ok::<_, rusqlite::Error>((id, renamed))
+                        })
+                        .transpose()?,
+                    None => None,
                 },
             },
         };

@@ -6,8 +6,10 @@
 //! - Bank or offline loan: balance is the debt on the account row, start its balance date, the rate
 //!   comes from the stored terms, the loan amount from the opening balance. Payments fall on the
 //!   day of the month of that date, not on the real due day.
-//! - A payment comes from the stored terms (monthly payment or repayment rate). Without one the
-//!   plan is empty (no error); the last counted payment is not taken as one.
+//! - A payment comes from the stored terms (monthly payment or repayment rate). A bank loan without
+//!   one takes the last of its linked rates and, without a stored rate, the nominal rate of its
+//!   newest booking text. Otherwise the plan is empty (no error); the last counted
+//!   payment of a manual loan is not taken as one.
 //! - A date that is empty or carries a time is cut to `YYYY-MM-DD`; unreadable means today.
 //! - No fixed-rate end stored: the stored rate holds for the whole plan (variable loan). An end
 //!   before the start: the plan runs with the stored rate, keeps `fixed_until`, marks every row
@@ -53,6 +55,14 @@ impl Vault {
             input.balance_cents = (-balance).max(0);
             input.interest_rate_ppm = terms.interest_rate_ppm;
             input.original_cents = initial.map(i64::abs).filter(|c| *c > 0);
+            // nothing stored: the rate of the linked rates and the nominal rate the bank writes in
+            // its texts
+            if input.payment_cents.is_none() && input.repayment_rate_ppm.is_none() {
+                input.payment_cents = super::rate_history::last_rate(&db, account_id)?;
+            }
+            if input.interest_rate_ppm.is_none() {
+                input.interest_rate_ppm = super::rate_history::rate_from_texts(&db, account_id)?;
+            }
         }
         let expired = input.fixed_until.clone().filter(
             |f| matches!((strict_date(f), strict_date(&input.start_date)), (Ok(f), Ok(s)) if f < s),
