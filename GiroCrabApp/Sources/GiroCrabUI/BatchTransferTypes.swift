@@ -107,12 +107,25 @@ final class BatchDraft {
         let removed = rows.enumerated().filter { ids.contains($0.element.id) }.map { ($0.offset, $0.element) }
         guard !frozen, !removed.isEmpty else { return }  // refused: no undo step for a removal that did not happen
         rows.removeAll { ids.contains($0.id) }
+        registerRestore(removed, undo: undo)
+    }
+
+    private func registerRestore(_ removed: [(Int, BatchRow)], undo: UndoManager?) {
         undo?.registerUndo(withTarget: self) { $0.restore(removed, undo: undo) }
         undo?.setActionName(String(localized: "Zeilen entfernen"))
     }
 
     private func restore(_ removed: [(Int, BatchRow)], undo: UndoManager?) {
-        guard !frozen else { return }  // ⌘Z during the wait brings nothing back; its step is spent
+        guard !frozen else {
+            // ⌘Z while a click waits must not use the step up. The manager has dropped it already, and inside
+            // the undo a new registration would count as redo: put it back one main-queue turn later.
+            DispatchQueue.main.async {
+                undo?.beginUndoGrouping()
+                self.registerRestore(removed, undo: undo)
+                undo?.endUndoGrouping()
+            }
+            return
+        }
         for (index, row) in removed.sorted(by: { $0.0 < $1.0 }) {
             rows.insert(row, at: min(index, rows.count))
         }

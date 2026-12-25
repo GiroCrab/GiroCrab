@@ -107,6 +107,11 @@ final class OrderStartTests: XCTestCase {
         return row
     }
 
+    /// Lets the main queue run what is queued on it, as between two key presses.
+    private func mainQueueTurn() async {
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    }
+
     /// A payment list with one row, as dropped on the batch sheet.
     private func csvFile(_ row: BatchRow) throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("order-start-\(UUID().uuidString).csv")
@@ -552,6 +557,7 @@ final class OrderStartTests: XCTestCase {
         XCTAssertNil(model.transferError)
         XCTAssertEqual(model.batchDraft.rows.map(\.id), shown, "the file added nothing")
         undo.undo()
+        await mainQueueTurn()
         XCTAssertEqual(model.batchDraft.rows.map(\.id), shown, "the removed row did not come back")
         XCTAssertFalse(undo.canRedo, "and nothing was undone that could be redone")
         model.batchDraft.rows.append(batchRow("555,55", 5))
@@ -563,13 +569,40 @@ final class OrderStartTests: XCTestCase {
         XCTAssertEqual(model.batchDraft.rows.map(\.amountText), ["60,00", "40,00"])
 
         model.cancelOrderStart()  // "Zurück"
-        undo.undo()
-        XCTAssertEqual(model.batchDraft.rows.map(\.id), shown, "the refused removal left no step that brings a row back twice")
+        for _ in 0..<3 where undo.canUndo { undo.undo() }
+        XCTAssertEqual(model.batchDraft.rows.map(\.amountText), ["60,00", "40,00", "20,00"],
+                       "the step from before the click is still there, and the refused removal added none")
         model.importBatchCSV(late)
-        XCTAssertEqual(model.batchDraft.rows.map(\.amountText), ["60,00", "40,00", "555,55"], "control: at rest the file is read")
+        XCTAssertEqual(model.batchDraft.rows.map(\.amountText), ["60,00", "40,00", "20,00", "555,55"], "control: at rest the file is read")
         XCTAssertNotNil(model.batchDraft.importNote)
         try await releaseDownload()
         XCTAssertTrue(sessions.isEmpty)
+    }
+
+    /// ⌘Z while the click waits changes nothing and uses no step up: after "Zurück" the rows removed
+    /// before the click can still be brought back, each in its place.
+    func testUndoDuringTheWaitKeepsTheRemovalSteps() async throws {
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        model.batchDraft.accountID = try XCTUnwrap(model.batchAccounts.first).id
+        model.batchDraft.rows = [batchRow("60,00", 1), batchRow("40,00", 2), batchRow("20,00", 3)]
+        let all = model.batchDraft.rows.map(\.id)
+        for id in all.prefix(2) {
+            undo.beginUndoGrouping()
+            model.batchDraft.remove([id], undo: undo)
+            undo.endUndoGrouping()
+        }
+        model.startBatch()
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        for _ in 0..<2 {
+            undo.undo()
+            await mainQueueTurn()
+        }
+        XCTAssertEqual(model.batchDraft.rows.map(\.id), [all[2]], "the rows rest")
+        model.cancelOrderStart()  // "Zurück"
+        undo.undo()
+        undo.undo()
+        XCTAssertEqual(model.batchDraft.rows.map(\.id), all)
     }
 
     /// The order is out and the TAN is asked for: the sheet is closed, but a CSV file dropped on it before
