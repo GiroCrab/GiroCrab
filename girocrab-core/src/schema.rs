@@ -158,6 +158,8 @@
 //! - 80: identify inherited Advanzia categories and record explicit clears on holds (#3355).
 //! - 81: no change to the tables: marks vaults that can hold counter-booking rules (#3510). An
 //!   older build would read one as a keyword rule, so it must not open or merge them.
+//! - 82: explicit unknown balance on newly created accounts: `accounts.balance_unknown`
+//!   (0 = a balance is known or preserved from before, 1 = no balance was ever reported).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -255,6 +257,7 @@ const STEPS: &[Step] = &[
     Step::Hook(crate::connectors::advanzia::matches::add_transfer_provenance), // 79 (#3355)
     Step::Hook(advanzia_category_provenance),   // 80 (#3355)
     Step::Sql(""),                              // 81: counter-booking rules (#3510)
+    Step::Hook(account_balance_unknown),        // 82: unknown balance on new accounts
 ];
 
 fn advanzia_category_provenance(conn: &Connection) -> CoreResult<()> {
@@ -1385,6 +1388,15 @@ fn account_card_balance_derived(conn: &Connection) -> CoreResult<()> {
     if !has_column(conn, "main", "accounts", "card_balance_derived")? {
         conn.execute_batch(
             "ALTER TABLE accounts ADD COLUMN card_balance_derived INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    Ok(())
+}
+
+fn account_balance_unknown(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "accounts", "balance_unknown")? {
+        conn.execute_batch(
+            "ALTER TABLE accounts ADD COLUMN balance_unknown INTEGER NOT NULL DEFAULT 0;",
         )?;
     }
     Ok(())

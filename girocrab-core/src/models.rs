@@ -549,6 +549,12 @@ pub struct Account {
     #[uniffi(default = None)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub last_fetch_unix: Option<i64>,
+    /// No balance was ever reported for this account: its `balance_cents` is a
+    /// 0 placeholder and must be shown as unknown, not as money. An account
+    /// with a preserved earlier balance is `false` even when this fetch had none.
+    #[uniffi(default = false)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub balance_unknown: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]

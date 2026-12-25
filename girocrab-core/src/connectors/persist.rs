@@ -1851,7 +1851,7 @@ pub(crate) fn store_fetch_with_portal_context(
                         } else {
                             tx.execute(
                                 "UPDATE accounts SET balance_cents = ?1, balance_date = ?2, currency = ?3,
-                                        card_balance_derived = 0 WHERE id = ?4",
+                                        card_balance_derived = 0, balance_unknown = 0 WHERE id = ?4",
                                 params![acc.balance_cents, acc.balance_date, acc.currency, id],
                             )?;
                         }
@@ -1920,6 +1920,14 @@ pub(crate) fn store_fetch_with_portal_context(
                 None => {
                     let (group, sym, order) = group_for(acc.kind);
                     let gid = Vault::ensure_group(&tx, group, sym, order)?;
+                    // An unknown balance on a new account is stored as an explicit
+                    // state, not as a dated 0 that would look like real money.
+                    let balance_unknown = data.balances_unknown.contains(&acc.external_ref);
+                    let balance_date = if balance_unknown {
+                        ""
+                    } else {
+                        &acc.balance_date
+                    };
                     // Order accounts (Amazon) are proof accounts: they start
                     // outside the overall money totals (#337); the user can
                     // switch each one back on. Stamp 0, so any explicit choice
@@ -1929,11 +1937,11 @@ pub(crate) fn store_fetch_with_portal_context(
                         kind != ConnectorKind::AmazonOrders && acc.kind != AccountKind::Order;
                     tx.execute(
                         "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, owner, iban, account_number, currency, kind,
-                                              balance_cents, balance_date, sf_symbol, sort_order, created_ms, include_in_total, total_ms)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, IFNULL(NULLIF(?9, ''), 'EUR'), ?10, ?11, ?12, ?13, (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?14, ?15, 0)",
+                                              balance_cents, balance_date, sf_symbol, sort_order, created_ms, include_in_total, total_ms, balance_unknown)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, IFNULL(NULLIF(?9, ''), 'EUR'), ?10, ?11, ?12, ?13, (SELECT IFNULL(MAX(sort_order),0)+1 FROM accounts), ?14, ?15, 0, ?16)",
                         params![connection_id, gid, acc.external_ref, acc.name, bank_name, acc.owner, acc.iban, acc.account_number,
-                                acc.currency, acc.kind.as_str(), acc.balance_cents, acc.balance_date, acc.kind.sf_symbol(),
-                                crate::dates::now_ms().max(retired_after), include_in_total],
+                                acc.currency, acc.kind.as_str(), acc.balance_cents, balance_date, acc.kind.sf_symbol(),
+                                crate::dates::now_ms().max(retired_after), include_in_total, balance_unknown],
                     )?;
                     let id = tx.last_insert_rowid();
                     crate::user_groups::place_new_account(&tx, id)?;
@@ -2466,7 +2474,7 @@ pub(crate) fn store_fetch_with_portal_context(
                             }
                             if !visa && data.adjust_balances {
                                 tx.prepare_cached(
-                                    "UPDATE accounts SET balance_cents = balance_cents + ?1, balance_date = ?2 WHERE id = ?3",
+                                    "UPDATE accounts SET balance_cents = balance_cents + ?1, balance_date = ?2, balance_unknown = 0 WHERE id = ?3",
                                 )?
                                 .execute(params![t.amount_cents, t.booking_date, acc_id])?;
                             }
@@ -2742,7 +2750,7 @@ pub(crate) fn store_fetch_with_portal_context(
                 Some(open) => {
                     tx.execute(
                         "UPDATE accounts SET balance_cents = ?1, balance_date = ?2,
-                                card_balance_derived = 1 WHERE id = ?3",
+                                card_balance_derived = 1, balance_unknown = 0 WHERE id = ?3",
                         params![open, today_iso, id],
                     )?;
                 }
@@ -2750,7 +2758,7 @@ pub(crate) fn store_fetch_with_portal_context(
                     // All open holds/bookings disappeared since the last derived sync (#2155).
                     tx.execute(
                         "UPDATE accounts SET balance_cents = 0, balance_date = ?1,
-                                card_balance_derived = 1 WHERE id = ?2",
+                                card_balance_derived = 1, balance_unknown = 0 WHERE id = ?2",
                         params![today_iso, id],
                     )?;
                 }
@@ -5520,4 +5528,115 @@ pub(super) fn single_account_ref(
         )));
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod balance_unknown_tests {
+    use super::*;
+    use crate::models::{AccountKind, ConnectorKind};
+
+    fn account(external_ref: &str, balance_cents: i64, balance_date: &str) -> RemoteAccount {
+        RemoteAccount {
+            external_ref: external_ref.into(),
+            name: external_ref.into(),
+            owner: String::new(),
+            iban: String::new(),
+            account_number: String::new(),
+            currency: "EUR".into(),
+            kind: AccountKind::Checking,
+            balance_cents,
+            balance_date: balance_date.into(),
+        }
+    }
+
+    #[test]
+    fn unknown_balance_is_marked_on_new_accounts_and_cleared_when_reported() {
+        let dir = crate::test_support::TempDir::new("unknown-balance");
+        let v = crate::vault::Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+            .unwrap();
+        let of = |ext: &str| {
+            v.list_accounts()
+                .unwrap()
+                .into_iter()
+                .find(|a| a.name == ext)
+                .unwrap()
+        };
+        let unknown_fetch = |missing_date: &str| FetchResult {
+            accounts: vec![
+                account("known", 4200, "2026-12-24"),
+                account("missing", 0, missing_date),
+            ],
+            balances_reported: vec!["known".into()],
+            balances_unknown: vec!["missing".into()],
+            ..Default::default()
+        };
+
+        store_fetch(&v, ConnectorKind::Easybank, conn, unknown_fetch("")).unwrap();
+        let known = of("known");
+        assert!(!known.balance_unknown);
+        assert_eq!(
+            (known.balance_cents, known.balance_date.as_str()),
+            (4200, "2026-12-24")
+        );
+        let missing = of("missing");
+        assert!(missing.balance_unknown);
+        assert_eq!(
+            (missing.balance_cents, missing.balance_date.as_str()),
+            (0, "")
+        );
+        let db = v.db().unwrap();
+        let observations: i64 = db
+            .query_row(
+                "SELECT count(*) FROM bank_balance_observations b JOIN accounts a ON a.id = b.account_id
+                 WHERE a.external_ref = 'missing'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(observations, 0);
+        drop(db);
+
+        // A real reported balance clears the unknown state, including a zero.
+        store_fetch(
+            &v,
+            ConnectorKind::Easybank,
+            conn,
+            FetchResult {
+                accounts: vec![
+                    account("known", 4200, "2026-12-24"),
+                    account("missing", 0, "2026-12-25"),
+                ],
+                balances_reported: vec!["known".into(), "missing".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let reported = of("missing");
+        assert!(!reported.balance_unknown);
+        assert_eq!(
+            (reported.balance_cents, reported.balance_date.as_str()),
+            (0, "2026-12-25")
+        );
+
+        // A later unknown fetch preserves the previously reported balance.
+        store_fetch(
+            &v,
+            ConnectorKind::Easybank,
+            conn,
+            unknown_fetch("2026-12-25"),
+        )
+        .unwrap();
+        let preserved = of("missing");
+        assert!(!preserved.balance_unknown);
+        assert_eq!(
+            (preserved.balance_cents, preserved.balance_date.as_str()),
+            (0, "2026-12-25")
+        );
+    }
 }

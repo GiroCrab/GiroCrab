@@ -1721,10 +1721,14 @@ struct AccountRow: View {
     }
 
     private func balance(_ style: Font.TextStyle) -> some View {
-        let amount = Money.format(account.sidebarBalanceCents(showUsedCredit: usedCreditIDs), currency: account.currency)
+        let unknown = account.balanceUnknown
         let used = account.usedCreditForDisplay(enabled: usedCreditIDs) != nil
+        let amount = unknown ? "—" : Money.format(
+            account.sidebarBalanceCents(showUsedCredit: usedCreditIDs), currency: account.currency)
         return Text(amount)
-            .accessibilityLabel(Text(verbatim: used ? "\(String(localized: "Verbraucht")): \(amount)" : amount))
+            .accessibilityLabel(Text(verbatim: unknown
+                ? String(localized: "Saldo unbekannt")
+                : (used ? "\(String(localized: "Verbraucht")): \(amount)" : amount)))
             .sensitive(.amounts)
             .appFont(style, monospacedDigit: true)
             .fixedSize() // the name / subtitle truncates, never the balance (#343)

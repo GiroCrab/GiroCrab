@@ -101,8 +101,9 @@ pub(crate) fn merge_attached(conn: &Connection, ids: &HashMap<i64, i64>) -> Core
         if won > 0 {
             changed += conn.execute(
                 "UPDATE accounts SET balance_date = ?2, balance_cents = ?3, available_credit_cents = NULL,
-                        card_balance_derived = 0
-                 WHERE id = ?1 AND (balance_date <> ?2 OR balance_cents <> ?3 OR card_balance_derived <> 0)",
+                        card_balance_derived = 0, balance_unknown = 0
+                 WHERE id = ?1 AND (balance_date <> ?2 OR balance_cents <> ?3
+                                    OR card_balance_derived <> 0 OR balance_unknown <> 0)",
                 params![id, date, cents],
             )? as u32;
         }
@@ -121,12 +122,13 @@ mod tests {
             "ATTACH DATABASE ':memory:' AS other;
              CREATE TABLE accounts(id INTEGER PRIMARY KEY, deleted_ms INTEGER, connection_id INTEGER,
                  balance_derived INTEGER, card_balance_derived INTEGER, kind TEXT, external_ref TEXT,
-                 balance_date TEXT, balance_cents INTEGER, currency TEXT, available_credit_cents INTEGER);
+                 balance_date TEXT, balance_cents INTEGER, currency TEXT, available_credit_cents INTEGER,
+                 balance_unknown INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE other.accounts AS SELECT * FROM accounts;
              CREATE TABLE other.bank_balance_observations(account_id INTEGER PRIMARY KEY,
                 fetched_ms INTEGER, balance_date TEXT, balance_cents INTEGER, currency TEXT);
              INSERT INTO accounts VALUES (1, NULL, 1, 0, 1, 'credit_card', 'card',
-                '2025-04-03', -2000, 'EUR', NULL);
+                '2025-04-03', -2000, 'EUR', NULL, 0);
              INSERT INTO other.accounts SELECT * FROM accounts;
              INSERT INTO other.bank_balance_observations VALUES (1, 10, '2025-04-03', -2000, 'EUR');",
         ).unwrap();
@@ -147,5 +149,35 @@ mod tests {
             .unwrap();
         assert_eq!(merge_attached(&db, &ids).unwrap(), 1);
         assert!(!derived());
+    }
+
+    #[test]
+    fn merged_bank_balance_clears_unknown_flag() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "ATTACH DATABASE ':memory:' AS other;
+             CREATE TABLE accounts(id INTEGER PRIMARY KEY, deleted_ms INTEGER, connection_id INTEGER,
+                 balance_derived INTEGER, card_balance_derived INTEGER, kind TEXT, external_ref TEXT,
+                 balance_date TEXT, balance_cents INTEGER, currency TEXT, available_credit_cents INTEGER,
+                 balance_unknown INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE other.accounts AS SELECT * FROM accounts;
+             CREATE TABLE other.bank_balance_observations(account_id INTEGER PRIMARY KEY,
+                fetched_ms INTEGER, balance_date TEXT, balance_cents INTEGER, currency TEXT);
+             INSERT INTO accounts VALUES (1, NULL, 1, 0, 0, 'checking', 'acc',
+                '', 0, 'EUR', NULL, 1);
+             INSERT INTO other.accounts VALUES (1, NULL, 1, 0, 0, 'checking', 'acc',
+                '2026-12-24', 4200, 'EUR', NULL, 0);
+             INSERT INTO other.bank_balance_observations VALUES (1, 100, '2026-12-24', 4200, 'EUR');",
+        ).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        assert_eq!(merge_attached(&db, &HashMap::from([(1, 1)])).unwrap(), 1);
+        let (cents, date, unknown): (i64, String, bool) = db
+            .query_row(
+                "SELECT balance_cents, balance_date, balance_unknown FROM accounts WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((cents, date.as_str(), unknown), (4200, "2026-12-24", false));
     }
 }
