@@ -46,7 +46,7 @@ struct TagFilterPopover: View {
         content
             .padding(12)
             .frame(width: 340 * textScale)
-            .task { totals = await model.loadTagTotals() }
+            .task(id: model.totalsVersion) { await loadTotals() }
         #else
         // everything scrolls together, so large text never squeezes the tag list
         ScrollView { content.padding(16) }
@@ -63,10 +63,17 @@ struct TagFilterPopover: View {
             }
             // iPad: the popover's width; iPhone: as wide as the sheet
             .frame(minWidth: 300, idealWidth: 340, maxWidth: .infinity)
-            .presentationDetents([.medium, .large])
+            // large text: the explanation alone fills half a screen
+            .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
             .presentationDragIndicator(.visible)
-            .task { totals = await model.loadTagTotals() }
+            .task(id: model.totalsVersion) { await loadTotals() }
         #endif
+    }
+
+    /// On opening, and again when a sync changes the bookings while the choice is open.
+    private func loadTotals() async {
+        let loaded = await model.loadTagTotals()
+        if !Task.isCancelled { totals = loaded }
     }
 
     private var content: some View {
@@ -182,13 +189,16 @@ struct TagFilterPopover: View {
                 Text(count, format: .number)
                     .appFont(.callout, monospacedDigit: true)
                     .foregroundStyle(count == 0 ? Theme.tertiary : Theme.secondary)
+                    .fixedSize()
                 Text(total.map { Money.format($0.sumCents) } ?? "–")
                     .appFont(.callout, monospacedDigit: true)
                     .foregroundStyle(count == 0 ? Theme.tertiary : Theme.text)
                     .frame(minWidth: 90 * textScale, alignment: .trailing)
-                    .sensitive()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5) // largest text: a long sum shrinks instead of leaving the sheet
+                    .sensitive(.amounts)
             }
-            .fixedSize()
+            .fixedSize(horizontal: !stacksFigures, vertical: true)
         }
     }
 }

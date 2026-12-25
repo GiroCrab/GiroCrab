@@ -194,17 +194,38 @@ final class NavigationTests: XCTestCase {
         let app = launchApp(view: "alle")
         let button = app.buttons["Tags"].firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: 10))
+        let title = app.staticTexts["Nach Tags filtern"]
+        // a demo booking on the first screen that does not carry the tag „Auto“
+        let untagged = app.descendants(matching: .any)["bookings.list"].descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'EDEKA'")).firstMatch
+        XCTAssertTrue(untagged.waitForExistence(timeout: 10))
+        func close() {
+            let outside = app.otherElements["PopoverDismissRegion"].firstMatch // iPad
+            if outside.exists {
+                outside.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+            } else {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+            }
+            XCTAssertTrue(title.waitForNonExistence(timeout: 5), "a tap outside closes the choice")
+        }
         button.tap()
-        XCTAssertTrue(app.staticTexts["Nach Tags filtern"].waitForExistence(timeout: 5))
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
         let tag = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Auto'")).firstMatch
         XCTAssertTrue(tag.waitForExistence(timeout: 5))
         tag.tap()
         XCTAssertTrue(tag.isSelected)
-        XCTAssertTrue(app.buttons["Tags: 1"].firstMatch.waitForExistence(timeout: 5))
+        close()
+        let active = app.buttons["Tags: 1"].firstMatch
+        XCTAssertTrue(active.waitForExistence(timeout: 5))
+        XCTAssertTrue(untagged.waitForNonExistence(timeout: 5), "the list hides bookings without the tag")
+        active.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
         let reset = app.buttons["Zurücksetzen"].firstMatch
         XCTAssertTrue(reset.isHittable, "reset stays in view below the list")
         reset.tap()
         XCTAssertFalse(tag.isSelected)
+        close()
+        XCTAssertTrue(untagged.waitForExistence(timeout: 5), "reset brings the bookings back")
     }
 
     /// Alle / Alltag / Sparpläne ist auf iPhone und iPad eine System-Segmentleiste und schaltet die Ansicht um.
