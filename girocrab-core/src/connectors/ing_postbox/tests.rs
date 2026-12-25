@@ -743,7 +743,10 @@ fn the_pdf_decides_before_the_only_depot_rule() {
     assert_eq!(assigned("Depotnummer: 9876543210"), own);
     assert_eq!(assigned("Depotnummer: 1111111111"), None);
     assert_eq!(assigned("Depot 1111111111 Konto 1234567890"), None);
+    assert_eq!(assigned("Direkt-Depot Nr.: 1111111111"), None);
+    assert_eq!(assigned("Depotkontonummer 1111111111"), None);
     // other long numbers do not speak against the only depot
     assert_eq!(assigned("Ordernummer 555566667777"), own);
+    assert_eq!(assigned("Depot Ordernummer 555566667777"), own);
     assert_eq!(assigned("Verrechnungskonto 1234567890"), own);
 }

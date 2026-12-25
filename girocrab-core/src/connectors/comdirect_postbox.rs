@@ -384,6 +384,11 @@ impl BankConnector for FintsWithPostbox {
                 d.account_ref = a.external_ref.clone();
                 matched += 1;
             }
+            // stored bytes only served to find the account: a copy the user deleted
+            // during the sync must not come back
+            if self.skipped.contains(&d.source_url) {
+                d.bytes.clear();
+            }
         }
         crate::depot_debug::log(&format!(
             "postbox: {matched} of {} documents got an account",
@@ -1141,7 +1146,10 @@ mod tests {
         let out = w.fetch(&c).await.unwrap();
         // the stored copy is skipped (no bank download) but gets its account from its bytes
         assert_eq!(out.documents[0].source_url, stored.source_url);
-        assert_eq!(out.documents[0].bytes, stored.bytes);
+        assert!(
+            out.documents[0].bytes.is_empty(),
+            "a copy deleted meanwhile must not come back"
+        );
         assert_eq!(out.documents[0].account_ref, JOINT_IBAN);
         assert_eq!(out.documents[1].source_url, new.source_url);
         assert!(!out.documents[1].bytes.is_empty());

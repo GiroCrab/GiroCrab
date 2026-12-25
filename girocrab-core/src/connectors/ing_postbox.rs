@@ -1589,8 +1589,12 @@ fn named_depots<'a>(text: &str, accounts: &[&'a RemoteAccount]) -> Vec<&'a Remot
 /// Does a PDF's text give a depot number ("Depotnummer: 8001234567")? Other long numbers
 /// (order, tax or phone numbers) are common in there and say nothing about the depot.
 fn names_a_depot_number(text: &str) -> bool {
-    static DEPOT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)depot[^\d]{0,30}\d{10}").expect("valid regex"));
+    static DEPOT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)depot(?:[-\s]*(?:konto)?[-\s]*(?:nummer|nr\b\.?)|[-\s]*konto)?[\s:]*\d{10}",
+        )
+        .expect("valid regex")
+    });
     DEPOT.is_match(text)
 }
 
