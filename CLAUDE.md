@@ -14,8 +14,6 @@ Rust core (`girocrab-core`, UniFFI + serde) + native apps: `GiroCrabApp/` (macOS
   `begin_sync`/`begin_transfer`), `history.rs` (how far back a sync reaches: `sync.days_back`, full fetch of a login, #1043),
   `html.rs` (helpers for connectors that read web pages), tests in `connectors/tests/`; connector impls alongside: `fints/`, `comdirect.rs`,
   `trade_republic.rs`, `enable_banking.rs` (`needs_lean_request` 90d cap for Revolut/Spuerkeess/N26), `paypal.rs`
-- `girocrab-core/src/connectors/distribution_credits.rs` – distributions a bank only reports as a credit on the settlement account
-  (comdirect): rules per bank, depot assignment, one row per payment; `connectors/tests/distribution_credits.rs`
 - `girocrab-core/src/importers/` – one-off file/web-capture importers: `moneymoney_db.rs` (encrypted SQLCipher database import),
   `moneymoney_import.rs` (CSV/XML/CAMT/MT940 exports), `portal_import.rs` (Amex/Amazon Visa web + CSV/PDF import),
   `amazon_orders.rs`

@@ -63,7 +63,10 @@ Umsätze eines Depots, getrennt von den Geldbuchungen (`transactions`).
   eine Ausschüttung nur als Gutschrift auf dem Verrechnungskonto. `connectors/distribution_credits.rs` liest sie bei
   jedem Abruf aus allen gespeicherten Buchungen des Zugangs, bisher nur für comdirect (REST und FinTS). Regeln gibt
   es nur für Banken mit belegtem Wortlaut. Die Kennung besteht aus WKN, Ertragstag, Nettobetrag und Währung und ist
-  deshalb bei jedem Abrufweg gleich. Bleibt offen, zu welchem Depot die Zahlung gehört, entsteht keine Zeile.
+  deshalb bei jedem Abrufweg gleich; dieselbe Gutschrift auf einem zweiten Verrechnungskonto erhält eine laufende
+  Nummer. Bleibt offen, zu welchem Depot die Zahlung gehört, entsteht keine Zeile. Hat der Zugang mehrere Depots,
+  muss die genannte Stückzahl zum Ertragstag dort belegt sein (gemeldeter Bestand oder Umsätze). Eine vorhandene
+  Ausschüttung mit gleichem Wertpapier, Nettobetrag und Tag geht vor und wird mit der Gutschrift verknüpft.
 - **Aus Kontobuchungen abgeleitete Aktivitäten von quirion** (`external_id` beginnt mit `umsatz:`): Käufe, Verkäufe,
   Ausschüttungen, Steuern und Honorar, siehe `docs/quirion-connector.md`.
 - Beide Ableitungen laufen bei jedem Abruf und einmal je Regelstand beim Öffnen oder Wiederherstellen des Tresors

@@ -2464,7 +2464,6 @@ pub(crate) fn store_fetch_with_portal_context(
                 )?;
             }
         }
-        super::derive_activities(&tx, connection_id, kind)?;
         if !data.security_transactions.is_empty() || !data.transactions.is_empty() {
             crate::security_transactions::link_cash_bookings(&tx)?;
         }
@@ -2841,6 +2840,8 @@ pub(crate) fn store_fetch_with_portal_context(
                 observed_ms,
             )?;
         }
+        // after the positions of this fetch are on record: they tell which depot was paid
+        super::derive_activities(&tx, connection_id, kind)?;
         // Repeated deliveries alone cannot re-create a link that the user removed.
         if let Some(rules) = match_rules
             && (!changed_document_ids.is_empty() || !new_booking_ids.is_empty())

@@ -105,9 +105,16 @@ fn position(depot: &str, isin: &str, wkn: &str) -> RemoteHolding {
             wkn: wkn.into(),
             name: "Musterfonds World UCITS ETF".into(),
             quantity: 100.0,
+            value_cents: 10_000_00,
             ..Default::default()
         },
     }
+}
+
+/// A credit close to the day the positions of [`fetch`] are reported for.
+fn paid_when_reported() -> RemoteTransaction {
+    let text = FULL.replace("14.01.26", "28.04.26");
+    booking("b1", "2026-04-29", 203_84, &text)
 }
 
 /// The settlement account and `depots`, each holding the security.
@@ -118,6 +125,7 @@ fn fetch(depots: &[&str], transactions: Vec<RemoteTransaction>) -> FetchResult {
         accounts,
         transactions,
         holdings: depots.iter().map(|d| position(d, ISIN, WKN)).collect(),
+        holdings_fetched: depots.iter().map(|d| d.to_string()).collect(),
         ..Default::default()
     }
 }
@@ -365,7 +373,7 @@ fn a_reversal_takes_back_the_payment_of_the_day_it_names() {
     let list = b.after(vec![
         booking("b1", "2026-01-15", 203_84, FULL),
         booking("b2", "2026-04-16", 203_84, &of("15.04.26")),
-        booking("b3", "2026-04-20", -203_84, FULL),
+        booking("b3", "2026-04-20", -203_84, &format!("STORNO {FULL}")),
     ]);
     let dates: Vec<_> = list.iter().map(|t| t.booking_date.as_str()).collect();
     assert_eq!(dates, ["2026-04-16"]);
@@ -390,9 +398,63 @@ fn the_depot_must_be_certain() {
     b.store(fetch(&["depot", "depot 2"], paid()));
     assert!(b.of("depot").is_empty() && b.of("depot 2").is_empty());
 
-    // only the second one does
+    // only the second one does, but nothing tells that it already did then
     let b = rest();
     let mut f = fetch(&["depot", "depot 2"], paid());
+    f.holdings.remove(0);
+    b.store(f.clone());
+    assert!(b.of("depot").is_empty() && b.of("depot 2").is_empty());
+    // its trades do: up to the day they add up to the units paid for, or since then
+    let trade = |id: &str, day: &str, direction, quantity| RemoteSecurityTransaction {
+        account_ref: "depot 2".into(),
+        external_id: id.into(),
+        cash_external_id: String::new(),
+        transaction: SecurityTransaction {
+            booking_date: day.into(),
+            isin: ISIN.into(),
+            wkn: WKN.into(),
+            direction,
+            quantity,
+            value_cents: 1_000_00,
+            ..Default::default()
+        },
+    };
+    use SecurityDirection::{Buy, Other, Sell};
+    for (trades, held, want) in [
+        (vec![("2025-12-01", Buy, 100.0)], 100.0, 1),
+        // the list starts late, but before the payment
+        (
+            vec![("2025-12-01", Buy, 5.0), ("2026-02-01", Buy, 7.0)],
+            107.0,
+            1,
+        ),
+        (
+            vec![("2025-12-01", Buy, 5.0), ("2026-02-01", Sell, 60.0)],
+            40.0,
+            1,
+        ),
+        // came in after the payment
+        (vec![("2026-02-01", Buy, 100.0)], 100.0, 0),
+        (vec![("2026-02-01", Other, 100.0)], 100.0, 0),
+        // held then, but not as many
+        (vec![("2025-12-01", Buy, 5.0)], 5.0, 0),
+    ] {
+        let b = rest();
+        let mut f = f.clone();
+        f.holdings[0].holding.quantity = held;
+        let rows = trades.iter().enumerate();
+        f.security_transactions = rows
+            .map(|(i, (day, d, units))| trade(&i.to_string(), day, *d, *units))
+            .collect();
+        b.store(f);
+        assert!(b.of("depot").is_empty());
+        assert_eq!(b.of("depot 2").len(), want, "{trades:?}");
+    }
+
+    // paid while the bank reports the position there
+    let b = rest();
+    let now = || vec![paid_when_reported()];
+    let mut f = fetch(&["depot", "depot 2"], now());
     f.holdings.remove(0);
     b.store(f);
     assert!(b.of("depot").is_empty());
@@ -400,7 +462,6 @@ fn the_depot_must_be_certain() {
     // it moves to the first later: the payment stays where it was
     let mut f = fetch(&["depot", "depot 2"], vec![]);
     f.holdings.remove(1);
-    f.holdings_fetched = vec!["depot".into(), "depot 2".into()];
     b.store(f);
     assert!(b.of("depot").is_empty());
     assert_eq!(b.of("depot 2").len(), 1);
@@ -442,8 +503,7 @@ fn a_depot_left_out_of_the_selection_leaves_doubt() {
     ] {
         let b = rest();
         let both = || {
-            let paid = booking("b1", "2026-01-15", 203_84, FULL);
-            let mut f = fetch(&["depot", "depot 2"], vec![paid]);
+            let mut f = fetch(&["depot", "depot 2"], vec![paid_when_reported()]);
             f.holdings.pop();
             f
         };
@@ -518,6 +578,100 @@ fn a_distribution_the_bank_reports_itself_is_not_doubled() {
     b.store(f);
     let ids: Vec<_> = b.of("depot").into_iter().map(|t| t.external_id).collect();
     assert_eq!(ids, ["own"]);
+}
+
+/// A distribution row of another source, without a link to its cash booking.
+fn reported(value: i64, day: &str) -> RemoteSecurityTransaction {
+    RemoteSecurityTransaction {
+        account_ref: "depot".into(),
+        external_id: "own".into(),
+        cash_external_id: String::new(),
+        transaction: SecurityTransaction {
+            booking_date: day.into(),
+            isin: ISIN.into(),
+            direction: SecurityDirection::Dividend,
+            value_cents: value,
+            taxes_cents: 4_616,
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn a_distribution_reported_without_a_link_is_not_doubled_whenever_it_comes() {
+    let ids = |b: &Bank| -> Vec<_> {
+        let list = b.of("depot").into_iter();
+        list.map(|t| (t.external_id, t.cash_transaction_id.is_some()))
+            .collect()
+    };
+    let paid = || vec![booking("b1", "2026-01-15", 203_84, FULL)];
+    let with = |paid: Vec<RemoteTransaction>, value: i64, day: &str| {
+        let mut f = fetch(&["depot"], paid);
+        f.security_transactions.push(reported(value, day));
+        f
+    };
+    // together, and long after the credit has its row
+    let b = rest();
+    b.store(with(paid(), 250_00, "2026-01-15"));
+    assert_eq!(ids(&b), [("own".to_string(), true)]);
+    let b = rest();
+    assert_eq!(b.after(paid()).len(), 1);
+    b.store(with(vec![], 250_00, "2026-01-15"));
+    assert_eq!(ids(&b), [("own".to_string(), true)]);
+    b.store(with(vec![], 250_00, "2026-01-15"));
+    assert_eq!(b.of("depot").len(), 1);
+
+    // another amount or day is another payment
+    for (value, day) in [(251_00, "2026-01-15"), (250_00, "2026-02-15")] {
+        let b = rest();
+        b.store(with(paid(), value, day));
+        assert_eq!(b.of("depot").len(), 2, "{value} {day}");
+    }
+}
+
+#[test]
+fn the_same_credit_on_two_accounts_is_two_payments_and_a_reversal_takes_back_its_own() {
+    let b = rest();
+    let on = |account: &str, id: &str, date: &str, cents: i64, text: &str| {
+        let mut t = booking(id, date, cents, text);
+        t.account_ref = account.into();
+        t
+    };
+    let store = |list: Vec<RemoteTransaction>| {
+        let mut f = fetch(&["depot"], list);
+        f.accounts.push(account("cash 2", AccountKind::Checking));
+        b.store(f);
+        b.of("depot")
+    };
+    let both = || {
+        vec![
+            on("cash", "b1", "2026-01-15", 203_84, FULL),
+            on("cash 2", "c1", "2026-01-15", 203_84, FULL),
+        ]
+    };
+    let list = store(both());
+    assert_eq!(list.len(), 2);
+    assert_ne!(list[0].cash_transaction_id, list[1].cash_transaction_id);
+    assert_eq!(store(both()), list);
+    // a debit that does not call itself a reversal is none
+    assert_eq!(
+        store(vec![on("cash 2", "c2", "2026-01-20", -203_84, FULL)]),
+        list
+    );
+    let storno = format!("STORNO {FULL}");
+    let left = store(vec![on("cash 2", "c3", "2026-01-20", -203_84, &storno)]);
+    assert_eq!(left.len(), 1);
+    let cash = b.account_id("cash");
+    let of: i64 =
+        b.v.db()
+            .unwrap()
+            .query_row(
+                "SELECT account_id FROM transactions WHERE id = ?1",
+                [left[0].cash_transaction_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(of, cash);
 }
 
 /// Two devices fetch the same payment on different ways and merge back and forth; a reversal
