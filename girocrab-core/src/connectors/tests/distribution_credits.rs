@@ -567,3 +567,114 @@ fn merged_devices_keep_one_row_per_payment() {
     a.after(vec![]);
     assert!(a.of("depot").is_empty());
 }
+
+/// The vault as a version without these rules left it: the bookings alone.
+fn before_the_rules(b: &Bank) {
+    b.v.db()
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM security_transactions; DELETE FROM settings WHERE key = 'activities.version'",
+        )
+        .unwrap();
+}
+
+fn reopen(b: Bank) -> Bank {
+    let Bank {
+        _dir,
+        v,
+        conn,
+        kind,
+    } = b;
+    drop(v);
+    let v = Vault::open(_dir.join("v.db").to_string_lossy().into(), vec![8u8; 32]).unwrap();
+    Bank {
+        _dir,
+        v,
+        conn,
+        kind,
+    }
+}
+
+/// Every row with its stamps, so a silent rewrite shows as well.
+fn stamps(v: &Vault) -> Vec<(i64, String, i64, Option<i64>)> {
+    v.db()
+        .unwrap()
+        .prepare(
+            "SELECT id, external_id, changed_ms, deleted_ms FROM security_transactions ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn stored_bookings_count_when_the_vault_opens_and_opening_again_changes_nothing() {
+    let b = rest();
+    let all = vec![
+        booking("b1", "2026-01-15", 203_84, FULL),
+        booking("b2", "2026-04-16", 98_28, NET),
+    ];
+    b.after(all);
+    before_the_rules(&b);
+    let b = reopen(b);
+    assert_eq!(b.of("depot").len(), 2);
+    let first = stamps(&b.v);
+    let b = reopen(b);
+    assert_eq!(stamps(&b.v), first);
+    b.after(vec![]);
+    assert_eq!(stamps(&b.v), first, "a fetch finds the same rows");
+    // even when the marker is gone, as after a merge into a fresh vault
+    b.v.db()
+        .unwrap()
+        .execute("DELETE FROM settings WHERE key = 'activities.version'", [])
+        .unwrap();
+    assert_eq!(stamps(&reopen(b).v), first);
+}
+
+#[test]
+fn stored_bookings_count_after_a_restore() {
+    let b = rest();
+    b.after(vec![booking("b1", "2026-01-15", 203_84, FULL)]);
+    before_the_rules(&b);
+    let backup = b._dir.join("backup").to_string_lossy().to_string();
+    b.v.write_backup(backup.clone(), "geheim-123".into())
+        .unwrap();
+    let other = rest();
+    other.v.restore_backup(backup, "geheim-123".into()).unwrap();
+    assert_eq!(other.of("depot").len(), 1);
+}
+
+/// Both devices update on their own and read the same old bookings.
+#[test]
+fn two_devices_that_read_their_old_bookings_keep_one_row_per_payment() {
+    let a = rest();
+    a.after(vec![
+        booking("b1", "2026-01-15", 203_84, FULL),
+        booking("b2", "2026-04-16", 98_28, NET),
+    ]);
+    before_the_rules(&a);
+    let merge = |from: &Bank, into: &Bank| {
+        let path = from._dir.join("copy.db").to_string_lossy().to_string();
+        let _ = std::fs::remove_file(&path);
+        from.v.write_snapshot(path.clone()).unwrap();
+        into.v.merge_other_vault(path, vec![8u8; 32]).unwrap();
+    };
+    let b = rest();
+    merge(&a, &b);
+    before_the_rules(&b);
+    let (a, b) = (reopen(a), reopen(b));
+    assert_eq!((a.of("depot").len(), b.of("depot").len()), (2, 2));
+    for _ in 0..2 {
+        merge(&a, &b);
+        merge(&b, &a);
+    }
+    let (on_a, on_b) = (stamps(&a.v), stamps(&b.v));
+    assert_eq!((on_a.len(), on_b.len()), (2, 2));
+    // nothing left to exchange, and opening does not start it again
+    let (a, b) = (reopen(a), reopen(b));
+    merge(&a, &b);
+    merge(&b, &a);
+    assert_eq!((stamps(&a.v), stamps(&b.v)), (on_a, on_b));
+}

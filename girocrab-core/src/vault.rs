@@ -537,6 +537,8 @@ impl Vault {
         let _ = crate::importers::moneymoney_import::clear_old_import_bank_name(conn);
         // remove stored loan links whose booking currency disagrees with the loan account (#2335)
         let _ = crate::loans::unlink_mismatched_currency_links(conn);
+        // depot activity in bookings an older version stored
+        let _ = crate::connectors::derive_stored_activities(conn);
     }
 
     fn purge_deleted_connection_secrets(conn: &Connection) -> CoreResult<()> {

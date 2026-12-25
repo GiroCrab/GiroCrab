@@ -64,6 +64,8 @@ Umsätze eines Depots, getrennt von den Geldbuchungen (`transactions`).
   jedem Abruf aus allen gespeicherten Buchungen des Zugangs, bisher nur für comdirect (REST und FinTS). Regeln gibt
   es nur für Banken mit belegtem Wortlaut. Die Kennung besteht aus WKN, Ertragstag, Nettobetrag und Währung und ist
   deshalb bei jedem Abrufweg gleich. Bleibt offen, zu welchem Depot die Zahlung gehört, entsteht keine Zeile.
+- Die Ableitung läuft bei jedem Abruf und einmal je Regelstand beim Öffnen oder Wiederherstellen des Tresors
+  (`connectors::derive_stored_activities`, Einstellung `activities.version`).
 - Endet `booking_text` mit „ (netto)“ (`NET_ONLY_SUFFIX`), nennt die Bank nur den ausgezahlten Betrag: `value_cents`
   ist dann netto, Brutto und Steuer sind unbekannt.
 - Abgleich: `changed_ms` (neuester Stand gewinnt), `deleted_ms` als weiches Löschen. Indizes auf

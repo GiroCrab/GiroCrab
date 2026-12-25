@@ -15,6 +15,8 @@ use std::time::Duration;
 
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::trf;
+use crate::models::ConnectorKind;
+use crate::vault::Vault;
 
 pub mod advanzia;
 pub mod airplus;
@@ -93,6 +95,32 @@ pub use persist::*;
 pub use sync_session::*;
 pub use transfer_session::*;
 pub use types::*;
+
+/// Vault setting: the [`ACTIVITIES_VERSION`] the stored bookings were last read with.
+const ACTIVITIES_KEY: &str = "activities.version";
+/// Raise it when a rule learns something older bookings hold as well.
+const ACTIVITIES_VERSION: &str = "1";
+
+/// Reads the depot activity out of the bookings already in the vault, once per version of the
+/// rules: without it an update or a restored backup would show nothing before the next fetch.
+pub(crate) fn derive_stored_activities(conn: &rusqlite::Connection) -> CoreResult<()> {
+    if Vault::setting_inner(conn, ACTIVITIES_KEY)?.as_deref() == Some(ACTIVITIES_VERSION) {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    let logins: Vec<(i64, String)> = tx
+        .prepare("SELECT id, connector FROM bank_connections WHERE deleted_ms IS NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, connector) in logins {
+        if let Some(kind) = ConnectorKind::from_str(&connector) {
+            distribution_credits::derive(&tx, id, kind)?;
+        }
+    }
+    Vault::set_setting_inner(&tx, ACTIVITIES_KEY, ACTIVITIES_VERSION)?;
+    tx.commit()?;
+    Ok(())
+}
 
 /// Only retry the status check. After a successful poll, a connector may
 /// consume a one-time token, activate a session or start a second approval.
