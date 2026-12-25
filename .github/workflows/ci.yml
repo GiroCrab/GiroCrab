@@ -614,7 +614,10 @@ jobs:
           workspaces: GiroCrabLinux
           key: debian-${{ matrix.arch }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # On x86_64 `qt-minimum` runs it on the same sources with the same compiler; no Rust code
+      # depends on the Qt version.
       - name: cargo clippy
+        if: matrix.arch != 'amd64'
         working-directory: GiroCrabLinux
         run: cargo clippy --all-targets -- -D warnings
       - name: cargo test

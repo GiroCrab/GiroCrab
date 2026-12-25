@@ -5,6 +5,9 @@ early_access: false
 reviews:
   profile: "chill"
   high_level_summary: true
+  # In CodeRabbit's own comment: a summary in the PR description counts as an edit of the PR and
+  # started its four text checks again each time.
+  high_level_summary_in_walkthrough: true
   poem: false
   review_status: true
   collapse_walkthrough: false
