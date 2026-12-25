@@ -471,7 +471,7 @@ public final class AppModel {
     @ObservationIgnored var pendingSubscriptionReload: Set<Int64>?
     @ObservationIgnored var reloadsAllSubscriptionAccounts = false
     var showDuplicatesSheet = false
-    /// Pairs offered in "Mögliche Doppel …" (bank booking vs. imported MoneyMoney row).
+    /// Pairs offered in "Mögliche Duplikate …" (bank booking vs. imported MoneyMoney row).
     var possibleDuplicates: [PossibleDuplicate] = []
     /// Vault the shown pairs were loaded from (actions refuse any other).
     var duplicatesPin: VaultPin?
@@ -1550,6 +1550,8 @@ public final class AppModel {
             #endif
         case "rules":
             openRuleEditor()
+        case "duplicates":
+            openDuplicates()
         case "rule-edit":
             // a rule opened in the editor (#179 pattern field)
             openRuleEditor(draft: rules.first)
@@ -1723,9 +1725,48 @@ public final class AppModel {
         }
         // Throw-away demo key (the demo vault holds only fictitious data).
         let key = Data((0..<32).map { UInt8(($0 * 7 + 3) & 0xFF) })
+        return try openSeededDemoVault(at: url, key: key, language: AppLanguage.coreCode)
+    }
+
+    /// A new demo vault at `url`. Unit tests open hundreds of them: there each one is a copy of a
+    /// template that the first test of the run seeds. A copy is as separate as a vault of its own.
+    nonisolated private static func openSeededDemoVault(at url: URL, key: Data, language: String) throws -> Vault {
+        if runningUnitTests {
+            // the template's name promises this language, whatever the core spoke before
+            GiroCrabCore.setLanguage(code: language)
+            try FileManager.default.copyItem(at: demoVaultTemplate(key: key, language: language), to: url)
+            return try Vault.open(path: url.path, key: key)
+        }
         let v = try Vault.open(path: url.path, key: key)
         _ = try v.seedDemoData()
         return v
+    }
+
+    /// Shared by the processes of one `swift test --parallel` run, which have the same parent. The
+    /// demo counts its dates from today and has its texts in the core's language. Under Xcode the
+    /// parent outlives a run and can serve several checkouts: the name also carries the build time
+    /// of the test binary, so no other build's demo data or schema is reused. It ends in the
+    /// parent's process id: `sweptStaleTestVaults` removes the file once that process is gone.
+    nonisolated private static func demoVaultTemplate(key: Data, language: String) throws -> URL {
+        let day = Date().formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
+        guard let binary = Bundle(for: AppModel.self).executableURL,
+              let built = try FileManager.default.attributesOfItem(atPath: binary.path)[.modificationDate] as? Date
+        else { throw CocoaError(.fileReadUnknown) }
+        let build = Int(built.timeIntervalSince1970 * 1000)
+        let template = tempVaultURL("GiroCrab-Demo-Template-\(language)-\(day)-\(build)", unitTests: true, pid: getppid())
+        if FileManager.default.fileExists(atPath: template.path) { return template }
+        let draft = tempVaultURL("GiroCrab-Demo-Draft-\(UUID().uuidString)", unitTests: true)
+        try autoreleasepool {
+            let v = try Vault.open(path: draft.path, key: key)
+            _ = try v.seedDemoData()
+            try v.checkpoint() // closing would not report a full disk: no incomplete template
+        } // closed: everything is in the one file
+        // The first process wins and its template is never replaced: all copies have the same uuids.
+        if renamex_np(draft.path, template.path, UInt32(RENAME_EXCL)) != 0 {
+            guard errno == EEXIST else { throw CocoaError(.fileWriteUnknown) }
+            try FileManager.default.removeItem(at: draft)
+        }
+        return template
     }
 
     /// `--demo-logos`: a demo vault starts with a logo provider set.
@@ -1793,8 +1834,12 @@ public final class AppModel {
                 == URL(fileURLWithPath: prepared).resolvingSymlinksInPath() {
                 v = current
             } else {
-                v = try Vault.open(path: prepared ?? url.path, key: key)
-                if prepared == nil { _ = try v.seedDemoData() }
+                v = if let prepared {
+                    try Vault.open(path: prepared, key: key)
+                } else {
+                    try Self.openSeededDemoVault(at: url, key: key,
+                                                 language: options.simulateSystemLanguage ?? AppLanguage.coreCode)
+                }
             }
             demoIsEmptyVaultFallback = false
             resetSubscriptionState()

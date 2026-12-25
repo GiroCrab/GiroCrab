@@ -168,6 +168,7 @@ CONNECTOR_DOCS = {
     "fnz": ("FNZ Bank", "FNZ Bank"),
     "goandgrow": ("Go & Grow", "Go & Grow"),
     "kontist": ("Kontist", "Kontist"),
+    "lbs-sued": ("LBS Süd (Bausparen)", "LBS Süd"),
     "miles-and-more": ("Miles & More Kreditkarte (Deutsche Bank)", "Deutsche Bank / Miles & More"),
     "monefit": ("Monefit SmartSaver", "Monefit"),
     "quirion": ("quirion", "quirion"),

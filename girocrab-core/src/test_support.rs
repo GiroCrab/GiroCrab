@@ -9,6 +9,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::vault::Vault;
+
 pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
@@ -62,6 +64,22 @@ pub(crate) fn query_plan(
         .collect::<Result<Vec<_>, _>>()
         .unwrap()
         .join(" | ")
+}
+
+/// A fresh vault (key `[9u8; 32]`) in its own temp directory.
+pub(crate) fn open(name: &str) -> (TempDir, std::sync::Arc<Vault>) {
+    let dir = TempDir::new(name);
+    let v = Vault::open(
+        dir.join("v.db").to_string_lossy().to_string(),
+        vec![9u8; 32],
+    )
+    .unwrap();
+    (dir, v)
+}
+
+/// The ISO date `n` days before today.
+pub(crate) fn day_ago(n: i64) -> String {
+    crate::dates::iso(crate::dates::today() - crate::dates::days(n))
 }
 
 #[cfg(test)]

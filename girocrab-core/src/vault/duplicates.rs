@@ -236,7 +236,7 @@ fn pairs(
             legacy_pair_key(&bank_ext, &mm_ext),
         ];
         // Two bank rows have no fixed roles: which one is removed follows their
-        // splits, documents and loan links, which may change after "Kein Doppel".
+        // splits, documents and loan links, which may change after "Kein Duplikat".
         if kind == DuplicateKind::Bank {
             keys.push(pair_key(pair.account_id, &mm_ext, &bank_ext));
         }
@@ -440,7 +440,7 @@ impl Vault {
         )
     }
 
-    /// "Kein Doppel": the pair is no longer offered.
+    /// "Kein Duplikat": the pair is no longer offered.
     pub fn dismiss_possible_duplicate(
         &self,
         bank_booking_id: i64,

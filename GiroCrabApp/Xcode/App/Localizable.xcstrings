@@ -6091,17 +6091,6 @@
         }
       }
     },
-    "Amazon Visa: Verbraucht statt Kontostand anzeigen" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Amazon Visa: Show used credit instead of account balance"
-          }
-        }
-      }
-    },
     "Amazon hat eine unerwartete Antwort geliefert." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -7066,6 +7055,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Reset App…"
+          }
+        }
+      }
+    },
+    "App-Protokoll (neueste zuerst):" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App log (newest first):"
+          }
+        }
+      }
+    },
+    "App-Protokoll anhängen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Attach app log"
           }
         }
       }
@@ -9308,6 +9319,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Submit to Bank"
+          }
+        }
+      }
+    },
+    "Bei einzelnen Zahlungen nennt die Bank nur den Nettobetrag. Er zählt hier auch als Brutto; die Steuern fehlen." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For some payments the bank states only the net amount. It also counts as gross here; the taxes are missing."
           }
         }
       }
@@ -14977,6 +14998,17 @@
         }
       }
     },
+    "Die Protokolle werden nicht angehängt: Sie konnten nicht vollständig geladen und bereinigt werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The logs are not attached: they could not be fully loaded and sanitized."
+          }
+        }
+      }
+    },
     "Die Regel braucht eine Kategorie oder mindestens einen Tag." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14995,6 +15027,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Registration usually takes a few days. Until then, you can try GiroCrab with the demo data."
+          }
+        }
+      }
+    },
+    "Die Rendite enthält Zahlungen, von denen die Bank nur den Nettobetrag nennt." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The yield includes payments for which the bank states only the net amount."
           }
         }
       }
@@ -18342,6 +18384,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Detects IBAN, amount, recipient and purpose (⇧⌘V; ⌘V outside text fields). Drop an invoice (PDF, ZUGFeRD, GiroCode) here."
+          }
+        }
+      }
+    },
+    "Erkennt Umbuchungen an der IBAN eines eigenen Kontos. Ohne IBAN braucht es eine eindeutige Gegenbuchung auf einem eigenen Konto und eines dieser Wörter oder eine neutrale Kategorie auf einer der beiden Seiten. Kreditkartenabrechnungen (bis 7 Tage Abstand) und Buchungen von Zahlungsdiensten wie PayPal erkennt sie auch ohne diese Wörter." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recognises transfers by the IBAN of one of your own accounts. Without an IBAN it needs a single matching booking on another of your accounts and one of these words, or a neutral category on either side. It also recognises credit card settlements (up to 7 days apart) and bookings of payment services such as PayPal without these words."
           }
         }
       }
@@ -25274,7 +25327,7 @@
         }
       }
     },
-    "Kein Doppel" : {
+    "Kein Duplikat" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -26220,7 +26273,7 @@
         }
       }
     },
-    "Keine möglichen Doppel gefunden." : {
+    "Keine möglichen Duplikate gefunden." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -30226,7 +30279,7 @@
         }
       }
     },
-    "Mögliche Doppel" : {
+    "Mögliche Duplikate" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -30237,7 +30290,7 @@
         }
       }
     },
-    "Mögliche Doppel …" : {
+    "Mögliche Duplikate …" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -30998,6 +31051,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Net from 1 January to the reference day against the same days of last year"
+          }
+        }
+      }
+    },
+    "Nettobetrag" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net amount"
           }
         }
       }
@@ -34833,6 +34896,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Position yield on cost (12 mo) %@"
+          }
+        }
+      }
+    },
+    "Positionsrendite: Brutto der letzten zwölf Monate, bei einzelnen Zahlungen nur das Netto." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Position yield: gross of the last twelve months, for some payments only the net amount."
           }
         }
       }
@@ -40508,6 +40581,28 @@
         }
       }
     },
+    "Tresor-Abgleich: Schreiben des eigenen Stands nicht abgeschlossen (Zugriff verweigert)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vault sync: writing this device's snapshot not completed (access denied)"
+          }
+        }
+      }
+    },
+    "Tresor-Abgleich: Öffnen des Ordners nicht abgeschlossen (nicht gefunden oder nicht erreichbar)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vault sync: opening the folder not completed (not found or not reachable)"
+          }
+        }
+      }
+    },
     "Tresor-Schlüssel einfügen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -40735,6 +40830,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Transfer detected: transfer between your account and a payment service."
+          }
+        }
+      }
+    },
+    "Umbuchungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transfers"
           }
         }
       }
@@ -43446,6 +43552,17 @@
         }
       }
     },
+    "Welche Namen und Konten geschwärzt werden müssen, steht in deinem Tresor. Solange er nicht geöffnet ist, lässt sich das App-Protokoll nur allgemein bereinigen und wird nur auf Wunsch angehängt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your vault holds the names and accounts that must be redacted. While it is not open, the app log can only be sanitized in general and is attached only if you choose to."
+          }
+        }
+      }
+    },
     "Wellness" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -44586,6 +44703,17 @@
         }
       }
     },
+    "Zeigt den beanspruchten Kreditrahmen einschließlich Vormerkungen in der Seitenleiste, im Kontokopf, in aktuellen Summen und im heutigen Saldoverlauf. Gebuchte Salden, frühere Saldenverläufe und Auswertungen bleiben unverändert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows used credit including authorizations in the sidebar, account header, current totals and today’s balance history. Booked balances, past balance history and statistics remain unchanged."
+          }
+        }
+      }
+    },
     "Zeigt den in den Kontoeinstellungen hinterlegten Namen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -44604,17 +44732,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shows the category in every transaction row. When off, it only appears in the transaction's details. An account's menu can also hide it for that account only."
-          }
-        }
-      }
-    },
-    "Zeigt in der Seitenleiste, im Kontokopf, in aktuellen Summen und im heutigen Saldoverlauf den verbrauchten Betrag einschließlich Vormerkungen. Gebuchte Salden, frühere Saldenverläufe und Auswertungen bleiben unverändert." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Shows used Amazon Visa credit including authorizations in the sidebar, account header, current totals and today's balance history. Booked balances, past balance history and statistics remain unchanged."
           }
         }
       }
@@ -46276,6 +46393,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "no"
+          }
+        }
+      }
+    },
+    "netto" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "net"
           }
         }
       }

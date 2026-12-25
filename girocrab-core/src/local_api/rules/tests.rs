@@ -224,8 +224,10 @@ fn creating_rules_needs_its_own_switch() {
     let r = listed(&v, id).unwrap();
     assert_eq!(r["account_ids"], json!([giro]));
     assert_eq!(r["enabled"], true);
-    let last = v.list_rules().unwrap().iter().map(|r| r.priority).max();
-    assert_eq!(r["priority"], last.unwrap(), "after the user's rules");
+    // after the user's rules, only the starter rule for transfers stays behind it (#3510)
+    let rules = v.list_rules().unwrap();
+    assert_eq!(rules[rules.len() - 2].id, id);
+    assert_eq!(rules.last().unwrap().match_kind, MatchKind::CounterBooking);
 }
 
 #[test]
@@ -432,4 +434,37 @@ fn a_rule_can_add_existing_tags_only() {
     let r = listed(&v, id).unwrap();
     assert!(r["category_id"].is_null(), "a tag-only rule");
     assert_eq!(r["tags"], json!(["Dienstreise"]));
+}
+
+/// The starter rule for transfers looks at every own account, a client's rule stands before it:
+/// the count it gets back does not tell of a counter booking on an account that is not shared.
+#[test]
+fn the_count_does_not_depend_on_an_unshared_account() {
+    for counter_booking in [false, true] {
+        let (_d, v) = demo();
+        let (giro, other) = accounts(&v);
+        let add = |account: i64, cents: i64| {
+            v.db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO transactions(account_id, external_id, booking_date, amount_cents,
+                                              purpose, category_source)
+                     VALUES (?1, 'api-test-' || ?1, '2026-01-02', ?2, 'Umbuchung Probe4711', 'none')",
+                    [account, cents],
+                )
+                .unwrap();
+        };
+        add(giro, -123_45);
+        if counter_booking {
+            add(other, 123_45);
+        }
+        share(&v, &[giro], true);
+        let made = ok(
+            &v,
+            "create_rule",
+            json!({ "name": "Probe", "pattern": "Probe4711", "category_id": first_category(&v),
+                    "account_ids": [giro], "apply": "uncategorized" }),
+        );
+        assert_eq!(made["changed_transactions"], 1, "{counter_booking}");
+    }
 }

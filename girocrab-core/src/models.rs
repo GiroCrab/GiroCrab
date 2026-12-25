@@ -107,6 +107,9 @@ pub enum ConnectorKind {
     /// BW-Bank credit cards via "Kartenservice online", the card portal's JSON API
     /// (card number + PIN, unofficial; #2084).
     BwBankCard,
+    /// LBS Süd (Landesbausparkasse): building-savings contracts and loans via the web pages of
+    /// its "Online-Vertragsauskunft" (online ID + PIN, unofficial).
+    LbsSued,
     /// Bitpanda depot and fiat wallets via the official Bitpanda Public API (read-only API key).
     Bitpanda,
     /// Ethereum addresses, watch-only: ETH balance via a node's JSON-RPC
@@ -160,6 +163,7 @@ impl ConnectorKind {
             ConnectorKind::AirPlus => "airplus",
             ConnectorKind::AyvensBank => "ayvens",
             ConnectorKind::BwBankCard => "bwbank",
+            ConnectorKind::LbsSued => "lbssued",
             ConnectorKind::Bitpanda => "bitpanda",
             ConnectorKind::Ethereum => "ethereum",
         }
@@ -239,6 +243,7 @@ impl ConnectorKind {
             ConnectorKind::AirPlus,
             ConnectorKind::AyvensBank,
             ConnectorKind::BwBankCard,
+            ConnectorKind::LbsSued,
             ConnectorKind::Bitpanda,
             ConnectorKind::Ethereum,
         ]
@@ -444,6 +449,11 @@ pub struct SecurityTransaction {
     pub booking_text: String,
     /// The matching cash booking on a settlement account, when found.
     pub cash_transaction_id: Option<i64>,
+    /// The bank named only what was paid out: `value_cents` is the net amount, gross and
+    /// withheld tax are unknown.
+    #[uniffi(default = false)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub net_only: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1093,8 +1103,8 @@ pub enum MatchKind {
     Expression,
     /// Transfers between own accounts (#3510): an own IBAN, or the counter booking on another
     /// own account plus a second piece of evidence. `pattern` holds the transfer words, as
-    /// for `Keyword`. Cannot be saved yet: the starter rule brings the schema step that keeps
-    /// older builds, which would read it as `Keyword`, from merging it.
+    /// for `Keyword`. Builds before schema 81 would read it as `Keyword`; that step keeps them from
+    /// merging it.
     CounterBooking,
 }
 
