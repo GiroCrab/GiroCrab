@@ -2477,6 +2477,13 @@ QtObject {
     // MARK: - Bank catalog
     readonly property var bankCatalog: core("bank_catalog")
     function descriptor(kind) { return bankCatalog.find(d => d.kind === kind) || null }
+    /// KindAddForm.loginRequired: these connectors refuse to sign in without it
+    /// (customer number, user name, token, API key); for the others it is only a display name.
+    function loginRequired(kind) {
+        return ["Comdirect", "TradeRepublic", "Advanzia", "VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "AlteLeipziger",
+                "HanseaticBank", "Easybank", "Ibkr", "Trading212", "Kontist", "VolkswagenBank", "Uberspace", "FordMoney",
+                "OpelDirektbank", "Bhw", "Monefit", "GoAndGrow", "AyvensBank", "BwBankCard", "Ethereum", "Ffb"].indexOf(kind) >= 0
+    }
     function isMagicDemoLogin(login) { return (login || "").trim().toLowerCase() === "demo" }
     /// Settings a connector still needs (`AppModel.missingSettings(for:)`).
     function missingSettings(c) {

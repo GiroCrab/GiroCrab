@@ -82,6 +82,7 @@ Die Tabellen unten werden aus dem Konnektor-Katalog erzeugt (`scripts/sync_docs.
 | [Scalable Capital](scalable-capital-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Test gesucht [#45](https://github.com/GiroCrab/GiroCrab/issues/45) |
 | [Schwäbisch Hall (Bausparen)](schwaebisch-hall-connector.md) | Browser-Portal (inoffiziell) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht [#290](https://github.com/GiroCrab/GiroCrab/issues/290) |
 | [Sharinbox (Société Générale)](sharinbox-connector.md) | Browser-Portal (inoffiziell) | – | ✓ | ✓ | – | – | – | ✓ | 🧪 Test gesucht |
+| [Stripe](stripe-connector.md) | Offizielle API | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht |
 | [Trade Republic](trade-republic-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ⚠️ Mit Einschränkungen |
 | Trading 212 | Offizielle API | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Test gesucht [#1784](https://github.com/GiroCrab/GiroCrab/issues/1784) |
 | [Uberspace](uberspace-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
@@ -151,6 +152,7 @@ Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-
 | [Scalable Capital](scalable-capital-connector.md) | Direct API (unofficial) | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Testing wanted [#45](https://github.com/GiroCrab/GiroCrab/issues/45) |
 | [Schwäbisch Hall (Bausparen)](schwaebisch-hall-connector.md) | Browser portal (unofficial) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted [#290](https://github.com/GiroCrab/GiroCrab/issues/290) |
 | [Sharinbox (Société Générale)](sharinbox-connector.md) | Browser portal (unofficial) | – | ✓ | ✓ | – | – | – | ✓ | 🧪 Testing wanted |
+| [Stripe](stripe-connector.md) | Official API | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted |
 | [Trade Republic](trade-republic-connector.md) | Direct API (unofficial) | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ⚠️ Limited |
 | Trading 212 | Official API | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Testing wanted [#1784](https://github.com/GiroCrab/GiroCrab/issues/1784) |
 | [Uberspace](uberspace-connector.md) | Direct API (unofficial) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
