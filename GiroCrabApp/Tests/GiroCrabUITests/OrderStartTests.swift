@@ -366,6 +366,51 @@ final class OrderStartTests: XCTestCase {
         XCTAssertFalse(model.transferBusy)
     }
 
+    /// So does a new standing order form that takes the place of the one the click was made in.
+    func testANewStandingOrderFormEndsAWaitingClick() async throws {
+        model.newStandingOrder()
+        XCTAssertTrue(model.showStandingSheet)
+        model.startStandingOrder()
+        XCTAssertNotNil(model.waitingOrderStart)
+        model.newStandingOrder()
+        XCTAssertNil(model.waitingOrderStart)
+        XCTAssertFalse(model.transferBusy)
+    }
+
+    /// A sheet's flag set to the value it has changes nothing for the click made in that sheet: an
+    /// earlier order reports back late and "reopens" a sheet that is open. Closing it still ends the click.
+    func testASheetFlagSetToTheValueItHasKeepsAWaitingClick() async throws {
+        let flags: [ReferenceWritableKeyPath<AppModel, Bool>] =
+            [\.showTransferSheet, \.showBatchSheet, \.showStandingSheet, \.showCollectionSheet]
+        for flag in flags {
+            model[keyPath: flag] = true
+            model.startTransfer()
+            model[keyPath: flag] = true
+            XCTAssertNotNil(model.waitingOrderStart, "open already: the click still waits")
+            XCTAssertTrue(model.transferBusy)
+            model[keyPath: flag] = false
+            XCTAssertNil(model.waitingOrderStart, "closed: the click is over")
+            XCTAssertFalse(model.transferBusy)
+        }
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        try await releaseDownload()
+        XCTAssertTrue(sessions.isEmpty)
+    }
+
+    /// The start of an earlier order fails late, while a new click waits in the open form: its error
+    /// handler (`finishTransfer`) shows the form, which is open. The click that waits is not that
+    /// order's to end: its own order goes out, once.
+    func testTheLateErrorOfAnEarlierOrderDoesNotEndAWaitingClick() async throws {
+        model.showTransferSheet = true
+        model.startTransfer()
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        model.finishTransfer(error: URLError(.timedOut))
+        XCTAssertNotNil(model.waitingOrderStart)
+        try await releaseDownload()
+        XCTAssertEqual(sessions.count, 1, "the order of the click that waited")
+        XCTAssertEqual(model.activeTransferComparison, TanComparison(iban: "DE89370400440532013000", amountCents: 1_234))
+    }
+
     /// The built files are what "Bei der Bank einreichen" approved: replaced (a new due date), the click is over.
     func testReplacingTheBuiltFilesEndsAWaitingCollection() async throws {
         let due = try await prepareCollection()

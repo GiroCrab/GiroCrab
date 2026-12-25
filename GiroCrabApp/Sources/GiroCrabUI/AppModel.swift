@@ -827,7 +827,7 @@ public final class AppModel {
     var creditorID = ""
     var suggestedCreditorID = ""
     var collectionLines: [CollectionLine] = []
-    var showCollectionSheet = false { didSet { cancelOrderStart() } }
+    var showCollectionSheet = false { didSet { if showCollectionSheet != oldValue { cancelOrderStart() } } }
     /// Returned collections (Rücklastschriften) not yet marked as seen, and the bookings of the selected mandate (#143).
     var openMandateReturns: [MandateBooking] = []
     var mandateBookings: [MandateBooking] = []
@@ -1075,18 +1075,26 @@ public final class AppModel {
     /// starts: the TAN card never follows later edits of `transferDraft`. Nil for batch, standing order, debit.
     var activeTransferComparison: TanComparison?
     // A transfer link waits while a form is open, also on its result step (`pendingPaymentLink`).
-    // Every assignment to one of the four order sheets' flags (this one, batch, standing order, collection)
-    // ends a click that still waits for the policy check (`cancelOrderStart`): the sheet it was made in
-    // closed, or a new form took its place.
-    var showTransferSheet = false { didSet { cancelOrderStart(); if !showTransferSheet { resumePaymentLink() } } }
+    // One of the four order sheets (this one, batch, standing order, collection) opening or closing ends a
+    // click that still waits for the policy check (`cancelOrderStart`): the sheet it was made in is gone.
+    // A flag set to the value it has ends nothing: an earlier order that reports back late "reopens" a
+    // sheet that is open, and the click waiting in it is not that order's to end. A new form in an open
+    // sheet ends the click itself (`presentTransfer`, `openStandingSheet`).
+    var showTransferSheet = false {
+        didSet { if showTransferSheet != oldValue { cancelOrderStart() }; if !showTransferSheet { resumePaymentLink() } }
+    }
     /// Batch transfer (#240): sheet, the rows being edited, and whether the running session is one.
-    var showBatchSheet = false { didSet { cancelOrderStart(); if !showBatchSheet { resumePaymentLink() } } }
+    var showBatchSheet = false {
+        didSet { if showBatchSheet != oldValue { cancelOrderStart() }; if !showBatchSheet { resumePaymentLink() } }
+    }
     var batchDraft = BatchDraft()
     var activeTransferIsBatch = false
     /// The rows the running batch order carries (those of the click): only they leave the draft once it is sent.
     @ObservationIgnored var activeBatchRows = Set<BatchRow.ID>()
     /// Standing orders (#496): sheet, the order being edited, the bank's orders, and whether the running session is one.
-    var showStandingSheet = false { didSet { cancelOrderStart(); if !showStandingSheet { resumePaymentLink() } } }
+    var showStandingSheet = false {
+        didSet { if showStandingSheet != oldValue { cancelOrderStart() }; if !showStandingSheet { resumePaymentLink() } }
+    }
     var standingDraft = StandingDraft()
     /// Changes whenever the sheet opens or closes: a result that arrives later (invoice import) checks it.
     var standingDraftToken = UUID()

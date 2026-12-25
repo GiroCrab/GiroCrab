@@ -118,6 +118,7 @@ extension AppModel {
     /// Pre-selects the sidebar account if it is offered in the form, else the first one.
     func presentTransfer() {
         guard canTransfer else { return }
+        cancelOrderStart()  // a new form, also in the sheet that is open: a click on the form before is over
         let offered = transferFormAccounts
         var selected: Int64?
         if case .account(let id) = sidebarSelection, offered.contains(where: { $0.id == id }) { selected = id }
@@ -260,7 +261,8 @@ extension AppModel {
     /// - its start takes a value copy of the draft at the click and gives only that to `startOrder`;
     /// - a draft that can change without the form (`BatchDraft`: a class; undo, a file read late) refuses
     ///   changes while the click waits, and a sent order takes only what it carried out of the draft;
-    /// - the sheet's flag in `AppModel` calls `cancelOrderStart()` in its `didSet`;
+    /// - the sheet's flag in `AppModel` calls `cancelOrderStart()` in its `didSet` when its value changed,
+    ///   and whatever puts a new form into the sheet calls it too (the sheet may be open already);
     /// - Back and every button that leaves the approving step call `cancelOrderStart()`;
     /// - the approve button and the PIN field (anything the order reads) are `.disabled(model.transferBusy)`;
     /// - the sheet is presented with `.interactiveDismissDisabled(model.transferBusy)`;
@@ -283,9 +285,10 @@ extension AppModel {
 
     /// Ends a click that still waits in `startOrder`; its order (with the PIN it holds) is dropped at once.
     /// Called by whatever takes away what the click approved: Cancel and Back of the order sheets, any of
-    /// these sheets opening or closing (`showTransferSheet` …, so also a new form and the lock), the built
-    /// debit files being replaced, and every assignment to `vault` (switched, restored, closed: the click
-    /// does not count in another vault, whose account ids may be the same).
+    /// these sheets opening or closing (`showTransferSheet` …, so also the lock; not a flag set to the value
+    /// it has), a new form (`presentTransfer`, `openStandingSheet`), the built debit files being replaced,
+    /// and every assignment to `vault` (switched, restored, closed: the click does not count in another
+    /// vault, whose account ids may be the same).
     /// Does nothing when no click waits; a running order is not touched.
     func cancelOrderStart() {
         guard waitingOrderStart != nil else { return }
