@@ -61,8 +61,10 @@ Die ID in Logs ausgeben (`set -x`, `echo`) ist tabu. `fints-registrierung.sh sca
 
 ### Windows
 
-`windows-package` (Release) und der Windows-Job der Nightly-Builds reichen dasselbe Secret an
-`cargo build` von `GiroCrabWindows` weiter. Forks bauen ohne ID.
+`windows-package` (`release.yml`, Secret `GIROCRAB_FINTS_PRODUCT_ID`) und der Windows-Job der
+Nightly-Builds (`nightly.yml`, Secret `FINTS_PRODUCT_ID`) übergeben die ID als Umgebungsvariable
+`GIROCRAB_FINTS_PRODUCT_ID` an `cargo build` von `GiroCrabWindows`. Forks bauen ohne ID. Anders als
+bei Linux gibt es noch keine Prüfung: Fehlt das Secret, entsteht das Paket ohne eingebettete ID.
 
 ## Entwickler und Forks
 
