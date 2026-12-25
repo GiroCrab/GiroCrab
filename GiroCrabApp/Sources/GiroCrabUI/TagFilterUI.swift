@@ -96,7 +96,7 @@ struct TagFilterPopover: View {
             Divider()
             row(checked: model.tagFilter.untagged, total: totals?[nil]) {
                 Image(systemName: "tag.slash").imageScale(.small).foregroundStyle(Theme.secondary)
-                    .frame(width: 16 * textScale)
+                    .frame(minWidth: 16 * textScale)
                 Text("Ohne Tag").appFont(.body)
             } toggle: {
                 model.toggleUntaggedFilter()
@@ -131,7 +131,7 @@ struct TagFilterPopover: View {
                         .fill(tag.colorHex.isEmpty ? Theme.secondary : Color(hex: tag.colorHex))
                         .frame(width: 8, height: 8)
                         .frame(width: 16 * textScale)
-                    Text(tag.name).appFont(.body).lineLimit(1).truncationMode(.tail).sensitive(.tagNames)
+                    Text(tag.name).appFont(.body).lineLimit(stacksFigures ? nil : 1).truncationMode(.tail).sensitive(.tagNames)
                 } toggle: {
                     model.toggleTagFilter(tag.id)
                 }
@@ -171,6 +171,7 @@ struct TagFilterPopover: View {
             #if os(macOS)
             .padding(.vertical, 3)
             #else
+            .padding(.vertical, stacksFigures ? 6 : 0)
             .frame(minHeight: 44) // touch target
             #endif
             .contentShape(Rectangle())
@@ -185,20 +186,32 @@ struct TagFilterPopover: View {
             ProgressView().controlSize(.mini)
         } else {
             let count = total?.bookingCount ?? 0
-            HStack(spacing: 10) {
-                Text(count, format: .number)
-                    .appFont(.callout, monospacedDigit: true)
-                    .foregroundStyle(count == 0 ? Theme.tertiary : Theme.secondary)
+            let number = Text(count, format: .number)
+                .appFont(.callout, monospacedDigit: true)
+                .foregroundStyle(count == 0 ? Theme.tertiary : Theme.secondary)
+            let sum = Text(total.map { Money.format($0.sumCents) } ?? "–")
+                .appFont(.callout, monospacedDigit: true)
+                .foregroundStyle(count == 0 ? Theme.tertiary : Theme.text)
+            if stacksFigures {
+                // a long sum gets its own line; one wider than the sheet shrinks to fit, a number never wraps
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        number
+                        sum.sensitive(.amounts)
+                    }
                     .fixedSize()
-                Text(total.map { Money.format($0.sumCents) } ?? "–")
-                    .appFont(.callout, monospacedDigit: true)
-                    .foregroundStyle(count == 0 ? Theme.tertiary : Theme.text)
-                    .frame(minWidth: 90 * textScale, alignment: .trailing)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5) // largest text: a long sum shrinks instead of leaving the sheet
-                    .sensitive(.amounts)
+                    VStack(alignment: .leading, spacing: 2) {
+                        number
+                        sum.lineLimit(1).minimumScaleFactor(0.6).sensitive(.amounts)
+                    }
+                }
+            } else {
+                HStack(spacing: 10) {
+                    number
+                    sum.frame(minWidth: 90 * textScale, alignment: .trailing).sensitive(.amounts)
+                }
+                .fixedSize()
             }
-            .fixedSize(horizontal: !stacksFigures, vertical: true)
         }
     }
 }
