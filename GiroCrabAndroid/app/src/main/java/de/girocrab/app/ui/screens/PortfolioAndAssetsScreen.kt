@@ -133,12 +133,11 @@ private fun DepotTab(
     // 4.7a: beim Öffnen eines Depot-Kontos die Daten zusammenhängend aus dem eigenen Tresor lesen.
     // Der Scope-Wechsel hat den Read schon angestoßen; dann ist hier nichts mehr zu tun.
     // `depotEpoch` steigt bei jedem neuen Tresor-Snapshot (Write/Abruf), weil der Kern dann
-    // Bestand, KPIs und Verlauf geändert haben kann; der Konto-Abgleich bleibt für andere
-    // Zustandsänderungen (z. B. Datenschutzmodus) als Wächter erhalten.
+    // Bestand, KPIs und Verlauf geändert haben kann. Der Effekt lädt bei jeder Änderung des
+    // ausgewählten Depots, des Tresorzustands oder des Epochs neu — auch wenn dieselbe Account-ID
+    // weiterhin ausgewählt ist.
     LaunchedEffect(selectedDepot?.id, state.vaultState, state.depotEpoch) {
-        if (selectedDepot != null && state.vaultState == VaultState.Own &&
-            state.depotRead?.accountId != selectedDepot.id.toLongOrNull()
-        ) {
+        if (selectedDepot != null && state.vaultState == VaultState.Own) {
             onLoadDepot(selectedDepot.id)
         }
     }

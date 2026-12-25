@@ -373,7 +373,7 @@ object DepotMetrics {
         for (h in holdings) {
             val g = HoldingFigures.gain(h) ?: continue
             f = f.copy(
-                amountCents = f.amountCents + g.cents,
+                amountCents = f.amountCents + if (g.costCents > 0L) g.cents else 0L,
                 baseCents = f.baseCents + maxOf(g.costCents, 0L),
                 covered = f.covered + 1,
                 calculated = f.calculated + if (g.reported) 0 else 1,
@@ -462,7 +462,7 @@ data class SecurityActivityTotals(
             var r = SecurityActivityTotals()
             for (t in transactions) {
                 if (!DepotActivities.inPeriod(t.bookingDate, from, to)) continue
-                if (t.currency != currency) {
+                if (t.currency.ifBlank { currency } != currency) {
                     r = r.copy(otherCurrencyCount = r.otherCurrencyCount + 1)
                     continue
                 }
@@ -473,10 +473,10 @@ data class SecurityActivityTotals(
                         distributionCount = r.distributionCount + 1,
                     )
                     SecurityDirection.Fee -> r = r.copy(
-                        feesCents = r.feesCents + if (t.valueCents != 0L) abs(t.valueCents) else t.feesCents,
+                        feesCents = r.feesCents + abs(if (t.valueCents != 0L) t.valueCents else t.feesCents),
                     )
                     SecurityDirection.Tax -> r = r.copy(
-                        taxesCents = r.taxesCents + if (t.valueCents != 0L) abs(t.valueCents) else t.taxesCents,
+                        taxesCents = r.taxesCents + abs(if (t.valueCents != 0L) t.valueCents else t.taxesCents),
                     )
                     SecurityDirection.Buy, SecurityDirection.Sell,
                     SecurityDirection.TaxRefund, SecurityDirection.Other -> Unit
@@ -764,7 +764,7 @@ fun depotPlanWindow(transactions: List<SecurityTransaction>, today: YearMonth): 
 
 fun depotMoney(cents: Long, currency: String = "EUR"): String {
     val nf = NumberFormat.getCurrencyInstance(Locale.GERMANY)
-    runCatching { nf.currency = Currency.getInstance(currency.ifBlank { "EUR" }) }
+    runCatching { nf.currency = Currency.getInstance(currency.trim().uppercase().ifEmpty { "EUR" }) }
     return nf.format(cents / 100.0)
 }
 

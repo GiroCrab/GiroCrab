@@ -256,4 +256,35 @@ class DepotMetricsTest {
             PositionCoverage("p", "P", "EUR", false, true, false, "2026-11-02", "2026-12-01", 22, false),
         ))
     }
+
+    @Test
+    fun unrealizedIgnoresGainsWithoutAPositiveCostBasis() {
+        val h = holding(value = 0L, reportedGain = 5_000L)
+        assertEquals(-5_000L, HoldingFigures.gain(h)!!.costCents)
+        val f = DepotMetrics.unrealized(listOf(h))!!
+        assertEquals(0L, f.amountCents)
+        assertEquals(0L, f.baseCents)
+        assertEquals(1, f.covered)
+    }
+
+    @Test
+    fun activityTotalsTreatBlankCurrencyAsTheAccountsCurrencyAndAbsoluteFeeTaxValues() {
+        val fee = SecurityTransaction(
+            bookingDate = "2026-12-01",
+            currency = "",
+            direction = SecurityDirection.Fee,
+            valueCents = -250L,
+        )
+        val tax = SecurityTransaction(
+            bookingDate = "2026-12-02",
+            direction = SecurityDirection.Tax,
+            valueCents = -120L,
+        )
+        val r = SecurityActivityTotals.make(listOf(fee, tax), "EUR")
+        assertEquals(2, r.count)
+        assertEquals(0, r.otherCurrencyCount)
+        assertEquals(250L, r.feesCents)
+        assertEquals(120L, r.taxesCents)
+        assertEquals(depotMoney(1_000L, "USD"), depotMoney(1_000L, " usd "))
+    }
 }

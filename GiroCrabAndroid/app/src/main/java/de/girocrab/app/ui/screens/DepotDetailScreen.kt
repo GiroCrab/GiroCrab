@@ -313,7 +313,7 @@ private fun DepotHoldingRow(
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    h.displayName,
+                    if (masked) DEPOT_MASK else h.displayName,
                     Modifier.weight(1f),
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
@@ -327,7 +327,11 @@ private fun DepotHoldingRow(
             }
             val ids = listOf(h.isin, h.wkn).filter { it.isNotBlank() }.joinToString(" · ")
             if (ids.isNotEmpty()) {
-                Text(ids, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    if (masked) DEPOT_MASK else ids,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             Text(
                 "${if (masked) DEPOT_MASK else qty(h.quantity)} Stk. · " +
@@ -381,13 +385,13 @@ private fun SoldPositionRow(
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    p.name.ifEmpty { p.position },
+                    if (masked) DEPOT_MASK else p.name.ifEmpty { p.position },
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "$whenText · Verlauf ${p.firstDate} – ${p.lastDate}",
+                    if (masked) DEPOT_MASK else "$whenText · Verlauf ${p.firstDate} – ${p.lastDate}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -511,6 +515,7 @@ private fun HistoryTab(read: DepotReadState, account: Account, masked: Boolean) 
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
+                    val valued = DepotValueHistory.valued(points)
                     DepotValueChart(points, Modifier.fillMaxWidth().height(180.dp))
                     coverageNote?.let {
                         Text(
@@ -519,14 +524,16 @@ private fun HistoryTab(read: DepotReadState, account: Account, masked: Boolean) 
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
-                    val first = points.first()
-                    val last = points.last()
-                    Text(
-                        "Erster Wert ${first.date}: ${if (masked) DEPOT_MASK else depotMoney(first.valueCents, currency)} · " +
-                            "Letzter Wert ${last.date}: ${if (masked) DEPOT_MASK else depotMoney(last.valueCents, currency)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (valued.isNotEmpty()) {
+                        val first = valued.first()
+                        val last = valued.last()
+                        Text(
+                            "Erster Wert ${if (masked) DEPOT_MASK else first.date}: ${if (masked) DEPOT_MASK else depotMoney(first.valueCents, currency)} · " +
+                                "Letzter Wert ${if (masked) DEPOT_MASK else last.date}: ${if (masked) DEPOT_MASK else depotMoney(last.valueCents, currency)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 Text(
                     DepotValueHistory.FOOTNOTE,
@@ -691,9 +698,11 @@ private fun DepotValueChart(points: List<DepotValuePoint>, modifier: Modifier = 
         val segments = DepotValueHistory.drawnSegments(points)
         val all = segments.flatMap { it.points }
         val dates = all.map { it.date }.sorted()
-        val epochByDate = dates.associateWith { LocalDate.parse(it).toEpochDay() }
-        val d0 = dates.firstOrNull()?.let { epochByDate.getValue(it) } ?: 0L
-        val d1 = dates.lastOrNull()?.let { epochByDate.getValue(it) } ?: d0
+        val epochByDate = dates.mapNotNull { date ->
+            runCatching { date to LocalDate.parse(date).toEpochDay() }.getOrNull()
+        }.toMap()
+        val d0 = epochByDate.values.firstOrNull() ?: 0L
+        val d1 = epochByDate.values.lastOrNull() ?: d0
         DepotChartData(
             segments = segments,
             points = all,
@@ -860,7 +869,7 @@ private fun PositionHistoryDialog(state: PositionHistoryState, masked: Boolean, 
     val currency = state.currency.ifBlank { "EUR" }
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text(state.name.ifBlank { state.position }, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        title = { Text(if (masked) DEPOT_MASK else state.name.ifBlank { state.position }, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
@@ -869,7 +878,7 @@ private fun PositionHistoryDialog(state: PositionHistoryState, masked: Boolean, 
                 when {
                     state.loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     state.error != null -> Text(
-                        state.error,
+                        if (masked) DEPOT_MASK else state.error,
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -882,12 +891,12 @@ private fun PositionHistoryDialog(state: PositionHistoryState, masked: Boolean, 
                         val first = state.points.first()
                         val last = state.points.last()
                         Text(
-                            "Verlauf ab ${first.date}",
+                            if (masked) DEPOT_MASK else "Verlauf ab ${first.date}",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         if (last.valueCents == 0L) {
                             Text(
-                                "Nicht mehr im Depot seit ${last.date}",
+                                if (masked) DEPOT_MASK else "Nicht mehr im Depot seit ${last.date}",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         } else {

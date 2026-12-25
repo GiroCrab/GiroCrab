@@ -284,4 +284,22 @@ class DepotUiTest {
         compose.onNodeWithText("Fertig").performClick()
         assertEquals(1, closed)
     }
+
+    @Test
+    fun privacyModeMasksNamesIdentifiersAndDates() {
+        val state = AppUiState(
+            vaultState = VaultState.Own,
+            data = VaultSnapshot(accounts = listOf(account())),
+            scope = Scope.OneAccount("7"),
+            privacyMode = true,
+            depotRead = read(),
+        )
+        render(state)
+
+        compose.waitForIdle()
+        compose.onNodeWithText("•••••").assertExists()
+        compose.onNodeWithText("Muster ETF").assertDoesNotExist()
+        compose.onNodeWithText("DE0000000001").assertDoesNotExist()
+        compose.onNodeWithText("2026-12-01").assertDoesNotExist()
+    }
 }
