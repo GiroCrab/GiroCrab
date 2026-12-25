@@ -358,3 +358,64 @@ fn an_added_saveback_credit_is_new() {
     assert_eq!(summary.transactions_imported, 2);
     assert_eq!(f.cat("tr:saveback-credit:sb-1"), Some(f.groceries));
 }
+
+/// A card portal names the card of a stored booking only later (#243).
+#[test]
+fn a_card_named_later_counts_as_new() {
+    let f = fx();
+    let kind = ConnectorKind::AmericanExpress;
+    let conn =
+        f.v.add_bank_connection(kind, String::new(), "login".into())
+            .unwrap();
+    f.rule(
+        RuleField::BookingText,
+        MatchKind::Keyword,
+        "Erika",
+        f.groceries,
+        &[],
+    );
+    let mut shop = booking("card", "shop", 1, -10_00, "Musterladen");
+    shop.booking_text = "Kartenumsatz".into();
+    f.fetch_as(kind, conn, vec![account("card", "")], &[&shop]);
+    assert_eq!(f.cat("shop"), None);
+    shop.booking_text = "Kartenumsatz · Erika Mustermann".into();
+    f.fetch_as(kind, conn, vec![account("card", "")], &[&shop]);
+    assert_eq!(f.cat("shop"), Some(f.groceries));
+}
+
+/// The repair of old tax duplicates also reaches bookings the fetch no longer lists.
+#[test]
+fn an_imported_tax_row_that_replaces_its_copy_is_looked_at_again() {
+    let f = fx();
+    let kind = ConnectorKind::FordMoney;
+    let conn =
+        f.v.add_bank_connection(kind, String::new(), "login".into())
+            .unwrap();
+    f.rule(
+        RuleField::Any,
+        MatchKind::Keyword,
+        "Kap.ertr|Kapitalertrag",
+        f.groceries,
+        &[],
+    );
+    let mut tax = booking("savings", "tax", 1, -10_00, "");
+    tax.purpose = "Kap.ertr.st1".into();
+    f.fetch_as(kind, conn, vec![account("savings", "")], &[&tax]);
+    assert_eq!(f.cat("tax"), Some(f.groceries));
+    f.v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, import_fp, booking_date, value_date,
+                     amount_cents, currency, purpose)
+             SELECT account_id, 'mm-1', 'fp', booking_date, value_date, amount_cents, currency,
+                    'Kapitalertragsteuer'
+               FROM transactions WHERE external_id = 'tax'",
+            [],
+        )
+        .unwrap();
+    let imported = f.id("mm-1");
+
+    f.fetch_as(kind, conn, vec![account("savings", "")], &[]);
+    assert_eq!(f.id("tax"), imported, "the imported row stays");
+    assert_eq!(f.cat("tax"), Some(f.groceries));
+}
