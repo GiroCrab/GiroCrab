@@ -6,6 +6,21 @@ import GiroCrabCore
 /// must not keep the last form's add action, and connectors that sign in with
 /// the login name ask for it.
 final class AddBankWaySwitchTests: XCTestCase {
+    /// The remembered search follows the live list itself, not its length: a second list
+    /// of the same length must not be answered with the first one's hits.
+    func testTheRememberedSearchFollowsTheLiveListNotItsLength() {
+        func bank(_ name: String) -> Psd2Bank {
+            Psd2Bank(name: name, country: "AT", aspsp: name, connector: nil, live: true, tested: "")
+        }
+        let memo = AddBankSheet.SearchMemo()
+        let first = memo.results(query: "zzqa", live: [bank("Zzqa Erste Testbank")])
+        XCTAssertEqual(first.map(\.name), ["Zzqa Erste Testbank"])
+        let second = memo.results(query: "zzqa", live: [bank("Zzqa Zweite Testbank")])
+        XCTAssertEqual(second.map(\.name), ["Zzqa Zweite Testbank"], "another list of the same length is searched anew")
+        // the same list and text again: the remembered answer
+        XCTAssertEqual(memo.results(query: "zzqa", live: [bank("Zzqa Zweite Testbank")]).map(\.name), ["Zzqa Zweite Testbank"])
+    }
+
     func testResetDropsTheLastFormsAction() {
         let submit = AddBankSubmit()
         var added = ""
