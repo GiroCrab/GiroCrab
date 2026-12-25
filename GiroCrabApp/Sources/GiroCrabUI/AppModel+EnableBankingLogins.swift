@@ -142,10 +142,7 @@ extension AppModel {
         let store = enableBankingLoginStore
         let gate = enableBankingUploadGate
         await Task.detached(priority: .utility) {
-            guard let stored = store.loadAppEntries(), !stored.isEmpty, let storeLogins = store.loadLogins() else { return }
-            for id in EnableBankingLoginSync.unusedApps(stored: stored, storeLogins: storeLogins, here: here, now: Date()) {
-                guard (try? gate.run { try store.deleteApp(id: id) }) == true else { return }
-            }
+            EnableBankingLoginSync.removeUnusedApps(from: store, gate: gate, here: here, now: Date())
         }.value
     }
 
@@ -155,8 +152,13 @@ extension AppModel {
         guard sharesEnableBankingLogins, !syncKey.isEmpty else { return }
         let store = enableBankingLoginStore
         let gate = enableBankingUploadGate
-        Task.detached(priority: .utility) {
-            _ = try? gate.run { try store.deleteLogin(syncKey: syncKey) }
+        // after a sync that may still be uploading this login: it would bring it back
+        let previous = enableBankingLoginTask
+        enableBankingLoginTask = Task {
+            await previous?.value
+            await Task.detached(priority: .utility) {
+                _ = try? gate.run { try store.deleteLogin(syncKey: syncKey) }
+            }.value
         }
     }
 

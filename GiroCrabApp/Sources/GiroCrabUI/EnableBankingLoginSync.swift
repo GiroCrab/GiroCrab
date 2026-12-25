@@ -248,6 +248,19 @@ enum EnableBankingLoginSync {
         }.keys.sorted()
     }
 
+    /// Deletes the unused applications. What goes here goes on every device, so the store
+    /// is read again right before each one: another device may have written it meanwhile.
+    static func removeUnusedApps(from store: any EnableBankingLoginStore, gate: EnableBankingUploadGate, here: Set<String>, now: Date) {
+        func unused() -> [String] {
+            guard let stored = store.loadAppEntries(), !stored.isEmpty, let logins = store.loadLogins() else { return [] }
+            return unusedApps(stored: stored, storeLogins: logins, here: here, now: now)
+        }
+        for id in unused() {
+            let open = try? gate.run { if unused().contains(id) { try store.deleteApp(id: id) } }
+            guard open == true else { return }
+        }
+    }
+
     static func shortID(_ id: String) -> String {
         let id = id.trimmingCharacters(in: .whitespacesAndNewlines)
         return id.count > 8 ? String(id.prefix(8)) + "…" : id
