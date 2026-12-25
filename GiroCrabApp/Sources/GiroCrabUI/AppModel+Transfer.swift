@@ -205,8 +205,9 @@ extension AppModel {
     /// someone else, so it leaves Umbuchung first (#881); the form would otherwise
     /// show an own account while the order goes to this IBAN. A savings account
     /// may only book to own accounts: from there only amount and purpose are taken.
-    /// False when the form was left as it is (a running order, a waiting click): the caller
-    /// then does not say that fields were filled.
+    /// False when the form was left as it is (a running order, a waiting click, a payment with
+    /// nothing applicable to a savings account, or `onlyEmpty` with all fields already filled):
+    /// the caller then does not say that fields were filled.
     @discardableResult
     func fillTransferDraft(_ p: ParsedPayment, onlyEmpty: Bool = false) -> Bool {
         // a running order keeps its form: the TAN card shows the sent values anyway, and a late
@@ -215,17 +216,19 @@ extension AppModel {
         guard activeTransfer == nil, waitingOrderStart == nil else { return false }
         let savings = allAccounts.first { $0.id == transferDraft.accountID }?.kind == .savings
         if savings {
+            var applied = false
             if let amount = p.amountText, !onlyEmpty || transferDraft.amountText.isEmpty {
                 transferDraft.amountText = amount
+                applied = true
             }
             if let purpose = p.purpose, !onlyEmpty || transferDraft.purpose.isEmpty {
                 transferDraft.purpose = String(purpose.prefix(140))
+                applied = true
             }
-            return true
+            return applied
         }
         transferDraft.ownTransfer = false
-        p.apply(to: &transferDraft, onlyEmpty: onlyEmpty)
-        return true
+        return p.apply(to: &transferDraft, onlyEmpty: onlyEmpty)
     }
 
     /// One per IBAN, newest first, hidden ones left out. Synchronous on purpose (every
