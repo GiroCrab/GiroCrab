@@ -250,17 +250,21 @@ extension AppModel {
     }
 
     /// Start of an order: the click waits here for the banking policy, busy and one at a time. `action`
-    /// must hold copies of what was approved, never the model's drafts.
+    /// must hold copies of what was approved, never the model's drafts. `approving` reads what else may change
+    /// under the click: a change of it ends the click.
     /// The view of an order sheet owes this, which no test sees:
     /// - Back and whatever else leaves the approving step call `cancelOrderStart()`;
     /// - approve button and PIN field are `.disabled(model.transferBusy)`, the sheet `.interactiveDismissDisabled`;
     /// - it shows `OrderStartWaitingLine` while `orderStartWaiting`;
     /// - its flag is in the condition of the overlay in `RootView`.
-    func startOrder(_ action: @escaping @MainActor () -> Void) {
+    func startOrder(approving shown: () -> Void = {}, _ action: @escaping @MainActor () -> Void) {
         guard waitingOrderStart == nil, activeTransfer == nil else { return }
         let id = UUID()
         waitingOrderStart = (id, action)
         transferBusy = true
+        withObservationTracking(shown) { [weak self] in
+            MainActor.assumeIsolated { if self?.waitingOrderStart?.id == id { self?.cancelOrderStart() } }
+        }
         withFreshBankingPolicy { [self] in
             // Cancelled meanwhile: nothing to start, and a later click is not this one's to end.
             guard let click = waitingOrderStart, click.id == id else { return }

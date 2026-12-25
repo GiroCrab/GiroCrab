@@ -1166,9 +1166,7 @@ public final class AppModel {
     /// Bumped by every toggle of `netRefundsInStats`: only the newest write publishes its result.
     var netRefundsWriteGeneration = 0
     var transferBusy = false
-    @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)? {
-        didSet { batchDraft.frozen = waitingOrderStart != nil }
-    }
+    @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     var syncQueue: [BankConnection] = []
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.

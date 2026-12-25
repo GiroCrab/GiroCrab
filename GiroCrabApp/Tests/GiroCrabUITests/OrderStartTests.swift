@@ -107,9 +107,23 @@ final class OrderStartTests: XCTestCase {
         return row
     }
 
-    /// Lets the main queue run what is queued on it, as between two key presses.
-    private func mainQueueTurn() async {
-        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    private func undoManager() -> UndoManager {
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        return undo
+    }
+
+    private func remove(_ row: BatchRow, _ undo: UndoManager) {
+        undo.beginUndoGrouping()
+        model.batchDraft.remove([row.id], undo: undo)
+        undo.endUndoGrouping()
+    }
+
+    /// The batch sheet with three payments (60, 40 and 20 €) and one booking for each.
+    private func prepareBatch() throws {
+        model.batchDraft.accountID = try XCTUnwrap(model.batchAccounts.first).id
+        model.batchDraft.rows = [batchRow("60,00", 1), batchRow("40,00", 2), batchRow("20,00", 3)]
+        model.batchDraft.singleBookings = true
     }
 
     /// A payment list with one row, as dropped on the batch sheet.
@@ -119,6 +133,19 @@ final class OrderStartTests: XCTestCase {
             .write(to: url, atomically: true, encoding: .utf8)
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         return url
+    }
+
+    private func standingDraft() throws -> StandingDraft {
+        var draft = StandingDraft()
+        draft.accountID = try XCTUnwrap(model.standingOrderAccounts.first).id
+        draft.name = "Erika Beispiel"; draft.iban = "DE89370400440532013000"; draft.amountText = "45,00"; draft.purpose = purpose
+        draft.execDay = Calendar.current.component(.day, from: draft.firstDate)
+        XCTAssertTrue(draft.isValid)
+        return draft
+    }
+
+    private var unlimited: StandingOrderLimits {
+        StandingOrderLimits(minDaysAhead: 0, maxDaysAhead: 0, months: [], weeks: [], daysOfMonth: [], weekdays: [])
     }
 
     /// The collection sheet with its files built, ready for "Bei der Bank einreichen".
@@ -262,44 +289,28 @@ final class OrderStartTests: XCTestCase {
 
     // MARK: the other three kinds
 
-    /// The batch draft is a class: the order is built from its values at the click (rows, account, one
-    /// booking each or one for the sum, today or a date), not from what an undone row removal, a CSV
-    /// dropped late or a new draft made of them during the wait.
+    /// The batch draft is a class: two clicks are one order, built from the draft's values at the click (rows,
+    /// account, a booking per payment, today).
     func testABatchCarriesTheValuesOfTheClick() async throws {
-        let accounts = model.batchAccounts
-        let account = try XCTUnwrap(accounts.first).id
-        model.batchDraft.accountID = account
-        model.batchDraft.rows = [batchRow("60,00", 1), batchRow("40,00", 2)]
-        model.batchDraft.singleBookings = true
-        model.batchDraft.scheduled = false
+        try prepareBatch()
+        let account = model.batchDraft.accountID
         model.startBatch()
         try await waitUntil("the policy download") { fetcher.calls == 1 }
         XCTAssertTrue(model.transferBusy)
         model.startBatch()
-        // the draft of the click changes in place …
-        model.batchDraft.rows[0].amountText = "999,99"
-        model.batchDraft.rows.append(batchRow("555,55", 3))
-        // … and another draft takes its place: one booking for the sum, at a date, no (or another) account
-        let other = BatchDraft()
-        other.accountID = accounts.dropFirst().first?.id
-        other.rows = [batchRow("777,77", 4)]
-        other.singleBookings = false
-        other.scheduled = true
-        model.batchDraft = other
+        model.batchDraft.accountID = nil
+        model.batchDraft.singleBookings = false
+        model.batchDraft.scheduled = true
         try await releaseDownload()
         XCTAssertEqual(sessions.count, 1)
         XCTAssertTrue(model.activeTransferIsBatch)
         let orders = try await executedOrders()
-        XCTAssertEqual(orders.map(\.amountCents).sorted(), [-6_000, -4_000], "a booking per payment, booked today")
+        XCTAssertEqual(orders.map(\.amountCents).sorted(), [-6_000, -4_000, -2_000])
         XCTAssertEqual(Set(orders.map(\.accountId)), [account])
     }
 
     func testAStandingOrderStartsOnceWithTheValuesOfTheClick() async throws {
-        var draft = StandingDraft()
-        draft.accountID = try XCTUnwrap(model.standingOrderAccounts.first).id
-        draft.name = "Erika Beispiel"; draft.iban = "DE89370400440532013000"; draft.amountText = "45,00"; draft.purpose = purpose
-        draft.execDay = Calendar.current.component(.day, from: draft.firstDate)
-        XCTAssertTrue(draft.isValid)
+        let draft = try standingDraft()
         model.standingDraft = draft
         model.startStandingOrder()
         try await waitUntil("the policy download") { fetcher.calls == 1 }
@@ -590,74 +601,135 @@ final class OrderStartTests: XCTestCase {
 
     // MARK: the batch draft under a waiting click and under a running order
 
-    /// The review step shows the draft, the order has the rows of the click: while the click waits the
-    /// rows rest. A CSV file read only now adds nothing and says nothing, ⌘Z brings no removed row back,
-    /// no row is added, edited or removed. After "Zurück" the file can be read.
-    func testTheBatchRowsRestWhileTheirClickWaits() async throws {
-        let undo = UndoManager()
-        undo.groupsByEvent = false
+    /// The click approved the rows shown: whatever changes them is carried out and ends the click. Nothing goes
+    /// out until the user approves again, and then the rows shown at that click, once.
+    func testEveryChangeOfTheBatchRowsEndsAWaitingClick() async throws {
         let late = try csvFile(batchRow("555,55", 4))
-        model.batchDraft.accountID = try XCTUnwrap(model.batchAccounts.first).id
-        model.batchDraft.rows = [batchRow("60,00", 1), batchRow("40,00", 2), batchRow("20,00", 3)]
-        undo.beginUndoGrouping()
-        model.batchDraft.remove([model.batchDraft.rows[2].id], undo: undo)
-        undo.endUndoGrouping()
-        let shown = model.batchDraft.rows.map(\.id)
-        XCTAssertEqual(shown.count, 2)
-        model.startBatch()
+        let undo = undoManager()
+        let changes: [(String, [String], () -> Void)] = [
+            ("edit", ["61,00", "40,00", "20,00"], { self.model.batchDraft.rows[0].amountText = "61,00" }),
+            ("new row", ["61,00", "40,00", "20,00", "5,00"], { self.model.batchDraft.rows.append(self.batchRow("5,00", 5)) }),
+            ("removal", ["61,00", "40,00", "20,00"], { self.remove(self.model.batchDraft.rows[3], undo) }),
+            ("undo", ["61,00", "40,00", "20,00", "5,00"], { undo.undo() }),
+            ("redo", ["61,00", "40,00", "20,00"], { undo.redo() }),
+            ("late CSV file", ["61,00", "40,00", "20,00", "555,55"], { self.model.importBatchCSV(late) }),
+            ("another draft", ["7,00"], {
+                let other = BatchDraft()
+                other.accountID = self.model.batchDraft.accountID
+                other.rows = [self.batchRow("7,00", 6)]
+                other.singleBookings = true
+                self.model.batchDraft = other
+            }),
+        ]
+        try prepareBatch()
+        for (what, amounts, change) in changes {
+            model.startBatch()
+            XCTAssertNotNil(model.waitingOrderStart, "control: the click waits before: \(what)")
+            change()
+            XCTAssertEqual(model.batchDraft.rows.map(\.amountText), amounts, "carried out: \(what)")
+            XCTAssertNil(model.waitingOrderStart, "ended by: \(what)")
+            XCTAssertFalse(model.transferBusy, "the approve button works again after: \(what)")
+        }
         try await waitUntil("the policy download") { fetcher.calls == 1 }
+        try await releaseDownload()
+        XCTAssertTrue(sessions.isEmpty, "nothing went out")
+        model.startBatch()
+        try await waitUntil("the order") { model.activeTransfer != nil }
+        try await releaseDownload()
+        XCTAssertEqual(sessions.count, 1)
+        let orders = try await executedOrders()
+        XCTAssertEqual(orders.map(\.amountCents), [-700], "the rows shown at the second click")
+    }
 
-        model.importBatchCSV(late)  // dropped on the editor, read only now
-        XCTAssertNil(model.batchDraft.importNote, "nothing was taken: no word of payments taken over")
-        XCTAssertNil(model.transferError)
-        XCTAssertEqual(model.batchDraft.rows.map(\.id), shown, "the file added nothing")
+    /// Undo and redo behave during the wait as always: each step goes once, none is lost.
+    func testUndoAndRedoDuringTheWaitKeepTheirSteps() async throws {
+        let undo = undoManager()
+        try prepareBatch()
+        let all = model.batchDraft.rows
+        func shown() -> [BatchRow.ID] { model.batchDraft.rows.map(\.id) }
+        remove(all[0], undo)
+        remove(all[1], undo)
+        undo.undo()  // brings the second one back
+        model.startBatch()
+        undo.undo()  // ⌘Z during the wait: the first one
+        XCTAssertEqual(shown(), all.map(\.id))
+        model.startBatch()
+        undo.redo()  // ⇧⌘Z during the next wait
+        XCTAssertEqual(shown(), [all[1].id, all[2].id])
+        undo.redo()
+        XCTAssertEqual(shown(), [all[2].id], "the redo step from before the click is still there")
         undo.undo()
-        await mainQueueTurn()
-        XCTAssertEqual(model.batchDraft.rows.map(\.id), shown, "the removed row did not come back")
-        XCTAssertFalse(undo.canRedo, "and nothing was undone that could be redone")
-        model.batchDraft.rows.append(batchRow("555,55", 5))
-        model.batchDraft.rows[0].amountText = "999,99"
-        undo.beginUndoGrouping()
-        model.batchDraft.remove([shown[0]], undo: undo)
-        undo.endUndoGrouping()
-        XCTAssertEqual(model.batchDraft.rows.map(\.id), shown)
-        XCTAssertEqual(model.batchDraft.rows.map(\.amountText), ["60,00", "40,00"])
+        undo.undo()
+        XCTAssertEqual(shown(), all.map(\.id))
+    }
 
-        model.cancelOrderStart()  // "Zurück"
-        for _ in 0..<3 where undo.canUndo { undo.undo() }
-        XCTAssertEqual(model.batchDraft.rows.map(\.amountText), ["60,00", "40,00", "20,00"],
-                       "the step from before the click is still there, and the refused removal added none")
-        model.importBatchCSV(late)
-        XCTAssertEqual(model.batchDraft.rows.map(\.amountText), ["60,00", "40,00", "20,00", "555,55"], "control: at rest the file is read")
-        XCTAssertNotNil(model.batchDraft.importNote)
+    /// An earlier batch reports back late and empties the form in which a new click waits.
+    func testAResetOfTheBatchDraftEndsAWaitingClick() async throws {
+        try prepareBatch()
+        model.activeBatchRows = Set(model.batchDraft.rows.map(\.id))
+        model.startBatch()
+        XCTAssertNotNil(model.waitingOrderStart)
+        model.resetBatchDraft()
+        XCTAssertFalse(model.batchDraft.rows.contains(where: \.isValid), "control: the form is empty")
+        XCTAssertNil(model.waitingOrderStart)
+        XCTAssertFalse(model.transferBusy)
         try await releaseDownload()
         XCTAssertTrue(sessions.isEmpty)
     }
 
-    /// ⌘Z while the click waits changes nothing and uses no step up: after "Zurück" the rows removed
-    /// before the click can still be brought back, each in its place.
-    func testUndoDuringTheWaitKeepsTheRemovalSteps() async throws {
-        let undo = UndoManager()
-        undo.groupsByEvent = false
-        model.batchDraft.accountID = try XCTUnwrap(model.batchAccounts.first).id
-        model.batchDraft.rows = [batchRow("60,00", 1), batchRow("40,00", 2), batchRow("20,00", 3)]
-        let all = model.batchDraft.rows.map(\.id)
-        for id in all.prefix(2) {
-            undo.beginUndoGrouping()
-            model.batchDraft.remove([id], undo: undo)
-            undo.endUndoGrouping()
-        }
+    /// Only the click that approved the rows: a transfer that waits after a batch click was cancelled did not.
+    func testAChangeOfTheBatchRowsKeepsAWaitingTransfer() async throws {
+        try prepareBatch()
         model.startBatch()
-        try await waitUntil("the policy download") { fetcher.calls == 1 }
-        for _ in 0..<2 {
-            undo.undo()
-            await mainQueueTurn()
-        }
-        XCTAssertEqual(model.batchDraft.rows.map(\.id), [all[2]], "the rows rest")
-        model.cancelOrderStart()  // "Zurück"
-        undo.undo()
-        undo.undo()
-        XCTAssertEqual(model.batchDraft.rows.map(\.id), all)
+        model.cancelOrderStart()
+        model.startTransfer()
+        model.batchDraft.rows[0].amountText = "61,00"
+        XCTAssertNotNil(model.waitingOrderStart)
+        try await releaseDownload()
+        XCTAssertEqual(sessions.count, 1)
+        XCTAssertFalse(model.activeTransferIsBatch)
+    }
+
+    // MARK: the bank's limits under a waiting standing order
+
+    /// The limits arrive while the click waits and move the first execution: the sheet shows another
+    /// schedule than the click approved, so the click is over.
+    func testLimitsThatChangeTheScheduleEndAWaitingStandingOrder() async throws {
+        var draft = try standingDraft()
+        draft.firstDate = try XCTUnwrap(Calendar.current.date(byAdding: .month, value: -2, to: draft.firstDate))
+        model.openStandingDemo(draft)
+        model.startStandingOrder()
+        XCTAssertNotNil(model.waitingOrderStart)
+        try await waitUntil("the limits") { model.standingDraft.firstDate != draft.firstDate }
+        XCTAssertNil(model.waitingOrderStart)
+        XCTAssertFalse(model.transferBusy)
+        try await releaseDownload()
+        XCTAssertTrue(sessions.isEmpty)
+    }
+
+    /// Limits that leave the schedule as it is change nothing on the sheet: the order goes out.
+    func testLimitsThatChangeNothingKeepAWaitingStandingOrder() async throws {
+        model.openStandingDemo(try standingDraft())
+        model.standingLimits = unlimited  // the demo bank states none: replaced by nil when its answer is in
+        model.startStandingOrder()
+        try await waitUntil("the limits") { model.standingLimits == nil }
+        XCTAssertNotNil(model.waitingOrderStart)
+        try await releaseDownload()
+        XCTAssertEqual(sessions.count, 1)
+        XCTAssertTrue(model.activeTransferIsStanding)
+    }
+
+    /// The limits of a standing order sheet that is closed again are not a waiting transfer's.
+    func testLimitsOfAClosedSheetKeepAWaitingTransfer() async throws {
+        var draft = try standingDraft()
+        draft.firstDate = try XCTUnwrap(Calendar.current.date(byAdding: .month, value: -2, to: draft.firstDate))
+        model.openStandingDemo(draft)
+        model.cancelStandingSheet()
+        model.startTransfer()
+        try await waitUntil("the limits") { model.standingDraft.firstDate != draft.firstDate }
+        XCTAssertNotNil(model.waitingOrderStart)
+        try await releaseDownload()
+        XCTAssertEqual(sessions.count, 1)
     }
 
     /// The order is out and the TAN is asked for: the sheet is closed, but a CSV file dropped on it before

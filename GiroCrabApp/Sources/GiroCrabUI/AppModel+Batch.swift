@@ -74,9 +74,8 @@ extension AppModel {
         transferError = nil
     }
 
-    /// Replaces empty rows with the file's rows, else appends. Silently nothing while the rows are frozen.
+    /// Replaces empty rows with the file's rows, else appends.
     func importBatchCSV(_ url: URL) {
-        guard !batchDraft.frozen else { return }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         // A payment list is a few hundred KB at most; refuse anything else before reading it.
@@ -128,7 +127,7 @@ extension AppModel {
 
     func startBatch() {
         let draft = batchDraft.snapshot
-        startOrder { [self] in
+        startOrder(approving: { _ = batchDraft.rows }) { [self] in
             if let gate = bankingGate(forAccount: draft.accountID) {
                 transferError = gate.message
                 return

@@ -63,14 +63,7 @@ struct BatchRow: Identifiable {
 @Observable
 final class BatchDraft {
     var accountID: Int64?
-    /// Set while an approve click waits (`AppModel.waitingOrderStart`): the review step shows these rows and
-    /// the order has the click's, so every change is refused here, whoever makes it (table, ⌘Z, late CSV).
-    @ObservationIgnored var frozen = false
-    var rows: [BatchRow] {
-        get { storedRows }
-        set { if !frozen { storedRows = newValue } }
-    }
-    private var storedRows = [BatchRow()]
+    var rows: [BatchRow] = [BatchRow()]
     /// false = one booking for the sum, true = one booking per payment.
     var singleBookings = false
     var scheduled = false
@@ -103,27 +96,13 @@ final class BatchDraft {
 
     func remove(_ ids: Set<BatchRow.ID>, undo: UndoManager?) {
         let removed = rows.enumerated().filter { ids.contains($0.element.id) }.map { ($0.offset, $0.element) }
-        guard !frozen, !removed.isEmpty else { return }  // refused: no undo step for a removal that did not happen
+        guard !removed.isEmpty else { return }
         rows.removeAll { ids.contains($0.id) }
-        registerRestore(removed, undo: undo)
-    }
-
-    private func registerRestore(_ removed: [(Int, BatchRow)], undo: UndoManager?) {
         undo?.registerUndo(withTarget: self) { $0.restore(removed, undo: undo) }
         undo?.setActionName(String(localized: "Zeilen entfernen"))
     }
 
     private func restore(_ removed: [(Int, BatchRow)], undo: UndoManager?) {
-        guard !frozen else {
-            // ⌘Z must not use the step up. The manager has dropped it, and registered inside the undo it
-            // would be a redo: register it again one main-queue turn later.
-            DispatchQueue.main.async {
-                undo?.beginUndoGrouping()
-                self.registerRestore(removed, undo: undo)
-                undo?.endUndoGrouping()
-            }
-            return
-        }
         for (index, row) in removed.sorted(by: { $0.0 < $1.0 }) {
             rows.insert(row, at: min(index, rows.count))
         }
