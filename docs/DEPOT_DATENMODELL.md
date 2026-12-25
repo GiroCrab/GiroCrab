@@ -178,7 +178,7 @@ Tageskurse nach, und nur auf Klick (unten).
     Kürzel bleibt so draußen. Keinen Schlüssel, also auch keinen Import und kein Nachladen, gibt es bei Mehrdeutigkeit: wenn
     derselbe Name im Depot auch für eine andere Position steht, oder wenn Quellen dasselbe Kürzel verschieden benannten
     Positionen geben. Bei sieben verbreiteten Coins entscheidet der übliche Name.
-    Eine Zeile für mehrere Depots („Vermögen“) ist nur ein Coin, wenn alle Depots denselben melden.
+    Eine Zeile für mehrere Depots („Vermögen“) ist nur ein Coin, wenn alle Depots denselben melden, auch unter verschiedenen Namen.
   - *Verkauft*: Eine Position ohne ISIN nennt dann kein Kürzel mehr. Bekannt bleibt sie im eigenen Bestand (der Name ist das
     Kürzel) und in Bitcoin- und Ethereum-Wallets, in gemischten Depots nicht.
   - *Grenzen*: Verglichen werden die heutigen Bestände. Folgt im selben Depot auf einen verkauften Coin ein anderer mit gleichem
@@ -192,10 +192,10 @@ Tageskurse nach, und nur auf Klick (unten).
   Abbruchregel, damit Tage ohne Kurs keine älteren verdrängen; gemerkt wird die Stelle nur, solange das Fenster offen ist. Ein Kurs unter einem
   Millionstel Euro wird nicht gespeichert. Depotwerte entstehen daraus nicht.
   Der Lauf endet beim Sperren, beim Wechsel des Tresors, bei einer Wiederherstellung und beim Schließen des Fensters
-  (`cancel_price_load`): Es beginnt keine Anfrage mehr, laufende (höchstens acht) enden
-  ungenutzt, ein Eintrag im Abrufprotokoll entfällt. Fertige Blöcke von 40 Tagen bleiben, auch einer, dessen Speichern schon
+  (`cancel_price_load`): Danach beginnt keine neue Gruppe von Anfragen; höchstens acht,
+  die schon geprüft oder unterwegs sind, enden ungenutzt, ein Eintrag im Abrufprotokoll entfällt. Fertige Blöcke von 40 Tagen bleiben, auch einer, dessen Speichern schon
   begonnen hatte. Geprüft wird vor jeder Anfrage und vor dem Schreiben mit gehaltener Verbindung. „Alle nachgeladenen
-  Kurse löschen“ beendet einen laufenden Lauf ebenso.
+  Kurse löschen“ beendet einen laufenden Lauf ebenso; ein Tag, dessen Löschung während des Laufs ankommt (Abgleich), bleibt gelöscht.
 
 ## Wertverlauf eines Depots (`depot_observations` → `depot_values`, Schritt 28)
 

@@ -35,6 +35,16 @@ struct WealthSecuritiesTable: View {
         return depots.filter { d in (assets[d.id] ?? []).contains { DepotComposition.key($0.holding) == key } }
     }
 
+    /// The holdings behind the row of `p`, each under the key of its own name.
+    static func members(_ p: DepotPosition, depots: [Account], assets: [Int64: [ClassifiedAsset]]) -> [PriceHistoryRequest.Member] {
+        let key = DepotComposition.key(p.holding)
+        return depots.flatMap { d in
+            (assets[d.id] ?? []).filter { DepotComposition.key($0.holding) == key }.compactMap { asset in
+                holdingPositionKey(isin: asset.holding.isin, name: asset.holding.name).map { .init(account: d.id, position: $0) }
+            }
+        }
+    }
+
     private var sold: [SoldPosition] {
         depots.flatMap { d in
             (histories[d.id] ?? []).filter(\.isSoldSecurity).map { SoldPosition(accountId: d.id, depot: d.name, value: $0) }
@@ -113,6 +123,7 @@ struct WealthSecuritiesTable: View {
             // on a past day the position may be sold by now: any depot may have held it
             let holding = Self.holding(p, depots: depots, assets: assets)
             historyRequest = PriceHistoryRequest(position: p, accounts: (holding.isEmpty ? depots : holding).map(\.id))
+            historyRequest?.members = Self.members(p, depots: holding, assets: assets)
         })
     }
 

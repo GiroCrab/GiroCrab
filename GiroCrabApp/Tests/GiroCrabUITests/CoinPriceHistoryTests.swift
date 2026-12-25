@@ -116,16 +116,46 @@ final class CoinPriceHistoryTests: XCTestCase {
 
     func testLeavingTheVaultEndsTheLoad() async throws {
         let vault = try XCTUnwrap(model.vault), ticket = vault.priceLoadTicket()
-        model.cryptoStore.loadingPrices = true // as during a load
+        model.cryptoStore.priceLoad = UUID() // as during a load
         model.releaseVaultState() // what locking does
-        XCTAssertFalse(model.cryptoStore.loadingPrices, "after unlocking the button works again")
+        XCTAssertFalse(model.cryptoStore.loadingPrices)
         let late = try await vault.loadMissingPrices(key: bitcoin, before: nil, ticket: ticket)
         XCTAssertEqual(late.loaded, 0)
         XCTAssertTrue(try vault.loadedPriceDays(key: bitcoin).isEmpty)
         let log = try vault.listSyncLog(filter: SyncLogFilter(connectionId: nil, onlyErrors: false, search: nil, limit: 0))
         XCTAssertFalse(log.contains { $0.message.contains("Verlauf") })
-        let afterwards = await model.loadMissingPrices(key: bitcoin)
-        XCTAssertNil(afterwards)
+        let locked = await model.loadMissingPrices(key: bitcoin)
+        XCTAssertNil(locked)
+        // opened again: a new load starts
+        model.useVault(vault, demo: true)
+        let opened = await model.loadMissingPrices(key: bitcoin)
+        XCTAssertNotNil(opened)
+        XCTAssertGreaterThan(try vault.loadedPriceDays(key: bitcoin).count, 365)
+    }
+
+    func testAnOlderLoadLeavesTheStateOfANewerOneAlone() async throws {
+        let vault = try XCTUnwrap(model.vault)
+        let older = Task { await model.loadMissingPrices(key: bitcoin)?.text }
+        while !model.cryptoStore.loadingPrices { await Task.yield() }
+        // away and back while it runs, then the next one starts
+        model.releaseVaultState()
+        model.useVault(vault, demo: true)
+        let newer = UUID()
+        model.cryptoStore.priceLoad = newer
+        _ = await older.value
+        XCTAssertEqual(model.cryptoStore.priceLoad, newer)
+    }
+
+    func testARowOfSeveralDepotsHasAKeyOnlyWhenAllMeanTheSame() async throws {
+        let coins = try await coins()
+        let coin = try XCTUnwrap(coins.first { $0.position.asset.classification.securityKey == bitcoin })
+        let vault = try XCTUnwrap(model.vault)
+        var request = try XCTUnwrap(PriceHistoryRequest(position: coin.position, accounts: [coin.account]))
+        let bitcoinMember = PriceHistoryRequest.Member(account: coin.account, position: request.position)
+        request.members = [bitcoinMember]
+        XCTAssertEqual(try request.priceKey(in: vault), bitcoin)
+        request.members = [bitcoinMember, .init(account: coin.account + 1, position: "name:other holding with this wkn")]
+        XCTAssertNil(try request.priceKey(in: vault))
     }
 
     #if os(macOS)

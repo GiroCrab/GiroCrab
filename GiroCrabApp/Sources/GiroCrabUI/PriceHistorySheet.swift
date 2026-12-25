@@ -8,7 +8,22 @@ struct PriceHistoryRequest: Identifiable {
     let name: String
     /// The depots the position was opened from: there the core knows whether a name is a coin.
     let accounts: [Int64]
+    /// What a row of several depots stands for, when their holdings are known: they are grouped by WKN, which a coin and
+    /// a security may share. Only if all mean the same key, its prices can be changed from here.
+    var members: [Member] = []
     var id: String { position }
+
+    struct Member: Hashable {
+        let account: Int64
+        let position: String
+    }
+
+    /// The key of the stored prices; nil when only a name is known or the row stands for different things.
+    func priceKey(in vault: Vault) throws -> String? {
+        guard !members.isEmpty else { return try vault.securityPriceKey(accountIds: accounts, position: position) }
+        let keys = Set(try members.map { try vault.securityPriceKey(accountIds: [$0.account], position: $0.position) })
+        return keys.count == 1 ? keys.first ?? nil : nil
+    }
 
     /// nil for the cash of a depot: it has no price.
     init?(position: ValuePosition, account: Int64) {
@@ -286,10 +301,10 @@ struct PriceHistorySheet: View {
     }
 
     private func reload() async {
-        let position = request.position, accounts = request.accounts
+        let request = request
         do {
             let loaded = try await model.vaultOffMain {
-                let stored = try $0.securityPriceKey(accountIds: accounts, position: position), key = stored ?? position
+                let stored = try request.priceKey(in: $0), key = stored ?? request.position
                 return (series: PriceSeries(prices: try $0.securityPriceSeries(key: key), trades: try $0.securityTradeMarks(key: key)),
                         key: stored, imported: try stored.map($0.importedPriceCoverage))
             }

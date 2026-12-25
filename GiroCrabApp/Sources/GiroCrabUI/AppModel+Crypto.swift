@@ -68,8 +68,9 @@ extension AppModel {
     /// under way finish unused, no other starts, and what was stored before stays.
     func loadMissingPrices(key: String, before: String? = nil) async -> (text: String, next: String?)? {
         guard !Task.isCancelled, let vault, let pin = pinVault(), !cryptoStore.loadingPrices else { return nil }
-        cryptoStore.loadingPrices = true
-        defer { if isCurrent(pin) { cryptoStore.loadingPrices = false } }
+        let load = UUID()
+        cryptoStore.priceLoad = load
+        defer { if cryptoStore.priceLoad == load { cryptoStore.priceLoad = nil } }
         // taken here, so a cancellation before the core gets to start counts too
         let ticket = vault.priceLoadTicket()
         do {

@@ -15,7 +15,9 @@ import GiroCrabCore
     var deleting: CryptoPositionRequest?
     var refreshing = false
     /// The daily prices of a coin are being loaded (`loadMissingPrices`).
-    var loadingPrices = false
+    var loadingPrices: Bool { priceLoad != nil }
+    /// The running load: an older one that ends later leaves the state of a newer one alone.
+    var priceLoad: UUID?
     /// Counts the changes, so the depot view reloads even when the balance stays the same.
     var revision = 0
 }

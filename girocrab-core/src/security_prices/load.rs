@@ -6,6 +6,7 @@
 //! vault is locked, swapped or restored, and when the user closes the price history. No request starts after
 //! that; those under way end unused. The batches stored before stay, also one whose writing had begun.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use futures_util::{StreamExt, stream};
@@ -66,6 +67,17 @@ fn missing_days(conn: &Connection, key: &str, before: Option<Date>) -> CoreResul
     Ok(out)
 }
 
+/// When the loaded price of a day was deleted, by day.
+fn deletions(conn: &Connection, key: &str) -> CoreResult<BTreeMap<String, i64>> {
+    let [first, second] = coins::storage_keys(key);
+    let mut q = conn.prepare_cached(
+        "SELECT date, MAX(imported_ms) FROM security_prices
+         WHERE key IN (?1, ?2) AND source = ?3 AND price_micros = 0 GROUP BY date",
+    )?;
+    let rows = q.query_map([&first, &second, SERVICE], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
@@ -82,12 +94,12 @@ impl Vault {
         before: Option<Date>,
         ticket: u64,
     ) -> CoreResult<MissingPricesLoad> {
-        let days = {
+        let (days, deleted) = {
             let db = self.db()?;
             if self.load_cancelled(ticket) {
                 return Ok(MissingPricesLoad::default());
             }
-            missing_days(&db, key, before)?
+            (missing_days(&db, key, before)?, deletions(&db, key)?)
         };
         let mut out = MissingPricesLoad::default();
         let mut reached = before;
@@ -124,6 +136,9 @@ impl Vault {
                     break;
                 }
                 let tx = db.unchecked_transaction()?;
+                // deleted since the run began, e.g. on another device: stays deleted
+                let now = deletions(&tx, key)?;
+                prices.retain(|(day, _)| now.get(day) == deleted.get(day));
                 for (day, micros) in &prices {
                     let price = NewPrice {
                         date: day,
