@@ -109,7 +109,7 @@ jobs:
           save-if: false
       - name: Build
         env:
-          GIROCRAB_FINTS_PRODUCT_ID: ${{ secrets.FINTS_PRODUCT_ID }}
+          GIROCRAB_FINTS_PRODUCT_ID: ${{ github.repository == 'GiroCrab/GiroCrab' && secrets.FINTS_PRODUCT_ID || '' }}
         run: cargo build --release --locked --manifest-path GiroCrabWindows/Cargo.toml
       - name: Package installer
         shell: pwsh

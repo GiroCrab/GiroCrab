@@ -83,5 +83,6 @@ Der Override wirkt nur in Debug-Builds und ersetzt die Einstellung, ohne sie zu 
 
 Die DK kann eine neue ID ausstellen. Auf dem Release-Mac `fints-registrierung.sh set`
 ausführen, die GitHub-Actions-Secrets `GIROCRAB_FINTS_PRODUCT_ID` (Release) und
-`FINTS_PRODUCT_ID` (Nightly, Android) aktualisieren, neu bauen und releasen: Nutzer im Modus „builtin“ erhalten sie mit dem Update. Bei einem Leak vorher
+`FINTS_PRODUCT_ID` (Nightly, Android) aktualisieren, neu bauen und releasen: Nutzer im Modus „builtin“ erhalten sie mit dem Update. Dafür braucht es eine neue,
+höhere Version: Ein unter demselben Tag ersetztes Paket bietet der Updater nicht an. Bei einem Leak vorher
 die DK informieren.
