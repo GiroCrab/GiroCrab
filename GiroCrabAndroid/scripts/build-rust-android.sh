@@ -6,7 +6,8 @@
 #
 # Both paths are what GiroCrabAndroid/app/build.gradle.kts reads (sourceSets["main"]).
 #
-# The Kotlin bindings are generated from a *debug host* build of the same crate.
+# The Kotlin bindings are generated from a *debug* build of the same crate: with --debug the
+# library just built for the first ABI, otherwise an extra one for the host.
 # UniFFI reads its metadata from the ELF symbol table; profile.release sets
 # strip = "symbols", so generating from the release library (host or Android)
 # fails with "No UniFFI metadata found". The metadata is source-derived, so the
@@ -193,25 +194,30 @@ if (( ! BINDINGS_ONLY )); then
 fi
 
 # --- Kotlin bindings ---------------------------------------------------------
-echo "==> Building $CRATE and uniffi-bindgen for the host"
-cargo build -p "$CRATE" --lib --target-dir "$HOST_DIR"
-cargo build -p uniffi-bindgen --bin uniffi-bindgen --release --target-dir "$HOST_DIR"
-
-case "$(uname -s)" in
-  Darwin) HOST_SUFFIX=dylib ;;
-  *) HOST_SUFFIX=so ;;
-esac
-HOST_LIB="$HOST_DIR/debug/lib$LIB.$HOST_SUFFIX"
-[[ -f "$HOST_LIB" ]] || { echo "error: host build produced no lib$LIB.$HOST_SUFFIX" >&2; exit 1; }
+if [[ "$PROFILE" == debug ]] && (( ! BINDINGS_ONLY )); then
+  METADATA_LIB="$(so_path "${ABIS[0]}")"
+else
+  echo "==> Building $CRATE for the host"
+  cargo build -p "$CRATE" --lib --target-dir "$HOST_DIR"
+  case "$(uname -s)" in
+    Darwin) HOST_SUFFIX=dylib ;;
+    *) HOST_SUFFIX=so ;;
+  esac
+  METADATA_LIB="$HOST_DIR/debug/lib$LIB.$HOST_SUFFIX"
+fi
+[[ -f "$METADATA_LIB" ]] || { echo "error: no library to read the UniFFI metadata from: $METADATA_LIB" >&2; exit 1; }
+echo "==> Building uniffi-bindgen"
+# not --release: it runs once, for about a second
+cargo build -p uniffi-bindgen --bin uniffi-bindgen --target-dir "$HOST_DIR"
 
 if [[ -z "$UNIFFI_BINDGEN" ]]; then
-  UNIFFI_BINDGEN="$HOST_DIR/release/uniffi-bindgen"
+  UNIFFI_BINDGEN="$HOST_DIR/debug/uniffi-bindgen"
 fi
 # A stale file from an older uniffi version must not survive in Gradle's source set.
 rm -rf "$GEN_DIR/uniffi"
 mkdir -p "$GEN_DIR"
 echo "==> Generating Kotlin bindings"
-$UNIFFI_BINDGEN generate --language kotlin --no-format --out-dir "$GEN_DIR" "$HOST_LIB"
+$UNIFFI_BINDGEN generate --language kotlin --no-format --out-dir "$GEN_DIR" "$METADATA_LIB"
 
 echo
 check_outputs
