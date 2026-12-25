@@ -1607,7 +1607,8 @@ fn wants_wealth(portfolio: &Value, stored: bool) -> bool {
 
 /// Takes one `WealthOverview` answer. A failed one is kept in `result` and its portfolio is still
 /// listed. Returns whether to ask for the next portfolio: not after an error that every further
-/// query would run into as well (rate limit, session, connection).
+/// query would run into as well (rate limit, session, connection). An early stop leaves
+/// portfolios unlisted, so `depots_incomplete` keeps persist from adopting an imported depot.
 fn take_wealth(
     out: &mut FetchResult,
     id: &str,
@@ -1630,6 +1631,9 @@ fn take_wealth(
         }
     };
     push_wealth(out, id, portfolio, &overview);
+    if !go_on {
+        out.depots_incomplete = true;
+    }
     go_on
 }
 
@@ -2816,6 +2820,8 @@ impl ScalableConnector {
         for portfolio in portfolios {
             if ctx.cancelled.is_set() {
                 log("fetch cancelled before Wealth portfolio");
+                // the listing stopped in the middle, so unlisted Wealth depots exist
+                out.depots_incomplete = true;
                 break;
             }
             let id = str_of(&portfolio["id"]);
@@ -3318,6 +3324,9 @@ mod tests {
             assert_eq!(out.balances_unknown, ["sc:wealth:w1"], "{case}");
             assert_eq!(out.balances_reported.len(), listed - 1, "{case}");
             assert!(result.is_err(), "{case}");
+            // stopping early leaves unlisted Wealth portfolios, so an imported
+            // depot must not be adopted for the only fetched brokerage
+            assert_eq!(out.depots_incomplete, listed == 1, "{case}");
         }
     }
 

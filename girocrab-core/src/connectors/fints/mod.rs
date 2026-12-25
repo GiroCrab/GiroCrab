@@ -1192,6 +1192,7 @@ impl BankConnector for FinTsConnector {
             // a request that failed on a later page leaves its flags behind
             self.partial_statements = false;
             self.truncated_statements = false;
+            self.unreadable_statements = false;
             // Cards the bank serves through HKKKU or DKKKU (explicitly allowed in
             // HIUPD). comdirect reports its credit cards with Kontoart 1 (#807);
             // debit cards stay Kontokorrent (#967).
@@ -1263,9 +1264,9 @@ impl BankConnector for FinTsConnector {
                 if can_camt {
                     let camt = self.statements_camt(ctx, acc, label, &start).await;
                     let partial = std::mem::take(&mut self.partial_statements);
-                    let unreadable = std::mem::take(&mut self.unreadable_statements);
                     match camt {
                         Ok((t, closing)) => {
+                            let unreadable = std::mem::take(&mut self.unreadable_statements);
                             holds_listed = true;
                             // Loan sub-accounts ("Darlehen") often answer camt with an empty
                             // list; then MT940 is tried before giving up.
@@ -1293,6 +1294,9 @@ impl BankConnector for FinTsConnector {
                             }
                         }
                         Err(e) => {
+                            // a flag from a failed request must not poison the MT940
+                            // fallback or the next account
+                            std::mem::take(&mut self.unreadable_statements);
                             // the stored holds of this login stay as they are
                             holds_complete = false;
                             // MT940 would only send another TAN to the app (#1083)

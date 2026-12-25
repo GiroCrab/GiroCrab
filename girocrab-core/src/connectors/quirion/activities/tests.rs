@@ -100,6 +100,25 @@ impl Bank {
 }
 
 #[test]
+fn a_purpose_ending_in_on_only_matches_at_a_word_boundary() {
+    assert_eq!(parse("1,5 Amazon", "", "Umsatz", -1_500), None);
+    assert_eq!(parse("1,5 MusteroN", "", "Umsatz", -1_500), None);
+    assert!(parse(&format!("1,5 {OLD}"), "", "Umsatz", -1_500).is_some());
+    assert!(parse("1,5 Muster oN", "", "Umsatz", -1_500).is_some());
+    let b = bank();
+    b.store(
+        vec![
+            tx("2026-01-05", -1_500, "1,5 Amazon"),
+            tx("2026-01-06", -2_000, &format!("2 {WORLD}")),
+        ],
+        &[("IE00B0000001", "Muster World", 2.0)],
+    );
+    let rows = b.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].direction, rows[0].value_cents), (D::Buy, 2_000));
+}
+
+#[test]
 fn every_kind_of_booking_becomes_one_activity_of_its_own_portfolio() {
     let b = bank();
     let mut correction = tx("2026-06-01", 25, "");

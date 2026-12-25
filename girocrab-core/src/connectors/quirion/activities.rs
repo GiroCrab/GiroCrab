@@ -54,7 +54,8 @@ struct Booking {
 fn parse(purpose: &str, party: &str, kind: &str, cents: i64) -> Option<(Entry, bool)> {
     static TRADE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^(\d[\d.]*(?:,\d+)?) ?(\D.*)$").unwrap());
-    static SECURITY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)o\. ?N\.?$|oN$").unwrap());
+    static SECURITY: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)o\. ?N\.?$|\boN$").unwrap());
     let text = purpose.split_whitespace().collect::<Vec<_>>().join(" ");
     let (text, storno) = match text.strip_prefix("Storno ") {
         Some(rest) => (rest, true),

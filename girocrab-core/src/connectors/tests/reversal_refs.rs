@@ -199,3 +199,100 @@ fn a_stored_reference_with_the_separator_keeps_its_row() {
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].1, raw);
 }
+
+/// Several refunds sharing one purchase reference must not overwrite each other.
+#[test]
+fn several_credits_sharing_one_reference_each_get_their_own_id() {
+    let (v, conn, _dir) = setup();
+    let all = vec![
+        booking("ref-f", -9_000),
+        booking("ref-f", 3_000),
+        booking("ref-f", 4_000),
+        booking("ref-f", 2_000),
+    ];
+    fetch(&v, conn, all.clone());
+    fetch(&v, conn, all);
+    assert_eq!(amounts(&v), [-9_000, 2_000, 3_000, 4_000]);
+    let ids: std::collections::HashSet<_> = rows(&v).into_iter().map(|r| r.1).collect();
+    assert_eq!(
+        ids,
+        std::collections::HashSet::from([
+            "ref-f".to_string(),
+            format!("ref-f{REVERSAL_IN}"),
+            format!("ref-f{REVERSAL_IN}1"),
+            format!("ref-f{REVERSAL_IN}2"),
+        ])
+    );
+    // a later fetch of only one of them does not add a row
+    fetch(&v, conn, vec![booking("ref-f", 4_000)]);
+    assert_eq!(rows(&v).len(), 4);
+}
+
+/// Several purchases under one credit reference also get distinct suffixed ids.
+#[test]
+fn several_debits_sharing_one_reference_each_get_their_own_id() {
+    let (v, conn, _dir) = setup();
+    let all = vec![
+        booking("ref-g", 9_000),
+        booking("ref-g", -3_000),
+        booking("ref-g", -4_000),
+    ];
+    fetch(&v, conn, all.clone());
+    fetch(&v, conn, all);
+    assert_eq!(amounts(&v), [-4_000, -3_000, 9_000]);
+    let ids: std::collections::HashSet<_> = rows(&v).into_iter().map(|r| r.1).collect();
+    assert_eq!(
+        ids,
+        std::collections::HashSet::from([
+            "ref-g".to_string(),
+            format!("ref-g{REVERSAL_OUT}"),
+            format!("ref-g{REVERSAL_OUT}1"),
+        ])
+    );
+}
+
+/// Same-direction bookings under one reference, with no opposite direction in the window.
+#[test]
+fn several_credits_without_a_purchase_do_not_collide() {
+    let (v, conn, _dir) = setup();
+    let all = vec![
+        booking("ref-h", 100),
+        booking("ref-h", 200),
+        booking("ref-h", 300),
+    ];
+    fetch(&v, conn, all.clone());
+    fetch(&v, conn, all);
+    assert_eq!(amounts(&v), [100, 200, 300]);
+    assert_eq!(rows(&v).len(), 3);
+}
+
+/// A stored suffix belongs to its direction: further bookings of either direction
+/// keep their own suffix series instead of taking the one already in use.
+#[test]
+fn suffixes_stored_for_one_direction_are_not_reused_by_the_other() {
+    let (v, conn, _dir) = setup();
+    fetch(
+        &v,
+        conn,
+        vec![booking("ref-i", -500), booking("ref-i", 500)],
+    );
+    let all = vec![
+        booking("ref-i", -500),
+        booking("ref-i", 500),
+        booking("ref-i", 600),
+        booking("ref-i", -700),
+    ];
+    fetch(&v, conn, all.clone());
+    fetch(&v, conn, all);
+    assert_eq!(amounts(&v), [-700, -500, 500, 600]);
+    let ids: std::collections::HashSet<_> = rows(&v).into_iter().map(|r| r.1).collect();
+    assert_eq!(
+        ids,
+        std::collections::HashSet::from([
+            "ref-i".to_string(),
+            format!("ref-i{REVERSAL_IN}"),
+            format!("ref-i{REVERSAL_IN}1"),
+            format!("ref-i{REVERSAL_OUT}"),
+        ])
+    );
+}

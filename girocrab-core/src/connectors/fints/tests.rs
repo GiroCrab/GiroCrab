@@ -3403,6 +3403,64 @@ async fn a_quiet_account_read_once_asks_only_for_the_days_without_a_tan() {
 }
 
 #[tokio::test]
+async fn a_stale_unreadable_flag_does_not_poison_the_listed_period() {
+    // A flag left behind by a failed statement request must be cleared for each
+    // account, otherwise a quiet account keeps asking for the long period.
+    let mut state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+    let mut starts = Vec::new();
+    for stale in [true, false] {
+        let (url, seen) = mock_bank_with(vec![ACCEPT], hkcaz_with_start);
+        let mut c = two_step_connector(&url, state.clone());
+        c.unreadable_statements = stale;
+        c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Sparkonto", &["HKCAZ"])];
+        let result = c.fetch(&from_days_ago(94)).await.unwrap();
+        state = result
+            .state
+            .unwrap()
+            .with_value(|v| serde_json::to_value(v).unwrap());
+        let seen = seen.lock().unwrap();
+        let from = seen
+            .iter()
+            .flatten()
+            .find_map(|i| i.strip_prefix("HKCAZ from="))
+            .unwrap();
+        starts.push(from.to_string());
+    }
+    assert_eq!(starts, [compact(94), compact(90)]);
+}
+
+#[tokio::test]
+async fn a_camt_failure_does_not_poison_the_mt940_fallback() {
+    const REFUSED: &str =
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:3+9010::Abgelehnt'";
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1], "HKKAZ": [7]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+    let (url, seen) = mock_bank(vec![
+        REFUSED,
+        reply_with_binary("HIKAZ:3:7:3+", MT940_CLOSING_347655),
+    ]);
+    let mut c = two_step_connector(&url, state);
+    // a leftover unreadable flag from a failed camt request
+    c.unreadable_statements = true;
+    c.upd = vec![upd_acc(
+        "0532013000",
+        "",
+        IBAN_A,
+        "Sparkonto",
+        &["HKCAZ", "HKKAZ"],
+    )];
+    let result = c.fetch(&from_days_ago(94)).await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().flatten().any(|i| i == "HKCAZ"), "{seen:?}");
+    assert!(seen.iter().flatten().any(|i| i == "HKKAZ"), "{seen:?}");
+    assert!(!c.unreadable_statements);
+    let listed = result
+        .state
+        .unwrap()
+        .with_value(|v| v.get("listed").and_then(|l| l.get(IBAN_A)).cloned());
+    assert!(listed.is_some(), "the clean MT940 fallback counts as read");
+}
+
+#[tokio::test]
 async fn bookings_never_read_are_still_asked_for() {
     // the first fetch reached back less far than the account's start
     let starts = starts_of_two_fetches(ACCEPT, from_days_ago(90), from_days_ago(400)).await;
