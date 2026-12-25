@@ -356,7 +356,7 @@ struct BookingTextEditButton: View {
         .capturablePopover(isPresented: $editing) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Gegenpartei").appFont(.caption).foregroundStyle(Theme.secondary)
-                TextField("Gegenpartei", text: $draftName).textFieldStyle(.roundedBorder).sensitive()
+                TextField("Gegenpartei", text: $draftName).textFieldStyle(.roundedBorder).sensitive().focusedOnAppear()
                 Text("Verwendungszweck").appFont(.caption).foregroundStyle(Theme.secondary)
                 TextEditor(text: $draftPurpose)
                     .sensitive()
