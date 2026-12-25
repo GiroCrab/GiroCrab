@@ -254,7 +254,7 @@ pub const RULE_KIND_LABELS: [&str; 4] = [
 
 /// Applying the form's rule writes one category to all matches, which a transfer rule does not do.
 pub const COUNTER_RULE_APPLY_HINT: &str =
-    "Eine Umbuchungsregel bitte speichern und dann „Regeln anwenden“ wählen.";
+    "Bitte die Umbuchungsregel zuerst speichern und dann erneut anwenden.";
 /// The selected saved rule is disabled; `apply_rule` would categorise nothing.
 pub const COUNTER_RULE_DISABLED_HINT: &str =
     "Die ausgewählte Umbuchungsregel ist abgeschaltet; bitte einschalten und speichern.";
@@ -371,8 +371,11 @@ pub fn validate_rule(
 /// application of a counter-booking rule while the form holds unsaved edits.
 pub fn form_differs_from_rule(form: &RuleForm, saved: &Rule, categories: &[Category]) -> bool {
     let pattern = form.pattern.trim();
+    let saved_pattern = saved.pattern.trim();
     let name = form.name.trim();
     let name = if name.is_empty() { pattern } else { name };
+    let saved_name = saved.name.trim();
+    let saved_name = if saved_name.is_empty() { saved_pattern } else { saved_name };
     let Ok(min) = parse_bound(&form.min_amount, "Mindestbetrag") else {
         return true;
     };
@@ -383,8 +386,8 @@ pub fn form_differs_from_rule(form: &RuleForm, saved: &Rule, categories: &[Categ
         .ok()
         .and_then(|i| categories.get(i))
         .is_some_and(|c| c.id == saved.category_id);
-    name != saved.name
-        || pattern != saved.pattern
+    name != saved_name
+        || pattern != saved_pattern
         || !category_matches
         || rule_field(form.field_index) != saved.field
         || rule_kind(form.kind_index) != saved.match_kind
@@ -790,6 +793,17 @@ mod tests {
         let mut unchanged = f.clone();
         unchanged.kind_index = rule_kind_index(MatchKind::CounterBooking);
         assert!(!form_differs_from_rule(&unchanged, &saved, &cats));
+
+        // Imported counter-booking rules may keep whitespace padding in name/pattern.
+        saved.name = format!("  {}  ", saved.name);
+        saved.pattern = format!("  {}  ", saved.pattern);
+        assert!(!form_differs_from_rule(&unchanged, &saved, &cats));
+        let saved_name = saved.name.clone();
+        saved.name = String::new();
+        let mut blank_name = unchanged.clone();
+        blank_name.name = String::new();
+        assert!(!form_differs_from_rule(&blank_name, &saved, &cats));
+        saved.name = saved_name;
 
         // Priority, account restriction and match count are not part of the form.
         saved.priority = 42;

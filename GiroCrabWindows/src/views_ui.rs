@@ -1482,7 +1482,7 @@ fn wire_rules(win: &MainWindow, slot: &VaultSlot) {
                 category_index: win.get_rule_category(),
                 field_index: win.get_rule_field(),
                 kind_index: win.get_rule_kind(),
-                enabled: true,
+                enabled: win.get_rule_enabled(),
                 case_sensitive: win.get_rule_case(),
                 min_amount: win.get_rule_min().to_string(),
                 max_amount: win.get_rule_max().to_string(),
