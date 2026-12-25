@@ -66,6 +66,8 @@ enum UsedCreditDisplay {
             let id: Int64
             let booked: Int64
             let used: Int64
+            /// Core only supplies Amazon Visa observations; Advanzia uses the Swift-side entry.
+            let advanzia: Bool
         }
 
         let ids: [Int64]
@@ -84,14 +86,14 @@ enum UsedCreditDisplay {
             let activeAccounts = selectedAccounts.filter { !$0.isArchived }
             activeIDs = activeAccounts.map(\.id).sorted()
             complete = selectedAccounts.count == selected.count && Set(selectedAccounts.map(\.id)) == selected
-            // Core supplies the exact day contribution. A derived balance's date can be
-            // the date of its last booking, not the date of the issuer figures.
+            // Core supplies the exact contribution for derived Visa balances.
+            // Advanzia needs a bank-reported balance for this day.
             entries = activeAccounts.compactMap { account -> Entry? in
-                guard account.currency == currency,
-                      account.connector == .amazonVisa, account.kind == .creditCard,
-                      account.balanceDerived || account.balanceDate == date,
+                guard account.currency == currency, account.supportsUsedCredit,
+                      account.balanceDerived ? account.connector == .amazonVisa : account.balanceDate == date,
                       let used = account.issuerUsedCredit else { return nil }
-                return Entry(id: account.id, booked: account.balanceCents, used: used)
+                return Entry(id: account.id, booked: account.balanceCents, used: used,
+                             advanzia: account.connector == .advanzia)
             }.sorted { $0.id < $1.id }
         }
 
@@ -109,14 +111,25 @@ enum UsedCreditDisplay {
             let contributions = core.contributions.filter { enabled.contains($0.accountId) }
                 .sorted { $0.accountId < $1.accountId }
             let confirmedIDs = Set(contributions.map(\.accountId))
-            let confirmed = contributions.map { Entry(id: $0.accountId, booked: $0.bookedCents, used: $0.usedCents) }
-            guard !confirmed.isEmpty, confirmedIDs.count == contributions.count,
+            let confirmed = contributions.map { Entry(id: $0.accountId, booked: $0.bookedCents,
+                                                      used: $0.usedCents, advanzia: false) }
+            guard confirmedIDs.count == contributions.count,
                   confirmed == entries.filter({ confirmedIDs.contains($0.id) }),
                   confirmed == current.entries.filter({ confirmedIDs.contains($0.id) })
             else { return points }
+            // Core contributes Amazon Visa observations only. Selected Advanzia cards with
+            // a same-day issuer observation adjust today's point by their own booked balance.
+            // An account refresh can precede the new chart. Skip any card whose
+            // booked balance or issuer amount has changed since this series loaded.
+            let advanzia = entries.filter {
+                $0.advanzia && enabled.contains($0.id) && current.entries.contains($0)
+            }
+            let adjustments = contributions.map { ($0.usedCents, $0.contributionCents) }
+                + advanzia.map { ($0.used, $0.booked) }
+            guard !adjustments.isEmpty else { return points }
             var cents = last.balanceCents
-            for entry in contributions {
-                guard let delta = UsedCreditDisplay.adjustment(used: entry.usedCents, booked: entry.contributionCents) else { continue }
+            for (used, booked) in adjustments {
+                guard let delta = UsedCreditDisplay.adjustment(used: used, booked: booked) else { continue }
                 let (next, overflow) = cents.addingReportingOverflow(delta)
                 guard !overflow else { return points }
                 cents = next

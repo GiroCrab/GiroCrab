@@ -44575,13 +44575,13 @@
         }
       }
     },
-    "Zeigt den beanspruchten Kreditrahmen einschließlich Vormerkungen in der Seitenleiste, im Kontokopf und in aktuellen Summen. Nur bei Amazon Visa ändert sich auch der heutige Wert im Saldoverlauf. Gebuchte Salden, frühere Saldenverläufe und Auswertungen bleiben unverändert." : {
+    "Zeigt den beanspruchten Kreditrahmen einschließlich Vormerkungen in der Seitenleiste, im Kontokopf, in aktuellen Summen und im heutigen Saldoverlauf. Gebuchte Salden, frühere Saldenverläufe und Auswertungen bleiben unverändert." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Shows used credit including authorizations in the sidebar, account header and current totals. Only Amazon Visa cards also affect today’s balance history. Booked balances, past balance history and statistics remain unchanged."
+            "value" : "Shows used credit including authorizations in the sidebar, account header, current totals and today’s balance history. Booked balances, past balance history and statistics remain unchanged."
           }
         }
       }

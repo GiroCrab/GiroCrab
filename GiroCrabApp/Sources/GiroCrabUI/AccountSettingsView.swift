@@ -138,7 +138,7 @@ struct AccountSettingsView: View {
                             .sensitive()
                     }
                     if account.supportsUsedCredit {
-                        SettingsInfoRow("Beanspruchten Kreditrahmen anzeigen", help: Text("Zeigt den beanspruchten Kreditrahmen einschließlich Vormerkungen in der Seitenleiste, im Kontokopf und in aktuellen Summen. Nur bei Amazon Visa ändert sich auch der heutige Wert im Saldoverlauf. Gebuchte Salden, frühere Saldenverläufe und Auswertungen bleiben unverändert.")) {
+                        SettingsInfoRow("Beanspruchten Kreditrahmen anzeigen", help: Text("Zeigt den beanspruchten Kreditrahmen einschließlich Vormerkungen in der Seitenleiste, im Kontokopf, in aktuellen Summen und im heutigen Saldoverlauf. Gebuchte Salden, frühere Saldenverläufe und Auswertungen bleiben unverändert.")) {
                             Toggle("Beanspruchten Kreditrahmen anzeigen", isOn: $showUsedCreditDraft)
                         }
                     }

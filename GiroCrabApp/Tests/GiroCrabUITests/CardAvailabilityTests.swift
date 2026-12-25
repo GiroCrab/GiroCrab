@@ -366,6 +366,84 @@ final class CardAvailabilityTests: XCTestCase {
                        -150_000)
     }
 
+    @MainActor
+    func testHistoryAdjustmentIncludesSelectedAdvanziaCards() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        var visa = try XCTUnwrap(model.allAccounts.first { $0.kind == .creditCard && $0.currency == "EUR" })
+        visa.id = 101
+        visa.connector = .amazonVisa
+        visa.balanceCents = -70_000
+        visa.creditLimitCents = 500_000
+        visa.availableCreditCents = 425_000
+        let today = DateText.iso(Date())
+        let yesterday = DateText.iso(try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: Date())))
+        visa.balanceDate = today
+        visa.balanceDerived = false
+        visa.archivedUnix = nil
+
+        var advanzia = visa
+        advanzia.id = 202
+        advanzia.connector = .advanzia
+        advanzia.balanceCents = -40_000
+        advanzia.availableCreditCents = 440_000
+
+        typealias Snapshot = UsedCreditDisplay.HistorySnapshot
+        let advanziaIDs = [advanzia.id]
+        let advanziaSnapshot = Snapshot(ids: advanziaIDs, currency: "EUR", date: today, accounts: [advanzia])
+        let advanziaPoints = [DailyBalance(date: today, balanceCents: -40_000)]
+        let noVisaCore = BalanceHistoryWithVisa(points: advanziaPoints, activeAccountIds: advanziaIDs, contributions: [])
+        XCTAssertEqual(advanziaSnapshot.display(advanziaPoints, current: advanziaSnapshot,
+                                                enabled: [advanzia.id], core: noVisaCore).last?.balanceCents,
+                       -60_000)
+        XCTAssertEqual(advanziaSnapshot.display(advanziaPoints, current: advanziaSnapshot,
+                                                enabled: [], core: noVisaCore).last?.balanceCents,
+                       -40_000)
+        // A stale Advanzia balance date must not adjust the point.
+        var stale = advanzia
+        stale.balanceDate = yesterday
+        let staleSnapshot = Snapshot(ids: advanziaIDs, currency: "EUR", date: today, accounts: [stale])
+        XCTAssertEqual(staleSnapshot.display(advanziaPoints, current: staleSnapshot,
+                                             enabled: [advanzia.id], core: noVisaCore).last?.balanceCents,
+                       -40_000)
+        // A changed current snapshot invalidates the captured projection.
+        XCTAssertEqual(advanziaSnapshot.display(advanziaPoints, current: staleSnapshot,
+                                                enabled: [advanzia.id], core: noVisaCore).last?.balanceCents,
+                       -40_000)
+
+        var refreshed = advanzia
+        refreshed.availableCreditCents = 430_000
+        let changedAvailability = Snapshot(ids: advanziaIDs, currency: "EUR", date: today, accounts: [refreshed])
+        XCTAssertEqual(advanziaSnapshot.display(advanziaPoints, current: changedAvailability,
+                                                enabled: [advanzia.id], core: noVisaCore), advanziaPoints)
+        refreshed = advanzia
+        refreshed.balanceCents = -41_000
+        let changedBalance = Snapshot(ids: advanziaIDs, currency: "EUR", date: today, accounts: [refreshed])
+        XCTAssertEqual(advanziaSnapshot.display(advanziaPoints, current: changedBalance,
+                                                enabled: [advanzia.id], core: noVisaCore), advanziaPoints)
+
+        // Mixed selection: Core confirms Visa, Swift supplies Advanzia.
+        let mixedIDs = [visa.id, advanzia.id]
+        let mixedSnapshot = Snapshot(ids: mixedIDs, currency: "EUR", date: today, accounts: [visa, advanzia])
+        let mixedPoints = [DailyBalance(date: today, balanceCents: -110_000)]
+        let mixedCore = BalanceHistoryWithVisa(points: mixedPoints, activeAccountIds: mixedIDs, contributions: [
+            VisaHistoryContribution(accountId: visa.id, bookedCents: -70_000,
+                                    contributionCents: -70_000, usedCents: 75_000)
+        ])
+        let updatedMixed = Snapshot(ids: mixedIDs, currency: "EUR", date: today, accounts: [visa, refreshed])
+        XCTAssertEqual(mixedSnapshot.display(mixedPoints, current: updatedMixed,
+                                             enabled: [visa.id, advanzia.id], core: mixedCore).last?.balanceCents,
+                       -115_000)
+        XCTAssertEqual(mixedSnapshot.display(mixedPoints, current: mixedSnapshot,
+                                             enabled: [visa.id, advanzia.id], core: mixedCore).last?.balanceCents,
+                       -135_000)
+        XCTAssertEqual(mixedSnapshot.display(mixedPoints, current: mixedSnapshot,
+                                             enabled: [visa.id], core: mixedCore).last?.balanceCents,
+                       -115_000)
+        XCTAssertEqual(mixedSnapshot.display(mixedPoints, current: mixedSnapshot,
+                                             enabled: [advanzia.id], core: mixedCore).last?.balanceCents,
+                       -130_000)
+    }
+
     func testUsedCreditRequiresAnIssuerAmountAndLimit() {
         XCTAssertEqual(CardAvailability(available: 480_000, limit: 500_000, balance: -15_000)?.used, 20_000)
         XCTAssertEqual(CardAvailability(available: 0, limit: 500_000, balance: -500_000)?.used, 500_000)
