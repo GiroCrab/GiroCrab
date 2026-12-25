@@ -12,7 +12,7 @@ final class DistributionRedactionTests: XCTestCase {
     private func demo() -> AppModel { AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:])) }
 
     /// Shows `view` in a window, so its `.task` runs, until `done`.
-    private func host(_ view: some View, until done: (NSView) throws -> Bool) async throws {
+    private func host(_ view: some View, until done: () -> Bool) async throws {
         let host = NSHostingView(rootView: view)
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
                               styleMask: [.borderless], backing: .buffered, defer: false)
@@ -21,7 +21,7 @@ final class DistributionRedactionTests: XCTestCase {
         defer { window.close() }
         for _ in 0..<500 {
             host.layoutSubtreeIfNeeded()
-            if try done(host) { return }
+            if done() { return }
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTFail("the view did not get ready")
@@ -33,10 +33,10 @@ final class DistributionRedactionTests: XCTestCase {
         // chart per year and table open, whatever this Mac remembers
         let defaults = try XCTUnwrap(UserDefaults(suiteName: testDefaultsSuite("redaction")))
         let state = DistributionsState()
-        let page = DistributionsView(depots: [depot], assets: [], state: state, wide: true, yearPick: .constant(2026))
-            .environment(model).defaultAppStorage(defaults).frame(width: 1100, height: 1500, alignment: .top)
+        let content = DistributionsView(depots: [depot], until: "2026-12-15", assets: [], state: state, wide: true, yearPick: .constant(2026))
+        let page = content.environment(model).defaultAppStorage(defaults).frame(width: 1100, height: 1500, alignment: .top)
         // the page loads from the demo vault first; its figures are then replaced by these
-        try await host(page) { _ in state.loadedKey != nil }
+        try await host(page) { state.loadedKey != nil }
         func amounts(_ c: Int64) -> DistributionAmounts {
             DistributionAmounts(grossCents: c, taxesCents: 0, feesCents: 0, netCents: c, count: 1)
         }
@@ -55,16 +55,22 @@ final class DistributionRedactionTests: XCTestCase {
                                     taxesCents: 0, accruedInterestCents: 0, fxRate: nil, bookingText: "", cashTransactionId: nil)
             }
             state.pickedMonth = "2026-05"
-            return try DrawnContent(page.environment(\.reportRedaction, redaction))
+            return try DrawnContent(page.disclosureGroupStyle(PlainDisclosureGroupStyle()).environment(\.reportRedaction, redaction))
         }
         let visible = try drawn(12_000, 15_000, [])
-        for text in ["150,00 €", "bis heute", "Summe"] { XCTAssertTrue(visible.contains(text), text) }
+        let (bars, named) = DistributionBar.years(state.data, currentYear: 2026, chosen: 2026)
+        try assertHidesColor(content.yearPlot(bars, series: named, namedCount: named.count, hasRest: false)
+            .frame(width: 1000).environment(model))
+        try assertHidesColor(content.yearGrid.frame(width: 1000).environment(model))
         let hidden = try drawn(12_000, 15_000, .amounts)
-        XCTAssertFalse(hidden.contains("€"))
-        XCTAssertFalse(hidden.contains("bis heute"), "the whole chart is hidden: its bars show amounts")
-        XCTAssertFalse(hidden.contains("Summe"), "the whole table is hidden: its colours show amounts")
-        // same number of digits in every figure: the smudge is as wide as the text it covers
-        XCTAssertEqual(try drawn(16_000, 19_500, .amounts), hidden)
+        for text in [Money.format(15_000), String(localized: "bis Stichtag"), String(localized: "Summe")] {
+            XCTAssertTrue(visible.contains(text), text)
+            XCTAssertFalse(hidden.contains(text), text)
+        }
+        XCTAssertTrue(hidden.contains(String(localized: "Ausschüttungen")), hidden.text)
+        XCTAssertFalse(hidden.contains(Money.symbol("EUR")))
+        // Same number of digits in every figure: the smudge is as wide as the text it covers.
+        try hidden.assertSameLayout(as: drawn(16_000, 19_500, .amounts))
     }
 
     nonisolated private static let sap = "DE0007164600"
@@ -83,30 +89,23 @@ final class DistributionRedactionTests: XCTestCase {
         let domain = try XCTUnwrap(PositionLogoDomain.domain(isin: Self.sap, wkn: "", name: ""))
         model.institutionLogoCache[domain] = logo
         XCTAssertTrue(try drawsColor(tile(model), .markerRed), "the stored logo is drawn")
-        XCTAssertFalse(try drawsColor(tile(model).environment(\.reportRedaction, .labels)))
+        XCTAssertTrue(try drawsColor(tile(model), .opaqueInk))
+        try assertMasked(tile(model).environment(\.reportRedaction, .labels))
     }
 
-    /// A request already under way would hand its logo to a tile that may ask the provider (the right one,
-    /// which shows when it is there); the page's tile keeps its symbol.
+    /// Await both lookups against the same in-flight request. No race between two SwiftUI tasks.
     func testTheTileDoesNotTakePartInALogoRequest() async throws {
         let model = demo()
         model.logoProvider = "duckduckgo"
         let domain = try XCTUnwrap(PositionLogoDomain.domain(isin: Self.sap, wkn: "", name: ""))
-        let logo = logo
+        let logo = self.logo
         model.institutionLogoInflight[domain] = (try XCTUnwrap(model.vault), Task { logo })
-        let asking = InstitutionLogoIcon(domain: domain) { Color.clear.frame(width: 20, height: 20) }.environment(model)
-        func drawsLogo(_ view: NSView, right: Bool) throws -> Bool {
-            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-            view.cacheDisplay(in: view.bounds, to: bitmap)
-            let image = try XCTUnwrap(bitmap.cgImage), half = image.width / 2
-            return try drawsColor(in: XCTUnwrap(image.cropping(to: CGRect(x: right ? half : 0, y: 0, width: half, height: image.height))),
-                                  .markerRed)
-        }
-        try await host(HStack(spacing: 0) { tile(model); asking }) { view in
-            guard try drawsLogo(view, right: true) else { return false }
-            XCTAssertFalse(try drawsLogo(view, right: false))
-            return true
-        }
+        let payment = PaymentLogoIcon(isin: Self.sap, wkn: "", name: "", classification: nil)
+            .localLogo(domain: domain, symbol: "chart.pie.fill")
+        let local = await payment.load(using: model)
+        XCTAssertNil(local)
+        let remote = await InstitutionLogoIcon(domain: domain) { Color.clear }.load(using: model)
+        XCTAssertNotNil(remote)
     }
 }
 #endif

@@ -45,15 +45,17 @@ final class MoneyMoneyDbIssueTests: XCTestCase {
     }
 
     func testBookingIssueRowRedactsPersonalDataAndAmounts() throws {
-        func shows(_ redaction: ReportRedaction) throws -> (name: Bool, amount: Bool, reason: Bool) {
-            let row = try DrawnContent(MoneyMoneyDatabaseImportView.issueRow(issue())
-                .frame(width: 520).environment(\.reportRedaction, redaction))
-            return (row.contains("A B"), row.contains("123,45"),
-                    row.contains(MoneyMoneyDatabaseImportView.issueReason(.splitSumDiffers)))
+        for name in ["A B", "B A"] {
+            for cents: Int64 in [-12_345, -67_890] {
+                let view = MoneyMoneyDatabaseImportView.issueRow(issue(name: name, amount: cents)).frame(width: 520)
+                for mode: ReportRedaction in [[], .amounts, .personal] {
+                    let row = try DrawnContent(view.environment(\.reportRedaction, mode))
+                    XCTAssertEqual(row.contains(name), mode != .personal, row.text)
+                    XCTAssertEqual(row.contains(Money.format(cents)), mode.isEmpty, row.text)
+                    XCTAssertTrue(row.contains(MoneyMoneyDatabaseImportView.issueReason(.splitSumDiffers)))
+                }
+            }
         }
-        XCTAssertTrue(try shows([]) == (name: true, amount: true, reason: true))
-        XCTAssertTrue(try shows(.amounts) == (name: true, amount: false, reason: true))
-        XCTAssertTrue(try shows(.personal) == (name: false, amount: false, reason: true))
     }
 }
 #endif

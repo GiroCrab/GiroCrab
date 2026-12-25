@@ -102,18 +102,24 @@ final class SidebarValueColumnsTests: XCTestCase {
 
     func testCompactBalancesAlignWithAndWithoutBadgeAndLeaveCategoriesAlone() throws {
         // Where the amount ends must match even when the count changes.
-        func trailingEdge(_ row: some View, maxCount: Int) throws -> CGFloat {
+        func amountFrame(_ row: some View, maxCount: Int) throws -> CGRect {
             let columns = SidebarValueColumns(compactMaxCount: maxCount, textScale: 1)
             let drawn = try DrawnContent(row.environment(\.sidebarValueColumns, columns).frame(width: 240, height: 24))
-            return try XCTUnwrap(drawn.lines.first { $0.text.contains("Betrag") }).frame.maxX
+            return try drawn.frame(of: "Betrag")
         }
-        let amount = Text(verbatim: "Betrag").fixedSize()
+        func check(_ actual: CGRect, _ expected: CGRect, line: UInt = #line) {
+            XCTAssertEqual(actual.minX, expected.minX, accuracy: 0.5, line: line)
+            XCTAssertEqual(actual.maxX, expected.maxX, accuracy: 0.5, line: line)
+            XCTAssertEqual(actual.minY, expected.minY, accuracy: 0.5, line: line)
+            XCTAssertEqual(actual.maxY, expected.maxY, accuracy: 0.5, line: line)
+        }
+        let amount = Text(verbatim: "Betrag").font(.caption).fixedSize().frame(width: 66, height: 12)
         let total = SidebarValueRow { Color.clear } amount: { amount }
         let category = SidebarValueRow(reservesCount: false) { Color.clear } amount: { amount }
-        XCTAssertEqual(try trailingEdge(total, maxCount: 0), try trailingEdge(total, maxCount: 99))
+        try check(amountFrame(total, maxCount: 0), amountFrame(total, maxCount: 99))
         for largest in [0, 99, 100, 1_000] {
-            let expected = try trailingEdge(total, maxCount: largest)
-            XCTAssertLessThan(expected, try trailingEdge(category, maxCount: largest))
+            let expected = try amountFrame(total, maxCount: largest)
+            XCTAssertLessThan(expected.maxX, try amountFrame(category, maxCount: largest).maxX)
             for count in [0, 1, 13, 99, 100, 1_000] where count <= largest {
                 let row = SidebarValueRow(hasAmount: true, hasCount: count > 0) {
                     Color.clear
@@ -122,7 +128,7 @@ final class SidebarValueColumnsTests: XCTestCase {
                 } count: {
                     NewCountBadge(count: count).hidden()
                 }
-                XCTAssertEqual(try trailingEdge(row, maxCount: largest), expected, "count = \(count)")
+                try check(amountFrame(row, maxCount: largest), expected)
             }
         }
     }

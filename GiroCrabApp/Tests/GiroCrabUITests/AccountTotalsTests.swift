@@ -174,13 +174,14 @@ final class AccountTotalsTests: XCTestCase {
     /// The new row shows money: in privacy mode and in a bug report capture (`.amounts`) it is not drawn;
     /// removing `.sensitive(.amounts)` fails this.
     func testOverallTotalLineIsNotDrawnWhileAmountsAreRedacted() throws {
-        func text(_ redaction: ReportRedaction) throws -> String {
-            try DrawnContent(OverallTotalLine(cents: 123_456, currency: "EUR", stacked: false)
-                .environment(\.reportRedaction, redaction)).text
+        for cents: Int64 in [123_456, 987_654] {
+            let line = OverallTotalLine(cents: cents, currency: "EUR", stacked: false)
+            let visible = try DrawnContent(line)
+            XCTAssertTrue(visible.contains(Money.format(cents)))
+            for mode: ReportRedaction in [.amounts, .personal] {
+                try assertMasked(line.environment(\.reportRedaction, mode))
+            }
+            try visible.assertSameLayout(as: DrawnContent(line.environment(\.reportRedaction, .labels)))
         }
-        XCTAssertTrue(try text([]).contains("1.234,56"), "visible: the amount is drawn")
-        XCTAssertEqual(try text(.amounts), "", "hidden: nothing of the line is drawn")
-        XCTAssertEqual(try text(.personal), "", "personal redaction hides amounts too")
-        XCTAssertEqual(try text(.labels), try text([]), "label redaction leaves the amount")
     }
 }

@@ -63,6 +63,13 @@ final class PrivacyModeTests: XCTestCase {
         XCTAssertEqual(allPersonal.redaction, [.personal, .amounts])
     }
 
+    @MainActor
+    func testOpaqueMonochromeContentIsDistinguishableFromTheMask() throws {
+        let marker = Color.black.frame(width: 40, height: 20).sensitive(.labels)
+        XCTAssertTrue(try drawsColor(marker, .opaqueInk))
+        try assertMasked(marker.environment(\.reportRedaction, .labels))
+    }
+
     /// Hidden content is not drawn at all, neither its text nor its colours. The tests of the views rely on it.
     @MainActor
     func testSensitiveContentIsNotDrawnWhileHidden() throws {

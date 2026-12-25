@@ -122,24 +122,35 @@ final class DepotPlansTests: XCTestCase {
     /// Amounts and shares are hidden for `.amounts`, names only for `.labels`; with none nothing is.
     func testTheShareCardHidesAmountsAndNamesAsRequested() throws {
         let dashboard = try plans()
-        let name = try XCTUnwrap(dashboard.plans.first { $0.active }).merchant.name
-        func shows(_ redaction: ReportRedaction) throws -> (name: Bool, amounts: Bool) {
-            let card = try DrawnContent(DepotPlanShareCard(dashboard: dashboard, currency: "EUR")
-                .environment(\.reportRedaction, redaction).frame(width: 420))
-            return (card.contains(name), card.contains("€") || card.contains("%"))
+        let active = dashboard.plans.enumerated().filter { $0.element.active && $0.element.monthlyCents > 0 }
+        XCTAssertEqual(active.count, 2)
+        let total = max(active.reduce(Int64(0)) { $0 + $1.element.monthlyCents }, 1)
+        let card = DepotPlanShareCard(dashboard: dashboard, currency: "EUR")
+        try assertHidesColor(card.shareBar(active, total: total).frame(width: 420))
+        // The demo plans can have equal rates. A single visible row must not satisfy both checks.
+        let figures = active.flatMap { _, plan in
+            [Money.format(plan.monthlyCents), DepotFormat.percent(Double(plan.monthlyCents) * 100 / Double(total), digits: 0)]
         }
-        XCTAssertTrue(try shows([]) == (name: true, amounts: true))
-        XCTAssertTrue(try shows(.amounts) == (name: true, amounts: false))
-        XCTAssertTrue(try shows(.labels) == (name: false, amounts: true))
+        for mode: ReportRedaction in [[], .amounts, .labels] {
+            let drawn = try DrawnContent(card.environment(\.reportRedaction, mode).frame(width: 900))
+            XCTAssertTrue(drawn.contains(String(localized: "Anteil an der Sparrate")), drawn.text)
+            for (_, plan) in active {
+                XCTAssertEqual(drawn.contains(plan.merchant.name), mode != .labels, drawn.text)
+            }
+            for (figure, matches) in Dictionary(grouping: figures, by: { $0 }) {
+                XCTAssertEqual(drawn.occurrences(of: figure), mode == .amounts ? 0 : matches.count, drawn.text)
+            }
+        }
     }
 
-    /// The figures above and the chart as a whole: its month labels go with the bars.
     func testTheHeaderChartIsHiddenWithAmountsRedaction() throws {
-        let header = DepotPlansChart(dashboard: try plans(), currency: "EUR").environment(model).frame(width: 420, height: 220)
+        let dashboard = try plans()
+        let chart = DepotPlansChart(dashboard: dashboard, currency: "EUR")
+        try assertHidesColor(chart.chart(dashboard).frame(width: 420))
+        let header = chart.environment(model).frame(width: 420, height: 220)
         let visible = try DrawnContent(header), hidden = try DrawnContent(header.environment(\.reportRedaction, .amounts))
-        let axis = "600"
-        XCTAssertTrue(visible.contains("€"))
-        XCTAssertTrue(visible.lines.contains { $0.text.trimmingCharacters(in: .whitespaces) == axis }, visible.text)
+        XCTAssertTrue(visible.contains(Money.symbol("EUR")))
+        XCTAssertTrue(visible.contains(model.depotPeriodTitle))
         XCTAssertEqual(hidden.text.trimmingCharacters(in: .whitespacesAndNewlines), model.depotPeriodTitle)
     }
 }

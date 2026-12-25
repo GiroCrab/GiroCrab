@@ -213,8 +213,11 @@ Other windows (Hilfe, Abruf-Protokoll), alerts and print output are never captur
   opens the report over that demo sheet.
 - Tests of redaction and layout read what a view draws: `DrawnContent(view)` (texts, their places, size) and `drawsColor(view)`
   in `Tests/GiroCrabUITests/DrawnContent.swift`. Check that the text is there while visible, then that it is gone while hidden.
-  Never compare two rendered pictures: the same view is not reliably drawn into the same bytes, so the test fails at random
-  (`scripts/lint-picture-tests.sh`, CI).
+  An empty PDF selection can also mean rasterization. Keep a nonsensitive label readable in the hidden state or use
+  `assertMasked` for isolated content on a transparent surface. Test bars, backgrounds and icons separately with
+  visible controls (`assertHidesColor`, `drawsColor`). Only opt into `PlainDisclosureGroupStyle` for text extraction
+  when the standard style rasterizes the page. It changes layout. Use localized strings and the app formatter.
+  Never compare two pictures byte for byte. CI checks common picture APIs (`scripts/lint-picture-tests.sh`).
 - Text that goes into a public issue (log lines, messages) only via `sanitize_report_text` with the vault's known
   terms; never paste raw log or bank text. New log/diagnostic fields get a test in `report_sanitizer.rs` or
   `BugReportTests`.

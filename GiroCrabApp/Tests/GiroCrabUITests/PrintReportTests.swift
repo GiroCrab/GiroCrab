@@ -430,14 +430,17 @@ final class PrintReportTests: XCTestCase {
     /// selection row are hidden under `.amounts` redaction; removing `.sensitive(.amounts)` from
     /// either text fails this test.
     func testPrintSheetRowAmountHidesBothAmountsUnderAmountsRedaction() throws {
-        let row = PrintSheetRowAmount(row: PrintRow(
-            id: 60, accountId: 10, accountName: "Giro", date: "2025-03-05", amountCents: -111_111,
-            counterparty: "Supermarkt", purpose: "Einkauf", shownCents: -12_345
-        ))
-        let visible = try DrawnContent(row)
-        XCTAssertTrue(visible.contains("123,45"), "the filtered share")
-        XCTAssertTrue(visible.contains("1.111,11"), "the full 'von' amount")
-        XCTAssertEqual(try DrawnContent(row.environment(\.reportRedaction, .amounts)).text, "")
+        let cases: [(Int64, Int64)] = [(-12_345, -111_111), (-98_765, -111_111), (-12_345, -888_888)]
+        for (shown, whole) in cases {
+            let row = PrintSheetRowAmount(row: PrintRow(
+                id: 60, accountId: 10, accountName: "Giro", date: "2025-03-05", amountCents: whole,
+                counterparty: "Supermarkt", purpose: "Einkauf", shownCents: shown
+            ))
+            let visible = try DrawnContent(row)
+            XCTAssertTrue(visible.contains(Money.format(shown)), "the filtered share")
+            XCTAssertTrue(visible.contains(Money.format(whole)), "the full 'von' amount")
+            try assertMasked(row.environment(\.reportRedaction, .amounts))
+        }
     }
 
     // MARK: - Report through the core (#3066)

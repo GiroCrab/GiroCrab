@@ -19,4 +19,4 @@ description: Guidelines for porting features from the macOS reference app (GiroC
 
 4. **Privacy Mode & Tests:**
    - Mirror macOS privacy redaction (`PrivacyRedaction.swift`) in both display strings and copy/export actions.
-   - Add 2–4 targeted unit tests in the client test suite verifying normal state, edge cases, and privacy redaction (check what is drawn, never compare rendered pictures; see `CLAUDE.md` › Sensitive UI).
+   - Add 2–4 targeted unit tests in the client test suite verifying normal state, edge cases, and privacy redaction (check visible and hidden text, bars, colours and icons separately, never compare rendered pictures; see `CLAUDE.md` › Sensitive UI).

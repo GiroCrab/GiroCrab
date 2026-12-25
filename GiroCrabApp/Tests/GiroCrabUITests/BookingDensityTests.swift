@@ -246,7 +246,10 @@ final class BookingDensityTests: XCTestCase {
             let row = try DrawnContent(BookingRow(booking: booking)
                 .environment(model).environment(\.bookingDensity, .compact)
                 .environment(\.compactBookingWidth, width).appTextSize(.larger).frame(width: width))
-            XCTAssertTrue(row.contains("REWX"), "\(width): \(row.text)")
+            let name = try row.frame(of: "REWX")
+            let start = ViewLayout.streamRowInset + CompactBookingColumns.textInset(scale: AppTextSize.larger.scale)
+            XCTAssertGreaterThanOrEqual(name.minX, start - 2)
+            XCTAssertLessThanOrEqual(name.maxX, start + 65)
         }
     }
 
@@ -260,21 +263,42 @@ final class BookingDensityTests: XCTestCase {
         booking.shownCents = nil
         booking.amountCents = 12_345
         model.selectedBookingID = booking.id
-        func drawn(width: CGFloat, showsBalance: Bool) throws -> DrawnContent {
-            let balance = RunningBalance(cents: 23_456, currency: booking.currency)
+        func drawn(width: CGFloat, showsBalance: Bool, cents: Int64 = 23_456) throws -> DrawnContent {
+            let balance = RunningBalance(cents: cents, currency: booking.currency)
             return try DrawnContent(BookingRow(booking: booking, balance: showsBalance ? balance : nil,
                                                hasRunningBalanceColumn: showsBalance)
                 .environment(model).listSettingsEnvironment().defaultAppStorage(defaults)
                 .environment(\.compactBookingWidth, width).appTextSize(.larger).frame(width: width))
         }
 
+        func amountFrame(_ cents: Int64, in row: DrawnContent) throws -> CGRect {
+            let formatted = Money.format(cents, currency: booking.currency)
+            XCTAssertTrue(row.contains(formatted), row.text)
+            // Exclude the currency and its nonbreaking space when looking up the PDF selection.
+            let first = try XCTUnwrap(formatted.firstIndex(where: \.isNumber))
+            let last = try XCTUnwrap(formatted.lastIndex(where: \.isNumber))
+            let frame = try row.frame(of: String(formatted[first...last]))
+            XCTAssertGreaterThan(frame.midX, row.size.width - 180)
+            return frame
+        }
         let narrow = try drawn(width: 560, showsBalance: true)
-        XCTAssertTrue(narrow.contains("123,45"))
-        XCTAssertFalse(narrow.contains("234,56"))
-        XCTAssertEqual(narrow, try drawn(width: 560, showsBalance: false), "the amount keeps its place")
-        let wide = try drawn(width: 850, showsBalance: true)
-        XCTAssertTrue(wide.contains("123,45"))
-        XCTAssertTrue(wide.contains("234,56"))
+        _ = try amountFrame(12_345, in: narrow)
+        let balance = Money.format(23_456, currency: booking.currency)
+        XCTAssertFalse(narrow.contains(balance))
+        try narrow.assertSameLayout(as: drawn(width: 560, showsBalance: false))
+        let without = try drawn(width: 850, showsBalance: false)
+        XCTAssertFalse(without.contains(balance))
+        _ = try amountFrame(12_345, in: without)
+        for cents: Int64 in [23_456, 98_765] {
+            let wide = try drawn(width: 850, showsBalance: true, cents: cents)
+            let amount = try amountFrame(12_345, in: wide)
+            let running = try amountFrame(cents, in: wide)
+            XCTAssertLessThan(amount.maxX, running.minX)
+        }
+        booking.amountCents = 0
+        let changed = try drawn(width: 560, showsBalance: true)
+        XCTAssertFalse(changed.contains(Money.format(12_345, currency: booking.currency)))
+        _ = try amountFrame(0, in: changed)
     }
 
     func testBookingRowReservesTheSameTextInsetsWithAndWithoutPendingOutline() {

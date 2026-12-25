@@ -74,8 +74,8 @@ final class SelectionSummaryTests: XCTestCase {
         XCTAssertTrue(try drawn(-123_456_789, []).contains(Money.format(-123_456_789, currency: "USD")))
         for mode: ReportRedaction in [.amounts, .personal] {
             let hidden = try drawn(-123_456_789, mode)
-            XCTAssertEqual(hidden.text, "")
-            XCTAssertEqual(try drawn(1, mode), hidden)
+            try assertMasked(categorizerAmounts(-123_456_789).environment(\.reportRedaction, mode))
+            try hidden.assertSameLayout(as: drawn(1, mode))
         }
     }
 
@@ -156,9 +156,9 @@ final class SelectionSummaryTests: XCTestCase {
                 XCTAssertTrue(try drawn(b, width, []).contains(Money.format(amount, currency: "EUR")))
                 for mode: ReportRedaction in [.amounts, .personal] {
                     let hidden = try drawn(b, width, mode)
-                    XCTAssertTrue(hidden.contains("Summe"))
-                    XCTAssertFalse(hidden.contains("€"))
-                    XCTAssertEqual(try drawn(a, width, mode), hidden)
+                    XCTAssertTrue(hidden.contains(String(localized: "Summe")))
+                    XCTAssertFalse(hidden.contains(Money.symbol("EUR")))
+                    try hidden.assertSameLayout(as: drawn(a, width, mode))
                 }
             }
         }
