@@ -108,15 +108,15 @@ enum UsedCreditDisplay {
             // for cards whose contribution we are actually replacing.
             guard matchesSelection(current), let last = points.last, last.date == date,
                   core.activeAccountIds.sorted() == activeIDs else { return points }
-            let contributions = core.contributions.filter { enabled.contains($0.accountId) }
-                .sorted { $0.accountId < $1.accountId }
-            let confirmedIDs = Set(contributions.map(\.accountId))
-            let confirmed = contributions.map { Entry(id: $0.accountId, booked: $0.bookedCents,
-                                                      used: $0.usedCents, advanzia: false) }
-            guard confirmedIDs.count == contributions.count,
-                  confirmed == entries.filter({ confirmedIDs.contains($0.id) }),
-                  confirmed == current.entries.filter({ confirmedIDs.contains($0.id) })
-            else { return points }
+            // A stale or duplicate Visa contribution invalidates only that card.
+            let selected = core.contributions.filter { enabled.contains($0.accountId) }
+            let byID = Dictionary(grouping: selected, by: \.accountId)
+            let contributions = selected.filter { item in
+                let observed = Entry(id: item.accountId, booked: item.bookedCents,
+                                     used: item.usedCents, advanzia: false)
+                return byID[item.accountId]?.count == 1
+                    && entries.contains(observed) && current.entries.contains(observed)
+            }.sorted { $0.accountId < $1.accountId }
             // Core contributes Amazon Visa observations only. Selected Advanzia cards with
             // a same-day issuer observation adjust today's point by their own booked balance.
             // An account refresh can precede the new chart. Skip any card whose

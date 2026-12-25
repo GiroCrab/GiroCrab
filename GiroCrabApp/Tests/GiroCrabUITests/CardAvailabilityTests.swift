@@ -357,6 +357,7 @@ final class CardAvailabilityTests: XCTestCase {
         refreshed.availableCreditCents = 410_000
         let updatedMixed = Snapshot(ids: mixedIDs, currency: "EUR", date: today, accounts: [refreshed, staleCard])
         XCTAssertTrue(mixed.matchesSelection(updatedMixed))
+        XCTAssertEqual(mixed.display(mixedPoints, current: updatedMixed, enabled: Set(mixedIDs), core: both).last?.balanceCents, -155_000)
         XCTAssertEqual(mixed.display(mixedPoints, current: updatedMixed, enabled: selected, core: both).last?.balanceCents, -155_000)
         XCTAssertEqual(mixed.display(mixedPoints, current: updatedMixed, enabled: [card.id], core: both), mixedPoints)
         XCTAssertEqual(updatedMixed.display(mixedPoints, current: updatedMixed, enabled: selected, core: both).last?.balanceCents, -155_000)
@@ -429,6 +430,15 @@ final class CardAvailabilityTests: XCTestCase {
             VisaHistoryContribution(accountId: visa.id, bookedCents: -70_000,
                                     contributionCents: -70_000, usedCents: 75_000)
         ])
+        // A Visa refresh must not suppress the unchanged Advanzia adjustment.
+        var refreshedVisa = visa
+        refreshedVisa.availableCreditCents = 420_000
+        let updatedVisa = Snapshot(ids: mixedIDs, currency: "EUR", date: today, accounts: [refreshedVisa, advanzia])
+        XCTAssertEqual(mixedSnapshot.display(mixedPoints, current: updatedVisa,
+                                             enabled: [visa.id, advanzia.id], core: mixedCore).last?.balanceCents,
+                       -130_000)
+        XCTAssertEqual(mixedSnapshot.display(mixedPoints, current: updatedVisa,
+                                             enabled: [visa.id], core: mixedCore), mixedPoints)
         let updatedMixed = Snapshot(ids: mixedIDs, currency: "EUR", date: today, accounts: [visa, refreshed])
         XCTAssertEqual(mixedSnapshot.display(mixedPoints, current: updatedMixed,
                                              enabled: [visa.id, advanzia.id], core: mixedCore).last?.balanceCents,
