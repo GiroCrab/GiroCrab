@@ -1129,11 +1129,10 @@ struct ConnectionEditSheet: View {
         let l = isTR ? normalizePhoneNumber(input: login) : login.trimmingCharacters(in: .whitespaces)
         model.updateConnection(connection.id, name: name, login: l)
         if usesPin {
-            // a failed write keeps the draft open
             if !storePin {
-                guard model.setConnectionPin(connection.id, nil) else { return false }
+                model.setConnectionPin(connection.id, nil)
             } else if !pin.isEmpty {
-                guard model.setConnectionPin(connection.id, pin) else { return false }
+                model.setConnectionPin(connection.id, pin)
             }
         }
         if saveCredentials {

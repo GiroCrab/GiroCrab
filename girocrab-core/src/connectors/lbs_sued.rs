@@ -251,23 +251,27 @@ fn balance_date(page: &str) -> Option<String> {
     html::parse_date(&after.chars().take(20).collect::<String>())
 }
 
+/// The booking page: its title with the contract's details, then the table right below.
+static BOOKINGS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<h1\b[^>]*>(.*?)(<table\b.*?</table\s*>)").unwrap());
+
 /// The bookings of `contract` from `since` (`YYYY-MM-DD`) on. The page names
-/// its contract above the table: bookings of another one are never taken over,
+/// its contract between title and table: bookings of another one are never taken over,
 /// even if one of their texts mentions this contract.
 fn parse_bookings(
     page: &str,
     contract: &Contract,
     since: &str,
 ) -> CoreResult<Vec<RemoteTransaction>> {
-    let heading = html::text(page.split("<table").next().unwrap_or_default());
-    if !heading
+    let found = BOOKINGS.captures(page).ok_or_else(page_changed)?;
+    if !html::text(&found[1])
         .split(|c: char| !c.is_ascii_digit())
         .any(|n| n == contract.number)
     {
         return Err(page_changed());
     }
     let mut out = Vec::new();
-    for row in html::table_texts(page) {
+    for row in html::table_texts(&found[2]) {
         let Some(booking_date) = row.first().and_then(|c| html::parse_date(c)) else {
             continue;
         };
@@ -442,6 +446,9 @@ impl BankConnector for LbsSuedConnector {
         let form = self.send(self.http()?.get(&self.portal)).await?;
         if !is_login_page(&form) {
             return Err(page_changed());
+        }
+        if ctx.cancelled.is_set() {
+            return Err(CoreError::SessionClosed);
         }
         let page = self
             .submit(&form, &[("IN_ID", login), ("IN_PIN", ctx.secret.expose())])

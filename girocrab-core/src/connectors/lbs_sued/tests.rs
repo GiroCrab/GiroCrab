@@ -30,14 +30,14 @@ const OVERVIEW_2: &str = r#"<html><body><a href="guiServlet?REQ_ID=BSVUEB&amp;CS
 <table><tr class="odd"><td><input type="radio" name="REQ_BO_ID" value="700000001" checked /></td><td>1000000001</td><td>33.000,00 EUR</td><td>-12.345,67 EUR</td><td>Darlehen</td><td>Musterkredit</td></tr>
 <tr class="even"><td><input type="radio" name="REQ_BO_ID" value="700000002" /></td><td>1000000002 x</td><td>10.000,00 EUR</td><td>&nbsp </td><td>Sparkonto</td><td>Mustertarif</td></tr></table></form></body></html>"#;
 
-const LOAN: &str = r#"<html><body><a href="guiServlet?REQ_ID=BSVUEB&amp;CSRF_TOKEN=L1">Übersicht</a><a href="guiServlet?REQ_ID=LOGOFF&amp;CSRF_TOKEN=L1">Logoff</a><p>Vertragsnr. 1000000001&nbsp;</p><table><tr><td>Ihre Ums&auml;tze</td></tr>
+const LOAN: &str = r#"<html><body><a href="guiServlet?REQ_ID=BSVUEB&amp;CSRF_TOKEN=L1">Übersicht</a><a href="guiServlet?REQ_ID=LOGOFF&amp;CSRF_TOKEN=L1">Logoff</a><h1>Ihre Ums&auml;tze</h1><p>Vertragsnr. 1000000001&nbsp;</p><table><tr><td>Ihre Ums&auml;tze</td></tr>
 <tr><td>Buchungsdatum</td><td>Wertstellungsdatum</td><td>Betrag</td><td>Buchungstext</td></tr>
 <tr><td>17.11.2026</td><td>18.11.2026</td><td>-20,15 EUR</td><td>Zinsen</td></tr>
 <tr><td>02.11.2026</td><td>01.11.2026</td><td>321,00 EUR</td><td>Tilgungsleistung</td></tr>
 <tr><td>07.03.2023</td><td>07.03.2023</td><td>-20.000,00 EUR</td><td>Darlehensauszahlung</td></tr>
 </table></body></html>"#;
 
-const SAVINGS: &str = r#"<html><body><a href="guiServlet?REQ_ID=BSVUEB&amp;CSRF_TOKEN=S2">Übersicht</a><a href="guiServlet?REQ_ID=LOGOFF&amp;CSRF_TOKEN=S2">Logoff</a><p>Vertragsnr. 1000000002</p><table>
+const SAVINGS: &str = r#"<html><body><a href="guiServlet?REQ_ID=BSVUEB&amp;CSRF_TOKEN=S2">Übersicht</a><a href="guiServlet?REQ_ID=LOGOFF&amp;CSRF_TOKEN=S2">Logoff</a><h1>Ihre Ums&auml;tze</h1><p>Vertragsnr. 1000000002</p><table>
 <tr><td>16.11.2026</td><td>16.11.2026</td><td>-1.000,00 EUR</td><td>Auszahlung</td></tr>
 </table></body></html>"#;
 
@@ -284,7 +284,7 @@ fn an_imported_contract_is_taken_over_without_duplicates() {
         .unwrap();
 
     let contract = parse_contracts(&clean(OVERVIEW)).unwrap().remove(0);
-    let page = "<p>1000000001</p><table>\
+    let page = "<h1>Ihre Ums&auml;tze</h1><p>1000000001</p><table>\
         <tr><td>08.11.2026</td><td>08.11.2026</td><td>40,00 EUR</td><td>VL</td></tr>\
         <tr><td>19.10.2026</td><td>19.10.2026</td><td>-20,15 EUR</td><td>Zinsen</td></tr>\
         <tr><td>08.10.2026</td><td>08.10.2026</td><td>40,00 EUR</td><td>VL</td></tr>\
@@ -349,4 +349,25 @@ async fn a_cancelled_fetch_does_not_ask_for_bookings() {
     let r = c.bookings(&ctx, &contract).await;
     assert!(matches!(r, Err(CoreError::SessionClosed)));
     assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_number_outside_title_and_table_does_not_name_the_contract() {
+    let savings = &parse_contracts(&clean(OVERVIEW)).unwrap()[1];
+    assert!(parse_bookings(SAVINGS, savings, "2019-01-01").is_ok());
+    let other = LOAN.replace("<h1>", "<p>Ihre Auswahl: 1000000002</p><h1>");
+    assert!(parse_bookings(&other, savings, "2019-01-01").is_err());
+    let other = LOAN.replace("</table>", "</table><p>1000000002</p>");
+    assert!(parse_bookings(&other, savings, "2019-01-01").is_err());
+}
+
+#[tokio::test]
+async fn a_cancelled_login_does_not_send_the_pin() {
+    let (url, seen) = portal(vec![LOGIN, OVERVIEW]);
+    let mut c = LbsSuedConnector::with_portal(url);
+    let ctx = context();
+    ctx.cancelled.set();
+    let r = c.begin(&ctx).await;
+    assert!(matches!(r, Err(CoreError::SessionClosed)));
+    assert_eq!(*seen.lock().unwrap(), ["GET /lbs-sued/guiServlet"]);
 }
