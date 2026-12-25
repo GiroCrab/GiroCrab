@@ -434,4 +434,53 @@ final class BookingPagingTests: XCTestCase {
         try await awaitCount(above: firstPage)
         XCTAssertEqual(model.selectedBookingID, row, "the newer key presses win over the pending Ende")
     }
+
+    // MARK: Click on a day in the balance chart
+
+    /// A day further back than the loaded page: its bookings load in the background, then the jump
+    /// goes to it, or to the nearest earlier day with bookings.
+    func testJumpToAnUnloadedDayLoadsItInTheBackgroundFirst() async throws {
+        let all = try allMatching()
+        let day = all[all.count * 2 / 3].bookingDate
+        loadFirstPage(of: 20)
+        let firstPage = model.bookings.count
+        model.jumpToDay(try XCTUnwrap(DateText.date(day)))
+        XCTAssertTrue(model.isLoadingMoreBookings)
+        XCTAssertEqual(model.bookings.count, firstPage, "nothing loads on the main thread")
+        XCTAssertNil(model.scrollToDay)
+        try await awaitCount(above: firstPage)
+        XCTAssertEqual(model.scrollToDay?.day, day)
+        XCTAssertEqual(model.bookings.map(\.id), Array(all.prefix(model.bookings.count)).map(\.id))
+        let older = model.bookings.filter { $0.bookingDate < day }.count
+        XCTAssertGreaterThanOrEqual(older, min(50, all.filter { $0.bookingDate < day }.count), "older rows below the day")
+    }
+
+    func testJumpToALoadedDayNeedsNoLoad() throws {
+        loadFirstPage(of: 200)
+        let day = model.dayGroups[3].date
+        model.jumpToDay(try XCTUnwrap(DateText.date(day)))
+        XCTAssertFalse(model.isLoadingMoreBookings)
+        XCTAssertEqual(model.scrollToDay?.day, day)
+    }
+
+    /// Whatever the user does while the day loads wins over the pending jump.
+    func testASelectionOrANewerJumpCancelsThePendingJump() async throws {
+        let all = try allMatching()
+        let far = try XCTUnwrap(DateText.date(all[all.count * 2 / 3].bookingDate))
+        loadFirstPage(of: 60)
+        var loaded = model.bookings.count
+        model.jumpToDay(far)
+        model.moveSelection(1)
+        try await awaitCount(above: loaded)
+        XCTAssertNil(model.scrollToDay)
+
+        loadFirstPage(of: 100)
+        loaded = model.bookings.count
+        let near = model.dayGroups[1].date
+        model.jumpToDay(far)
+        model.jumpToDay(try XCTUnwrap(DateText.date(near)))
+        XCTAssertEqual(model.scrollToDay?.day, near)
+        try await awaitCount(above: loaded)
+        XCTAssertEqual(model.scrollToDay?.day, near)
+    }
 }

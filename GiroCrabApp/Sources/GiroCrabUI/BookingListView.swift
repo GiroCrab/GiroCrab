@@ -214,32 +214,24 @@ struct BookingStreamView: View {
             .onChange(of: model.streamEndRequest) { _, _ in proxy.scrollTo(Self.endID, anchor: .bottom) }
             .onChange(of: model.scope) { _, _ in scrollToTop(proxy) }
             .onChange(of: model.scrollToDay) { _, jump in
-                guard let day = jump?.day else { return }
-                let first = model.dayGroups.first(where: { $0.date == day })?.bookings.first
+                guard let jump else { return }
+                let first = model.dayGroups.first(where: { $0.date == jump.day })?.bookings.first
                 let slots = model.streamSlots
-                withAnimation(Motion.animation(.easeOut(duration: 0.25))) {
-                    if density == .compact, let first, let slot = slots.booking[first.id] {
-                        proxy.scrollTo(slot, anchor: .top)
-                    } else if let slot = slots.day[day] {
-                        proxy.scrollTo(slot, anchor: .top)
-                    }
-                }
+                guard let slot = first.flatMap({ density == .compact ? slots.booking[$0.id] : nil }) ?? slots.day[jump.day] else { return }
                 // select the day's first booking so the detail pane follows
                 if let first {
                     // only when the selection really changes: otherwise nothing consumes the flag
                     if model.selectedBookingID != first.id { model.jumpSelectedBookingID = first.id }
                     model.selectedBookingID = first.id
-                    // Fallback once the day scroll has run: the booking must be on screen, also
-                    // when the day cannot reach the top edge (a short list, the lazy stack
-                    // had not built the day yet). A no-op when it is visible already.
-                    let token = jump?.token
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(350))
-                        guard model.scrollToDay?.token == token, let slot = model.streamSlots.booking[first.id] else { return }
-                        withAnimation(Motion.animation(.easeOut(duration: 0.15))) {
-                            proxy.scrollTo(slot, anchor: density == .standard ? nil : .top)
-                        }
-                    }
+                }
+                // Without animation: on the way there the lazy stack would build row after row.
+                proxy.scrollTo(slot, anchor: .top)
+                // It aims with the estimated heights of rows not built yet and can stop a little short:
+                // aim again once they are laid out, unless the user moved on.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(100))
+                    guard model.scrollToDay == jump, model.selectedBookingID == first?.id, scrollPhase == .idle else { return }
+                    proxy.scrollTo(slot, anchor: .top)
                 }
             }
         }

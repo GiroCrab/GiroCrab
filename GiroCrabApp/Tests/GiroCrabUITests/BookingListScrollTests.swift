@@ -261,5 +261,36 @@ final class BookingListScrollTests: XCTestCase {
         XCTAssertGreaterThan(try offset(), 0)
         XCTAssertEqual(held, try offset(), accuracy: 120) // about two rows
     }
+
+    /// A click on a day in the balance chart: the list goes there at once instead of building every
+    /// row on the way, the day ends at the top edge, and the pointer over the chart moves nothing.
+    func testChartJumpPutsTheDayAtTheTopAndHoverLeavesItThere() async throws {
+        for density in BookingDensity.allCases {
+            window.contentView = nil
+            visibleIDs = []
+            try await openStream(density: density)
+            try await show(.allAccounts)
+            let groups = model.dayGroups
+            let target = groups[groups.count / 2]
+            var positions: Set<CGFloat> = []
+            model.jumpToDay(try XCTUnwrap(DateText.date(target.date)))
+            for _ in 0..<60 {
+                try await Task.sleep(for: .milliseconds(10))
+                positions.insert(try offset())
+            }
+            XCTAssertLessThanOrEqual(positions.count, 5, "\(density): the list scrolls through the rows")
+            try await scrollSettles()
+            let first = try XCTUnwrap(target.bookings.first?.id)
+            XCTAssertEqual(model.selectedBookingID, first)
+            XCTAssertEqual(model.visibleBookings.first { visibleIDs.contains($0.id) }?.id, first, "\(density)")
+            let resting = try offset()
+            for day in [groups[groups.count / 2 - 1], target, groups[1], groups[groups.count - 1]] {
+                model.chartHoverDay = day.date
+                try await scrollSettles()
+                XCTAssertEqual(try offset(), resting, "\(density): hover over \(day.date) moves the list")
+            }
+            model.chartHoverDay = nil
+        }
+    }
 }
 #endif

@@ -420,17 +420,21 @@ extension AppModel {
         return true
     }
 
-    /// Loads the list far enough back to contain `day` (plus some older context).
-    func loadBookings(through day: String) {
-        guard let vault, let total = page?.totalCount, UInt32(bookings.count) < total else { return }
-        if let oldest = dayGroups.last?.date, day >= oldest { return }
+    /// Loads the list in the background far enough back to contain `day` (plus some older context),
+    /// then runs `done`. False: it is loaded already, or nothing can be fetched now.
+    private func loadBookings(through day: String, then done: @escaping @MainActor () -> Void) -> Bool {
+        guard let vault, hasMoreBookings, var f = shownListFilter else { return false }
+        // loaded, with a screenful of older rows below it: without them it cannot reach the top edge
+        if let row = bookings.suffix(50).first, row.bookingDate < day { return false }
         // count the bookings from that day on
-        var f = currentFilter
         if f.dateFrom.map({ $0 < day }) ?? true { f.dateFrom = day }
-        if let newer = try? vault.countTransactions(filter: f) {
-            listLimit = max(listLimit, newer + 200)
-            reloadBookings()
-        }
+        guard let newer = try? vault.countTransactions(filter: f) else { return false }
+        let missing = max(0, Int(newer) - loadedMatchingCount)
+        guard appendBookings(limit: UInt32(missing + 200), then: { _ in done() }) else { return false }
+        // their load is cancelled, its completion never clears the flags
+        pendingEndMove = false
+        isSelectingAllBookings = false
+        return true
     }
 
     /// Raises the list limit to everything matching the current filter.
@@ -1440,10 +1444,19 @@ extension AppModel {
     var newBookingSections: [NewBookingsSection] { NewBookings.sections(bookings: bookings, accounts: allAccounts, keeping: lingeringBookingID) }
 
     /// Jump to `date` in the booking stream: that day, or the nearest earlier
-    /// day with bookings (the balance of a quiet day comes from there).
+    /// day with bookings (the balance of a quiet day comes from there). A day further back than the
+    /// loaded pages follows once they are in, unless another jump or selection came meanwhile.
     func jumpToDay(_ date: Date) {
         let day = DateText.iso(date)
-        loadBookings(through: day)
+        let (jump, selected) = (scrollToDay, selectedBookingID)
+        let loading = loadBookings(through: day) { [weak self] in
+            guard let self, self.scrollToDay == jump, self.selectedBookingID == selected else { return }
+            self.scrollToLoadedDay(day)
+        }
+        if !loading { scrollToLoadedDay(day) }
+    }
+
+    private func scrollToLoadedDay(_ day: String) {
         let groups = dayGroups // newest first
         guard let target = groups.first(where: { $0.date <= day }) ?? groups.last else { return }
         scrollToDay = DayJump(day: target.date)
