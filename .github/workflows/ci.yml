@@ -407,7 +407,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test -p girocrab-core -p girocrab-pipe -p girocrab-mcp
+      - name: Build core tests
+        run: cargo test -p girocrab-core -p girocrab-pipe -p girocrab-mcp --no-run
+      # Usually about 9 min. Over the limit a change made the tests slower (they grew from 9 to
+      # 26 min within weeks, unnoticed) or a test hangs: find the cause before raising it.
+      - name: Run core tests
+        timeout-minutes: 15
+        run: cargo test -p girocrab-core -p girocrab-pipe -p girocrab-mcp
 
   # GiroCrabWindows: Slint front end on the core (own workspace). Also checked on Linux to keep
   # the cross-platform fallback (no Credential Manager) building.
