@@ -24,7 +24,7 @@ struct AccountSettingsView: View {
     @State private var openingText = ""
     @State private var archived = false
     @State private var showUsedCreditDraft = false
-    @AppStorage(ViewLayout.advanziaUsedCreditKey) private var advanziaUsedCredit = ""
+    @AppStorage(ViewLayout.usedCreditAccountsKey) private var usedCreditAccounts = ""
     @State private var showIcons = false
     @State private var confirmDelete = false
     /// The account when the sheet opened: what a sync changes meanwhile is no edit here (#980).
@@ -137,8 +137,10 @@ struct AccountSettingsView: View {
                         TextField("Eigener Name", text: $bankLabel, prompt: Text(verbatim: account.bankName.isEmpty ? String(localized: "z. B. Haushalt") : account.bankName))
                             .sensitive()
                     }
-                    if account.connector == .advanzia && account.kind == .creditCard {
-                        Toggle("Beanspruchten Kreditrahmen anzeigen", isOn: $showUsedCreditDraft)
+                    if account.supportsUsedCredit {
+                        SettingsInfoRow("Beanspruchten Kreditrahmen anzeigen", help: Text("Zeigt den beanspruchten Kreditrahmen einschließlich Vormerkungen in der Seitenleiste, im Kontokopf, in aktuellen Summen und im heutigen Saldoverlauf. Gebuchte Salden, frühere Saldenverläufe und Auswertungen bleiben unverändert.")) {
+                            Toggle("Beanspruchten Kreditrahmen anzeigen", isOn: $showUsedCreditDraft)
+                        }
                     }
                     LabeledContent("Konto-Notiz") {
                         VStack(alignment: .leading, spacing: 4) {
@@ -196,7 +198,7 @@ struct AccountSettingsView: View {
     private func load() {
         guard original == nil, let a = account else { return }
         original = a
-        showUsedCreditDraft = advanziaUsedCredit.split(separator: ",").contains { Int64($0) == a.id }
+        showUsedCreditDraft = UsedCreditDisplay.ids(usedCreditAccounts).contains(a.id)
         name = a.name
         owner = a.owner
         iban = formatIBAN(a.iban)
@@ -255,10 +257,10 @@ struct AccountSettingsView: View {
                 return
             }
         }
-        if a.connector == .advanzia && a.kind == .creditCard {
-            var ids = Set(advanziaUsedCredit.split(separator: ",").compactMap { Int64($0) })
+        if a.supportsUsedCredit {
+            var ids = UsedCreditDisplay.ids(usedCreditAccounts)
             if showUsedCreditDraft { ids.insert(a.id) } else { ids.remove(a.id) }
-            advanziaUsedCredit = ids.sorted().map { String($0) }.joined(separator: ",")
+            usedCreditAccounts = UsedCreditDisplay.encode(ids)
         }
         // last: archiving reloads everything
         if archived != o.isArchived { model.setAccountArchived(a, archived) }
