@@ -1556,38 +1556,63 @@ mod tests {
         let psd2 =
             |r: &[BankSearchResult]| r.iter().filter(|b| b.mode == BankAccessMode::Psd2).count();
         // "at" reads as the country Austria: catalog banks first, then the directory
-        let r = search("at", Vec::new(), 3);
-        assert_eq!(psd2(&r), 3, "{:?}", ids(&r));
-        assert!(
-            psd2(&search("at", Vec::new(), 50)) > 3,
-            "more than the limit exist"
-        );
+        let from_catalog = psd2(&search("at", Vec::new(), 1000))
+            - psd2_directory()
+                .iter()
+                .filter(|(c, a)| {
+                    *c == "AT"
+                        && !psd2_catalog()
+                            .iter()
+                            .any(|b| b.country == "AT" && b.aspsp.eq_ignore_ascii_case(a))
+                })
+                .count();
+        assert!(from_catalog > 0, "no Austrian bank in the catalog any more");
+        // two more than the catalog has: the directory adds exactly the two
+        let limit = from_catalog + 2;
+        let r = search("at", Vec::new(), limit);
+        assert_eq!(psd2(&r), limit, "{:?}", ids(&r));
+        // and nothing when the catalog alone reaches the limit
+        assert_eq!(psd2(&search("at", Vec::new(), 1)), 1);
     }
 
     /// A query that is exactly the name of a directory bank is that bank in every
     /// country that has it, not a country filter plus the rest.
     #[test]
     fn an_exact_directory_name_is_not_read_as_a_country() {
-        let r = search("Banque de Luxembourg", Vec::new(), 10);
-        let countries: Vec<&str> = r
+        let name = "Banque de Luxembourg";
+        let listed: Vec<&str> = psd2_directory()
             .iter()
-            .filter(|b| b.aspsp == "Banque de Luxembourg")
-            .map(|b| b.country.as_str())
+            .filter(|(_, a)| *a == name)
+            .map(|(c, _)| *c)
             .collect();
-        assert_eq!(countries, vec!["BE", "LU"], "{:?}", ids(&r));
-        assert_eq!(r.len(), 2, "{:?}", ids(&r));
-    }
-
-    /// A word may be in the bank's ASPSP name alone ("Openbank" is listed as
-    /// "Open Bank" by the provider).
-    #[test]
-    fn a_word_only_in_the_aspsp_name_finds_the_bank() {
-        let r = search("bank", Vec::new(), 3);
         assert!(
-            ids(&r).contains(&"psd2:DE:Open Bank".to_string()),
+            listed.contains(&"BE") && listed.contains(&"LU"),
+            "the directory changed: pick another bank it lists in a country its name \
+             does not end with (now: {listed:?})"
+        );
+        // read as "Banque de" in Luxembourg, the Belgian row would be missing
+        let r = search(name, Vec::new(), 10);
+        assert!(
+            ids(&r).contains(&format!("psd2:BE:{name}")),
             "{:?}",
             ids(&r)
         );
+    }
+
+    /// A word may be in the bank's ASPSP name alone: the provider's name for a bank
+    /// can differ from the one shown.
+    #[test]
+    fn a_word_only_in_the_aspsp_name_finds_the_bank() {
+        let live = vec![Psd2Bank {
+            name: "Anzeigename Eins".into(),
+            country: "DE".into(),
+            aspsp: "Lieferantenname Zwei".into(),
+            connector: None,
+            live: true,
+            tested: String::new(),
+        }];
+        let r = search("lieferantenname", live, 10);
+        assert_eq!(ids(&r), vec!["psd2:DE:Lieferantenname Zwei"]);
     }
 
     #[test]
