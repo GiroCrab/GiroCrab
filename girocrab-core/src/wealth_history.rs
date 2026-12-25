@@ -677,6 +677,9 @@ mod tests {
             .execute("UPDATE accounts SET currency = 'USD' WHERE id = ?1", [usd])
             .unwrap();
         let foreign = item(&v, usd, 1, 100, 100, AssetInterpolation::Step);
+        // an EUR Sachwerte account with an item that is not asked for
+        let eur = v.create_tangible_account("Sachwerte".into()).unwrap();
+        item(&v, eur, 1, 100, 100, AssetInterpolation::Step);
         // an id without an item, and an item in a foreign-currency account: nothing is left
         for ids in [vec![9999], vec![foreign]] {
             for days in [0, 3] {
