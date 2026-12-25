@@ -79,17 +79,23 @@ impl Vault {
             })
             .map(|a| a.currency.as_str())
             .collect();
-        let mut out = Vec::new();
-        for currency in currencies {
-            let points = wealth_history_in(&db, &accounts, currency, &lists, days)?;
-            if !points.is_empty() {
-                out.push(CurrencyWealthHistory {
-                    currency: currency.to_string(),
-                    points,
-                });
+        // one day for the whole batch: if midnight passes between two currencies, read all again
+        loop {
+            let today = crate::dates::today();
+            let mut out = Vec::new();
+            for &currency in &currencies {
+                let points = wealth_history_in(&db, &accounts, currency, &lists, days)?;
+                if !points.is_empty() {
+                    out.push(CurrencyWealthHistory {
+                        currency: currency.to_string(),
+                        points,
+                    });
+                }
+            }
+            if crate::dates::today() == today {
+                return Ok(out);
             }
         }
-        Ok(out)
     }
 
     /// Daily sum of the values of the Sachwerte `item_ids` (EUR; `value_at` per item with its own
