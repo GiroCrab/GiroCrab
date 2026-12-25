@@ -1,5 +1,3 @@
-// test: own-process
-// (restoring leaves background work on the demo vault, which the next test then finds busy)
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
