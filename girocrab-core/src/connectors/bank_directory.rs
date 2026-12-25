@@ -315,8 +315,8 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
         (
             ConnectorKind::LbsSued,
             "LBS Süd (Bausparen)",
-            "lbs sud, lbs baden wurttemberg, lbs bayern, lbs sudwest",
-            "lbs rheinland-pfalz bausparvertrag bausparen bauspardarlehen",
+            "lbs sud, lbs baden wurttemberg, lbs bayern, lbs rheinland pfalz, lbs sudwest",
+            "bausparvertrag bausparen bauspardarlehen",
         ),
         (
             ConnectorKind::Kontist,

@@ -186,8 +186,8 @@ impl Contract {
     }
 }
 
-/// The contracts of the overview. Every row with a radio button must be
-/// readable: a contract is never left out silently.
+/// The contracts of the overview. Every row with a radio button or a contract
+/// number must be readable: a contract is never left out silently.
 fn parse_contracts(page: &str) -> CoreResult<Vec<Contract>> {
     let mut out: Vec<Contract> = Vec::new();
     for row in html::table_cells(page) {
@@ -198,15 +198,16 @@ fn parse_contracts(page: &str) -> CoreResult<Vec<Contract>> {
                     .then(|| html::attr(&a, "value").unwrap_or_default().to_string())
             })
         }) else {
+            if row.get(1).is_some_and(|c| contract_number(c).is_some()) {
+                return Err(page_changed());
+            }
             continue;
         };
         let [_, number, _sum, balance, kind, tariff] = row.as_slice() else {
             return Err(page_changed());
         };
-        // "1234567890 x": the mark of a footnote follows the number
-        let number = html::text(number);
-        let number = number.split_whitespace().next().unwrap_or_default();
-        if id.is_empty() || number.len() < 6 || !number.bytes().all(|b| b.is_ascii_digit()) {
+        let number = contract_number(number).ok_or_else(page_changed)?;
+        if id.is_empty() {
             return Err(page_changed());
         }
         let balance_cents = html::parse_amount(balance);
@@ -224,7 +225,7 @@ fn parse_contracts(page: &str) -> CoreResult<Vec<Contract>> {
         }
         out.push(Contract {
             id,
-            number: number.to_string(),
+            number,
             name: format!("{label} {}", html::text(tariff)).trim().to_string(),
             kind,
             balance_cents,
@@ -236,6 +237,13 @@ fn parse_contracts(page: &str) -> CoreResult<Vec<Contract>> {
     Ok(out)
 }
 
+/// The contract number of a cell; "1234567890 x": the mark of a footnote follows it.
+fn contract_number(cell: &str) -> Option<String> {
+    let text = html::text(cell);
+    let number = text.split_whitespace().next()?;
+    (number.len() >= 6 && number.bytes().all(|b| b.is_ascii_digit())).then(|| number.to_string())
+}
+
 /// The day of the balances, from the column title "Kontostand am TT.MM.JJJJ".
 fn balance_date(page: &str) -> Option<String> {
     let text = html::text(page);
@@ -244,13 +252,18 @@ fn balance_date(page: &str) -> Option<String> {
 }
 
 /// The bookings of `contract` from `since` (`YYYY-MM-DD`) on. The page names
-/// its contract: bookings of another one are never taken over.
+/// its contract above the table: bookings of another one are never taken over,
+/// even if one of their texts mentions this contract.
 fn parse_bookings(
     page: &str,
     contract: &Contract,
     since: &str,
 ) -> CoreResult<Vec<RemoteTransaction>> {
-    if !html::text(page).contains(&contract.number) {
+    let heading = html::text(page.split("<table").next().unwrap_or_default());
+    if !heading
+        .split(|c: char| !c.is_ascii_digit())
+        .any(|n| n == contract.number)
+    {
         return Err(page_changed());
     }
     let mut out = Vec::new();
@@ -379,8 +392,8 @@ impl LbsSuedConnector {
 
     async fn bookings(
         &mut self,
+        ctx: &ConnectContext,
         contract: &Contract,
-        since: &str,
     ) -> CoreResult<Vec<RemoteTransaction>> {
         let overview = match self.overview.take() {
             Some(page) => page,
@@ -394,6 +407,9 @@ impl LbsSuedConnector {
             .iter()
             .find(|c| c.number == contract.number)
             .ok_or_else(page_changed)?;
+        if ctx.cancelled.is_set() {
+            return Err(CoreError::SessionClosed);
+        }
         let page = self
             .submit(
                 &overview,
@@ -407,7 +423,7 @@ impl LbsSuedConnector {
             return Err(session_ended());
         }
         self.remember(&page);
-        parse_bookings(&page, contract, since)
+        parse_bookings(&page, contract, ctx.since_for(&contract.account_ref()))
     }
 }
 
@@ -434,6 +450,10 @@ impl BankConnector for LbsSuedConnector {
             return Err(auth(tr(
                 "LBS Süd: Anmeldung fehlgeschlagen. Bitte Online-Identifikation und PIN zuerst auf der Seite der LBS prüfen: Mehrere Fehlversuche können den Zugang sperren.",
             )));
+        }
+        // only a page of a signed-in customer has the logout, not e.g. a maintenance page
+        if link_query(&page, "LOGOFF").is_none() {
+            return Err(page_changed());
         }
         self.remember(&page);
         self.overview = Some(page);
@@ -463,7 +483,7 @@ impl BankConnector for LbsSuedConnector {
                 return Err(CoreError::SessionClosed);
             }
             // one contract's failed bookings must not cost the others theirs
-            match self.bookings(contract, ctx.since_for(&account_ref)).await {
+            match self.bookings(ctx, contract).await {
                 Ok(bookings) => out.transactions.extend(bookings),
                 Err(e @ (CoreError::Authentication { .. } | CoreError::SessionClosed)) => {
                     return Err(e);

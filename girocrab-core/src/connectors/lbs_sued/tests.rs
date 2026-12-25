@@ -311,3 +311,42 @@ fn an_imported_contract_is_taken_over_without_duplicates() {
         );
     }
 }
+
+#[test]
+fn a_contract_row_without_its_selector_is_an_error() {
+    let broken = OVERVIEW.replace(
+        r#"<input type="radio" name="REQ_BO_ID" value="0000000001" checked />"#,
+        "",
+    );
+    assert_ne!(broken, OVERVIEW);
+    assert!(parse_contracts(&clean(&broken)).is_err());
+}
+
+#[test]
+fn the_number_in_a_booking_text_does_not_name_the_contract() {
+    let savings = &parse_contracts(&clean(OVERVIEW)).unwrap()[1];
+    let page = LOAN.replace("Tilgungsleistung", "Umbuchung 1000000002");
+    assert_ne!(page, LOAN);
+    assert!(parse_bookings(&page, savings, "2019-01-01").is_err());
+}
+
+#[tokio::test]
+async fn a_page_without_logout_is_no_login() {
+    let (url, _) = portal(vec![LOGIN, "<html><body>Wartungsarbeiten</body></html>"]);
+    let mut c = LbsSuedConnector::with_portal(url);
+    let r = c.begin(&context()).await;
+    assert!(matches!(r, Err(e) if !matches!(e, CoreError::Authentication { .. })));
+}
+
+#[tokio::test]
+async fn a_cancelled_fetch_does_not_ask_for_bookings() {
+    let (url, seen) = portal(vec![LOGIN, OVERVIEW, LOAN]);
+    let mut c = LbsSuedConnector::with_portal(url);
+    let ctx = context();
+    c.begin(&ctx).await.unwrap();
+    let contract = parse_contracts(&clean(OVERVIEW)).unwrap().remove(0);
+    ctx.cancelled.set();
+    let r = c.bookings(&ctx, &contract).await;
+    assert!(matches!(r, Err(CoreError::SessionClosed)));
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
