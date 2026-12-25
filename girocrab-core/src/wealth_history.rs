@@ -179,7 +179,7 @@ fn wealth_history_in(
         }
         span
     };
-    let start = today - crate::dates::days(i64::from(span) - 1);
+    let start = window_start(today, span)?;
     let dates: Vec<String> = (0..i64::from(span))
         .map(|i| crate::dates::iso(start + crate::dates::days(i)))
         .collect();
@@ -648,6 +648,10 @@ mod tests {
         let tangible = v.create_tangible_account("Sachwerte".into()).unwrap();
         let a = item(&v, tangible, 1, 100, 100, AssetInterpolation::Step);
         assert!(v.asset_items_history(vec![a], u32::MAX).is_err());
+        assert!(
+            v.wealth_history(vec![], vec![], vec![a], vec![], u32::MAX)
+                .is_err()
+        );
     }
 
     #[test]
