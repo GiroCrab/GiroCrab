@@ -358,6 +358,7 @@ extension AppModel {
             activeChallenge?.orderApproval = activeTransfer?.awaitsOrderApproval() == true
             schedulePoll(connection: connection, interval: c.pollIntervalSeconds)
         case .finished(let outcome):
+            cancelOrderStart()  // a late answer of an earlier order: a waiting click may be the same payment
             // Executed but not stored: still finish as sent (no resend), then warn.
             let isDebit = activeTransferIsDebit
             defer { if let error = outcome.recordError { reportUnrecordedOrder(error, debit: isDebit) } }
@@ -373,7 +374,7 @@ extension AppModel {
             pollTask?.cancel()
             activeChallenge = nil
             activeTransfer = nil
-            transferBusy = waitingOrderStart != nil  // a late answer of an earlier order: the new click stays busy
+            transferBusy = false
             transferDraft = TransferDraft(accountID: transferDraft.accountID, instant: false)
             if activeTransferIsBatch { resetBatchDraft() }
             if outcome.instant {
@@ -387,11 +388,12 @@ extension AppModel {
             pollTask?.cancel()
             activeChallenge = nil
             activeTransfer = nil
-            transferBusy = waitingOrderStart != nil
+            transferBusy = waitingOrderStart != nil  // a late decline of an earlier order: the new click stays busy
             transferError = nil
             transferInstantDeclined = reason
             showTransferSheet = true
         case .outcomeUnknown(let reason, let endToEndId):
+            cancelOrderStart()  // as above
             if activeTransferIsDebit {
                 debitOutcomeUnknown(reason: reason)
                 return
@@ -405,7 +407,7 @@ extension AppModel {
             pollTask?.cancel()
             activeChallenge = nil
             activeTransfer = nil
-            transferBusy = waitingOrderStart != nil
+            transferBusy = false
             transferDraft = TransferDraft(accountID: transferDraft.accountID, instant: false)
             if activeTransferIsBatch { resetBatchDraft() }
             transferUnknown = TransferUnknownNotice(reason: reason, endToEndId: endToEndId)

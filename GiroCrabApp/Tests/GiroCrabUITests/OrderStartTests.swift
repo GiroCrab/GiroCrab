@@ -823,35 +823,68 @@ final class OrderStartTests: XCTestCase {
 
     // MARK: a late answer of an earlier order
 
-    /// The answer of an earlier, cancelled order arrives while a new click waits (the tasks behind
-    /// `session.start()` do not check that their session is still the running one: its own fix). It
-    /// empties the form; the new click stays busy, and one order goes out, with its values.
-    func testALateAnswerOfAnEarlierOrderLeavesOneOrderOfTheWaitingClick() async throws {
+    /// Order A is cancelled while its start is with the bank, the same payment is approved again, and that click
+    /// waits. A's late "finished" or "unknown" (handed in: the demo bank answers no start with them) ends it: A is
+    /// told, nothing more goes out. Control: without a late answer the click sends its one order.
+    private func checkALateAnswerEndsTheWaitingClick(
+        file: StaticString = #filePath, line: UInt = #line, fill: () throws -> Void, start: () -> Void
+    ) async throws {
         fetcher.release()
         await model.bankingPolicy.refresh()  // the policy is applied: the core lets orders through
         let account = try XCTUnwrap(model.transferAccounts.first)
         let connection = try XCTUnwrap(model.connections.first { $0.id == account.connectionId })
-        // an order outside the model's view, up to its `.finished` step: the late answer
         let request = SepaTransferRequest(
             accountId: account.id, recipientName: "Erika Beispiel", recipientIban: "DE89370400440532013000",
             recipientBic: nil, amountCents: 100, purpose: "alt", instant: false, executionDate: nil)
         let earlier = try XCTUnwrap(model.vault).beginTransfer(request: request, secret: "demo", demo: true)
-        var late: TransferStep? = try await earlier.start()
-        for _ in 0..<8 { if case .finished = late { break }; late = try? await earlier.poll() }
-        guard case .finished = late else { return XCTFail("no finished step: \(String(describing: late))") }
+        var finished = try await earlier.start()
+        for _ in 0..<8 { if case .finished = finished { break }; finished = try await earlier.poll() }
+        guard case .finished = finished else { return XCTFail("no finished step: \(finished)") }
 
-        let second = try heldAgain()
-        model.showTransferSheet = true
-        model.startTransfer()
-        try await waitUntil("the policy download") { second.calls == 1 }
-        model.handleTransfer(try XCTUnwrap(late), connection: connection)
-        XCTAssertEqual(model.transferDraft.amountText, "", "control: the late answer got through and emptied the form")
-        XCTAssertTrue(model.transferBusy, "the new click's check still runs")
-        model.startTransfer()  // a second start, on the empty form
-        second.release()
-        try await releaseDownload()
-        XCTAssertEqual(sessions.count, 1)
-        XCTAssertEqual(model.activeTransferComparison, TanComparison(iban: "DE89370400440532013000", amountCents: 1_234))
+        let answers: [(String, TransferStep?)] = [
+            ("finished", finished), ("unknown", .outcomeUnknown(reason: "zu spät", endToEndId: "alt")), ("control", nil)]
+        for (name, late) in answers {
+            try fill()
+            start()
+            try await waitUntil("order A") { model.activeTransfer != nil }
+            let orderA = try XCTUnwrap(model.activeTransfer)
+            model.cancelSync()
+            try await Task.sleep(for: .milliseconds(150))
+            _ = await orderA.cancel()  // answers after A's start: the model has heard all of A by then
+            try await Task.sleep(for: .milliseconds(100))
+            sessions = []
+            model.toast = nil
+            model.transferUnknown = nil
+
+            let download = try heldAgain()
+            start()
+            try await waitUntil("the policy download") { download.calls == 1 }
+            XCTAssertTrue(model.orderStartWaiting, "control: the click waits (\(name))", file: file, line: line)
+            if let late {
+                model.handleTransfer(late, connection: connection)
+                XCTAssertTrue(name == "finished" ? model.toast != nil : model.transferUnknown?.endToEndId == "alt",
+                              "the user is told about A (\(name))", file: file, line: line)
+                XCTAssertNil(model.waitingOrderStart, "the click is over (\(name))", file: file, line: line)
+                XCTAssertFalse(model.transferBusy, "the approve button works again (\(name))", file: file, line: line)
+            }
+            download.release()
+            try await releaseDownload()
+            XCTAssertEqual(sessions.count, late == nil ? 1 : 0, "orders sent by the click (\(name))", file: file, line: line)
+        }
+    }
+
+    func testALateFinishedOrUnknownAnswerEndsAWaitingTransfer() async throws {
+        let draft = model.transferDraft
+        try await checkALateAnswerEndsTheWaitingClick(fill: { model.transferDraft = draft }, start: { model.startTransfer() })
+    }
+
+    func testALateFinishedOrUnknownAnswerEndsAWaitingBatch() async throws {
+        try await checkALateAnswerEndsTheWaitingClick(fill: { try prepareBatch() }, start: { model.startBatch() })
+    }
+
+    func testALateFinishedOrUnknownAnswerEndsAWaitingStandingOrder() async throws {
+        let draft = try standingDraft()
+        try await checkALateAnswerEndsTheWaitingClick(fill: { model.standingDraft = draft }, start: { model.startStandingOrder() })
     }
 
     /// The name check of an earlier order arrives while a new click waits. Returns that click's download.
@@ -902,8 +935,8 @@ final class OrderStartTests: XCTestCase {
         XCTAssertTrue(sessions.isEmpty, "nothing goes out after \"abgebrochen\"")
     }
 
-    /// The other two answers that end an order can come late too: the click that waits stays busy.
-    func testALateDeclineOrUnknownOutcomeKeepsAWaitingClickBusy() async throws {
+    /// A late decline says that nothing was sent: the click that waits goes on.
+    func testALateDeclineKeepsAWaitingClickBusy() async throws {
         let account = try XCTUnwrap(model.transferAccounts.first)
         let connection = try XCTUnwrap(model.connections.first { $0.id == account.connectionId })
         model.showTransferSheet = true
@@ -911,8 +944,6 @@ final class OrderStartTests: XCTestCase {
         try await waitUntil("the policy download") { fetcher.calls == 1 }
         model.handleTransfer(.instantDeclined(reason: "zu spät"), connection: connection)
         XCTAssertTrue(model.orderStartWaiting, "still busy after a late decline")
-        model.handleTransfer(.outcomeUnknown(reason: "zu spät", endToEndId: "alt"), connection: connection)
-        XCTAssertTrue(model.orderStartWaiting, "still busy after a late unknown outcome")
         try await releaseDownload()
         XCTAssertEqual(sessions.count, 1, "the order of the click that waited")
     }
