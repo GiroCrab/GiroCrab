@@ -1212,6 +1212,8 @@ pub(crate) use switch_repair::{
     merge_coded_duplicates, merge_switched_duplicates, restore_separate_bookings,
 };
 mod reused_refs;
+mod reversal_refs;
+pub(crate) use reversal_refs::{REVERSAL_IN, REVERSAL_OUT};
 
 /// The row stored under a fetched booking's `(account_id, external_id)`,
 /// soft-deleted ones included: the one read that decides whether the booking
@@ -1579,6 +1581,14 @@ pub(crate) fn store_fetch_with_portal_context(
         }
         // after the account renames: the lookup goes by the new ref (#2343)
         reused_refs::separate_reused_camt_refs(&tx, connection_id, &mut data.transactions)?;
+        if matches!(
+            kind,
+            ConnectorKind::EnableBanking
+                | ConnectorKind::AmericanExpress
+                | ConnectorKind::AmazonVisa
+        ) {
+            reversal_refs::separate_reversals(&tx, connection_id, &mut data.transactions)?;
+        }
         for (r, old_name, new_name) in &data.name_updates {
             if new_name.trim().is_empty() || old_name == new_name {
                 continue;
