@@ -570,7 +570,9 @@ enum BugReport {
     static func knownTerms(model: AppModel, counterparties: [String],
                            catalog: [BankDescriptor] = bankCatalog()) -> [String] {
         let accounts = model.accountsByID.values.flatMap { [$0.name, $0.owner, $0.iban, $0.accountNumber] }
-        let connections = model.connections.flatMap { [$0.displayName, $0.loginName] }
+        let connections = model.connections.flatMap {
+            [$0.displayName, $0.loginName, model.revealSetting("fints.customer_id.\($0.id)")]
+        }
         // Bank and connector names are not personal, and an account named like
         // its bank ("PayPal") must not blank the bank out of every message.
         let banks = Set((catalog.map(\.name) + model.accountsByID.values.map(\.bankName)).map(normalizedTerm))

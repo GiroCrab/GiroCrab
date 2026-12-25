@@ -352,6 +352,11 @@ fn store(db: &Connection, entry: Entry, now: i64, keep_ms: i64, max_bytes: i64) 
             .unwrap_or_default(),
         None => Default::default(),
     };
+    let customer = match connection_id {
+        Some(id) => crate::vault::Vault::setting_inner(db, &crate::connectors::fints::customer_id_key(id))?
+            .unwrap_or_default(),
+        None => String::new(),
+    };
     db.execute(
         "INSERT INTO sync_log(ts_ms, connection_id, connection_name, source, outcome, message, imported)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -361,7 +366,7 @@ fn store(db: &Connection, entry: Entry, now: i64, keep_ms: i64, max_bytes: i64) 
             name,
             source.as_str(),
             outcome.as_str(),
-            scrub(message, &login),
+            scrub(&scrub(message, &customer), &login),
             imported
         ],
     )?;

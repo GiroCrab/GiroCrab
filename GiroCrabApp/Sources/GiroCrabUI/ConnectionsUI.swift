@@ -1189,7 +1189,19 @@ struct ConnectionEditSheet: View {
             let medium = tanMedium.trimmingCharacters(in: .whitespaces)
             if medium != model.revealSetting(tanMediumKey) { model.saveSetting(tanMediumKey, medium) }
             let customer = customerID.trimmingCharacters(in: .whitespaces)
-            if customer != model.revealSetting(customerIDKey) { model.saveSetting(customerIDKey, customer) }
+            // Changing the login can merge this connection into an older one.
+            let survivor = model.connections.contains { $0.id == connection.id }
+                ? connection.id
+                : model.connections.first {
+                    $0.connector == connection.connector && $0.bankCode == connection.bankCode
+                        && $0.loginName.caseInsensitiveCompare(l.trimmingCharacters(in: .whitespaces)) == .orderedSame
+                }?.id ?? connection.id
+            let key = "fints.customer_id.\(survivor)"
+            // An untouched field must not overwrite what the surviving login has.
+            if customer != initialCustomerID, customer != model.revealSetting(key),
+               !model.saveSetting(key, customer) {
+                return false
+            }
         }
         pin = ""
         // the sheet can stay open (Speichern): what was saved is the new "unchanged"

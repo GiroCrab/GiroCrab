@@ -24,11 +24,18 @@ extension AppModel {
         reloadSettings()
     }
 
-    func saveSetting(_ key: String, _ value: String) {
-        guard let vault else { return }
-        runCore { try vault.setSetting(key: key, value: value) }
+    /// False when the write failed (the error is shown).
+    @discardableResult
+    func saveSetting(_ key: String, _ value: String) -> Bool {
+        guard let vault else { return false }
+        var saved = false
+        runCore {
+            try vault.setSetting(key: key, value: value)
+            saved = true
+        }
         reloadSettings()
         enableBankingSettingSaved(key)
+        return saved
     }
 
     /// Same as `saveSetting`, but the write and the list reload run off the main
