@@ -2713,8 +2713,8 @@ fn english(de: &str) -> Option<&'static str> {
             "A category can’t be moved into itself."
         }
         "Die Zielkategorie existiert nicht mehr." => "The target category no longer exists.",
-        "Diese Regelart lässt sich noch nicht speichern." => {
-            "This kind of rule cannot be saved yet."
+        "Diese Regel braucht eine Kategorie mit der Rolle Neutral." => {
+            "This rule needs a category with the role Neutral."
         }
         "Das Suchmuster ist leer." => "The pattern is empty.",
         "Die Regel braucht eine Kategorie oder mindestens einen Tag." => {

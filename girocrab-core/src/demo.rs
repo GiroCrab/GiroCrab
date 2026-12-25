@@ -880,21 +880,15 @@ pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
     if !current_cats && !legacy_cats {
         return Ok(false);
     }
-    let want_rules = |rules: &[StarterRule], allow_disabled_first: bool| {
+    let key = |(name, cat, field, kind, pattern, min, max): &StarterRule, prio: usize, enabled| {
+        let (min, max) = (opt(*min), opt(*max));
+        format!("{name}\t{cat}\t{field}\t{kind}\t{pattern}\t{min}\t{max}\t{prio}\t{enabled}\t1")
+    };
+    let want_rules = |rules: &[StarterRule], first_disabled: bool| -> Vec<String> {
         rules
             .iter()
             .enumerate()
-            .map(|(i, (name, cat, field, kind, pattern, min, max))| {
-                let (min, max, prio) = (opt(*min), opt(*max), (i + 1) * 10);
-                let enabled = if allow_disabled_first && i == 0 {
-                    "0"
-                } else {
-                    "1"
-                };
-                format!(
-                    "{name}\t{cat}\t{field}\t{kind}\t{pattern}\t{min}\t{max}\t{prio}\t{enabled}\t1"
-                )
-            })
+            .map(|(i, rule)| key(rule, (i + 1) * 10, u8::from(i > 0 || !first_disabled)))
             .collect()
     };
     let rules = "SELECT r.name || char(9) || IFNULL(c.name, '') || char(9) || r.field
@@ -906,8 +900,20 @@ pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
                     AND c.builtin_role IS c.name AND c.deleted_ms IS NULL)
            FROM rules r LEFT JOIN categories c ON c.id = r.category_id
           WHERE r.deleted_ms IS NULL";
+    // Vaults seeded before #3510 have no rule for transfers; a deleted one is an edit.
+    let had_transfer_rule: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM rules WHERE match_kind = 'counter_booking')",
+        [],
+        |r| r.get(0),
+    )?;
+    let untouched = |mut want: Vec<String>| {
+        if had_transfer_rule {
+            want.push(key(&TRANSFER_RULE, TRANSFER_RULE_PRIORITY, 1));
+        }
+        same_keys(conn, rules, want)
+    };
     if current_cats {
-        return same_keys(conn, rules, want_rules(starter_rules(), false));
+        return untouched(want_rules(starter_rules(), false));
     }
     // Pre-#3247 vaults carry the legacy "Saveback & Round up" category and starter rule
     // (enabled before step 75, disabled by step 75 with updated_ms = 0); keep treating
@@ -923,8 +929,7 @@ pub(crate) fn is_untouched_starter(conn: &Connection) -> CoreResult<bool> {
         None,
     ));
     legacy.extend_from_slice(starter_rules());
-    Ok(same_keys(conn, rules, want_rules(&legacy, true))?
-        || same_keys(conn, rules, want_rules(&legacy, false))?)
+    Ok(untouched(want_rules(&legacy, true))? || untouched(want_rules(&legacy, false))?)
 }
 
 /// Whether `sql` yields exactly the keys in `want` (in any order).
@@ -951,7 +956,24 @@ type StarterRule = (
     Option<i64>,
 );
 
-/// The starter rules, in priority order.
+/// The starter rule for transfers between own accounts (#3510). The words are those the core
+/// reads as a transfer without a category (`merchants::text_signals`), but not "Bankeinzug": a
+/// purchase can name how it was funded, and top-ups of a payment service need no wording.
+const TRANSFER_RULE: StarterRule = (
+    "Umbuchungen erkennen",
+    "Umbuchungen",
+    "any",
+    "counter_booking",
+    "Umbuchung|Übertrag|eigenes Konto|eigene Konten|Zahlung erhalten|Einzahlung|\
+     Kreditkartenabrechnung|Visa-Kartenabrechnung|Monatsabrechnung Visa",
+    None,
+    None,
+);
+
+/// Far behind the others, so that new rules fit before it (`Vault::save_rule`).
+const TRANSFER_RULE_PRIORITY: usize = 1_000_000;
+
+/// The starter rules before [`TRANSFER_RULE`], in priority order.
 fn starter_rules() -> &'static [StarterRule] {
     &[
         (
@@ -1273,11 +1295,14 @@ fn starter_rules() -> &'static [StarterRule] {
 }
 
 fn rules(conn: &Connection, cat: &std::collections::HashMap<&'static str, i64>) -> CoreResult<()> {
-    for (i, (name, c, field, kind, pattern, min, max)) in starter_rules().iter().enumerate() {
+    let numbered = starter_rules().iter().zip(1..).map(|(r, i)| (r, i * 10));
+    for ((name, c, field, kind, pattern, min, max), priority) in
+        numbered.chain([(&TRANSFER_RULE, TRANSFER_RULE_PRIORITY)])
+    {
         conn.execute(
             "INSERT INTO rules(name, category_id, field, match_kind, pattern, min_amount_cents, max_amount_cents, priority, enabled)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)",
-            params![name, cat[c], field, kind, pattern, min, max, (i as i32 + 1) * 10],
+            params![name, cat[c], field, kind, pattern, min, max, priority as i64],
         )?;
     }
     Ok(())
@@ -1381,6 +1406,15 @@ const BOOKINGS: &[(usize, i64, i64, &str, &str, &str)] = &[
         "Tagesgeld Übertrag",
         "Tagesgeld Übertrag",
         "UMBUCHUNG",
+    ),
+    // the other side of the transfer above: only the counter booking tells (#3510)
+    (
+        1,
+        54,
+        30000,
+        "Erika Mustermann",
+        "Gutschrift vom Girokonto",
+        "GUTSCHRIFT",
     ),
     (
         0,
@@ -1719,6 +1753,15 @@ const BOOKINGS: &[(usize, i64, i64, &str, &str, &str)] = &[
         "Giro Musterbank",
         "Aufladung vom Girokonto",
         "GUTHABEN",
+    ),
+    // … and of the top-up above
+    (
+        0,
+        60,
+        -25000,
+        "PayPal Europe S.a.r.l. et Cie S.C.A",
+        "Guthaben PayPal-Konto",
+        "LASTSCHRIFT",
     ),
     (
         8,
@@ -3067,6 +3110,28 @@ mod tests {
     }
     use crate::merchants::FlowKind;
     use crate::models::BookingFilter;
+
+    /// The transfer rule finds the other side of both demo transfers and files it like the first.
+    #[test]
+    fn transfer_rule_files_the_other_side_of_the_demo_transfers() {
+        let d = crate::test_support::TempDir::new("demo-transfers");
+        let v = Vault::open(d.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        let db = v.db().unwrap();
+        let found: Vec<(i64, String)> = db
+            .prepare(
+                "SELECT t.amount_cents, c.name FROM transactions t
+                 JOIN rules r ON r.id = t.rule_id AND r.match_kind = 'counter_booking'
+                 JOIN categories c ON c.id = t.category_id ORDER BY t.amount_cents",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let want = [(-250_00, "Eigene Konten"), (300_00, "Tagesgeld")];
+        assert_eq!(found, want.map(|(cents, name)| (cents, name.to_string())));
+    }
 
     #[test]
     fn demo_documents_cover_accounts_origins_and_links_with_readable_pdfs() {
