@@ -671,6 +671,8 @@ async fn a_day_deleted_on_another_device_during_the_load_stays_deleted() {
     own(&v, "BTC");
     // deleted before the run: the user asks for it again
     row(&v, BTC_ISIN, &ago(60), 0, "service", 5);
+    // so was the typed-in price of a day whose loaded price another device deletes, with an older stamp
+    row(&v, BTC_ISIN, &ago(50), 0, "manual", 200);
     let (vault, stop) = (v.clone(), ago(45));
     let known = move |day: &str| {
         if day == stop && vault.loaded_price_days(BTC.into()).unwrap().len() == 40 {

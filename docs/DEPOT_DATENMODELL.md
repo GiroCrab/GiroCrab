@@ -138,8 +138,8 @@ Tageskurse nach, und nur auf Klick (unten).
   (`delete_imported_prices`) nur die der Quelle `import`, „Alle nachgeladenen Kurse löschen“ (`delete_loaded_prices`) nur die der Quelle `service`. Ein gelöschter Kurs bleibt als
   Zeile mit `price_micros = 0`, damit die Löschung andere Geräte erreicht. Im Abgleich gewinnt der neuere `imported_ms`, bei
   Gleichstand der größere Kurs, dann Währung und `units_date`. Grenzen davon: Geht die Uhr eines Geräts vor, kann dessen älterer
-  Kurs eine spätere Löschung auf einem anderen Gerät überstimmen; und eine Korrektur von Hand, die beim Löschen noch nicht
-  abgeglichen war, bleibt erhalten.
+  Kurs eine spätere Löschung auf einem anderen Gerät überstimmen; und eine Korrektur von Hand oder ein nachgeladener Kurs, die
+  beim Löschen noch nicht abgeglichen waren, bleiben erhalten.
 - **Bestätigter Umfang:** Beim Ersetzen der Reihe und beim Löschen aller importierten oder aller nachgeladenen Kurse gibt die App mit, was die Rückfrage
   gezählt hat: die Tage, deren Kurs dieser Quelle wegfällt. Sind es inzwischen andere, etwa nach einem Abgleich, schreibt der Core
   nichts, und die App zeigt den neuen Umfang. Geprüft werden nur diese Tage: Ein inzwischen abgeglichener Kurs eines anderen
@@ -195,8 +195,9 @@ Tageskurse nach, und nur auf Klick (unten).
   (`cancel_price_load`): Danach beginnt keine neue Gruppe von Anfragen; höchstens acht,
   die schon geprüft oder unterwegs sind, enden ungenutzt, ein Eintrag im Abrufprotokoll entfällt. Fertige Blöcke von 40 Tagen bleiben, auch einer, dessen Speichern schon
   begonnen hatte. Geprüft wird vor jeder Anfrage und vor dem Schreiben mit gehaltener Verbindung. „Alle nachgeladenen
-  Kurse löschen“ beendet einen laufenden Lauf ebenso; ein Tag, dessen Löschung während des Laufs ankommt (Abgleich), bleibt gelöscht, bis
-  der Nutzer erneut nachlädt. Eine Wiederherstellung ersetzt auch die fertigen Blöcke durch den Stand der Sicherung.
+  Kurse löschen“ beendet einen laufenden Lauf ebenso; kommt eine Löschung während des Laufs aus dem Abgleich, bevor der Block des
+  Tages gespeichert ist, bleibt der Tag offen, bis der Nutzer erneut nachlädt. War er schon gespeichert, gilt die Regel oben: Eine
+  Löschung wirkt nur auf Quellen, die das andere Gerät kannte. Eine Wiederherstellung ersetzt auch die fertigen Blöcke durch den Stand der Sicherung.
 
 ## Wertverlauf eines Depots (`depot_observations` → `depot_values`, Schritt 28)
 

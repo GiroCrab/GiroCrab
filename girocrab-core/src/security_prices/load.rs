@@ -6,7 +6,7 @@
 //! vault is locked, swapped or restored, and when the user closes the price history. No request starts after
 //! that; those under way end unused. The batches stored before stay, also one whose writing had begun.
 
-use std::collections::BTreeMap;
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
 use futures_util::{StreamExt, stream};
@@ -52,8 +52,7 @@ fn missing_days(conn: &Connection, key: &str, before: Option<Date>) -> CoreResul
     let year = today() - crate::dates::days(MIN_DAYS_BACK);
     let start = history_start(conn, key)?.and_then(|d| parse_iso(&d));
     let first = start.map_or(year, |d| d.min(year));
-    let known: std::collections::HashSet<String> =
-        stored(conn, key)?.into_iter().map(|p| p.date).collect();
+    let known: HashSet<String> = stored(conn, key)?.into_iter().map(|p| p.date).collect();
     let mut out = Vec::new();
     let mut day = before.map_or(today(), |d| d.min(today()));
     while let Ok(earlier) = day.yesterday()
@@ -67,14 +66,15 @@ fn missing_days(conn: &Connection, key: &str, before: Option<Date>) -> CoreResul
     Ok(out)
 }
 
-/// When a price of a day was last deleted, by day: a deleted day has marks only for the sources it had.
-fn deletions(conn: &Connection, key: &str) -> CoreResult<BTreeMap<String, i64>> {
-    let [first, second] = coins::storage_keys(key);
+/// The marks of deleted prices: day, source and stamp. A deleted day has them only for the sources it had.
+fn deletions(conn: &Connection, key: &str) -> CoreResult<HashSet<(String, String, i64)>> {
     let mut q = conn.prepare_cached(
-        "SELECT date, MAX(imported_ms) FROM security_prices
-         WHERE key IN (?1, ?2) AND price_micros = 0 GROUP BY date",
+        "SELECT date, source, imported_ms FROM security_prices
+         WHERE key IN (?1, ?2) AND price_micros = 0",
     )?;
-    let rows = q.query_map([&first, &second], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let rows = q.query_map(coins::storage_keys(key), |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
@@ -139,8 +139,9 @@ impl Vault {
                 let tx = db.unchecked_transaction()?;
                 // deleted since the run began, e.g. on another device: stays deleted
                 let now = deletions(&tx, key)?;
+                let new: HashSet<&str> = now.difference(&deleted).map(|d| d.0.as_str()).collect();
                 priced = prices.len();
-                prices.retain(|(day, _)| now.get(day) == deleted.get(day));
+                prices.retain(|(day, _)| !new.contains(day.as_str()));
                 for (day, micros) in &prices {
                     let price = NewPrice {
                         date: day,
