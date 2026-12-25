@@ -67,14 +67,14 @@ fn missing_days(conn: &Connection, key: &str, before: Option<Date>) -> CoreResul
     Ok(out)
 }
 
-/// When the loaded price of a day was deleted, by day.
+/// When a price of a day was last deleted, by day: a deleted day has marks only for the sources it had.
 fn deletions(conn: &Connection, key: &str) -> CoreResult<BTreeMap<String, i64>> {
     let [first, second] = coins::storage_keys(key);
     let mut q = conn.prepare_cached(
         "SELECT date, MAX(imported_ms) FROM security_prices
-         WHERE key IN (?1, ?2) AND source = ?3 AND price_micros = 0 GROUP BY date",
+         WHERE key IN (?1, ?2) AND price_micros = 0 GROUP BY date",
     )?;
-    let rows = q.query_map([&first, &second, SERVICE], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let rows = q.query_map([&first, &second], |r| Ok((r.get(0)?, r.get(1)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
@@ -117,6 +117,7 @@ impl Vault {
                 .await;
             let mut prices = Vec::new();
             let mut unknown = 0;
+            let priced;
             for (day, answer) in answers.into_iter().flatten() {
                 match answer {
                     // a price below a millionth cannot be stored
@@ -138,6 +139,7 @@ impl Vault {
                 let tx = db.unchecked_transaction()?;
                 // deleted since the run began, e.g. on another device: stays deleted
                 let now = deletions(&tx, key)?;
+                priced = prices.len();
                 prices.retain(|(day, _)| now.get(day) == deleted.get(day));
                 for (day, micros) in &prices {
                     let price = NewPrice {
@@ -153,7 +155,8 @@ impl Vault {
             }
             out.loaded += count(prices.len());
             out.without_price += count(unknown);
-            if out.error.is_some() {
+            // a day left out stays open: the next run starts before this batch
+            if out.error.is_some() || prices.len() < priced {
                 break;
             }
             reached = batch.last().copied();

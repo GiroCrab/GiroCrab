@@ -673,16 +673,21 @@ async fn a_day_deleted_on_another_device_during_the_load_stays_deleted() {
     row(&v, BTC_ISIN, &ago(60), 0, "service", 5);
     let (vault, stop) = (v.clone(), ago(45));
     let known = move |day: &str| {
-        if day == stop {
-            row(&vault, BTC_ISIN, &ago(50), 0, "service", 5); // what a sync brings
+        if day == stop && vault.loaded_price_days(BTC.into()).unwrap().len() == 40 {
+            // what a sync brings; the other device had an imported price only for one of them
+            row(&vault, BTC_ISIN, &ago(50), 0, "service", 5);
+            row(&vault, BTC_ISIN, &ago(55), 0, "import", 5);
         }
         true
     };
     let source = serve(known, |_| false).await;
     let r = load_with(&v, &source, None).await;
-    assert_eq!((r.loaded, r.remaining), (364, 1));
+    assert_eq!((r.loaded, r.remaining), (78, 287));
     let days = v.loaded_price_days(BTC.into()).unwrap();
-    assert!(days.contains(&ago(60)) && !days.contains(&ago(50)));
+    assert!(days.contains(&ago(60)) && !days.contains(&ago(50)) && !days.contains(&ago(55)));
+    // the next click asks for them too
+    let r = load_with(&v, &source, r.continue_before.as_deref()).await;
+    assert_eq!((r.loaded, r.remaining), (287, 0));
 }
 
 #[tokio::test]

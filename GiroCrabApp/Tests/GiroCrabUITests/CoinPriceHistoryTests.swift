@@ -156,6 +156,8 @@ final class CoinPriceHistoryTests: XCTestCase {
         XCTAssertEqual(try request.priceKey(in: vault), bitcoin)
         request.members = [bitcoinMember, .init(account: coin.account + 1, position: "name:other holding with this wkn")]
         XCTAssertNil(try request.priceKey(in: vault))
+        request.members = [bitcoinMember, .init(account: coin.account + 1, position: nil)]
+        XCTAssertNil(try request.priceKey(in: vault), "a holding without ISIN and name may be anything")
     }
 
     #if os(macOS)

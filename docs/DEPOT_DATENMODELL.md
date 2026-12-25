@@ -195,7 +195,8 @@ Tageskurse nach, und nur auf Klick (unten).
   (`cancel_price_load`): Danach beginnt keine neue Gruppe von Anfragen; höchstens acht,
   die schon geprüft oder unterwegs sind, enden ungenutzt, ein Eintrag im Abrufprotokoll entfällt. Fertige Blöcke von 40 Tagen bleiben, auch einer, dessen Speichern schon
   begonnen hatte. Geprüft wird vor jeder Anfrage und vor dem Schreiben mit gehaltener Verbindung. „Alle nachgeladenen
-  Kurse löschen“ beendet einen laufenden Lauf ebenso; ein Tag, dessen Löschung während des Laufs ankommt (Abgleich), bleibt gelöscht.
+  Kurse löschen“ beendet einen laufenden Lauf ebenso; ein Tag, dessen Löschung während des Laufs ankommt (Abgleich), bleibt gelöscht, bis
+  der Nutzer erneut nachlädt. Eine Wiederherstellung ersetzt auch die fertigen Blöcke durch den Stand der Sicherung.
 
 ## Wertverlauf eines Depots (`depot_observations` → `depot_values`, Schritt 28)
 

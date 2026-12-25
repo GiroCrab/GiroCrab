@@ -39,8 +39,8 @@ struct WealthSecuritiesTable: View {
     static func members(_ p: DepotPosition, depots: [Account], assets: [Int64: [ClassifiedAsset]]) -> [PriceHistoryRequest.Member] {
         let key = DepotComposition.key(p.holding)
         return depots.flatMap { d in
-            (assets[d.id] ?? []).filter { DepotComposition.key($0.holding) == key }.compactMap { asset in
-                holdingPositionKey(isin: asset.holding.isin, name: asset.holding.name).map { .init(account: d.id, position: $0) }
+            (assets[d.id] ?? []).filter { DepotComposition.key($0.holding) == key }.map { asset in
+                .init(account: d.id, position: holdingPositionKey(isin: asset.holding.isin, name: asset.holding.name))
             }
         }
     }

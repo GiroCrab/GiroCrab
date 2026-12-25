@@ -15,13 +15,14 @@ struct PriceHistoryRequest: Identifiable {
 
     struct Member: Hashable {
         let account: Int64
-        let position: String
+        /// nil: a holding without ISIN and name, which may be anything.
+        let position: String?
     }
 
     /// The key of the stored prices; nil when only a name is known or the row stands for different things.
     func priceKey(in vault: Vault) throws -> String? {
         guard !members.isEmpty else { return try vault.securityPriceKey(accountIds: accounts, position: position) }
-        let keys = Set(try members.map { try vault.securityPriceKey(accountIds: [$0.account], position: $0.position) })
+        let keys = Set(try members.map { m in try m.position.flatMap { try vault.securityPriceKey(accountIds: [m.account], position: $0) } })
         return keys.count == 1 ? keys.first ?? nil : nil
     }
 
