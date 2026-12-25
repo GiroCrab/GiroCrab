@@ -12,6 +12,7 @@ final class AlertFieldFocusTests: XCTestCase {
     @Observable final class State {
         var alert = false
         var sheet = false
+        var name = "c"
     }
 
     private struct Host: View {
@@ -30,7 +31,7 @@ final class AlertFieldFocusTests: XCTestCase {
                 }.frame(width: 200)
             }
             .alert("Titel", isPresented: $state.alert) {
-                TextField("name", text: .constant("c"))
+                TextField("name", text: $state.name)
                 Button("OK") {}
                 Button("Abbrechen", role: .cancel) {}
             }
@@ -92,6 +93,23 @@ final class AlertFieldFocusTests: XCTestCase {
             try await becomeKeyWithoutFocus(alert)
             XCTAssertNil(name.currentEditor(), "back from another app: the focus stays where the user left it")
         }
+    }
+
+    /// „Umbenennen“ fills in the old name while the alert comes up: it is selected, so typing replaces it.
+    func testANameFilledInMeanwhileIsSelected() async throws {
+        let state = State()
+        state.name = ""
+        let window = show(state, helps: true)
+        defer { close(window) }
+        state.alert = true
+        let name = try await wait(for: "name", over: window)
+        let alert = try XCTUnwrap(name.window)
+        alert.makeFirstResponder(name)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: alert)
+        state.name = "Home"
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(name.stringValue, "Home")
+        XCTAssertEqual(name.currentEditor()?.selectedRange, NSRange(location: 0, length: 4))
     }
 
     /// The alert has to wait behind an open sheet. The focus in that sheet does not jump when it becomes key again,
