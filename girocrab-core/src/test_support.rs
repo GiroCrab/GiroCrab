@@ -9,7 +9,9 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::models::AccountKind;
 use crate::vault::Vault;
+use rusqlite::params;
 
 pub(crate) struct TempDir(PathBuf);
 
@@ -80,6 +82,59 @@ pub(crate) fn open(name: &str) -> (TempDir, std::sync::Arc<Vault>) {
 /// The ISO date `n` days before today.
 pub(crate) fn day_ago(n: i64) -> String {
     crate::dates::iso(crate::dates::today() - crate::dates::days(n))
+}
+
+/// An account row with the given balance (no bookings).
+pub(crate) fn insert_account(
+    v: &Vault,
+    name: &str,
+    kind: AccountKind,
+    currency: &str,
+    balance: i64,
+    balance_date: &str,
+    connection_id: Option<i64>,
+) -> i64 {
+    let db = v.db().unwrap();
+    let gid = Vault::ensure_group(&db, "G", "building.columns", 0).unwrap();
+    db.execute(
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind, currency, balance_cents, balance_date)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            connection_id,
+            gid,
+            uuid::Uuid::new_v4().to_string(),
+            name,
+            kind.as_str(),
+            currency,
+            balance,
+            balance_date
+        ],
+    )
+    .unwrap();
+    db.last_insert_rowid()
+}
+
+/// A booking on `date`; `pending` gives it a pending external id.
+pub(crate) fn insert_tx(
+    v: &Vault,
+    account_id: i64,
+    date: &str,
+    amount: i64,
+    currency: &str,
+    pending: bool,
+) {
+    let db = v.db().unwrap();
+    let ext = if pending {
+        format!("pending-{}", uuid::Uuid::new_v4())
+    } else {
+        uuid::Uuid::new_v4().to_string()
+    };
+    db.execute(
+        "INSERT INTO transactions(account_id, external_id, booking_date, value_date, amount_cents, currency, booking_text)
+         VALUES (?1, ?2, ?3, ?3, ?4, ?5, 'test')",
+        params![account_id, ext, date, amount, currency],
+    )
+    .unwrap();
 }
 
 #[cfg(test)]
