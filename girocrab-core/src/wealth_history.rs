@@ -160,7 +160,8 @@ fn wealth_history_in(
     } else {
         // no query for the first depot value exists: `days == 0` reads the whole span
         let span = if days == 0 { WHOLE_SPAN_DAYS } else { days };
-        Vault::depot_value_history_of(db, accounts, currency, depots.clone(), span, true)?
+        // every day with its real coverage: a day without a covered depot stays visible (0 of n)
+        Vault::depot_value_points_of(db, accounts, currency, depots.clone(), span, true, false)?
     };
     let span = if days > 0 {
         days
@@ -281,10 +282,9 @@ fn on_dates(points: &[DailyBalance], dates: &[String]) -> Vec<i64> {
         .collect()
 }
 
-/// Walks the depot points along ascending dates. The depot history already carries each depot's
-/// last value over its gaps; it only leaves out days on which no depot is covered (e.g. one depot
-/// archived before the next has its first value), and those are 0, as after the last point (the
-/// depots ended, #2781).
+/// Walks the depot points along ascending dates. The points have every day from the first covered
+/// one to the last one with a depot, with its real coverage (each depot's gaps already carried);
+/// before and after them (the depots ended, #2781) the value is 0 of 0 depots.
 struct DepotCursor<'a> {
     points: &'a [DepotValuePoint],
     next: usize,
@@ -710,6 +710,9 @@ mod tests {
             rows,
             vec![(30_000, 1), (0, 0), (0, 0), (20_000, 1), (20_000, 1)]
         );
+        // in between the new depot is there without a value: 0 of 1, not 0 of 0
+        let totals: Vec<u32> = h.iter().map(|p| p.total_depots).collect();
+        assert_eq!(totals, vec![2, 1, 1, 1, 1]);
         assert!(h.iter().all(|p| p.net_cents == p.securities_cents));
     }
 
