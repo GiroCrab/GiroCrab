@@ -72,14 +72,14 @@ final class MultiSelectionCheckedTests: XCTestCase {
     /// The refresh of one change finishes after the next change: the rows keep the newer state.
     func testALateRefreshDoesNotBringBackTheOldMarks() async throws {
         let list = try uncheckedBookings(3)
-        select(list)
-        model.setChecked(true, for: list[0])
-        await model.checkedWriteTask?.value
+        // one by one: the refresh starts at once and cannot finish before the next `await`
+        for b in list { model.setChecked(true, for: b) }
+        let refresh = try XCTUnwrap(model.categoryRefreshTask)
 
-        let refresh = model.categoryRefreshTask
+        select(list)
         model.checkedWriteTask = refresh // the next write waits until the refresh is through
         model.setChecked(false, for: list[2])
-        await refresh?.value
+        await refresh.value
         XCTAssertFalse(list.contains(where: isChecked))
         await model.checkedWriteTask?.value
         XCTAssertEqual(try storedChecked(list.map(\.id)), [false, false, false])
