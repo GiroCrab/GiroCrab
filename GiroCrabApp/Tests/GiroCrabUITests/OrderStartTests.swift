@@ -257,7 +257,9 @@ final class OrderStartTests: XCTestCase {
     func testCancelOrBackEndsAWaitingClickAndTheNextClickStartsItsOrder() async throws {
         model.startTransfer()
         try await waitUntil("the policy download") { fetcher.calls == 1 }
+        XCTAssertTrue(model.orderStartWaiting, "the sheet says that the check is running")
         model.cancelOrderStart()
+        XCTAssertFalse(model.orderStartWaiting)
         XCTAssertFalse(model.transferBusy, "the approve button works again")
         try await releaseDownload()
         XCTAssertTrue(sessions.isEmpty, "the cancelled click sent nothing")
@@ -265,6 +267,7 @@ final class OrderStartTests: XCTestCase {
         model.transferDraft.amountText = "7,00"
         model.startTransfer()
         try await waitUntil("the order") { model.activeTransfer != nil }
+        XCTAssertFalse(model.orderStartWaiting, "sent: nothing waits for a check")
         try await releaseDownload()
         XCTAssertEqual(sessions.count, 1)
         let orders = try await executedOrders()
