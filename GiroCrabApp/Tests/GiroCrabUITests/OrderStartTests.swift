@@ -222,6 +222,44 @@ final class OrderStartTests: XCTestCase {
         XCTAssertFalse(model.orderStartWaiting, "the order waits for the bank, not for the check")
     }
 
+    /// Each of the four ends of an order, with no click waiting, leaves the model free: busy, the approve
+    /// button and the PIN field would stay off.
+    func testAnEndedOrderWithNoClickWaitingIsNotBusy() async throws {
+        fetcher.release()
+        let account = try XCTUnwrap(model.transferAccounts.first)
+        let connection = try XCTUnwrap(model.connections.first { $0.id == account.connectionId })
+        let draft = model.transferDraft
+        func sendOrder() async throws {
+            model.transferDraft = draft
+            model.startTransfer()
+            try await waitUntil("the bank's request for the TAN") { model.activeChallenge != nil }
+            XCTAssertTrue(model.transferBusy, "control: the running order is busy")
+        }
+
+        try await sendOrder()
+        let session = try XCTUnwrap(model.activeTransfer)
+        var step: TransferStep?
+        for _ in 0..<8 {
+            step = try? await session.poll()
+            if case .finished = step { break }
+        }
+        guard case .finished = step else { return XCTFail("no finished step: \(String(describing: step))") }
+        model.handleTransfer(try XCTUnwrap(step), connection: connection)
+        XCTAssertFalse(model.transferBusy, "finished")
+
+        try await sendOrder()
+        model.handleTransfer(.instantDeclined(reason: "abgelehnt"), connection: connection)
+        XCTAssertFalse(model.transferBusy, "declined")
+
+        try await sendOrder()
+        model.handleTransfer(.outcomeUnknown(reason: "unklar", endToEndId: "e2e"), connection: connection)
+        XCTAssertFalse(model.transferBusy, "outcome unknown")
+
+        try await sendOrder()
+        model.finishTransfer(error: URLError(.timedOut))
+        XCTAssertFalse(model.transferBusy, "failed")
+    }
+
     // MARK: the other three kinds
 
     /// The batch draft is a class: the order is built from its values at the click (rows, account, one
@@ -744,9 +782,8 @@ final class OrderStartTests: XCTestCase {
         XCTAssertEqual(model.activeTransferComparison, TanComparison(iban: "DE89370400440532013000", amountCents: 1_234))
     }
 
-    /// The name check of an earlier order arrives while a new click waits, and the user takes the bank's
-    /// name: the form changes and says to approve again, so the click made with the old name is over.
-    func testTakingTheBankNameEndsAWaitingClick() async throws {
+    /// The name check of an earlier order arrives while a new click waits. Returns that click's download.
+    private func lateNameCheckOverAWaitingClick() async throws -> HeldFetcher {
         fetcher.release()
         await model.bankingPolicy.refresh()
         let account = try XCTUnwrap(model.transferAccounts.first)
@@ -758,13 +795,20 @@ final class OrderStartTests: XCTestCase {
         let earlier = try XCTUnwrap(model.vault).beginTransfer(request: request, secret: "demo", demo: true)
         var late: TransferStep? = try await earlier.start()
         for _ in 0..<8 { if case .needsPayeeConfirmation = late { break }; late = try? await earlier.poll() }
-        guard case .needsPayeeConfirmation = late else { return XCTFail("no name check: \(String(describing: late))") }
+        guard case .needsPayeeConfirmation = late else { XCTFail("no name check: \(String(describing: late))"); throw CancellationError() }
 
         let second = try heldAgain()
         model.showTransferSheet = true
         model.startTransfer()
         try await waitUntil("the policy download") { second.calls == 1 }
         model.handleTransfer(try XCTUnwrap(late), connection: connection)
+        return second
+    }
+
+    /// The user takes the bank's name: the form changes and says to approve again, so the click made with
+    /// the old name is over.
+    func testTakingTheBankNameEndsAWaitingClick() async throws {
+        let second = try await lateNameCheckOverAWaitingClick()
         model.cancelPayee(useBankName: true)
         XCTAssertNotEqual(model.transferDraft.name, "Erika fast", "control: the form has the bank's name")
         XCTAssertNil(model.waitingOrderStart, "the click approved the form as it was")
@@ -772,6 +816,18 @@ final class OrderStartTests: XCTestCase {
         second.release()
         try await releaseDownload()
         XCTAssertTrue(sessions.isEmpty, "nothing goes out with the old name")
+    }
+
+    /// "Abbrechen" on that name check says that nothing was sent: the waiting click must not go out after it.
+    func testCancellingALateNameCheckEndsAWaitingClick() async throws {
+        let second = try await lateNameCheckOverAWaitingClick()
+        model.cancelPayee()
+        XCTAssertNotNil(model.transferError, "control: the form says that nothing was sent")
+        XCTAssertNil(model.waitingOrderStart, "\"Abbrechen\" ends the click too")
+        XCTAssertFalse(model.transferBusy)
+        second.release()
+        try await releaseDownload()
+        XCTAssertTrue(sessions.isEmpty, "nothing goes out after \"abgebrochen\"")
     }
 
     /// The other two answers that end an order can come late too: the click that waits stays busy.
