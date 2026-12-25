@@ -364,6 +364,7 @@ struct BatchTransferSheet: View {
         @Bindable var draft = model.batchDraft
         if !pinStored {
             SecureField("Banking-PIN", text: $draft.pin, prompt: Text("wird nicht gespeichert"))
+                .disabled(model.transferBusy)  // a click waits for the policy check: its order has the PIN of the click
                 .frame(maxWidth: 360 * textScale)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20).padding(.top, 10)

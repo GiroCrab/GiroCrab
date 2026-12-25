@@ -23,6 +23,7 @@ public final class AppModel {
     private(set) var vault: Vault? {
         didSet {
             vaultRevision &+= 1
+            cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
             selectionKpiTask?.cancel()
             selectionKpiTask = nil
             selectionShares = [:]
@@ -1161,7 +1162,7 @@ public final class AppModel {
     var transferBusy = false
     /// The click on an approve button that still waits for the banking policy check (`startOrder`), with
     /// the order it starts. Nil when none waits; `cancelOrderStart` ends it without an order.
-    @ObservationIgnored var waitingOrderStart: (id: UUID, vaultRevision: Int, action: @MainActor () -> Void)?
+    @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     var syncQueue: [BankConnection] = []
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.

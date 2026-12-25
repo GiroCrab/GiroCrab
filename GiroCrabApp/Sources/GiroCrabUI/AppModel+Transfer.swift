@@ -207,8 +207,9 @@ extension AppModel {
     /// may only book to own accounts: from there only amount and purpose are taken.
     func fillTransferDraft(_ p: ParsedPayment, onlyEmpty: Bool = false) {
         // a running order keeps its form: the TAN card shows the sent values anyway, and a late
-        // invoice import must not change what the user sees while approving (#949)
-        guard activeTransfer == nil else { return }
+        // invoice import must not change what the user sees while approving (#949); the same for a
+        // click that still waits for the policy check, whose order is already built from the form
+        guard activeTransfer == nil, waitingOrderStart == nil else { return }
         let savings = allAccounts.first { $0.id == transferDraft.accountID }?.kind == .savings
         if savings {
             if let amount = p.amountText, !onlyEmpty || transferDraft.amountText.isEmpty {
@@ -246,19 +247,17 @@ extension AppModel {
     /// order was built from the form as it was after the wait. So the click is kept while it waits
     /// (`waitingOrderStart`): busy from the click on, one click at a time, and `action` holds the values
     /// of the click (callers capture copies, never the model's draft; `BatchDraft` is a class).
-    /// One rule ends a waiting click without an order: `cancelOrderStart`, or a vault that changed.
+    /// One rule ends a waiting click without an order: `cancelOrderStart`.
     func startOrder(_ action: @escaping @MainActor () -> Void) {
         guard waitingOrderStart == nil, activeTransfer == nil else { return }
         let id = UUID()
-        waitingOrderStart = (id, vaultRevision, action)
+        waitingOrderStart = (id, action)
         transferBusy = true
         withFreshBankingPolicy { [self] in
             // Cancelled meanwhile: nothing to start, and a later click is not this one's to end.
             guard let click = waitingOrderStart, click.id == id else { return }
             waitingOrderStart = nil
             transferBusy = false  // `action` sets it again when the order goes out
-            // Restored or switched: the click does not count in another vault, whose account ids may be the same.
-            guard click.vaultRevision == vaultRevision else { return }
             click.action()
         }
     }
@@ -266,7 +265,9 @@ extension AppModel {
     /// Ends a click that still waits in `startOrder`; its order (with the PIN it holds) is dropped at once.
     /// Called by whatever takes away what the click approved: Cancel and Back of the order sheets, any of
     /// these sheets opening or closing (`showTransferSheet` …, so also a new form and the lock), the built
-    /// debit files being replaced. Does nothing when no click waits; a running order is not touched.
+    /// debit files being replaced, and every assignment to `vault` (switched, restored, closed: the click
+    /// does not count in another vault, whose account ids may be the same).
+    /// Does nothing when no click waits; a running order is not touched.
     func cancelOrderStart() {
         guard waitingOrderStart != nil else { return }
         waitingOrderStart = nil
