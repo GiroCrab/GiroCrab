@@ -141,13 +141,18 @@ fn wealth_history_in(
     let liabilities = pick(&lists.liabilities, &|a| {
         matches!(a.kind, AccountKind::CreditCard | AccountKind::Loan)
     });
-    let item_ids = &lists.items;
     let item_accounts = tangible_in(accounts, &tangible, currency);
+    // like the other lists: only items that exist in an EUR Sachwerte account count
+    let item_ids = &crate::assets::live_item_ids(db, &item_accounts, &lists.items)?;
     let first_item = crate::assets::items_first_day(db, &item_accounts, item_ids)?;
     if cash.is_empty() && depots.is_empty() && liabilities.is_empty() && item_ids.is_empty() {
         return Ok(vec![]);
     }
     let today = crate::dates::today();
+    // a window past jiff's date range is an error before any history is read
+    if days > 0 {
+        window_start(today, days)?;
+    }
 
     // the depot points first: with `days == 0` they say where the range starts
     let depot_points = if depots.is_empty() {
@@ -276,9 +281,10 @@ fn on_dates(points: &[DailyBalance], dates: &[String]) -> Vec<i64> {
         .collect()
 }
 
-/// Walks the depot points along ascending dates: the last point carries on over days without one
-/// (an aggregate leaves out days no depot is covered, `covered_depots` is 0 there), and after the
-/// last point (the depots ended, #2781) the value is 0.
+/// Walks the depot points along ascending dates. The depot history already carries each depot's
+/// last value over its gaps; it only leaves out days on which no depot is covered (e.g. one depot
+/// archived before the next has its first value), and those are 0, as after the last point (the
+/// depots ended, #2781).
 struct DepotCursor<'a> {
     points: &'a [DepotValuePoint],
     next: usize,
@@ -308,10 +314,10 @@ impl<'a> DepotCursor<'a> {
         };
         match self.current {
             Some(p) if p.date == date => p.clone(),
-            // a gap day inside the series (not after its end)
+            // a day inside the series without a covered depot: nothing is known, so 0
             Some(p) if self.next < self.points.len() => DepotValuePoint {
                 date: date.to_string(),
-                value_cents: p.value_cents,
+                value_cents: 0,
                 covered_depots: 0,
                 total_depots: p.total_depots,
                 coverage_changed: false,
@@ -652,6 +658,59 @@ mod tests {
             v.wealth_history(vec![], vec![], vec![a], vec![], u32::MAX)
                 .is_err()
         );
+        // also with a depot: its history is not read before the window is checked
+        let c = conn(&v);
+        let depot = account(&v, AccountKind::Brokerage, "EUR", 0, c);
+        depot_value(&v, depot, &day_ago(1), 10_000);
+        assert!(
+            v.wealth_history(vec![], vec![depot], vec![], vec![], u32::MAX)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn unknown_item_ids_do_not_count() {
+        let (_dir, v) = open("wealth-history");
+        let usd = v.create_tangible_account("Sachwerte".into()).unwrap();
+        v.db()
+            .unwrap()
+            .execute("UPDATE accounts SET currency = 'USD' WHERE id = ?1", [usd])
+            .unwrap();
+        let foreign = item(&v, usd, 1, 100, 100, AssetInterpolation::Step);
+        // an id without an item, and an item in a foreign-currency account: nothing is left
+        for ids in [vec![9999], vec![foreign]] {
+            for days in [0, 3] {
+                assert!(
+                    v.wealth_history(vec![], vec![], ids.clone(), vec![], days)
+                        .unwrap()
+                        .is_empty()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_archived_depot_does_not_carry_over_a_day_without_coverage() {
+        let (_dir, v) = open("wealth-history");
+        let c = conn(&v);
+        let old = account(&v, AccountKind::Brokerage, "EUR", 0, c);
+        let new = account(&v, AccountKind::Brokerage, "EUR", 0, c);
+        depot_value(&v, old, &day_ago(4), 30_000);
+        archive(&v, old, 3);
+        depot_value(&v, new, &day_ago(1), 20_000);
+        let h = v
+            .wealth_history(vec![], vec![old, new], vec![], vec![], 5)
+            .unwrap();
+        let rows: Vec<(i64, u32)> = h
+            .iter()
+            .map(|p| (p.securities_cents, p.covered_depots))
+            .collect();
+        // the old depot ends the day before its archive day (-3), the new one starts at -1
+        assert_eq!(
+            rows,
+            vec![(30_000, 1), (0, 0), (0, 0), (20_000, 1), (20_000, 1)]
+        );
+        assert!(h.iter().all(|p| p.net_cents == p.securities_cents));
     }
 
     #[test]

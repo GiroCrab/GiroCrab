@@ -789,6 +789,33 @@ pub(crate) fn item_value_series(
     )
 }
 
+/// The live items among `item_ids` in the accounts `account_ids` (the same items
+/// [`items_first_day`] and [`item_value_series`] look at).
+pub(crate) fn live_item_ids(
+    conn: &Connection,
+    account_ids: &[i64],
+    item_ids: &[i64],
+) -> CoreResult<Vec<i64>> {
+    if account_ids.is_empty() || item_ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut st = conn.prepare(
+        "SELECT id, account_id FROM asset_items
+          WHERE deleted_ms IS NULL
+            AND account_id IN (SELECT id FROM accounts WHERE deleted_ms IS NULL)
+          ORDER BY id",
+    )?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?;
+    let mut ids = Vec::new();
+    for row in rows {
+        let (id, account) = row?;
+        if item_ids.contains(&id) && account_ids.contains(&account) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
 /// The first purchase date of the live items among `item_ids` in the accounts `account_ids`
 /// (`days == 0` of the histories).
 pub(crate) fn items_first_day(
