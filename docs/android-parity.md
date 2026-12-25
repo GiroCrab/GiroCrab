@@ -282,7 +282,7 @@ Oberflächen ohne Kern-Bedarf, iOS-only kann für sie eine bewusste Entscheidung
 Dazu zwei technische Lücken ohne eigenes Feature: **3.3 Cursor-Paging** (`list_transactions(filter)
 -> BookingPage` statt Seiten à 1.000 mit Deckel) und **Snapshot-Lesen außerhalb des Main-Threads**.
 
-**3.4 Analysesummen über den Kern (#3148).** *Abgeschlossen auf `main` (`25c374ea`):*
+**3.4 Analysesummen über den Kern (#3148).** *Kernanbindung abgeschlossen auf `main` (`25c374ea`):*
 `cashflowByPeriod`, `listCategoriesFilteredAmount`, `setCategoryBudget`,
 `replaceSplitWithCategory`, `selectionFlow`, `listCategoryBudgetProgress` (tresorweit wie iOS,
 kein Kern-Change), `bookingKpiShares` (Lesebrücke, ID-Loader und Mehrfachauswahl-UI),
@@ -303,6 +303,28 @@ läuft über Long-Press mit `SelectionSummaryBar` (Summen je Währung, bewusster
   App-Typ `CoreKpiShare`/`SelectionKpi` und den ID-Loader `loadSelectionKpi` mit
   Generations-/Tresor-Guard. Die Auswahl-UI ist mit Long-Press und Bottom-Leiste umgesetzt;
   Filter-/Such-/Scope-/Moduswechsel leeren die Auswahl.
+
+### Buchungsliste im eigenen Tresor (#3148)
+
+Bei der Codeprüfung auf `54cb1311` blieben neben der angebundenen Auswertungsseite
+drei lokale Rechnungen in `BookingStreamScreen.kt` sichtbar.
+
+| Anzeige | Berechnung | Prüffall |
+|---|---|---|
+| Monatskopf (`groupByMonth`) | Positive und negative Beträge der sichtbaren Zeilen getrennt summiert | Eine Umbuchung von 50 € zwischen zwei sichtbaren Konten erhöht beide Seiten um je 50 € im Betrag. |
+| Top-Kategorien (`AnalyticsPanel`) | Negative Gesamtbeträge nach `categoryId` der Buchung gruppiert | Eine Buchung über −100 € mit Teilen von −70 € und −30 € landet mit dem Gesamtbetrag in einer Gruppe. |
+| Einnahmen und Ausgaben im selben Panel | Normalerweise `selectionFlow`. Nach einem Fehler liefert `AppViewModel` den Wert `null` und beendet die Ladeanzeige. Das Panel summiert dann nach Vorzeichen. | Kernabfrage fehlschlagen lassen. Der Hinweis auf Kernsummen verschwindet. Die Zahlen mit dem erfolgreichen Abruf vergleichen. |
+
+Für den Vergleich denselben Zeitraum und dieselben Konten ohne weitere Filter wählen.
+Die Kernsummen berücksichtigen keine Chip- und Dokumentfilter. Der Monatskopf
+beschreibt die sichtbaren Zeilen. Zu entscheiden bleibt, ob er reine Zu- und Abflüsse
+oder die fachlichen Einnahmen und Ausgaben zeigen soll. Für die Top-Kategorien
+zusätzlich die Ansicht mit aktivem Kategoriefilter prüfen. Während einer laufenden Anfrage
+das Konto wechseln. Ein verspätetes Ergebnis für das vorige Konto darf die neue Anzeige
+nicht überschreiben.
+
+Die Betragsprüfung im `SplitEditor` (`BookingDetailSheet.kt`) betrifft das Bearbeiten
+einer Aufteilung und ist unabhängig von den Summen der Auswertungsseite.
 
 ## Entscheidungen (Stand 19.12.2026)
 
