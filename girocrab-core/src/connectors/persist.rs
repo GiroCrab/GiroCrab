@@ -1455,7 +1455,8 @@ fn store_fetch_inner(
             super::document_matching::warm_open_pdf_cache(&db, connection_id, &rules)?;
         }
         let tx = db.unchecked_transaction()?;
-        if kind == ConnectorKind::Dab {
+        // Simulated demo syncs have no browser incarnation; real captures must keep theirs.
+        if kind == ConnectorKind::Dab && !data.simulated {
             let incarnation = dab_incarnation.ok_or_else(super::dab::invalid)?;
             if !super::dab::live_incarnation(&tx, connection_id, incarnation)? {
                 return Err(super::dab::invalid());
@@ -5036,4 +5037,36 @@ pub(super) fn single_account_ref(
         )));
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod simulated_dab_tests {
+    use super::*;
+    use crate::test_support::TempDir;
+
+    #[test]
+    fn simulated_dab_fetch_needs_no_browser_incarnation() {
+        let dir = TempDir::new("simulated-dab");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![6; 32]).unwrap();
+        let conn = 7;
+        v.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO bank_connections(id, connector, display_name, login_name)
+                 VALUES (7, 'dab', 'DAB', 'Demo')",
+                [],
+            )
+            .unwrap();
+        store_fetch(
+            &v,
+            ConnectorKind::Dab,
+            conn,
+            FetchResult {
+                simulated: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(store_fetch(&v, ConnectorKind::Dab, conn, FetchResult::default()).is_err());
+    }
 }
