@@ -74,9 +74,7 @@ extension AppModel {
         transferError = nil
     }
 
-    /// Replaces empty rows with the file's rows, else appends. Not while an approve click waits (the rows
-    /// rest, `BatchDraft.frozen`): a file that is read only then is not taken and nothing is said, like a
-    /// payment the transfer form does not take (`fillTransferDraft`).
+    /// Replaces empty rows with the file's rows, else appends. Silently nothing while the rows are frozen.
     func importBatchCSV(_ url: URL) {
         guard !batchDraft.frozen else { return }
         let scoped = url.startAccessingSecurityScopedResource()
@@ -129,8 +127,6 @@ extension AppModel {
     }
 
     func startBatch() {
-        // A copy: the draft itself is a class. The order carries the rows of the click, and the review
-        // step shows the draft: its rows are frozen while the click waits (`BatchDraft.frozen`).
         let draft = batchDraft.snapshot
         startOrder { [self] in
             if let gate = bankingGate(forAccount: draft.accountID) {

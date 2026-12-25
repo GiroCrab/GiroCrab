@@ -118,7 +118,7 @@ extension AppModel {
     /// Pre-selects the sidebar account if it is offered in the form, else the first one.
     func presentTransfer() {
         guard canTransfer else { return }
-        cancelOrderStart()  // a new form, also in the sheet that is open: a click on the form before is over
+        cancelOrderStart()
         let offered = transferFormAccounts
         var selected: Int64?
         if case .account(let id) = sidebarSelection, offered.contains(where: { $0.id == id }) { selected = id }
@@ -212,8 +212,7 @@ extension AppModel {
     @discardableResult
     func fillTransferDraft(_ p: ParsedPayment, onlyEmpty: Bool = false) -> Bool {
         // a running order keeps its form: the TAN card shows the sent values anyway, and a late
-        // invoice import must not change what the user sees while approving (#949); the same for a
-        // click that still waits for the policy check, whose order is already built from the form
+        // invoice import must not change what the user sees while approving (#949) or while a click waits
         guard activeTransfer == nil, waitingOrderStart == nil else { return false }
         let savings = allAccounts.first { $0.id == transferDraft.accountID }?.kind == .savings
         if savings {
@@ -250,25 +249,13 @@ extension AppModel {
         runCore { try vault?.setRecipientHidden(iban: iban, hidden: hidden) }
     }
 
-    /// Start of an order (transfer, batch, standing order, collection). `withFreshBankingPolicy` may wait
-    /// seconds for the download; a second click or Return in that time started a second order, and the
-    /// order was built from the form as it was after the wait. So the click is kept while it waits
-    /// (`waitingOrderStart`): busy from the click on, one click at a time, and `action` holds the values
-    /// of the click (callers capture copies, never the model's draft; `BatchDraft` is a class).
-    /// One rule ends a waiting click without an order: `cancelOrderStart`.
-    ///
-    /// A further order sheet needs all of this (no test sees the view calls, so check them by hand):
-    /// - its start takes a value copy of the draft at the click and gives only that to `startOrder`;
-    /// - a draft that can change without the form (`BatchDraft`: a class; undo, a file read late) refuses
-    ///   changes while the click waits, and a sent order takes only what it carried out of the draft;
-    /// - the sheet's flag in `AppModel` calls `cancelOrderStart()` in its `didSet` when its value changed,
-    ///   and whatever puts a new form into the sheet calls it too (the sheet may be open already);
-    /// - Back and every button that leaves the approving step call `cancelOrderStart()`;
-    /// - the approve button and the PIN field (anything the order reads) are `.disabled(model.transferBusy)`;
-    /// - the sheet is presented with `.interactiveDismissDisabled(model.transferBusy)`;
+    /// Start of an order: the click waits here for the banking policy, busy and one at a time. `action`
+    /// must hold copies of what was approved, never the model's drafts.
+    /// The view of an order sheet owes this, which no test sees:
+    /// - Back and whatever else leaves the approving step call `cancelOrderStart()`;
+    /// - approve button and PIN field are `.disabled(model.transferBusy)`, the sheet `.interactiveDismissDisabled`;
     /// - it shows `OrderStartWaitingLine` while `orderStartWaiting`;
-    /// - its flag is in the condition of the "Auftrag wird an die Bank übermittelt …" overlay in `RootView`;
-    /// - its flag is in the list of `testAnOrderSheetThatClosesEndsAWaitingClick` (`OrderStartTests`).
+    /// - its flag is in the condition of the overlay in `RootView`.
     func startOrder(_ action: @escaping @MainActor () -> Void) {
         guard waitingOrderStart == nil, activeTransfer == nil else { return }
         let id = UUID()
@@ -283,20 +270,14 @@ extension AppModel {
         }
     }
 
-    /// Ends a click that still waits in `startOrder`; its order (with the PIN it holds) is dropped at once.
-    /// Called by whatever takes away what the click approved: Cancel and Back of the order sheets, any of
-    /// these sheets opening or closing (`showTransferSheet` …, so also the lock; not a flag set to the value
-    /// it has), a new form (`presentTransfer`, `openStandingSheet`), the built debit files being replaced,
-    /// and every assignment to `vault` (switched, restored, closed: the click does not count in another
-    /// vault, whose account ids may be the same).
-    /// Does nothing when no click waits; a running order is not touched.
+    /// Ends a click still waiting in `startOrder`, dropping its order and PIN at once. Call it from whatever
+    /// takes away what the click approved.
     func cancelOrderStart() {
         guard waitingOrderStart != nil else { return }
         waitingOrderStart = nil
         transferBusy = false
     }
 
-    /// A click waits for the download of the banking policy: the order sheets say why their button is off.
     var orderStartWaiting: Bool { transferBusy && activeTransfer == nil && bankingPolicyChecking }
 
     func startTransfer() {
@@ -525,8 +506,7 @@ extension AppModel {
         }
     }
 
-    /// After a batch was sent: empty form, same account. Rows the order did not carry were not sent and
-    /// stay (a CSV file dropped on the sheet and read after the click's wait), with the note of that import.
+    /// After a batch was sent: empty form, same account. Rows the order did not carry (a late file, ⌘Z) stay.
     func resetBatchDraft() {
         let account = batchDraft.accountID
         let unsent = batchDraft.rows.filter { !activeBatchRows.contains($0.id) }

@@ -1075,11 +1075,8 @@ public final class AppModel {
     /// starts: the TAN card never follows later edits of `transferDraft`. Nil for batch, standing order, debit.
     var activeTransferComparison: TanComparison?
     // A transfer link waits while a form is open, also on its result step (`pendingPaymentLink`).
-    // One of the four order sheets (this one, batch, standing order, collection) opening or closing ends a
-    // click that still waits for the policy check (`cancelOrderStart`): the sheet it was made in is gone.
-    // A flag set to the value it has ends nothing: an earlier order that reports back late "reopens" a
-    // sheet that is open, and the click waiting in it is not that order's to end. A new form in an open
-    // sheet ends the click itself (`presentTransfer`, `openStandingSheet`).
+    // Only a change of an order sheet's flag ends a waiting click: a late answer of an earlier order sets an
+    // open sheet's flag again. A new form in an open sheet therefore ends the click itself.
     var showTransferSheet = false {
         didSet { if showTransferSheet != oldValue { cancelOrderStart() }; if !showTransferSheet { resumePaymentLink() } }
     }
@@ -1089,7 +1086,6 @@ public final class AppModel {
     }
     var batchDraft = BatchDraft()
     var activeTransferIsBatch = false
-    /// The rows the running batch order carries (those of the click): only they leave the draft once it is sent.
     @ObservationIgnored var activeBatchRows = Set<BatchRow.ID>()
     /// Standing orders (#496): sheet, the order being edited, the bank's orders, and whether the running session is one.
     var showStandingSheet = false {
@@ -1170,10 +1166,8 @@ public final class AppModel {
     /// Bumped by every toggle of `netRefundsInStats`: only the newest write publishes its result.
     var netRefundsWriteGeneration = 0
     var transferBusy = false
-    /// The click on an approve button that still waits for the banking policy check (`startOrder`), with
-    /// the order it starts. Nil when none waits; `cancelOrderStart` ends it without an order.
     @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)? {
-        didSet { batchDraft.frozen = waitingOrderStart != nil }  // the rows on screen stay those of the click
+        didSet { batchDraft.frozen = waitingOrderStart != nil }
     }
     var syncQueue: [BankConnection] = []
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the

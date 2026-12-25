@@ -63,9 +63,8 @@ struct BatchRow: Identifiable {
 @Observable
 final class BatchDraft {
     var accountID: Int64?
-    /// On while an approve click waits for the policy check (set with `AppModel.waitingOrderStart`): the
-    /// order has the rows of the click and the review step shows them, so until the wait ends every change
-    /// of the rows is refused here, whoever makes it (the table, ⌘Z, a CSV file read late).
+    /// Set while an approve click waits (`AppModel.waitingOrderStart`): the review step shows these rows and
+    /// the order has the click's, so every change is refused here, whoever makes it (table, ⌘Z, late CSV).
     @ObservationIgnored var frozen = false
     var rows: [BatchRow] {
         get { storedRows }
@@ -89,8 +88,7 @@ final class BatchDraft {
         return f.string(from: executionDate)
     }
 
-    /// What an order is built from, as values. The draft is a class: whoever keeps it sees later changes
-    /// (an undone row removal, a CSV dropped late), so a start that waits takes this copy at the click.
+    /// What an order is built from: values taken at the click, since the draft is a class and may change later.
     struct Snapshot {
         let accountID: Int64?
         let rows: [BatchRow]
@@ -117,8 +115,8 @@ final class BatchDraft {
 
     private func restore(_ removed: [(Int, BatchRow)], undo: UndoManager?) {
         guard !frozen else {
-            // ⌘Z while a click waits must not use the step up. The manager has dropped it already, and inside
-            // the undo a new registration would count as redo: put it back one main-queue turn later.
+            // ⌘Z must not use the step up. The manager has dropped it, and registered inside the undo it
+            // would be a redo: register it again one main-queue turn later.
             DispatchQueue.main.async {
                 undo?.beginUndoGrouping()
                 self.registerRestore(removed, undo: undo)

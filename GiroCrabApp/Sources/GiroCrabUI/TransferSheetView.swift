@@ -194,9 +194,8 @@ struct TransferSheetView: View {
                     .padding(.horizontal, 20).padding(.bottom, 12)
                 }
             }
-            // "Als normale Überweisung senden" waits for the policy check with the form still open: its
-            // order is built from the form at the click, so nothing on it changes until the wait is over
-            // (the buttons below stay live: Cancel and "Weiter" end the click).
+            // "Als normale Überweisung senden" waits with the form open: nothing on it changes until the
+            // order is built. The buttons below stay live: Cancel and "Weiter" end the click.
             .disabled(step == .form && model.transferBusy)
             if model.orderStartWaiting { OrderStartWaitingLine() }
             Divider()
@@ -744,7 +743,7 @@ struct TransferSheetView: View {
 
     private func report(_ p: ParsedPayment, onlyEmpty: Bool = false) {
         guard !p.isEmpty else { importNote = String(localized: "Nichts Erkennbares gefunden"); return }
-        // not filled (a running order, a click that still waits): no word of it, and no "Lese Rechnung …" left behind
+        // nil also clears a "Lese Rechnung …" left behind
         guard model.fillTransferDraft(p, onlyEmpty: onlyEmpty) else { importNote = nil; return }
         importNote = String(localized: "Felder ausgefüllt – bitte prüfen")
     }
@@ -879,8 +878,7 @@ struct RecipientIBANLine: View {
     }
 }
 
-/// Above the buttons of an order sheet while a click on its approve button waits for the banking policy
-/// download (`AppModel.startOrder`, up to about 10 s): says why the button is off. Cancel and Back end the wait.
+/// Says why an order sheet's approve button is off: the click waits for the banking policy (`startOrder`).
 struct OrderStartWaitingLine: View {
     var body: some View {
         HStack(spacing: 8) {

@@ -79,7 +79,7 @@ extension AppModel {
     }
 
     private func openStandingSheet(_ draft: StandingDraft) {
-        cancelOrderStart()  // a new form, also in the sheet that is open: a click on the form before is over
+        cancelOrderStart()
         standingDraftToken = UUID()
         standingDraft = draft
         standingLimits = nil
