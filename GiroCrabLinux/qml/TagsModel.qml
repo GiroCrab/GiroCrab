@@ -3,7 +3,7 @@ import QtQuick
 
 // AppModel+Tags.swift (#228): booking tags – free labels across categories („für wen?“,
 // „welcher Urlaub?“). Tag names often name people, so they are hidden like other personal
-// data in bug report pictures (`Sensitive {}`, not `labels`).
+// data in bug report pictures (`Sensitive { tagName: true }`).
 // The tag list comes from `list_tags` (one indexed aggregate, cheap enough for the GUI thread).
 // A change patches the loaded rows at once (no list reload) and can be undone exactly
 // (Bearbeiten › Rückgängig, Strg+Z, via UndoManager: just the bookings that changed).

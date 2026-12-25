@@ -13,6 +13,13 @@ final class PrivacyModeTests: XCTestCase {
         )
     }
 
+    /// Tag names may name people (#228): hidden by default, without „Kategorien ausblenden“.
+    func testTagNamesAreHiddenByDefault() {
+        XCTAssertTrue(BugReport.Options().redaction(demo: false).contains(.tagNames))
+        XCTAssertTrue(PrivacyMode.redaction(enabled: true, scope: PrivacyMode.defaultScope).contains(.tagNames))
+        XCTAssertFalse(ReportRedaction.labels.contains(.tagNames))
+    }
+
     func testPrivacyModeRedaction() {
         XCTAssertEqual(PrivacyMode.redaction(enabled: false, scope: .amounts), [])
         XCTAssertEqual(PrivacyMode.redaction(enabled: false, scope: .personal), [])

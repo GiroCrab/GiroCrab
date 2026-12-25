@@ -35,12 +35,6 @@ struct WealthSecuritiesTable: View {
         return depots.filter { d in (assets[d.id] ?? []).contains { DepotComposition.key($0.holding) == key } }
     }
 
-    /// The price history of a row's security, once one of the depots has reported it.
-    private func history(_ p: DepotPosition) -> PriceHistoryRequest? {
-        guard let key = holdingPositionKey(isin: p.holding.isin, name: p.holding.name) else { return nil }
-        return histories.values.joined().first { $0.position == key }.flatMap(PriceHistoryRequest.init)
-    }
-
     private var sold: [SoldPosition] {
         depots.flatMap { d in
             (histories[d.id] ?? []).filter(\.isSoldSecurity).map { SoldPosition(accountId: d.id, depot: d.name, value: $0) }
@@ -115,7 +109,7 @@ struct WealthSecuritiesTable: View {
             let names = Self.holding(p, depots: depots, assets: assets).map(\.name)
             return names.isEmpty ? nil : names.joined(separator: ", ")
         }
-        .priceHistory(available: { history($0) != nil }, open: { historyRequest = history($0) })
+        .priceHistory(available: { PriceHistoryRequest(position: $0) != nil }, open: { historyRequest = PriceHistoryRequest(position: $0) })
     }
 
     private func reload() async {

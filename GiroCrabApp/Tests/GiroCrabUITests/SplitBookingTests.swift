@@ -126,6 +126,20 @@ final class SplitBookingTests: XCTestCase {
         XCTAssertEqual(counter.amountsToSave, [14_100, -20_000])
     }
 
+    /// #3807: the split category picker filters over the full path: contiguous substring,
+    /// case- and diacritic-insensitive, across every hierarchy level; never fuzzy.
+    func testSplitCategoryFilterMatchesFullPathContiguous() {
+        XCTAssertTrue(SplitCategoryFilter.matches(path: "Lebensmittel › Ernährung", query: ""))
+        XCTAssertTrue(SplitCategoryFilter.matches(path: "Lebensmittel › Ernährung", query: "ern"))
+        XCTAssertTrue(SplitCategoryFilter.matches(path: "Lebensmittel › Ernährung", query: "ERNÄHRUNG"))
+        XCTAssertTrue(SplitCategoryFilter.matches(path: "Lebensmittel › Ernährung", query: "ernahrung"))
+        XCTAssertTrue(SplitCategoryFilter.matches(path: "Haushalt › Energie › Strom", query: "halt › en"))
+        XCTAssertTrue(SplitCategoryFilter.matches(path: "Lebensmittel › Ernährung", query: "  ern  "))
+        XCTAssertFalse(SplitCategoryFilter.matches(path: "Reisen › Nebenkosten", query: "ern"))
+        XCTAssertFalse(SplitCategoryFilter.matches(path: "Einzahlung › Reise › Nebenkosten", query: "ern"))
+        XCTAssertFalse(SplitCategoryFilter.matches(path: "Lebensmittel › Ernährung", query: "e r n"))
+    }
+
     /// Bookings the core lets split (#1662): not pending, no loan link made by hand, not yet split,
     /// not on a loan account.
     private func splittable(in model: AppModel) throws -> [Booking] {

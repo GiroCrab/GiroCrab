@@ -170,9 +170,8 @@ struct RuleEditorView: View {
                                 Text("→ " + categoryName(rule.categoryId)).appFont(.caption).foregroundStyle(.secondary).lineLimit(2)
                                     .sensitive(.labels)
                                 if !rule.tagIds.isEmpty {
-                                    // tag names are always covered in a report (#228)
                                     Text(tagNames(rule.tagIds)).appFont(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                        .sensitive()
+                                        .sensitive(.tagNames)
                                 }
                             }
                             Spacer()

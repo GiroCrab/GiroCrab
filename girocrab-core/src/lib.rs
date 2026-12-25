@@ -69,6 +69,7 @@ pub mod payment_input;
 pub mod planned;
 pub mod planning;
 pub mod policy_signature;
+pub mod privacy;
 pub mod recipients;
 pub mod recurring;
 pub mod refunds;

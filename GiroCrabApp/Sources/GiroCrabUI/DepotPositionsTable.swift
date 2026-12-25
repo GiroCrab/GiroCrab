@@ -587,6 +587,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
             Button("Aktivitäten anzeigen", systemImage: "list.bullet") { activities(p) }
         }
         IsinSearchButton(isin: p.holding.isin) { Label("ISIN bei DuckDuckGo suchen", systemImage: "magnifyingglass") }
+        SecurityPageMenuItem(isin: p.holding.isin)
         // figures leave the app only while privacy mode is off and the vault is open (`exportAllowed`)
         Button("Position kopieren", systemImage: "doc.on.doc") { model.copyHoldings(p.clipboardLine) }
             .disabled(!model.exportAllowed)

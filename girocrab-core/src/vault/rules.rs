@@ -234,8 +234,10 @@ impl Vault {
             "SELECT {}
              FROM transactions t LEFT JOIN accounts a ON a.id = t.account_id
              WHERE a.archived_unix IS NULL AND a.deleted_ms IS NULL AND t.deleted_ms IS NULL AND {source_sql}{ids_sql}
-               AND NOT EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id = t.id)",
-            RuleRow::COLUMNS
+               AND NOT EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id = t.id)
+               AND {}",
+            RuleRow::COLUMNS,
+            crate::connectors::advanzia::matches::CAN_CATEGORIZE
         ))?;
         let rows: Vec<RuleRow> = stmt
             .query_map(params_from_iter(ids_json), RuleRow::read)?
@@ -486,18 +488,26 @@ impl Vault {
                 "SELECT {} FROM transactions t JOIN accounts a ON a.id = t.account_id
                  WHERE {LIVE_BOOKINGS_SQL} AND a.archived_unix IS NULL
                    AND (NOT ?1 OR t.category_id IS NULL)
-                   AND (t.category_id IS NOT ?2 OR t.rule_id IS NOT ?3)
-                   AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)",
-                RuleRow::COLUMNS
+                   AND (?4 OR t.category_id IS NOT ?2 OR t.rule_id IS NOT ?3)
+                   AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
+                   AND {}",
+                RuleRow::COLUMNS,
+                crate::connectors::advanzia::matches::CAN_CATEGORIZE
             ))?;
             let mut matching = Vec::<(i64, i64)>::new();
-            let mut rows = stmt.query(params![only_uncategorized, category_id, rule_id])?;
+            // a counter-booking rule can give another category than its own
+            let any_category = rule.match_kind == MatchKind::CounterBooking;
+            let mut rows = stmt.query(params![
+                only_uncategorized,
+                category_id,
+                rule_id,
+                any_category
+            ])?;
             while let Some(row) = rows.next()? {
                 let input = RuleRow::borrowed_input(row)?;
                 let Some((_, category)) = set.categorise(&input) else {
                     continue;
                 };
-                // a counter-booking rule can give another category than its own
                 let same = row.get::<_, Option<i64>>(10)? == Some(category)
                     && row.get::<_, Option<i64>>(11)? == Some(rule_id);
                 if !same && higher_priority.categorise(&input).is_none() {
@@ -981,6 +991,41 @@ mod apply_rules_to_tests {
 #[cfg(test)]
 mod apply_rule_tests {
     use super::*;
+
+    /// Applying a counter-booking rule adopts the category another one before it gives the other
+    /// side (#3510), although the booking already has the rule's own.
+    #[test]
+    fn adopts_the_category_another_rule_gives_the_counter_booking() {
+        let dir = crate::test_support::TempDir::new("girocrab-rule-counter");
+        let vault = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        let db = vault.db().unwrap();
+        db.execute_batch(
+            "INSERT INTO account_groups(name) VALUES ('G');
+             INSERT INTO accounts(group_id, external_ref, name) VALUES (1, 'A1', 'Giro'), (1, 'A2', 'Tagesgeld');
+             INSERT INTO categories(name, role) VALUES ('Umbuchungen', 'neutral'), ('Tagesgeld', 'neutral');
+             INSERT INTO rules(name, category_id, field, match_kind, pattern, priority, account_id)
+             VALUES ('Tagesgeld', 2, 'any', 'counter_booking', 'Umbuchung', 10, 2),
+                    ('Alle', 1, 'any', 'counter_booking', 'Umbuchung', 20, NULL);
+             INSERT INTO transactions(account_id, external_id, booking_date, amount_cents,
+                                      purpose, category_id, category_source, rule_id)
+             VALUES (1, 'out', '2026-01-02', -5000, 'Umbuchung', 1, 'rule', 2),
+                    (2, 'in', '2026-01-02', 5000, '', NULL, 'none', NULL);",
+        )
+        .unwrap();
+        crate::rules::store_rule_accounts(&db, 1, &[2]).unwrap();
+        drop(db);
+        assert_eq!(vault.apply_rule(2, false).unwrap(), 1);
+        let category: i64 = vault
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT category_id FROM transactions WHERE external_id = 'out'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(category, 2);
+    }
 
     /// "Keine Buchungen geändert" while the preview lists hits (#2376): the editor can name why.
     /// Every hit is either changed by `apply_rule` or counted under one reason.

@@ -269,6 +269,10 @@ func portalRecord(_ name: String, belongsTo hosts: [String]) -> Bool {
 @MainActor
 @discardableResult
 func removePortalDataStore(_ id: UUID) async -> Bool {
+    // WebKit crashes (SIGSEGV in `removeDataStoreWithIdentifierImpl`) on a class-level
+    // data store call while this process has made no data store yet, as right after an
+    // unlock (#3210): make the default one first.
+    _ = WKWebsiteDataStore.default()
     do {
         try await WKWebsiteDataStore.remove(forIdentifier: id)
         return true
@@ -398,9 +402,14 @@ struct PortalDomains: Sendable {
         self.init(kind.portalHosts + [kind.portalURL?.host].compactMap { $0 }, kind: kind)
     }
 
+    /// Domains under which anyone can host a page: a host there stands for itself only.
+    static let sharedHostingDomains: Set<String> = ["herokuapp.com"]
+
     /// Last two labels ("portal.fnz.de" -> "fnz.de"); enough for the portals' TLDs.
+    /// A host on a shared hosting domain has no base domain of its own.
     static func baseDomain(_ host: String) -> String {
-        host.split(separator: ".").suffix(2).joined(separator: ".")
+        let base = host.split(separator: ".").suffix(2).joined(separator: ".")
+        return sharedHostingDomains.contains(base) ? host : base
     }
 
     func allows(_ host: String?) -> Bool {
@@ -1564,7 +1573,7 @@ struct PortalWebSheet: View {
                 // the login page: the dump records `on_login_page` itself.
                 if model.options.developer && recognized == 0 {
                     Button("Portal-Struktur prüfen") { Task { await dumpSchema() } }
-                        .help("Speichert nur Feldnamen und Typen (keine Werte) nach /tmp/girocrab-portal-schema.json")
+                        .help("Speichert nur Feldnamen und Typen (keine Werte) in eine Datei im temporären Ordner der App")
                 }
                 Spacer()
                 Button("Umsätze übernehmen (\(recognized) erkannt)") { Task { await attempt(fromButton: true) } }
@@ -1916,9 +1925,17 @@ struct PortalWebSheet: View {
         let shape = await browser.domShapeJSON()
         let paths = (try? JSONSerialization.data(withJSONObject: browser.seenPaths)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
         let dump = "{\n\"core\": \(core),\n\"json_paths\": \(paths),\n\"dom_shape\": \(shape),\n\"on_login_page\": \(browser.onLoginPage)\n}"
+        // The user's own temporary folder, readable by the owner only: the shape of a
+        // banking portal is nothing for other accounts on this Mac.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("girocrab-portal-schema.json")
         do {
-            try dump.write(toFile: "/tmp/girocrab-portal-schema.json", atomically: true, encoding: .utf8)
-            model.toast = String(localized: "Struktur gespeichert: /tmp/girocrab-portal-schema.json (\(browser.bodies.count) Antworten, ohne Werte)")
+            try Data(dump.utf8).write(to: file, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            model.toast = String(localized: "Struktur gespeichert: \(file.path) (\(browser.bodies.count) Antworten, ohne Werte)")
+            #if os(macOS)
+            // The toast is brief and hidden in privacy mode; nobody finds this folder by hand.
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+            #endif
         } catch {
             model.errorMessage = describe(error)
         }
