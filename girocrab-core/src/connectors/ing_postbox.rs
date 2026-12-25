@@ -1056,6 +1056,9 @@ impl IngPostbox {
 
     /// Opens Post-Box `boxno`, sets the time range and returns its rows.
     async fn open_box(&mut self, boxno: usize, since: &str) -> CoreResult<Vec<Row>> {
+        // the links of the box read before belong to a page left now
+        self.current_box = None;
+        self.links.clear();
         let (entry_page, entry_html, chips) = self.load_chips().await?;
         let scope = if !chips.is_empty() {
             box_scope(&self.login, &chips, boxno).ok_or_else(unknown_page)?
@@ -1548,22 +1551,47 @@ impl PostboxSource for IngPostbox {
         // a row naming several depots is ambiguous, one naming no known depot but another
         // number belongs to a depot GiroCrab does not have: neither the PDF text nor the
         // only-depot rule may then pick an account (least of all the clearing account)
+        let mut pdf = None;
         if securities {
-            let depots = named_accounts(row, accounts)
-                .iter()
-                .filter(|(a, _)| a.kind == AccountKind::Brokerage)
-                .count();
-            if depots > 1 || (depots == 0 && names_unknown_account(row, accounts)) {
-                return None;
+            match named_depots(row, accounts).as_slice() {
+                [depot] => return Some(depot),
+                [_, _, ..] => return None,
+                [] if names_unknown_account(row, accounts) => return None,
+                [] => {}
+            }
+            // the PDF decides before the only-depot rule, by the same measure
+            let text = pdf.insert(crate::documents::extract_pdf_text(&doc.bytes));
+            match named_depots(text, accounts).as_slice() {
+                [depot] => return Some(depot),
+                [_, _, ..] => return None,
+                [] if names_a_depot_number(text) => return None,
+                [] => {}
             }
         }
         assign_account(&title, row, accounts)
             .or_else(|| {
-                let pdf = crate::documents::extract_pdf_text(&doc.bytes);
+                let pdf = pdf.unwrap_or_else(|| crate::documents::extract_pdf_text(&doc.bytes));
                 assign_account(&title, &pdf, accounts)
             })
             .or_else(|| only_depot(securities, accounts))
     }
+}
+
+/// The depots among `accounts` that `text` names.
+fn named_depots<'a>(text: &str, accounts: &[&'a RemoteAccount]) -> Vec<&'a RemoteAccount> {
+    named_accounts(text, accounts)
+        .into_iter()
+        .map(|(a, _)| a)
+        .filter(|a| a.kind == AccountKind::Brokerage)
+        .collect()
+}
+
+/// Does a PDF's text give a depot number ("Depotnummer: 8001234567")? Other long numbers
+/// (order, tax or phone numbers) are common in there and say nothing about the depot.
+fn names_a_depot_number(text: &str) -> bool {
+    static DEPOT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)depot[^\d]{0,30}\d{10}").expect("valid regex"));
+    DEPOT.is_match(text)
 }
 
 /// The login's only depot, for a securities document that names no account.

@@ -576,3 +576,40 @@ fn a_partial_listing_stays_due_when_a_download_is_given_up() {
         assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
     }
 }
+
+#[test]
+fn a_partial_listing_keeps_the_tries_of_documents_it_left_out() {
+    let (_dir, v) = vault("girocrab-postbox-partial-tries");
+    let c = connection(&v, "fints:50010517");
+    let sync = |partial: bool, failed: &[&str]| {
+        let data = FetchResult {
+            postbox_partial: partial,
+            postbox_failed: failed.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        store_fetch(&v, ConnectorKind::FinTsGeneric, c, data).unwrap();
+        v.get_setting(postbox_last_key(c)).unwrap()
+    };
+    assert_eq!(sync(false, &["ing:postbox:a"]), None);
+    assert_eq!(sync(false, &["ing:postbox:a"]), None);
+    // the box of the document cannot be read this time
+    assert_eq!(sync(true, &[]), None);
+    assert_eq!(sync(false, &["ing:postbox:a"]), Some(today()), "third try");
+}
+
+#[test]
+fn documents_switched_off_during_the_sync_keep_the_postbox_due() {
+    let (_dir, v) = vault("girocrab-postbox-off-meanwhile");
+    let c = connection(&v, "fints:50010517");
+    v.set_documents_fetch(c, false).unwrap();
+    let mut d = doc("", "a");
+    d.source_url = "ing:postbox:a".into();
+    let data = FetchResult {
+        documents: vec![d],
+        postbox_fetched: true,
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, c, data).unwrap();
+    assert!(v.ing_known_documents().unwrap().is_empty());
+    assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+}

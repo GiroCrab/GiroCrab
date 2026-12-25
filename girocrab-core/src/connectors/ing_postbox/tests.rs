@@ -720,3 +720,30 @@ fn a_reference_number_beside_a_known_depot_does_not_hide_the_depot() {
     source.listed.insert(d.source_url.clone(), e);
     assert!(source.assign(&d, &[&depot]).is_some());
 }
+
+#[test]
+fn the_pdf_decides_before_the_only_depot_rule() {
+    let giro = account(
+        AccountKind::Checking,
+        "1234567890",
+        "DE00500105171234567890",
+    );
+    let depot = account(AccountKind::Brokerage, "9876543210", "");
+    let accounts = [&giro, &depot];
+    let html = tr_row("Ertragsabrechnung ISIN DE0001234567", "15.11.2026", "dl");
+    let e = entry(&parse_rows(&html)[0], 0);
+    let mut d = stub(&e).unwrap();
+    let mut source = IngPostbox::new(HashSet::new());
+    source.listed.insert(d.source_url.clone(), e);
+    let mut assigned = |pdf: &str| {
+        d.bytes = crate::documents::simple_pdf(&[pdf.to_string()]);
+        source.assign(&d, &accounts).map(|a| a.external_ref.clone())
+    };
+    let own = Some("ref-9876543210".to_string());
+    assert_eq!(assigned("Depotnummer: 9876543210"), own);
+    assert_eq!(assigned("Depotnummer: 1111111111"), None);
+    assert_eq!(assigned("Depot 1111111111 Konto 1234567890"), None);
+    // other long numbers do not speak against the only depot
+    assert_eq!(assigned("Ordernummer 555566667777"), own);
+    assert_eq!(assigned("Verrechnungskonto 1234567890"), own);
+}

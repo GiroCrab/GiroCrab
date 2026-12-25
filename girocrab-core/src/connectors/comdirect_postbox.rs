@@ -311,6 +311,10 @@ impl FintsWithPostbox {
             return Err(crate::error::CoreError::SessionClosed);
         }
         self.rest.finish(ctx).await;
+        // the logout is a request of its own: a cancel may have come meanwhile
+        if ctx.cancelled.is_set() {
+            return Err(crate::error::CoreError::SessionClosed);
+        }
         self.stage = Stage::Fints;
         self.fints.begin(ctx).await
     }
@@ -773,6 +777,8 @@ mod tests {
         docs: Option<Vec<RemoteDocument>>,
         /// Cancel during this download index (to test the final-download race).
         cancel_at: Option<usize>,
+        /// Cancel during the logout.
+        cancel_on_finish: bool,
         /// Keys already stored for this login: no repeated download.
         known: HashSet<String>,
         /// Stored PDF bytes of unassigned documents, for account assignment.
@@ -836,8 +842,11 @@ mod tests {
         fn listing_incomplete(&self) -> bool {
             self.incomplete
         }
-        async fn finish(&mut self, _: &ConnectContext) {
+        async fn finish(&mut self, ctx: &ConnectContext) {
             self.log.lock().unwrap().push("rest finish");
+            if self.cancel_on_finish {
+                ctx.cancelled.set();
+            }
         }
     }
 
@@ -875,6 +884,7 @@ mod tests {
             login_fails,
             docs,
             cancel_at: None,
+            cancel_on_finish: false,
             known: HashSet::new(),
             stored_bytes: HashMap::new(),
             incomplete: false,
@@ -1092,6 +1102,21 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn cancel_during_the_logout_does_not_start_fints() {
+        let (mut w, log) = wrapped_with(false, Some(Vec::new()), |r| r.cancel_on_finish = true);
+        let c = ctx(&[]);
+        w.begin(&c).await.unwrap();
+        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+        assert!(matches!(
+            w.respond(&c, ChallengeResponse::Poll).await,
+            Err(crate::error::CoreError::SessionClosed)
+        ));
+        w.finish(&c).await;
+        let log = log.lock().unwrap();
+        assert!(!log.contains(&"fints begin") && !log.contains(&"fints finish"));
     }
 
     #[tokio::test]

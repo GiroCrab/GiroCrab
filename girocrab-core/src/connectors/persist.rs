@@ -1419,6 +1419,10 @@ pub(crate) fn store_fetch_with_portal_context(
         let documents_enabled = documents_fetch_on(&db, connection_id)?;
         if !documents_enabled {
             data.documents.clear();
+            // what is not stored is not done either: the PostBox stays due
+            data.postbox_fetched = false;
+            data.postbox_partial = false;
+            data.postbox_failed.clear();
         }
         if let Some(rules) =
             super::document_matching::rules_for_connection(&db, connection_id, kind)?
@@ -2688,10 +2692,13 @@ pub(crate) fn store_fetch_with_portal_context(
         let postbox_listed =
             data.postbox_fetched || data.postbox_partial || !data.postbox_failed.is_empty();
         let postbox_documents = postbox_listed.then_some(postbox_added);
-        // a partial listing stays due however often its downloads were tried
         if postbox_listed
-            && Vault::postbox_done(&tx, connection_id, &data.postbox_failed)?
-            && !data.postbox_partial
+            && Vault::postbox_done(
+                &tx,
+                connection_id,
+                &data.postbox_failed,
+                data.postbox_partial,
+            )?
         {
             tx.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, ?2)
@@ -3795,37 +3802,44 @@ impl Vault {
 
     /// Counts another try for each document in `failed` and tells whether the PostBox is
     /// done, i.e. no document is worth waiting for: a copy is stored already, or it
-    /// failed [`POSTBOX_TRIES`] times.
+    /// failed [`POSTBOX_TRIES`] times. A `partial` listing is never done, and the tries of
+    /// documents it may have left out are kept.
     fn postbox_done(
         db: &rusqlite::Connection,
         connection_id: i64,
         failed: &[String],
+        partial: bool,
     ) -> CoreResult<bool> {
         let key = postbox_failed_key(connection_id);
         let before: HashMap<String, u32> = Vault::setting_inner(db, &key)?
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
         let mut tries: HashMap<&str, u32> = HashMap::new();
-        for url in failed {
+        let left_out = before.keys().filter(|url| partial && !failed.contains(url));
+        for url in failed.iter().chain(left_out) {
             let stored: bool = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM booking_documents WHERE source_url != '' AND source_url = ?1)",
                 [url],
                 |r| r.get(0),
             )?;
             if !stored {
-                tries.insert(url, before.get(url).copied().unwrap_or(0).saturating_add(1));
+                let now = u32::from(failed.contains(url));
+                tries.insert(
+                    url,
+                    before.get(url).copied().unwrap_or(0).saturating_add(now),
+                );
             }
         }
         if tries.is_empty() {
             db.execute("DELETE FROM settings WHERE key = ?1", [&key])?;
-            return Ok(true);
+            return Ok(!partial);
         }
         db.execute(
             "INSERT INTO settings(key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, serde_json::json!(tries).to_string()],
         )?;
-        Ok(tries.values().all(|n| *n >= POSTBOX_TRIES))
+        Ok(!partial && tries.values().all(|n| *n >= POSTBOX_TRIES))
     }
 
     /// Keys of the ING Post-Box documents already stored (from `source_url`,
