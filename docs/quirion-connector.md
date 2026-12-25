@@ -36,9 +36,12 @@ the portfolio's cash account, at every fetch and once for the bookings already s
 | `Storno <one of these>` | Removes the booking it reverses |
 
 A security's name must end in `o.N`; everything else is left out. The bookings name no ISIN. It
-comes from the position whose units equal the sum of the trades under that name (or under two
-names, after a fund merger), else from a position with the same words in its name. Without a unique
-match the activity keeps the bank's name and no ISIN, which is usual for funds sold long ago.
+comes from the position with the same words in its name, else from the one whose units equal the
+sum of the trades under that name (or under two names, after a fund merger). If name and units
+speak for different positions, or there is no unique match, the activity keeps the bank's name and
+no ISIN, which is usual for funds sold long ago. A better match found later replaces an earlier one.
+After a merger the trades of the old fund count for the new ISIN, unless its own ISIN is known.
+A reversal removes the latest earlier booking with the same content.
 
 ## Browser flow and technical validation
 

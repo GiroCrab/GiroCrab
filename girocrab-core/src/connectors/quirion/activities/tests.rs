@@ -193,6 +193,85 @@ fn the_isin_comes_from_the_units_of_a_merged_fund_and_from_the_same_words() {
     assert_eq!(rows[4].isin, merged);
 }
 
+const KLIMA: &str = "Muster Klima U.ETF Registered Shares o.N";
+const WASSER: &str = "Muster Wasser U.ETF Registered Shares o.N";
+const BOTH: [(&str, &str, f64); 2] = [
+    ("IE00B0000004", "Muster Klima UCITS ETF", 15.0),
+    ("IE00B0000005", "Muster Wasser UCITS ETF", 10.0),
+];
+
+/// ISIN per activity, oldest first.
+fn found(b: &Bank) -> Vec<String> {
+    b.rows().into_iter().map(|t| t.isin).collect()
+}
+
+#[test]
+fn units_never_swap_two_funds_their_names_tell_apart() {
+    let b = bank();
+    // of both funds a part is missing: the units of each speak for the other one
+    let part = vec![
+        tx("2026-01-05", -101_00, &format!("10 {KLIMA}")),
+        tx("2026-01-08", -151_00, &format!("15 {WASSER}")),
+    ];
+    b.store(part, &BOTH);
+    assert_eq!(found(&b), ["", ""]);
+    // with the rest name and units agree
+    let rest = vec![
+        tx("2026-01-09", -50_00, &format!("5 {KLIMA}")),
+        tx("2026-01-10", 50_00, &format!("5 {WASSER}")),
+    ];
+    b.store(rest, &BOTH);
+    let (klima, wasser) = (BOTH[0].0, BOTH[1].0);
+    assert_eq!(found(&b), [klima, wasser, klima, wasser]);
+}
+
+#[test]
+fn an_isin_found_through_units_gives_way_to_a_name() {
+    let b = bank();
+    // the only position whose units fit, under a name that says nothing
+    let buy = tx("2026-01-05", -101_00, &format!("10 {WORLD}"));
+    let position = [("IE00B0000005", "Muster Wasser UCITS ETF", 10.0)];
+    b.store(vec![buy], &position);
+    assert_eq!(found(&b), ["IE00B0000005"]);
+    b.store(
+        vec![tx("2026-01-09", -40_00, &format!("4 {WASSER}"))],
+        &[("IE00B0000005", "Muster Wasser UCITS ETF", 11.0)],
+    );
+    assert_eq!(found(&b), ["", "IE00B0000005"]);
+}
+
+#[test]
+fn a_fund_with_an_isin_of_its_own_keeps_it_after_a_merger() {
+    let b = bank();
+    let buy = tx("2026-01-05", -800_00, &format!("80 {OLD}"));
+    b.store(vec![buy], &[("LU0000000001", "Alt", 80.0)]);
+    let sale = tx("2026-02-05", 99_00, &format!("9,75 {NEW}"));
+    b.store(vec![sale], &[("IE00B0000002", "Neu", 70.25)]);
+    assert_eq!(found(&b), ["LU0000000001", "IE00B0000002"]);
+}
+
+#[test]
+fn a_reversal_takes_back_the_latest_booking_and_alone_says_nothing_about_units() {
+    let b = bank();
+    let buy = format!("5 {WORLD}");
+    b.store(
+        vec![
+            tx("2026-01-05", -50_00, &buy),
+            tx("2026-01-12", -50_00, &buy),
+            tx("2026-01-15", 50_00, &format!("Storno {buy}")),
+            // what it takes back is older than the stored bookings
+            tx("2026-01-16", 21_00, &format!("Storno 2 {WORLD}")),
+        ],
+        &[("IE00B0000001", "Eins", 5.0)],
+    );
+    let rows = b.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].booking_date.as_str(), rows[0].isin.as_str()),
+        ("2026-01-05", "IE00B0000001")
+    );
+}
+
 #[test]
 fn an_ambiguous_position_gets_no_isin() {
     let b = bank();

@@ -11,8 +11,9 @@
 //! - `Storno <one of these>`: takes the earlier booking back
 //! - `Vermögensverwaltungshonorar …`: the fee
 //!
-//! No booking names an ISIN. [`isins`] finds it through the units: what was bought and sold under
-//! a name adds up to the position. A name that fits no position stays without an ISIN.
+//! No booking names an ISIN. [`isins`] finds it through the name, else through the units: what was
+//! bought and sold under a name adds up to the position. A name that fits no position, or whose
+//! units speak for another one than its words, stays without an ISIN.
 //!
 //! [`derive`] reads all stored bookings each time, so it also covers those an earlier version stored.
 
@@ -122,17 +123,17 @@ fn derive_portfolio(conn: &Connection, cash: i64, depot: i64) -> CoreResult<()> 
     let bookings = bookings(conn, cash)?;
     let stored = stored_rows(conn, depot)?;
     let rows: HashMap<&str, &Row> = stored.iter().map(|r| (r.external_id.as_str(), r)).collect();
-    let holdings: Vec<(String, String, f64)> = conn
+    let holdings: Vec<Position> = conn
         .prepare("SELECT isin, name, quantity FROM holdings WHERE account_id = ?1 AND isin != ''")?
         .query_map([depot], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<Result<_, _>>()?;
-    // An ISIN found once stays, also when the position is sold.
-    let mut known: HashMap<String, String> = stored
+    let before: HashMap<&str, &str> = stored
         .iter()
         .filter(|r| !r.isin.is_empty())
-        .filter_map(|r| Some((r.bank_name()?.to_string(), r.isin.clone())))
+        .filter_map(|r| Some((r.bank_name()?, r.isin.as_str())))
         .collect();
-    isins(&bookings, &holdings, &mut known);
+    let cancelled = cancelled(&bookings);
+    let known = isins(&units(&bookings, &cancelled), &holdings, &before);
 
     // the name of the position; of a sold one the name its rows already have
     let mut names: HashMap<&str, &str> = HashMap::new();
@@ -141,7 +142,7 @@ fn derive_portfolio(conn: &Connection, cash: i64, depot: i64) -> CoreResult<()> 
     }
     names.extend(holdings.iter().map(|h| (h.0.as_str(), h.1.as_str())));
 
-    let cancelled = cancelled(&bookings);
+    let mut written: HashSet<String> = HashSet::new();
     let linked: HashSet<i64> = stored.iter().filter_map(|r| r.booking).collect();
     let mut count: HashMap<String, u32> = HashMap::new();
     for (i, b) in bookings.iter().enumerate() {
@@ -217,9 +218,11 @@ fn derive_portfolio(conn: &Connection, cash: i64, depot: i64) -> CoreResult<()> 
                 params![depot, external_id, b.id],
             )?;
         }
+        written.insert(external_id);
     }
     // the booking of a row was deleted
-    for r in stored.iter().filter(|r| r.booking_deleted) {
+    let gone = |r: &&Row| r.booking_deleted && !written.contains(&r.external_id);
+    for r in stored.iter().filter(gone) {
         withdraw(conn, depot, &r.external_id)?;
     }
     Ok(())
@@ -255,92 +258,152 @@ fn bookings(conn: &Connection, cash: i64) -> CoreResult<Vec<Booking>> {
     Ok(out)
 }
 
-/// The bookings a reversal takes back: per reversal the oldest one with the same content that is
-/// not newer. One booked again afterwards counts.
+/// The bookings a reversal takes back: per reversal the newest one before it with the same
+/// content, else one of the same day (that is usually the corrected booking).
 fn cancelled(bookings: &[Booking]) -> HashSet<usize> {
     let mut out = HashSet::new();
     for s in bookings.iter().filter(|b| b.storno) {
-        let original = bookings.iter().enumerate().position(|(i, b)| {
-            !b.storno
-                && !out.contains(&i)
-                && b.date <= s.date
-                && b.cents == -s.cents
-                && b.currency == s.currency
-                && b.entry == s.entry
-        });
-        out.extend(original);
+        let original = bookings
+            .iter()
+            .enumerate()
+            .filter(|(i, b)| {
+                !b.storno
+                    && !out.contains(i)
+                    && b.date <= s.date
+                    && b.cents == -s.cents
+                    && b.currency == s.currency
+                    && b.entry == s.entry
+            })
+            .max_by_key(|(i, b)| (b.date < s.date, &b.date, *i));
+        out.extend(original.map(|(i, _)| i));
     }
     out
 }
 
-/// Adds the ISIN of every name that fits exactly one position, in the order of certainty: the
-/// units add up; the units of two names add up (a fund merged into another one goes on under a
-/// new name); both names consist of the same words.
-fn isins(
-    bookings: &[Booking],
-    holdings: &[(String, String, f64)],
-    known: &mut HashMap<String, String>,
-) {
+/// What was bought minus sold under each name. A reversal counts through the booking it takes
+/// back; one whose booking is not stored says nothing about the units.
+fn units<'a>(bookings: &'a [Booking], cancelled: &HashSet<usize>) -> BTreeMap<&'a str, f64> {
     let mut units: BTreeMap<&str, f64> = BTreeMap::new();
-    for b in bookings {
+    for (i, b) in bookings.iter().enumerate() {
         let q = match b.entry.direction {
             D::Buy => b.entry.quantity,
             D::Sell => -b.entry.quantity,
             _ => continue,
         };
-        *units.entry(&b.entry.name).or_default() += if b.storno { -q } else { q };
+        let sum = units.entry(&b.entry.name).or_default();
+        if !b.storno && !cancelled.contains(&i) {
+            *sum += q;
+        }
     }
-    let names: Vec<(&str, f64)> = units.into_iter().collect();
-    let pairs = names.iter().enumerate().flat_map(|(i, a)| {
-        // only one that sold more than it bought lacks the units the other name brought in
-        names[i + 1..]
-            .iter()
-            .filter(|b| (a.1 < -UNITS_TOLERANCE) != (b.1 < -UNITS_TOLERANCE))
-            .map(|b| (vec![a.0, b.0], a.1 + b.1))
-    });
-    let pairs: Vec<(Vec<&str>, f64)> = pairs.collect();
-    let single: Vec<(Vec<&str>, f64)> = names.iter().map(|n| (vec![n.0], n.1)).collect();
-    for candidates in [&single, &pairs] {
-        assign(candidates, holdings, known, |c, h| {
-            h.2 > UNITS_TOLERANCE && (c.1 - h.2).abs() < UNITS_TOLERANCE
-        });
-    }
-    assign(&single, holdings, known, |c, h| {
-        words(c.0[0]) == words(&h.1)
-    });
+    units
 }
 
-/// Takes over the matches that are unique on both sides among what is still open.
-fn assign(
-    candidates: &[(Vec<&str>, f64)],
-    holdings: &[(String, String, f64)],
-    known: &mut HashMap<String, String>,
-    fits: impl Fn(&(Vec<&str>, f64), &(String, String, f64)) -> bool,
-) {
-    let taken: HashSet<String> = known.values().cloned().collect();
-    let hits: Vec<(usize, usize)> = candidates
+/// ISIN, name and units of a position.
+type Position = (String, String, f64);
+
+/// The ISIN of every name that has one, in the order of certainty:
+/// 1. a position consists of the same words, and the units do not speak for another one
+/// 2. the units add up to a position no name speaks for
+/// 3. the units of two names do (a fund merged into another one goes on under a new name)
+///
+/// Every match must be the only one on both sides. `before` is what an earlier run found: it
+/// stays when nothing is found now (the position was sold), unless the position turned out to be
+/// another fund's.
+fn isins(
+    units: &BTreeMap<&str, f64>,
+    holdings: &[Position],
+    before: &HashMap<&str, &str>,
+) -> HashMap<String, String> {
+    let fits =
+        |sum: f64, h: &Position| h.2 > UNITS_TOLERANCE && (sum - h.2).abs() < UNITS_TOLERANCE;
+    let all: Vec<&str> = units.keys().copied().collect();
+    let every: Vec<&Position> = holdings.iter().collect();
+    let by_name = unique(&all, &every, |n, h| words(n) == words(&h.1));
+    let by_units = unique(&all, &every, |n, h| fits(units[n], h));
+    let agrees = |n: &str, h: &Position| by_units.get(n).is_none_or(|u| u.0 == h.0);
+    let mut found: HashMap<&str, &Position> = by_name
         .iter()
-        .enumerate()
-        .filter(|(_, c)| c.0.iter().all(|n| !known.contains_key(*n)))
-        .flat_map(|(i, c)| {
-            let open = holdings.iter().enumerate();
-            let open = open.filter(|(_, h)| !taken.contains(&h.0) && fits(c, h));
-            open.map(|(j, _)| (i, j)).collect::<Vec<_>>()
+        .filter(|(n, h)| agrees(n, h))
+        .map(|(n, h)| (*n, *h))
+        .collect();
+
+    let named: HashSet<&str> = by_name.values().map(|h| h.0.as_str()).collect();
+    let open: Vec<&str> = all
+        .iter()
+        .copied()
+        .filter(|n| !by_name.contains_key(n))
+        .collect();
+    let rest: Vec<&Position> = holdings
+        .iter()
+        .filter(|h| !named.contains(h.0.as_str()))
+        .collect();
+    found.extend(unique(&open, &rest, |n, h| fits(units[n], h)));
+
+    // only one that sold more than it bought lacks the units the other name brought in
+    let lacks = |n: &str| units[n] < -UNITS_TOLERANCE;
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    for (i, a) in all.iter().enumerate() {
+        let others = all[i + 1..].iter().filter(|b| lacks(a) != lacks(b));
+        pairs.extend(others.map(|b| (*a, *b)));
+    }
+    let hits: Vec<((&str, &str), &Position)> = pairs
+        .into_iter()
+        .flat_map(|p| holdings.iter().map(move |h| (p, h)))
+        .filter(|((a, b), h)| {
+            let free = |n: &str| match (found.get(n), by_name.get(n)) {
+                (Some(f), _) => f.0 == h.0,
+                (None, name) => name.is_none(),
+            };
+            let others = found.iter().any(|(n, f)| f.0 == h.0 && n != a && n != b);
+            fits(units[a] + units[b], h) && free(a) && free(b) && !others
         })
         .collect();
-    for &(i, j) in &hits {
-        let shares_a_name = |k: usize| candidates[k].0.iter().any(|n| candidates[i].0.contains(n));
-        let unique = hits
-            .iter()
-            .filter(|h| h.1 == j || shares_a_name(h.0))
-            .count()
-            == 1;
-        if unique {
-            for n in &candidates[i].0 {
-                known.insert(n.to_string(), holdings[j].0.clone());
+    for ((a, b), h) in &hits {
+        let shares = |p: &(&str, &str)| [p.0, p.1].iter().any(|n| n == a || n == b);
+        if hits.iter().filter(|(p, o)| o.0 == h.0 || shares(p)).count() == 1 {
+            for n in [*a, *b] {
+                // a fund that had an ISIN of its own before the merger keeps it
+                if before.get(n).is_none_or(|own| *own == h.0) {
+                    found.insert(n, h);
+                }
             }
         }
     }
+
+    let mut out: HashMap<String, String> = found
+        .iter()
+        .map(|(n, h)| (n.to_string(), h.0.clone()))
+        .collect();
+    for (n, isin) in before {
+        // its words and its units speak for different positions
+        let doubtful = by_name.contains_key(n) && !found.contains_key(n);
+        let of_another = found.iter().any(|(m, h)| {
+            let both = units.get(n).copied().unwrap_or_default() + units[m];
+            h.0 == *isin && m != n && before.get(m) != Some(isin) && !fits(both, h)
+        });
+        if !doubtful && !of_another {
+            out.entry(n.to_string()).or_insert_with(|| isin.to_string());
+        }
+    }
+    out
+}
+
+/// The pairs of a name and a position that fit each other and nothing else.
+fn unique<'a>(
+    names: &[&'a str],
+    holdings: &[&'a Position],
+    fits: impl Fn(&str, &Position) -> bool,
+) -> HashMap<&'a str, &'a Position> {
+    let hits: Vec<(&str, &Position)> = names
+        .iter()
+        .flat_map(|n| holdings.iter().map(move |h| (*n, *h)))
+        .filter(|(n, h)| fits(n, h))
+        .collect();
+    let only = |hit: &&(&str, &Position)| {
+        let rivals = hits.iter().filter(|o| o.0 == hit.0 || o.1.0 == hit.1.0);
+        rivals.count() == 1
+    };
+    hits.iter().filter(only).copied().collect()
 }
 
 /// The words that tell a fund from another one, without its legal form and share class.
