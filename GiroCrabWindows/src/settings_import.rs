@@ -1151,6 +1151,7 @@ mod tests {
             kind: girocrab_core::AccountKind::Checking,
             balance_cents: 0,
             balance_date: String::new(),
+            balance_unknown: false,
             sf_symbol: String::new(),
             custom_symbol: false,
             sort_order: 0,
