@@ -358,6 +358,23 @@ final class OrderStartTests: XCTestCase {
         XCTAssertFalse(model.transferBusy)
     }
 
+    /// Another order sheet opening ends the click too: it was made in the sheet before.
+    func testAnotherOrderSheetOpeningEndsAWaitingClick() async throws {
+        let flags: [ReferenceWritableKeyPath<AppModel, Bool>] =
+            [\.showTransferSheet, \.showBatchSheet, \.showStandingSheet, \.showCollectionSheet]
+        for flag in flags {
+            model.startTransfer()
+            XCTAssertNotNil(model.waitingOrderStart)
+            model[keyPath: flag] = true
+            XCTAssertNil(model.waitingOrderStart, "opened: the click is over")
+            XCTAssertFalse(model.transferBusy)
+            model[keyPath: flag] = false
+        }
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        try await releaseDownload()
+        XCTAssertTrue(sessions.isEmpty)
+    }
+
     /// "Neue Überweisung …" (⌘N) during the wait empties the form: the click on the old one is over.
     func testANewFormEndsAWaitingClick() async throws {
         model.showTransferSheet = true
