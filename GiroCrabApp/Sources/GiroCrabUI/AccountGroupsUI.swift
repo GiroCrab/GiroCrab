@@ -547,6 +547,7 @@ struct AccountGroupDialogs: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .focusesAlertField(isPresented: dialog?.needsText == true)
             .alert(dialog?.title ?? Text(verbatim: ""), isPresented: presented(text: true), presenting: dialog) { d in
                 if case .editOwner = d {
                     TextField("Name des Kontoinhabers", text: $text)

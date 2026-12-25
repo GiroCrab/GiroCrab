@@ -1532,6 +1532,7 @@ struct TransferTemplatesMenu: View {
             Button("Löschen", role: .destructive) { model.deleteTransferTemplate(t.id); Task { templates = await model.transferTemplates() } }
             Button("Abbrechen", role: .cancel) {}
         }
+        .focusesAlertField(isPresented: naming)
         .alert("Vorlage speichern", isPresented: $naming) {
             TextField("Name der Vorlage", text: $name)
             Button("Speichern") { model.saveTransferTemplate(named: name, standing: standing); Task { templates = await model.transferTemplates() } }

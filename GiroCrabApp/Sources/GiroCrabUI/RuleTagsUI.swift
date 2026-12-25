@@ -47,6 +47,7 @@ struct RuleTagsField: View {
         } label: {
             Text("Tags")
         }
+        .focusesAlertField(isPresented: creating)
         .alert("Neuer Tag", isPresented: $creating) {
             TextField("Name", text: $newName)
             Button("Anlegen") {
