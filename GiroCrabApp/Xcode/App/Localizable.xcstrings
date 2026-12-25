@@ -25307,7 +25307,7 @@
         }
       }
     },
-    "Kein Doppel" : {
+    "Kein Duplikat" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -26253,7 +26253,7 @@
         }
       }
     },
-    "Keine möglichen Doppel gefunden." : {
+    "Keine möglichen Duplikate gefunden." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -30259,7 +30259,7 @@
         }
       }
     },
-    "Mögliche Doppel" : {
+    "Mögliche Duplikate" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -30270,7 +30270,7 @@
         }
       }
     },
-    "Mögliche Doppel …" : {
+    "Mögliche Duplikate …" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
