@@ -162,7 +162,7 @@ fn a_full_resync_recovers_the_missing_purchase_beside_another_one() {
         ids,
         [
             (-32_500, "ref-d".to_string()),
-            (-32_500, format!("ref-e{}", crate::connectors::REVERSAL_OUT)),
+            (-32_500, "ref-e\u{1f}out".to_string()),
             (32_500, "ref-e".to_string()),
         ]
     );
@@ -175,7 +175,7 @@ fn a_reference_with_the_separator_never_equals_a_generated_id() {
     let all = vec![
         booking("r", 100),
         booking("r", -100),
-        booking(&format!("r{}", REVERSAL_OUT), -200),
+        booking("r\u{1f}out", -200),
     ];
     fetch(&v, conn, all.clone());
     fetch(&v, conn, all);
