@@ -122,6 +122,9 @@ extension AppModel {
 
     func applyAccountGroups(_ groups: [AccountGroup], _ userGroups: [UserGroup]) {
         self.groups = groups
+        if !isDemo && !options.freshVault {
+            UsedCreditDisplay.migrateAmazonVisa(accounts: allAccounts, defaults: AppDefaults.store)
+        }
         self.userGroups = userGroups
         // a group removed or combined (also via sync) can't stay selected
         if case .userGroup(let u) = sidebarSelection, !userGroups.contains(where: { $0.uuid == u }) {
@@ -1308,8 +1311,8 @@ extension AppModel {
                         credit: UsedCreditDisplay.HistorySnapshot? = nil) {
         history = Self.trimmedHistory(response.points, from: from, to: to)
         historyCurrency = credit?.currency ?? sumCurrency(forAccounts: ids)
-        // If the account metadata changed while the Core query ran, do not apply its old data.
-        if let credit, credit == historyCreditContext(for: historyRequest.ids) {
+        // The display selection can change after publication. Validate issuer values at display time.
+        if let credit, credit.matchesSelection(historyCreditContext(for: historyRequest.ids)) {
             historyCreditSnapshot = .init(context: credit, core: response)
         } else {
             historyCreditSnapshot = nil
@@ -1907,7 +1910,7 @@ extension AppModel {
         return headerTotalAccounts ?? []
     }
 
-    func displayHeaderTotalSplit(showUsedCredit: Bool) -> HeaderTotal.Split? {
+    func displayHeaderTotalSplit(showUsedCredit: Set<Int64>) -> HeaderTotal.Split? {
         guard var split = headerTotalSplit else { return nil }
         let accounts = displayHeaderAccounts
         split.cents = UsedCreditDisplay.adjust(split.cents, currency: split.currency, accounts: accounts, enabled: showUsedCredit)
@@ -1916,7 +1919,7 @@ extension AppModel {
         return split
     }
 
-    func displayHeaderBalance(showUsedCredit: Bool) -> (label: String, cents: Int64)? {
+    func displayHeaderBalance(showUsedCredit: Set<Int64>) -> (label: String, cents: Int64)? {
         guard let hb = headerBalance else { return nil }
         guard !isOrderSelection else { return hb }
         if let split = displayHeaderTotalSplit(showUsedCredit: showUsedCredit) { return (hb.label, split.cents) }
@@ -1924,7 +1927,7 @@ extension AppModel {
                                                  accounts: displayHeaderAccounts, enabled: showUsedCredit))
     }
 
-    func displayHeaderOverallTotal(showUsedCredit: Bool) -> Int64? {
+    func displayHeaderOverallTotal(showUsedCredit: Set<Int64>) -> Int64? {
         switch shownSelection {
         case .allAccounts, .none: break
         default: return nil
@@ -1936,8 +1939,8 @@ extension AppModel {
     }
 
     /// Only today's point can reflect today's authorizations; never rewrite past history.
-    func displayHistory(showUsedCredit: Bool) -> [DailyBalance] {
-        guard showUsedCredit, !selectionFiguresMissing, shownSelection == sidebarSelection,
+    func displayHistory(showUsedCredit: Set<Int64>) -> [DailyBalance] {
+        guard !showUsedCredit.isEmpty, !selectionFiguresMissing, shownSelection == sidebarSelection,
               let snapshot = historyCreditSnapshot else { return history }
         return snapshot.display(history, current: historyCreditContext(for: historyAccountIDs(shownSelection)), enabled: showUsedCredit)
     }

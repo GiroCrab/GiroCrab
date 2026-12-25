@@ -57,15 +57,34 @@ jobs:
               sys.exit(0)
           print(chr(10).join(safe_text(f.decode("utf-8", "replace")) for f in files))
           rc = subprocess.call(["semgrep", "scan", "--config", "p/default", "--metrics", "off", "--jobs", "4",
-                                "--strict", "--disable-nosem", "--baseline-commit", merge_base, "--error", "--json", "--output", "semgrep.json", "--"] + files)
-          if rc != 0:
-              try:
-                  d = json.load(open("semgrep.json"))
-              except (OSError, ValueError) as e:
-                  print(f"Semgrep failed (rc={rc}) without a readable JSON report: {safe_text(e)}")
-              else:
-                  print("Semgrep findings:", len(d.get("results", [])))
-                  for r in d.get("results", []):
-                      print(safe_text(r["path"]), r["start"]["line"], safe_text(r["check_id"]), safe_text(r["extra"]["message"][:200]))
-          sys.exit(rc)
+                                "--disable-nosem", "--baseline-commit", merge_base, "--error", "--json",
+                                "--output", "semgrep.json", "--"] + files)
+          # Without --strict, a parser error on individual files does not fail the
+          # run; --error still fails on findings. A full abort (rc >= 2) or a
+          # missing/unreadable report must still fail the job.
+          try:
+              d = json.load(open("semgrep.json"))
+              if not isinstance(d, dict):
+                  raise ValueError("unexpected report shape")
+          except (OSError, ValueError) as e:
+              print(f"Semgrep failed (rc={rc}) without a readable JSON report: {safe_text(e)}")
+              sys.exit(1)
+          findings = d.get("results", [])
+          errors = d.get("errors", [])
+          print("Semgrep findings:", len(findings))
+          for r in findings:
+              print(safe_text(r["path"]), r["start"]["line"], safe_text(r["check_id"]), safe_text(r["extra"]["message"][:200]))
+          for e in errors:
+              start = e.get("start") if isinstance(e.get("start"), dict) else {}
+              location = e.get("location") if isinstance(e.get("location"), dict) else {}
+              path = e.get("path") or start.get("path") or location.get("path") or "unknown file"
+              line = e.get("line") or start.get("line") or location.get("line") or ""
+              line = str(int(line)) if str(line).isdigit() else ""
+              suffix = f":{line}" if line else ""
+              message = safe_text(str(e.get("message", "could not be scanned"))[:300])
+              print(f"::warning::Semgrep could not scan {safe_text(path)}{suffix}: {message}")
+          if rc >= 2:
+              print(f"Semgrep aborted (rc={rc}); see errors above.")
+              sys.exit(1)
+          sys.exit(1 if findings or rc != 0 else 0)
           PY

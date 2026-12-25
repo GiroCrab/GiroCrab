@@ -4792,6 +4792,8 @@ fn own_logins_are_recognised_by_bank_code_or_brand_name() {
         ("", "finpension", ConnectorKind::Finpension),
         ("", "Lufthansa AirPlus", ConnectorKind::AirPlus),
         ("", "BW-Bank Kreditkarte", ConnectorKind::BwBankCard),
+        ("", "LBS Baden-Württemberg", ConnectorKind::LbsSued),
+        ("", "LBS Süd", ConnectorKind::LbsSued),
         ("", "Advanzia Bank", ConnectorKind::Advanzia),
         ("", "Opel Bank", ConnectorKind::OpelDirektbank),
         ("", "Volkswagen Bank", ConnectorKind::VolkswagenBank),
@@ -4815,6 +4817,8 @@ fn product_words_and_namesakes_get_no_own_login() {
         ("", "easybank"),
         ("", "Sparkasse Schwäbisch Hall-Crailsheim"),
         ("", "Bitcoin"),
+        // another Landesbausparkasse with its own portal
+        ("", "LBS Hessen-Thüringen"),
     ] {
         assert_eq!(connector_for(code, name), None, "{code} {name}");
     }

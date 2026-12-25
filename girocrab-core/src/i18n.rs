@@ -1773,6 +1773,31 @@ fn english(de: &str) -> Option<&'static str> {
         "Volkswagen Bank: Unerwartete Antwort auf die TAN-Abfrage." => {
             "Volkswagen Bank: unexpected answer to the TAN request."
         }
+        // ------------------------------------------------------------ connectors/lbs_sued.rs
+        "LBS Süd: Seite nicht erkannt. Bitte einmal im Browser bei der Online-Vertragsauskunft anmelden. Bleibt der Fehler, wurde das Portal geändert." => {
+            "LBS Süd: Page not recognised. Please sign in to the Online-Vertragsauskunft once in the browser. If the error remains, the portal has changed."
+        }
+        "LBS Süd: Die Sitzung ist abgelaufen. Bitte erneut abrufen." => {
+            "LBS Süd: The session has expired. Please sync again."
+        }
+        "LBS Süd: Unvollständige Buchung in der Antwort. Es wurden keine Daten übernommen." => {
+            "LBS Süd: Incomplete booking in the response. No data was taken over."
+        }
+        "LBS Süd: Unerwartete Antwort (HTTP {0})." => "LBS Süd: Unexpected response (HTTP {0}).",
+        "LBS Süd: Online-Identifikation und PIN erforderlich." => {
+            "LBS Süd: Online ID and PIN required."
+        }
+        "LBS Süd: Anmeldung fehlgeschlagen. Bitte Online-Identifikation und PIN zuerst auf der Seite der LBS prüfen: Mehrere Fehlversuche können den Zugang sperren." => {
+            "LBS Süd: Login failed. Please check online ID and PIN on the LBS website first: several failed attempts can lock the access."
+        }
+        "LBS Süd: Die Umsätze des Vertrags {0} konnten nicht geladen werden ({1})." => {
+            "LBS Süd: The transactions of contract {0} could not be loaded ({1})."
+        }
+        "Online-Vertragsauskunft (Direkt-Login)" => "Online contract information (direct login)",
+        "Online-Identifikation" => "Online ID",
+        "LBS Süd (Baden-Württemberg, Bayern, Rheinland-Pfalz): Bausparverträge und Darlehen mit Kontostand und allen Umsätzen aus der Online-Vertragsauskunft. Anmeldung mit Online-Identifikation und PIN der LBS, je Person ein eigener Zugang. Zeigt die LBS zu einem Vertrag keinen Kontostand, bleibt der gespeicherte Saldo stehen. Inoffiziell: liest die Seiten des Kundenportals, Änderungen sind möglich." => {
+            "LBS Süd (Baden-Württemberg, Bavaria, Rhineland-Palatinate): building savings contracts and loans with balance and all transactions from the online contract information. Log in with the LBS online ID and PIN, one login per person. If the LBS shows no balance for a contract, the stored balance stays. Unofficial: reads the pages of the customer portal, changes are possible."
+        }
         // ------------------------------------------------------------ connectors/bwbank.rs
         "BW-Bank Kartenservice: Unerwartete Antwort (HTTP {0})." => {
             "BW-Bank card service: Unexpected response (HTTP {0})."
@@ -2638,6 +2663,7 @@ fn english(de: &str) -> Option<&'static str> {
         // ------------------------------------------------------------ vault.rs
         "Ungültiger Monat." => "Invalid month.",
         "Ungültiger Cashflow-Zeitraum." => "Invalid cash flow period.",
+        "Ungültiger Zeitraum." => "Invalid period.",
         "Das Budget muss größer als 0 sein." => "The budget must be greater than 0.",
         "Kategorie {0}" => "Category {0}",
         "Eine Splitbuchung braucht mindestens zwei Teilbeträge ungleich 0." => {

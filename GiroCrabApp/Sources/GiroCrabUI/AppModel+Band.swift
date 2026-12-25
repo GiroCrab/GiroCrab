@@ -8,9 +8,9 @@ extension AppModel {
     }
 
     /// What the band says for the shown selection; nil while there is no figure to show.
-    var bookingBandFigure: BandFigure? { bookingBandFigure(showUsedCredit: false) }
+    var bookingBandFigure: BandFigure? { bookingBandFigure(showUsedCredit: []) }
 
-    func bookingBandFigure(showUsedCredit: Bool) -> BandFigure? {
+    func bookingBandFigure(showUsedCredit: Set<Int64>) -> BandFigure? {
         if shownSelection == .newBookings {
             guard selectionSettled, let page else { return nil }
             return BandFigure(value: "\(page.totalCount)", caption: String(localized: "neue Umsätze"), extra: newBookingsFlowText)
@@ -37,7 +37,7 @@ extension AppModel {
 
     /// A group, „Alle Konten“ or a category narrowed to single accounts (#357, #406): the total of
     /// exactly those, in the primary currency only (#569).
-    private func filteredAccountsBandFigure(showUsedCredit: Bool) -> BandFigure? {
+    private func filteredAccountsBandFigure(showUsedCredit: Set<Int64>) -> BandFigure? {
         let chosen = Set(categoryAccountIDs)
         guard !chosen.isEmpty else { return nil }
         let cents: Int64
