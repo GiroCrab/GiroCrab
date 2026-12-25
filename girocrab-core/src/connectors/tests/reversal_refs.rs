@@ -52,7 +52,7 @@ fn fetch(v: &Vault, conn: i64, transactions: Vec<RemoteTransaction>) {
 fn rows(v: &Vault) -> Vec<(i64, String, String)> {
     let db = v.db().unwrap();
     let mut stmt = db
-        .prepare("SELECT amount_cents, external_id, note FROM transactions ORDER BY amount_cents")
+        .prepare("SELECT amount_cents, external_id, note FROM transactions ORDER BY amount_cents, external_id")
         .unwrap();
     let rows = stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
