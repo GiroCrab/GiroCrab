@@ -705,10 +705,10 @@ fn restore_drops_a_login_setting_with_an_unusual_number() {
     assert_eq!(get(format!("pin.conn.0{there}")), None);
 }
 
-/// Two logins the device cannot tell apart: the settings stay with the login
-/// that kept its number, as before, and do not move to the other one.
+/// Two logins the device cannot tell apart: the settings survive the restore, which
+/// then folds the two into one, and end up with the login that is left.
 #[test]
-fn restore_keeps_settings_of_look_alike_logins_at_their_number() {
+fn restore_keeps_settings_of_look_alike_logins_with_the_one_left() {
     let (src, _) = filled(1);
     let first = add_login(&src, "37050198", "max");
     let second = add_login(&src, "37050198", "max");
@@ -724,8 +724,8 @@ fn restore_keeps_settings_of_look_alike_logins_at_their_number() {
 
     let get = |k: String| dst.get_setting(k).unwrap();
     assert_eq!(
-        get(format!("fints.tan_medium.{second}")).as_deref(),
+        get(format!("fints.tan_medium.{first}")).as_deref(),
         Some("medium-second")
     );
-    assert_eq!(get(format!("fints.tan_medium.{first}")), None);
+    assert_eq!(get(format!("fints.tan_medium.{second}")), None);
 }
