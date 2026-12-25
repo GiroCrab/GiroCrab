@@ -240,10 +240,10 @@ struct DistributionsView: View {
         return DistributionData.hasNetOnly(transactions, from: from, to: to)
     }
 
-    /// So have the twelve months the yields are for.
+    /// So have the twelve months the yields are for, in the yields' own currency.
     private var yieldHasNetOnly: Bool {
         let (from, to) = DistributionRange.lastTwelveMonths(today: today)
-        return DistributionData.hasNetOnly(transactions, from: from, to: to)
+        return DistributionData.hasNetOnly(transactions, from: from, to: to, currency: currency)
     }
 
     /// "+10,7 % zum Vorjahr" (a closed year) or "+10,7 % zum Vorjahreszeitraum" (the running year up to

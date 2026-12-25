@@ -126,6 +126,8 @@ final class DistributionMetricsTests: XCTestCase {
         let today = DateText.date("2026-06-15")!
         let (from, to) = DistributionRange.lastTwelveMonths(today: today)
         XCTAssertTrue(DistributionData.hasNetOnly(list, from: from, to: to))
+        XCTAssertTrue(DistributionData.hasNetOnly(list, from: from, to: to, currency: "EUR"))
+        XCTAssertFalse(DistributionData.hasNetOnly(list, from: from, to: to, currency: "USD"), "not in the yield's currency")
         let (first, last) = DistributionRange.bounds(year: 2025, today: today)
         XCTAssertFalse(DistributionData.hasNetOnly(list, from: first, to: last), "the year shown has none")
     }
