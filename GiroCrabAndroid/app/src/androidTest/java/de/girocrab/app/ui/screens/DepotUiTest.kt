@@ -297,7 +297,7 @@ class DepotUiTest {
         render(state)
 
         compose.waitForIdle()
-        compose.onAllNodesWithText("•••••").assertNotEmpty()
+        compose.onAllNodesWithText("•••••").assertCountEquals(9)
         compose.onNodeWithText("Muster ETF").assertDoesNotExist()
         compose.onNodeWithText("DE0000000001").assertDoesNotExist()
         compose.onNodeWithText("2026-12-01").assertDoesNotExist()
