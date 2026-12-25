@@ -37862,13 +37862,13 @@
         }
       }
     },
-    "Speichert nur Feldnamen und Typen (keine Werte) nach /tmp/girocrab-portal-schema.json" : {
+    "Speichert nur Feldnamen und Typen (keine Werte) in eine Datei im temporären Ordner der App" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Saves only field names and types (no values) to /tmp/girocrab-portal-schema.json"
+            "value" : "Saves only field names and types (no values) to a file in the app's temporary folder"
           }
         }
       }
@@ -38599,13 +38599,13 @@
         }
       }
     },
-    "Struktur gespeichert: /tmp/girocrab-portal-schema.json (%lld Antworten, ohne Werte)" : {
+    "Struktur gespeichert: %@ (%lld Antworten, ohne Werte)" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Structure saved: /tmp/girocrab-portal-schema.json (%lld responses, without values)"
+            "value" : "Structure saved: %@ (%lld responses, without values)"
           }
         }
       }
