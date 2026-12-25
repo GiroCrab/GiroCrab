@@ -12,6 +12,13 @@ use super::*;
 pub(crate) const REVERSAL_IN: &str = "\u{1f}in";
 pub(crate) const REVERSAL_OUT: &str = "\u{1f}out";
 
+/// A bank reference that itself holds the control character gets it doubled, so
+/// no reference can equal a generated id (`<reference>` + suffix): escaped
+/// references hold the character only in even runs, generated ids end in an odd one.
+fn escape_reference(reference: &str) -> String {
+    reference.replace('\u{1f}', "\u{1f}\u{1f}")
+}
+
 /// Gives a booking whose reference already names one of the other direction
 /// (stored, or earlier in this fetch) the id `<reference>` + [`REVERSAL_IN`] or
 /// [`REVERSAL_OUT`].
@@ -29,6 +36,9 @@ pub(super) fn separate_reversals(
     // per account and reference: whether the booking under the plain id is a debit
     let mut claimed: HashMap<(String, String), bool> = HashMap::new();
     for t in transactions {
+        if t.external_id.contains('\u{1f}') {
+            t.external_id = escape_reference(&t.external_id);
+        }
         let debit = t.amount_cents < 0;
         let mut debit_under = |id: &str| -> CoreResult<Option<bool>> {
             Ok(stored

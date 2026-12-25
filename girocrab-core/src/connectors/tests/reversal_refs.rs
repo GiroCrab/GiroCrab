@@ -167,3 +167,19 @@ fn a_full_resync_recovers_the_missing_purchase_beside_another_one() {
         ]
     );
 }
+
+/// A bank reference that holds the separator must not become a generated id.
+#[test]
+fn a_reference_with_the_separator_never_equals_a_generated_id() {
+    let (v, conn, _dir) = setup();
+    let all = vec![
+        booking("r", 100),
+        booking("r", -100),
+        booking(&format!("r{}", REVERSAL_OUT), -200),
+    ];
+    fetch(&v, conn, all.clone());
+    fetch(&v, conn, all);
+    assert_eq!(amounts(&v), [-200, -100, 100]);
+    let ids: std::collections::HashSet<_> = rows(&v).into_iter().map(|r| r.1).collect();
+    assert_eq!(ids.len(), 3);
+}
