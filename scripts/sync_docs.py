@@ -175,6 +175,7 @@ CONNECTOR_DOCS = {
     "scalable-capital": ("Scalable Capital", "Scalable Capital"),
     "schwaebisch-hall": ("Schwäbisch Hall (Bausparen)", "Schwäbisch Hall"),
     "sharinbox": ("Sharinbox (Société Générale)", "Société Générale"),
+    "stripe": ("Stripe", "Stripe"),
     "trade-republic": ("Trade Republic", "Trade Republic"),
     "uberspace": ("Uberspace", "Uberspace"),
     "unioninvestment": ("Union Investment", "Union Investment"),

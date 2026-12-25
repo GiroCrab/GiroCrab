@@ -112,6 +112,9 @@ pub enum ConnectorKind {
     /// Ethereum addresses, watch-only: ETH balance via a node's JSON-RPC
     /// interface (PublicNode or the user's own node).
     Ethereum,
+    /// Stripe balance and balance transactions via the official Stripe API
+    /// (restricted key with reading permissions only).
+    Stripe,
 }
 
 impl ConnectorKind {
@@ -162,6 +165,7 @@ impl ConnectorKind {
             ConnectorKind::BwBankCard => "bwbank",
             ConnectorKind::Bitpanda => "bitpanda",
             ConnectorKind::Ethereum => "ethereum",
+            ConnectorKind::Stripe => "stripe",
         }
     }
     pub fn from_str(s: &str) -> Option<Self> {
@@ -241,6 +245,7 @@ impl ConnectorKind {
             ConnectorKind::BwBankCard,
             ConnectorKind::Bitpanda,
             ConnectorKind::Ethereum,
+            ConnectorKind::Stripe,
         ]
     }
 }

@@ -1892,6 +1892,43 @@ fn english(de: &str) -> Option<&'static str> {
         "Bitpanda: Zu einer Depotposition fehlen die Stammdaten. Der gespeicherte Stand des Depots bleibt." => {
             "Bitpanda: The master data of a depot position is missing. The stored state of the depot stays."
         }
+        // ------------------------------------------------------------ connectors/stripe.rs
+        "Stripe: Unvollständige Daten in der Antwort. Es wurden keine Daten übernommen." => {
+            "Stripe: Incomplete data in the response. No data was taken over."
+        }
+        "Auszahlung zurück" => "Payout returned",
+        "Anpassung" => "Adjustment",
+        "Stripe-Gebühr" => "Stripe fee",
+        "Aufladung" => "Top-up",
+        "Stripe: Dem Schlüssel fehlt ein Leserecht. Stripe meldet: {0}" => {
+            "Stripe: The key lacks a reading permission. Stripe says: {0}"
+        }
+        "Stripe: Der API-Schlüssel ist ungültig oder wurde widerrufen. Bitte im Stripe-Dashboard unter Entwickler → API-Schlüssel prüfen." => {
+            "Stripe: The API key is invalid or was revoked. Please check it in the Stripe dashboard under Developers → API keys."
+        }
+        "Stripe: Die API antwortet nicht (HTTP {0}). Bitte später erneut versuchen." => {
+            "Stripe: The API does not respond (HTTP {0}). Please try again later."
+        }
+        "Stripe: Unerwartete Antwort der API (HTTP {0})." => {
+            "Stripe: Unexpected API response (HTTP {0})."
+        }
+        "Stripe: Die Liste wurde nicht vollständig geliefert. Bitte den Abruf erneut starten." => {
+            "Stripe: The list was not delivered completely. Please start the sync again."
+        }
+        "Stripe: API-Schlüssel erforderlich." => "Stripe: API key required.",
+        "Stripe: Das ist ein Schlüssel aus dem Testmodus. Bitte einen Schlüssel aus dem Live-Modus verwenden." => {
+            "Stripe: This is a test mode key. Please use a key from live mode."
+        }
+        "Stripe: Bitte einen eingeschränkten Schlüssel verwenden (beginnt mit „rk_“), nur mit Leserechten. Ein geheimer Schlüssel („sk_“) wird nicht angenommen." => {
+            "Stripe: Please use a restricted key (starts with “rk_”) with reading permissions only. A secret key (“sk_”) is not accepted."
+        }
+        "Stripe: Der Schlüssel darf Zahlungen nicht lesen. Die Umsätze kommen ohne die Namen der Zahlenden." => {
+            "Stripe: The key may not read payments. The bookings come without the payers' names."
+        }
+        "Stripe API (eigener eingeschränkter Schlüssel)" => "Stripe API (own restricted key)",
+        "Stripe: Guthaben und alle Bewegungen (Zahlungen, Gebühren, Erstattungen, Auszahlungen). Eingeschränkten Schlüssel im Stripe-Dashboard unter Entwickler → API-Schlüssel anlegen, nur mit Leserechten." => {
+            "Stripe: balance and all movements (payments, fees, refunds, payouts). Create a restricted key in the Stripe dashboard under Developers → API keys, with reading permissions only."
+        }
         "Bitpanda Public API (eigener API-Schlüssel)" => "Bitpanda Public API (own API key)",
         "Name (nur Anzeige)" => "Name (display only)",
         "Bitpanda: Depot mit allen Positionen (Krypto, Aktien, ETFs, Metalle) und das Fiat-Guthaben mit allen Umsätzen. API-Schlüssel bei Bitpanda unter Kontoeinstellungen → API-Schlüssel anlegen, nur mit den lesenden Bereichen „balance“, „transaction“ und „trading“ (keine „-write“-Bereiche). Ein Schlüssel gilt höchstens ein Jahr." => {
