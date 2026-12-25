@@ -291,7 +291,7 @@ impl Vault {
                 "ATTACH DATABASE ?1 AS prefints KEY ?2",
                 params![tmp, &*hex_key],
             )
-            .and_then(|_| conn.query_row("SELECT sqlcipher_export('prefints')", [], |_| Ok(())))
+            .and_then(|_| Self::export_at_once(conn, "SELECT sqlcipher_export('prefints')"))
             .and_then(|_| conn.execute_batch(&format!("PRAGMA prefints.user_version = {version}")));
         let _ = conn.execute_batch("DETACH DATABASE prefints");
         let renamed = copied.is_ok() && std::fs::rename(&tmp, &dest).is_ok();
@@ -326,7 +326,7 @@ impl Vault {
                 app_version: super::SCHEMA_VERSION,
             });
         }
-        tmp.query_row("SELECT sqlcipher_export('main', 'bak')", [], |_| Ok(()))?;
+        Self::export_at_once(&tmp, "SELECT sqlcipher_export('main', 'bak')")?;
         // The export copies the backup's whole schema; only data may come along.
         drop_triggers_and_views(&tmp, "main")?;
         // Device-owned settings stay as they are on this device.
