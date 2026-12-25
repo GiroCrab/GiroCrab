@@ -1,7 +1,9 @@
 package de.girocrab.app.model
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -41,5 +43,32 @@ class OfflineAccountCreationTokenTest {
         assertNull(vm.offlineAccountCreation.value)
         vm.finishOfflineAccountCreation(second, success = true)
         assertNull("a lock/vault switch must invalidate the old submission", vm.offlineAccountCreation.value)
+    }
+
+    @Test
+    fun liveSubmissionOwnershipSurvivesActivityRecreationAndResetsOnProcessDeath() {
+        val vm = AppViewModel(hasLocalVault = true)
+        assertFalse("a fresh process starts with no live submission", vm.offlineAccountSubmitting.value)
+
+        val token = vm.beginOfflineAccountCreation()
+        assertTrue(vm.offlineAccountSubmitting.value)
+
+        // Activity recreation keeps the same ViewModel: a new composition reads the same live flag.
+        val recreatedCompositionSees = vm.offlineAccountSubmitting.value
+        assertTrue("rotation must not lose live-submission ownership", recreatedCompositionSees)
+
+        vm.finishOfflineAccountCreation(token, success = true)
+        assertTrue(
+            "ownership stays until the completion is consumed, so reconciliation cannot fire early",
+            vm.offlineAccountSubmitting.value,
+        )
+        vm.consumeOfflineAccountCreation(token)
+        assertFalse(vm.offlineAccountSubmitting.value)
+
+        val second = vm.beginOfflineAccountCreation()
+        vm.cancelOfflineAccountCreation()
+        assertFalse("dismissal or vault switch releases ownership", vm.offlineAccountSubmitting.value)
+        vm.finishOfflineAccountCreation(second, success = true)
+        assertFalse(vm.offlineAccountSubmitting.value)
     }
 }

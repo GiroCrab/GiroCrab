@@ -525,23 +525,38 @@ object OfflineAccountDraftScope {
 
     /** An offline account in the loaded vault snapshot, reduced to the comparable fields. */
     data class PendingAccount(
+        val id: Long,
         val name: String,
         val coreKind: String,
         val currency: String,
         val balanceCents: Long,
     )
 
-    /** True when the loaded snapshot already contains the account of a pending submission. */
-    fun committedSubmissionExists(accounts: List<PendingAccount>, marker: String): Boolean {
+    /**
+     * True when the loaded snapshot contains an account attributable to a pending submission.
+     * [baselineIds] are the offline account ids present when the submission started: an older
+     * account with identical attributes is never proof of creation, because the core permits
+     * duplicates and assigns every creation a fresh id. Loan submissions store the positive
+     * remaining debt in the marker while the core stores its negative balance.
+     */
+    fun committedSubmissionExists(
+        accounts: List<PendingAccount>,
+        marker: String,
+        baselineIds: Set<Long>,
+    ): Boolean {
         val parts = marker.split("\u001f")
         if (parts.size != 6) return false
         val name = parts[0]
         val kind = parts[1]
         val currency = parts[2]
         val cents = parts[3].toLongOrNull() ?: return false
+        val expectedBalance = if (kind == "LOAN") {
+            cents.takeIf { it != Long.MIN_VALUE }?.unaryMinus() ?: return false
+        } else cents
         return accounts.any {
-            it.name == name && it.coreKind == kind && it.currency == currency &&
-                it.balanceCents == cents
+            it.id !in baselineIds &&
+                it.name == name && it.coreKind == kind && it.currency == currency &&
+                it.balanceCents == expectedBalance
         }
     }
 
@@ -670,6 +685,11 @@ class AppViewModel(
     // composition cannot notify the restored sheet, so the current one observes this instead.
     private val _offlineAccountCreation = MutableStateFlow<OfflineAccountCreation?>(null)
     val offlineAccountCreation: StateFlow<OfflineAccountCreation?> = _offlineAccountCreation.asStateFlow()
+    // In-memory ownership of a live submission. Unlike a remember flag in the Activity it
+    // survives Activity recreation, and because it is not saved state it resets on process death:
+    // reconciliation only treats a pending marker as dead-process when no live operation owns it.
+    private val _offlineAccountSubmitting = MutableStateFlow(false)
+    val offlineAccountSubmitting: StateFlow<Boolean> = _offlineAccountSubmitting.asStateFlow()
     private var offlineAccountSubmitToken = 0
 
     private var pendingFileImportBytes: ByteArray? = null
@@ -4667,6 +4687,7 @@ class AppViewModel(
     @MainThread
     fun beginOfflineAccountCreation(): Int {
         _offlineAccountCreation.value = null
+        _offlineAccountSubmitting.value = true
         return ++offlineAccountSubmitToken
     }
 
@@ -4683,12 +4704,16 @@ class AppViewModel(
     fun cancelOfflineAccountCreation() {
         ++offlineAccountSubmitToken
         _offlineAccountCreation.value = null
+        _offlineAccountSubmitting.value = false
     }
 
     /** Marks a delivered completion as consumed so it cannot re-trigger in the same composition. */
     @MainThread
     fun consumeOfflineAccountCreation(token: Int) {
-        if (_offlineAccountCreation.value?.token == token) _offlineAccountCreation.value = null
+        if (_offlineAccountCreation.value?.token == token) {
+            _offlineAccountCreation.value = null
+            _offlineAccountSubmitting.value = false
+        }
     }
 
     /**

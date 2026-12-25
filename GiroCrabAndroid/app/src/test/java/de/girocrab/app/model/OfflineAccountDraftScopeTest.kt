@@ -32,6 +32,7 @@ class OfflineAccountDraftScopeTest {
         var savedVaultKey: String? = null
         var showSheet: Boolean = false
         var pendingMarker: String? = null
+        var pendingBaselineIds: Set<Long> = emptySet()
         var uncertainSubmission: Boolean = false
 
         fun openSheet(vaultKey: String, draft: String) {
@@ -41,10 +42,15 @@ class OfflineAccountDraftScopeTest {
         }
 
         /** Mirrors the reconciliation effect for a restored pending marker. */
-        fun reconcileRestoredSubmission(accounts: List<OfflineAccountDraftScope.PendingAccount>) {
+        fun reconcileRestoredSubmission(
+            accounts: List<OfflineAccountDraftScope.PendingAccount>,
+            liveSubmitting: Boolean = false,
+        ) {
             val marker = pendingMarker ?: return
-            if (OfflineAccountDraftScope.committedSubmissionExists(accounts, marker)) {
+            if (liveSubmitting) return
+            if (OfflineAccountDraftScope.committedSubmissionExists(accounts, marker, pendingBaselineIds)) {
                 pendingMarker = null
+                pendingBaselineIds = emptySet()
                 uncertainSubmission = false
                 showSheet = false
                 holder.remove(OfflineAccountDraftScope.key(savedVaultKey))
@@ -62,7 +68,11 @@ class OfflineAccountDraftScopeTest {
                 vaultSession, currentVaultKey, savedVaultKey,
             )
             dropped.forEach(holder::remove)
-            if (dropped.isNotEmpty()) showSheet = false
+            if (dropped.isNotEmpty()) {
+                showSheet = false
+                pendingMarker = null
+                pendingBaselineIds = emptySet()
+            }
             if (vaultSession > 0) savedVaultKey = currentVaultKey
         }
 
@@ -244,19 +254,20 @@ class OfflineAccountDraftScopeTest {
             note = " Taschengeld ",
         ).marker()
         val committed = listOf(
-            OfflineAccountDraftScope.PendingAccount("Bargeld", "CASH", "EUR", 12_345),
+            OfflineAccountDraftScope.PendingAccount(42, "Bargeld", "CASH", "EUR", 12_345),
         )
-        assertTrue(OfflineAccountDraftScope.committedSubmissionExists(committed, marker))
+        assertTrue(OfflineAccountDraftScope.committedSubmissionExists(committed, marker, emptySet()))
         assertFalse(
-            OfflineAccountDraftScope.committedSubmissionExists(emptyList(), marker),
+            OfflineAccountDraftScope.committedSubmissionExists(emptyList(), marker, emptySet()),
         )
         assertFalse(
             OfflineAccountDraftScope.committedSubmissionExists(
-                listOf(OfflineAccountDraftScope.PendingAccount("Bargeld", "CASH", "EUR", 99)),
+                listOf(OfflineAccountDraftScope.PendingAccount(42, "Bargeld", "CASH", "EUR", 99)),
                 marker,
+                emptySet(),
             ),
         )
-        assertFalse(OfflineAccountDraftScope.committedSubmissionExists(committed, "malformed"))
+        assertFalse(OfflineAccountDraftScope.committedSubmissionExists(committed, "malformed", emptySet()))
 
         // Case 1: process died after the core committed the account. The restored sheet is
         // closed and its draft dropped, so a second "Anlegen" cannot insert a duplicate row.
@@ -277,5 +288,85 @@ class OfflineAccountDraftScopeTest {
         assertTrue(uncertainActivity.uncertainSubmission)
         assertFalse("an unconfirmed restored submission must not be submittable", uncertainActivity.canSubmit())
         assertEquals("A: name, amounts, note", uncertainActivity.visibleDraft(keyA))
+    }
+
+    @Test
+    fun olderMatchingAccountIsNotProofOfCreation() {
+        val marker = OfflineAccountDraftScope.PendingSubmission(
+            name = "Bargeld", coreKind = "CASH", currency = "EUR", openingCents = 0,
+            note = " neu ",
+        ).marker()
+        // The vault already had an identical account (core permits duplicates with fresh ids).
+        val older = OfflineAccountDraftScope.PendingAccount(7, "Bargeld", "CASH", "EUR", 0)
+        assertFalse(
+            "an older account with identical attributes cannot confirm the submission",
+            OfflineAccountDraftScope.committedSubmissionExists(listOf(older), marker, setOf(7L)),
+        )
+        // The new account created by this submission has an id outside the saved baseline.
+        val created = OfflineAccountDraftScope.PendingAccount(8, "Bargeld", "CASH", "EUR", 0)
+        assertTrue(
+            OfflineAccountDraftScope.committedSubmissionExists(listOf(older, created), marker, setOf(7L)),
+        )
+
+        val activity = ActivityState()
+        activity.openSheet(keyA, "A: draft")
+        activity.pendingMarker = marker
+        activity.pendingBaselineIds = setOf(7L)
+        activity.reconcileRestoredSubmission(listOf(older))
+        assertTrue("uncertainty must be preserved", activity.uncertainSubmission)
+        assertTrue("sheet must stay open", activity.showSheet)
+        assertFalse(activity.canSubmit())
+    }
+
+    @Test
+    fun loanMarkerIsComparedAgainstNegativeCoreBalance() {
+        val marker = OfflineAccountDraftScope.PendingSubmission(
+            name = "Kredit", coreKind = "LOAN", currency = "EUR",
+            openingCents = 10_000, loanOriginalCents = 15_000,
+        ).marker()
+        val storedLoan = OfflineAccountDraftScope.PendingAccount(9, "Kredit", "LOAN", "EUR", -10_000)
+        assertTrue(
+            "the core stores the negative remaining debt for loans",
+            OfflineAccountDraftScope.committedSubmissionExists(listOf(storedLoan), marker, emptySet()),
+        )
+        assertFalse(
+            "a positive balance must not confirm a loan submission",
+            OfflineAccountDraftScope.committedSubmissionExists(
+                listOf(OfflineAccountDraftScope.PendingAccount(9, "Kredit", "LOAN", "EUR", 10_000)),
+                marker, emptySet(),
+            ),
+        )
+        val zeroDebt = OfflineAccountDraftScope.PendingSubmission(
+            name = "Kredit", coreKind = "LOAN", currency = "EUR",
+            openingCents = 0, loanOriginalCents = 15_000,
+        ).marker()
+        assertTrue(
+            OfflineAccountDraftScope.committedSubmissionExists(
+                listOf(OfflineAccountDraftScope.PendingAccount(9, "Kredit", "LOAN", "EUR", 0)),
+                zeroDebt, emptySet(),
+            ),
+        )
+    }
+
+    @Test
+    fun liveSubmissionInTheViewModelSuppressesReconciliationAfterRotation() {
+        val activity = ActivityState()
+        activity.openSheet(keyA, "A: draft")
+        activity.pendingMarker = OfflineAccountDraftScope.PendingSubmission(
+            name = "Bargeld", coreKind = "CASH", currency = "EUR", openingCents = 100,
+        ).marker()
+        activity.pendingBaselineIds = setOf(1L)
+
+        // Activity recreation: the ViewModel still owns the live operation, the snapshot has no
+        // matching account yet. No restart warning may appear while creation is in flight.
+        activity.reconcileRestoredSubmission(emptyList(), liveSubmitting = true)
+        assertFalse(activity.uncertainSubmission)
+        assertTrue(activity.canSubmit())
+
+        // New process: the ViewModel starts at false with the restored marker, so reconciliation
+        // runs against the loaded snapshot and blocks a second submission when unconfirmed.
+        activity.reconcileRestoredSubmission(emptyList(), liveSubmitting = false)
+        assertTrue(activity.uncertainSubmission)
+        assertFalse(activity.canSubmit())
     }
 }

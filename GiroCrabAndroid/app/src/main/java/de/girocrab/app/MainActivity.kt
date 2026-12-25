@@ -461,11 +461,16 @@ fun GiroCrabRoot(
     // rotation and same-vault restore keep the visible draft, a different vault cannot read it.
     var offlineDraftVaultKey by rememberSaveable { mutableStateOf<String?>(null) }
     // Saved with the draft: the fingerprint of an accepted submission whose result may have been
-    // committed by a previous process that died before the completion observer could run.
+    // committed by a previous process that died before the completion observer could run, plus
+    // the offline account ids present when the submission started so an older identical account
+    // cannot be mistaken for this creation.
     var pendingOfflineSubmission by rememberSaveable { mutableStateOf<String?>(null) }
-    // Only a submission started in THIS process is expected to complete through the observer;
-    // a marker present without this flag came back from saved instance state after process death.
-    var submittedOfflineInThisProcess by remember { mutableStateOf(false) }
+    var pendingOfflineBaselineIds by rememberSaveable(
+        stateSaver = listSaver(save = { it.toList() }, restore = { it.toSet() }),
+    ) { mutableStateOf(emptySet<Long>()) }
+    // Live-submission ownership lives in the ViewModel so Activity recreation cannot lose it,
+    // while process death resets it and lets the restored marker be reconciled against the vault.
+    val offlineAccountSubmitting by vm.offlineAccountSubmitting.collectAsStateWithLifecycle()
     // True when a restored submission cannot be confirmed in the loaded vault snapshot: block
     // editing and "Anlegen" until the user dismisses the sheet.
     var offlineSubmissionUncertain by remember { mutableStateOf(false) }
@@ -558,7 +563,7 @@ fun GiroCrabRoot(
             showNewOfflineAccount = false
             discardOfflineAccountDraft = false
             pendingOfflineSubmission = null
-            submittedOfflineInThisProcess = false
+            pendingOfflineBaselineIds = emptySet()
             offlineSubmissionUncertain = false
             vm.cancelOfflineAccountCreation()
         }
@@ -573,32 +578,39 @@ fun GiroCrabRoot(
             discardOfflineAccountDraft = true
         }
         pendingOfflineSubmission = null
-        submittedOfflineInThisProcess = false
+        pendingOfflineBaselineIds = emptySet()
         offlineSubmissionUncertain = false
         vm.consumeOfflineAccountCreation(creation.token)
     }
     // A process death between the core commit and the completion callback leaves a pending
-    // marker with the restored sheet. Reconcile it against the loaded vault: if the account is
-    // already there, close the sheet and drop the draft; otherwise block a second "Anlegen".
+    // marker with the restored sheet. Reconcile it against the loaded vault only when no live
+    // ViewModel operation owns the marker: if an account created by this submission is already
+    // there, close the sheet and drop the draft; otherwise block a second "Anlegen".
     LaunchedEffect(
-        pendingOfflineSubmission, submittedOfflineInThisProcess, showNewOfflineAccount,
+        pendingOfflineSubmission, pendingOfflineBaselineIds, offlineAccountSubmitting,
+        showNewOfflineAccount,
         state.loading, state.vaultState, state.currentVaultKey, state.data.accounts,
     ) {
         val marker = pendingOfflineSubmission
-        if (marker == null || submittedOfflineInThisProcess || !showNewOfflineAccount ||
+        if (marker == null || offlineAccountSubmitting || !showNewOfflineAccount ||
             state.loading || state.vaultState != VaultState.Own || state.currentVaultKey == null
         ) return@LaunchedEffect
-        val candidates = state.data.accounts.filter { it.connectionId == null }.map { acc ->
-            OfflineAccountDraftScope.PendingAccount(
-                name = acc.name,
-                coreKind = OfflineAccountKindOption.entries
-                    .firstOrNull { it.appKind == acc.kind }?.coreKind.orEmpty(),
-                currency = acc.currency,
-                balanceCents = acc.balanceCents,
-            )
+        val baseline = pendingOfflineBaselineIds
+        val candidates = state.data.accounts.filter { it.connectionId == null }.mapNotNull { acc ->
+            acc.id.toLongOrNull()?.let { id ->
+                OfflineAccountDraftScope.PendingAccount(
+                    id = id,
+                    name = acc.name,
+                    coreKind = OfflineAccountKindOption.entries
+                        .firstOrNull { it.appKind == acc.kind }?.coreKind.orEmpty(),
+                    currency = acc.currency,
+                    balanceCents = acc.balanceCents,
+                )
+            }
         }
-        if (OfflineAccountDraftScope.committedSubmissionExists(candidates, marker)) {
+        if (OfflineAccountDraftScope.committedSubmissionExists(candidates, marker, baseline)) {
             pendingOfflineSubmission = null
+            pendingOfflineBaselineIds = emptySet()
             offlineSubmissionUncertain = false
             showNewOfflineAccount = false
             discardOfflineAccountDraft = true
@@ -650,6 +662,9 @@ fun GiroCrabRoot(
                 opener = NativeVaultOpener(),
                 prompt = AndroidCipherPrompt(activity),
                 filesDir = activity.filesDir,
+                // Executed before storeWrapped: no window in which a committed replacement vault
+                // still shares the previous vault's draft identity after a process death.
+                onBeforeCommit = { OfflineAccountVaultIdentity.rotateOnReplacement(context.applicationContext) },
             )
         }
     }
@@ -1189,13 +1204,19 @@ fun GiroCrabRoot(
                     } else state.error,
                     onClearError = {
                         if (offlineSubmissionUncertain) {
+                            vm.cancelOfflineAccountCreation()
                             pendingOfflineSubmission = null
+                            pendingOfflineBaselineIds = emptySet()
                             offlineSubmissionUncertain = false
                             showNewOfflineAccount = false
                             discardOfflineAccountDraft = true
                         } else vm.clearError()
                     },
                     onCreate = { submission ->
+                        val submitToken = vm.beginOfflineAccountCreation()
+                        pendingOfflineBaselineIds = state.offlineAccountIds +
+                            state.data.accounts.filter { it.connectionId == null }
+                                .mapNotNull { it.id.toLongOrNull() }
                         pendingOfflineSubmission = OfflineAccountDraftScope.PendingSubmission(
                             name = submission.name,
                             coreKind = submission.kind.coreKind,
@@ -1204,8 +1225,6 @@ fun GiroCrabRoot(
                             note = submission.note,
                             loanOriginalCents = submission.loanOriginalCents,
                         ).marker()
-                        submittedOfflineInThisProcess = true
-                        val submitToken = vm.beginOfflineAccountCreation()
                         vm.createOfflineAccount(
                             name = submission.name,
                             coreKind = submission.kind.coreKind,
@@ -1221,7 +1240,7 @@ fun GiroCrabRoot(
                     onDismiss = {
                         vm.cancelOfflineAccountCreation()
                         pendingOfflineSubmission = null
-                        submittedOfflineInThisProcess = false
+                        pendingOfflineBaselineIds = emptySet()
                         offlineSubmissionUncertain = false
                         showNewOfflineAccount = false
                         discardOfflineAccountDraft = true
@@ -1437,15 +1456,18 @@ fun GiroCrabRoot(
                         request.import(file.path, password) { result ->
                             try {
                                 unlockMessage = if (result is ImportResult.Imported) {
-                                    // A replacement vault can live at the same canonical path;
-                                    // invalidate drafts from the previous vault instance.
-                                    OfflineAccountVaultIdentity.rotateOnReplacement(context)
                                     adoptOwnSnapshot(
                                         vm, result.vault, "Sicherung eingespielt, Inhalt aber nicht lesbar",
                                     )
                                 } else {
                                     describeImport(result)
                                 }
+                            } catch (e: Throwable) {
+                                // An adoption error must never escape the main-thread handler with
+                                // an unadopted imported handle still open.
+                                if (result is ImportResult.Imported) runCatching { result.vault.close() }
+                                unlockMessage = "Sicherung eingespielt, Tresor konnte nicht übernommen werden " +
+                                    "(${e.javaClass.simpleName}: ${e.message})."
                             } finally {
                                 demoEscape = result is ImportResult.Imported
                                 file.delete()
@@ -1725,7 +1747,7 @@ private fun isFreshVaultDevice(context: Context): Boolean {
 private fun adoptOwnSnapshot(vm: AppViewModel, vault: OwnVault, failure: String): String? = try {
     vm.adoptOwnVault(vault.snapshot(), vault)
     null
-} catch (e: Exception) {
+} catch (e: Throwable) {
     runCatching { vault.close() }
     "$failure (${e.javaClass.simpleName}: ${e.message})."
 }
