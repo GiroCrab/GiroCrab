@@ -1,4 +1,4 @@
-// (the main window's `@AppStorage` values; and waiting for the focus needs a machine that is not busy)
+// test: serial-defaults (timing: waiting for the focus needs a machine that is not busy)
 #if os(macOS)
 import AppKit
 import SwiftUI
