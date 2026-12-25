@@ -284,6 +284,36 @@ fn an_ambiguous_position_gets_no_isin() {
 }
 
 #[test]
+fn a_fund_without_a_trade_is_found_by_its_words() {
+    let b = bank();
+    let text = "Bardividende Muster Wasser U.ETF Registered Shares o.N";
+    let paid = tx("2026-03-05", 13_57, text);
+    b.store(
+        vec![paid],
+        &[("IE00B0000001", "Muster Wasser UCITS ETF", 10.0)],
+    );
+    assert_eq!(found(&b), ["IE00B0000001"]);
+}
+
+/// The second of two equal bookings takes the place of the first.
+#[test]
+fn deleting_one_of_two_equal_bookings_leaves_one_activity() {
+    let b = bank();
+    let buy = |id: &str| RemoteTransaction {
+        external_id: id.into(),
+        ..tx("2026-01-05", -1_000_00, &format!("10,5 {WORLD}"))
+    };
+    b.store(vec![buy("a"), buy("b")], &[]);
+    assert_eq!(b.rows().len(), 2);
+    let sql = "UPDATE transactions SET deleted_ms = 1 WHERE external_id = 'a'";
+    b.v.db().unwrap().execute(sql, []).unwrap();
+    b.store(vec![], &[]);
+    assert_eq!(b.rows().len(), 1);
+    b.store(vec![], &[]);
+    assert_eq!(b.rows().len(), 1);
+}
+
+#[test]
 fn a_deleted_booking_takes_its_activity_along() {
     let b = bank();
     b.store(vec![tx("2026-01-05", -50_00, &format!("5 {WORLD}"))], &[]);

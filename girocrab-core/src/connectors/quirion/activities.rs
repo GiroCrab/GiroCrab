@@ -133,7 +133,19 @@ fn derive_portfolio(conn: &Connection, cash: i64, depot: i64) -> CoreResult<()> 
         .filter_map(|r| Some((r.bank_name()?, r.isin.as_str())))
         .collect();
     let cancelled = cancelled(&bookings);
-    let known = isins(&units(&bookings, &cancelled), &holdings, &before);
+    let units = units(&bookings, &cancelled);
+    let mut known = isins(&units, &holdings, &before);
+    // a fund that was never traded in the stored bookings has only its words
+    let untraded: BTreeSet<&str> = bookings
+        .iter()
+        .map(|b| b.entry.name.as_str())
+        .filter(|n| !n.is_empty() && !units.contains_key(n))
+        .collect();
+    let untraded: Vec<&str> = untraded.into_iter().collect();
+    let every: Vec<&Position> = holdings.iter().collect();
+    for (n, h) in unique(&untraded, &every, |n, h| words(n) == words(&h.1)) {
+        known.entry(n.to_string()).or_insert_with(|| h.0.clone());
+    }
 
     // the name of the position; of a sold one the name its rows already have
     let mut names: HashMap<&str, &str> = HashMap::new();
@@ -143,6 +155,7 @@ fn derive_portfolio(conn: &Connection, cash: i64, depot: i64) -> CoreResult<()> 
     names.extend(holdings.iter().map(|h| (h.0.as_str(), h.1.as_str())));
 
     let mut written: HashSet<String> = HashSet::new();
+    let mut counted: HashSet<i64> = HashSet::new();
     let linked: HashSet<i64> = stored.iter().filter_map(|r| r.booking).collect();
     let mut count: HashMap<String, u32> = HashMap::new();
     for (i, b) in bookings.iter().enumerate() {
@@ -219,9 +232,13 @@ fn derive_portfolio(conn: &Connection, cash: i64, depot: i64) -> CoreResult<()> 
             )?;
         }
         written.insert(external_id);
+        counted.insert(b.id);
     }
-    // the booking of a row was deleted
-    let gone = |r: &&Row| r.booking_deleted && !written.contains(&r.external_id);
+    // the booking of a row was deleted, or counts as another one of its day since one was
+    let gone = |r: &&Row| {
+        !written.contains(&r.external_id)
+            && (r.booking_deleted || r.booking.is_some_and(|b| counted.contains(&b)))
+    };
     for r in stored.iter().filter(gone) {
         withdraw(conn, depot, &r.external_id)?;
     }
