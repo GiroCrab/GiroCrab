@@ -1212,6 +1212,8 @@ pub(crate) use switch_repair::{
     merge_coded_duplicates, merge_switched_duplicates, restore_separate_bookings,
 };
 mod reused_refs;
+mod reversal_refs;
+pub(crate) use reversal_refs::{REVERSAL_IN, REVERSAL_OUT};
 
 /// The row stored under a fetched booking's `(account_id, external_id)`,
 /// soft-deleted ones included: the one read that decides whether the booking
@@ -1577,8 +1579,13 @@ fn store_fetch_inner(
         super::account_selection::drop_accountless_entry(&tx, kind, connection_id, &data)?;
         let (blocked_refs, pending_refs) =
             super::account_selection::prepare(&tx, kind, connection_id, &data)?;
-        let deferred = (!pending_refs.is_empty())
-            .then(|| super::account_selection::deferred(&data, &pending_refs));
+        let deferred = (!pending_refs.is_empty()
+            && (dab_incarnation.is_none()
+                || data
+                    .accounts
+                    .iter()
+                    .any(|a| pending_refs.contains(&a.external_ref))))
+        .then(|| super::account_selection::deferred(&data, &pending_refs));
         let mut data = data;
         // safety net for every connector: repair UTF-8/Latin-1 mojibake
         for a in &mut data.accounts {
@@ -1615,6 +1622,14 @@ fn store_fetch_inner(
         }
         // after the account renames: the lookup goes by the new ref (#2343)
         reused_refs::separate_reused_camt_refs(&tx, connection_id, &mut data.transactions)?;
+        if matches!(
+            kind,
+            ConnectorKind::EnableBanking
+                | ConnectorKind::AmericanExpress
+                | ConnectorKind::AmazonVisa
+        ) {
+            reversal_refs::separate_reversals(&tx, connection_id, &mut data.transactions)?;
+        }
         for (r, old_name, new_name) in &data.name_updates {
             if new_name.trim().is_empty() || old_name == new_name {
                 continue;
@@ -2956,12 +2971,45 @@ fn store_fetch_inner(
             }
         }
         tx.commit()?;
-        if let Some(data) = deferred {
+        if let Some(incarnation) = dab_incarnation {
+            let mut cache = vault
+                .pending_account_fetches
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let entries = cache.entry(connection_id).or_default();
+            // A capture supersedes that product, never other pending products or a recreated login.
+            entries.retain_mut(|entry| {
+                if entry.incarnation != Some(incarnation) {
+                    return false;
+                }
+                entry
+                    .data
+                    .retain_accounts(|r| !data.accounts.iter().any(|a| a.external_ref == r));
+                !entry.data.accounts.is_empty()
+            });
+            if let Some(data) = deferred {
+                entries.push(super::account_selection::DeferredAccountFetch {
+                    kind,
+                    incarnation: Some(incarnation),
+                    data,
+                });
+            }
+            if entries.is_empty() {
+                cache.remove(&connection_id);
+            }
+        } else if let Some(data) = deferred {
             vault
                 .pending_account_fetches
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(connection_id, (kind, data));
+                .insert(
+                    connection_id,
+                    vec![super::account_selection::DeferredAccountFetch {
+                        kind,
+                        incarnation: None,
+                        data,
+                    }],
+                );
         } else if kind == ConnectorKind::EquatePlus {
             // A fresh snapshot supersedes any previously deferred program selection.
             vault

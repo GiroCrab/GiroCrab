@@ -844,6 +844,22 @@ enum DABSecrets {
         throw Failure.unavailable
     }
 
+    // Update only preferences of an existing mapped login. Keep credentials and
+    // the retry interlock unchanged, and do not resurrect a forgotten login.
+    static func savePreferences(_ profile: UUID, documents: Bool?, filter: Bool,
+                                using client: AdvanziaKeychainClient = .system,
+                                whileMapped: () throws -> Bool = { true }) throws -> Bool {
+        attemptLock.lock()
+        defer { attemptLock.unlock() }
+        guard try whileMapped() else { throw Failure.unavailable }
+        guard let stored = try read(profile, using: client) else { return false }
+        let updated = DABAccess(access: stored.access, identifier: stored.identifier,
+                                requiresConfirmation: stored.requiresConfirmation,
+                                documents: documents ?? stored.documents, filter: filter)
+        if updated != stored { try save(updated, profile, using: client, whileMapped: whileMapped) }
+        return true
+    }
+
     static func delete(_ profile: UUID, using client: AdvanziaKeychainClient = .system) throws {
         attemptLock.lock()
         defer { attemptLock.unlock() }
@@ -1337,6 +1353,7 @@ struct DABAccountProgress {
     mutating func finishDocuments(success: Bool, message: String) { documentFailure = success ? nil : message }
 }
 
+// Design: docs/DAB_IMPORT_UI.md
 struct DABImportSheet: View {
     @StateObject private var session = DABSession()
     @Environment(\.dismiss) private var dismiss
@@ -1518,21 +1535,27 @@ struct DABImportSheet: View {
     }
 
     private func saveAfterLogin(_ pin: VaultPin) async {
-        guard let pending = pendingAccess, let uuid = profile, let id = connection?.id else { return }
+        guard let uuid = profile, let id = connection?.id, pendingAccess != nil || remembered else { return }
+        let pending = pendingAccess
         pendingAccess = nil
         do {
-            let allowed = !model.documentsOffConnectionIDs.contains(id)
-            let value = pending.confirmed(documents: allowed ? includePost : pending.documents,
-                                          filter: excludeExAnte)
+            let documents = model.documentsOffConnectionIDs.contains(id) ? nil : includePost
+            let filter = excludeExAnte
             let key = AppModel.portalStoreKey(id)
-            try await pin.run { vault in
-                try DABSecrets.save(value, uuid, whileMapped: {
-                    (try vault.getSetting(key: key)).flatMap(UUID.init(uuidString:)) == uuid
-                })
+            let saved = try await pin.run { vault in
+                let mapped = { (try vault.getSetting(key: key)).flatMap(UUID.init(uuidString:)) == uuid }
+                if let pending {
+                    let value = pending.confirmed(documents: documents ?? pending.documents, filter: filter)
+                    try DABSecrets.save(value, uuid, whileMapped: mapped)
+                    return true
+                }
+                return try DABSecrets.savePreferences(uuid, documents: documents, filter: filter, whileMapped: mapped)
             }
             guard model.isCurrent(pin), session.permitted else { return }
-            remembered = true
-            keyHint = String(localized: "Schnellabruf für diesen Zugang aktiviert.")
+            remembered = saved
+            if pending != nil && saved {
+                keyHint = String(localized: "Schnellabruf für diesen Zugang aktiviert.")
+            }
         } catch {
             guard model.isCurrent(pin), session.permitted else { return }
             keyHint = String(localized: "Anmeldung erfolgreich. Der Schlüsselbund konnte die Daten nicht speichern.")

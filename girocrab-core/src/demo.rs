@@ -354,6 +354,13 @@ fn demo_split_bookings(
     Ok(entries.len() as u32)
 }
 
+/// The quantity of a position (in euros) on one day. Names the primary key of `depot_observations`
+/// from the left without a gap: it runs for every position and day, and without `kind` and
+/// `currency` each run read all rows of the account (1 s of the demo's start).
+const SET_OBSERVED_QUANTITY: &str = "UPDATE depot_observations SET quantity = ?1
+     WHERE account_id = ?2 AND kind = 'position' AND position = ?3 AND currency = 'EUR'
+       AND source = ?5 AND value_date = ?4";
+
 /// Login name that switches a bank connection to the simulated demo bank
 /// (Apple App Review, guideline 2.1(a)): case-insensitive `demo`, PIN `12345`,
 /// any 4- or 6-digit TAN. No network access and no FinTS product ID needed.
@@ -2611,10 +2618,7 @@ impl Vault {
                 record_as(&tx, id, SOURCE_FETCH, &fetched)?;
                 {
                     // a fetch also reports the quantity: that makes it a price of the security
-                    let mut set = tx.prepare(
-                        "UPDATE depot_observations SET quantity = ?1
-                         WHERE account_id = ?2 AND position = ?3 AND value_date = ?4 AND source = ?5",
-                    )?;
+                    let mut set = tx.prepare(SET_OBSERVED_QUANTITY)?;
                     for (code, ago, shares) in shares_held {
                         set.execute(params![
                             shares,
@@ -4425,6 +4429,24 @@ mod tests {
         let wrong = Vault::open(dir.to_string_lossy().to_string(), vec![8u8; 32]);
         assert!(matches!(wrong, Err(crate::error::CoreError::WrongKey)));
         let _ = std::fs::remove_file(&dir);
+    }
+
+    #[test]
+    fn observed_quantities_are_set_by_key() {
+        let dir = crate::test_support::TempDir::new("demo-quantity-plan");
+        let path = dir.join("v.db").to_string_lossy().to_string();
+        let v = Vault::open(path, vec![7u8; 32]).unwrap();
+        let plan = crate::test_support::query_plan(
+            &v.db().unwrap(),
+            SET_OBSERVED_QUANTITY,
+            params![1.0, 1, "DE0007164600", "2026-01-02", "fetch"],
+        );
+        assert!(
+            plan.contains(
+                "account_id=? AND kind=? AND position=? AND currency=? AND source=? AND value_date=?"
+            ),
+            "{plan}"
+        );
     }
 
     #[test]

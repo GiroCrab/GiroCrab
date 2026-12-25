@@ -86,7 +86,8 @@ struct KindAddForm: View {
                     AddFormFooter(lines: [d.note] + (missing.isEmpty || submit != nil ? [] :
                         [String(localized: "Wird nach dem Hinzufügen abgefragt: \(missing.map { settingLabels[$0] ?? $0 }.joined(separator: ", "))")]),
                                   // in the assistant the link sits under the credential fields ("Einrichten")
-                                  link: submit == nil ? Self.credentialsLink(kind) : nil)
+                                  link: submit == nil ? Self.credentialsLink(kind) : nil,
+                                  reuseExisting: kind != .dab)
                 }
             }
         }
@@ -99,6 +100,7 @@ struct AddFormFooter: View {
     let lines: [String]
     /// Where the user gets what the form asks for (e.g. API credentials).
     var link: (title: LocalizedStringKey, url: URL)? = nil
+    var reuseExisting = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -107,7 +109,11 @@ struct AddFormFooter: View {
                 // tint, not the footer's grey: it has to read as a link
                 Link(link.title, destination: link.url).foregroundStyle(.tint)
             }
-            Text("Gibt es den Zugang schon (gleiche Bank, gleiche Kennung), wird er aktualisiert statt doppelt angelegt.")
+            if reuseExisting {
+                Text("Gibt es den Zugang schon (gleiche Bank, gleiche Kennung), wird er aktualisiert statt doppelt angelegt.")
+            } else {
+                Text("Verwende für verschiedene DAB-Zugänge unterschiedliche Bezeichnungen. Eine vorhandene Bezeichnung kann nicht erneut hinzugefügt werden.")
+            }
         }
         .appFont(.caption).foregroundStyle(.secondary)
         .leadingFooter()

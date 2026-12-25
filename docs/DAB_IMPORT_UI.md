@@ -1,0 +1,30 @@
+# DAB-Abruf (macOS)
+
+Gilt für `GiroCrabUI/DABImport.swift` und den DAB-Zugang in
+`ConnectionsUI.swift`. Technische Schnittstelle: [DAB-Connector](dab-connector.md).
+
+## Einstieg und Anmeldung
+
+Der DAB-Zugang öffnet den eigenen Abrufdialog. Beim ersten Schnellabruf werden
+Zugangsnummer und Identifier abgefragt; das Speichern im lokalen Schlüsselbund
+ist optional. Alternativ kann die Anmeldung direkt auf der Bankseite erfolgen.
+Der Schnellabruf zeigt den Anmeldefortschritt und die SecurePlus-Freigabe in einer
+kompakten Ansicht der Original-Bankseite. Bei nicht eindeutig erkannten
+Bedienelementen lässt sich die vollständige Bankseite öffnen.
+Die TAN wird im Bankformular eingegeben, nicht in einem GiroCrab-Eingabefeld.
+
+## Abruf und Ergebnis
+
+- „Alle synchronisieren“ ruft Kontoumsätze für die letzten 30 Tage sowie ganze
+  Depotbestände ab; deshalb gibt es in den Zugangseinstellungen keinen
+  allgemeinen Historienzeitraum für DAB.
+- „Auswahl synchronisieren“ übernimmt nur die geöffnete Übersicht mit dem auf
+  der Bankseite gewählten Zeitraum.
+- Fortschritt und Ergebnis erscheinen im Dialog; bereits abgeschlossene Importe
+  bleiben bei einem Abbruch erhalten.
+- Der gesamte Zugang gilt erst als aktuell, wenn der vollständige Abruf
+  erfolgreich war. Bei einem Teilabruf bleibt ein unvollständiger Sammelabruf
+  als solcher erkennbar.
+- Die gespeicherte Anmeldung kann im Dialog gelöscht werden. Nach einem nicht
+  bestätigten automatischen Versuch sind erneute Zugangsdaten oder die manuelle
+  Anmeldung erforderlich.
