@@ -1144,6 +1144,7 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
             Capability::Transactions,
             Capability::Balances,
             Capability::Securities,
+            Capability::SecurityTransactions,
             Capability::Documents,
         ],
         status: Status::Verified,
@@ -1455,6 +1456,7 @@ mod matrix_tests {
                 "Ffb",
                 "Fnz",
                 "Ibkr",
+                "Quirion",
                 "ScalableCapital",
                 "TradeRepublic",
                 "Trading212"

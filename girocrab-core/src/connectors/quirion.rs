@@ -1,5 +1,7 @@
 //! quirion's authenticated portal API. Requests and authorization stay inside
 //! WKWebView; only the selected account/portfolio data crosses the bridge.
+pub(super) mod activities;
+
 use std::{collections::HashSet, sync::Arc};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};

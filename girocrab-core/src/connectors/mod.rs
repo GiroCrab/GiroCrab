@@ -101,8 +101,20 @@ const ACTIVITIES_KEY: &str = "activities.version";
 /// Raise it when a rule learns something older bookings hold as well.
 const ACTIVITIES_VERSION: &str = "1";
 
-/// Reads the depot activity out of the bookings already in the vault, once per version of the
-/// rules: without it an update or a restored backup would show nothing before the next fetch.
+/// Depot activity a bank reports only as bookings of its cash accounts.
+fn derive_activities(
+    conn: &rusqlite::Connection,
+    connection_id: i64,
+    kind: ConnectorKind,
+) -> CoreResult<()> {
+    match kind {
+        ConnectorKind::Quirion => quirion::activities::derive(conn, connection_id),
+        _ => distribution_credits::derive(conn, connection_id, kind),
+    }
+}
+
+/// The same for the bookings already in the vault, once per version of the rules: without it an
+/// update or a restored backup would show nothing before the next fetch.
 pub(crate) fn derive_stored_activities(conn: &rusqlite::Connection) -> CoreResult<()> {
     if Vault::setting_inner(conn, ACTIVITIES_KEY)?.as_deref() == Some(ACTIVITIES_VERSION) {
         return Ok(());
@@ -114,7 +126,7 @@ pub(crate) fn derive_stored_activities(conn: &rusqlite::Connection) -> CoreResul
         .collect::<Result<_, _>>()?;
     for (id, connector) in logins {
         if let Some(kind) = ConnectorKind::from_str(&connector) {
-            distribution_credits::derive(&tx, id, kind)?;
+            derive_activities(&tx, id, kind)?;
         }
     }
     Vault::set_setting_inner(&tx, ACTIVITIES_KEY, ACTIVITIES_VERSION)?;

@@ -119,6 +119,16 @@ pub(crate) fn upsert(
     Ok(())
 }
 
+/// Removes a transaction the bank no longer counts (soft delete, so the merge carries it).
+pub(crate) fn withdraw(conn: &Connection, account_id: i64, external_id: &str) -> CoreResult<()> {
+    conn.prepare_cached(
+        "UPDATE security_transactions SET deleted_ms = ?3, changed_ms = ?3
+         WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL",
+    )?
+    .execute(params![account_id, external_id, now_ms()])?;
+    Ok(())
+}
+
 pub(crate) fn list(conn: &Connection, account_id: i64) -> CoreResult<Vec<SecurityTransaction>> {
     let mut q = conn.prepare(
         "SELECT id, account_id, external_id, booking_date, settlement_date, isin, wkn, name,

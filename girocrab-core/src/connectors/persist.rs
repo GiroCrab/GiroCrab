@@ -2464,7 +2464,7 @@ pub(crate) fn store_fetch_with_portal_context(
                 )?;
             }
         }
-        super::distribution_credits::derive(&tx, connection_id, kind)?;
+        super::derive_activities(&tx, connection_id, kind)?;
         if !data.security_transactions.is_empty() || !data.transactions.is_empty() {
             crate::security_transactions::link_cash_bookings(&tx)?;
         }

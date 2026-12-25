@@ -4,8 +4,8 @@
 > **Hinweis / Note:** Dieser Connector ist ein unabhängiges Community-Projekt und steht in keiner Verbindung zum Anbieter quirion. Schnittstelle: inoffiziell. Bei inoffiziellen Schnittstellen kann die Nutzung gegen die Nutzungsbedingungen des Anbieters verstoßen.
 > This connector is an independent community project and is not affiliated with quirion. Interface: unofficial. Using unofficial interfaces may violate the provider's terms of service.
 >
-> **Funktionen / Features:** Umsätze ✓ · Salden ✓ · Depot ✓ · Depot-Aktivitäten – · Überweisung – · Dauerauftrag – · PDF/Postfach ✓
-> Features: Transactions ✓ · Balances ✓ · Securities ✓ · Securities activity – · Transfers – · Standing orders – · PDF/post box ✓
+> **Funktionen / Features:** Umsätze ✓ · Salden ✓ · Depot ✓ · Depot-Aktivitäten ✓ · Überweisung – · Dauerauftrag – · PDF/Postfach ✓
+> Features: Transactions ✓ · Balances ✓ · Securities ✓ · Securities activity ✓ · Transfers – · Standing orders – · PDF/post box ✓
 <!-- sync:connector-note:end -->
 
 Sign in through **Add bank → quirion** (also searchable as Quirin Privatbank,
@@ -21,6 +21,24 @@ Each position includes quantity, current price, purchase price and position valu
 The UI calculates unrealized gain/loss and its percentage from these existing
 fields and labels the result as calculated. No vault schema change is needed.
 Realized gains and tax calculations are outside this connector's scope.
+
+## Depot activity
+
+The portal lists no trades. `connectors/quirion/activities.rs` reads them from the bookings of
+the portfolio's cash account, at every fetch and once for the bookings already stored:
+
+| Booking text | Activity |
+| --- | --- |
+| `<units> <security>` | Buy (debit) or sale (credit) |
+| `Bardividende <security>` | Distribution; only the net amount is known |
+| `Steuerereignisse <security>`, `Taxation correction` | Tax or tax refund |
+| `Vermögensverwaltungshonorar …` | Fee |
+| `Storno <one of these>` | Removes the booking it reverses |
+
+A security's name must end in `o.N`; everything else is left out. The bookings name no ISIN. It
+comes from the position whose units equal the sum of the trades under that name (or under two
+names, after a fund merger), else from a position with the same words in its name. Without a unique
+match the activity keeps the bank's name and no ISIN, which is usual for funds sold long ago.
 
 ## Browser flow and technical validation
 

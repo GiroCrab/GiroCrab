@@ -64,7 +64,9 @@ Umsätze eines Depots, getrennt von den Geldbuchungen (`transactions`).
   jedem Abruf aus allen gespeicherten Buchungen des Zugangs, bisher nur für comdirect (REST und FinTS). Regeln gibt
   es nur für Banken mit belegtem Wortlaut. Die Kennung besteht aus WKN, Ertragstag, Nettobetrag und Währung und ist
   deshalb bei jedem Abrufweg gleich. Bleibt offen, zu welchem Depot die Zahlung gehört, entsteht keine Zeile.
-- Die Ableitung läuft bei jedem Abruf und einmal je Regelstand beim Öffnen oder Wiederherstellen des Tresors
+- **Aus Kontobuchungen abgeleitete Aktivitäten von quirion** (`external_id` beginnt mit `umsatz:`): Käufe, Verkäufe,
+  Ausschüttungen, Steuern und Honorar, siehe `docs/quirion-connector.md`.
+- Beide Ableitungen laufen bei jedem Abruf und einmal je Regelstand beim Öffnen oder Wiederherstellen des Tresors
   (`connectors::derive_stored_activities`, Einstellung `activities.version`).
 - Endet `booking_text` mit „ (netto)“ (`NET_ONLY_SUFFIX`), nennt die Bank nur den ausgezahlten Betrag: `value_cents`
   ist dann netto, Brutto und Steuer sind unbekannt.
@@ -88,7 +90,7 @@ aktuelle Gesamtwert des Kontos. Die historischen Werte stehen getrennt davon in 
 | Daten | Schreibt | Liest |
 |---|---|---|
 | `holdings` | `connectors/persist.rs` (`store_fetch`), Datenbank-Importer (`importers/`) | Depotansicht, Vermögen, Klassifizierung |
-| `security_transactions` | `connectors/persist.rs` (`security_transactions::upsert` beim Abruf), `connectors/distribution_credits.rs`; ein Import schreibt keine Umsätze | Aktivitäten im Depot, Kennzahlen |
+| `security_transactions` | `connectors/persist.rs` (`security_transactions::upsert` beim Abruf), `connectors/distribution_credits.rs`, `connectors/quirion/activities.rs`; ein Import schreibt keine Umsätze | Aktivitäten im Depot, Kennzahlen |
 | `security_classifications` | `set_asset_class_override`, `set_instrument_override` (Kontextmenü) | Zusammensetzung (`classified_assets`) |
 
 ## Tickersymbole (`security_symbols`, Schritt 76)
