@@ -6,11 +6,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 fail=0
-for f in $(grep -rlE 'UserDefaults\.standard|UserDefaults\(\)' GiroCrabApp/Tests || true); do
+# a use in code; a line that is only a comment does not count
+use='^[[:space:]]*([^/*[:space:]].*)?(UserDefaults\.standard|UserDefaults\(\))'
+for f in $(grep -rlE "$use" GiroCrabApp/Tests || true); do
   grep -q '^// test: serial-defaults' "$f" || { echo "$f: uses UserDefaults.standard without '// test: serial-defaults'"; fail=1; }
 done
 for f in $(grep -rl '^// test: serial-defaults' GiroCrabApp/Tests || true); do
-  grep -qE '^// test: serial-defaults \(timing: .+\)|^[^/].*(UserDefaults\.standard|UserDefaults\(\))' "$f" \
+  grep -qE "^// test: serial-defaults \(timing: .+\)|$use" "$f" \
     || { echo "$f: '// test: serial-defaults' without UserDefaults.standard: remove the marker (the class runs in parallel) or name the reason: (timing: <why>)"; fail=1; }
 done
 if grep -rnE 'suiteName: *"[^"]' GiroCrabApp/Tests; then
