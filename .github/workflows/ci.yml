@@ -98,8 +98,8 @@ jobs:
           {
             # Rust core, MCP adapter, helper crates, workspace manifests, CI itself
             flag rust "core_touched || touched '^(girocrab-mcp/|girocrab-pipe/|uniffi-bindgen/|tools/)|$workspace|$ci'"
-            # Swift app, the core behind it (bindings), CI itself
-            flag swift "core_touched || touched '^GiroCrabApp/|$workspace|$ci'"
+            # Swift app, the core behind it (bindings), the script that runs its tests, CI itself
+            flag swift "core_touched || touched '^GiroCrabApp/|^scripts/swift-test-split\.sh$|$workspace|$ci'"
             # macOS-only branches of the core (peer credentials of the local socket in sys.rs, MCP socket path)
             flag macos_local_api "touched '^(girocrab-core/src/(local_api|sys\.rs)|girocrab-mcp/)|$toolchain|$ci'"
             # Windows core and the MCP adapter share the named pipe transport
