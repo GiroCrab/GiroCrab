@@ -637,6 +637,37 @@ final class OrderStartTests: XCTestCase {
         XCTAssertEqual(orders.map(\.amountCents).sorted(), [-6_000, -4_000], "control: what the bank got")
     }
 
+    /// A removed row brought back (⌘Z) while the TAN is asked was not sent: it stays, the sent ones go,
+    /// although they stand before and after it.
+    func testARowBroughtBackWhileTheTanIsAskedStays() async throws {
+        fetcher.release()
+        let account = try XCTUnwrap(model.batchAccounts.first)
+        let connection = try XCTUnwrap(model.connections.first { $0.id == account.connectionId })
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        model.batchDraft.accountID = account.id
+        model.batchDraft.rows = [batchRow("60,00", 1), batchRow("40,00", 2), batchRow("20,00", 3)]
+        model.batchDraft.singleBookings = true
+        undo.beginUndoGrouping()
+        model.batchDraft.remove([model.batchDraft.rows[1].id], undo: undo)
+        undo.endUndoGrouping()
+        model.startBatch()
+        try await waitUntil("the bank's request for the TAN") { model.activeChallenge != nil }
+        let session = try XCTUnwrap(model.activeTransfer)
+        undo.undo()
+        XCTAssertEqual(model.batchDraft.rows.map(\.amountText), ["60,00", "40,00", "20,00"], "control: the row is back")
+        var step: TransferStep?
+        for _ in 0..<8 {
+            step = try? await session.poll()
+            if case .finished = step { break }
+        }
+        guard case .finished = step else { return XCTFail("no finished step: \(String(describing: step))") }
+        model.handleTransfer(try XCTUnwrap(step), connection: connection)
+        XCTAssertEqual(model.batchDraft.rows.map(\.amountText), ["40,00"])
+        let orders = try await executedOrders()
+        XCTAssertEqual(orders.map(\.amountCents).sorted(), [-6_000, -2_000], "control: what the bank got")
+    }
+
     /// Nothing came later: the form is empty after the order, as before.
     func testASentBatchLeavesAnEmptyDraft() async throws {
         fetcher.release()
