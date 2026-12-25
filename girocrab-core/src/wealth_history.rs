@@ -209,6 +209,11 @@ fn wealth_history_in(
     }
     let tangible_values = item_values(db, &item_accounts, item_ids, start, today)?
         .unwrap_or_else(|| vec![0; dates.len()]);
+    // The histories read the clock themselves. If midnight passed meanwhile, their windows no
+    // longer match `dates`: read again on the new day (all under the same lock).
+    if crate::dates::today() != today {
+        return wealth_history_in(db, accounts, lists, days);
+    }
     let mut depot_at = DepotCursor::new(&depot_points);
 
     Ok(dates
