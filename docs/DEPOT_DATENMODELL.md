@@ -61,14 +61,15 @@ Umsätze eines Depots, getrennt von den Geldbuchungen (`transactions`).
 - `cash_transaction_id` verweist (`ON DELETE SET NULL`) auf die zugehörige Geldbuchung (`link_cash_bookings`).
 - **Aus einer Kontobuchung abgeleitete Ausschüttungen** (`external_id` beginnt mit `ertrag:`): Manche Banken melden
   eine Ausschüttung nur als Gutschrift auf dem Verrechnungskonto. `connectors/distribution_credits.rs` liest sie bei
-  jedem Abruf aus allen gespeicherten Buchungen des Zugangs, bisher nur für comdirect (REST und FinTS). Regeln gibt
-  es nur für Banken mit belegtem Wortlaut. Die Kennung besteht aus WKN, Ertragstag, Nettobetrag, Währung und einem
+  jedem Abruf aus allen gespeicherten Buchungen des Zugangs, bisher nur für comdirect (REST und FinTS). Regeln gibt es
+  nur für Banken mit belegtem Wortlaut. Die Kennung besteht aus WKN, Ertragstag, Nettobetrag, Währung und einem
   Fingerabdruck des Verrechnungskontos (`sync_merge::account_mark`, aus der IBAN gebildet, ohne sie zu nennen). Sie
-  ist deshalb bei jedem Abrufweg und auf jedem Gerät gleich. Wird die IBAN erst später bekannt, geht die
-  Zeile mit ihrem Depot auf die neue Kennung über. Zwei gleiche Gutschriften auf demselben Konto zählen als eine. Bleibt offen, zu welchem Depot die Zahlung gehört, entsteht keine Zeile. Hat der Zugang mehrere Depots,
-  muss die genannte Stückzahl zum Ertragstag dort belegt sein: durch die Umsätze oder durch einen Bestand, der
-  höchstens 14 Tage entfernt gemeldet wurde, ohne Umsatz des Wertpapiers dazwischen. Eine vorhandene
-  Ausschüttung mit gleichem Wertpapier, Nettobetrag und Tag geht vor und wird mit der Gutschrift verknüpft.
+  ist deshalb bei jedem Abrufweg und auf jedem Gerät gleich. Wird die IBAN erst später bekannt, geht die Zeile mit
+  ihrem Depot auf die neue Kennung über. Zwei gleiche Gutschriften auf demselben Konto zählen als eine. Bleibt offen,
+  zu welchem Depot die Zahlung gehört, entsteht keine Zeile. Hat der Zugang mehrere Depots, muss die genannte
+  Stückzahl zum Ertragstag dort belegt sein: durch vollständige Umsätze oder durch einen Bestand, der höchstens 14
+  Tage entfernt gemeldet wurde, ohne Umsatz des Wertpapiers dazwischen. Eine vorhandene Ausschüttung mit gleichem
+  Wertpapier, Nettobetrag und Tag geht vor und wird mit der Gutschrift verknüpft.
 - **Aus Kontobuchungen abgeleitete Aktivitäten von quirion** (`external_id` beginnt mit `umsatz:`): Käufe, Verkäufe,
   Ausschüttungen, Steuern und Honorar, siehe `docs/quirion-connector.md`.
 - Beide Ableitungen laufen bei jedem Abruf und einmal je Regelstand beim Öffnen oder Wiederherstellen des Tresors

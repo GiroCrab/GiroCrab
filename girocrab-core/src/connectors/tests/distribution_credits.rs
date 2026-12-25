@@ -390,6 +390,34 @@ fn a_reversal_takes_back_the_payment_of_the_day_it_names() {
     assert_eq!(dates, ["2026-04-16"]);
 }
 
+/// Two reversals that name no day take back two payments, the same one from two sources only one.
+#[test]
+fn every_reversal_takes_back_one_payment() {
+    let april = FULL.replace("14.01.26", "15.04.26");
+    let storno = |id: &str, date: &str| booking(id, date, -203_84, "STORNO A0B1C2");
+    for (second, left) in [("2026-04-21", 0), ("2026-04-20", 1)] {
+        let b = rest();
+        let list = b.after(vec![
+            booking("b1", "2026-01-15", 203_84, FULL),
+            booking("b2", "2026-04-16", 203_84, &april),
+            storno("b3", "2026-04-20"),
+            storno("b4", second),
+        ]);
+        assert_eq!(list.len(), left, "{second}");
+    }
+    // one that names its day never moves on to another payment
+    let b = rest();
+    let text = format!("STORNO {april}");
+    let list = b.after(vec![
+        booking("b1", "2026-01-15", 203_84, FULL),
+        booking("b2", "2026-04-16", 203_84, &april),
+        booking("b3", "2026-04-20", -203_84, &text),
+        booking("b4", "2026-04-21", -203_84, &text),
+    ]);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].booking_date, "2026-01-15");
+}
+
 #[test]
 fn a_deleted_booking_takes_its_distribution_along_an_edited_one_does_not() {
     let b = rest();
@@ -447,6 +475,8 @@ fn the_depot_must_be_certain() {
         // came in after the payment
         (vec![("2026-02-01", Buy, 100.0)], 100.0, 0),
         (vec![("2026-02-01", Other, 100.0)], 100.0, 0),
+        // more is held than the list explains: it starts late
+        (vec![("2025-12-01", Buy, 100.0)], 200.0, 0),
         // held then, but not as many
         (vec![("2025-12-01", Buy, 5.0)], 5.0, 0),
     ] {
@@ -804,6 +834,44 @@ fn an_iban_that_comes_later_changes_the_id_and_nothing_else() {
         assert_eq!(row.external_id, now.external_id);
         assert!(bank.of("depot 2").is_empty());
     }
+}
+
+/// The booking that gave the row its day still does under the new id.
+#[test]
+fn an_iban_that_comes_later_does_not_move_the_day() {
+    let b = rest();
+    b.after(vec![booking("b1", "2025-12-31", 203_84, FULL)]);
+    b.after(vec![booking("b2", "2026-01-02", 203_84, FULL)]);
+    let day = |b: &Bank| -> Vec<String> {
+        let list = b.of("depot").into_iter();
+        list.map(|t| t.booking_date).collect()
+    };
+    assert_eq!(day(&b), ["2025-12-31"]);
+    b.v.set_account_iban(b.account_id("cash"), "DE89370400440532013000".into())
+        .unwrap();
+    b.after(vec![]);
+    assert_eq!(day(&b), ["2025-12-31"]);
+}
+
+/// The amounts stay the same when the bank adds that nothing was withheld; the other device has
+/// to learn it all the same.
+#[test]
+fn a_breakdown_that_changes_no_amount_reaches_the_other_device() {
+    let (a, b) = (rest(), rest());
+    let merge = |from: &Bank, into: &Bank| {
+        let path = from._dir.join("copy.db").to_string_lossy().to_string();
+        let _ = std::fs::remove_file(&path);
+        from.v.write_snapshot(path.clone()).unwrap();
+        into.v.merge_other_vault(path, vec![8u8; 32]).unwrap();
+    };
+    a.after(vec![booking("b1", "2026-04-16", 98_28, NET)]);
+    merge(&a, &b);
+    assert!(b.of("depot")[0].net_only);
+    let text = format!("{NET} Abr.Betrag Brutto 98,28 EUR");
+    a.after(vec![booking("b2", "2026-04-16", 98_28, &text)]);
+    assert!(!a.of("depot")[0].net_only);
+    merge(&a, &b);
+    assert!(!b.of("depot")[0].net_only);
 }
 
 /// Amount and day alone linked the dividend of another security to the credit.

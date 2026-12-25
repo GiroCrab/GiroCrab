@@ -84,6 +84,7 @@ pub(crate) fn upsert(
             OR security_transactions.taxes_cents IS NOT excluded.taxes_cents
             OR security_transactions.accrued_interest_cents IS NOT excluded.accrued_interest_cents
             OR security_transactions.name IS NOT excluded.name
+            OR security_transactions.booking_text IS NOT excluded.booking_text
             OR security_transactions.deleted_ms IS NOT NULL",
     )?
     .execute(params![

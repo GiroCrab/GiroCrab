@@ -423,7 +423,8 @@ pub(super) fn skipped_refs(db: &Connection, connection_id: i64) -> CoreResult<Ve
 }
 
 /// Whether the selection of a login leaves out a depot (switched off, not chosen yet or deleted)
-/// that is no account in the vault. Only its reference and name tell that it is one.
+/// that is no account in the vault. Only its reference and name tell that it is one: the selection
+/// does not keep the kind of an account.
 pub(super) fn hides_depot(db: &Connection, connection_id: i64) -> CoreResult<bool> {
     let mut stored = db.prepare(
         "SELECT EXISTS(SELECT 1 FROM accounts
@@ -432,7 +433,8 @@ pub(super) fn hides_depot(db: &Connection, connection_id: i64) -> CoreResult<boo
     for c in load(db, connection_id)? {
         let depot = [&c.account_ref, &c.name]
             .iter()
-            .any(|s| s.to_lowercase().contains("depot"));
+            .map(|s| s.to_lowercase())
+            .any(|s| s.contains("depot") || s.contains("wertpapier"));
         if (!c.enabled || c.pending)
             && depot
             && !stored.query_row(params![connection_id, c.account_ref], |r| r.get(0))?

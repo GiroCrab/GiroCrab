@@ -238,7 +238,7 @@ pub(super) fn derive(conn: &Connection, connection_id: i64, kind: ConnectorKind)
         let rows: Vec<Row> = stored
             .extract_if(.., |r| r.external_id == *external_id)
             .collect();
-        let booking = p.bookings.last().expect("a payment has a booking");
+        let mut booking = p.bookings.last().expect("a payment has a booking");
         let breakdown = p.credit.breakdown(booking.cents, &booking.currency);
         let (true, Some(breakdown)) = (p.stands(), breakdown) else {
             remove(conn, &rows)?;
@@ -259,6 +259,9 @@ pub(super) fn derive(conn: &Connection, connection_id: i64, kind: ConnectorKind)
         });
         if let (true, Some(former)) = (rows.is_empty(), former) {
             found = Some(former.depot);
+            // the booking that gave it its day
+            let own = p.bookings.iter().find(|b| Some(b.id) == former.booking);
+            booking = own.unwrap_or(booking);
             if isin.is_empty() {
                 isin = former.isin.clone();
             }
@@ -373,7 +376,9 @@ fn payments(
         p.bookings.push(b);
     }
     // A debit of the same amount that calls itself a reversal and names the security takes the
-    // payment back.
+    // payment back: the one of the day it names, else the newest that still stands. The same text
+    // on the same day is one reversal from two sources.
+    let mut seen = BTreeSet::new();
     for d in debits {
         let text = d.purpose.to_ascii_uppercase();
         let reversal = text.contains("STORNO") || text.contains("CKBUCHUNG");
@@ -384,7 +389,11 @@ fn payments(
             .split(|c: char| !c.is_ascii_alphanumeric())
             .filter(|w| !w.is_empty())
             .collect();
-        let target = out
+        let key: Vec<&str> = words.iter().copied().collect();
+        if !seen.insert((d.account.clone(), d.date.clone(), d.cents, key.join(" "))) {
+            continue;
+        }
+        let mut fitting: Vec<(String, &mut Payment)> = out
             .values_mut()
             .filter(|p| {
                 let b = &p.bookings[0];
@@ -394,7 +403,17 @@ fn payments(
                     && words.iter().any(|w| w.contains(p.credit.wkn.as_str()))
             })
             .filter_map(|p| Some((p.newest_until(&d.date)?.to_string(), p)))
-            .max_by_key(|(date, p)| (names_day(&text, &p.credit.date), date.clone()));
+            .collect();
+        if fitting
+            .iter()
+            .any(|(_, p)| names_day(&text, &p.credit.date))
+        {
+            fitting.retain(|(_, p)| names_day(&text, &p.credit.date));
+        }
+        let target = fitting
+            .into_iter()
+            .filter(|(date, p)| p.cancelled.as_ref().is_none_or(|c| date > c))
+            .max_by(|a, b| a.0.cmp(&b.0));
         if let Some((_, p)) = target {
             p.cancelled = Some(d.date);
         }
@@ -670,7 +689,7 @@ impl Depots {
 
     /// Whether the depot held the units the credit names on its day: as the bank reported them
     /// around it with no trade in between, as they were before the trades since, or as the trades
-    /// up to it add up.
+    /// up to it add up, if they are all there.
     fn held_then(&self, depot: i64, credit: &Credit, isin: &str) -> bool {
         let fits = |units: Option<f64>| units.is_some_and(|u| (u - credit.quantity).abs() < 0.001);
         let Some(day) = crate::dates::parse_iso(&credit.date) else {
@@ -688,22 +707,30 @@ impl Depots {
                 .filter(|t| t.date.as_str() > from && t.date.as_str() <= to);
             within.map(|t| t.units).sum()
         };
-        let reaches_back = trades.iter().any(|t| t.date <= credit.date);
-        if reaches_back && fits(sum("", &credit.date)) {
-            return true;
-        }
-        self.reported
+        let reported: Vec<&Reported> = self
+            .reported
             .iter()
             .filter(|r| r.depot == depot && !isin.is_empty() && r.isin == isin)
-            .any(|r| {
-                let (from, to) = ((&r.date).min(&credit.date), (&r.date).max(&credit.date));
-                let near = crate::dates::parse_iso(&r.date).is_some_and(|d| {
-                    crate::dates::days_between(day, d).abs() <= REPORTED_WITHIN_DAYS
-                }) && !trades.iter().any(|t| &t.date >= from && &t.date <= to);
-                let since = || sum(&credit.date, &r.date).map(|s| r.units - s);
-                (near && fits(Some(r.units)))
-                    || (reaches_back && r.date > credit.date && fits(since()))
-            })
+            .collect();
+        // The list of trades may start late. It is whole when it explains the newest position, or
+        // that there is none.
+        let whole = || {
+            let newest = reported.iter().max_by(|a, b| a.date.cmp(&b.date));
+            let (until, units) = newest.map_or(("9999", 0.0), |r| (r.date.as_str(), r.units));
+            sum("", until).is_some_and(|s| (s - units).abs() < 0.001)
+        };
+        let reaches_back = trades.iter().any(|t| t.date <= credit.date);
+        if reaches_back && fits(sum("", &credit.date)) && whole() {
+            return true;
+        }
+        reported.iter().any(|r| {
+            let (from, to) = ((&r.date).min(&credit.date), (&r.date).max(&credit.date));
+            let near = crate::dates::parse_iso(&r.date)
+                .is_some_and(|d| crate::dates::days_between(day, d).abs() <= REPORTED_WITHIN_DAYS)
+                && !trades.iter().any(|t| &t.date >= from && &t.date <= to);
+            let since = || sum(&credit.date, &r.date).map(|s| r.units - s);
+            (near && fits(Some(r.units))) || (reaches_back && r.date > credit.date && fits(since()))
+        })
     }
 
     /// The ISIN of a WKN, empty when unknown or not the same everywhere.
