@@ -388,7 +388,7 @@ extension AppModel {
             pollTask?.cancel()
             activeChallenge = nil
             activeTransfer = nil
-            transferBusy = false
+            transferBusy = waitingOrderStart != nil  // a late answer of an earlier order: the new click stays busy
             transferDraft = TransferDraft(accountID: transferDraft.accountID, instant: false)
             if activeTransferIsBatch { resetBatchDraft() }
             if outcome.instant {
@@ -402,7 +402,7 @@ extension AppModel {
             pollTask?.cancel()
             activeChallenge = nil
             activeTransfer = nil
-            transferBusy = false
+            transferBusy = waitingOrderStart != nil
             transferError = nil
             transferInstantDeclined = reason
             showTransferSheet = true
@@ -420,7 +420,7 @@ extension AppModel {
             pollTask?.cancel()
             activeChallenge = nil
             activeTransfer = nil
-            transferBusy = false
+            transferBusy = waitingOrderStart != nil
             transferDraft = TransferDraft(accountID: transferDraft.accountID, instant: false)
             if activeTransferIsBatch { resetBatchDraft() }
             transferUnknown = TransferUnknownNotice(reason: reason, endToEndId: endToEndId)
@@ -509,7 +509,7 @@ extension AppModel {
         payeeCheck = nil
         activeChallenge = nil
         activeTransfer = nil
-        transferBusy = false
+        transferBusy = waitingOrderStart != nil
         transferDraft.pin = ""
         transferError = describe(error)
         if activeTransferIsDebit {

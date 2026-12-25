@@ -406,6 +406,7 @@ final class OrderStartTests: XCTestCase {
         try await waitUntil("the policy download") { fetcher.calls == 1 }
         model.finishTransfer(error: URLError(.timedOut))
         XCTAssertNotNil(model.waitingOrderStart)
+        XCTAssertTrue(model.orderStartWaiting, "still busy: the buttons stay off and the sheet says why")
         try await releaseDownload()
         XCTAssertEqual(sessions.count, 1, "the order of the click that waited")
         XCTAssertEqual(model.activeTransferComparison, TanComparison(iban: "DE89370400440532013000", amountCents: 1_234))
@@ -631,8 +632,7 @@ final class OrderStartTests: XCTestCase {
 
     /// The answer of an earlier, cancelled order arrives while a new click waits (the tasks behind
     /// `session.start()` do not check that their session is still the running one: its own fix). It
-    /// clears busy and the form, so a second click gets through to `startOrder`. Whatever it does to the
-    /// sheet: one order goes out, with the values of the click that waits.
+    /// empties the form; the new click stays busy, and one order goes out, with its values.
     func testALateAnswerOfAnEarlierOrderLeavesOneOrderOfTheWaitingClick() async throws {
         fetcher.release()
         await model.bankingPolicy.refresh()  // the policy is applied: the core lets orders through
@@ -652,9 +652,9 @@ final class OrderStartTests: XCTestCase {
         model.startTransfer()
         try await waitUntil("the policy download") { second.calls == 1 }
         model.handleTransfer(try XCTUnwrap(late), connection: connection)
-        XCTAssertFalse(model.transferBusy, "control: the late answer got through to the sheet")
-        XCTAssertEqual(model.transferDraft.amountText, "", "control: and emptied the form")
-        model.startTransfer()  // the button is live again: a second click, on the empty form
+        XCTAssertEqual(model.transferDraft.amountText, "", "control: the late answer got through and emptied the form")
+        XCTAssertTrue(model.transferBusy, "the new click's check still runs")
+        model.startTransfer()  // a second start, on the empty form
         second.release()
         try await releaseDownload()
         XCTAssertEqual(sessions.count, 1)
@@ -689,6 +689,21 @@ final class OrderStartTests: XCTestCase {
         second.release()
         try await releaseDownload()
         XCTAssertTrue(sessions.isEmpty, "nothing goes out with the old name")
+    }
+
+    /// The other two answers that end an order can come late too: the click that waits stays busy.
+    func testALateDeclineOrUnknownOutcomeKeepsAWaitingClickBusy() async throws {
+        let account = try XCTUnwrap(model.transferAccounts.first)
+        let connection = try XCTUnwrap(model.connections.first { $0.id == account.connectionId })
+        model.showTransferSheet = true
+        model.startTransfer()
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        model.handleTransfer(.instantDeclined(reason: "zu spät"), connection: connection)
+        XCTAssertTrue(model.orderStartWaiting, "still busy after a late decline")
+        model.handleTransfer(.outcomeUnknown(reason: "zu spät", endToEndId: "alt"), connection: connection)
+        XCTAssertTrue(model.orderStartWaiting, "still busy after a late unknown outcome")
+        try await releaseDownload()
+        XCTAssertEqual(sessions.count, 1, "the order of the click that waited")
     }
 }
 
