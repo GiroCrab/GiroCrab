@@ -54,11 +54,21 @@ final class CloudSyncTests: XCTestCase {
         return d
     }
 
+    /// Copies of the demo share their random ids, two real devices don't: only a test's first
+    /// seeded device is a copy.
+    private var hasDemoCopy = false
+
     /// A device: its own local vault plus its view of the shared folder.
     private func device(_ folder: URL, key: Data = CloudSyncTests.key, seeded: Bool = false) throws -> (Vault, SyncFolder) {
         let local = try tempDir().appendingPathComponent("tresor.girocrab")
-        let v = try Vault.open(path: local.path, key: key)
-        if seeded { _ = try v.seedDemoData() }
+        let v: Vault
+        if seeded, !hasDemoCopy {
+            hasDemoCopy = true
+            v = try AppModel.openSeededDemoVault(at: local, key: key)
+        } else {
+            v = try Vault.open(path: local.path, key: key)
+            if seeded { _ = try v.seedDemoData() }
+        }
         return (v, SyncFolder(dir: folder, deviceID: UUID().uuidString.lowercased()))
     }
 
