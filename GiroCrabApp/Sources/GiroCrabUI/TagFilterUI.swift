@@ -2,7 +2,7 @@ import SwiftUI
 import GiroCrabCore
 
 // Tag filter of the booking list (#228, part 3): a header button that opens a
-// popover to tick tags, with bookings and sum per tag under the list's other
+// popover (iPhone: a sheet, #3876) to tick tags, with bookings and sum per tag under the list's other
 // filters (period, accounts, category, status, search).
 
 /// Header button of the tag filter; the popover hangs on the filter row
@@ -23,7 +23,7 @@ struct TagFilterButton: View {
                 .fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(.borderless)
-        .foregroundStyle(model.tagFilter.isActive ? Theme.accent : Theme.text)
+        .foregroundStyle(model.tagFilter.isActive ? .white : Theme.text) // on the pill's accent fill
         .fixedSize()
         .help("Nach Tags filtern")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.rowSpace)) } action: { frameChanged($0) }
@@ -35,10 +35,41 @@ struct TagFilterButton: View {
 struct TagFilterPopover: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
+    #if os(iOS)
+    @Environment(\.dynamicTypeSize) private var typeSize
+    #endif
     /// nil while loading (or when the vault is locked).
     @State private var totals: [Int64?: TagTotal]?
 
     var body: some View {
+        #if os(macOS)
+        content
+            .padding(12)
+            .frame(width: 340 * textScale)
+            .task { totals = await model.loadTagTotals() }
+        #else
+        // everything scrolls together, so large text never squeezes the tag list
+        ScrollView { content.padding(16) }
+            .scrollBounceBehavior(.basedOnSize)
+            // count and reset stay in view below a long list (large text: they scroll along)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !typeSize.isAccessibilitySize {
+                    VStack(spacing: 0) {
+                        Divider()
+                        footer.frame(minHeight: 44).padding(.horizontal, 16)
+                    }
+                    .background(.bar)
+                }
+            }
+            // iPad: the popover's width; iPhone: as wide as the sheet
+            .frame(minWidth: 300, idealWidth: 340, maxWidth: .infinity)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .task { totals = await model.loadTagTotals() }
+        #endif
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Nach Tags filtern").appFont(.headline)
@@ -48,23 +79,13 @@ struct TagFilterPopover: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(model.tags, id: \.id) { tag in
-                        row(checked: model.tagFilter.tagIDs.contains(tag.id), total: totals?[tag.id]) {
-                            Circle()
-                                .fill(tag.colorHex.isEmpty ? Theme.secondary : Color(hex: tag.colorHex))
-                                .frame(width: 8, height: 8)
-                                .frame(width: 16 * textScale)
-                            Text(tag.name).appFont(.body).lineLimit(1).truncationMode(.tail).sensitive(.tagNames)
-                        } toggle: {
-                            model.toggleTagFilter(tag.id)
-                        }
-                    }
-                }
-            }
-            .frame(maxHeight: 300 * textScale)
-            .fixedSize(horizontal: false, vertical: true)
+            #if os(macOS)
+            ScrollView { tagRows }
+                .frame(maxHeight: 300 * textScale)
+                .fixedSize(horizontal: false, vertical: true)
+            #else
+            tagRows
+            #endif
             Divider()
             row(checked: model.tagFilter.untagged, total: totals?[nil]) {
                 Image(systemName: "tag.slash").imageScale(.small).foregroundStyle(Theme.secondary)
@@ -73,21 +94,51 @@ struct TagFilterPopover: View {
             } toggle: {
                 model.toggleUntaggedFilter()
             }
+            #if os(macOS)
             Divider()
-            HStack {
-                if model.tagFilter.isActive {
-                    Text("Angezeigt: \(model.bookingCountLabel) Buchungen")
-                        .appFont(.caption)
-                        .foregroundStyle(Theme.secondary)
+            footer
+            #else
+            if typeSize.isAccessibilitySize { Divider(); footer }
+            #endif
+        }
+    }
+
+    private var footer: some View {
+        HStack {
+            if model.tagFilter.isActive {
+                Text("Angezeigt: \(model.bookingCountLabel) Buchungen")
+                    .appFont(.caption)
+                    .foregroundStyle(Theme.secondary)
+            }
+            Spacer()
+            Button("Zurücksetzen") { model.clearTagFilter() }
+                .disabled(!model.tagFilter.isActive)
+        }
+    }
+
+    private var tagRows: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(model.tags, id: \.id) { tag in
+                row(checked: model.tagFilter.tagIDs.contains(tag.id), total: totals?[tag.id]) {
+                    Circle()
+                        .fill(tag.colorHex.isEmpty ? Theme.secondary : Color(hex: tag.colorHex))
+                        .frame(width: 8, height: 8)
+                        .frame(width: 16 * textScale)
+                    Text(tag.name).appFont(.body).lineLimit(1).truncationMode(.tail).sensitive(.tagNames)
+                } toggle: {
+                    model.toggleTagFilter(tag.id)
                 }
-                Spacer()
-                Button("Zurücksetzen") { model.clearTagFilter() }
-                    .disabled(!model.tagFilter.isActive)
             }
         }
-        .padding(12)
-        .frame(width: 340 * textScale)
-        .task { totals = await model.loadTagTotals() }
+    }
+
+    /// Accessibility text sizes: bookings and sum under the tag's name instead of beside it.
+    private var stacksFigures: Bool {
+        #if os(iOS)
+        typeSize.isAccessibilitySize
+        #else
+        false
+        #endif
     }
 
     /// One tickable line: box, label, bookings and sum.
@@ -98,11 +149,23 @@ struct TagFilterPopover: View {
             HStack(spacing: 8) {
                 Image(systemName: checked ? "checkmark.square.fill" : "square")
                     .foregroundStyle(checked ? Theme.accent : Theme.secondary)
-                label()
-                Spacer(minLength: 12)
-                figures(total)
+                if stacksFigures {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) { label() }
+                        figures(total)
+                    }
+                    Spacer(minLength: 0)
+                } else {
+                    label()
+                    Spacer(minLength: 12)
+                    figures(total)
+                }
             }
+            #if os(macOS)
             .padding(.vertical, 3)
+            #else
+            .frame(minHeight: 44) // touch target
+            #endif
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

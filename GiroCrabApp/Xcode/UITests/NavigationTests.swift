@@ -189,6 +189,24 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Neue Umsätze"].firstMatch.waitForExistence(timeout: 10), "Seitenleiste kommt nicht zurück")
     }
 
+    /// The booking list's tag filter (#3876): the header button opens the choice, a ticked tag filters.
+    func testTagFilterOpensAndFilters() {
+        let app = launchApp(view: "alle")
+        let button = app.buttons["Tags"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        button.tap()
+        XCTAssertTrue(app.staticTexts["Nach Tags filtern"].waitForExistence(timeout: 5))
+        let tag = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Auto'")).firstMatch
+        XCTAssertTrue(tag.waitForExistence(timeout: 5))
+        tag.tap()
+        XCTAssertTrue(tag.isSelected)
+        XCTAssertTrue(app.buttons["Tags: 1"].firstMatch.waitForExistence(timeout: 5))
+        let reset = app.buttons["Zurücksetzen"].firstMatch
+        XCTAssertTrue(reset.isHittable, "reset stays in view below the list")
+        reset.tap()
+        XCTAssertFalse(tag.isSelected)
+    }
+
     /// Alle / Alltag / Sparpläne ist auf iPhone und iPad eine System-Segmentleiste und schaltet die Ansicht um.
     func testScopeSegmentsSwitchTheView() {
         XCUIDevice.shared.orientation = .portrait
