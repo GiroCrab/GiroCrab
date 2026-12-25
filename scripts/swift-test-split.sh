@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Swift tests in two phases: everything in parallel except the classes marked
-# `// test: serial-defaults`, then those serially (they share UserDefaults.standard).
+# `// test: serial-defaults`, then those serially (they share UserDefaults.standard or depend on timing).
 set -euo pipefail
 cd "$(dirname "$0")/../GiroCrabApp"
 classes=$(grep -rl '^// test: serial-defaults' Tests \

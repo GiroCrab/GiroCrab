@@ -2,7 +2,6 @@ import Foundation
 import Testing
 @testable import GiroCrabUI
 
-// test: serial-defaults
 @Suite @MainActor
 struct DocumentsAccountSectionsTests {
     private func demoModel() -> AppModel {

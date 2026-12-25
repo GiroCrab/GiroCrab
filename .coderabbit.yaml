@@ -23,7 +23,7 @@ reviews:
     - path: "GiroCrabApp/**"
       instructions: |
         - Enforce privacy mode consistently: both visual redaction AND blocking copy/export actions when privacy mode is active or the vault is locked.
-        - Any Swift test file touching `UserDefaults` or `expandedCategories` must start with `// test: serial-defaults`.
+        - Swift test files using `UserDefaults.standard` must start with `// test: serial-defaults`; other settings live in memory per test process and need no marker (`scripts/lint-test-defaults.sh`).
         - Keep localization catalogs (`xcstrings`) consistent across languages.
     - path: "GiroCrabWindows/**"
       instructions: |
