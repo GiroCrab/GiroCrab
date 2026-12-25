@@ -371,3 +371,13 @@ async fn a_cancelled_login_does_not_send_the_pin() {
     assert!(matches!(r, Err(CoreError::SessionClosed)));
     assert_eq!(*seen.lock().unwrap(), ["GET /lbs-sued/guiServlet"]);
 }
+
+#[test]
+fn a_booking_with_an_unreadable_date_is_an_error() {
+    let loan = &parse_contracts(&clean(OVERVIEW)).unwrap()[0];
+    for date in ["31.02.2026", "2026/11/02"] {
+        let page = LOAN.replace("<td>02.11.2026</td>", &format!("<td>{date}</td>"));
+        assert_ne!(page, LOAN);
+        assert!(parse_bookings(&page, loan, "2019-01-01").is_err(), "{date}");
+    }
+}

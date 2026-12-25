@@ -272,15 +272,18 @@ fn parse_bookings(
     }
     let mut out = Vec::new();
     for row in html::table_texts(&found[2]) {
-        let Some(booking_date) = row.first().and_then(|c| html::parse_date(c)) else {
+        let first = row.first().map(String::as_str).unwrap_or_default();
+        // a title or column names; an unreadable date is no reason to leave a booking out
+        if !first.contains(|c: char| c.is_ascii_digit()) {
             continue;
-        };
+        }
         let parsed = match row.as_slice() {
-            [_, value_date, amount, text] => html::parse_amount(amount)
-                .map(|cents| (html::parse_date(value_date), cents, text.clone())),
+            [date, value_date, amount, text] => html::parse_date(date)
+                .zip(html::parse_amount(amount))
+                .map(|(date, cents)| (date, html::parse_date(value_date), cents, text.clone())),
             _ => None,
         };
-        let Some((value_date, amount_cents, text)) = parsed else {
+        let Some((booking_date, value_date, amount_cents, text)) = parsed else {
             return Err(CoreError::invalid(tr(
                 "LBS Süd: Unvollständige Buchung in der Antwort. Es wurden keine Daten übernommen.",
             )));
