@@ -717,6 +717,18 @@ fn an_unread_balance_records_the_positions_but_no_total() {
         fetch(vec![holding("IE00B4L5Y983", "ETF", 1.0, 100)], 100),
     )
     .unwrap();
+    let totals = || -> Vec<(String, i64)> {
+        v.db()
+            .unwrap()
+            .prepare("SELECT value_date, value_cents FROM depot_observations WHERE kind = 'total'")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let first = totals();
+    assert_eq!(first.len(), 1, "the first fetch records its total");
     let mut data = fetch(vec![holding("IE00B4L5Y983", "ETF", 1.0, 120)], 0);
     data.balances_unknown = vec!["depot".into()];
     store_fetch(&v, ConnectorKind::Comdirect, c, data).unwrap();
@@ -734,6 +746,7 @@ fn an_unread_balance_records_the_positions_but_no_total() {
         .unwrap();
     let today = crate::dates::today_iso();
     assert_eq!(rows.len(), 3, "no second total: {rows:?}");
+    assert_eq!(totals(), first, "still the total of the first fetch");
     // not by time: both fetches can fall into the same millisecond
     assert_eq!(rows[1], ("position".into(), today, true, 120));
 }
