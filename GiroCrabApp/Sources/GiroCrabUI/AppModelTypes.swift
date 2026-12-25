@@ -11,6 +11,8 @@ enum SidebarItem: Hashable {
     /// User-defined group ("Nach Gruppe"); empty uuid = "Ohne Gruppe".
     case userGroup(String)
     case account(Int64)
+    /// Two or more accounts picked together with ⌘/⇧ click (macOS, #3884); ids sorted.
+    case accounts([Int64])
     case category(Int64)
     case uncategorized
     /// "Belege & Postbox"
@@ -26,6 +28,23 @@ enum SidebarItem: Hashable {
     /// "Vermögen": cash and assets (depots) minus liabilities
     case wealth
 
+    /// The sidebar rows this selection highlights.
+    var rows: [SidebarItem] {
+        if case .accounts(let ids) = self { return ids.map(SidebarItem.account) }
+        return [self]
+    }
+
+    /// The selection after a click in a list that allows several rows: only accounts
+    /// combine, any other row replaces them. `nil` = nothing to change.
+    static func combining(_ rows: Set<SidebarItem>, previous: SidebarItem?) -> SidebarItem? {
+        if rows.count <= 1 { return rows.first }
+        let added = rows.subtracting(previous?.rows ?? [])
+        if let other = added.first(where: { if case .account = $0 { false } else { true } }) { return other }
+        let ids = rows.compactMap { if case .account(let id) = $0 { id } else { nil } }.sorted()
+        if ids.count > 1 { return .accounts(ids) }
+        return ids.first.map(SidebarItem.account) ?? added.first
+    }
+
     /// Whether this selection is an overall money context (#337): its KPI sums
     /// follow the effective total set (account switch, group, archiving). The
     /// booking list never narrows — a total context is not a proof context. A
@@ -33,7 +52,7 @@ enum SidebarItem: Hashable {
     var usesTotalsContext: Bool {
         switch self {
         case .allAccounts, .group, .bank, .userGroup: true
-        case .account, .category, .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth:
+        case .account, .accounts, .category, .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth:
             false
         }
     }
