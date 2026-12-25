@@ -20,6 +20,7 @@ struct DrawnContent {
 
     /// The view's own size (without a `frame`: its ideal size).
     let size: CGSize
+    let pdfData: Data
     private let document: PDFDocument
     let lines: [Line]
     var text: String { lines.map(\.text).joined(separator: "\n") }
@@ -36,7 +37,8 @@ struct DrawnContent {
             pdf.endPDFPage()
             pdf.closePDF()
         }
-        let pdf = try XCTUnwrap(PDFDocument(data: data as Data))
+        pdfData = data as Data
+        let pdf = try XCTUnwrap(PDFDocument(data: pdfData))
         document = pdf
         let page = try XCTUnwrap(pdf.page(at: 0), "the view was not drawn")
         self.size = size
@@ -44,6 +46,13 @@ struct DrawnContent {
             let frame = $0.bounds(for: page)
             return Line(text: Self.plain($0.string ?? ""),
                         frame: frame)
+        }
+    }
+
+    func assertAbsentFromPDF(_ secrets: [String], file: StaticString = #filePath, line: UInt = #line) throws {
+        let audit = try TestPDFContents(pdfData)
+        for secret in secrets {
+            XCTAssertFalse(audit.contains(secret), "Value found in PDF text, strings or bytes", file: file, line: line)
         }
     }
 
@@ -96,11 +105,12 @@ struct PlainDisclosureGroupStyle: DisclosureGroupStyle {
 enum MarkerColor {
     static let red = Color(red: 1, green: 0, blue: 0)
     /// Chromatic pixels, the marker red, or ink denser than the mask.
-    case any, markerRed, opaqueInk
+    case any, markerRed, opaqueInk, nontransparent
 
     func matches(_ r: Int, _ g: Int, _ b: Int, _ alpha: Int) -> Bool {
         switch self {
         case .any: alpha > 5 && (max(r, g, b) - min(r, g, b)) * 10 > alpha
+        case .nontransparent: alpha != 0
         // The redaction gradient peaks at 60% opacity on a transparent surface.
         case .opaqueInk: alpha > 170
         case .markerRed: r - max(g, b) > 200
@@ -124,9 +134,19 @@ func drawsColor(in image: CGImage, _ color: MarkerColor = .any) throws -> Bool {
     }
 }
 
+/// Only for isolated content whose entire surface (including backgrounds) is masked.
 @MainActor
-func assertMasked(_ view: some View, file: StaticString = #filePath, line: UInt = #line) throws {
-    XCTAssertEqual(try DrawnContent(view).text, "", file: file, line: line)
+func assertMasked(_ view: some View, secrets: [String] = [], file: StaticString = #filePath, line: UInt = #line) throws {
+    let drawn = try DrawnContent(view)
+    XCTAssertEqual(drawn.text, "", file: file, line: line)
+    let audit = try TestPDFContents(drawn.pdfData)
+    XCTAssertFalse(audit.hasTextOperators, "PDF text commands in a fully masked view", file: file, line: line)
+    for secret in secrets {
+        XCTAssertFalse(audit.contains(secret), "Value found in PDF text, strings or bytes", file: file, line: line)
+    }
+    // Keep redaction enabled. Removing just the decorative ink exposes even faint gray pixels.
+    let bare = view.environment(\.omitRedactionSmudge, true)
+    XCTAssertFalse(try drawsColor(bare, .nontransparent), "Pixels under mask", file: file, line: line)
     XCTAssertFalse(try drawsColor(view, .opaqueInk), "Opaque content under mask", file: file, line: line)
     XCTAssertFalse(try drawsColor(view), "Tint under mask", file: file, line: line)
 }
@@ -135,6 +155,5 @@ func assertMasked(_ view: some View, file: StaticString = #filePath, line: UInt 
 func assertHidesColor(_ view: some View, file: StaticString = #filePath, line: UInt = #line) throws {
     XCTAssertTrue(try drawsColor(view), file: file, line: line)
     let hidden = view.environment(\.reportRedaction, .amounts)
-    XCTAssertFalse(try drawsColor(hidden), file: file, line: line)
-    XCTAssertFalse(try drawsColor(hidden, .opaqueInk), file: file, line: line)
+    try assertMasked(hidden, file: file, line: line)
 }

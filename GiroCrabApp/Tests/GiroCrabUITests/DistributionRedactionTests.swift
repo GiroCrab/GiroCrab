@@ -70,7 +70,10 @@ final class DistributionRedactionTests: XCTestCase {
         XCTAssertTrue(hidden.contains(String(localized: "Ausschüttungen")), hidden.text)
         XCTAssertFalse(hidden.contains(Money.symbol("EUR")))
         // Same number of digits in every figure: the smudge is as wide as the text it covers.
-        try hidden.assertSameLayout(as: drawn(16_000, 19_500, .amounts))
+        let high = try drawn(16_000, 19_500, .amounts)
+        try hidden.assertAbsentFromPDF([Money.format(12_000), Money.format(15_000)])
+        try high.assertAbsentFromPDF([Money.format(16_000), Money.format(19_500)])
+        hidden.assertSameLayout(as: high)
     }
 
     nonisolated private static let sap = "DE0007164600"

@@ -179,7 +179,7 @@ final class AccountTotalsTests: XCTestCase {
             let visible = try DrawnContent(line)
             XCTAssertTrue(visible.contains(Money.format(cents)))
             for mode: ReportRedaction in [.amounts, .personal] {
-                try assertMasked(line.environment(\.reportRedaction, mode))
+                try assertMasked(line.environment(\.reportRedaction, mode), secrets: [Money.format(cents)])
             }
             try visible.assertSameLayout(as: DrawnContent(line.environment(\.reportRedaction, .labels)))
         }

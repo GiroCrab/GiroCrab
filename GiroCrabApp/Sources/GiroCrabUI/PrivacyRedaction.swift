@@ -112,6 +112,9 @@ private struct PrivacyModeRedactionKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
+    /// Test the pixels beneath the decorative gradient. Never changes the content's opacity.
+    @Entry var omitRedactionSmudge = false
+
     /// Set on the main window while a bug report screenshot is taken.
     var reportRedaction: ReportRedaction {
         get { self[ReportRedactionKey.self] }
@@ -147,6 +150,7 @@ private struct SensitiveContent: ViewModifier {
     @Environment(\.reportRedaction) private var redaction
     @Environment(\.privacyModeRedaction) private var privacyMode
     let kind: ReportRedaction
+    @Environment(\.omitRedactionSmudge) private var omitSmudge
 
     private static let smudge: [Gradient.Stop] = zip(RedactionSmudge.ink, RedactionSmudge.inkLocations)
         .map { .init(color: Color.primary.opacity($0), location: $1) }
@@ -171,7 +175,7 @@ private struct SensitiveContent: ViewModifier {
             .allowsHitTesting(!hidden)
             .disabled(!privacyMode.effective.isDisjoint(with: kind))
             .overlay {
-                if hidden {
+                if hidden && !omitSmudge {
                     // Uneven like the glyphs of blurred text and faded out
                     // towards every edge. Gradients instead of `.blur`: the
                     // in-process window bitmap of the bug report draws no
