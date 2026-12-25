@@ -100,7 +100,9 @@ extension AppModel {
             // The sheet may have moved on to another account meanwhile.
             guard standingDraft.accountID == account, standingDraft.action == action else { return }
             standingLimits = limits ?? nil
+            let shown = standingDraft.request(demo: isDemo)
             standingDraft.conform(to: standingLimits)
+            if showStandingSheet, standingDraft.request(demo: isDemo) != shown { cancelOrderStart() }
         }
     }
 
