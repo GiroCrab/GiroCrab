@@ -8,8 +8,10 @@ standardmäßig ausgeschaltet.
 ## Einschalten
 
 1. Die ING per FinTS einrichten (BLZ 50010517).
-2. In den Einstellungen dieses Bankzugangs unter „Post-Box“ den Schalter „Post-Box abrufen“ einschalten.
-3. „Post-Box jetzt abrufen“ wählen oder den nächsten Abruf abwarten. Die Anmeldung in der ING App freigeben.
+2. In den Einstellungen dieses Bankzugangs zuerst „Dokumente abrufen“ einschalten. Solange das aus ist, sind
+   der Schalter „Post-Box abrufen“ und der Abrufknopf gesperrt.
+3. Unter „Post-Box“ den Schalter „Post-Box abrufen“ einschalten.
+4. „Post-Box jetzt abrufen“ wählen oder den nächsten Abruf abwarten. Die Anmeldung in der ING App freigeben.
 
 Danach lädt GiroCrab die Post-Box höchstens einmal pro Woche mit. Jeder Abruf braucht eine eigene Freigabe, zusätzlich
 zu der für FinTS.
@@ -20,8 +22,9 @@ zu der für FinTS.
 - Alle Post-Boxen des Zugangs, auch die von Gemeinschaftskonten.
 - Gespeicherte Dokumente werden nicht noch einmal geladen. Jeder Download markiert das Dokument bei der Bank als
   gelesen.
-- Das Konto ergibt sich aus der IBAN oder Kontonummer in der Zeile, sonst aus dem PDF. Ohne eindeutigen Treffer bleibt
-  das Dokument ohne Konto und lässt sich von Hand zuordnen.
+- Das Konto ergibt sich aus der IBAN oder Kontonummer in der Zeile, sonst aus dem PDF. Bei Wertpapierdokumenten kann
+  GiroCrab auch das einzige Depot des Zugangs zuordnen, wenn Zeile und PDF keines nennen; bitte diese Zuordnung prüfen.
+  Ohne eindeutigen Treffer bleibt das Dokument ohne Konto und lässt sich von Hand zuordnen.
 
 ## Grenzen
 

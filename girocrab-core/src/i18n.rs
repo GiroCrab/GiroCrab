@@ -1171,6 +1171,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Liste der Dokumente konnte nicht gelesen werden." => {
             "The list of documents could not be read."
         }
+        "Die Liste der Dokumente konnte nicht vollständig gelesen werden." => {
+            "The list of documents could not be read completely."
+        }
         "{0} von {1} Dokumenten nicht geladen. Nach {2} Fehlversuchen lässt GiroCrab ein Dokument aus, dann bitte im Online-Banking laden." => {
             "{0} of {1} documents not downloaded. After {2} failed tries GiroCrab leaves a document out; please download it in online banking then."
         }

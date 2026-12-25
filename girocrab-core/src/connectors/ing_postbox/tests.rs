@@ -331,7 +331,7 @@ async fn live() {
         std::fs::create_dir_all(&out).expect("output folder");
         let mut saved = 0;
         for e in &list {
-            match source.download(e).await {
+            match source.download(&ctx, e).await {
                 Some(d) => {
                     std::fs::write(std::path::Path::new(&out).join(&d.file_name), &d.bytes)
                         .expect("write");
@@ -394,10 +394,11 @@ fn downloads_stop_once_the_sync_is_cancelled() {
     source.cancelled.set();
     let rows = parse_rows(POSTBOX_PAGE);
     let e = entry(&rows[0], 0);
+    let ctx = ConnectContext::default();
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    assert!(rt.block_on(source.download(&e)).is_none());
+    assert!(rt.block_on(source.download(&ctx, &e)).is_none());
 }
 
 #[test]
@@ -597,4 +598,125 @@ fn no_rows_are_a_result_only_when_the_page_says_so() {
     // rows without a readable link next to a notice for another part of the page
     let broken = r#"<tr class="ibbr-table-row"><td>Kontoauszug</td><td>02.12.2026</td></tr><p>Keine Nachrichten</p>"#;
     assert!(!result(broken));
+}
+
+#[test]
+fn post_boxes_with_the_same_label_get_distinct_scopes() {
+    let chip = |h: &str, label: &str| (page(&h[1..]), label.into());
+    let chips = vec![
+        chip("./a", "max muster"),
+        chip("./b", "max muster erika muster"),
+        chip("./c", "max muster"),
+    ];
+    assert_eq!(
+        box_scope("login", &chips, 0),
+        box_scope("login", &chips, 2).map(|s| s.replace("\n2", "\n1"))
+    );
+    assert_ne!(box_scope("login", &chips, 0), box_scope("login", &chips, 2));
+    assert_eq!(
+        box_scope("login", &chips[..1], 0).as_deref(),
+        Some("login\nmax muster")
+    );
+    // two chips with different labels keep their plain label scope
+    let unique = vec![chip("./a", "max muster"), chip("./b", "erika muster")];
+    assert_eq!(
+        box_scope("login", &unique, 1).as_deref(),
+        Some("login\nerika muster")
+    );
+    let rows = parse_rows(
+        &[tr_row(
+            "Ertragsabrechnung ISIN DE0001234567",
+            "15.11.2026",
+            "a",
+        )]
+        .concat(),
+    );
+    let mut first = rows.clone();
+    let mut second = rows;
+    unique_keys(&mut first, &box_scope("login", &chips, 0).unwrap());
+    unique_keys(&mut second, &box_scope("login", &chips, 2).unwrap());
+    assert_ne!(first[0].key, second[0].key);
+}
+
+#[test]
+fn a_securities_row_naming_an_unknown_account_gets_no_account() {
+    let giro = account(
+        AccountKind::Checking,
+        "1234567890",
+        "DE00500105171234567890",
+    );
+    let depot = account(AccountKind::Brokerage, "9876543210", "");
+    let accounts = [&giro, &depot];
+    let mut source = IngPostbox::new(HashSet::new());
+    // the row names a depot that is not among the candidates, plus the clearing account
+    let html = r#"<tr class="ibbr-table-row"><td>Abrechnung</td><td>Wertpapierabrechnung Depot 9876543211 Verrechnungskonto 1234567890</td><td>03.12.2026</td><td><a href="./postbox?x=dl">Download</a></td></tr>"#;
+    let e = entry(&parse_rows(html)[0], 0);
+    let mut d = stub(&e).unwrap();
+    source.listed.insert(d.source_url.clone(), e);
+    assert!(source.assign(&d, &accounts).is_none(), "not the only depot");
+    // even a readable PDF naming the candidate depot may not overrule the row
+    d.bytes = crate::documents::simple_pdf(&["Depot 9876543210".to_string()]);
+    assert!(source.assign(&d, &accounts).is_none());
+    // when all named accounts are candidates, the only-depot rule still applies
+    let known = r#"<tr class="ibbr-table-row"><td>Abrechnung</td><td>Wertpapierabrechnung Depot 9876543211 Verrechnungskonto 1234567890</td><td>04.12.2026</td><td><a href="./postbox?x=dl2">Download</a></td></tr>"#;
+    let depot2 = account(AccountKind::Brokerage, "9876543211", "");
+    let with_both = [&giro, &depot, &depot2];
+    let e = entry(&parse_rows(known)[0], 0);
+    let d = stub(&e).unwrap();
+    source.listed.insert(d.source_url.clone(), e);
+    assert_eq!(
+        source
+            .assign(&d, &with_both)
+            .map(|a| a.external_ref.as_str()),
+        Some("ref-9876543211")
+    );
+}
+
+#[test]
+fn a_downloadable_row_without_a_date_is_counted_and_the_others_are_kept() {
+    let good = tr_row("Kontoauszug", "02.12.2026", "a");
+    let undated = r#"<tr class="ibbr-table-row"><td>Kontoauszug Heute</td><td><a href="./postbox?x=b">Download</a></td></tr>"#;
+    let (rows, left_out) = read_rows(&format!("{undated}{good}"));
+    assert_eq!((rows.len(), left_out), (1, 1));
+    // a row without a download link is not a document: its date is irrelevant
+    let notice = r#"<tr class="ibbr-table-row"><td>Hinweis ohne Datum</td></tr>"#;
+    let (rows, left_out) = read_rows(&format!("{good}{notice}"));
+    assert_eq!((rows.len(), left_out), (1, 0));
+}
+
+#[test]
+fn a_post_box_left_out_is_noticed_and_the_others_are_kept() {
+    let resolve = |h: &str| {
+        h.strip_prefix("./")
+            .map(|h| page(&format!("/app/{h}")))
+            .ok_or_else(unknown_page)
+    };
+    let ok: Vec<(String, String)> = (0..MAX_BOXES)
+        .map(|i| (format!("./postbox?x={i}"), format!("owner {i}")))
+        .collect();
+    let (chips, all) = IngPostbox::usable_chips(ok.clone(), resolve);
+    assert_eq!((chips.len(), all), (MAX_BOXES, true));
+    let mut many = ok.clone();
+    many.push(("./postbox?x=more".into(), "one more".into()));
+    let (chips, all) = IngPostbox::usable_chips(many, resolve);
+    assert_eq!((chips.len(), all), (MAX_BOXES, false));
+    let mut broken = ok;
+    broken[1].0 = "nowhere".into();
+    let (chips, all) = IngPostbox::usable_chips(broken, resolve);
+    assert_eq!((chips.len(), all), (MAX_BOXES - 1, false));
+}
+
+#[test]
+fn a_reference_number_beside_a_known_depot_does_not_hide_the_depot() {
+    let depot = account(AccountKind::Brokerage, "9876543210", "");
+    let html = tr_row(
+        "Wertpapierabrechnung Depot 9876543210 Order 555566667777",
+        "03.12.2026",
+        "dl",
+    );
+    let e = entry(&parse_rows(&html)[0], 0);
+    let d = stub(&e).unwrap();
+    let mut source = IngPostbox::new(HashSet::new());
+    source.listed.insert(d.source_url.clone(), e);
+    assert!(source.assign(&d, &[&depot]).is_some());
 }

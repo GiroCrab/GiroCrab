@@ -310,7 +310,8 @@ fn element_end(html: &str, tag: &str, from: usize) -> Option<usize> {
 
 /// The rows of a Post-Box page or Ajax fragment that have a download link. A row ends at
 /// its own closing tag: what follows the table must not get into the last row's key.
-fn parse_rows(html: &str) -> Vec<Row> {
+/// Also counts the downloadable rows without a readable date, which are left out.
+fn read_rows(html: &str) -> (Vec<Row>, usize) {
     static ROW: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"(?is)<(tr|div|li)\b[^>]*class\s*=\s*["'](?:[^"']*\s)?ibbr-table-row(?:\s[^"']*)?["'][^>]*>"#,
@@ -325,6 +326,7 @@ fn parse_rows(html: &str) -> Vec<Row> {
         })
         .collect();
     let mut out: Vec<Row> = Vec::new();
+    let mut undated = 0;
     let mut done = 0;
     for (i, (start, open_end, name, tag)) in starts.iter().enumerate() {
         if *start < done {
@@ -340,6 +342,7 @@ fn parse_rows(html: &str) -> Vec<Row> {
         };
         let plain = text(&LINK.replace_all(segment, " "));
         let Some(date) = crate::dates::find_de_date(&plain) else {
+            undated += 1;
             continue;
         };
         let words: Vec<&str> = plain
@@ -359,7 +362,11 @@ fn parse_rows(html: &str) -> Vec<Row> {
             unread: tag.contains("postbox-unread"),
         });
     }
-    out
+    (out, undated)
+}
+
+fn parse_rows(html: &str) -> Vec<Row> {
+    read_rows(html).0
 }
 
 /// Does the text name an account (an IBAN or a number of ten digits and more)? An ISIN
@@ -369,6 +376,50 @@ fn names_account(row_text: &str) -> bool {
         Regex::new(r"(?i)\bDE\d{2}(?:\s?\d){18}\b|\b\d{10,}\b").expect("valid regex")
     });
     ACCOUNT.is_match(row_text)
+}
+
+/// Does `text` name an IBAN or a number of ten digits and more that none of `accounts` has?
+fn names_unknown_account(text: &str, accounts: &[&RemoteAccount]) -> bool {
+    static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\bDE\d{2}(?:\s?\d){18}\b|\b\d{10,}\b").expect("valid regex")
+    });
+    let ibans: Vec<String> = accounts
+        .iter()
+        .map(|a| {
+            a.iban
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+                .to_uppercase()
+        })
+        .collect();
+    let numbers: Vec<String> = accounts
+        .iter()
+        .map(|a| {
+            a.account_number
+                .chars()
+                .filter(char::is_ascii_digit)
+                .collect::<String>()
+                .trim_start_matches('0')
+                .to_string()
+        })
+        .collect();
+    TOKENS.find_iter(text).any(|m| {
+        let token = m.as_str();
+        if token.to_uppercase().starts_with("DE") {
+            let compact: String = token
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+                .to_uppercase();
+            !ibans.contains(&compact)
+        } else {
+            let digits = token.trim_start_matches('0');
+            // the account number is the end of its IBAN
+            !numbers.iter().any(|n| n == digits)
+                && !(token.len() == 10 && ibans.iter().any(|i| i.ends_with(token)))
+        }
+    })
 }
 
 /// Makes the keys of one Post-Box's listing unique without losing a document:
@@ -399,6 +450,19 @@ fn box_label(label: &str) -> String {
         .filter(|w| !w.is_empty() && !STATE_WORDS.contains(w))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Scope of a key for rows that name no account. When two chips share a label,
+/// their occurrence among those labels keeps their documents distinguishable.
+fn box_scope(login: &str, chips: &[(Url, String)], boxno: usize) -> Option<String> {
+    let (_, label) = chips.get(boxno)?;
+    let mut scope = format!("{login}\n{label}");
+    let same = chips.iter().filter(|(_, l)| l == label).count();
+    if same > 1 {
+        let nth = chips[..boxno].iter().filter(|(_, l)| l == label).count() + 1;
+        scope = format!("{scope}\n{nth}");
+    }
+    Some(scope)
 }
 
 /// Does the list offer another page (or more rows to load)?
@@ -701,6 +765,9 @@ pub(crate) struct IngPostbox {
     /// Set once the user cancels the sync: no further download (each marks a document read).
     cancelled: super::CancelFlag,
     logged_in: bool,
+    /// `list` had to leave something out (a Post-Box, a row without a date): what it
+    /// returned is loaded, and the fetch stays due.
+    listing_partial: bool,
 }
 
 impl IngPostbox {
@@ -722,7 +789,32 @@ impl IngPostbox {
             login: String::new(),
             cancelled: Default::default(),
             logged_in: false,
+            listing_partial: false,
         }
+    }
+
+    fn incomplete(why: impl Into<String>) -> CoreError {
+        let why = why.into();
+        Self::log(&format!("listing incomplete ({why})"));
+        CoreError::Protocol {
+            message: "ing postbox: listing incomplete".into(),
+        }
+    }
+
+    /// The usable Post-Boxes, and whether none had to be left out (more than
+    /// [`MAX_BOXES`], or a link that does not resolve).
+    fn usable_chips(
+        found: Vec<(String, String)>,
+        resolve: impl Fn(&str) -> CoreResult<Url>,
+    ) -> (Vec<(Url, String)>, bool) {
+        let total = found.len();
+        let chips: Vec<_> = found
+            .into_iter()
+            .take(MAX_BOXES)
+            .filter_map(|(h, label)| Some((resolve(&h).ok()?, label)))
+            .collect();
+        let all = chips.len() == total;
+        (chips, all)
     }
 
     fn log(msg: &str) {
@@ -937,70 +1029,76 @@ impl IngPostbox {
         })
     }
 
-    /// Opens Post-Box `boxno`, sets the time range and returns its rows.
-    async fn open_box(&mut self, boxno: usize, since: &str) -> CoreResult<Vec<Row>> {
-        // the Post-Box entry first, then the chip of box `boxno`: Wicket links
-        // belong to the page that rendered them, so they are always fresh
+    /// Reads the Post-Box entry page and its chips. A Post-Box that has to be left
+    /// out makes the listing partial.
+    async fn load_chips(&mut self) -> CoreResult<(Url, String, Vec<(Url, String)>)> {
+        // Wicket links belong to the page that rendered them, so always fetch it fresh
         let start = match &self.entry_url {
             Some(url) => url.clone(),
             None => self.resolve(POSTBOX)?,
         };
-        let (mut url, mut html) = self.open(start).await?;
+        let (url, html) = self.open(start).await?;
         if url.host_str() != Some("banking.ing.de") || !url.path().contains("postbox") {
             Self::log(&format!("post-box link ended on {}", url.path()));
             return Err(unknown_page());
         }
-        let chips: Vec<(Url, String)> = postbox_chips(&html)
-            .into_iter()
-            .take(MAX_BOXES)
-            .filter_map(|(h, label)| Some((self.resolve(&h).ok()?, label)))
-            .collect();
+        let (chips, all) = Self::usable_chips(postbox_chips(&html), |h| self.resolve(h));
+        if !all {
+            Self::log("listing incomplete (post-box left out)");
+            self.listing_partial = true;
+        }
         if self.box_count == 0 {
             self.box_count = chips.len().max(1);
             Self::log(&format!("{} post-box(es)", self.box_count));
-            let labels: HashSet<&str> = chips.iter().map(|(_, l)| l.as_str()).collect();
-            if labels.len() < chips.len() {
-                // equal rows without an account number get the same key in both
-                Self::log("post-boxes with the same label");
-            }
         }
-        let mut scope = self.login.clone();
-        if !chips.is_empty() {
-            let (target, label) = chips.get(boxno).cloned().ok_or_else(unknown_page)?;
-            scope = format!("{scope}\n{label}");
-            (url, html) = self.open(target).await?;
-        } else if boxno > 0 {
+        Ok((url, html, chips))
+    }
+
+    /// Opens Post-Box `boxno`, sets the time range and returns its rows.
+    async fn open_box(&mut self, boxno: usize, since: &str) -> CoreResult<Vec<Row>> {
+        let (entry_page, entry_html, chips) = self.load_chips().await?;
+        let scope = if !chips.is_empty() {
+            box_scope(&self.login, &chips, boxno).ok_or_else(unknown_page)?
+        } else if boxno == 0 {
+            self.login.clone()
+        } else {
             return Err(unknown_page());
-        }
+        };
+        let (url, html) = if !chips.is_empty() {
+            let (target, _) = chips.get(boxno).ok_or_else(unknown_page)?;
+            self.open(target.clone()).await?
+        } else {
+            (entry_page, entry_html)
+        };
         let mut rows = parse_rows(&html);
         // The page shows its default period. Without the period that covers `since` the
         // listing would be incomplete and still count as done: then it fails instead,
         // and the Post-Box stays due.
         if let Some((name, id, options)) = range_select(&html) {
-            let incomplete = |why: String| {
-                Self::log(&format!("listing incomplete ({why})"));
-                CoreError::Protocol {
-                    message: "ing postbox: listing incomplete".into(),
-                }
-            };
             let value = range_for(since, crate::dates::today(), &options)
-                .ok_or_else(|| incomplete("no matching option".into()))?;
-            let ajax = ajax_url_for(&html, &id).ok_or_else(|| incomplete("no Ajax URL".into()))?;
+                .ok_or_else(|| Self::incomplete("no matching option"))?;
+            let ajax = ajax_url_for(&html, &id).ok_or_else(|| Self::incomplete("no Ajax URL"))?;
             let ajax = self.resolve(&ajax)?;
             let form = [(name, value.clone())];
             let a = self
                 .send(Method::POST, ajax, Some(&form), Some(&wicket_base(&url)))
                 .await
-                .map_err(|_| incomplete(format!("{value} request failed")))?;
+                .map_err(|_| Self::incomplete(format!("{value} request failed")))?;
             let fragment = ajax_components(&a.html());
             if a.status != 200 || fragment.is_empty() {
-                return Err(incomplete(format!("{value} HTTP {}", a.status)));
+                return Err(Self::incomplete(format!("{value} HTTP {}", a.status)));
             }
-            let updated = parse_rows(&fragment);
+            let (updated, undated) = read_rows(&fragment);
             Self::log(&format!("page: {}", listing_shape(&html, &rows)));
             Self::log(&format!("{value}: {}", listing_shape(&fragment, &updated)));
             if let Some(why) = incomplete_listing(&rows, &updated, &fragment, since) {
-                return Err(incomplete(why.into()));
+                return Err(Self::incomplete(why));
+            }
+            if undated > 0 {
+                Self::log(&format!(
+                    "listing incomplete ({undated} rows without a date)"
+                ));
+                self.listing_partial = true;
             }
             rows = updated;
         } else {
@@ -1023,12 +1121,26 @@ impl IngPostbox {
 
     async fn entries_since(&mut self, since: &str) -> CoreResult<Vec<Value>> {
         self.since = since.to_string();
+        self.listing_partial = false;
+        // Read the chips once so every Post-Box is checked even if one fails.
+        self.load_chips().await?;
+        let count = self.box_count;
         let mut out = Vec::new();
         let mut seen = HashSet::new();
-        let (mut listed, mut known) = (0usize, 0usize);
-        let mut boxno = 0;
-        loop {
-            let rows = self.open_box(boxno, since).await?;
+        let (mut listed, mut known, mut failed) = (0usize, 0usize, 0usize);
+        for boxno in 0..count {
+            let rows = match self.open_box(boxno, since).await {
+                Ok(rows) => rows,
+                Err(e) if failed + 1 == count => return Err(e), // none could be read
+                Err(e) => {
+                    failed += 1;
+                    Self::log(&format!(
+                        "post-box {boxno} failed ({})",
+                        e.to_string().chars().take(80).collect::<String>()
+                    ));
+                    continue;
+                }
+            };
             for r in rows {
                 if !since.is_empty() && r.date.as_str() < since {
                     continue;
@@ -1047,13 +1159,12 @@ impl IngPostbox {
                     out.push(e);
                 }
             }
-            boxno += 1;
-            if boxno >= self.box_count {
-                break;
-            }
+        }
+        if failed > 0 {
+            self.listing_partial = true;
         }
         Self::log(&format!(
-            "{listed} listed since '{since}' in {} post-box(es), {known} already stored, {} to download",
+            "{listed} listed since '{since}' in {} post-box(es), {known} already stored, {} to download, {failed} failed",
             self.box_count,
             out.len()
         ));
@@ -1069,6 +1180,9 @@ impl IngPostbox {
             self.open_box(boxno, &since)
                 .await
                 .map_err(|_| "reopen".to_string())?;
+            if self.cancelled.is_set() {
+                return Err("cancelled".to_string());
+            }
         }
         let url = match self.links.get(&key) {
             Some(u) => u.clone(),
@@ -1362,7 +1476,7 @@ impl PostboxSource for IngPostbox {
         }
     }
 
-    async fn download(&mut self, entry: &Value) -> Option<RemoteDocument> {
+    async fn download(&mut self, _ctx: &ConnectContext, entry: &Value) -> Option<RemoteDocument> {
         for attempt in 0..2u64 {
             if self.cancelled.is_set() {
                 Self::log("cancelled: no further download");
@@ -1389,6 +1503,10 @@ impl PostboxSource for IngPostbox {
 
     fn stub(&self, entry: &Value) -> Option<RemoteDocument> {
         stub(entry)
+    }
+
+    fn listing_incomplete(&self) -> bool {
+        self.listing_partial
     }
 
     async fn finish(&mut self, _ctx: &ConnectContext) {
@@ -1427,35 +1545,39 @@ impl PostboxSource for IngPostbox {
         } else {
             doc.title.clone()
         };
-        // a row naming several depots is ambiguous: neither the PDF text nor the
+        // a row naming several depots is ambiguous, one naming no known depot but another
+        // number belongs to a depot GiroCrab does not have: neither the PDF text nor the
         // only-depot rule may then pick an account (least of all the clearing account)
-        if securities
-            && named_accounts(row, accounts)
+        if securities {
+            let depots = named_accounts(row, accounts)
                 .iter()
                 .filter(|(a, _)| a.kind == AccountKind::Brokerage)
-                .count()
-                > 1
-        {
-            return None;
+                .count();
+            if depots > 1 || (depots == 0 && names_unknown_account(row, accounts)) {
+                return None;
+            }
         }
         assign_account(&title, row, accounts)
             .or_else(|| {
                 let pdf = crate::documents::extract_pdf_text(&doc.bytes);
                 assign_account(&title, &pdf, accounts)
             })
-            .or_else(|| {
-                if !securities {
-                    return None;
-                }
-                let mut depots = accounts
-                    .iter()
-                    .copied()
-                    .filter(|a| a.kind == AccountKind::Brokerage);
-                match (depots.next(), depots.next()) {
-                    (Some(only), None) => Some(only),
-                    _ => None,
-                }
-            })
+            .or_else(|| only_depot(securities, accounts))
+    }
+}
+
+/// The login's only depot, for a securities document that names no account.
+fn only_depot<'a>(securities: bool, accounts: &[&'a RemoteAccount]) -> Option<&'a RemoteAccount> {
+    if !securities {
+        return None;
+    }
+    let mut depots = accounts
+        .iter()
+        .copied()
+        .filter(|a| a.kind == AccountKind::Brokerage);
+    match (depots.next(), depots.next()) {
+        (Some(only), None) => Some(only),
+        _ => None,
     }
 }
 

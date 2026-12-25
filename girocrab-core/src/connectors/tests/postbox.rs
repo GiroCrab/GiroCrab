@@ -537,3 +537,42 @@ fn a_stored_document_is_not_waited_for() {
     store_fetch(&v, ConnectorKind::FinTsGeneric, c, again).unwrap();
     assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), Some(today()));
 }
+
+#[test]
+fn stored_comdirect_documents_are_known_by_the_key_the_wrapper_asks_for() {
+    let (_dir, v) = vault("girocrab-postbox-comdirect-known");
+    let c = connection(&v, "fints:20041155");
+    let stored = doc("", "a");
+    let mut other = doc("", "b");
+    other.source_url = "ing:postbox:b".into();
+    let data = FetchResult {
+        documents: vec![stored.clone(), other.clone()],
+        ..Default::default()
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, c, data).unwrap();
+    let source = crate::connectors::comdirect::ComdirectConnector::new().with_postbox_known(
+        v.comdirect_known_documents().unwrap(),
+        v.comdirect_unassigned_bytes().unwrap(),
+    );
+    assert!(source.knows_postbox(&stored.source_url));
+    assert_eq!(
+        source.postbox_bytes(&stored.source_url),
+        Some(&stored.bytes[..])
+    );
+    assert!(!source.knows_postbox(&other.source_url));
+}
+
+#[test]
+fn a_partial_listing_stays_due_when_a_download_is_given_up() {
+    let (_dir, v) = vault("girocrab-postbox-partial");
+    let c = connection(&v, "fints:50010517");
+    for _ in 0..4 {
+        let data = FetchResult {
+            postbox_partial: true,
+            postbox_failed: vec!["ing:postbox:x".into()],
+            ..Default::default()
+        };
+        store_fetch(&v, ConnectorKind::FinTsGeneric, c, data).unwrap();
+        assert_eq!(v.get_setting(postbox_last_key(c)).unwrap(), None);
+    }
+}

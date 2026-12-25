@@ -2685,9 +2685,14 @@ pub(crate) fn store_fetch_with_portal_context(
             }
         }
         // listed, even when single documents did not come (those are in the warnings)
-        let postbox_listed = data.postbox_fetched || !data.postbox_failed.is_empty();
+        let postbox_listed =
+            data.postbox_fetched || data.postbox_partial || !data.postbox_failed.is_empty();
         let postbox_documents = postbox_listed.then_some(postbox_added);
-        if postbox_listed && Vault::postbox_done(&tx, connection_id, &data.postbox_failed)? {
+        // a partial listing stays due however often its downloads were tried
+        if postbox_listed
+            && Vault::postbox_done(&tx, connection_id, &data.postbox_failed)?
+            && !data.postbox_partial
+        {
             tx.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -3635,9 +3640,16 @@ impl Vault {
         }
         if !demo && is_comdirect_fints(&key_str) {
             if let Some(since) = self.postbox_since(connection_id, &ctx, postbox, true)? {
-                connector = Box::new(super::comdirect_postbox::FintsWithPostbox::new(
-                    connector, since,
-                ));
+                let known = self.comdirect_known_documents()?;
+                let stored_bytes = self.comdirect_unassigned_bytes()?;
+                connector = Box::new(
+                    super::comdirect_postbox::FintsWithPostbox::with_comdirect_known(
+                        connector,
+                        since,
+                        known,
+                        stored_bytes,
+                    ),
+                );
             }
         } else if !demo
             && is_consorsbank_fints(&key_str)
@@ -3837,6 +3849,40 @@ impl Vault {
             }
         }
         Ok(known)
+    }
+
+    /// `source_url` of the comdirect PostBox documents already stored.
+    /// A failed download that keeps the time window open must not download them
+    /// again; their stubs still let a stored copy receive its account.
+    pub(crate) fn comdirect_known_documents(
+        &self,
+    ) -> CoreResult<std::collections::HashSet<String>> {
+        let db = self.db()?;
+        let prefix = "comdirect:postbox:";
+        let end = format!("{};", prefix.trim_end_matches(':'));
+        let mut st = db.prepare(
+            "SELECT source_url FROM booking_documents
+              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
+        )?;
+        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
+    }
+
+    /// Stored PDF bytes of comdirect PostBox documents without an account or
+    /// booking: used to identify their account without downloading them again.
+    pub(crate) fn comdirect_unassigned_bytes(&self) -> CoreResult<HashMap<String, Vec<u8>>> {
+        let db = self.db()?;
+        let prefix = "comdirect:postbox:";
+        let end = format!("{};", prefix.trim_end_matches(':'));
+        let mut st = db.prepare(
+            "SELECT source_url, pdf_bytes FROM booking_documents
+              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2
+                AND account_id IS NULL AND booking_id IS NULL",
+        )?;
+        let rows = st.query_map(params![prefix, end], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
     }
 
     pub(crate) fn consorsbank_known_documents(
