@@ -1,0 +1,61 @@
+name: macOS-Rust-Cache
+
+# Fills the caches the `swift` job of ci.yml reads: the finished XCFramework and the compiled
+# Rust dependencies. PRs only see caches of `main`, and there the `swift` job rarely gets to
+# save one: the next merge cancels it (26 of 30 runs, December 2026). So this small job does it
+# on its own and is never cancelled. While it runs, GitHub keeps only the newest waiting push,
+# which is the one PRs need.
+on:
+  push:
+    branches: [main]
+    # The inputs of the XCFramework cache key below.
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - build-xcframework.sh
+      - girocrab-core/**
+      - uniffi-bindgen/**
+      - .github/workflows/macos-rust-cache.yml
+  # After GitHub evicted a cache.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-rust-cache
+  cancel-in-progress: false
+
+# Same values as in ci.yml: they are part of the Rust cache key.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  fill:
+    # Caches of other branches would be invisible to PRs.
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Path and key must match the step of the same name in ci.yml.
+      - name: Cache prebuilt macOS XCFramework + UniFFI bindings
+        id: xcf-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            generated/GiroCrabCorePackage
+            generated/.stamp
+          key: xcf-macos-${{ runner.arch }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build-xcframework.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
+      - run: rustup toolchain install  # version: rust-toolchain.toml
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        id: rust-cache
+        with:
+          shared-key: swift
+      - name: Build Rust core + UniFFI bindings (macOS only)
+        if: steps.xcf-cache.outputs.cache-hit != 'true' || steps.rust-cache.outputs.cache-hit != 'true'
+        run: ./build-xcframework.sh --macos-only

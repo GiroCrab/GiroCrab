@@ -482,13 +482,16 @@ jobs:
             generated/GiroCrabCorePackage
             generated/.stamp
           # rust-toolchain.toml: a new compiler builds the framework anew
+          # Same path and key in macos-rust-cache.yml, which fills this cache on main.
           key: xcf-macos-${{ runner.arch }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build-xcframework.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
       - if: needs.changes.outputs.swift == 'true' && (steps.xcf-cache.outputs.cache-hit != 'true' || needs.changes.outputs.rust == 'true')
         run: rustup toolchain install  # version: rust-toolchain.toml
       - if: needs.changes.outputs.swift == 'true' && (steps.xcf-cache.outputs.cache-hit != 'true' || needs.changes.outputs.rust == 'true')
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # written by macos-rust-cache.yml; this job is mostly cancelled on main before it could
+          shared-key: swift
+          save-if: false
       - name: Build Rust core + UniFFI bindings (macOS only)
         if: needs.changes.outputs.swift == 'true' && steps.xcf-cache.outputs.cache-hit != 'true'
         run: ./build-xcframework.sh --macos-only
