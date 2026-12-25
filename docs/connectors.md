@@ -76,7 +76,7 @@ Die Tabellen unten werden aus dem Konnektor-Katalog erzeugt (`scripts/sync_docs.
 | Opel Direktbank | Direkt-API (inoffiziell) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht |
 | PayPal | Offizielle API | ✓ | ✓ | – | – | – | – | – | ⚠️ Mit Einschränkungen [#156](https://github.com/GiroCrab/GiroCrab/issues/156) |
 | PayPal (DE) | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
-| [quirion](quirion-connector.md) | Browser-Portal (inoffiziell) | ✓ | ✓ | ✓ | – | – | – | ✓ | ✅ Verifiziert |
+| [quirion](quirion-connector.md) | Browser-Portal (inoffiziell) | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✅ Verifiziert |
 | [Raisin / WeltSparen](raisin-connector.md) | Browser-Portal (inoffiziell) | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht [#2364](https://github.com/GiroCrab/GiroCrab/issues/2364) |
 | Revolut | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht [#289](https://github.com/GiroCrab/GiroCrab/issues/289) |
 | [Scalable Capital](scalable-capital-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Test gesucht [#45](https://github.com/GiroCrab/GiroCrab/issues/45) |
@@ -145,7 +145,7 @@ Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-
 | Opel Direktbank | Direct API (unofficial) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted |
 | PayPal | Official API | ✓ | ✓ | – | – | – | – | – | ⚠️ Limited [#156](https://github.com/GiroCrab/GiroCrab/issues/156) |
 | PayPal (DE) | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
-| [quirion](quirion-connector.md) | Browser portal (unofficial) | ✓ | ✓ | ✓ | – | – | – | ✓ | ✅ Verified |
+| [quirion](quirion-connector.md) | Browser portal (unofficial) | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✅ Verified |
 | [Raisin / WeltSparen](raisin-connector.md) | Browser portal (unofficial) | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted [#2364](https://github.com/GiroCrab/GiroCrab/issues/2364) |
 | Revolut | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted [#289](https://github.com/GiroCrab/GiroCrab/issues/289) |
 | [Scalable Capital](scalable-capital-connector.md) | Direct API (unofficial) | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Testing wanted [#45](https://github.com/GiroCrab/GiroCrab/issues/45) |

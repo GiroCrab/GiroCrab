@@ -9334,6 +9334,16 @@
         }
       }
     },
+    "Bei einzelnen Zahlungen nennt die Bank nur den Nettobetrag. Er zählt hier auch als Brutto; die Steuern fehlen." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For some payments the bank states only the net amount. It also counts as gross here; the taxes are missing."
+          }
+        }
+      }
+    },
     "Bei hellen Farben wird die Schrift dunkel." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15028,6 +15038,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Registration usually takes a few days. Until then, you can try GiroCrab with the demo data."
+          }
+        }
+      }
+    },
+    "Die Rendite enthält Zahlungen, von denen die Bank nur den Nettobetrag nennt." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The yield includes payments for which the bank states only the net amount."
           }
         }
       }
@@ -31035,6 +31055,16 @@
         }
       }
     },
+    "Nettobetrag" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net amount"
+          }
+        }
+      }
+    },
     "Nettovermögen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34866,6 +34896,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Position yield on cost (12 mo) %@"
+          }
+        }
+      }
+    },
+    "Positionsrendite: Brutto der letzten zwölf Monate, bei einzelnen Zahlungen nur das Netto." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Position yield: gross of the last twelve months, for some payments only the net amount."
           }
         }
       }
@@ -46342,6 +46382,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "no"
+          }
+        }
+      }
+    },
+    "netto" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "net"
           }
         }
       }
