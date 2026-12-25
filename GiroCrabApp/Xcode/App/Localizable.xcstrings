@@ -12848,6 +12848,17 @@
         }
       }
     },
+    "Dauerauftrag abgebrochen – es wurde nichts gesendet." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standing order cancelled – nothing was sent."
+          }
+        }
+      }
+    },
     "Dauerauftrag angelegt" : {
       "extractionState" : "manual",
       "localizations" : {
