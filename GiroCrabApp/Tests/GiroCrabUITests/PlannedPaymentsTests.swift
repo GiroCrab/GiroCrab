@@ -130,4 +130,20 @@ final class PlannedPaymentsTests: XCTestCase {
         XCTAssertEqual(end?.count, 10)
         XCTAssertGreaterThan(end ?? "", DateText.iso(Date()))
     }
+
+    /// „Alle Konten“: names like „Girokonto“ repeat across banks, so a row names the bank too.
+    func testAccountLabelNamesTheBank() {
+        let p = PlannedPayment(id: "x", kind: .standingOrder, accountId: 1, accountName: "Girokonto", date: "2026-12-01",
+                               counterparty: "", counterpartyIban: "", amountCents: -1, purpose: "",
+                               rhythmUnit: "", rhythmInterval: 0)
+        let label = p.accountLabel(bank: "DKB")
+        XCTAssertEqual(label, String(localized: "\("Girokonto") bei \("DKB")"))
+        XCTAssertTrue(label.contains("Girokonto") && label.contains("DKB"), "both names, whatever the translation")
+        XCTAssertEqual(p.accountLabel(bank: nil), "Girokonto", "account unknown")
+        XCTAssertEqual(p.accountLabel(bank: "  "), "Girokonto", "bank label switched off")
+        let named = PlannedPayment(id: "y", kind: .standingOrder, accountId: 1, accountName: "DKB Girokonto", date: "2026-12-01",
+                                   counterparty: "", counterpartyIban: "", amountCents: -1, purpose: "",
+                                   rhythmUnit: "", rhythmInterval: 0)
+        XCTAssertEqual(named.accountLabel(bank: "dkb"), "DKB Girokonto", "the name already says it")
+    }
 }

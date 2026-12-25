@@ -398,6 +398,9 @@ impl Vault {
         // a new default Enable Banking application must not move existing logins (#824)
         super::enable_banking_apps::before_global_write(&tx, &key, &value)?;
         Self::set_setting_inner(&tx, &key, &value)?;
+        if value.trim().is_empty() {
+            crate::connectors::fints::forget_emptied_tan_medium(&tx, &key)?;
+        }
         tx.commit()?;
         Ok(())
     }

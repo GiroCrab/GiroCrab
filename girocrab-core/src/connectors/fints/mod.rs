@@ -69,6 +69,7 @@ use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use base64::Engine;
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
 use self::accounts::{account_label, kind_from_code};
@@ -77,9 +78,11 @@ use self::dialog::{
     tan_beyond_free_period, tan_demanded,
 };
 use self::syntax::Segment;
+use super::history::ListedPeriod;
 use super::{
     BankConnector, BatchTransferJob, Challenge, ChallengeResponse, ConnectContext, DebitJob,
-    FetchResult, PayeeMatch, Phase, RemoteAccount, StandingOrderJob, TransferJob, TransferResult,
+    FetchResult, PayeeMatch, Phase, RemoteAccount, ScheduledTransferJob, StandingOrderJob,
+    TransferJob, TransferResult,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
@@ -118,6 +121,94 @@ pub(crate) fn forget_system_ids(db: &rusqlite::Connection, connector: &str) -> C
         if let Some(state) = without_system_id(&state) {
             crate::vault::connections::store_state(db, id, &state)?;
         }
+    }
+    Ok(())
+}
+
+const TAN_MEDIUM_PREFIX: &str = "fints.tan_medium.";
+
+/// Setting with the name of the TAN device the user entered for a login; empty = none.
+pub(crate) fn tan_medium_key(connection_id: i64) -> String {
+    format!("{TAN_MEDIUM_PREFIX}{connection_id}")
+}
+
+/// `state` without the name of the TAN device, `None` if it holds none.
+fn without_tan_medium(state: &SecretJson) -> Option<SecretJson> {
+    let mut st: FinTsState = state.decode().ok()?;
+    if st.tan_medium.is_empty() {
+        return None;
+    }
+    st.tan_medium.clear();
+    SecretJson::encode(&st).ok()
+}
+
+/// The user emptied the setting `key`. If it is a TAN device name, it also leaves the login's
+/// state: a fetch copies it there, so it would still be sent (#3714).
+pub(crate) fn forget_emptied_tan_medium(db: &rusqlite::Connection, key: &str) -> CoreResult<()> {
+    let Some(id) = key
+        .strip_prefix(TAN_MEDIUM_PREFIX)
+        .and_then(|id| id.parse::<i64>().ok())
+    else {
+        return Ok(());
+    };
+    let state: Option<SecretJson> = db
+        .query_row(
+            "SELECT state_json FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(state) = state.as_ref().and_then(without_tan_medium) {
+        crate::vault::connections::store_state(db, id, &state)?;
+    }
+    Ok(())
+}
+
+/// `state` comes from a fetch. If that started with a TAN device name the user had `entered`,
+/// it must not bring the name back when the user emptied the field meanwhile (#3714).
+pub(crate) fn drop_tan_medium_emptied_meanwhile(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+    entered: bool,
+    state: &mut SecretJson,
+) -> CoreResult<()> {
+    if entered
+        && crate::vault::Vault::setting_inner(db, &tan_medium_key(connection_id))?.is_none()
+        && let Some(without) = without_tan_medium(state)
+    {
+        *state = without;
+    }
+    Ok(())
+}
+
+/// `state` comes from a fetch being stored: the periods it read (`listed`) stay only for the
+/// login's active accounts. The bookings of one archived or switched off meanwhile or still
+/// waiting for the user's choice were not stored, so it must ask for them again.
+pub(crate) fn keep_listed_of_stored(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+    state: &mut SecretJson,
+) -> CoreResult<()> {
+    let Ok(mut st) = state.decode::<FinTsState>() else {
+        return Ok(()); // another connector's state
+    };
+    let read = st.listed.len();
+    if read == 0 {
+        return Ok(());
+    }
+    let active: HashSet<String> = db
+        .prepare(
+            "SELECT external_ref FROM accounts
+             WHERE connection_id = ?1 AND archived_unix IS NULL AND deleted_ms IS NULL",
+        )?
+        .query_map([connection_id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    // switching an account off saves the choice before it archives the account
+    let skipped = super::account_selection::skipped_refs(db, connection_id)?;
+    st.listed
+        .retain(|r, _| active.contains(r) && !skipped.contains(r));
+    if st.listed.len() != read {
+        *state = SecretJson::encode(&st)?;
     }
     Ok(())
 }
@@ -228,6 +319,10 @@ struct FinTsState {
     /// e-Postfach without opening a FinTS dialog first (#2633).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fints_statements_denied: Vec<String>,
+    /// Account ref -> the period its bookings were read for: an account without bookings for
+    /// months does not ask beyond the 90 days banks serve without a TAN at every sync.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    listed: HashMap<String, ListedPeriod>,
     /// The login's sole Girokonto (if unambiguous), learned from `HIUPD`/account list
     /// so `postfach_only` fetches assign general mailbox notices to it (#2633).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -373,6 +468,8 @@ pub struct FinTsConnector {
     /// A statement request still had pages left after the last one GiroCrab
     /// reads: the list is not complete (#1043).
     truncated_statements: bool,
+    /// A booking or a whole document of a statement reply could not be read and was left out.
+    unreadable_statements: bool,
     /// A TAN or an approval the bank asked for in this dialog was given and accepted (not when
     /// it was only asked, skipped or refused): a later reply without SCA (a further page,
     /// another job) says nothing about the next sync (#1828).
@@ -411,6 +508,9 @@ pub struct FinTsConnector {
     /// lost connection means "result unknown", never "not executed".
     order_submitted: bool,
     result: TransferResult,
+    /// Order number the bank gave a changed scheduled transfer (HICSA), and the one it had.
+    new_order_id: Option<String>,
+    old_order_id: String,
     /// The order being sent.
     order: Option<PreparedOrder>,
     /// Segment number of the order in the last order message (the name check
@@ -491,6 +591,7 @@ impl FinTsConnector {
             tan_function_override: String::new(),
             partial_statements: false,
             truncated_statements: false,
+            unreadable_statements: false,
             sca_in_dialog: false,
             tan_skipped: false,
             approval_skipped: false,
@@ -505,6 +606,8 @@ impl FinTsConnector {
             stored: FinTsState::default(),
             order_submitted: false,
             result: TransferResult::default(),
+            new_order_id: None,
+            old_order_id: String::new(),
             order: None,
             order_seg_no: 3,
             vop_id: None,
@@ -703,7 +806,7 @@ impl BankConnector for FinTsConnector {
             self.st.sec_func = "999".into();
         }
         self.tan_medium_override = ctx
-            .setting_or(&format!("fints.tan_medium.{}", ctx.connection_id), "")
+            .setting_or(&tan_medium_key(ctx.connection_id), "")
             .trim()
             .to_string();
         if !self.tan_medium_override.is_empty() {
@@ -1086,6 +1189,9 @@ impl BankConnector for FinTsConnector {
             // included only when HIUPD permits it (or lists nothing); every request is
             // its own FinTS message, so a 9050 on one loan is just collected in `errors`.
             let mut txs = Vec::new();
+            // a request that failed on a later page leaves its flags behind
+            self.partial_statements = false;
+            self.truncated_statements = false;
             // Cards the bank serves through HKKKU or DKKKU (explicitly allowed in
             // HIUPD). comdirect reports its credit cards with Kontoart 1 (#807);
             // debit cards stay Kontokorrent (#967).
@@ -1144,8 +1250,21 @@ impl BankConnector for FinTsConnector {
                     && !self.st.camt_formats.is_empty();
                 let can_mt940 = self.bank_supports("HKKAZ") && allowed("HKKAZ");
                 let mut done = false;
+                let today = crate::dates::today();
+                // An account not stored yet has no start of its own: a period left from an
+                // earlier time (its bookings are gone) must not shorten its first fetch.
+                let known = ctx.since_by_account.contains_key(label) && !ctx.full_fetch;
+                let earlier = self.st.listed.get(label).filter(|_| known).cloned();
+                let own = ctx.since_for(label);
+                let start = earlier
+                    .as_ref()
+                    .map_or_else(|| own.to_string(), |l| l.next_start(own, today));
+                let mut read_all = false;
                 if can_camt {
-                    match self.statements_camt(ctx, acc, label).await {
+                    let camt = self.statements_camt(ctx, acc, label, &start).await;
+                    let partial = std::mem::take(&mut self.partial_statements);
+                    let unreadable = std::mem::take(&mut self.unreadable_statements);
+                    match camt {
                         Ok((t, closing)) => {
                             holds_listed = true;
                             // Loan sub-accounts ("Darlehen") often answer camt with an empty
@@ -1162,6 +1281,11 @@ impl BankConnector for FinTsConnector {
                             }
                             done = !empty_loan;
                             ok_any = true;
+                            read_all =
+                                done && !partial && !unreadable && !self.truncated_statements;
+                            if done && partial {
+                                errors.push(statements::partial_warning(label));
+                            }
                             if std::mem::take(&mut self.truncated_statements) {
                                 // unread pages may list holds: the stored ones stay
                                 holds_complete = false;
@@ -1179,7 +1303,10 @@ impl BankConnector for FinTsConnector {
                     }
                 }
                 if !done && can_mt940 {
-                    match self.statements_mt940(ctx, acc, label, &currency).await {
+                    match self
+                        .statements_mt940(ctx, acc, label, &currency, &start)
+                        .await
+                    {
                         Ok((t, closing)) => {
                             if !t.is_empty() || txs.is_empty() {
                                 txs = t;
@@ -1194,11 +1321,12 @@ impl BankConnector for FinTsConnector {
                                 }
                             }
                             ok_any = true;
+                            let unreadable = std::mem::take(&mut self.unreadable_statements);
+                            read_all = !self.partial_statements
+                                && !unreadable
+                                && !self.truncated_statements;
                             if std::mem::take(&mut self.partial_statements) {
-                                errors.push(trf(
-                                    "{0}: Die Bank hat nur einen Teil des angeforderten Zeitraums geliefert (Rückmeldung 3997).",
-                                    &[&label],
-                                ));
+                                errors.push(statements::partial_warning(label));
                             }
                             if std::mem::take(&mut self.truncated_statements) {
                                 errors.push(statements::truncated_warning(label));
@@ -1209,6 +1337,13 @@ impl BankConnector for FinTsConnector {
                             errors.push(trf("{0}: Umsätze (HKKAZ/MT940) – {1}", &[&label, &e]))
                         }
                     }
+                }
+                // only what is stored counts as read
+                let stored = !ctx.skipped_accounts.contains(label)
+                    && ctx.only_account.as_ref().is_none_or(|o| o == label);
+                if read_all && stored {
+                    let period = ListedPeriod::after_listing(earlier.as_ref(), &start, today);
+                    self.st.listed.insert(label.clone(), period);
                 }
             }
             // comdirect names no counterparty for Visa debit card payments (#1135);
@@ -1274,7 +1409,7 @@ impl BankConnector for FinTsConnector {
             // orders: orders placed elsewhere show up, and the bank's order id is kept for later.
             if kind == AccountKind::Checking && self.bank_supports("HKCSB") && allowed("HKCSB") {
                 match self.scheduled_transfers(ctx, acc, label).await {
-                    Ok((orders, unreadable)) => {
+                    Ok((orders, unreadable, ended)) => {
                         ok_any = true;
                         if unreadable > 0 {
                             let of = unreadable + orders.len();
@@ -1284,8 +1419,16 @@ impl BankConnector for FinTsConnector {
                             );
                             errors.push(trf("{0}: Terminüberweisungen – {1}", &[&label, &what]));
                         }
+                        if !ended {
+                            let what =
+                                tr("Die Bank lieferte die Terminüberweisungen nicht vollständig.");
+                            errors.push(trf("{0}: Terminüberweisungen – {1}", &[&label, &what]));
+                        }
                         result.scheduled_transfers.extend(orders);
-                        result.scheduled_transfers_fetched.push(label.clone());
+                        // only a complete list settles the orders missing from it (#3660)
+                        if unreadable == 0 && ended {
+                            result.scheduled_transfers_fetched.push(label.clone());
+                        }
                     }
                     Err(e) if scheduled::refused_for_this_dialog(&e) => {
                         let said = match &e {
@@ -1497,13 +1640,15 @@ impl BankConnector for FinTsConnector {
     /// are kept (#1828). So are the TAN methods the login learned: after a failed first fetch
     /// the user can choose another one before the next (#2047, #1023). Receipt codes and
     /// e-Postfach document ids that are new since `begin` are dropped: their PDFs went with
-    /// the error, so they must never be acknowledged or marked known.
+    /// the error, so they must never be acknowledged or marked known. So are the periods read
+    /// (`listed`): their bookings were not stored.
     fn state_after_failed_fetch(&self) -> Option<SecretJson> {
         let tan_functions_changed = self.st.tan_functions != self.stored.tan_functions;
         if !self.sca_seen_changed && !self.postfach_changed && !tan_functions_changed {
             return None;
         }
         let mut kept = self.st.clone();
+        kept.listed.clone_from(&self.stored.listed);
         kept.pending_receipts
             .retain(|code| self.stored.pending_receipts.contains(code));
         if let Some(pf) = kept.postfach.as_mut() {
@@ -1548,6 +1693,19 @@ impl BankConnector for FinTsConnector {
         r
     }
 
+    async fn send_scheduled_transfer(
+        &mut self,
+        ctx: &ConnectContext,
+        job: &ScheduledTransferJob,
+    ) -> CoreResult<Phase> {
+        self.begin_order();
+        let r = self.start_scheduled_order(ctx, job).await;
+        if r.is_err() {
+            self.transferring = false;
+        }
+        r
+    }
+
     async fn send_standing_order(
         &mut self,
         ctx: &ConnectContext,
@@ -1580,6 +1738,10 @@ impl BankConnector for FinTsConnector {
 
     fn order_submitted(&self) -> bool {
         self.order_submitted
+    }
+
+    fn new_order_id(&self) -> Option<String> {
+        self.new_order_id.clone()
     }
 }
 
@@ -1641,6 +1803,16 @@ mod sca_seen_tests {
             .unwrap();
         assert!(kept.sca_seen.contains("HKCAZ"));
         assert_eq!(kept.pending_receipts, vec!["aa".to_string()]);
+    }
+
+    #[test]
+    fn a_failed_fetch_does_not_count_its_bookings_as_read() {
+        let mut c = FinTsConnector::new("50010517");
+        c.sca_seen_changed = true;
+        let period = ListedPeriod::after_listing(None, "2026-01-01", crate::dates::today());
+        c.st.listed.insert("A".into(), period);
+        let kept = c.state_after_failed_fetch().unwrap();
+        assert!(kept.with_value(|v| v.get("listed").is_none()));
     }
 
     #[test]

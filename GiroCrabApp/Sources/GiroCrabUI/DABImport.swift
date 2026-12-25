@@ -684,8 +684,9 @@ final class DABSession: NSObject, WKNavigationDelegate, ObservableObject {
         let source = web.url
         reading = true
         web.evaluateJavaScript(DABTable.depotScript, in: nil, in: .defaultClient) { [weak self] result in
-            guard let self, self.permitted else { return }
+            guard let self else { return }
             self.reading = false
+            guard self.permitted else { return }
             guard self.web.url == source, !self.web.isLoading else {
                 self.depotHint = String(localized: "D13 · Die Seite hat sich geändert. Bitte erneut prüfen.")
                 return
@@ -909,6 +910,7 @@ struct DABImportSheet: View {
         quickTask = Task { @MainActor in
             let web = session.web
             var attempted = false
+            var manualContinuation = false
             var waits = 0
             var code = "L01"
             for _ in 0..<70 {
@@ -921,10 +923,9 @@ struct DABImportSheet: View {
                     if state as? String == "signedIn" || state as? String == "challenge" { break }
                     waits += 1
                     if waits >= 8 {
-                        pendingAccess = nil
-                        if state as? String == "ready" || state as? String == "pending" {
-                            attempted = false
-                        }
+                        // The form may still be submitting. Keep the pending
+                        // credentials for a verified login, never submit twice.
+                        manualContinuation = true
                         break
                     }
                     continue
@@ -960,7 +961,7 @@ struct DABImportSheet: View {
                     in:nil, contentWorld:.defaultClient)
                 guard !Task.isCancelled else { return }
                 if result as? String == "click" {
-                    pendingAccess = nil
+                    pendingAccess = value
                     phase = .challenge
                     syncAll(manualLogin: true)
                     return
@@ -972,7 +973,7 @@ struct DABImportSheet: View {
             guard !Task.isCancelled else { return }
             if attempted {
                 phase = .challenge
-                syncAll()
+                syncAll(manualLogin: manualContinuation)
             } else {
                 phase = .browser
                 keyHint = code + String(localized: " · Automatische Anmeldung nicht bestätigt. Bitte DAB-Seite prüfen.")
@@ -1182,20 +1183,23 @@ struct DABImportSheet: View {
             var failures: [String] = []
             let before = imported
             defer {
-                if model.isCurrent(pin), session.permitted {
-                    saving = false
-                    if navigating { phase = .result }
-                    if phase == .challenge { fullPage = true; phase = .browser }
-                    layoutHint = ""
-                    session.compactActive = false
-                    session.submittedFromCompact = false
-                    if compact {
-                        compact = false
-                        Task { @MainActor in _ = await showSecurePlus(false) }
-                    }
-                    pendingAccess = nil
-                    navigating = false
-                    batch = nil
+                // Local task flags must be cleared even if the vault or banking
+                // permission changed. Only external effects require the original session.
+                let current = model.isCurrent(pin) && session.permitted
+                saving = false
+                if navigating { phase = .result }
+                if phase == .challenge { fullPage = true; phase = .browser }
+                layoutHint = ""
+                session.compactActive = false
+                session.submittedFromCompact = false
+                if compact {
+                    compact = false
+                    if current { Task { @MainActor in _ = await showSecurePlus(false) } }
+                }
+                pendingAccess = nil
+                navigating = false
+                batch = nil
+                if current {
                     if done > 0 { model.reloadAll(); model.checkPendingAccountSelection() }
                     if inline && !details && model.webLoginConnection?.id == connection.id {
                         model.toast = completed
@@ -1364,9 +1368,9 @@ struct DABImportSheet: View {
         saving = true
         notice = String(localized: "Auswahl wird geprüft …")
         Task { @MainActor in
+            defer { saving = false }
             let success = await capture(id, incarnation, pin) != nil
             guard model.isCurrent(pin), session.permitted else { return }
-            saving = false
             accountProgress.finishSelection(success: success)
         }
     }

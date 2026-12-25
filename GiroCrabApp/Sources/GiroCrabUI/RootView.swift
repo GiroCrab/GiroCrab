@@ -1393,6 +1393,19 @@ enum ToolbarSearch {
         guard let window, let sender = request.object as? NSWindow else { return false }
         return sender === window
     }
+
+    /// Ends text editing in every window before a state change removes the main toolbar (lock, reset).
+    /// With a toolbar search field still focused, AppKit ends its input session inside `NSWindow.setToolbar`
+    /// and waits there for the input method, spinning the run loop; SwiftUI then updates the same
+    /// toolbar a second time and AppKit throws (KVO observer removed twice: crash on ⌃⌘L while searching).
+    @MainActor
+    static func endEditing() {
+        // `NSApp` is nil in unit tests, which run without an application.
+        guard let app = NSApp else { return }
+        for window in app.windows where window.firstResponder is NSText {
+            window.makeFirstResponder(nil)
+        }
+    }
 }
 
 /// Toolbar search of the booking list (macOS), a capsule in the style of `PillSearchField`:

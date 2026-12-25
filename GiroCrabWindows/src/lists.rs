@@ -271,6 +271,7 @@ pub fn rule_kind(i: i32) -> MatchKind {
     match i {
         1 => MatchKind::Regex,
         2 => MatchKind::Expression,
+        3 => MatchKind::CounterBooking,
         _ => MatchKind::Keyword,
     }
 }
@@ -280,6 +281,7 @@ pub fn rule_kind_index(k: MatchKind) -> i32 {
         MatchKind::Keyword => 0,
         MatchKind::Regex => 1,
         MatchKind::Expression => 2,
+        MatchKind::CounterBooking => 3,
     }
 }
 

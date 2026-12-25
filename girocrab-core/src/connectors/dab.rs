@@ -5,7 +5,7 @@ use crate::{
     error::{CoreError, CoreResult},
     i18n::tr,
     models::{AccountKind, ConnectorKind, Holding},
-    sync_log::{SyncLogOutcome, SyncLogSource},
+    sync_log::SyncLogOutcome,
     vault::Vault,
 };
 use rust_decimal::{Decimal, prelude::ToPrimitive};
@@ -150,25 +150,35 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
                 return Err(invalid());
             }
             let value = cents(&row[10])?;
-            let profit = cents(&row[11]).ok();
+            // Only a genuinely absent figure may fall back to another source.
+            let blank = |raw: &str| matches!(raw.trim(), "" | "-" | "–" | "—");
+            let profit = if blank(&row[11]) {
+                None
+            } else {
+                Some(cents(&row[11])?)
+            };
             let per_unit = |v: i64| {
                 (Decimal::from(v) * Decimal::from(if nominal { 100 } else { 1 }))
                     .checked_div(qty)
                     .and_then(|n| n.round().to_i64())
                     .ok_or_else(invalid)
             };
-            let native = |i: usize| {
-                decimal(&row[i])
-                    .ok()?
-                    .checked_mul(Decimal::from(100))?
-                    .round()
-                    .to_i64()
+            let native = |i: usize| -> CoreResult<Option<i64>> {
+                if blank(&row[i]) {
+                    return Ok(None);
+                }
+                Ok(Some(
+                    decimal(&row[i])?
+                        .checked_mul(Decimal::from(100))
+                        .and_then(|n| n.round().to_i64())
+                        .ok_or_else(invalid)?,
+                ))
             };
             let fx = row[9] != "EUR";
             if row[9].len() != 3 || !row[9].bytes().all(|b| b.is_ascii_uppercase()) {
                 return Err(invalid());
             }
-            let purchase = if row[7] == "EUR" { native(5) } else { None };
+            let purchase = if row[7] == "EUR" { native(5)? } else { None };
             let purchase = match (purchase, profit) {
                 (Some(p), _) => p,
                 (None, Some(p)) => per_unit(value - p)?,
@@ -193,16 +203,16 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
                     // DAB reports the quote per 100 nominal. The bank value may
                     // reflect a redemption factor absent from the table.
                     current_price_cents: if nominal {
-                        native(8).ok_or_else(invalid)?
+                        native(8)?.ok_or_else(invalid)?
                     } else {
                         per_unit(value)?
                     },
                     purchase_price_cents: purchase,
                     profit_loss_purchase_cents: profit,
                     currency: if fx { row[9].clone() } else { String::new() },
-                    native_price_cents: if fx { native(8) } else { None },
+                    native_price_cents: if fx { native(8)? } else { None },
                     native_purchase_price_cents: if fx && row[7] == row[9] {
-                        native(5)
+                        native(5)?
                     } else {
                         None
                     },
@@ -486,13 +496,7 @@ impl Vault {
             ),
             Err(error) => (SyncLogOutcome::Error, error.to_string(), 0),
         };
-        let _ = self.log_sync(
-            Some(connection_id),
-            SyncLogSource::Manual,
-            outcome,
-            message,
-            imported,
-        );
+        let _ = self.log_dab_sync(connection_id, incarnation, outcome, &message, imported);
         let _ = self.checkpoint();
         result
     }
@@ -605,6 +609,26 @@ mod tests {
         d["rows"][0][3] = json!("Aktie");
         assert!(snapshot(&d.to_string()).is_err());
     }
+    #[test]
+    fn dab_rejects_malformed_depot_prices_but_accepts_missing_figures() {
+        let mut d = json!({"product":"depot","number":"1234567890","opening":"","balance":"100,00 EUR","date":"","rows":[
+            ["Demo","TEST01","10","Aktie","","12,00","120,00","EUR","14,00","EUR","100,00","+10,00","+11,11%"]
+        ]});
+        d["rows"][0][11] = json!("broken");
+        assert!(snapshot(&d.to_string()).is_err());
+        d["rows"][0][11] = json!("-");
+        assert_eq!(
+            snapshot(&d.to_string()).unwrap().holdings[0]
+                .holding
+                .profit_loss_purchase_cents,
+            None
+        );
+        d["rows"][0][5] = json!("broken");
+        assert!(snapshot(&d.to_string()).is_err());
+        d["rows"][0][5] = json!("");
+        assert!(snapshot(&d.to_string()).is_ok());
+    }
+
     #[test]
     fn dab_partial_depot_capture_requires_exact_identity_and_keeps_login_stale() {
         for linked in [false, true] {
@@ -838,6 +862,21 @@ mod tests {
                 .is_err()
         );
         assert_eq!(v.list_accounts().unwrap()[0].balance_cents, 0);
+        let scoped = v
+            .list_sync_log(crate::sync_log::SyncLogFilter {
+                connection_id: Some(id),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].outcome, SyncLogOutcome::Ok);
+        let all = v.list_sync_log(Default::default()).unwrap();
+        assert_eq!(
+            all.iter()
+                .filter(|e| e.connection_id.is_none() && e.outcome == SyncLogOutcome::Error)
+                .count(),
+            2
+        );
     }
 
     #[test]

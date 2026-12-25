@@ -180,6 +180,20 @@ mod tests {
             .unwrap();
         assert_eq!((a.total_rows, a.imported), (3, 3));
 
+        // both are in the Abrufprotokoll (the preview is not), without the account names
+        // the refusal quotes or the file name (#3740)
+        let log = v.list_sync_log(Default::default()).unwrap();
+        assert_eq!(log.len(), 2);
+        assert_eq!((log[0].connection_id, log[0].imported), (None, 3));
+        assert_eq!(log[1].outcome, crate::sync_log::SyncLogOutcome::Error);
+        for e in &log {
+            let text = format!("{} {}", e.connection_name, e.message);
+            assert!(text.contains("Datei"), "{text}");
+            for name in ["Haushalt", "Reise", ".txt"] {
+                assert!(!text.contains(name), "{text}");
+            }
+        }
+
         // the target account's name picks it too; a re-import adds nothing
         v.db()
             .unwrap()

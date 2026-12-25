@@ -101,6 +101,7 @@ fn kind_str(kind: MatchKind) -> &'static str {
         MatchKind::Keyword => "keyword",
         MatchKind::Regex => "regex",
         MatchKind::Expression => "expression",
+        MatchKind::CounterBooking => "counter_booking",
     }
 }
 

@@ -128,11 +128,14 @@ public final class AppModel {
     var categoryTree: [CategoryNode] = []
     var bookings: [Booking] = [] {
         didSet {
+            advanziaHoldRevision &+= 1
             rebuildBookingIndex(); loadListSuggestions(); refreshAccountMarkerVisibility()
             // Edits to splits, categories or refunds can change shares without changing selection.
             if isMultiSelection { refreshSelectionShares() }
         }
     }
+    /// Recheck delayed Advanzia matches even when the inspector keeps the same booking selected.
+    var advanziaHoldRevision = 0
     /// Booking rows show which account they belong to (more than one account in the list).
     /// Stored and set with the list instead of computed from `sidebarSelection`: every row reads
     /// it, so a computed value made all visible rows re-run at the click, with the old bookings.
@@ -900,6 +903,8 @@ public final class AppModel {
     var showMoneyMoneyImport = false
     /// Ticker symbol per ISIN (`AppModel+SecuritySymbols`).
     var securitySymbols: [String: String] = [:]
+    /// Bumped by each reload of them: an off-main read started before is stale.
+    @ObservationIgnored var securitySymbolsGeneration = 0
     /// (demo, `--demo-sheet moneymoney`) canned preview so the sheet can be shown without a file.
     var demoImportPreview: MoneyMoneyImportPreview?
     /// (demo, `--demo-sheet moneymoney-db`) canned database preview with invented data.
@@ -1007,10 +1012,12 @@ public final class AppModel {
     /// write this vault's per-connection state (`historyIncomplete`, #1660).
     @ObservationIgnored var syncVaultRevision = 0
     /// Any assignment other than `showToast` marks the text as unchecked again.
-    var toast: String? { didSet { toastHiding = nil } }
+    var toast: String? { didSet { toastHiding = nil; toastIsNotice = false } }
     /// Names inside `toast` to mask while personal data is hidden; nil = not checked,
     /// the whole toast is hidden then (`ToastText`, #1998).
     var toastHiding: [String]?
+    /// The toast says that something was left unchanged: no success checkmark.
+    var toastIsNotice = false
     /// Text of the error alert. Clearing it also clears title and retry.
     var errorMessage: String? {
         didSet {
@@ -1164,6 +1171,10 @@ public final class AppModel {
     @ObservationIgnored var bankingPolicy: BankingPolicy = .shared
     /// Scheduled PSD2 sync loop (see PSD2Consent.swift).
     @ObservationIgnored var autoSyncTask: Task<Void, Never>?
+    /// The Mac's screen is locked (#3641): no scheduled fetch starts, so no bank
+    /// sends an approval nobody asked for; unlocking restarts the schedule.
+    @ObservationIgnored var screenLocked = false
+    @ObservationIgnored var screenLockObservers: [NSObjectProtocol] = []
     /// The running sync was started by the schedule: no login prompts, no error dialogs.
     var quietSyncConnectionID: Int64?
     /// What the last scheduled fetch did, for the menu bar popover (GitHub #546).
@@ -1537,6 +1548,14 @@ public final class AppModel {
         case "rule-edit":
             // a rule opened in the editor (#179 pattern field)
             openRuleEditor(draft: rules.first)
+        case let s where s.hasPrefix("rule-edit:"):
+            // the rule whose name contains the text; none: no window, so a typo gives no picture of the rule list
+            let q = s.dropFirst("rule-edit:".count)
+            guard let rule = rules.first(where: { $0.name.lowercased().contains(q) }) else {
+                FileHandle.standardError.write(Data("demo-sheet: no rule matches \"\(q)\"\n".utf8))
+                return
+            }
+            openRuleEditor(draft: rule)
         case "rule-tags":
             // a rule that only adds tags (#580)
             reloadRules()
@@ -1624,6 +1643,8 @@ public final class AppModel {
             let mayHoldRealData = await Task.detached(priority: .userInitiated) { () -> Bool in
                 // Core texts follow the language the app bundle resolved (German without a bundle).
                 GiroCrabCore.setLanguage(code: AppLanguage.coreCode)
+                // Opening the app log removes its expired entries.
+                _ = AppLog.shared
                 // Decrypted QuickLook copies a crash or force quit may have left behind.
                 Self.removeQuickLookFiles()
                 return Self.vaultMayHoldRealData
@@ -2320,6 +2341,7 @@ public final class AppModel {
         writeSuggestionEvalIfAsked()
         // portal sessions of logins deleted while locked or not yet removed (#3001)
         Task { await removeDeletedPortalStores() }
+        Task { await WebLoginSheet.clearEarlierWebDataOnce() }
     }
 
     func useVault(_ v: Vault, demo: Bool) {
@@ -2354,6 +2376,7 @@ public final class AppModel {
         if !demo { writeSuggestionEvalIfAsked() }
         // portal sessions of logins deleted while locked or not yet removed (#3001)
         if !demo { Task { await removeDeletedPortalStores() } }
+        if !demo { Task { await WebLoginSheet.clearEarlierWebDataOnce() } }
     }
 
     /// (developer) `--eval-suggestions <file>`: the accuracy report of the own vault (#664).
@@ -2430,6 +2453,10 @@ public final class AppModel {
 
     /// Cancels every task, drops the vault and clears what it loaded (shared by `lock()` and the app reset).
     func releaseVaultState() {
+        #if os(macOS)
+        // Before the main view and its toolbar go away (see `ToolbarSearch.endEditing`).
+        ToolbarSearch.endEditing()
+        #endif
         newCategoryRequest = nil
         splitCategoryRequest = nil
         scheduledBankSyncPaused = false

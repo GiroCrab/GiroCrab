@@ -13,6 +13,8 @@ pub struct Mt940Statement {
     pub closing_balance_cents: Option<i64>,
     pub closing_date: Option<String>,
     pub currency: String,
+    /// A `:61:` booking could not be read and was dropped.
+    pub unreadable: bool,
 }
 
 fn digits(s: &str, len: usize) -> Option<&str> {
@@ -197,6 +199,7 @@ pub fn parse(
     // A `:61:` that could not be read is dropped; its `:86:` details must then be
     // dropped too, not attached to the previous booking.
     let mut skip_86 = false;
+    let mut bookings = 0;
     // (index, abweichende Gegenpartei) per booking, applied once ids exist.
     let mut ultimate: Vec<(usize, String)> = Vec::new();
     for (tag, value) in fields(text) {
@@ -217,6 +220,7 @@ pub fn parse(
             }
             "61" => {
                 skip_86 = true;
+                bookings += 1;
                 let v = value.lines().next().unwrap_or("").trim();
                 let Some(value_date) = yymmdd(v) else {
                     continue;
@@ -308,6 +312,7 @@ pub fn parse(
             _ => {}
         }
     }
+    stmt.unreadable = bookings != txs.len();
     for t in &mut txs {
         let key = format!(
             "{}{}{}{}",
@@ -336,8 +341,10 @@ mod tests {
     #[test]
     fn dotted_amount_is_dropped_not_booked_as_whole_euros() {
         let text = ":20:X\r\n:25:52090000/1\r\n:61:2501020102DR12.50NDDTNONREF\r\n:86:105?00LASTSCHRIFT?20SVWZ+Kaffee\r\n:62F:C250102EUR0,00\r\n-\r\n";
-        let (txs, _) = parse(text, "acc", "EUR");
+        let (txs, stmt) = parse(text, "acc", "EUR");
         assert!(txs.is_empty(), "{txs:?}");
+        assert!(stmt.unreadable);
+        assert!(!parse(SAMPLE, "acc", "EUR").1.unreadable);
     }
 
     #[test]

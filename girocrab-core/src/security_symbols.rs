@@ -12,6 +12,17 @@ use crate::i18n::tr;
 use crate::schema::has_table;
 use crate::vault::Vault;
 
+pub(crate) mod lookup;
+
+/// A listing „Ermitteln“ found. It is only a proposal until the user saves it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SecuritySymbolHit {
+    pub symbol: String,
+    pub exchange: String,
+    pub currency: String,
+}
+
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS security_symbols (
     isin       TEXT PRIMARY KEY NOT NULL,
@@ -41,6 +52,52 @@ pub(crate) fn merge_attached(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
+/// Whether `s` looks like a ticker symbol or exchange code (it may end up in a request path).
+fn symbol_ok(s: &str) -> bool {
+    s.len() <= 20
+        && !s.starts_with('.')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-^=".contains(&b))
+}
+
+impl Vault {
+    /// With `replaces`, a symbol the user typed is only overwritten when it is that one; `false`:
+    /// nothing was written.
+    fn store_security_symbol(
+        &self,
+        isin: &str,
+        hit: &SecuritySymbolHit,
+        source: &str,
+        replaces: Option<&str>,
+    ) -> CoreResult<bool> {
+        // strictly after the stored change, also when this device's clock is behind
+        let written = self.db()?.execute(
+            "INSERT INTO security_symbols(isin, symbol, exchange, currency, source, changed_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(isin) DO UPDATE SET
+                 symbol = excluded.symbol, exchange = excluded.exchange,
+                 currency = excluded.currency, source = excluded.source,
+                 changed_ms = MAX(excluded.changed_ms, changed_ms + 1)
+             WHERE ?7 IS NULL OR source <> 'user' OR symbol = ?7",
+            params![
+                isin,
+                hit.symbol,
+                hit.exchange,
+                hit.currency,
+                source,
+                crate::dates::now_ms(),
+                replaces
+            ],
+        )?;
+        Ok(written > 0)
+    }
+}
+
+fn valid_isin(isin: &str) -> CoreResult<String> {
+    normalized_isin(isin)
+        .ok_or_else(|| CoreError::invalid(tr("Die ISIN ist ungültig (Prüfziffer stimmt nicht).")))
+}
+
 #[uniffi::export]
 impl Vault {
     /// The ticker symbol of every ISIN that has one.
@@ -53,30 +110,37 @@ impl Vault {
 
     /// Stores the symbol the user typed for `isin`; an empty one removes it.
     pub fn set_security_symbol(&self, isin: String, symbol: String) -> CoreResult<()> {
-        let Some(isin) = normalized_isin(&isin) else {
-            return Err(CoreError::invalid(tr(
-                "Die ISIN ist ungültig (Prüfziffer stimmt nicht).",
-            )));
-        };
+        let isin = valid_isin(&isin)?;
         let symbol = symbol.trim().to_ascii_uppercase();
-        if symbol.len() > 20
-            || !symbol
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-^=".contains(&b))
-        {
+        if !symbol_ok(&symbol) {
             return Err(CoreError::invalid(tr(
                 "Das Tickersymbol darf höchstens 20 Zeichen haben: Buchstaben, Ziffern und . - _ ^ =",
             )));
         }
-        // strictly after the stored change, also when this device's clock is behind
-        self.db()?.execute(
-            "INSERT INTO security_symbols(isin, symbol, source, changed_ms)
-             VALUES (?1, ?2, 'user', ?3)
-             ON CONFLICT(isin) DO UPDATE SET
-                 symbol = excluded.symbol, exchange = '', currency = '', source = 'user',
-                 changed_ms = MAX(excluded.changed_ms, changed_ms + 1)",
-            params![isin, symbol, crate::dates::now_ms()],
-        )?;
+        let hit = SecuritySymbolHit {
+            symbol,
+            exchange: String::new(),
+            currency: String::new(),
+        };
+        self.store_security_symbol(&isin, &hit, "user", None)?;
+        Ok(())
+    }
+
+    /// Saves a proposal of „Ermitteln“ the user accepted. `replaces` is the symbol the user saw
+    /// when accepting it: another one typed meanwhile (on another device) stays.
+    pub fn set_found_security_symbol(
+        &self,
+        isin: String,
+        hit: SecuritySymbolHit,
+        replaces: String,
+    ) -> CoreResult<()> {
+        let isin = valid_isin(&isin)?;
+        let odd = hit.symbol.is_empty() || !symbol_ok(&hit.symbol) || !symbol_ok(&hit.exchange);
+        if odd || !self.store_security_symbol(&isin, &hit, "auto", Some(&replaces))? {
+            return Err(CoreError::invalid(tr(
+                "Das Tickersymbol wurde inzwischen geändert. Bitte den Dialog neu öffnen.",
+            )));
+        }
         Ok(())
     }
 }
@@ -206,5 +270,36 @@ mod tests {
         stamp(&b, i64::MAX - 10);
         a.merge_peer_snapshot(b.file_path()).unwrap();
         assert_eq!(symbol(&a).as_deref(), Some("IWDA.AS"));
+    }
+
+    #[test]
+    fn a_found_symbol_replaces_a_typed_one_only_when_the_user_saw_it() {
+        let dir = TempDir::new("symbols-found");
+        let v = open(&dir, "a.db");
+        let hit = SecuritySymbolHit {
+            symbol: "EUNL.DE".into(),
+            exchange: "GER".into(),
+            currency: "EUR".into(),
+        };
+        v.set_security_symbol(ISIN.into(), "MINE".into()).unwrap();
+        // the dialog showed an empty field: the symbol typed meanwhile stays
+        assert!(
+            v.set_found_security_symbol(ISIN.into(), hit.clone(), "".into())
+                .is_err()
+        );
+        assert_eq!(symbol(&v).as_deref(), Some("MINE"));
+        v.set_found_security_symbol(ISIN.into(), hit.clone(), "MINE".into())
+            .unwrap();
+        assert_eq!(symbol(&v).as_deref(), Some("EUNL.DE"));
+        // a found symbol is no typed one: the next lookup may replace it
+        v.set_found_security_symbol(ISIN.into(), hit.clone(), "".into())
+            .unwrap();
+        // removed meanwhile: a proposal made for the old symbol does not bring one back
+        v.set_security_symbol(ISIN.into(), "".into()).unwrap();
+        assert!(
+            v.set_found_security_symbol(ISIN.into(), hit, "MINE".into())
+                .is_err()
+        );
+        assert_eq!(symbol(&v), None);
     }
 }

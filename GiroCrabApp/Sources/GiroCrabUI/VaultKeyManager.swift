@@ -315,16 +315,28 @@ public final class VaultKeyManager: @unchecked Sendable {
         }
     }
 
-    /// Clipboard helper for manual key transfer; cleared after 60 s.
-    @MainActor public static func copyToPasteboard(_ text: String) {
-        #if os(macOS)
-        let pb = NSPasteboard.general
-        pb.clearContents()
+    #if os(macOS)
+    /// Puts a secret other programs need as text (access key, MCP entry, backup
+    /// password) on `pasteboard`: marked for clipboard managers (nspasteboard.org), so
+    /// their history does not keep it, and, as on iOS, not offered to other devices.
+    /// Cleared after 60 s.
+    @MainActor public static func copySecretToPasteboard(_ text: String, pasteboard pb: NSPasteboard) {
+        pb.prepareForNewContents(with: .currentHostOnly)
         pb.setString(text, forType: .string)
+        for marker in ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"] {
+            pb.setData(Data(), forType: NSPasteboard.PasteboardType(marker))
+        }
         let count = pb.changeCount
         DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
-            if NSPasteboard.general.changeCount == count { NSPasteboard.general.clearContents() }
+            if pb.changeCount == count { pb.clearContents() }
         }
+    }
+    #endif
+
+    /// Clipboard helper for secrets; cleared after 60 s.
+    @MainActor public static func copyToPasteboard(_ text: String) {
+        #if os(macOS)
+        copySecretToPasteboard(text, pasteboard: .general)
         #else
         UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: text]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true])
         #endif

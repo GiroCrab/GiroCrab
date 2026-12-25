@@ -2,8 +2,14 @@ package de.girocrab.app.security
 
 import de.girocrab.app.model.BookingCategorySuggestion
 import de.girocrab.app.model.BookingsPaging
+import de.girocrab.app.model.DocumentFilter
+import de.girocrab.app.model.DocumentInfo
 import de.girocrab.app.model.CategorySuggestionBasis
 import de.girocrab.app.model.FlowTotals
+import de.girocrab.app.model.MerchantHistory
+import de.girocrab.app.model.MerchantTally
+import de.girocrab.app.model.RecurrenceInterval
+import de.girocrab.app.model.MandateScheme
 import de.girocrab.app.model.CategoryRole
 import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.ConnectionStatus
@@ -17,6 +23,10 @@ import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.time.LocalDate
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 import uniffi.girocrab_core.Account as CoreAccount
 import uniffi.girocrab_core.AccountKind as CoreAccountKind
 import uniffi.girocrab_core.AssetItem as CoreAssetItem
@@ -43,6 +53,7 @@ import uniffi.girocrab_core.BookingKpiShare as CoreBookingKpiShare
 import uniffi.girocrab_core.PeriodCashflow as CorePeriodCashflow
 import uniffi.girocrab_core.SelectionFlow as CoreSelectionFlow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
+import uniffi.girocrab_core.RecurrenceInterval as CoreRecurrenceInterval
 import uniffi.girocrab_core.Holding as CoreHolding
 import uniffi.girocrab_core.Rule as CoreRule
 import uniffi.girocrab_core.RuleSkips as CoreRuleSkips
@@ -61,12 +72,26 @@ import uniffi.girocrab_core.ChallengeKind as CoreChallengeKind
 import uniffi.girocrab_core.PayeeCheck as CorePayeeCheck
 import uniffi.girocrab_core.PayeeMatch as CorePayeeMatch
 import uniffi.girocrab_core.SepaTransferRequest as CoreTransferRequest
+import uniffi.girocrab_core.StandingOrderAction as CoreStandingOrderAction
+import uniffi.girocrab_core.StandingOrderRequest as CoreStandingOrderRequest
+import uniffi.girocrab_core.TransferTemplate as CoreTransferTemplate
+import uniffi.girocrab_core.BatchPaymentInput as CoreBatchPaymentInput
+import uniffi.girocrab_core.BatchTransferRequest as CoreBatchTransferRequest
+import uniffi.girocrab_core.CollectionItem as CoreCollectionItem
+import uniffi.girocrab_core.DebitFile as CoreDebitFile
+import uniffi.girocrab_core.DirectDebitRequest as CoreDirectDebitRequest
+import uniffi.girocrab_core.MandateScheme as CoreMandateScheme
 import uniffi.girocrab_core.TransferOutcome as CoreTransferOutcome
 import uniffi.girocrab_core.TransferSession as CoreTransferSession
 import uniffi.girocrab_core.TransferStep as CoreTransferStep
 import uniffi.girocrab_core.SyncSession as CoreSyncSession
 import uniffi.girocrab_core.SyncStep as CoreSyncStep
 import uniffi.girocrab_core.SyncSummary as CoreSyncSummary
+import uniffi.girocrab_core.MerchantHistory as CoreMerchantHistory
+import uniffi.girocrab_core.MerchantStats as CoreMerchantStats
+import uniffi.girocrab_core.MergeStats as CoreMergeStatsRecord
+import uniffi.girocrab_core.DocumentInfo as CoreDocumentInfo
+import uniffi.girocrab_core.DocumentFilter as CoreDocumentFilter
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -102,12 +127,89 @@ data class CoreRecurringSeries(
     val nextDue: String,
     val occurrences: Long,
     val source: String,
+    /** `base_key`: matches `Booking.recurrenceKey` (4.5, mark recurring). */
+    val baseKey: String = "",
+    /** True when several contracts of one payee are told apart by amount. */
+    val amountSpecific: Boolean = false,
+    /** Only for `CUSTOM`: MM-DD days, e.g. `["03-15", "08-15"]`. */
+    val customDates: List<String> = emptyList(),
+    /** Latest booking of the series; carries a manual interval change. */
+    val lastBookingId: Long = 0L,
 )
 
 /** Ein Kern-Tag-Total (#3148): Nettosumme, nicht Kotlin-Einnahme/Ausgabe. */
 data class CoreTagTotal(val tagId: Long?, val count: Int, val netCents: Long)
 
+/** Eine Beispielbuchung aus der Datei-Import-Vorschau. */
+data class CoreFileImportSample(
+    val bookingDate: String,
+    val amountCents: Long,
+    val currency: String,
+    val counterparty: String,
+    val purpose: String,
+    val merchantName: String,
+)
+
+/** Trockenlauf-Vorschau für den Buchungsimport aus Datei (CSV/XML/CAMT/MT940). */
+data class CoreFileImportPreview(
+    val totalRows: Int,
+    val newBookings: Int,
+    val duplicatesSkippedOrEnriched: Int,
+    val notesCount: Int,
+    val dateRangeStart: String?,
+    val dateRangeEnd: String?,
+    val detectedCategories: List<String>,
+    val sampleBookings: List<CoreFileImportSample>,
+    val suggestedAccountName: String,
+    val suggestedAccountId: Long?,
+)
+
+/** Ergebnis eines Buchungsimports aus Datei. */
+data class CoreFileImportResult(
+    val accountId: Long,
+    val accountCreated: Boolean,
+    val totalRows: Int,
+    val imported: Int,
+    val duplicates: Int,
+    val enriched: Int,
+    val notesImported: Int,
+    val categoriesCreated: Int,
+    val balanceCents: Long,
+)
+
+/** Was ein Zusammenführen eines anderen Tresors ergänzt oder aktualisiert hat (`MergeStats`). */
+data class CoreMergeStats(
+    val accountsAdded: Int = 0,
+    val categoriesAdded: Int = 0,
+    val rulesAdded: Int = 0,
+    val bookingsAdded: Int = 0,
+    val bookingsUpdated: Int = 0,
+    val groupsUpdated: Int = 0,
+    val documentsUpdated: Int = 0,
+    val changes: Long = 0,
+)
+/**
+ * A named vault in the app-private vault directory, as `vault_manager` reports it.
+ * Paths are plain strings: the core maps its `PathBuf` to a `VaultInfo.path` before crossing FFI.
+ */
+data class ManagedVault(val id: String, val name: String, val path: String)
+
 interface OwnVault : AutoCloseable {
+    /**
+     * Path of the vault file this handle was opened from. Used to keep the open vault from being
+     * deleted through the vault list; fakes without a file report `null`.
+     */
+    val openVaultPath: String? get() = null
+
+    /** Named vaults in this vault's directory (`list_vaults`). Throws when the core cannot list them. */
+    fun listVaults(): List<ManagedVault>
+
+    /** Creates a new named vault in this vault's directory (`create_vault`); the core validates the name. */
+    fun createVault(name: String): ManagedVault
+
+    /** Deletes a named vault in this vault's directory (`delete_vault`). */
+    fun deleteVault(id: String)
+
     /**
      * Kategorie für eine Splitbuchung setzen und die Teile in einem Schritt entfernen (#1662,
      * #3148): der Kern prüft die Kategorie und stellt Kreditverknüpfungen wieder her.
@@ -137,6 +239,38 @@ interface OwnVault : AutoCloseable {
     /** Replaces this vault's contents with a backup (`Vault::restore_backup`). */
     fun restoreBackup(backupPath: String, password: String)
 
+    /**
+     * Merges another device's sync snapshot that uses this vault's own key
+     * (`Vault::merge_peer_snapshot`). Returns what was added or updated.
+     */
+    fun mergePeerSnapshot(otherPath: String): CoreMergeStats =
+        throw UnsupportedOperationException("mergePeerSnapshot läuft hier nicht über den Kern")
+
+    /**
+     * Merges another vault file that may use a different key (`Vault::merge_other_vault`).
+     * [key] is the other vault's raw 32-byte master key.
+     */
+    fun mergeOtherVault(otherPath: String, key: ByteArray): CoreMergeStats =
+        throw UnsupportedOperationException("mergeOtherVault läuft hier nicht über den Kern")
+
+    /** Trockenlauf für den Buchungsimport aus Datei (CSV/XML/CAMT/MT940). */
+    fun previewFileImport(
+        data: ByteArray,
+        fileName: String,
+        targetAccountId: Long?,
+    ): CoreFileImportPreview =
+        throw UnsupportedOperationException("previewFileImport läuft hier nicht über den Kern")
+
+    /** Importiert Buchungen aus Datei (CSV/XML/CAMT/MT940). */
+    fun importFileData(
+        data: ByteArray,
+        fileName: String,
+        targetAccountId: Long?,
+        preserveCategories: Boolean,
+        preserveNotes: Boolean,
+    ): CoreFileImportResult =
+        throw UnsupportedOperationException("importFileData läuft hier nicht über den Kern")
+
     /** Markiert eine Serie dauerhaft als nicht wiederkehrend (`ignore_recurring`). */
     fun ignoreRecurring(seriesKey: String): Unit =
         throw UnsupportedOperationException("ignoreRecurring läuft hier nicht über den Kern")
@@ -144,6 +278,27 @@ interface OwnVault : AutoCloseable {
     /** Gibt eine manuell markierte Serie an die automatische Erkennung zurück (`reset_recurring`). */
     fun resetRecurring(seriesKey: String): Unit =
         throw UnsupportedOperationException("resetRecurring läuft hier nicht über den Kern")
+
+    /**
+     * Markiert die Serie einer Buchung als wiederkehrend (`mark_booking_recurring`) — die bestehende
+     * Serie wird auf den gewählten Turnus umgestellt, `Custom` braucht MM-DD-Daten.
+     */
+    fun markBookingRecurring(
+        bookingId: Long,
+        interval: RecurrenceInterval,
+        customDates: List<String> = emptyList(),
+    ): Unit = throw UnsupportedOperationException("markBookingRecurring läuft hier nicht über den Kern")
+
+    /**
+     * Markiert genau die Serie [seriesKey] (z. B. eine betragsgebundene Unter-Serie
+     * `basis#median`) als wiederkehrend — anders als [markBookingRecurring] gilt die
+     * Entscheidung nicht für alle Verträge derselben Gegenpartei.
+     */
+    fun markSeriesRecurring(
+        seriesKey: String,
+        interval: RecurrenceInterval,
+        customDates: List<String> = emptyList(),
+    ): Unit = throw UnsupportedOperationException("markSeriesRecurring läuft hier nicht über den Kern")
 
     /**
      * Tag-Summen aus dem Kern (`tag_totals`), mit Splitteilen und Erstattungsrollen.
@@ -156,14 +311,123 @@ interface OwnVault : AutoCloseable {
     fun listRecurring(accountIds: List<Long>): List<CoreRecurringSeries> =
         throw UnsupportedOperationException("listRecurring läuft hier nicht über den Kern")
 
-    /** Einstellungen › Händler: master switch, bundled merchants and own merchants. */
+    /**
+     * Einstellungen › Händler: master switch, bundled merchants and own merchants. */
     fun merchantRecognition(): CoreMerchantRecognition {
         throw UnsupportedOperationException("merchantRecognition läuft hier nicht über den Kern")
     }
 
-    fun setMerchantRecognitionEnabled(enabled: Boolean): Unit {
+    // ---- Händler-Historie (Block 4.8a) ----
+    //
+    // Lesen ist harmlos: ein Fake ohne Kern liefert eine leere Historie. Der echte Handle wirft,
+    // wenn der Kern nicht antworten kann — eine stille Null wäre von „keine Buchungen" nicht zu
+    // unterscheiden.
+
+    /**
+     * Händler-Historie einer Buchung (`Vault::merchant_history`): alle Konten und das eigene Konto
+     * der Buchung in einem Kernlauf (#591). [merchantKey] ist `booking.merchant.key`, [accountId]
+     * die Kern-Konto-Id (`i64`).
+     */
+    fun merchantHistory(merchantKey: String, accountId: Long): MerchantHistory = MerchantHistory()
+
+    /**
+     * 4.8b: Setzt (`domain`) oder entfernt (`null`) die manuelle Logo-Domain eines Händlers
+     * (`Vault::set_merchant_domain`). Gibt die gespeicherte, normalisierte Domain zurück oder
+     * `null`, wenn die Zuordnung entfernt wurde. Der echte Handle wirft, wenn der Kern nicht
+     * antworten kann; ein Fake ohne Kern wirft ebenfalls, statt einen Erfolg vorzutäuschen.
+     */
+    fun setMerchantDomain(merchantKey: String, domain: String?): String? =
+        throw UnsupportedOperationException("setMerchantDomain läuft hier nicht über den Kern")
+
+    /**
+     * 4.8b: Zwischengespeichertes oder online geladenes Favicon einer Domain (`Vault::fetch_logo`,
+     * Tier 2). `null` bedeutet: Online-Logos sind aus, es gibt keins oder ein früherer Fehlschlag
+     * ist noch frisch — kein Fehler. Der echte Handle wirft nur, wenn der Kern selbst nicht lesen
+     * kann; eine leere Domain beantwortet der Kern ebenfalls mit `null`.
+     */
+    suspend fun fetchLogo(domain: String): ByteArray? = null
+
+
+    // ---- Dokumente lesen (Block 4.1a) ----
+    //
+    // Lesen ist harmlos: ein Fake ohne Kern liefert leere Listen, 0 und leere Bytes. Die beiden
+    // Schreibpfade der Gelesen-Markierung werfen, weil ein stiller No-op den Zustand nur so
+    // aussehen ließe, als hätte der Kern geschrieben.
+
+    /** Dokumentliste (`Vault::list_all_documents`) mit dem Filter des Kerns. */
+    fun listAllDocuments(filter: DocumentFilter): List<DocumentInfo> = emptyList()
+
+    /** Die Datei eines gespeicherten Dokuments (`Vault::get_document_bytes`); Link-Belege haben keine. */
+    fun getDocumentBytes(docId: Long): ByteArray = ByteArray(0)
+
+    /** Markiert Dokumente gelesen/ungelesen (`Vault::mark_documents_seen`), liefert die Zahl der Änderungen. */
+    fun markDocumentsSeen(docIds: List<Long>, seen: Boolean): Int =
+        throw UnsupportedOperationException("markDocumentsSeen läuft hier nicht über den Kern")
+
+    /** Markiert alle ungelesenen Dokumente gelesen (`Vault::mark_all_documents_seen`). */
+    fun markAllDocumentsSeen(accountId: Long?): Int =
+        throw UnsupportedOperationException("markAllDocumentsSeen läuft hier nicht über den Kern")
+
+    /** Zahl der ungelesenen Dokumente für das Abzeichen (`Vault::unseen_document_count`). */
+    fun unseenDocumentCount(): Int = 0
+
+    /** Konten, die mindestens ein Dokument tragen (`Vault::document_account_ids`). */
+    fun documentAccountIds(): List<Long> = emptyList()
+
+    /** Konten, die der Verbindungsfilter zählt (`Vault::document_connection_account_ids`). */
+    fun documentConnectionAccountIds(connectionId: Long): List<Long> = emptyList()
+
+    // ---- Dokumente zuordnen und ablegen (Block 4.1b) ----
+    //
+    // Alles hier schreibt in den Tresor. Ein Fake ohne Kern wirft, statt einen stillen
+    // Erfolg vorzutäuschen — die Oberfläche zeigt sonst eine Änderung, die es nie gab.
+
+    /** Hängt einen Beleg an eine Buchung (`Vault::attach_document_to_booking`) und liefert die Id. */
+    fun attachDocumentToBooking(bookingId: Long, fileName: String, bytes: ByteArray): Long =
+        throw UnsupportedOperationException("attachDocumentToBooking läuft hier nicht über den Kern")
+
+    /**
+     * Legt ein Dokument ohne Buchung an einem Konto ab (`Vault::attach_document_to_account`)
+     * und liefert seine Id. [title] ist der angezeigte Titel, [docType] die Dokumentart.
+     */
+    fun attachDocumentToAccount(
+        accountId: Long,
+        title: String,
+        fileName: String,
+        bytes: ByteArray,
+        docType: String,
+    ): Long = throw UnsupportedOperationException(
+        "attachDocumentToAccount läuft hier nicht über den Kern",
+    )
+
+    /** Verknüpft ein Dokument mit einer Buchung oder hebt die Zuordnung auf (`Vault::link_document`). */
+    fun linkDocument(docId: Long, bookingId: Long?): Unit =
+        throw UnsupportedOperationException("linkDocument läuft hier nicht über den Kern")
+
+    /** Ordnet ein Dokument einem Konto zu; `null` = ohne Konto (`Vault::set_document_account`). */
+    fun setDocumentAccount(docId: Long, accountId: Long?): Unit =
+        throw UnsupportedOperationException("setDocumentAccount läuft hier nicht über den Kern")
+
+    /** Löscht ein gespeichertes Dokument (`Vault::delete_document`). */
+    fun deleteDocument(docId: Long): Unit =
+        throw UnsupportedOperationException("deleteDocument läuft hier nicht über den Kern")
+
+    /**
+     * Ordnet eine Datei automatisch einer Buchung zu, wahlweise nur innerhalb eines Kontos
+     * (`Vault::auto_match_document_for_account`). Liefert die kernbeschriebene Zusammenfassung
+     * oder `null`, wenn kein Umsatz passt — die Datei bleibt dann in „Belege & Postbox“.
+     */
+    fun autoMatchDocumentForAccount(
+        fileName: String,
+        bytes: ByteArray,
+        textHint: String?,
+        accountId: Long?,
+    ): String? = throw UnsupportedOperationException(
+        "autoMatchDocumentForAccount läuft hier nicht über den Kern",
+    )
+
+    fun setMerchantRecognitionEnabled(enabled: Boolean): Unit =
         throw UnsupportedOperationException("setMerchantRecognitionEnabled läuft hier nicht über den Kern")
-    }
 
     fun setBuiltinMerchantEnabled(key: String, enabled: Boolean): Unit {
         throw UnsupportedOperationException("setBuiltinMerchantEnabled läuft hier nicht über den Kern")
@@ -498,6 +762,70 @@ interface OwnVault : AutoCloseable {
     fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun
 
     /**
+     * Saved transfer templates (`Vault::list_transfer_templates`). A fake without a core answers
+     * empty so opening the form never fails; the real handle throws when the core cannot answer.
+     */
+    fun listTransferTemplates(): List<TransferTemplate> = emptyList()
+
+    /** Inserts (`id == 0`) or updates a template and returns its id (`Vault::save_transfer_template`). */
+    fun saveTransferTemplate(template: TransferTemplate): Long =
+        throw UnsupportedOperationException("saveTransferTemplate läuft hier nicht über den Kern")
+
+    /** Deletes a template (`Vault::delete_transfer_template`). */
+    fun deleteTransferTemplate(id: Long): Unit =
+        throw UnsupportedOperationException("deleteTransferTemplate läuft hier nicht über den Kern")
+
+    /**
+     * Starts a standing order (`Vault::begin_standing_order`); [TransferRun] is the same TAN state
+     * machine a transfer uses. `secret` and `demo` follow [beginTransfer]; the core validates the
+     * request and FinTS-only limitation itself.
+     */
+    fun beginStandingOrder(request: StandingOrderRequest, secret: String, demo: Boolean): TransferRun =
+        throw UnsupportedOperationException("beginStandingOrder läuft hier nicht über den Kern")
+
+    /**
+     * Starts a batch transfer (`Vault::begin_batch_transfer`); the returned session follows the
+     * same TAN rail as [beginTransfer]. The core validates every payment and names the first
+     * faulty row by its position (1-based). Same `secret`/`demo` rule as [beginTransfer].
+     */
+    fun beginBatchTransfer(request: BatchTransferRequest, secret: String, demo: Boolean): TransferRun =
+        throw UnsupportedOperationException("beginBatchTransfer läuft hier nicht über den Kern")
+
+    /**
+     * Builds the `pain.008` files for a collection run (`Vault::build_collection_files`).
+     * The creditor ID of the account must be set in the vault.
+     */
+    fun buildCollectionFiles(
+        accountId: Long,
+        items: List<CollectionItem>,
+        collectionDate: String,
+    ): List<DebitFile> =
+        throw UnsupportedOperationException("buildCollectionFiles läuft hier nicht über den Kern")
+
+    /**
+     * Hands one built collection file to the bank (`Vault::begin_direct_debit`); the returned
+     * session follows the shared TAN rail. The core checks that the mandates still form the
+     * group the file was built from and that B2B was confirmed.
+     */
+    fun beginDirectDebit(request: DirectDebitRequest, secret: String, demo: Boolean): TransferRun =
+        throw UnsupportedOperationException("beginDirectDebit läuft hier nicht über den Kern")
+
+    /** The creditor ID stored for a collection account (`Vault::creditor_id`), empty when none is set. */
+    fun creditorId(accountId: Long): String =
+        throw UnsupportedOperationException("creditorId läuft hier nicht über den Kern")
+
+    /** Saves the creditor ID of an account (`Vault::set_creditor_id`); empty removes it. */
+    fun setCreditorId(accountId: Long, creditorId: String): Unit =
+        throw UnsupportedOperationException("setCreditorId läuft hier nicht über den Kern")
+
+    /**
+     * Marks mandates as collected outside the app's submission path
+     * (`Vault::mark_collected`), so their next collection is a follow-up (`RCUR`).
+     */
+    fun markCollected(mandateIds: List<Long>, dueDate: String): Unit =
+        throw UnsupportedOperationException("markCollected läuft hier nicht über den Kern")
+
+    /**
      * Starts the bank fetch for one connection (`Vault::begin_sync`); [SyncRun] is the state machine
      * that follows. `secret` is the banking PIN — an empty string means the PIN stored in the vault —
      * and the core simulates the bank for a connection whose login is the magic `demo`, so the whole
@@ -674,7 +1002,7 @@ class NativeVaultOpener {
             }
         }
         val handle = invoke(resolved.openMethod, resolved.receiver, path, key) ?: return null
-        return Handle(handle)
+        return Handle(handle, path)
     }
 
     /** Path the app keeps its own vault at; `vaults/` is runtime data, never in the repository. */
@@ -725,7 +1053,67 @@ class NativeVaultOpener {
     private fun findOpen(target: Class<*>): Method? =
         runCatching { target.getMethod("open", String::class.java, ByteArray::class.java) }.getOrNull()
 
-    private class Handle(private val vault: Any) : OwnVault {
+    private class Handle(private val vault: Any, private val vaultPath: String) : OwnVault {
+        override val openVaultPath: String get() = vaultPath
+
+        private val stateLock = Any()
+        @Volatile private var closed = false
+
+        /** Directory-based FFI calls must never run on a handle that was already closed. */
+        private inline fun <T> withOpenHandle(what: String, block: () -> T): T =
+            synchronized(stateLock) {
+                check(!closed) { "Tresor-Handle ist geschlossen ($what)." }
+                block()
+            }
+
+        private fun vaultDirectory(): String =
+            File(vaultPath).absoluteFile.parentFile?.path
+                ?: throw IllegalStateException("Tresorordner nicht bestimmbar: $vaultPath")
+
+        override fun listVaults(): List<ManagedVault> = withOpenHandle("listVaults") {
+            try {
+                uniffi.girocrab_core.listVaults(vaultDirectory()).map { info ->
+                    ManagedVault(id = info.id, name = info.name, path = info.path)
+                }
+            } catch (e: Throwable) {
+                throw IllegalStateException(
+                    "Tresore nicht lesbar (${e.javaClass.simpleName}: ${e.message})",
+                    e,
+                )
+            }
+        }
+
+        override fun createVault(name: String): ManagedVault = withOpenHandle("createVault") {
+            try {
+                val info = uniffi.girocrab_core.createVault(vaultDirectory(), name)
+                ManagedVault(id = info.id, name = info.name, path = info.path)
+            } catch (e: Throwable) {
+                throw IllegalStateException(
+                    "Tresor nicht angelegt (${e.javaClass.simpleName}: ${e.message})",
+                    e,
+                )
+            }
+        }
+
+        override fun deleteVault(id: String) = withOpenHandle("deleteVault") {
+            val dir = vaultDirectory()
+            val target = File(dir, "$id.girocrab")
+            val active = File(vaultPath)
+            // Fail closed: if either path cannot be resolved, treat it as the open vault and
+            // refuse the deletion instead of letting the core remove the active file.
+            if (runCatching { target.canonicalFile == active.canonicalFile }.getOrElse { true }) {
+                throw IllegalStateException("Der geöffnete Tresor kann nicht gelöscht werden.")
+            }
+            try {
+                uniffi.girocrab_core.deleteVault(dir, id)
+            } catch (e: Throwable) {
+                throw IllegalStateException(
+                    "Tresor nicht gelöscht (${e.javaClass.simpleName}: ${e.message})",
+                    e,
+                )
+            }
+        }
+
         override val accountCount: Int
             get() {
                 val raw = callNoArgs("accountCount") as? Number
@@ -771,6 +1159,27 @@ class NativeVaultOpener {
 
         override fun restoreBackup(backupPath: String, password: String) {
             callWith("restoreBackup", backupPath, password)
+        }
+
+        override fun mergePeerSnapshot(otherPath: String): CoreMergeStats =
+            mergeStats(callWith("mergePeerSnapshot", otherPath))
+
+        override fun mergeOtherVault(otherPath: String, key: ByteArray): CoreMergeStats =
+            mergeStats(callWith("mergeOtherVault", otherPath, key))
+
+        private fun mergeStats(raw: Any?): CoreMergeStats {
+            val record = raw as? CoreMergeStatsRecord
+                ?: throw IllegalStateException("merge did not return stats")
+            return CoreMergeStats(
+                accountsAdded = record.accountsAdded.toInt(),
+                categoriesAdded = record.categoriesAdded.toInt(),
+                rulesAdded = record.rulesAdded.toInt(),
+                bookingsAdded = record.bookingsAdded.toInt(),
+                bookingsUpdated = record.bookingsUpdated.toInt(),
+                groupsUpdated = record.groupsUpdated.toInt(),
+                documentsUpdated = record.documentsUpdated.toInt(),
+                changes = record.changes.toLong(),
+            )
         }
 
         override fun setSetting(key: String, value: String) {
@@ -948,8 +1357,12 @@ class NativeVaultOpener {
          * otherwise a leaked handle looks exactly like a clean one.
          */
         override fun close() {
-            val close = runCatching { vault.javaClass.getMethod("close") }.getOrNull()
-            invoke(close ?: vault.javaClass.getMethod("destroy"), vault)
+            synchronized(stateLock) {
+                if (closed) return
+                closed = true
+                val close = runCatching { vault.javaClass.getMethod("close") }.getOrNull()
+                invoke(close ?: vault.javaClass.getMethod("destroy"), vault)
+            }
         }
 
         /** `Vault::checkpoint` — a busy checkpoint comes back as a `CoreError` and is rethrown. */
@@ -1271,6 +1684,96 @@ class NativeVaultOpener {
             callWith("resetRecurring", seriesKey)
         }
 
+        override fun markBookingRecurring(
+            bookingId: Long,
+            interval: RecurrenceInterval,
+            customDates: List<String>,
+        ) {
+            callWith("markBookingRecurring", bookingId, coreRecurrenceInterval(interval), customDates)
+        }
+
+        override fun markSeriesRecurring(
+            seriesKey: String,
+            interval: RecurrenceInterval,
+            customDates: List<String>,
+        ) {
+            callWith("markSeriesRecurring", seriesKey, coreRecurrenceInterval(interval), customDates)
+        }
+
+        /**
+         * Der Kern nimmt sein UniFFI-Enum, nicht den App-Namen: Reflection muss den
+         * typisierten Enum-Wert übergeben, kein String.
+         */
+        private fun coreRecurrenceInterval(interval: RecurrenceInterval): CoreRecurrenceInterval =
+            when (interval) {
+                RecurrenceInterval.Monthly -> CoreRecurrenceInterval.MONTHLY
+                RecurrenceInterval.Quarterly -> CoreRecurrenceInterval.QUARTERLY
+                RecurrenceInterval.HalfYearly -> CoreRecurrenceInterval.HALF_YEARLY
+                RecurrenceInterval.Yearly -> CoreRecurrenceInterval.YEARLY
+                RecurrenceInterval.Custom -> CoreRecurrenceInterval.CUSTOM
+            }
+
+        override fun previewFileImport(
+            data: ByteArray,
+            fileName: String,
+            targetAccountId: Long?,
+        ): CoreFileImportPreview {
+            val raw = callWith("previewMoneymoneyImport", data, fileName, targetAccountId)
+            val p = raw as? uniffi.girocrab_core.MoneyMoneyImportPreview
+                ?: throw IllegalStateException("previewMoneymoneyImport lieferte keine Vorschau")
+            return CoreFileImportPreview(
+                totalRows = p.totalRows.toInt(),
+                newBookings = p.newBookings.toInt(),
+                duplicatesSkippedOrEnriched = p.duplicatesSkippedOrEnriched.toInt(),
+                notesCount = p.notesCount.toInt(),
+                dateRangeStart = p.dateRangeStart,
+                dateRangeEnd = p.dateRangeEnd,
+                detectedCategories = p.detectedCategories,
+                sampleBookings = p.sampleBookings.map { b ->
+                    CoreFileImportSample(
+                        bookingDate = b.bookingDate,
+                        amountCents = b.amountCents,
+                        currency = b.currency.ifBlank { "EUR" },
+                        counterparty = b.counterparty,
+                        purpose = b.purpose,
+                        merchantName = b.merchantName,
+                    )
+                },
+                suggestedAccountName = p.suggestedAccountName,
+                suggestedAccountId = p.suggestedAccountId,
+            )
+        }
+
+        override fun importFileData(
+            data: ByteArray,
+            fileName: String,
+            targetAccountId: Long?,
+            preserveCategories: Boolean,
+            preserveNotes: Boolean,
+        ): CoreFileImportResult {
+            val raw = callWith(
+                "importMoneymoneyData",
+                data,
+                fileName,
+                targetAccountId,
+                preserveCategories,
+                preserveNotes,
+            )
+            val r = raw as? uniffi.girocrab_core.MoneyMoneyImportResult
+                ?: throw IllegalStateException("importMoneymoneyData lieferte kein Ergebnis")
+            return CoreFileImportResult(
+                accountId = r.accountId,
+                accountCreated = r.accountCreated,
+                totalRows = r.totalRows.toInt(),
+                imported = r.imported.toInt(),
+                duplicates = r.duplicates.toInt(),
+                enriched = r.enriched.toInt(),
+                notesImported = r.notesImported.toInt(),
+                categoriesCreated = r.categoriesCreated.toInt(),
+                balanceCents = r.balanceCents,
+            )
+        }
+
         override fun tagTotals(from: String?, to: String?, accountIds: List<Long>): List<CoreTagTotal> {
             // Der Kern setzt `limit`/`offset`/`tag_ids` in tag_totals selbst zurück; die
             // übrigen Felder sind der echte Filter (Zeitraum, Konten, Richtung, Scope).
@@ -1320,6 +1823,10 @@ class NativeVaultOpener {
                     nextDue = r.nextDue,
                     occurrences = r.occurrences.toLong(),
                     source = r.source.name,
+                    baseKey = r.baseKey,
+                    amountSpecific = r.amountSpecific,
+                    customDates = r.customDates,
+                    lastBookingId = r.lastBookingId,
                 )
             }
         }
@@ -1352,6 +1859,146 @@ class NativeVaultOpener {
         override fun setBuiltinMerchantEnabled(key: String, enabled: Boolean) {
             callWith("setBuiltinMerchantEnabled", key, enabled)
         }
+
+        override fun merchantHistory(merchantKey: String, accountId: Long): MerchantHistory {
+            val raw = callWith("merchantHistory", merchantKey, accountId) as? CoreMerchantHistory
+                ?: throw IllegalStateException("merchantHistory lieferte keine Historie")
+            fun tally(stats: CoreMerchantStats) = MerchantTally(
+                key = stats.key,
+                name = stats.name,
+                // `count` ist im Kern ein `u32` → auf der JVM eine `UInt`.
+                count = stats.count.toInt(),
+                totalCents = stats.totalCents,
+                averageCents = stats.averageCents,
+                firstDate = stats.firstDate,
+                lastDate = stats.lastDate,
+            )
+            return MerchantHistory(all = tally(raw.all), account = tally(raw.account))
+        }
+
+        override fun setMerchantDomain(merchantKey: String, domain: String?): String? =
+            callWith("setMerchantDomain", merchantKey, domain) as? String
+
+        override suspend fun fetchLogo(domain: String): ByteArray? =
+            callSuspendWith("fetchLogo", domain) as? ByteArray
+
+        override fun listAllDocuments(filter: DocumentFilter): List<DocumentInfo> {
+            val coreFilter = CoreDocumentFilter(
+                accountId = filter.accountId,
+                docType = filter.docType,
+                search = filter.search,
+                unlinkedOnly = filter.unlinkedOnly,
+                connectionId = filter.connectionId,
+            )
+            val raw = callWith("listAllDocuments", coreFilter) as? List<*>
+                ?: throw IllegalStateException("listAllDocuments did not return a list")
+            return raw.map { row ->
+                val doc = row as? CoreDocumentInfo
+                    ?: throw IllegalStateException("listAllDocuments returned a non-document")
+                DocumentInfo(
+                    id = doc.id,
+                    bookingId = doc.bookingId,
+                    accountId = doc.accountId,
+                    title = doc.title,
+                    docType = doc.docType,
+                    mimeType = doc.mimeType,
+                    fileName = doc.fileName,
+                    sizeBytes = doc.sizeBytes.toLong(),
+                    sourceUrl = doc.sourceUrl,
+                    linkUrl = doc.linkUrl,
+                    docDate = doc.docDate,
+                    createdAt = doc.createdAt,
+                    bookingLabel = doc.bookingLabel,
+                    accountName = doc.accountName,
+                    seen = doc.seen,
+                )
+            }
+        }
+
+        override fun getDocumentBytes(docId: Long): ByteArray =
+            callWith("getDocumentBytes", docId) as? ByteArray
+                ?: throw IllegalStateException("getDocumentBytes did not return bytes")
+
+        override fun markDocumentsSeen(docIds: List<Long>, seen: Boolean): Int =
+            count(callWith("markDocumentsSeen", docIds, seen), "markDocumentsSeen")
+
+        override fun markAllDocumentsSeen(accountId: Long?): Int =
+            count(callWith("markAllDocumentsSeen", accountId), "markAllDocumentsSeen")
+
+        override fun unseenDocumentCount(): Int =
+            count(callNoArgs("unseenDocumentCount"), "unseenDocumentCount")
+
+        override fun documentAccountIds(): List<Long> =
+            (callNoArgs("documentAccountIds") as? List<*>)
+                ?.map { raw ->
+                    (raw as? Number)?.toLong()
+                        ?: throw IllegalStateException("documentAccountIds returned a non-number")
+                }
+                ?: throw IllegalStateException("documentAccountIds did not return a list")
+
+        override fun documentConnectionAccountIds(connectionId: Long): List<Long> =
+            (callWith("documentConnectionAccountIds", connectionId) as? List<*>)
+                ?.map { raw ->
+                    (raw as? Number)?.toLong()
+                        ?: throw IllegalStateException(
+                            "documentConnectionAccountIds returned a non-number",
+                        )
+                }
+                ?: throw IllegalStateException("documentConnectionAccountIds did not return a list")
+
+        override fun attachDocumentToBooking(
+            bookingId: Long,
+            fileName: String,
+            bytes: ByteArray,
+        ): Long {
+            val raw = callWith("attachDocumentToBooking", bookingId, fileName, bytes)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("attachDocumentToBooking did not return an id")
+        }
+
+        override fun attachDocumentToAccount(
+            accountId: Long,
+            title: String,
+            fileName: String,
+            bytes: ByteArray,
+            docType: String,
+        ): Long {
+            val raw = callWith(
+                "attachDocumentToAccount",
+                accountId,
+                title,
+                fileName,
+                bytes,
+                docType,
+            )
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("attachDocumentToAccount did not return an id")
+        }
+
+        override fun linkDocument(docId: Long, bookingId: Long?) {
+            callWith("linkDocument", docId, bookingId)
+        }
+
+        override fun setDocumentAccount(docId: Long, accountId: Long?) {
+            callWith("setDocumentAccount", docId, accountId)
+        }
+
+        override fun deleteDocument(docId: Long) {
+            callWith("deleteDocument", docId)
+        }
+
+        override fun autoMatchDocumentForAccount(
+            fileName: String,
+            bytes: ByteArray,
+            textHint: String?,
+            accountId: Long?,
+        ): String? = callWith(
+            "autoMatchDocumentForAccount",
+            fileName,
+            bytes,
+            textHint,
+            accountId,
+        ) as? String
 
         @Suppress("UNCHECKED_CAST")
         override fun listSettings(): List<CoreSettingEntry> =
@@ -1471,6 +2118,169 @@ class NativeVaultOpener {
             return CoreTransferRun(session as CoreTransferSession)
         }
 
+        @Suppress("UNCHECKED_CAST")
+        override fun listTransferTemplates(): List<TransferTemplate> =
+            (callWith("listTransferTemplates") as? List<CoreTransferTemplate>
+                ?: throw IllegalStateException("listTransferTemplates did not return a list"))
+                .map { row ->
+                    TransferTemplate(
+                        id = row.id,
+                        name = row.name,
+                        recipientName = row.recipientName,
+                        recipientIban = row.recipientIban,
+                        recipientBic = row.recipientBic,
+                        defaultAmountCents = row.defaultAmountCents,
+                        defaultPurpose = row.defaultPurpose,
+                    )
+                }
+
+        override fun saveTransferTemplate(template: TransferTemplate): Long {
+            // The record is built typed, like the transfer request: a wrong argument order inside
+            // the generated constructor would otherwise only fail as a reflection error.
+            val coreTemplate = CoreTransferTemplate(
+                id = template.id,
+                name = template.name,
+                recipientName = template.recipientName,
+                recipientIban = template.recipientIban,
+                recipientBic = template.recipientBic,
+                defaultAmountCents = template.defaultAmountCents,
+                defaultPurpose = template.defaultPurpose,
+            )
+            val raw = callWith("saveTransferTemplate", coreTemplate)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("saveTransferTemplate did not return an id")
+        }
+
+        override fun deleteTransferTemplate(id: Long) {
+            callWith("deleteTransferTemplate", id)
+        }
+
+        override fun beginStandingOrder(
+            request: StandingOrderRequest,
+            secret: String,
+            demo: Boolean,
+        ): TransferRun {
+            val coreRequest = CoreStandingOrderRequest(
+                accountId = request.accountId,
+                action = when (request.action) {
+                    StandingOrderAction.CREATE -> CoreStandingOrderAction.CREATE
+                    StandingOrderAction.CHANGE -> CoreStandingOrderAction.CHANGE
+                    StandingOrderAction.DELETE -> CoreStandingOrderAction.DELETE
+                },
+                orderRowId = request.orderRowId,
+                recipientName = request.recipientName,
+                recipientIban = request.recipientIban,
+                recipientBic = request.recipientBic,
+                amountCents = request.amountCents,
+                purpose = request.purpose,
+                firstDate = request.firstDate,
+                lastDate = request.lastDate,
+                timeUnit = request.timeUnit,
+                interval = request.interval.toUInt(),
+                execDay = request.execDay.toUInt(),
+            )
+            val session = callWith("beginStandingOrder", coreRequest, secret, demo)
+                ?: throw IllegalStateException("beginStandingOrder did not return a session")
+            return CoreTransferRun(session as CoreTransferSession)
+        }
+
+        override fun beginBatchTransfer(
+            request: BatchTransferRequest,
+            secret: String,
+            demo: Boolean,
+        ): TransferRun {
+            val payments = request.payments.map {
+                CoreBatchPaymentInput(
+                    name = it.name,
+                    iban = it.iban,
+                    bic = it.bic,
+                    amountCents = it.amountCents,
+                    purpose = it.purpose,
+                )
+            }
+            val coreRequest = CoreBatchTransferRequest(
+                accountId = request.accountId,
+                payments = payments,
+                batchBooking = request.batchBooking,
+                executionDate = request.executionDate,
+            )
+            val session = callWith("beginBatchTransfer", coreRequest, secret, demo)
+                ?: throw IllegalStateException("beginBatchTransfer did not return a session")
+            return CoreTransferRun(session as CoreTransferSession)
+        }
+
+        override fun buildCollectionFiles(
+            accountId: Long,
+            items: List<CollectionItem>,
+            collectionDate: String,
+        ): List<DebitFile> {
+            val coreItems = items.map {
+                CoreCollectionItem(
+                    mandateId = it.mandateId,
+                    amountCents = it.amountCents,
+                    purpose = it.purpose,
+                    lastCollection = it.lastCollection,
+                )
+            }
+            val raw = callWith("buildCollectionFiles", accountId, coreItems, collectionDate)
+                ?: throw IllegalStateException("buildCollectionFiles returned no files")
+            return (raw as List<*>).map { entry ->
+                val file = entry as CoreDebitFile
+                DebitFile(
+                    fileName = file.fileName,
+                    scheme = when (file.scheme) {
+                        CoreMandateScheme.CORE -> MandateScheme.Core
+                        CoreMandateScheme.COR1 -> MandateScheme.Cor1
+                        CoreMandateScheme.B2B -> MandateScheme.B2b
+                    },
+                    sequence = file.sequence,
+                    count = file.count.toInt(),
+                    totalCents = file.totalCents,
+                    xml = file.xml,
+                    mandateIds = file.mandateIds,
+                )
+            }
+        }
+
+        override fun beginDirectDebit(
+            request: DirectDebitRequest,
+            secret: String,
+            demo: Boolean,
+        ): TransferRun {
+            val coreItems = request.items.map {
+                CoreCollectionItem(
+                    mandateId = it.mandateId,
+                    amountCents = it.amountCents,
+                    purpose = it.purpose,
+                    lastCollection = it.lastCollection,
+                )
+            }
+            val coreRequest = CoreDirectDebitRequest(
+                accountId = request.accountId,
+                items = coreItems,
+                collectionDate = request.collectionDate,
+                sequence = request.sequence,
+                b2bConfirmed = request.b2bConfirmed,
+                batchBooking = request.batchBooking,
+            )
+            val session = callWith("beginDirectDebit", coreRequest, secret, demo)
+                ?: throw IllegalStateException("beginDirectDebit did not return a session")
+            return CoreTransferRun(session as CoreTransferSession)
+        }
+
+        override fun creditorId(accountId: Long): String =
+            // The core returns null while no creditor id is stored for the account; that is the
+            // documented empty string, not a failed read. Dispatch failures still throw in callWith.
+            callWith("creditorId", accountId) as? String ?: ""
+
+        override fun setCreditorId(accountId: Long, creditorId: String) {
+            callWith("setCreditorId", accountId, creditorId)
+        }
+
+        override fun markCollected(mandateIds: List<Long>, dueDate: String) {
+            callWith("markCollected", mandateIds, dueDate)
+        }
+
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
             val session = callWith("beginSync", connectionId, secret, demo)
                 ?: throw IllegalStateException("beginSync did not return a session")
@@ -1505,6 +2315,33 @@ class NativeVaultOpener {
                 )
             return invoke(method, vault, *args)
         }
+
+        /**
+         * Resolves a `suspend` binding by reflection: the generated Kotlin method takes a
+         * [Continuation] as its last JVM argument and returns either the value or
+         * [COROUTINE_SUSPENDED]. The binding resumes the same continuation from its callback; a
+         * later failure arrives as an exception there and propagates to the caller.
+         *
+         * A [kotlinx.coroutines.CancellableContinuation] is passed down so cancelling the caller
+         * (e.g. when the view-model scope is cleared) cancels the generated future instead of
+         * leaving it running against the captured vault handle until the core answers (#936).
+         */
+        private suspend fun callSuspendWith(name: String, vararg args: Any?): Any? =
+            suspendCancellableCoroutine<Any?> { cont ->
+                val candidates = vault.javaClass.methods.filter {
+                    it.parameterCount == args.size + 1 &&
+                        (it.name == name || it.name.startsWith("$name-"))
+                }
+                val method = candidates.firstOrNull { it.name == name } ?: candidates.firstOrNull()
+                    ?: throw IllegalStateException(
+                        "generated binding has no suspend '$name' with ${args.size} arguments",
+                    )
+                val callArgs: Array<Any?> = Array(args.size + 1) { i ->
+                    if (i < args.size) args[i] else cont
+                }
+                val result = invoke(method, vault, *callArgs)
+                if (result !== COROUTINE_SUSPENDED) cont.resume(result)
+            }
     }
 
     /**

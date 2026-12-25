@@ -2488,6 +2488,7 @@ impl BankConnector for TradeRepublicConnector {
                             bytes: Vec::new(),
                             source_url: url.split('?').next().unwrap_or(&url).to_string(),
                             date: candidate.date.clone(),
+                            delivered: String::new(),
                         });
                         continue;
                     }
@@ -2535,6 +2536,7 @@ impl BankConnector for TradeRepublicConnector {
                         bytes: bytes.to_vec(),
                         source_url: stable,
                         date: doc_date,
+                        delivered: String::new(),
                     });
                 }
             }
@@ -3077,6 +3079,7 @@ mod tests {
                 source_url: "https://example.invalid/beleg.pdf".into(),
                 date: candidate.date,
                 bytes: crate::documents::simple_pdf(&["Wertpapierabrechnung".into()]),
+                delivered: String::new(),
             }],
             ..Default::default()
         };
