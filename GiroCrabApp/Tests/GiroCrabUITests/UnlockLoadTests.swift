@@ -22,9 +22,7 @@ final class UnlockLoadTests: XCTestCase {
     }
 
     private func makeVault() throws -> Vault {
-        let v = try Vault.open(path: url.path, key: Data(repeating: 7, count: 32))
-        _ = try v.seedDemoData()
-        return v
+        try AppModel.openSeededDemoVault(at: url, key: Data(repeating: 7, count: 32))
     }
 
     func testMainViewAppearsOnlyWithTheLoadedLists() async throws {
