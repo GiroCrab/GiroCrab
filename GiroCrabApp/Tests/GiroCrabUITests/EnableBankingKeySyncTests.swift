@@ -24,6 +24,25 @@ final class EnableBankingKeySyncTests: XCTestCase {
         XCTAssertEqual(EnableBankingKeySync.reconcile(vault: a, store: b), .adopt(b))
     }
 
+    func testKeySavedHereWhileNotSharedGoesToTheStore() {
+        // the store still holds what this device shared last: the change was made here
+        let shared = EnableBankingKeySync.fingerprint(a)
+        XCTAssertEqual(EnableBankingKeySync.reconcile(vault: b, store: a, synced: shared), .upload(b))
+        // the store moved on since: another device saved it
+        XCTAssertEqual(EnableBankingKeySync.reconcile(vault: a, store: b, synced: shared), .adopt(b))
+        // changed on both sides: the store wins as before
+        let c = EnableBankingApp(applicationID: "app-3", pem: "KEY-C")
+        XCTAssertEqual(EnableBankingKeySync.reconcile(vault: c, store: b, synced: shared), .adopt(b))
+    }
+
+    func testFingerprintNamesIDAndKeyWithoutWhitespace() {
+        let padded = EnableBankingApp(applicationID: " app-1\n", pem: "KEY-A \n")
+        XCTAssertEqual(EnableBankingKeySync.fingerprint(padded), EnableBankingKeySync.fingerprint(a))
+        XCTAssertNotEqual(EnableBankingKeySync.fingerprint(a), EnableBankingKeySync.fingerprint(b))
+        XCTAssertNotEqual(EnableBankingKeySync.fingerprint(a), EnableBankingKeySync.fingerprint(EnableBankingApp(applicationID: "app-1", pem: "KEY-B")))
+        XCTAssertFalse(EnableBankingKeySync.fingerprint(a).contains("KEY-A"))
+    }
+
     func testBothEmptyDoesNothing() {
         XCTAssertEqual(EnableBankingKeySync.reconcile(vault: nil, store: nil), .none)
     }

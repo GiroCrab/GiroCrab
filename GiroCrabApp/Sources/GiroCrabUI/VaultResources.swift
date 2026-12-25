@@ -1,4 +1,5 @@
 import Foundation
+import GiroCrabCore
 
 /// Everything the app persists for one vault (GitHub #241). „App zurücksetzen“
 /// works through this list instead of hard-coded paths, so a later
@@ -15,6 +16,8 @@ struct VaultResources {
     var vaultURL: URL
     /// Further files and folders (legacy key file, decrypted temp copies, …).
     var extraPaths: [URL] = []
+    /// Deletes the app log (ADR 0007); returns the text to show when that failed.
+    var clearAppLog: () -> String? = { nil }
     /// Resets UserDefaults and in-memory copies of settings.
     var clearSettings: () -> Void
     /// Deletes keychain items other than the vault key.
@@ -35,6 +38,7 @@ struct VaultResources {
                 AppModel.vaultURL.deletingLastPathComponent().appendingPathComponent("tresor.key"),
                 AppModel.quickLookDirectory,
             ],
+            clearAppLog: { AppLog.clearShared() },
             clearSettings: {
                 CloudSyncManager.shared.resetForAppReset()
                 if let id = Bundle.main.bundleIdentifier {
@@ -52,10 +56,12 @@ struct VaultResources {
 
 @MainActor
 enum AppReset {
-    /// Deletes the resources. Order: files, settings, keychain items, key. A
+    /// Deletes the resources. Order: files, settings, keychain items, key, app log. A
     /// failed file deletion throws before anything else is touched, so the
-    /// vault and its key stay together.
-    static func perform(_ resources: VaultResources) throws {
+    /// vault and its key stay together. An app log that cannot be deleted does
+    /// not fail the reset: its text is returned.
+    @discardableResult
+    static func perform(_ resources: VaultResources) throws -> String? {
         let fm = FileManager.default
         for url in resources.filePaths where fm.fileExists(atPath: url.path) || (try? url.checkResourceIsReachable()) == true {
             try fm.removeItem(at: url)
@@ -63,5 +69,6 @@ enum AppReset {
         resources.clearSettings()
         resources.clearKeychainItems()
         resources.clearKey()
+        return resources.clearAppLog()
     }
 }

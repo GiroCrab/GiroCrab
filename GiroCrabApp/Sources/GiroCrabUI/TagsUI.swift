@@ -2,8 +2,7 @@ import SwiftUI
 import GiroCrabCore
 
 // Booking tags (#228): free labels across categories ("für wen?", "welcher Urlaub?").
-// Tag names often name people ("Sohn", "Frau"), so they are hidden like other
-// personal data in bug report screenshots (`.sensitive()`, not `.labels`).
+// Tag names often name people ("Sohn", "Frau"): mark them `.sensitive(.tagNames)`.
 
 /// Left-to-right rows that wrap, for tag chips.
 struct TagFlow: Layout {
@@ -123,7 +122,7 @@ struct TagChip: View {
                     }
                 }
             // long names: a second line, then „…“ (the inspector keeps its width)
-            Text(name).appFont(.caption).lineLimit(2).truncationMode(.tail).sensitive()
+            Text(name).appFont(.caption).lineLimit(2).truncationMode(.tail).sensitive(.tagNames)
         }
         .foregroundStyle(partial ? Theme.secondary : Theme.text)
         .contentShape(Rectangle())
@@ -266,12 +265,15 @@ struct TagEntryField: View {
     }
 }
 
-/// Inspector card of one booking.
+/// Inspector card of one booking. A split booking carries its tags on its parts (#2773):
+/// one `PartTags` block per part instead of the booking's chips and field.
 struct TagsCard: View {
     @Environment(AppModel.self) private var model
     let booking: Booking
     var standardLayout = false
     @FocusState private var focused: Bool
+    /// The part whose field takes a focus requested for this booking.
+    @State private var partFocus: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -285,25 +287,13 @@ struct TagsCard: View {
                     .appFont(.caption)
                 #endif
             }
-            #if os(macOS)
-            if standardLayout && !model.tags.isEmpty {
-                // Keep the input in place even when the new booking has no assigned tags.
-                TagChip(name: "–", colorHex: "", onRemove: {})
-                    .hidden()
-                    .accessibilityHidden(true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .overlay(alignment: .leading) {
-                        ScrollView(.horizontal) { HStack(spacing: 6) { assignedTags } }
-                    }
-            } else if !booking.tags.isEmpty {
-                TagFlow { assignedTags }
+            if booking.splitCount > 0 {
+                ForEach(booking.parts, id: \.uuid) { part in
+                    PartTags(booking: booking, part: part, focusRequest: $partFocus)
+                }
+            } else {
+                bookingTags
             }
-            #else
-            if !booking.tags.isEmpty { TagFlow { assignedTags } }
-            #endif
-            TagEntryField(carried: Set(booking.tags.map(\.id)), focused: $focused, add: { name in
-                model.addTag(named: name, to: [booking])
-            }, owner: booking.id, removeAssigned: removeFromPalette)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .inspectorGroup()
@@ -313,11 +303,35 @@ struct TagsCard: View {
         // would, then take a focus requested for the new booking.
         .onChange(of: booking.id) {
             focused = false
+            partFocus = nil
             claimFocus()
         }
         .onChange(of: model.pendingTagFocus) { _, _ in claimFocus() }
         // a row of the simple inspector mounts this card only when it opens for the request
         .onAppear { claimFocus() }
+    }
+
+    /// The chips and the entry field of an unsplit booking.
+    @ViewBuilder private var bookingTags: some View {
+        #if os(macOS)
+        if standardLayout && !model.tags.isEmpty {
+            // Keep the input in place even when the new booking has no assigned tags.
+            TagChip(name: "–", colorHex: "", onRemove: {})
+                .hidden()
+                .accessibilityHidden(true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .leading) {
+                    ScrollView(.horizontal) { HStack(spacing: 6) { assignedTags } }
+                }
+        } else if !booking.tags.isEmpty {
+            TagFlow { assignedTags }
+        }
+        #else
+        if !booking.tags.isEmpty { TagFlow { assignedTags } }
+        #endif
+        TagEntryField(carried: Set(booking.tags.map(\.id)), focused: $focused, add: { name in
+            model.addTag(named: name, to: [booking])
+        }, owner: booking.id, removeAssigned: removeFromPalette)
     }
 
     private var removeFromPalette: ((Int64) -> Void)? {
@@ -337,6 +351,71 @@ struct TagsCard: View {
     private func claimFocus() {
         guard model.pendingTagFocus == booking.id else { return }
         model.pendingTagFocus = nil
+        if booking.splitCount > 0 {
+            partFocus = booking.parts.first?.uuid
+        } else {
+            DispatchQueue.main.async { focused = true }
+        }
+    }
+}
+
+/// The tags of one part of a split booking in `TagsCard` (#2773): the part (category and
+/// amount) above its chips and entry field.
+struct PartTags: View {
+    @Environment(AppModel.self) private var model
+    let booking: Booking
+    let part: BookingPart
+    /// Set to this part's uuid when its field should take the focus.
+    @Binding var focusRequest: String?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            HStack(spacing: 6) {
+                Group {
+                    if part.categoryId != nil {
+                        Text(part.categoryName).sensitive(.labels)
+                    } else {
+                        Text(model.uncategorizedLabel)
+                    }
+                }
+                .appFont(.callout, weight: .semibold)
+                .lineLimit(1)
+                // tells two parts of one category apart
+                if !part.note.isEmpty {
+                    Text(part.note)
+                        .sensitive()
+                        .appFont(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Text(Money.format(part.amountCents, currency: booking.currency))
+                    .sensitive(.amounts)
+                    .appFont(.callout, monospacedDigit: true)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+            if !part.tags.isEmpty {
+                TagFlow {
+                    ForEach(part.tags, id: \.id) { tag in
+                        TagChip(name: tag.name, colorHex: tag.colorHex,
+                                onRemove: { model.removePartTag(tag.id, from: part, of: booking) })
+                    }
+                }
+            }
+            TagEntryField(carried: Set(part.tags.map(\.id)), focused: $focused, add: { name in
+                model.addPartTag(named: name, to: part, of: booking)
+            }, owner: booking.id)
+        }
+        .onAppear(perform: claimFocus)
+        .onChange(of: focusRequest) { _, _ in claimFocus() }
+    }
+
+    private func claimFocus() {
+        guard focusRequest == part.uuid else { return }
+        focusRequest = nil
         DispatchQueue.main.async { focused = true }
     }
 }
@@ -351,8 +430,15 @@ struct MultiSelectionTags: View {
     var body: some View {
         let usage = model.tagUsage(of: bookings)
         let ids = bookings.map(\.id)
+        let split = bookings.filter { $0.splitCount > 0 }.count
         VStack(alignment: .leading, spacing: 8) {
             Text("Tags").paneCaption()
+            // a split booking carries its tags on its parts (#2773): changes here leave it out
+            if split == 1 {
+                splitNote(Text("1 aufgeteilte Buchung bleibt unverändert: Ihre Teile haben eigene Tags."))
+            } else if split > 1 {
+                splitNote(Text("\(split) aufgeteilte Buchungen bleiben unverändert: Ihre Teile haben eigene Tags."))
+            }
             if !usage.isEmpty {
                 TagFlow {
                     ForEach(usage, id: \.tag.id) { u in
@@ -370,6 +456,12 @@ struct MultiSelectionTags: View {
         }
         .onAppear(perform: claimFocus)
         .onChange(of: model.pendingTagFocus) { _, _ in claimFocus() }
+    }
+
+    private func splitNote(_ text: Text) -> some View {
+        text.appFont(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func claimFocus() {
@@ -421,7 +513,7 @@ struct BookingTagMarkers: View {
                         Text(t.name).appFont(.caption2).lineLimit(1).truncationMode(.tail)
                             .frame(maxWidth: 110 * textScale, alignment: .leading)
                     }
-                    .help(redaction.contains(.personal) ? "" : t.name)
+                    .help(redaction.contains(.tagNames) ? "" : t.name)
                     .padding(.horizontal, 5).padding(.vertical, 1)
                     .background(Capsule().fill(Theme.secondary.opacity(0.12)))
                 }
@@ -431,7 +523,7 @@ struct BookingTagMarkers: View {
             }
             .foregroundStyle(Theme.secondary)
             .fixedSize()
-            .sensitive()
+            .sensitive(.tagNames)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Text("Tags: \(tags.map(\.name).joined(separator: ", "))"))
         }

@@ -248,9 +248,8 @@ Sheet {
                                            wrapMode: Text.Wrap; maximumLineCount: 2; Sensitive {} }   // lineLimit(2) (#650)
                                     Text { text: "→ " + editor.categoryName(rr.modelData.category_id); font.pixelSize: Theme.caption; color: Theme.secondary; elide: Text.ElideRight; Layout.fillWidth: true
                                            wrapMode: Text.Wrap; maximumLineCount: 2; Sensitive { labels: true } }
-                                    // tag names are always covered in a report (#228)
                                     Text { visible: (rr.modelData.tag_ids || []).length > 0; text: editor.tagNames(rr.modelData.tag_ids || [])
-                                           font.pixelSize: Theme.caption; color: Theme.secondary; elide: Text.ElideRight; Layout.fillWidth: true; Sensitive {} }
+                                           font.pixelSize: Theme.caption; color: Theme.secondary; elide: Text.ElideRight; Layout.fillWidth: true; Sensitive { tagName: true } }
                                 }
                                 RuleCountBadge { rule: rr.modelData; tagged: editor.tagCounts[rr.modelData.id] ?? null }
                             }

@@ -10,6 +10,9 @@
 //  * Every archive must carry a valid EdDSA signature for SUPublicEDKey,
 //    verified before extraction (SUVerifyUpdateBeforeExtraction), and the
 //    appcast itself must be signed (SURequireSignedFeed).
+//  * The feed address is the one in Info.plist, nothing else: Sparkle would also
+//    take one stored in the app's preferences (its deprecated `setFeedURL:`).
+//    `feedURLString(for:)` answers before that lookup, and a stored one is removed.
 //  * Sparkle additionally requires the new app to be signed by the same
 //    Developer ID team as the running one.
 // Channels: stable items have no <sparkle:channel>; beta and nightly items are
@@ -43,12 +46,16 @@ final class SparkleUpdateBackend: NSObject, AppUpdateBackend, SPUUpdaterDelegate
         return backend
     }
 
+    /// The appcast address of this bundle (Info.plist, part of the signed bundle).
+    private let feedURL = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String
+
     private override init() {
         super.init()
         // The controller keeps its delegate weakly; `self` lives as long as
         // the AppDelegate holds it (app lifetime).
         controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
         let updater = controller.updater
+        updater.clearFeedURLFromUserDefaults()
         let changed: @Sendable () -> Void = {
             Task { @MainActor in AppUpdates.shared.refresh() }
         }
@@ -61,6 +68,10 @@ final class SparkleUpdateBackend: NSObject, AppUpdateBackend, SPUUpdaterDelegate
     }
 
     // MARK: SPUUpdaterDelegate (Sparkle calls this on the main thread)
+
+    nonisolated func feedURLString(for updater: SPUUpdater) -> String? {
+        MainActor.assumeIsolated { feedURL }
+    }
 
     nonisolated func allowedChannels(for updater: SPUUpdater) -> Set<String> {
         MainActor.assumeIsolated { AppUpdateChannel.current.sparkleChannels }  // [] = stable only

@@ -136,16 +136,20 @@ pub fn allowed_host(url: &str) -> bool {
     matches!(host, "api.github.com" | "github.com")
 }
 
+/// The installer `scripts/package-windows.ps1` builds, as the release workflows attach it.
+const INSTALLER_NAME: &str = "girocrab-windows-x86_64-setup.exe";
+const DOWNLOAD_PREFIX: &str = "https://github.com/GiroCrab/GiroCrab/releases/download/";
+
+/// The installer of a release: the asset with exactly its name, among this
+/// project's release downloads. Any other file of the release is not offered.
 fn download_url(assets: &[RawAsset]) -> Option<String> {
-    let pick = |ext: &str| {
-        assets.iter().find(|a| {
-            a.name.to_ascii_lowercase().ends_with(ext)
-                && a.browser_download_url.starts_with("https://github.com/")
+    assets
+        .iter()
+        .find(|a| {
+            a.name == INSTALLER_NAME
+                && a.browser_download_url.starts_with(DOWNLOAD_PREFIX)
                 && allowed_host(&a.browser_download_url)
         })
-    };
-    pick(".msi")
-        .or_else(|| pick(".exe"))
         .map(|a| a.browser_download_url.clone())
 }
 
@@ -340,7 +344,7 @@ mod tests {
     }
 
     #[test]
-    fn asset_prefers_msi_then_exe_then_release_page() {
+    fn asset_is_the_installer_else_the_release_page() {
         let a = |n: &str, u: &str| RawAsset {
             name: n.into(),
             browser_download_url: u.into(),
@@ -348,15 +352,19 @@ mod tests {
         let gh = "https://github.com/GiroCrab/GiroCrab/releases/download/v1/";
         let list = [
             a("x.dmg", &format!("{gh}x.dmg")),
-            a("setup.exe", &format!("{gh}setup.exe")),
-            a("GiroCrab.MSI", &format!("{gh}g.msi")),
+            a("GiroCrab.msi", &format!("{gh}g.msi")),
+            a("other-setup.exe", &format!("{gh}other-setup.exe")),
+            a(INSTALLER_NAME, &format!("{gh}{INSTALLER_NAME}")),
         ];
-        assert_eq!(download_url(&list), Some(format!("{gh}g.msi")));
-        assert_eq!(download_url(&list[..2]), Some(format!("{gh}setup.exe")));
-        assert_eq!(
-            download_url(&[a("s.exe", "https://evil.example/s.exe")]),
-            None
-        );
+        assert_eq!(download_url(&list), Some(format!("{gh}{INSTALLER_NAME}")));
+        // no installer: no other file stands in for it
+        assert_eq!(download_url(&list[..3]), None);
+        for elsewhere in [
+            "https://evil.example/s.exe",
+            "https://github.com/someone/else/releases/download/v1/s.exe",
+        ] {
+            assert_eq!(download_url(&[a(INSTALLER_NAME, elsewhere)]), None);
+        }
         let u = newest(JSON.as_bytes(), "0.8.7", Channel::Stable)
             .unwrap()
             .unwrap();

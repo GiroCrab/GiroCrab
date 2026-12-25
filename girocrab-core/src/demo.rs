@@ -2240,6 +2240,13 @@ impl Vault {
                 ],
             )?;
         }
+        // Two stocks have a ticker symbol, so the links that need one are there to try.
+        for (isin, symbol) in [("DE0007164600", "SAP.DE"), ("DE0007236101", "SIE.DE")] {
+            tx.execute(
+                "INSERT INTO security_symbols(isin, symbol, source, changed_ms) VALUES (?1, ?2, 'user', ?3)",
+                params![isin, symbol, crate::dates::now_ms()],
+            )?;
+        }
         // The demo broker reports the type of its stocks, as a connector with explicit labels
         // does; the ETFs, the bond and the gold ETC are left to the local rules.
         tx.execute(
@@ -2513,6 +2520,7 @@ impl Vault {
                     .max()
                     .unwrap_or(0);
                 let (mut fetched, mut imported) = (Vec::new(), Vec::new());
+                let mut shares_held = Vec::new();
                 for ago in (0..=first).rev() {
                     // a few gaps: prices are only recorded when the user refreshes them
                     // (three days, one day, two days, a week in the imported stretch)
@@ -2560,6 +2568,7 @@ impl Vault {
                             continue;
                         }
                         if key != "demo-krypto" {
+                            shares_held.push((p.code(), ago, shares));
                             out.push(value(KIND_POSITION, p.code(), p.name, ago, v));
                         }
                     }
@@ -2600,6 +2609,22 @@ impl Vault {
                     imported.extend(overlap);
                 }
                 record_as(&tx, id, SOURCE_FETCH, &fetched)?;
+                {
+                    // a fetch also reports the quantity: that makes it a price of the security
+                    let mut set = tx.prepare(
+                        "UPDATE depot_observations SET quantity = ?1
+                         WHERE account_id = ?2 AND position = ?3 AND value_date = ?4 AND source = ?5",
+                    )?;
+                    for (code, ago, shares) in shares_held {
+                        set.execute(params![
+                            shares,
+                            id,
+                            code,
+                            days[ago as usize].0,
+                            SOURCE_FETCH
+                        ])?;
+                    }
+                }
                 record_as(&tx, id, SOURCE_IMPORT, &imported)?;
                 crate::depot_values::rebuild(&tx, id, None)?;
             }
@@ -4173,6 +4198,33 @@ mod tests {
         };
         let (lo, hi) = diff(&siemens, &sap);
         assert!(hi - lo > 0.3, "{}", hi - lo);
+    }
+
+    #[test]
+    fn demo_positions_have_prices_of_their_own_that_match_the_trades() {
+        let dir = crate::test_support::TempDir::new("demo-price-series");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        v.seed_demo_data().unwrap();
+        for (isin, days) in [("IE00B4L5Y983", 1000), ("DE0007164600", 200)] {
+            let prices = v.security_price_series(isin.into()).unwrap();
+            assert!(prices.len() > days, "{isin}: {}", prices.len());
+            assert!(
+                prices
+                    .iter()
+                    .all(|p| p.source == "bank" && p.currency == "EUR")
+            );
+            let marks = v.security_trade_marks(isin.into()).unwrap();
+            let mut compared = 0;
+            for m in marks {
+                let Some(p) = prices.iter().find(|p| p.date == m.date) else {
+                    continue; // fetched since later
+                };
+                let off = (m.price_micros - p.price_micros).abs() as f64 / p.price_micros as f64;
+                assert!(off < 0.02, "{isin} {}: {off}", m.date);
+                compared += 1;
+            }
+            assert!(compared > 0, "{isin}: no trade on a day with a price");
+        }
     }
 
     /// The demo keeps three gaps on purpose (an ETF, a share, the crypto depot): something to

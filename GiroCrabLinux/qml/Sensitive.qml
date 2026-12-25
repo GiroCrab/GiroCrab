@@ -10,10 +10,13 @@ import QtQuick
 // above the parent's own children (a text field's text, a chart's marks). A Text is covered
 // only where it draws glyphs, so a label that fills its row does not black out the row.
 Rectangle {
+    id: root
     /// `.sensitive(.labels)`
     property bool labels: false
     /// `.sensitive(.amounts)`: hidden by privacy mode „Beträge“ and by every personal redaction.
     property bool amounts: false
+    /// `.sensitive(.tagNames)`
+    property bool tagName: false
     /// `.sensitive([])`: false when there is nothing personal (bank name, empty field).
     property bool when: true
 
@@ -26,7 +29,7 @@ Rectangle {
         : Math.max(6, overflows || parent.height <= 0 ? parent.paintedHeight : Math.min(parent.height, parent.paintedHeight))
 
     visible: when && parent !== null
-             && (AppModel.effectiveRedaction & (labels ? AppModel.redactLabels : amounts ? AppModel.redactAmounts : AppModel.redactPersonal)) !== 0
+             && (AppModel.effectiveRedaction & (tagName ? AppModel.redactTagNames : labels ? AppModel.redactLabels : amounts ? AppModel.redactAmounts : AppModel.redactPersonal)) !== 0
     z: 100000
     radius: 3
     color: Theme.redactionFill
@@ -38,4 +41,15 @@ Rectangle {
        : parent.verticalAlignment === Text.AlignVCenter ? (parent.height - textHeight) / 2 : 0
     width: isText ? textWidth : (parent ? parent.width : 0)
     height: isText ? textHeight : (parent ? parent.height : 0)
+
+    /// An ancestor (or the covered item) is dimmed, e.g. an inactive mandate or an archived account.
+    readonly property bool dimmed: {
+        if (!visible) return false
+        for (let p = parent; p; p = p.parent)
+            if (p.opacity < 1) return true
+        return false
+    }
+    // Dimmed item by item, the cover turns translucent and the text shows through: then the
+    // covered item and its cover are drawn as one picture first.
+    Binding { target: root.parent; property: "layer.enabled"; value: true; when: root.dimmed }
 }

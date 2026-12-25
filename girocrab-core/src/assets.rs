@@ -765,6 +765,18 @@ pub(crate) fn value_series(
     end: Date,
     apply_archive_cutoff: bool,
 ) -> CoreResult<Option<Vec<i64>>> {
+    value_series_of(conn, account_ids, None, start, end, apply_archive_cutoff)
+}
+
+/// [`value_series`] over all items (`None`) or only `item_ids`.
+fn value_series_of(
+    conn: &Connection,
+    account_ids: &[i64],
+    item_ids: Option<&HashSet<i64>>,
+    start: Date,
+    end: Date,
+    apply_archive_cutoff: bool,
+) -> CoreResult<Option<Vec<i64>>> {
     let tangible: HashSet<i64> = tangible_account_ids(conn)?.into_iter().collect();
     let mut wanted: HashSet<i64> = account_ids
         .iter()
@@ -803,7 +815,7 @@ pub(crate) fn value_series(
     let prices = Prices::load(conn)?;
     let items: Vec<Loaded> = load_items(conn, None, None)?
         .into_iter()
-        .filter(|i| wanted.contains(&i.account_id))
+        .filter(|i| wanted.contains(&i.account_id) && item_ids.is_none_or(|s| s.contains(&i.id)))
         .collect();
     let mut out = Vec::new();
     let mut day = start;

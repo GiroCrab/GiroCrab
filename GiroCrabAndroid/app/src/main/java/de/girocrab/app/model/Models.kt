@@ -219,6 +219,16 @@ fun accountDetailChanges(
     )
 }
 
+/** Felder, die der Nutzer im Konto-Editor wirklich bearbeitet hat. */
+enum class AccountEditField {
+    Name, Owner, Iban, IncludeInTotal, Note, Color, Archived, Kind, OpeningBalance;
+
+    companion object {
+        /** Legacy-Aufrufer ohne Dirty-Tracking behandeln alle Felder als bearbeitet. */
+        val ALL: Set<AccountEditField> = entries.toSet()
+    }
+}
+
 /** Der gesamte Bearbeitungsstand des Kontos, wie ihn das Sheet zurückgibt. */
 data class AccountEditDraft(
     val name: String,
@@ -232,7 +242,50 @@ data class AccountEditDraft(
     val kind: AccountKind,
     /** Nur gültig bei abgeleiteten, nicht archivierten Salden. */
     val openingCents: Long? = null,
+    /**
+     * Nur diese Felder dürfen [saveAccountAll]-Seiteneffekte auslösen. Felder, die der Nutzer
+     * nicht angefasst hat, übernehmen den aktuellen Kernstand statt des eingefrorenen Entwurfs,
+     * damit ein Bank-Sync während des offenen Sheets nicht überschrieben wird (#3670 review).
+     */
+    val editedFields: Set<AccountEditField> = AccountEditField.ALL,
 )
+
+/** Die aus [AccountEditDraft] gegen den aktuellen Kernstand berechneten Schreibänderungen. */
+internal data class AccountSavePlan(
+    val basic: AccountDetailChanges,
+    val more: AccountMoreChanges,
+    val openingChanged: Boolean,
+)
+
+/**
+ * Nur bearbeitete Felder gegen den aktuellen Kernstand vergleichen; unberührte Felder nehmen
+ * dessen Werte an. So bleiben concurrent geladene Werte erhalten, während ein erneuter Save nach
+ * einem teilweise gelungenen Write die noch ausstehenden Felder weiterhin erkennt (#3670 review).
+ */
+internal fun accountSavePlan(current: Account, draft: AccountEditDraft): AccountSavePlan {
+    val edited = draft.editedFields
+    val basic = accountDetailChanges(
+        current,
+        if (AccountEditField.Name in edited) draft.name else current.name,
+        if (AccountEditField.Owner in edited) draft.owner else current.holder,
+        if (AccountEditField.Iban in edited) draft.iban else (current.iban ?: ""),
+        if (AccountEditField.IncludeInTotal in edited) draft.includeInTotal else current.includeInTotal,
+    )
+    val more = accountMoreChanges(
+        current,
+        if (AccountEditField.Note in edited) draft.note else current.note,
+        if (AccountEditField.Color in edited) draft.colorHex else current.colorHex,
+        if (AccountEditField.Archived in edited) draft.archived else current.archived,
+        if (AccountEditField.Kind in edited) draft.kind else current.kind,
+    )
+    return AccountSavePlan(
+        basic = basic,
+        more = more,
+        openingChanged = AccountEditField.OpeningBalance in edited &&
+            current.balanceDerived && !current.archived &&
+            draft.openingCents != current.openingBalanceCents,
+    )
+}
 
 private fun hex(color: Long): String = "#%06X".format(color and 0xFFFFFF)
 
@@ -312,6 +365,13 @@ data class Booking(
     val merchantKey: String = "",
     /** Domain des Händlers (`merchant.domain`), leer wenn unbekannt. */
     val merchantDomain: String = "",
+    /**
+     * 4.8b: Quelle der Domain (`merchant.domainSource`): `dictionary`, `company`, `override`,
+     * `person` oder leer. Die Domain-Zeile unterscheidet damit „manuell“ von erkannten Quellen.
+     */
+    val merchantDomainSource: String = "",
+    /** 4.8b: Der Kern hält die Gegenseite für eine Privatperson (`merchant.isPerson`). */
+    val merchantIsPerson: Boolean = false,
     /** Zahlungsart des Kerns; die iOS-Zweckzeile unterdrückt Wiederholungen davon. */
     val paymentMethod: String = "",
     val reference: String? = null,
@@ -330,8 +390,30 @@ data class Booking(
     val counterpartyIban: String = "",
     /** Separate from [purpose] in the core; rules can match it on its own. */
     val bookingText: String = "",
+    /** Series key from the core (`Booking.recurrence_key`); "" = no recurring series. */
+    val recurrenceKey: String = "",
 ) {
     val isIncome get() = amountCents > 0
+}
+
+/**
+ * Recurrence interval as the Apple client exposes it (`RecurrenceInterval` in the core).
+ * [coreName] is the UniFFI enum name (`CoreRecurringSeries.interval`), [label] the menu text.
+ */
+enum class RecurrenceInterval(val coreName: String, val label: String) {
+    Monthly("MONTHLY", "Monatlich"),
+    Quarterly("QUARTERLY", "Vierteljährlich"),
+    HalfYearly("HALF_YEARLY", "Halbjährlich"),
+    Yearly("YEARLY", "Jährlich"),
+    Custom("CUSTOM", "Individuell");
+
+    companion object {
+        /** Choices offered in the recurring menu, in the Apple client's order. */
+        val fixed: List<RecurrenceInterval> = listOf(Monthly, Quarterly, HalfYearly, Yearly)
+
+        fun fromCoreName(name: String): RecurrenceInterval? =
+            values().firstOrNull { it.coreName == name }
+    }
 }
 
 /**
@@ -576,7 +658,7 @@ enum class RuleField { Any, Counterparty, Purpose, BookingText, Iban }
  * them is evaluated here: matching, preview and applying are the core's (`preview_rule`,
  * `apply_rules`), because a second engine in Kotlin would slowly disagree with it (#1880).
  */
-enum class MatchKind { Keyword, Regex, Expression }
+enum class MatchKind { Keyword, Regex, Expression, CounterBooking }
 
 /**
  * A rule in the shape the core stores it (`girocrab_core::Rule`), field for field — no second rule
@@ -818,6 +900,8 @@ data class Announcement(
     val body: String,
     val date: LocalDate,
     val url: String? = null,
+    val summary: String = "",
+    val important: Boolean = false,
 )
 
 /** What the booking list / dashboard is scoped to (sidebar selection). */
@@ -899,5 +983,64 @@ data class VaultSnapshot(
     val holdings: List<Holding> = emptyList(),
     val loans: List<ManualLoan> = emptyList(),
     val assets: List<TangibleAsset> = emptyList(),
-    val announcements: List<Announcement> = emptyList(),
 )
+
+/**
+ * 4.1a: Ein Dokument aus dem Kern (`DocumentInfo`). [sourceUrl] trägt bei Bankdokumenten den
+ * Bank-Schlüssel; eigene Belege haben keinen. Ein reiner Link-Beleg (#590) hat eine negative
+ * [id], eine [linkUrl] und keine gespeicherten Bytes.
+ */
+data class DocumentInfo(
+    val id: Long = 0L,
+    val bookingId: Long? = null,
+    val accountId: Long? = null,
+    val title: String = "",
+    val docType: String = "",
+    val mimeType: String = "",
+    val fileName: String = "",
+    val sizeBytes: Long = 0L,
+    val sourceUrl: String = "",
+    val linkUrl: String = "",
+    val docDate: String = "",
+    val createdAt: Long = 0L,
+    val bookingLabel: String = "",
+    val accountName: String = "",
+    val seen: Boolean = false,
+) {
+    /** Postbox-Dokument der Bank; alte Demo-Tresore kennzeichnen eigene Belege mit `demo-doc-`. */
+    val isBankDocument: Boolean
+        get() = sourceUrl.isNotEmpty() && !sourceUrl.startsWith("demo-doc-")
+
+    /** Reiner Link-Beleg ohne gespeicherte Datei. */
+    val isLinkReceipt: Boolean
+        get() = id < 0L || linkUrl.isNotEmpty()
+
+    /** Nur gespeicherte Dateien mit Bytes lassen sich in einer Vorschau öffnen. */
+    val canPreview: Boolean
+        get() = id >= 0L && linkUrl.isEmpty() && sizeBytes > 0L
+
+    val originLabel: String
+        get() = if (isBankDocument) "Postbox" else "Beleg"
+}
+
+/** Filter wie im Kern (`DocumentFilter`); der Server filtert, die App reicht nur durch. */
+data class DocumentFilter(
+    val accountId: Long? = null,
+    val docType: String? = null,
+    val search: String? = null,
+    val unlinkedOnly: Boolean = false,
+    val connectionId: Long? = null,
+)
+
+/** Scopes der Dokumentliste wie iOS (`DocumentsScope`): alle, eigene Belege, Bankdokumente. */
+enum class DocumentScope(val label: String) {
+    All("Alle Dokumente"),
+    Receipts("Belege"),
+    Postbox("Postbox");
+
+    fun includes(doc: DocumentInfo): Boolean = when (this) {
+        All -> true
+        Receipts -> !doc.isBankDocument
+        Postbox -> doc.isBankDocument
+    }
+}

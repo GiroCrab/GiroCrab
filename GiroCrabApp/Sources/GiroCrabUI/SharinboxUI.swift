@@ -85,8 +85,9 @@ enum SharinboxScripts {
         return out.filter(hasOverview);
       };
       const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-      const DOCS = '/SharinBox/documentationAcces.do';
-      const DOWNLOAD = /^\/SharinBox\/sgdocs\/download\.do\?idSgdocs=([0-9a-f-]{36})$/i;
+      // the portal dropped the ".do" suffix of these addresses (Dec 2026); the old ones are still accepted
+      const DOCS = '/SharinBox/documentationAcces';
+      const DOWNLOAD = /^\/SharinBox\/sgdocs\/download(?:\.do)?\?idSgdocs=([0-9a-f-]{36})$/i;
       // Same-origin GET with the session; the deadline holds until the body is read.
       const request = async (path, accept, read) => {
         if (location.origin !== pageOrigin) fail('Bitte erneut anmelden.');
@@ -120,14 +121,14 @@ enum SharinboxScripts {
         let found = 0;
         while ((m = entry.exec(html))) {
           found++;
-          const id = /download\.do\?idSgdocs=([0-9a-fA-F-]{36})/.exec(m[0]);
+          const id = /download(?:\.do)?\?idSgdocs=([0-9a-fA-F-]{36})/.exec(m[0]);
           const date = /<div class="doc-date">\s*<em>\s*(\d{2})\.(\d{2})\.(\d{4})\s*<\/em>/.exec(m[0]);
           const label = /doc-label">([\s\S]*?)<\/div>/.exec(m[0]);
           if (!id || !UUID.test(id[1])) { problem('ohne gültige ID'); continue; }
           if (!date) { problem('ohne Datum'); continue; }
           const key = id[1].toLowerCase();
           if (!docs.has(key)) docs.set(key, {id: key, sentDate: date[3] + '-' + date[2] + '-' + date[1],
-            subject: strip(label && label[1]).slice(0, 200), path: '/SharinBox/sgdocs/download.do?idSgdocs=' + key});
+            subject: strip(label && label[1]).slice(0, 200), path: '/SharinBox/sgdocs/download?idSgdocs=' + key});
         }
         // an entry the pattern above skips (e.g. one with an extra attribute) is an error, not a gap
         const listed = (html.match(/<div\b[^>]*\bclass=["']doc["']/g) || []).length;

@@ -11,6 +11,10 @@ jobs:
   semgrep:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # Never let a PR-supplied root-level module shadow the Python stdlib
+      # when the scan script runs from the checked-out PR tree.
+      PYTHONSAFEPATH: "1"
     container:
       image: semgrep/semgrep:1.190.0
     defaults:
@@ -22,9 +26,9 @@ jobs:
           set -e
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git clone --quiet "https://github.com/${GITHUB_REPOSITORY}.git" .
-          PR_NUM=$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["number"])')
-          HEAD_SHA=$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["head"]["sha"])')
-          BASE_SHA=$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["base"]["sha"])')
+          PR_NUM=$(python3 -I -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["number"])')
+          HEAD_SHA=$(python3 -I -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["head"]["sha"])')
+          BASE_SHA=$(python3 -I -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]["base"]["sha"])')
           git fetch --quiet origin "+refs/pull/$PR_NUM/head"
           git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --quiet origin "$BASE_SHA"
           MERGE_BASE=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
@@ -34,30 +38,34 @@ jobs:
       - name: Scan changed files
         run: |
           set -e
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import json, os, subprocess, sys
           pr = json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]
+          def safe_text(value):
+              # A PR-controlled path or message must never inject workflow
+              # commands (::add-mask::, ::warning::) or extra log lines.
+              return str(value).replace("\r", " ").replace("\n", " ").replace("::", "∶")
           # Changed paths from the common ancestor, verified head for the scan,
           # and baseline-commit so pre-existing findings outside the PR do not fail it.
           merge_base = subprocess.check_output(["git", "merge-base", pr["base"]["sha"], pr["head"]["sha"]], text=True).strip()
-          out = subprocess.check_output(["git", "diff", "--name-only", "-z", "--diff-filter=ACMR", merge_base, pr["head"]["sha"]])
+          out = subprocess.check_output(["git", "diff", "--name-only", "-z", "--diff-filter=ACMRT", merge_base, pr["head"]["sha"]])
           # Let Semgrep decide which changed files are scannable; no hand-maintained
           # extension list (avoids skipping .cjs/.mjs/.cpp/.h/.cs and future languages).
           files = [f for f in out.split(bytes([0])) if f and os.path.isfile(f.decode("utf-8", "surrogateescape"))]
           if not files:
               print("No scannable source changes in this PR.")
               sys.exit(0)
-          print(chr(10).join(f.decode("utf-8", "replace") for f in files))
+          print(chr(10).join(safe_text(f.decode("utf-8", "replace")) for f in files))
           rc = subprocess.call(["semgrep", "scan", "--config", "p/default", "--metrics", "off", "--jobs", "4",
-                                "--baseline-commit", merge_base, "--error", "--json", "--output", "semgrep.json", "--"] + files)
+                                "--strict", "--disable-nosem", "--baseline-commit", merge_base, "--error", "--json", "--output", "semgrep.json", "--"] + files)
           if rc != 0:
               try:
                   d = json.load(open("semgrep.json"))
               except (OSError, ValueError) as e:
-                  print(f"Semgrep failed (rc={rc}) without a readable JSON report: {e}")
+                  print(f"Semgrep failed (rc={rc}) without a readable JSON report: {safe_text(e)}")
               else:
                   print("Semgrep findings:", len(d.get("results", [])))
                   for r in d.get("results", []):
-                      print(r["path"], r["start"]["line"], r["check_id"], r["extra"]["message"][:200])
+                      print(safe_text(r["path"]), r["start"]["line"], safe_text(r["check_id"]), safe_text(r["extra"]["message"][:200]))
           sys.exit(rc)
           PY

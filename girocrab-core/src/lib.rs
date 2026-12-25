@@ -23,6 +23,7 @@
 
 uniffi::setup_scaffolding!();
 
+pub mod app_log;
 pub mod asset_classification;
 pub mod asset_counterbooking;
 pub mod assets;
@@ -68,6 +69,7 @@ pub mod payment_input;
 pub mod planned;
 pub mod planning;
 pub mod policy_signature;
+pub mod privacy;
 pub mod recipients;
 pub mod recurring;
 pub mod refunds;

@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use super::csv::PriceImportPreview;
+use super::PriceCoverage;
+use super::csv::{PriceImportPreview, PriceImportResult};
+use crate::error::CoreResult;
 use crate::test_support::TempDir;
 use crate::vault::Vault;
 
@@ -47,9 +49,15 @@ fn refused(v: &Vault, file: impl Into<Vec<u8>>, currency: Option<&str>) -> Strin
 /// (new, overwritten, unchanged, rejected)
 fn import(v: &Vault, file: impl Into<Vec<u8>>) -> (u32, u32, u32, u32) {
     let r = v
-        .import_price_data(PM.into(), file.into(), None, false)
+        .import_price_data(PM.into(), file.into(), None, None)
         .unwrap();
     (r.imported, r.overwritten, r.unchanged, r.rejected)
+}
+
+/// Replaces the series after the user confirmed what the preview names.
+fn replace(v: &Vault, file: &str) -> CoreResult<PriceImportResult> {
+    let days = preview(v, file, None).not_in_file;
+    v.import_price_data(PM.into(), file.into(), None, Some(days))
 }
 
 /// Day, price in millionths, currency and source of every shown price.
@@ -100,7 +108,7 @@ fn portal_history_takes_close_and_never_guesses_the_currency() {
                 2026-01-02,1,1,1,118.45,99.00,10\n2026-01-05,1,1,1,null,1,10\n";
     assert!(preview(&v, file, None).needs_currency);
     assert!(
-        v.import_price_data(PM.into(), file.into(), None, false)
+        v.import_price_data(PM.into(), file.into(), None, None)
             .is_err(),
         "nothing is imported without a currency"
     );
@@ -593,18 +601,23 @@ fn a_file_in_other_units_only_replaces_the_whole_series() {
     put(&v, "2026-01-07", 7_000_000, "USD", "manual", 1);
     other.merge_peer_snapshot(v.file_path()).unwrap();
     let before = shown(&v);
-    let import_as =
-        |file: &str, replace| v.import_price_data(PM.into(), file.into(), None, replace);
     // a reverse split 1:10, and 4:1 in a file that spans all days but leaves out the 5th
     let reverse = csv(&[("05", "4040"), ("06", "4080")]);
     let split = csv(&[("02", "100"), ("06", "102"), ("08", "103")]);
     for file in [&reverse, &split] {
         let p = preview(&v, file.as_str(), None);
-        assert_eq!((p.other_units, p.not_in_file), (true, 1));
-        assert!(import_as(file, false).is_err());
+        assert_eq!(
+            (p.other_units, p.not_in_file.len()),
+            (true, 1),
+            "one day would be removed"
+        );
+        assert!(
+            v.import_price_data(PM.into(), file.as_str().into(), None, None)
+                .is_err()
+        );
         assert_eq!(shown(&v), before, "nothing is stored");
     }
-    let r = import_as(&split, true).unwrap();
+    let r = replace(&v, &split).unwrap();
     assert_eq!((r.imported, r.overwritten, r.removed), (1, 2, 1));
     let want = [
         row("2026-01-02", 100_000_000, "USD", "import"),
@@ -618,7 +631,7 @@ fn a_file_in_other_units_only_replaces_the_whole_series() {
     other.merge_peer_snapshot(v.file_path()).unwrap();
     assert_eq!((shown(&v), shown(&other)), (want.to_vec(), want.to_vec()));
     // a file without any price replaces nothing
-    let r = import_as(&csv(&[("05", "null")]), true).unwrap();
+    let r = replace(&v, &csv(&[("05", "null")])).unwrap();
     assert_eq!((r.removed, shown(&v)), (0, want.to_vec()));
 }
 
@@ -628,7 +641,6 @@ fn a_file_with_faulty_rows_does_not_replace_the_series() {
     let stored = csv(&[("02", "400"), ("05", "404"), ("06", "408")]);
     import(&v, stored);
     let before = shown(&v);
-    let replace = |file: String| v.import_price_data(PM.into(), file.into(), None, true);
     // the 5th is in the file: it must not be removed as missing
     let faulty_json = chart(NEW_YORK, DAYS, r#"100,"x",102"#);
     for file in [
@@ -644,7 +656,7 @@ fn a_file_with_faulty_rows_does_not_replace_the_series() {
         // without a price, but the day is unreadable
         csv(&[("02", "100"), ("0x", ""), ("06", "102")]),
     ] {
-        assert!(replace(file).is_err());
+        assert!(replace(&v, &file).is_err());
         assert_eq!(shown(&v), before);
     }
     // a day without a price is normal and counts as missing
@@ -659,10 +671,69 @@ fn a_file_with_faulty_rows_does_not_replace_the_series() {
             "Datum;ISIN;Kurs;Währung\n2026-01-02;{PM};100;USD\n2026-01-05;DE0007164600;9;EUR\n2026-01-06;{PM};102;USD\n"
         ),
     ] {
-        let r = replace(file).unwrap();
+        let r = replace(&v, &file).unwrap();
         assert_eq!((r.rejected, shown(&v).len()), (1, 2));
         put(&v, "2026-01-05", 404_000_000, "USD", "import", 1);
     }
+}
+
+#[test]
+fn a_price_typed_in_wins_until_its_day_is_deleted() {
+    let (_dir, v) = vault("prices-edit");
+    let file = "Datum;Kurs;Währung\n2026-01-02;100,5;USD\n2026-01-05;101,5;USD\n";
+    import(&v, file);
+    let set = |day: &str, micros, currency: &str| {
+        v.set_security_price(PM.to_lowercase(), day.into(), micros, currency.into())
+    };
+    set("2026-01-02", 99_000_000, "USD").unwrap();
+    set("2026-01-02", 98_000_000, "USD").unwrap();
+    let monday = row("2026-01-05", 101_500_000, "USD", "import");
+    let corrected = [
+        row("2026-01-02", 98_000_000, "USD", "manual"),
+        monday.clone(),
+    ];
+    assert_eq!(shown(&v), corrected);
+    // neither the same file nor a replacement of the series takes the correction back
+    import(&v, file);
+    replace(&v, file).unwrap();
+    assert_eq!(shown(&v), corrected);
+
+    v.delete_security_price(PM.into(), "2026-01-02".into())
+        .unwrap();
+    assert_eq!(shown(&v), [monday], "imported and typed in are gone");
+    assert_eq!(
+        import(&v, file),
+        (1, 0, 1, 0),
+        "an import brings the day back"
+    );
+    assert_eq!(shown(&v)[0].3, "import");
+
+    for (day, micros, currency) in [
+        ("2026-02-30", 1, "USD"),
+        ("2999-01-01", 1, "USD"),
+        ("2026-01-02", 0, "USD"),
+        ("2026-01-02", 1, "GBX"),
+    ] {
+        assert!(
+            set(day, micros, currency).is_err(),
+            "{day} {micros} {currency}"
+        );
+    }
+    assert!(
+        v.set_security_price("name:btc".into(), "2026-01-02".into(), 1, "EUR".into())
+            .is_err()
+    );
+}
+
+#[test]
+fn the_preview_tells_faulty_rows_from_days_without_a_price() {
+    let (_dir, v) = vault("prices-faulty");
+    let faulty = |last: &str| {
+        let file = format!("Datum;Kurs;Währung\n2026-01-02;100,5;USD\n2026-01-05;{last};USD\n");
+        preview(&v, file, None).faulty
+    };
+    assert!(faulty("x"));
+    assert!(!faulty("null"));
 }
 
 #[test]
@@ -673,4 +744,299 @@ fn corrections_and_later_days_need_no_replacement() {
     assert_eq!(import(&v, csv(&[("06", "101")])), (0, 1, 0, 0));
     assert_eq!(import(&v, csv(&[("06", "102"), ("07", "9")])), (0, 2, 0, 0));
     assert_eq!(import(&v, csv(&[("08", "50")])), (1, 0, 0, 0));
+}
+
+/// Two live depots (901, 903) and a deleted one (902).
+fn depots(v: &Vault) {
+    sql(
+        v,
+        "INSERT INTO accounts(id, group_id, external_ref, name, kind, deleted_ms)
+         VALUES (901, 1, 'a', 'Depot A', 'depot', NULL), (902, 1, 'b', 'Depot B', 'depot', 1),
+                (903, 1, 'c', 'Depot C', 'depot', NULL)",
+    );
+}
+
+/// A position value of a depot: `quantity` is NULL where the source states none.
+#[allow(clippy::too_many_arguments)]
+fn observe(
+    v: &Vault,
+    account: i64,
+    position: &str,
+    source: &str,
+    day: &str,
+    ms: i64,
+    currency: &str,
+    (cents, quantity): (i64, &str),
+) {
+    sql(
+        v,
+        &format!(
+            "INSERT INTO depot_observations(account_id, kind, position, currency, source, value_date,
+                                            observed_ms, value_cents, quantity)
+             VALUES ({account}, 'position', '{position}', '{currency}', '{source}', '{day}', {ms}, {cents}, {quantity})"
+        ),
+    );
+}
+
+#[test]
+fn the_banks_price_fills_only_days_without_a_stored_price_of_its_currency() {
+    let (_dir, v) = vault("series-bank");
+    depots(&v);
+    put(&v, "2026-01-02", 100_000_000, "EUR", "import", 1);
+    put(&v, "2026-01-05", 110_000_000, "USD", "import", 1);
+    put(&v, "2026-01-06", 0, "EUR", "import", 1); // removed: no longer known
+    for day in ["2026-01-02", "2026-01-05", "2026-01-06"] {
+        observe(&v, 901, PM, "fetch", day, 1, "EUR", (30_300, "3"));
+    }
+    let want = [
+        row("2026-01-02", 100_000_000, "EUR", "import"),
+        row("2026-01-05", 101_000_000, "EUR", "bank"),
+        row("2026-01-05", 110_000_000, "USD", "import"),
+        row("2026-01-06", 101_000_000, "EUR", "bank"),
+    ];
+    assert_eq!(shown(&v), want);
+    let c = v.security_price_coverage(PM.into()).unwrap();
+    assert_eq!(c.days, 2, "only stored prices count as covered");
+}
+
+#[test]
+fn bank_prices_stay_out_of_the_span_of_an_imported_series() {
+    let (_dir, v) = vault("series-span");
+    depots(&v);
+    // restated after a 4:1 split, the bank still reported the old units
+    put(&v, "2026-01-02", 100_000_000, "USD", "import", 1);
+    put(&v, "2026-01-09", 102_000_000, "USD", "import", 1);
+    put(&v, "2026-01-06", 101_000_000, "USD", "manual", 1);
+    // a typed-in price is no series: it only takes its own day
+    put(&v, "2026-01-20", 105_000_000, "USD", "manual", 1);
+    for day in ["01", "04", "06", "10", "20", "21"] {
+        let day = format!("2026-01-{day}");
+        observe(&v, 901, PM, "fetch", &day, 1, "USD", (40_000, "1"));
+    }
+    // another currency is another line
+    observe(&v, 903, PM, "fetch", "2026-01-04", 1, "EUR", (35_000, "1"));
+    let want = [
+        row("2026-01-01", 400_000_000, "USD", "bank"),
+        row("2026-01-02", 100_000_000, "USD", "import"),
+        row("2026-01-04", 350_000_000, "EUR", "bank"),
+        row("2026-01-06", 101_000_000, "USD", "manual"),
+        row("2026-01-09", 102_000_000, "USD", "import"),
+        row("2026-01-10", 400_000_000, "USD", "bank"),
+        row("2026-01-20", 105_000_000, "USD", "manual"),
+        row("2026-01-21", 400_000_000, "USD", "bank"),
+    ];
+    assert_eq!(shown(&v), want);
+}
+
+#[test]
+fn a_bank_price_needs_a_fetch_with_quantity_of_a_live_account() {
+    let (_dir, v) = vault("series-fetch");
+    depots(&v);
+    observe(&v, 901, PM, "fetch", "2026-01-02", 1, "EUR", (100, "NULL"));
+    observe(&v, 901, PM, "fetch", "2026-01-03", 1, "EUR", (0, "0"));
+    observe(&v, 901, PM, "import", "2026-01-04", 1, "EUR", (100, "1"));
+    observe(&v, 902, PM, "fetch", "2026-01-05", 1, "EUR", (100, "1"));
+    assert_eq!(shown(&v), []);
+    // the latest fetch of the day counts, in whichever depot; fractions keep their precision
+    observe(&v, 901, PM, "fetch", "2026-01-06", 1, "EUR", (1000, "3"));
+    observe(&v, 903, PM, "fetch", "2026-01-06", 2, "EUR", (700, "0.5"));
+    observe(&v, 901, PM, "fetch", "2026-01-07", 3, "EUR", (1000, "3"));
+    let want = [
+        row("2026-01-06", 14_000_000, "EUR", "bank"),
+        row("2026-01-07", 3_333_333, "EUR", "bank"),
+    ];
+    assert_eq!(shown(&v), want);
+}
+
+#[test]
+fn a_position_without_an_isin_has_the_banks_prices() {
+    let (_dir, v) = vault("series-name");
+    depots(&v);
+    observe(
+        &v,
+        901,
+        "name:foo",
+        "fetch",
+        "2026-01-02",
+        1,
+        "EUR",
+        (500, "2"),
+    );
+    let series = v.security_price_series("name:foo".into()).unwrap();
+    assert_eq!(series.len(), 1);
+    assert_eq!(series[0].price_micros, 2_500_000);
+}
+
+#[test]
+fn trades_are_marks_per_day_direction_and_currency_and_no_part_of_the_series() {
+    let (_dir, v) = vault("series-trades");
+    depots(&v);
+    let trade = |n: i64,
+                 account: i64,
+                 day: &str,
+                 kind: &str,
+                 cents: i64,
+                 quantity: f64,
+                 more: &str| {
+        let (currency, deleted) = more.split_once(' ').unwrap();
+        sql(
+            &v,
+            &format!(
+                "INSERT INTO security_transactions(account_id, external_id, booking_date, isin,
+                     direction, value_cents, quantity, currency, deleted_ms)
+                 VALUES ({account}, 't{n}', '{day}', '{PM}', '{kind}', {cents}, {quantity}, '{currency}', {deleted})"
+            ),
+        );
+    };
+    // two executions of one day at 10 and 13: 11 on average
+    trade(1, 901, "2026-01-02", "buy", 2000, 2.0, "EUR NULL");
+    trade(2, 903, "2026-01-02", "buy", 1300, 1.0, "EUR NULL");
+    trade(3, 901, "2026-01-02", "buy", 1200, 1.0, "USD NULL");
+    trade(4, 901, "2026-01-05", "sell", 1500, 1.0, "EUR NULL");
+    // none of these is a trade that counts
+    trade(5, 901, "2026-01-06", "dividend", 100, 1.0, "EUR NULL");
+    trade(6, 901, "2026-01-06", "buy", 100, 0.0, "EUR NULL");
+    trade(7, 901, "2026-01-06", "buy", 100, 1.0, "EUR 5");
+    trade(8, 902, "2026-01-06", "buy", 100, 1.0, "EUR NULL");
+    let marks: Vec<(String, i64, String, bool)> = v
+        .security_trade_marks(PM.to_lowercase())
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.date, m.price_micros, m.currency, m.buy))
+        .collect();
+    let want = [
+        ("2026-01-02".into(), 11_000_000, "EUR".into(), true),
+        ("2026-01-02".into(), 12_000_000, "USD".into(), true),
+        ("2026-01-05".into(), 15_000_000, "EUR".into(), false),
+    ];
+    assert_eq!(marks, want);
+    assert_eq!(shown(&v), []);
+}
+
+#[test]
+fn history_start_is_the_first_observation_or_trade_of_any_depot() {
+    let (_dir, v) = vault("prices-start");
+    let start = |key: &str| v.security_history_start(key.into()).unwrap();
+    assert_eq!(start(PM), None);
+    sql(
+        &v,
+        &format!(
+            "INSERT INTO accounts(id, group_id, external_ref, name, kind, deleted_ms)
+               VALUES (901, 1, 'a', 'A', 'depot', NULL), (902, 1, 'b', 'B', 'depot', NULL), (903, 1, 'c', 'C', 'depot', 1);
+             INSERT INTO depot_observations(account_id, kind, position, currency, source, value_date, observed_ms, value_cents)
+               VALUES (901, 'position', '{PM}', 'EUR', 'import', '2024-05-03', 1, 100),
+                      (901, 'position', '{PM}', 'EUR', 'import', '2023-12-01', 1, 0),
+                      (903, 'position', '{PM}', 'EUR', 'import', '2020-01-01', 1, 100);"
+        ),
+    );
+    // the 0 observation and the deleted account are no holding
+    assert_eq!(start(PM).as_deref(), Some("2024-05-03"));
+    sql(
+        &v,
+        &format!(
+            "INSERT INTO security_transactions(account_id, external_id, booking_date, isin, direction, quantity, deleted_ms)
+               VALUES (902, 'a', '2024-01-15', '{PM}', 'buy', 1, NULL),
+                      (902, 'b', '2022-01-01', '{PM}', 'buy', 1, 1),
+                      (902, 'c', '2019-01-01', '{PM}', 'fee', 0, NULL),
+                      (902, 'd', '2019-02-01', '{PM}', 'tax', 0, NULL),
+                      (902, 'e', '2019-03-01', '{PM}', 'dividend', 1, NULL),
+                      (902, 'f', '2019-04-01', '{PM}', 'sell', 1, NULL);"
+        ),
+    );
+    assert_eq!(start(&PM.to_lowercase()).as_deref(), Some("2024-01-15"));
+}
+
+#[test]
+fn all_imported_prices_of_one_security_can_be_deleted() {
+    let dir = TempDir::new("prices-delete-imported");
+    let (a, b) = (open(&dir, "a.girocrab"), open(&dir, "b.girocrab"));
+    let merge = |to: &Vault, from: &Vault| to.merge_peer_snapshot(from.file_path()).unwrap();
+    let other = "DE0007164600";
+    let file = "Datum;Kurs;Währung\n2026-01-02;100,5;USD\n2026-01-05;101,5;USD\n";
+    import(&a, file);
+    a.import_price_data(other.into(), file.into(), None, None)
+        .unwrap();
+    a.set_security_price(PM.into(), "2026-01-02".into(), 99_000_000, "USD".into())
+        .unwrap();
+    merge(&b, &a);
+
+    let stored = |v: &Vault, isin: &str| v.imported_price_coverage(isin.into()).unwrap();
+    let days = |v: &Vault, isin: &str| stored(v, isin).days;
+    let delete = |v: &Vault| {
+        let confirmed = v.imported_price_days(PM.into()).unwrap();
+        v.delete_imported_prices(PM.to_lowercase(), confirmed)
+    };
+    let both = PriceCoverage {
+        days: 2,
+        date_from: Some("2026-01-02".into()),
+        date_to: Some("2026-01-05".into()),
+        currencies: vec!["USD".into()],
+    };
+    assert_eq!(
+        stored(&a, PM),
+        both,
+        "also the day under the typed-in price"
+    );
+    assert_eq!(delete(&a).unwrap(), 2);
+    let typed_in = [row("2026-01-02", 99_000_000, "USD", "manual")];
+    assert_eq!(shown(&a), typed_in);
+    assert_eq!((days(&a, PM), days(&a, other)), (0, 2));
+    assert_eq!(delete(&a).unwrap(), 0);
+
+    // another device does not bring them back, it loses them too
+    merge(&a, &b);
+    assert_eq!(shown(&a), typed_in);
+    merge(&b, &a);
+    assert_eq!(shown(&b), typed_in);
+    assert_eq!(days(&b, other), 2);
+
+    assert_eq!(import(&a, file), (2, 0, 0, 0));
+    assert_eq!(days(&a, PM), 2);
+    assert_eq!(shown(&a)[0], typed_in[0]);
+}
+
+#[test]
+fn a_deletion_of_other_days_than_the_confirmed_ones_writes_nothing() {
+    let (_dir, v) = vault("prices-confirmed");
+    let two = csv(&[("02", "100"), ("05", "101")]);
+    import(&v, two.as_str());
+    let replace_as = |file: &str, days: &[&str]| {
+        let days = days.iter().map(|d| d.to_string()).collect();
+        v.import_price_data(PM.into(), file.into(), None, Some(days))
+    };
+    let days = || v.imported_price_days(PM.into()).unwrap();
+    let confirmed = days();
+    assert_eq!(preview(&v, two.as_str(), None).not_in_file.len(), 0);
+    let one = csv(&[("02", "100")]);
+    assert_eq!(preview(&v, one.as_str(), None).not_in_file, ["2026-01-05"]);
+
+    // meanwhile another device's day arrives
+    put(&v, "2026-01-06", 102_000_000, "USD", "import", 1);
+    let before = shown(&v);
+    // nothing was to be removed, one day, and as many days as now but others
+    assert!(replace_as(&two, &[]).is_err());
+    assert!(replace_as(&one, &["2026-01-05"]).is_err());
+    assert!(replace_as(&one, &["2026-01-05", "2026-01-07"]).is_err());
+    assert!(v.delete_imported_prices(PM.into(), confirmed).is_err());
+    assert_eq!(shown(&v), before);
+
+    let r = replace_as(&one, &["2026-01-05", "2026-01-06"]).unwrap();
+    assert_eq!((r.removed, shown(&v).len()), (2, 1));
+    assert_eq!(v.delete_imported_prices(PM.into(), days()).unwrap(), 1);
+    assert_eq!(shown(&v), []);
+}
+
+#[test]
+fn deleting_all_imported_prices_compares_the_days_not_their_number() {
+    let (_dir, v) = vault("prices-exchanged-day");
+    import(&v, csv(&[("02", "100"), ("05", "101"), ("08", "102")]));
+    let coverage = || v.imported_price_coverage(PM.into()).unwrap();
+    let (confirmed, seen) = (v.imported_price_days(PM.into()).unwrap(), coverage());
+    // a merge takes the 5th away and brings the 6th
+    put(&v, "2026-01-05", 0, "USD", "import", 9);
+    put(&v, "2026-01-06", 101_000_000, "USD", "import", 9);
+    assert_eq!(coverage(), seen, "same number, span and currency");
+    let before = shown(&v);
+    assert!(v.delete_imported_prices(PM.into(), confirmed).is_err());
+    assert_eq!(shown(&v), before);
 }
