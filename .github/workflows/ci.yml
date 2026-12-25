@@ -542,12 +542,20 @@ jobs:
     env:
       # tests never touch a real keyring / Secret Service
       GIROCRAB_NO_KEYCHAIN: '1'
+      # Qt turns every QML file into C++, almost 300 files on each run. ccache takes the unchanged
+      # ones from an earlier run on main (by content, not by date).
+      CCACHE_DIR: /tmp/ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 300M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: System libraries
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1-mesa-dev libxkbcommon-dev libdbus-1-dev pkg-config
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1-mesa-dev libxkbcommon-dev libdbus-1-dev pkg-config ccache
+          echo /usr/lib/ccache >> "$GITHUB_PATH" # c++, g++, … that go through ccache
       - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4
         with:
           version: '6.6.3'
@@ -557,6 +565,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: GiroCrabLinux
+          cache-directories: /tmp/ccache
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Every UI text needs English (Localizable.xcstrings or i18n/en-linux.json).
       - name: English UI texts
@@ -573,6 +582,7 @@ jobs:
         run: |
           export XDG_DATA_HOME="$RUNNER_TEMP/data" XDG_CONFIG_HOME="$RUNNER_TEMP/config"
           cargo test
+          ccache --show-stats
 
   # What users install: Debian 13 with Qt from the distribution, on x86_64 and arm64.
   # Also builds the .deb package (uploaded as a workflow artifact, not released).
@@ -592,15 +602,20 @@ jobs:
     timeout-minutes: 60
     env:
       GIROCRAB_NO_KEYCHAIN: '1'
+      # see `qt-minimum`
+      CCACHE_DIR: /tmp/ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 300M
     steps:
       - name: Build dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config \
+          apt-get install -y --no-install-recommends ca-certificates ccache curl git build-essential pkg-config \
             dpkg-dev perl libdbus-1-dev qt6-base-dev qt6-declarative-dev qt6-declarative-private-dev \
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
             qml6-module-qtquick-shapes qml6-module-qtquick-dialogs qml6-module-qt-labs-qmlmodels \
             qml6-module-qtcore qml6-module-org-kde-kirigami qml6-module-qttest qt6-declarative-dev-tools
+          echo /usr/lib/ccache >> "$GITHUB_PATH"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -613,6 +628,7 @@ jobs:
         with:
           workspaces: GiroCrabLinux
           key: debian-${{ matrix.arch }}
+          cache-directories: /tmp/ccache
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo clippy
         working-directory: GiroCrabLinux
@@ -622,6 +638,7 @@ jobs:
         run: |
           export XDG_DATA_HOME="$RUNNER_TEMP/data" XDG_CONFIG_HOME="$RUNNER_TEMP/config"
           cargo test
+          ccache --show-stats
       - name: Test that dimmed rows stay covered in bug report pictures
         run: GiroCrabLinux/scripts/test-sensitive-cover.sh
       - name: Build .deb
