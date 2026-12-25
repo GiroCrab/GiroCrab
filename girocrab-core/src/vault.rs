@@ -493,6 +493,14 @@ impl Vault {
         Ok(())
     }
 
+    /// Unit tests don't survive a power cut, so they don't wait until every commit is on the
+    /// disk (slow on Windows). Does nothing in the app: its vaults always wait.
+    pub(crate) fn skip_disk_sync_in_tests(conn: &Connection, schema: &str) {
+        if cfg!(test) {
+            let _ = conn.execute_batch(&format!("PRAGMA {schema}.synchronous = OFF;"));
+        }
+    }
+
     /// True if the file starts with the plaintext SQLite header.
     fn is_plaintext_sqlite(path: &str) -> bool {
         use std::io::Read;
@@ -561,6 +569,7 @@ impl Vault {
         crate::schema::check_not_too_new(conn)?;
         // Connection settings first: neither pragma takes effect inside a transaction.
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
+        Self::skip_disk_sync_in_tests(conn, "main");
         // Drop untrusted triggers/views before schema steps or marker writes can fire them.
         let _ = backup::drop_triggers_and_views(conn, "main");
         // All pending steps in one transaction (SQLite DDL is transactional): an
@@ -589,6 +598,7 @@ impl Vault {
         })?;
         let conn = self.db()?;
         conn.execute("ATTACH DATABASE ?1 AS snap KEY ?2", params![dest_path, key])?;
+        Self::skip_disk_sync_in_tests(&conn, "snap");
         let res = conn
             .query_row("SELECT sqlcipher_export('snap')", [], |_| Ok(()))
             .and_then(|_| {
