@@ -102,17 +102,19 @@ pub use types::*;
 const ACTIVITIES_KEY: &str = "activities.version";
 /// Raise it when a rule learns something older bookings hold as well, and name it in
 /// [`activities_since`] for the logins concerned.
-const ACTIVITIES_VERSION: i64 = 2;
+const ACTIVITIES_VERSION: i64 = 3;
 
 /// The version that last changed the rules of a connector.
 fn activities_since(kind: ConnectorKind) -> i64 {
     match kind {
         ConnectorKind::Fnz => 2,
+        ConnectorKind::TradeRepublic => 3,
         _ => 1,
     }
 }
 
-/// Depot activity a bank does not list as such, read from the stored rows of the login.
+/// Depot activity a bank does not list as such, or that an earlier version stored wrongly, read
+/// from the stored rows of the login.
 fn derive_activities(
     conn: &rusqlite::Connection,
     connection_id: i64,
@@ -121,6 +123,7 @@ fn derive_activities(
     match kind {
         ConnectorKind::Quirion => quirion::activities::derive(conn, connection_id),
         ConnectorKind::Fnz => fnz::reinvestments::derive(conn, connection_id),
+        ConnectorKind::TradeRepublic => trade_republic::repair_directions(conn, connection_id),
         _ => distribution_credits::derive(conn, connection_id, kind),
     }
 }

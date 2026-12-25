@@ -74,9 +74,11 @@ Umsätze eines Depots, getrennt von den Geldbuchungen (`transactions`).
   Ausschüttungen, Steuern und Honorar, siehe `docs/quirion-connector.md`.
 - **Aus Wiederanlagen abgeleitete Ausschüttungen von FNZ** (`external_id` endet auf `:ertrag`): Der Kauf bleibt, die
   Ausschüttung steht daneben, siehe `docs/fnz-connector.md`.
-- Alle Ableitungen laufen bei jedem Abruf und einmal je Regelstand beim Öffnen oder Wiederherstellen des Tresors
-  (`connectors::derive_stored_activities`, Einstellung `activities.version`); beim Öffnen nur die Regeln, die neuer
-  sind als der gespeicherte Stand.
+- **Trade Republic**: Die Richtung kommt aus dem Ereignis der Umsatzzeile, nicht aus dem Namen des Wertpapiers.
+  `trade_republic::repair_directions` berichtigt ältere Zeilen aus `booking_text`.
+- Alle Ableitungen und die Berichtigung laufen bei jedem Abruf und einmal je Regelstand beim Öffnen oder Wiederherstellen des
+  Tresors (`connectors::derive_stored_activities`, Einstellung `activities.version`); beim Öffnen nur die Regeln, die
+  neuer sind als der gespeicherte Stand.
 - Endet `booking_text` mit „ (netto)“ (`NET_ONLY_SUFFIX`), nennt die Bank nur den ausgezahlten Betrag: `value_cents`
   ist dann netto, Brutto und Steuer sind unbekannt.
 - Abgleich: `changed_ms` (neuester Stand gewinnt), `deleted_ms` als weiches Löschen. Indizes auf
