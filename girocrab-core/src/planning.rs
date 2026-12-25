@@ -957,8 +957,11 @@ pub(crate) fn store_splits(
             )?;
         }
     }
-    if crate::tags::normalize_part_tags(conn, Some(id))? || tags_changed > 0 {
+    if crate::tags::normalize_part_tags(conn, Some(id))? {
         crate::tags::stamp_tags(conn, id)?;
+    } else if tags_changed > 0 {
+        // the parts that stay kept their tags: only the new ones are an edit
+        crate::tags::stamp_parts(conn, id, &added)?;
     }
     if loans_changed {
         crate::loans::refresh_all(conn)?;

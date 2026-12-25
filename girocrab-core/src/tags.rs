@@ -15,9 +15,10 @@
 //! devices that create "Urlaub" independently create the same tag); a rename
 //! keeps the uuid. The newest edit (`updated_ms`) wins for name, colour and
 //! order, a deletion stays. The tag set of a booking is one synced field
-//! (`transactions.tags_ms`, like `splits_ms`): the newest edit wins as a whole,
-//! with the part each tag hangs on ([`normalize_part_tags`] fits it to the parts
-//! the merge kept).
+//! (`transactions.tags_ms`, like `splits_ms`): the newest edit wins as a whole. On a
+//! split booking that holds per part (`transaction_splits.tags_ms`, NULL = the
+//! booking's stamp), so edits of different parts on two devices both stay
+//! ([`merge::merge_part_tags`]).
 //! A deleted tag drops off every booking without a stamp (like a deleted
 //! category); a tag merged into another (`merged_into`) moves its bookings to
 //! the survivor, on every device.
@@ -95,6 +96,14 @@ pub(crate) fn part_tags(conn: &Connection) -> CoreResult<()> {
          CREATE INDEX transaction_tags_tag ON transaction_tags(tag_id, transaction_id);",
     )?;
     normalize_part_tags(conn, None)?;
+    Ok(())
+}
+
+/// Step 82 (#2773): the edit stamp of one part's tags. Idempotent.
+pub(crate) fn part_stamps(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "transaction_splits", "tags_ms")? {
+        conn.execute_batch("ALTER TABLE transaction_splits ADD COLUMN tags_ms INTEGER;")?;
+    }
     Ok(())
 }
 
@@ -191,7 +200,40 @@ pub(crate) fn rename_part(conn: &Connection, id: i64, old: &str, new: &str) -> C
     Ok(())
 }
 
-/// Stamps the tag set of booking `id` as edited now (a split edit that moved its tags).
+/// Stamps the tag sets of the parts `parts` of booking `id` as edited now; its other parts
+/// keep the stamp they had.
+pub(crate) fn stamp_parts(conn: &Connection, id: i64, parts: &[String]) -> CoreResult<()> {
+    conn.execute(
+        "UPDATE transaction_splits
+            SET tags_ms = (SELECT tags_ms FROM transactions WHERE id = ?1)
+          WHERE transaction_id = ?1 AND tags_ms IS NULL",
+        [id],
+    )?;
+    let now = now_ms();
+    for part in parts {
+        conn.execute(
+            "UPDATE transaction_splits SET tags_ms = MAX(tags_ms + 1, ?3)
+              WHERE transaction_id = ?1 AND uuid = ?2",
+            params![id, part, now],
+        )?;
+    }
+    conn.execute(
+        "UPDATE transactions SET tags_ms = MAX(tags_ms + 1, ?2) WHERE id = ?1",
+        params![id, now],
+    )?;
+    Ok(())
+}
+
+/// After an edit of the tags of every part: the parts of booking `id` have its stamp again.
+pub(crate) fn parts_follow_booking(conn: &Connection, id: i64) -> CoreResult<()> {
+    conn.prepare_cached(
+        "UPDATE transaction_splits SET tags_ms = NULL WHERE transaction_id = ?1 AND tags_ms IS NOT NULL",
+    )?
+    .execute([id])?;
+    Ok(())
+}
+
+/// Stamps the tag set of booking `id`, all its parts included, as edited now.
 pub(crate) fn stamp_tags(conn: &Connection, id: i64) -> CoreResult<()> {
     stamp_bookings(conn, &[id], now_ms())
 }
@@ -408,6 +450,9 @@ fn stamp_bookings(conn: &Connection, ids: &[i64], now: i64) -> CoreResult<()> {
             &format!("UPDATE transactions SET tags_ms = MAX(tags_ms + 1, ?1) WHERE id IN ({ph})"),
             params_from_iter(args),
         )?;
+        for &id in chunk {
+            parts_follow_booking(conn, id)?;
+        }
     }
     Ok(())
 }
@@ -732,7 +777,7 @@ pub(crate) fn edit_tags_by_name(
 }
 
 /// Replaces the live tags of one entry of booking `id`: the whole booking (`part_uuid` "")
-/// or one part. Stamps the booking's tag set when it changed.
+/// or one part. Stamps that entry's tag set when it changed.
 fn replace_entry_tags(
     db: &Connection,
     id: i64,
@@ -762,7 +807,11 @@ fn replace_entry_tags(
         params![id, part_uuid],
     )?;
     tag_part(&tx, id, part_uuid, &wanted)?;
-    stamp_bookings(&tx, &[id], now_ms())?;
+    if part_uuid.is_empty() {
+        stamp_tags(&tx, id)?;
+    } else {
+        stamp_parts(&tx, id, &[part_uuid.to_string()])?;
+    }
     tx.commit()?;
     Ok(())
 }

@@ -15,6 +15,8 @@ pub(crate) struct Part {
     pub category_id: Option<i64>,
     pub amount_cents: i64,
     pub note: String,
+    /// Edit stamp of the part's tags; `None` = the booking's.
+    pub tags_ms: Option<i64>,
 }
 
 /// Which bookings' parts to read.
@@ -48,7 +50,7 @@ pub(crate) fn load(
             format!(" WHERE transaction_id IN ({})", ids.join(","))
         };
         let mut stmt = conn.prepare(&format!(
-            "SELECT id, transaction_id, uuid, category_id, amount_cents, note
+            "SELECT id, transaction_id, uuid, category_id, amount_cents, note, tags_ms
                FROM {schema}.transaction_splits{where_sql} ORDER BY position, id"
         ))?;
         let rows = stmt.query_map([], |r| {
@@ -59,6 +61,7 @@ pub(crate) fn load(
                 category_id: r.get(3)?,
                 amount_cents: r.get(4)?,
                 note: r.get(5)?,
+                tags_ms: r.get(6)?,
             })
         })?;
         for row in rows {

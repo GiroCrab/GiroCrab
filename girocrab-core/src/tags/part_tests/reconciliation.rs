@@ -132,14 +132,20 @@ fn tag_follows_stable_identity_across_a_legacy_amount_edit() {
 }
 
 #[test]
-fn replacing_both_identities_currently_broadcasts_the_orphan_tag() {
+fn new_parts_keep_the_tags_they_got_when_they_replaced_the_old_ones() {
     let replace = format!(
         "{RESIZE} UPDATE transaction_splits SET uuid='new-' || uuid WHERE transaction_id=70001;"
     );
     both_orders(&replace, keep_first, |v| {
+        let parts: Vec<_> = v
+            .list_transaction_splits(BOOKING)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.uuid, p.amount_cents))
+            .collect();
         assert_eq!(
-            v.list_transaction_splits(BOOKING).unwrap()[0].uuid,
-            "new-first"
+            parts,
+            [("new-first".into(), -6000), ("new-second".into(), -4000)]
         );
         check(
             v,
@@ -149,28 +155,159 @@ fn replacing_both_identities_currently_broadcasts_the_orphan_tag() {
     });
 }
 
+/// Sets the stamp of the tags of part `part`, independently of the wall clock.
+fn pin(v: &Vault, part: &str, stamp: i64) {
+    let db = v.db().unwrap();
+    let n = db
+        .execute(
+            "UPDATE transaction_splits SET tags_ms=?2 WHERE uuid=?1",
+            (part, stamp),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    db.execute(
+        "UPDATE transactions SET tags_ms=(SELECT MAX(tags_ms) FROM transaction_splits WHERE transaction_id=70001)
+          WHERE id=70001",
+        [],
+    )
+    .unwrap();
+}
+
 #[test]
-fn concurrent_part_edits_currently_compete_on_one_booking_clock() {
+fn edits_of_different_parts_on_two_devices_both_stay() {
+    for (first, second) in [(200, 300), (300, 200)] {
+        both_orders(
+            "",
+            |a, b| {
+                keep_first(a, b);
+                b.set_part_tags(BOOKING, "first".into(), vec![WORK])
+                    .unwrap();
+                pin(a, "second", first);
+                pin(b, "first", second);
+            },
+            |v| check(v, [vec!["Sync-Arbeit"], vec![]], &[(WORK, -7000)]),
+        );
+    }
+}
+
+#[test]
+fn the_newest_edit_of_the_same_part_wins() {
     both_orders(
         "",
         |a, b| {
             keep_first(a, b);
-            b.set_part_tags(BOOKING, "first".into(), vec![WORK])
+            b.set_part_tags(BOOKING, "second".into(), vec![WORK])
                 .unwrap();
-            // Pin the winner independently of wall time and merge direction.
-            for (v, stamp) in [(a, 200), (b, 300)] {
-                v.db()
-                    .unwrap()
-                    .execute("UPDATE transactions SET tags_ms=?1 WHERE id=70001", [stamp])
-                    .unwrap();
-            }
+            pin(a, "second", 200);
+            pin(b, "second", 300);
         },
         |v| {
             check(
                 v,
-                [vec!["Sync-Arbeit"], vec!["Sync-Urlaub"]],
-                &[(TRIP, -3000), (WORK, -7000)],
+                [vec!["Sync-Urlaub"], vec!["Sync-Arbeit"]],
+                &[(TRIP, -7000), (WORK, -3000)],
             )
         },
     );
+}
+
+#[test]
+fn a_part_added_on_one_device_keeps_the_tag_edit_of_the_other() {
+    both_orders(
+        "",
+        |a, b| {
+            keep_first(a, b);
+            pin(a, "second", 200);
+            // later, and without knowing of the edit: 30 € become 20 € and 10 €
+            let mut lines: Vec<_> = b
+                .list_transaction_splits(BOOKING)
+                .unwrap()
+                .into_iter()
+                .map(|p| crate::models::TransactionSplitInput {
+                    uuid: Some(p.uuid),
+                    category_id: p.category_id,
+                    amount_cents: p.amount_cents,
+                    note: p.note,
+                })
+                .collect();
+            lines[1].amount_cents = -2000;
+            lines.push(crate::models::TransactionSplitInput {
+                uuid: None,
+                category_id: None,
+                amount_cents: -1000,
+                note: String::new(),
+            });
+            b.set_transaction_splits(BOOKING, lines).unwrap();
+        },
+        |v| {
+            let names = part_names(v, BOOKING);
+            assert_eq!(names, [vec!["Sync-Urlaub"], vec![], vec!["Sync-Urlaub"]]);
+        },
+    );
+}
+
+#[test]
+fn a_tag_edit_survives_the_part_it_was_made_on() {
+    // the other device replaced both parts at 200; this tag came after that
+    let replace = format!(
+        "{RESIZE} UPDATE transaction_splits SET uuid='new-' || uuid WHERE transaction_id=70001;"
+    );
+    both_orders(
+        &replace,
+        |a, _| {
+            a.set_part_tags(BOOKING, "first".into(), vec![TRIP, WORK])
+                .unwrap();
+        },
+        |v| {
+            check(
+                v,
+                [
+                    vec!["Sync-Arbeit", "Sync-Urlaub"],
+                    vec!["Sync-Arbeit", "Sync-Urlaub"],
+                ],
+                &[(TRIP, -10000), (WORK, -10000)],
+            )
+        },
+    );
+}
+
+#[test]
+fn three_devices_agree_in_every_merge_order() {
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for order in orders {
+        let dir = TempDir::new("split-tag-sync-three");
+        let v: Vec<_> = (0..3)
+            .map(|i| {
+                let path = dir.join(&format!("{i}.db"));
+                legacy_copy(&path, "");
+                Vault::open(path.to_string_lossy().into(), KEY.to_vec()).unwrap()
+            })
+            .collect();
+        keep_first(&v[0], &v[0]);
+        pin(&v[0], "second", 200);
+        v[1].set_part_tags(BOOKING, "first".into(), vec![WORK])
+            .unwrap();
+        pin(&v[1], "first", 300);
+        v[2].set_part_tags(BOOKING, "second".into(), vec![TRIP, WORK])
+            .unwrap();
+        pin(&v[2], "second", 150);
+        for _ in 0..2 {
+            for i in order {
+                for j in order.into_iter().filter(|&j| j != i) {
+                    v[i].merge_other_vault(v[j].file_path(), KEY.to_vec())
+                        .unwrap();
+                }
+            }
+        }
+        for v in &v {
+            check(v, [vec!["Sync-Arbeit"], vec![]], &[(WORK, -7000)]);
+        }
+    }
 }
