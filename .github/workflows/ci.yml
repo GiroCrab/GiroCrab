@@ -160,7 +160,7 @@ jobs:
         with:
           tool: cargo-deny
       - name: cargo deny (core workspace)
-        run: cargo deny --workspace check
+        run: cargo deny --workspace --locked check
       - name: cargo deny (GiroCrabLinux)
         if: ${{ !cancelled() }}
         run: cargo deny --manifest-path GiroCrabLinux/Cargo.toml --workspace --locked check
