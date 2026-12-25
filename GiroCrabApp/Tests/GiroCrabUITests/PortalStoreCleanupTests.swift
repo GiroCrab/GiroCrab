@@ -1,5 +1,6 @@
 // test: serial-defaults
 import XCTest
+import WebKit
 @testable import GiroCrabUI
 
 @MainActor
@@ -24,5 +25,13 @@ final class PortalStoreCleanupTests: XCTestCase {
         let left = try await model.vaultOffMain { try $0.getSetting(key: key) }
         // Writing an empty value deletes the setting.
         XCTAssertNil(try XCTUnwrap(left, "Vault must still be open after cleanup"))
+    }
+
+    /// Right after an unlock the process has made no WebKit data store yet: removing a
+    /// listed store crashed there on every unlock, because the id stayed listed (#3210).
+    /// Also for a store this device never made (deleted on another device).
+    func testRemovingAStoreBeforeAnyWebKitUseDoesNotCrash() async {
+        let removed = await removePortalDataStore(UUID())
+        XCTAssertTrue(removed)
     }
 }

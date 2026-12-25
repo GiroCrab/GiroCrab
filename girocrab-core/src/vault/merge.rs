@@ -61,6 +61,7 @@ impl Vault {
         // bookings, splits and tag sets (newest edit per field wins, deletions stay)
         let booking_map =
             crate::sync_merge::merge_bookings(&tx, &acc_map, &cat_map, &rule_map, &mut st)?;
+        crate::connectors::advanzia::matches::merge_attached(&tx, &booking_map)?;
         // refund links only write `refund_links`: the change delta is their count
         let before = tx.total_changes();
         crate::refunds::merge_attached(&tx, &booking_map)?;

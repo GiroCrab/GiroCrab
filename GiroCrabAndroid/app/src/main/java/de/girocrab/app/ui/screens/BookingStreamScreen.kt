@@ -60,6 +60,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -187,6 +188,7 @@ fun BookingStreamScreen(
     onToggleSelection: (String) -> Unit = {},
     onClearSelection: () -> Unit = {},
     onApplySuggestion: (bookingId: String, categoryId: String) -> Unit = { _, _ -> },
+    onSetCategory: (bookingIds: List<String>, categoryId: String?) -> Unit = { _, _ -> },
     onClearScope: () -> Unit = {},
     onBackToAccounts: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -198,6 +200,12 @@ fun BookingStreamScreen(
     var docsOnly by rememberSaveable { mutableStateOf(false) }
     var analytics by rememberSaveable { mutableStateOf(false) }
     var compact by rememberSaveable { mutableStateOf(false) }
+    var categoryPickerBookingIds by rememberSaveable(
+        stateSaver = listSaver(save = { ids: List<String> -> ids }, restore = { it }),
+    ) { mutableStateOf<List<String>>(emptyList()) }
+    // Keep the last resolved targets across a transient Loading snapshot so the sheet is not
+    // removed from composition (which would reset its saveable search query).
+    var lastReadyPickerTargets by remember { mutableStateOf<List<Booking>>(emptyList()) }
 
     val shown = bookings
         .filter { b ->
@@ -349,6 +357,10 @@ fun BookingStreamScreen(
                     selectionActive = selectionActive,
                     onToggleChecked = { onToggleChecked(b.id) },
                     onApplySuggestion = { catId -> onApplySuggestion(b.id, catId) },
+                    onPickCategory = {
+                        if (b.splits.isNotEmpty()) onOpenBooking(b)
+                        else categoryPickerBookingIds = listOf(b.id)
+                    },
                     onClick = {
                         // Normal mode matches iOS (single tap opens detail sheet); in Android's
                         // long-press multi-selection mode, single tap intentionally toggles
@@ -366,12 +378,76 @@ fun BookingStreamScreen(
     }
     }
     if (selectionActive) {
+        val eligibleForCategory = data.bookings.filter { it.id in selectedIds && it.splits.isEmpty() }.map { it.id }
+        val categorizeLabel = selectionCategorizeButtonLabel(eligibleForCategory.size, selectedIds.size)
         SelectionSummaryBar(
             state = state,
             selectedIds = selectedIds,
             masked = masked,
             onClearSelection = onClearSelection,
+            categorizeLabel = categorizeLabel,
+            onCategorizeSelection = if (eligibleForCategory.isNotEmpty()) {
+                // Die ursprüngliche Auswahl behalten: wird ein zuvor ungesplittetes Mitglied
+                // während des offenen Pickers gesplittet, erkennt die Auflösung die
+                // Mehrfachauswahl und schließt das Sheet, statt zur Detailansicht zu springen.
+                { categoryPickerBookingIds = selectedIds.toList() }
+            } else null,
             modifier = Modifier,
+        )
+    }
+    val pickerResolution = if (categoryPickerBookingIds.isNotEmpty()) {
+        resolveCategoryPickerTargets(categoryPickerBookingIds, data.bookings, state.loading)
+    } else null
+
+    LaunchedEffect(pickerResolution) {
+        when (pickerResolution) {
+            is CategoryPickerResolution.RedirectToSplitDetail -> {
+                lastReadyPickerTargets = emptyList()
+                categoryPickerBookingIds = emptyList()
+                onOpenBooking(pickerResolution.booking)
+            }
+            CategoryPickerResolution.Empty -> {
+                lastReadyPickerTargets = emptyList()
+                categoryPickerBookingIds = emptyList()
+            }
+            is CategoryPickerResolution.Ready -> {
+                lastReadyPickerTargets = pickerResolution.targets
+            }
+            CategoryPickerResolution.Loading,
+            null,
+            -> Unit
+        }
+    }
+
+    val sheetTargets = when (val r = pickerResolution) {
+        is CategoryPickerResolution.Ready -> r.targets
+        CategoryPickerResolution.Loading -> lastReadyPickerTargets
+        else -> emptyList()
+    }
+    if (sheetTargets.isNotEmpty()) {
+        val targets = sheetTargets
+        val distinctAssigned = targets.map { it.categoryId }.toSet()
+        val single = targets.singleOrNull()
+        val suggested = if (single != null && single.categoryId == null) {
+            state.categorySuggestions[single.id]?.let { s ->
+                data.categories.firstOrNull { it.id == s.categoryId }
+            }
+        } else null
+        QuickCategoryPickerSheet(
+            categories = data.categories,
+            currentCategoryId = if (distinctAssigned.size == 1) distinctAssigned.first() else null,
+            suggestedCategory = suggested,
+            targetCount = targets.size,
+            canRemove = targets.any { it.categoryId != null },
+            onPick = { picked ->
+                onSetCategory(targets.map { it.id }, picked)
+                lastReadyPickerTargets = emptyList()
+                categoryPickerBookingIds = emptyList()
+            },
+            onDismiss = {
+                lastReadyPickerTargets = emptyList()
+                categoryPickerBookingIds = emptyList()
+            },
         )
     }
     }
@@ -733,6 +809,7 @@ private fun BookingRow(
     selectionActive: Boolean,
     onToggleChecked: () -> Unit,
     onApplySuggestion: (String) -> Unit,
+    onPickCategory: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onOpen: () -> Unit,
@@ -790,7 +867,12 @@ private fun BookingRow(
                             .padding(vertical = 1.dp, horizontal = 6.dp),
                     )
                 } else {
-                    Text("Ohne Kategorie", fontSize = MaterialTheme.typography.labelSmall.fontSize, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "Ohne Kategorie",
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        maxLines = 1,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     if (suggestedCategory != null) {
                         Text(
                             "⟲ ${suggestedCategory.name}",
@@ -847,6 +929,8 @@ private fun SelectionSummaryBar(
     selectedIds: Set<String>,
     masked: Boolean,
     onClearSelection: () -> Unit,
+    categorizeLabel: String = "Kategorie",
+    onCategorizeSelection: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val selected = state.data.bookings.filter { it.id in selectedIds }
@@ -869,6 +953,9 @@ private fun SelectionSummaryBar(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
+                if (onCategorizeSelection != null) {
+                    TextButton(onClick = onCategorizeSelection) { Text(categorizeLabel) }
+                }
                 TextButton(onClick = onClearSelection) { Text("Fertig") }
             }
             totals.forEach { t ->

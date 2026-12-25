@@ -142,6 +142,23 @@ extension AppModel {
         if heldTouched { heldBookings = held }
     }
 
+    func confirmAdvanziaDelayedHold(postingID: Int64, holdID: Int64, revision: Int) async -> Bool {
+        guard vaultRevision == revision, let pin = pinVault() else { return false }
+        do {
+            try await pin.run { try $0.confirmAdvanziaDelayedHold(postingId: postingID, holdId: holdID) }
+            guard isCurrent(pin) else { return false }
+            refreshHeldBookings()
+            refreshAfterEdit()
+            refreshSelectedBookingHistory()
+            if showRuleEditor { reloadRules() } else { rulesStale = true }
+            reloadDashboard()
+            return true
+        } catch {
+            if isCurrent(pin) { errorMessage = describe(error) }
+            return false
+        }
+    }
+
     /// The synchronous reloads a category change needs (fallback when the write
     /// or the background refresh failed).
     private func reloadAfterCategoryChange() {

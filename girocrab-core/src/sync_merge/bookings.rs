@@ -370,8 +370,14 @@ fn canonical_external_id<'a>(a: &'a str, b: &'a str) -> &'a str {
 /// `mm-switch-pending-<e2e>`) pair as before, both forms of one transfer alike.
 pub(super) fn is_hold_id(ext: &str) -> bool {
     ext.starts_with("pending-hold-")
+        || crate::connectors::advanzia::is_advanzia_hold(ext)
         || ext.starts_with("mm-switch-pending-hold-")
         || (ext.starts_with("switch-stale-") && ext.contains(":pending-hold-"))
+}
+
+fn has_advanzia_bank_id(external_id: &str) -> bool {
+    external_id.starts_with("advanzia-post-")
+        || crate::connectors::advanzia::is_advanzia_hold(external_id)
 }
 
 /// Merges `other.transactions` and their splits: bookings are matched by
@@ -631,21 +637,29 @@ pub(crate) fn merge_bookings(
                 Some(&id) => Some((id, true)),
                 None => match by_fp.get_mut(&(acc, o.match_fp.clone(), is_hold_id(&o.external_id)))
                 {
-                    Some(bucket) if !bucket.is_empty() => {
-                        let (ext, id) = bucket.remove(0);
-                        let key = canonical_external_id(&ext, &o.external_id).to_string();
-                        let renamed = key != ext;
-                        if renamed {
-                            conn.execute(
-                                "UPDATE transactions SET external_id = ?2 WHERE id = ?1",
-                                params![id, key],
-                            )?;
-                            by_key.remove(&(acc, ext));
-                            by_key.insert((acc, key), id);
-                        }
-                        Some((id, renamed))
-                    }
-                    _ => None,
+                    Some(bucket) => bucket
+                        .iter()
+                        .position(|(ext, _)| {
+                            // Different bank IDs can be two real Advanzia payments,
+                            // even when separate devices have only seen one each.
+                            !has_advanzia_bank_id(ext) || !has_advanzia_bank_id(&o.external_id)
+                        })
+                        .map(|i| {
+                            let (ext, id) = bucket.remove(i);
+                            let key = canonical_external_id(&ext, &o.external_id).to_string();
+                            let renamed = key != ext;
+                            if renamed {
+                                conn.execute(
+                                    "UPDATE transactions SET external_id = ?2 WHERE id = ?1",
+                                    params![id, key],
+                                )?;
+                                by_key.remove(&(acc, ext));
+                                by_key.insert((acc, key), id);
+                            }
+                            Ok::<_, rusqlite::Error>((id, renamed))
+                        })
+                        .transpose()?,
+                    None => None,
                 },
             },
         };

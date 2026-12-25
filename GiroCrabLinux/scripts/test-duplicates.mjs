@@ -78,8 +78,8 @@ test("personal texts, amounts and labels carry their bug report marks", () => {
     ];
     for (const [file, expr] of personal) assert.match(textBlock(file, expr), /Sensitive \{\s*\}/, expr);
     assert.match(textBlock("DuplicatesSheet.qml", "Fmt.money(row.modelData.amount_cents"), /Sensitive \{ amounts: true \}/);
-    for (const expr of ['choice.side.category_name === ""', 'choice.side.tags.join(", ")'])
-        assert.match(textBlock("DuplicateChoice.qml", expr), /Sensitive \{ labels: true \}/, expr);
+    assert.match(textBlock("DuplicateChoice.qml", 'choice.side.category_name === ""'), /Sensitive \{ labels: true \}/);
+    assert.match(textBlock("DuplicateChoice.qml", 'choice.side.tags.join(", ")'), /Sensitive \{ tagName: true \}/);
 });
 test("the dimmed entry is drawn as one layer, so no text shows through the marks", () => {
     const choice = readFileSync(new URL("../qml/DuplicateChoice.qml", import.meta.url), "utf8");

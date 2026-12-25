@@ -67,6 +67,9 @@ struct InspectorView: View {
                                         #endif
                                     }
                                 }
+                                if !editingLayout && booking.externalId.hasPrefix("advanzia-post-") {
+                                    AdvanziaDelayedHoldAction(bookingID: booking.id)
+                                }
                             } else {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Label("Keine Buchung ausgewählt", systemImage: "doc.text.magnifyingglass")
@@ -998,7 +1001,7 @@ struct CategoryGridCard: View {
     }
 
     @ViewBuilder private var suggestionBox: some View {
-        if let suggestion = model.categorySuggestion, suggestion.bookingId == booking.id,
+        if let suggestion = model.categorySuggestion, suggestion.bookingId == booking.id, booking.categoryId == nil,
            let category = model.categories.first(where: { $0.id == suggestion.categoryId }) {
             CategorySuggestionBox(booking: booking, suggestion: suggestion, category: category)
         }

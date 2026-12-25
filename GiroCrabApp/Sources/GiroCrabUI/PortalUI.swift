@@ -257,6 +257,10 @@ func clearPortalSession(_ kind: ConnectorKind) async {
 @MainActor
 @discardableResult
 func removePortalDataStore(_ id: UUID) async -> Bool {
+    // WebKit crashes (SIGSEGV in `removeDataStoreWithIdentifierImpl`) on a class-level
+    // data store call while this process has made no data store yet, as right after an
+    // unlock (#3210): make the default one first.
+    _ = WKWebsiteDataStore.default()
     do {
         try await WKWebsiteDataStore.remove(forIdentifier: id)
         return true
@@ -386,9 +390,14 @@ struct PortalDomains: Sendable {
         self.init(kind.portalHosts + [kind.portalURL?.host].compactMap { $0 }, kind: kind)
     }
 
+    /// Domains under which anyone can host a page: a host there stands for itself only.
+    static let sharedHostingDomains: Set<String> = ["herokuapp.com"]
+
     /// Last two labels ("portal.fnz.de" -> "fnz.de"); enough for the portals' TLDs.
+    /// A host on a shared hosting domain has no base domain of its own.
     static func baseDomain(_ host: String) -> String {
-        host.split(separator: ".").suffix(2).joined(separator: ".")
+        let base = host.split(separator: ".").suffix(2).joined(separator: ".")
+        return sharedHostingDomains.contains(base) ? host : base
     }
 
     func allows(_ host: String?) -> Bool {
