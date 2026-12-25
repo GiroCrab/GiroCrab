@@ -114,7 +114,10 @@ struct PriceHistorySheet: View {
         }
         // closing the sheet cancels it: what was loaded so far stays
         .task(id: loadRequest) {
-            if loadRequest > 0, let key = priceKey { await loadMissing(key) }
+            guard loadRequest > 0 else { return }
+            // the holdings may have changed since the sheet opened: ask again which prices are meant
+            await reload()
+            if let key = priceKey { await loadMissing(key) }
         }
         .capturableSheet(isPresented: $importing) {
             if let key = priceKey {

@@ -138,8 +138,9 @@ Tageskurse nach, und nur auf Klick (unten).
   (`delete_imported_prices`) nur die der Quelle `import`, „Alle nachgeladenen Kurse löschen“ (`delete_loaded_prices`) nur die der Quelle `service`. Ein gelöschter Kurs bleibt als
   Zeile mit `price_micros = 0`, damit die Löschung andere Geräte erreicht. Im Abgleich gewinnt der neuere `imported_ms`, bei
   Gleichstand der größere Kurs, dann Währung und `units_date`. Grenzen davon: Geht die Uhr eines Geräts vor, kann dessen älterer
-  Kurs eine spätere Löschung auf einem anderen Gerät überstimmen; und eine Korrektur von Hand oder ein nachgeladener Kurs, die
-  beim Löschen noch nicht abgeglichen waren, bleiben erhalten.
+  Kurs eine spätere Löschung auf einem anderen Gerät überstimmen; und gelöscht wird je Quelle:
+  Kannte das löschende Gerät für den Tag noch keinen Kurs einer Quelle, etwa eine Korrektur von Hand oder einen nachgeladenen
+  Kurs, bleibt dieser erhalten. Kannte es einen älteren Stand derselben Quelle, gewinnt die Löschung, wenn sie neuer ist.
 - **Bestätigter Umfang:** Beim Ersetzen der Reihe und beim Löschen aller importierten oder aller nachgeladenen Kurse gibt die App mit, was die Rückfrage
   gezählt hat: die Tage, deren Kurs dieser Quelle wegfällt. Sind es inzwischen andere, etwa nach einem Abgleich, schreibt der Core
   nichts, und die App zeigt den neuen Umfang. Geprüft werden nur diese Tage: Ein inzwischen abgeglichener Kurs eines anderen
