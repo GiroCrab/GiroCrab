@@ -858,6 +858,7 @@ impl Vault {
                 && let Some(open) = crate::connectors::card_open_balance(db, a.id)?
             {
                 a.balance_cents = open;
+                a.balance_unknown = false;
             }
             accounts.push(a);
         }
