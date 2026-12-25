@@ -228,18 +228,22 @@ pub(crate) fn scrub(message: &str, login: &str) -> String {
 
 /// Replaces every identifier. All of them are searched in the original text and
 /// overlapping matches are covered together, so masking one (or a digit rule)
-/// cannot leave a part of another behind.
+/// cannot leave a part of another behind. `ids[0]` is the login name, the
+/// rest are customer IDs.
 fn mask_identifiers(text: &str, ids: &[&str]) -> String {
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let mut found: Vec<(usize, usize)> = Vec::new();
-    for id in ids.iter().map(|id| id.trim()) {
+    for (i, id) in ids.iter().map(|id| id.trim()).enumerate() {
         let length = id.chars().count();
         // A short identifier ("jay", "m1") counts only as a whole word.
         let short = length < 4;
-        if length < 2
-            || (short
-                && !(id.starts_with(char::is_alphanumeric) && id.ends_with(char::is_alphanumeric)))
-        {
+        // A login of one character or with punctuation at an end stays: it would
+        // mask ordinary text. A customer ID is masked however short it is.
+        let skipped_login = i == 0
+            && short
+            && (length < 2
+                || !(id.starts_with(char::is_alphanumeric) && id.ends_with(char::is_alphanumeric)));
+        if id.is_empty() || skipped_login {
             continue;
         }
         for (at, _) in text.char_indices() {

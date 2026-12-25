@@ -3554,4 +3554,13 @@ mod customer_id_tests {
         let message = logged(&vault, id, "Zugang anna.berg-kd gesperrt");
         assert_eq!(message, "Zugang ••• gesperrt");
     }
+
+    #[test]
+    fn a_very_short_customer_id_is_masked_as_a_whole_word() {
+        let (_dir, vault) = open();
+        let id = add(&vault, "anna");
+        vault.set_setting(key(id), "7".into()).unwrap();
+        let message = logged(&vault, id, "Kunde 7 unbekannt, Code 9700");
+        assert_eq!(message, "Kunde ••• unbekannt, Code 9700");
+    }
 }
