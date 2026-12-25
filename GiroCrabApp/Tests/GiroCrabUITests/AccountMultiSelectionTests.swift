@@ -14,6 +14,35 @@ final class AccountMultiSelectionTests: XCTestCase {
         XCTAssertNil(SidebarItem.combining([], previous: one))
     }
 
+    func testRangeAcrossAHeaderKeepsItsAccounts() {
+        let rows: Set<SidebarItem> = [.account(1), .bank("x"), .account(2)]
+        XCTAssertEqual(SidebarItem.combining(rows, previous: .account(1)), .accounts([1, 2]))
+    }
+
+    func testAccountsLeavingTheSelectionAreReviewed() {
+        XCTAssertEqual(SidebarItem.accountsLeft(from: .account(1), to: .account(2)), [1])
+        XCTAssertEqual(SidebarItem.accountsLeft(from: .account(1), to: .accounts([1, 2])), [])
+        XCTAssertEqual(SidebarItem.accountsLeft(from: .accounts([1, 2]), to: .account(2)), [1])
+        XCTAssertEqual(SidebarItem.accountsLeft(from: .accounts([1, 2]), to: .wealth), [])
+    }
+
+    func testDeletedMemberResetsTheSelectionAtOnce() {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let ids = model.allAccounts.prefix(2).map(\.id).sorted()
+        model.sidebarSelection = .accounts(ids + [Int64.max])
+        model.applyAccountGroups(model.groups, model.userGroups)
+        XCTAssertEqual(model.sidebarSelection, .allAccounts)
+    }
+
+    func testAccountFilterNarrowsTheTotal() {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let picked = Array(model.allAccounts.filter { $0.currency == "EUR" }.prefix(2))
+        model.sidebarSelection = .accounts(picked.map(\.id).sorted())
+        model.categoryAccountFilter = [picked[0].id]
+        XCTAssertEqual(model.bookingBandFigure(showUsedCredit: [])?.value, Money.format(picked[0].balanceCents))
+        XCTAssertTrue(model.showsCategorySumsSwitch)
+    }
+
     func testTotalAndBookingsCoverExactlyThePickedAccounts() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let picked = Array(model.allAccounts.filter { $0.currency == "EUR" }.prefix(2))

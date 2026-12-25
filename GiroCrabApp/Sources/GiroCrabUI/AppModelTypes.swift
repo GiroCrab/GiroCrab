@@ -34,15 +34,31 @@ enum SidebarItem: Hashable {
         return [self]
     }
 
+    var isAccount: Bool { if case .account = self { true } else { false } }
+
     /// The selection after a click in a list that allows several rows: only accounts
     /// combine, any other row replaces them. `nil` = nothing to change.
     static func combining(_ rows: Set<SidebarItem>, previous: SidebarItem?) -> SidebarItem? {
         if rows.count <= 1 { return rows.first }
         let added = rows.subtracting(previous?.rows ?? [])
-        if let other = added.first(where: { if case .account = $0 { false } else { true } }) { return other }
+        // a single click on another row replaces; a ⇧ range that crosses a header keeps its accounts
+        if added.count == 1, let other = added.first, !other.isAccount { return other }
         let ids = rows.compactMap { if case .account(let id) = $0 { id } else { nil } }.sorted()
         if ids.count > 1 { return .accounts(ids) }
         return ids.first.map(SidebarItem.account) ?? added.first
+    }
+
+    /// Accounts selected before and not any more, when the new selection is accounts too.
+    static func accountsLeft(from previous: SidebarItem?, to next: SidebarItem?) -> [Int64] {
+        func ids(_ item: SidebarItem?) -> [Int64] {
+            switch item {
+            case .account(let id)?: [id]
+            case .accounts(let ids)?: ids
+            default: []
+            }
+        }
+        let now = Set(ids(next))
+        return now.isEmpty ? [] : ids(previous).filter { !now.contains($0) }
     }
 
     /// Whether this selection is an overall money context (#337): its KPI sums

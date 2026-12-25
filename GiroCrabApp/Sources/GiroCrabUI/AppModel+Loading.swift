@@ -130,7 +130,8 @@ extension AppModel {
         if case .userGroup(let u) = sidebarSelection, !userGroups.contains(where: { $0.uuid == u }) {
             sidebarSelection = .allAccounts
         }
-        if case .accounts(let ids) = sidebarSelection, ids.contains(where: { account(for: $0) == nil }) {
+        // `allAccounts` holds the incoming ones; the index behind `account(for:)` is rebuilt below
+        if case .accounts(let ids) = sidebarSelection, !Set(ids).isSubset(of: allAccounts.map(\.id)) {
             sidebarSelection = .allAccounts
         }
         if case .bank(let key) = sidebarSelection, bankGroup(for: key) == nil {
@@ -450,7 +451,7 @@ extension AppModel {
     /// filters by themselves: „Alle Konten“, groups, banks, accounts and „Neue Umsätze“.
     var showsCategorySumsSwitch: Bool {
         switch shownSelection {
-        case .account, .allAccounts, .group, .bank, .userGroup, .newBookings: true
+        case .account, .accounts, .allAccounts, .group, .bank, .userGroup, .newBookings: true
         default: false
         }
     }
@@ -1869,7 +1870,7 @@ extension AppModel {
         case .allAccounts, .none: return liquidAccounts
         case .group(let id): return groups.first { $0.id == id }?.accounts.filter(\.inTotal)
         case .bank(let key): return bankGroup(for: key)?.accounts.filter(\.inTotal)
-        case .accounts(let ids): return ids.compactMap { account(for: $0) }
+        case .accounts(let ids): return (categoryAccountIDs.isEmpty ? ids : categoryAccountIDs).compactMap { account(for: $0) }
         default: return nil
         }
     }
@@ -1878,15 +1879,15 @@ extension AppModel {
     /// the core's sums per currency (`UserGroup.balances`): they follow the rules of its EUR sum
     /// (order accounts, an excluded group's own sum), so the split never shows another total.
     var headerTotalSplit: HeaderTotal.Split? {
-        let items: [(currency: String, cents: Int64)]
+        var items: [(currency: String, cents: Int64)]
         if case .userGroup(let uuid) = shownSelection {
             guard let group = userGroups.first(where: { $0.uuid == uuid }) else { return nil }
             items = group.balances.map { ($0.currency, $0.cents) }
         } else {
             guard let accounts = headerTotalAccounts else { return nil }
             items = accounts.map { ($0.currency, $0.balanceCents) }
-                // several picked accounts sum in EUR like the list (`sumCurrency`), even without a EUR account
-                + (shownSelection.map { if case .accounts = $0 { true } else { false } } == true ? [("EUR", 0)] : [])
+            // several picked accounts sum in EUR like the list (`sumCurrency`), even without a EUR account
+            if case .accounts = shownSelection, accounts.count > 1 { items.append(("EUR", 0)) }
         }
         let split = HeaderTotal.split(items)
         return split.others.isEmpty ? nil : split

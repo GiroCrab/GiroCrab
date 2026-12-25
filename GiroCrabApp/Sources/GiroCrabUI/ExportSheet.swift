@@ -520,7 +520,12 @@ struct ExportSheet: View {
             var ids = Set(options.selectedAccountIDs).intersection(scope)
             if ids.isEmpty { ids = scope }
             if options.format.isCamt, !camtSelectionOK(ids) {
-                ids = firstCamtAccount.map { [$0.id] } ?? []
+                // never an account outside the sidebar's scope; without a usable one, CSV
+                if let first = poolAccounts.first(where: { scope.contains($0.id) && camtUsable($0) }) {
+                    ids = [first.id]
+                } else {
+                    options.format = .csv
+                }
             }
             initialScopeIDs = scope
             selectedIDs = ids

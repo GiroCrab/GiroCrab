@@ -105,9 +105,9 @@ extension AppModel {
     func selectFromSidebar(_ selection: SidebarItem?) {
         let previous = sidebarSelection
         interactiveSidebarSelection = selection
-        if autoReviewDelay == .onAccountSwitch, previous != selection,
-           case .account(let id)? = previous, case .account? = selection {
-            markAllChecked(accountIDs: [id], quietWhenEmpty: true)
+        if autoReviewDelay == .onAccountSwitch {
+            let left = SidebarItem.accountsLeft(from: previous, to: selection)
+            if !left.isEmpty { markAllChecked(accountIDs: left, quietWhenEmpty: true) }
         }
     }
     #endif
