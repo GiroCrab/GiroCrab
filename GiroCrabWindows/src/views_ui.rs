@@ -13,7 +13,9 @@ use girocrab_core::asset_classification::AssetClass;
 use girocrab_core::documents::{DocumentFilter, DocumentInfo};
 use girocrab_core::mandates::Mandate;
 use girocrab_core::recurring::RecurringSeries;
-use girocrab_core::{Account, AccountKind, BookingFilter, Category, Rule, UserGroup, Vault};
+use girocrab_core::{
+    Account, AccountKind, BookingFilter, Category, MatchKind, Rule, UserGroup, Vault,
+};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::daily::mask;
@@ -1432,6 +1434,11 @@ fn wire_rules(win: &MainWindow, slot: &VaultSlot) {
                     return;
                 }
             };
+            // the core picks the category per booking and has to own the assignment (#3510)
+            if apply && rule.match_kind == MatchKind::CounterBooking {
+                win.set_rule_status(lists::COUNTER_RULE_APPLY_HINT.into());
+                return;
+            }
             if apply {
                 if win.get_category_busy() || !win.get_replace_category().is_empty() {
                     return;

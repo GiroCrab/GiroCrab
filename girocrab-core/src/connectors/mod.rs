@@ -55,6 +55,7 @@ pub mod goandgrow;
 pub mod hanseatic;
 pub mod ibkr;
 pub mod kontist;
+pub mod lbs_sued;
 pub mod monefit;
 pub(crate) mod norisbank_postbox;
 pub mod opel;

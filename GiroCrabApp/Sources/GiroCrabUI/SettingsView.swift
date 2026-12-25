@@ -736,6 +736,8 @@ struct SecuritySettings: View {
         }
         .vaultBackupPresenter()
         .task(id: model.isDemo) { vaultPath = model.vaultFilePath ?? "–" }
+        // the choice is stored with the key and known only after the first unlock
+        .onChange(of: model.isUnlocked) { requireBiometrics = VaultKeyManager.shared.requireBiometrics }
         .confirmationDialog("GiroCrab zurücksetzen?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Alles löschen", role: .destructive) { Task { await model.resetApp() } }
             Button("Abbrechen", role: .cancel) {}

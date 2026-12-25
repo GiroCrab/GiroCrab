@@ -8,6 +8,7 @@ name: CI rerun (no runner)
 # `gh run rerun --failed` re-runs all failed and cancelled jobs, so a run with a real
 # failure (which needs a new push anyway) is left alone, as is a run cancelled by a newer
 # push (concurrency in `ci.yml`) and any run that is no longer the newest of its branch.
+# Also for `macos-rust-cache.yml`: it would try again only at the next core change on main.
 #
 # `workflow_run` runs in the base repository with a write token, also for fork PRs. Safe
 # here: it checks out nothing and runs no code from the PR. The branch name only goes
@@ -15,7 +16,7 @@ name: CI rerun (no runner)
 # sets them) are only printed and matched, never executed.
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, macOS-Rust-Cache]
     types: [completed]
 
 permissions:
@@ -37,6 +38,7 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
         run: |
           set -euo pipefail
           jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" \
@@ -65,7 +67,7 @@ jobs:
           fi
           # A re-run joins the concurrency group of `ci.yml` (per ref, for every event) and
           # would cancel a newer run there, so only the newest run of the branch gets re-run.
-          newest=$(gh run list --workflow ci.yml --branch "$HEAD_BRANCH" \
+          newest=$(gh run list --workflow "$WORKFLOW_ID" --branch "$HEAD_BRANCH" \
             --limit 1 --json databaseId --jq '.[0].databaseId')
           if [ "$newest" != "$RUN_ID" ]; then
             echo "Run $RUN_ID is superseded by $newest; not re-running."
