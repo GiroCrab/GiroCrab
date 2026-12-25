@@ -469,6 +469,12 @@ jobs:
     if: github.event_name != 'schedule' && needs.changes.outputs.swift == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
+    env:
+      # The Swift tests need a working core, not a small one: without LTO it builds in well under
+      # half the time. Nightly and release builds keep the full release profile.
+      # Same values in macos-rust-cache.yml: they are part of the Rust cache key.
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -483,7 +489,7 @@ jobs:
             generated/.stamp
           # rust-toolchain.toml: a new compiler builds the framework anew
           # Same path and key in macos-rust-cache.yml, which fills this cache on main.
-          key: xcf-macos-${{ runner.arch }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build-xcframework.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
+          key: xcf-macos-nolto-${{ runner.arch }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build-xcframework.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
       - if: needs.changes.outputs.swift == 'true' && (steps.xcf-cache.outputs.cache-hit != 'true' || needs.changes.outputs.rust == 'true')
         run: rustup toolchain install  # version: rust-toolchain.toml
       - if: needs.changes.outputs.swift == 'true' && (steps.xcf-cache.outputs.cache-hit != 'true' || needs.changes.outputs.rust == 'true')
