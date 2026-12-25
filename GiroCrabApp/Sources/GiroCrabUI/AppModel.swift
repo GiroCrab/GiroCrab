@@ -1737,7 +1737,9 @@ public final class AppModel {
         if FileManager.default.fileExists(atPath: template.path) { return template }
         let draft = tempVaultURL("GiroCrab-Demo-Draft-\(UUID().uuidString)", unitTests: true)
         try autoreleasepool {
-            _ = try Vault.open(path: draft.path, key: key).seedDemoData()
+            let v = try Vault.open(path: draft.path, key: key)
+            _ = try v.seedDemoData()
+            try v.checkpoint() // closing would not report a full disk: no incomplete template
         } // closed: everything is in the one file
         // The first process wins and its template is never replaced: all copies have the same uuids.
         if renamex_np(draft.path, template.path, UInt32(RENAME_EXCL)) != 0 {
