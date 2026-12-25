@@ -62,14 +62,14 @@ pub(super) fn storage_keys(key: &str) -> [String; 2] {
     [isin.map_or(key, |(i, _)| i).to_string(), key.to_string()]
 }
 
-/// Every position without an ISIN that is a coin: (account, position key) and ticker.
+/// Every position without an ISIN that is held or a sold coin: (account, position key) and the ticker of a coin.
 ///
 /// Held ones are confirmed by their source and name their ticker. Left out is what may be something else:
 /// a name that also stands for another holding of the depot, and a ticker that sources give to positions with
 /// different names (tickers of coins are not unique); the usual name of a common coin settles that.
 /// Sold ones no longer name a ticker. They are known in a holding kept by hand, where the name is the ticker,
 /// and in a wallet, which holds nothing but its coin.
-fn positions(conn: &Connection) -> CoreResult<BTreeMap<(i64, String), String>> {
+fn positions(conn: &Connection) -> CoreResult<BTreeMap<(i64, String), Option<String>>> {
     let mut held: BTreeMap<(i64, String), Option<String>> = BTreeMap::new();
     let mut names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let usual = |position: &str, ticker: &str| {
@@ -132,10 +132,7 @@ fn positions(conn: &Connection) -> CoreResult<BTreeMap<(i64, String), String>> {
         };
         held.entry((r.get(0)?, position)).or_insert(ticker);
     }
-    Ok(held
-        .into_iter()
-        .filter_map(|(at, ticker)| Some((at, ticker?)))
-        .collect())
+    Ok(held)
 }
 
 /// The price key of `position` in one of `accounts`; `None` if neither an ISIN nor clearly
@@ -148,10 +145,16 @@ pub(super) fn key_of_position(
     if let Some(key) = price_key(position) {
         return Ok(Some(key));
     }
-    let coin = positions(conn)?
+    // a row of the wealth view may stand for several depots: all of them have to mean the same coin
+    let found: BTreeSet<Option<String>> = positions(conn)?
         .into_iter()
-        .find(|((account, p), _)| p == position && accounts.contains(account));
-    Ok(coin.map(|(_, ticker)| coin_key(&ticker)))
+        .filter(|((account, p), _)| p == position && accounts.contains(account))
+        .map(|(_, ticker)| ticker)
+        .collect();
+    let [ticker] = &Vec::from_iter(found)[..] else {
+        return Ok(None);
+    };
+    Ok(ticker.as_deref().map(coin_key))
 }
 
 /// Where the depots know a price key, as parameters of [`Scope::OBSERVED`] and [`Scope::TRADED`].
@@ -193,7 +196,7 @@ impl Scope {
             });
         };
         let mut at = positions(conn)?;
-        at.retain(|_, t| t == ticker);
+        at.retain(|_, t| t.as_deref() == Some(ticker));
         let mut q = conn.prepare(
             "SELECT DISTINCT account_id, name FROM security_transactions
              WHERE isin = '' AND upper(trim(wkn)) = ?1",

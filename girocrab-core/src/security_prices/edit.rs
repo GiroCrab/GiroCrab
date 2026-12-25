@@ -117,6 +117,10 @@ impl Vault {
         if !stored_from(&tx, &key, source)?.keys().eq(confirmed) {
             return Err(changed_meanwhile());
         }
+        if source == SERVICE {
+            // with the connection held: a running load writes nothing after the deletion
+            self.cancel_price_load();
+        }
         remove(&tx, &key, None, Some(source))?;
         tx.commit()?;
         Ok(u32::try_from(confirmed.len()).unwrap_or(u32::MAX))

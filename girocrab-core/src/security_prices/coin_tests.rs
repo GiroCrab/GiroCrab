@@ -264,6 +264,24 @@ fn a_share_and_a_coin_with_one_ticker_in_the_same_depot_stay_apart() {
 }
 
 #[test]
+fn a_row_for_several_depots_is_a_coin_only_if_all_of_them_say_so() {
+    let (_d, v) = vault("coin-grouped");
+    let coin = [("", "FOO", "Foo", true)];
+    let one = fetched(&v, ConnectorKind::Bitpanda, "one", &coin);
+    let two = fetched(&v, ConnectorKind::Bitpanda, "two", &coin);
+    let share = fetched(
+        &v,
+        ConnectorKind::Comdirect,
+        "share",
+        &[("", "FOO", "Foo", false)],
+    );
+    let key = |accounts: Vec<i64>| v.security_price_key(accounts, "name:foo".into()).unwrap();
+    assert_eq!(key(vec![one, two]).as_deref(), Some("crypto:FOO"));
+    assert_eq!(key(vec![one, two, share]), None);
+    assert_eq!(key(vec![share]), None);
+}
+
+#[test]
 fn two_coins_with_one_ticker_share_no_series() {
     let (_d, v) = vault("coin-two");
     let one = fetched(
@@ -628,6 +646,23 @@ async fn a_cancelled_load_asks_and_writes_no_further_and_keeps_finished_batches(
     assert!(log.unwrap().iter().all(|l| !l.message.contains("Verlauf")));
     // a new ticket loads again
     assert_eq!(load_with(&v, &source, None).await.loaded, 325);
+}
+
+#[tokio::test]
+async fn deleting_all_loaded_prices_ends_the_load_that_would_bring_them_back() {
+    let (_d, v) = vault("coin-delete-running");
+    own(&v, "BTC");
+    let (vault, stop) = (v.clone(), ago(50));
+    let known = move |day: &str| {
+        if day == stop {
+            let confirmed = vault.loaded_price_days(BTC.into()).unwrap();
+            vault.delete_loaded_prices(BTC.into(), confirmed).unwrap();
+        }
+        true
+    };
+    let source = serve(known, |_| false).await;
+    assert_eq!(load_with(&v, &source, None).await.loaded, 40);
+    assert!(v.loaded_price_days(BTC.into()).unwrap().is_empty());
 }
 
 #[tokio::test]

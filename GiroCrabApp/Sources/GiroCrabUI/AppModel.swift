@@ -33,7 +33,8 @@ public final class AppModel {
             selectionShares = [:]
             if vault !== oldValue { dropVaultUndoSteps() }
             // a load of daily prices keeps its vault open: locked or swapped, it ends (a restore ends it in the core)
-            if vault !== oldValue { oldValue?.cancelPriceLoad() }
+            // and its flag goes with it, also when the lock screen has replaced the views
+            if vault !== oldValue { oldValue?.cancelPriceLoad(); cryptoStore.loadingPrices = false }
             // a window's booking belongs to the vault it was read from: ids repeat across vaults (#2710)
             refundPickerBookingID = nil; refundGroupIDs = nil; splitBookingID = nil; customRecurringBookingID = nil
             heldBookings = [:]; goneBookingIDs = []

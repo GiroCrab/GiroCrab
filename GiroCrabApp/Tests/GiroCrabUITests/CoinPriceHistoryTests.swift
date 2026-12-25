@@ -116,7 +116,9 @@ final class CoinPriceHistoryTests: XCTestCase {
 
     func testLeavingTheVaultEndsTheLoad() async throws {
         let vault = try XCTUnwrap(model.vault), ticket = vault.priceLoadTicket()
+        model.cryptoStore.loadingPrices = true // as during a load
         model.releaseVaultState() // what locking does
+        XCTAssertFalse(model.cryptoStore.loadingPrices, "after unlocking the button works again")
         let late = try await vault.loadMissingPrices(key: bitcoin, before: nil, ticket: ticket)
         XCTAssertEqual(late.loaded, 0)
         XCTAssertTrue(try vault.loadedPriceDays(key: bitcoin).isEmpty)

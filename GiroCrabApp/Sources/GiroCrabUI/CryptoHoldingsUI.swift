@@ -91,7 +91,6 @@ private struct CryptoHoldingSheetsModifier: ViewModifier {
                 model.cryptoStore.editor = nil
                 model.cryptoStore.deleting = nil
                 model.cryptoStore.refreshing = false
-                model.cryptoStore.loadingPrices = false
             }
     }
 }

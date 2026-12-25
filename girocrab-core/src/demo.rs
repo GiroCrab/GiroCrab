@@ -2699,7 +2699,9 @@ impl Vault {
                     let overlap: Vec<ObservedValue> = (190..=200_i64)
                         .filter_map(|ago| {
                             let v = value(KIND_TOTAL, "", "", ago, 0);
-                            let f = fetched.iter().find(|f| f.value_date == v.value_date)?;
+                            let f = fetched
+                                .iter()
+                                .find(|f| f.kind == KIND_TOTAL && f.value_date == v.value_date)?;
                             let value_cents = (f.value_cents as f64 * 1.02).round() as i64;
                             Some(ObservedValue { value_cents, ..v })
                         })
@@ -3877,6 +3879,17 @@ mod tests {
             "gaps in the fetched stretch: {fetched}"
         );
         assert!(imported > 100, "an imported stretch exists: {imported}");
+        // where both know the total, the import states 2 % more
+        let (pairs, right): (i64, i64) = db
+            .query_row(
+                "SELECT count(*), sum(abs(i.value_cents - f.value_cents * 1.02) <= 1)
+                 FROM depot_observations i JOIN depot_observations f USING (account_id, kind, value_date)
+                 WHERE i.account_id = ?1 AND i.kind = 'total' AND i.source = 'import' AND f.source = 'fetch'",
+                [krypto],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(pairs > 0 && pairs == right, "{right} of {pairs}");
     }
 
     #[test]
