@@ -110,6 +110,9 @@ pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i6
                 crate::vault::Vault::purge_connection_secrets(conn, id)?;
             } else if merged_login != local_login {
                 crate::vault::connections::clear_session_inner(conn, id)?;
+                if connector == crate::models::ConnectorKind::Bitvavo.as_str() {
+                    crate::vault::connections::set_pin_inner(conn, id, None)?;
+                }
             }
             id
         } else {

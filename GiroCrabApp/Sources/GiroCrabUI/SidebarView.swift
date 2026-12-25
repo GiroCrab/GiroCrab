@@ -1693,7 +1693,7 @@ struct AccountRow: View {
     }
 
     private func balance(_ style: Font.TextStyle) -> some View {
-        let amount = Money.format(account.sidebarBalanceCents(showUsedCredit: showVisaUsedCredit), currency: account.currency)
+        let amount = account.awaitingDepotValuation ? "–" : Money.format(account.sidebarBalanceCents(showUsedCredit: showVisaUsedCredit), currency: account.currency)
         let used = account.usedCreditForDisplay(enabled: showVisaUsedCredit) != nil
         return Text(amount)
             .accessibilityLabel(Text(verbatim: used ? "\(String(localized: "Verbraucht")): \(amount)" : amount))

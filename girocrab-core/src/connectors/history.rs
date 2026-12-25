@@ -55,6 +55,15 @@ impl HistoryRange {
         }
     }
 
+    // Older requests and the initial fetch still hold only the period.
+    pub(crate) fn parse_pending(value: &str) -> Self {
+        Self::parse(
+            value
+                .split_once(":bitvavo:")
+                .map_or(value, |(period, _)| period),
+        )
+    }
+
     fn setting_value(self) -> String {
         match self {
             Self::Maximum => "max".into(),
@@ -107,6 +116,7 @@ fn max_days(kind: ConnectorKind) -> i64 {
         ConnectorKind::Comdirect
         | ConnectorKind::Kontist
         | ConnectorKind::VolkswagenBank
+        | ConnectorKind::Bitvavo
         | ConnectorKind::BwBankCard => LONGEST_DAYS,
         // the transaction search reaches three years back
         ConnectorKind::PayPal => 1090,
@@ -377,6 +387,37 @@ pub(crate) fn clear(db: &Connection, connection_id: i64) -> CoreResult<()> {
     Ok(())
 }
 
+pub(crate) fn apply_period(
+    db: &Connection,
+    connection_id: i64,
+    kind: ConnectorKind,
+    period: &str,
+) -> CoreResult<()> {
+    if period.is_empty() {
+        return clear(db, connection_id);
+    }
+    let range = HistoryRange::parse(period);
+    if range.setting_value() != period {
+        return Err(CoreError::invalid(crate::i18n::tr("Ungültiger Zeitraum")));
+    }
+    request(db, connection_id, kind.as_str(), range)
+}
+
+fn request(
+    db: &Connection,
+    connection_id: i64,
+    connector: &str,
+    range: HistoryRange,
+) -> CoreResult<()> {
+    // finish() compares the complete stored value, so cancelling and requeuing
+    // the same period cannot let the old fetch consume the new request.
+    let mut value = range.setting_value();
+    if connector == ConnectorKind::Bitvavo.as_str() {
+        value.push_str(&format!(":bitvavo:{}", uuid::Uuid::new_v4()));
+    }
+    Vault::set_setting_inner(db, &key(connection_id), &value)
+}
+
 #[uniffi::export]
 impl Vault {
     /// The next full sync the user starts for this login reaches back `range`
@@ -389,19 +430,19 @@ impl Vault {
         range: HistoryRange,
     ) -> Result<(), CoreError> {
         let db = self.db()?;
-        let live: Option<i64> = db
+        let live: Option<String> = db
             .query_row(
-                "SELECT id FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+                "SELECT connector FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
                 [connection_id],
                 |r| r.get(0),
             )
             .optional()?;
-        if live.is_none() {
+        let Some(connector) = live else {
             return Err(CoreError::NotFound {
                 what: trf("Bankverbindung {0}", &[&connection_id]),
             });
-        }
-        Vault::set_setting_inner(&db, &key(connection_id), &range.setting_value())
+        };
+        request(&db, connection_id, &connector, range)
     }
 
     /// No full fetch for this login: its next sync goes on from each
@@ -418,6 +459,6 @@ impl Vault {
         connection_id: i64,
     ) -> Result<Option<HistoryRange>, CoreError> {
         let db = self.db()?;
-        Ok(pending(&db, connection_id)?.map(|v| HistoryRange::parse(&v)))
+        Ok(pending(&db, connection_id)?.map(|v| HistoryRange::parse_pending(&v)))
     }
 }

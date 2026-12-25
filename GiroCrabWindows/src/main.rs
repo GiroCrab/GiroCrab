@@ -1714,6 +1714,9 @@ fn search_rows(query: &str) -> (Vec<BankHit>, Vec<Option<BankSearchResult>>) {
     if !q.is_empty() {
         for r in girocrab_core::connectors::bank_directory::search_banks(q.to_string(), vec![], 12)
         {
+            if r.connector == Some(ConnectorKind::Bitvavo) {
+                continue;
+            }
             let blz = if r.blz.is_empty() {
                 String::new()
             } else {
@@ -4127,6 +4130,20 @@ mod tests {
         assert!(rows.iter().any(|r| r.note.contains("Pocket")));
         let (demo, _) = search_rows("");
         assert!(demo[0].note.is_empty());
+    }
+
+    #[test]
+    fn bank_picker_omits_bitvavo_but_keeps_supported_own_apis() {
+        let (hits, choices) = search_rows("Bitvavo");
+        assert!(hits.is_empty() && choices.is_empty());
+        let (hits, choices) = search_rows("PayPal");
+        assert_eq!(hits.len(), choices.len());
+        assert!(
+            choices
+                .iter()
+                .flatten()
+                .any(|r| r.connector == Some(ConnectorKind::PayPal))
+        );
     }
 
     #[test]

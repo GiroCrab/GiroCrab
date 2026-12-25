@@ -2353,7 +2353,10 @@ vault_methods! {
     add_enable_banking_connection(aspsp, country, display_name, login_name)
     delete_bank_connection(connection_id) delete_account(account_id)
     update_bank_connection(connection_id, display_name, login_name)
+    connection_edit_guard(connection_id)
+    update_bank_connection_with_secret(connection_id, display_name, login_name, expected, secret, history)
     set_connection_pin(connection_id, pin) connection_status(connection_id)
+    set_connection_pin_for_login(connection_id, expected, pin)
     export_connection_capabilities(connection_id)
     // Ausschüttungen (DistributionsView.qml, #3070): sums by month and security, read only
     distribution_summary(account_ids, from, to)
@@ -2569,6 +2572,50 @@ mod tests {
 
     /// The tests share the process-wide vault slots.
     use super::PIN_SERIAL as SERIAL;
+
+    #[test]
+    fn bitvavo_rotation_stores_or_removes_the_secret_in_one_call() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        call_ok("open_demo", json!({}));
+        let id = call_ok(
+            "add_bank_connection",
+            json!({"connector": "Bitvavo", "display_name": "Demo", "login_name": "demo"}),
+        );
+        let first = call_ok("connection_edit_guard", json!({"connection_id": id}));
+        for (expected, login, secret) in [
+            ("demo", "fixture-two", Some("fixture-secret")),
+            ("fixture-two", "fixture-three", None),
+        ] {
+            let snapshot = call_ok("connection_edit_guard", json!({"connection_id": id}));
+            assert_eq!(snapshot["login_name"], expected);
+            call_ok(
+                "update_bank_connection_with_secret",
+                json!({"connection_id": id, "display_name": "Demo", "login_name": login, "expected": snapshot, "secret": secret, "history": "max"}),
+            );
+            let stale = json!({"connection_id": id, "expected": first, "pin": "stale"});
+            let response: Value = serde_json::from_str(&call_json(
+                "set_connection_pin_for_login",
+                &stale.to_string(),
+            ))
+            .unwrap();
+            assert!(response.get("err").is_some());
+            let status = call_ok("connection_status", json!({"connection_id": id}));
+            assert_eq!(status["has_pin"], json!(secret.is_some()));
+            let current = call_ok("connection_edit_guard", json!({"connection_id": id}));
+            call_ok(
+                "set_connection_pin_for_login",
+                json!({"connection_id": id, "expected": current, "pin": secret}),
+            );
+            let connections = call_ok("list_bank_connections", json!({}));
+            assert!(
+                connections
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["id"] == id && c["login_name"] == login)
+            );
+        }
+    }
 
     #[test]
     fn refund_mutation_rejects_replaced_vault_and_superseded_pin() {

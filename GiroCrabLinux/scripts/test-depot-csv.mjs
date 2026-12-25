@@ -20,6 +20,8 @@ const metrics = read("DepotMetrics");
 const ctx = { qsTr: s => s, AssetClassification: { classTitle: k => ({ equity: "Aktien", bond: "Anleihen" })[k], instrumentTitle: k => ({ etf: "ETF", direct: "Direktanlage" })[k] } };
 vm.createContext(ctx);
 vm.runInContext(`var DepotMetrics = { ${["kindTitle", "feeCents", "taxCents", "nativeCurrency", "has"].map(f => extract(metrics, f).replace(/^function /, "")).join(", ")} }`, ctx);
+for (const f of ["importedCoin", "subcent"]) vm.runInContext(extract(metrics, f), ctx);
+ctx.DepotMetrics.subcent = ctx.subcent;
 const csv = read("DepotCSV");
 for (const f of ["field", "filename", "amount", "quantity", "percent", "documentOf", "activities", "positions", "priceColumns"])
     vm.runInContext(extract(csv, f), ctx);
@@ -77,6 +79,16 @@ test("positions: bond prices in percent, own currency, hidden prices and gains s
     assert.equal(out[2], "Anleihe;DE0001;;5000;Nominal;;98,50;%;4925,00;;;Anleihen;Direktanlage;EUR");
     assert.equal(out[3], "US-Aktie;DE0001;;10;Stück;;110,00;USD;1000,00;-5,00;;Aktien;ETF;EUR");
     assert.equal(out[4], "Ohne Kurs;DE0001;;10;Stück;;;;1000,00;100,00;11,11;Aktien;ETF;EUR");
+});
+
+test("positions leave unavailable values and subcent prices empty", () => {
+    const coin = { displayName: "SHIB", holding: { name: "SHIB", quantity: 1000000, value_cents: 0, current_price_cents: 0 },
+                   asset: { classification: { asset_class: "crypto", asset_class_source: "Import" } } };
+    const missing = { ...coin, hidesValue: true, hidesPrice: true };
+    const priced = { ...coin, holding: { ...coin.holding, value_cents: 2000 } };
+    const out = lines(ctx.positions([missing, priced], "EUR"));
+    assert.deepEqual(out[1].split(";").slice(5, 11), ["", "", "", "", "", ""]);
+    assert.deepEqual(out[2].split(";").slice(5, 11), ["", "", "", "20,00", "", ""]);
 });
 
 test("ISIN and WKN come from the bank: they get the formula guard too", () => {

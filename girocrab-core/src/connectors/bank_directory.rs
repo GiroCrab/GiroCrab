@@ -323,6 +323,12 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             "opel, opelbank, stellantis",
             "direktbank opel-direktbank tagesgeld festgeld",
         ),
+        (
+            ConnectorKind::Bitvavo,
+            "Bitvavo",
+            "",
+            "bitvavo krypto crypto kryptowahrung kryptoborse depot",
+        ),
         // a wallet, not a login
         (
             ConnectorKind::Bitcoin,
@@ -1143,6 +1149,25 @@ mod tests {
                 assert_eq!(own_login_for_name(b), Some(kind), "{b}");
             }
         }
+    }
+
+    #[test]
+    fn bitvavo_is_searchable_with_manual_api_setup() {
+        for query in [
+            "Bitvavo Krypto",
+            "Bitvavo Kryptobörse",
+            "Bitvavo Kryptowährung",
+        ] {
+            let results = search(query, Vec::new(), 10);
+            assert!(
+                results.iter().any(|result| {
+                    result.mode == BankAccessMode::OwnApi
+                        && result.connector == Some(ConnectorKind::Bitvavo)
+                }),
+                "{query}"
+            );
+        }
+        assert_eq!(own_login_for_name("Bitvavo"), None);
     }
 
     #[test]

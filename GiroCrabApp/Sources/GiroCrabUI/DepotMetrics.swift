@@ -142,18 +142,30 @@ enum HoldingFigures {
     /// A figure the table does not show (unknown on a past day, no price of its own) is left out,
     /// never written as 0.
     static func clipboardLine(_ h: Holding, hidesQuantity: Bool = false, hidesPrice: Bool = false,
-                              hidesValue: Bool = false) -> String {
+                              hidesValue: Bool = false, subcent: Bool = false) -> String {
         let id = h.isin.isEmpty ? h.wkn : h.isin
         let qty = hidesQuantity ? nil : h.quantity.formatted(.number.precision(.fractionLength(0...4)))
-        let price = hidesPrice || hidesValue ? nil : Money.format(h.currentPriceCents)
+        let price = hidesPrice || hidesValue ? nil : (subcent ? "< " + Money.format(1) : Money.format(h.currentPriceCents))
         return [h.name, id, [qty, price].compactMap { $0 }.joined(separator: " × "), hidesValue ? "" : Money.format(h.valueCents)]
             .filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     static func isBond(_ asset: ClassifiedAsset) -> Bool { asset.classification.assetClass == .bond }
 
+    static func importedCoin(_ asset: ClassifiedAsset) -> Bool {
+        let c = asset.classification
+        if c.securityKey?.hasPrefix("crypto:") == true { return true }
+        return c.assetClass == .crypto && c.assetClassSource == .import
+    }
+
+    static func missingQuote(_ asset: ClassifiedAsset) -> Bool {
+        let h = asset.holding
+        return h.quantity > 0 && h.currentPriceCents == 0 && h.valueCents == 0 && importedCoin(asset)
+    }
+
     static func gain(_ asset: ClassifiedAsset) -> Gain? {
-        gain(asset.holding, basis: priceBasis(asset.holding, isBond: isBond(asset)))
+        guard !missingQuote(asset) else { return nil }
+        return gain(asset.holding, basis: priceBasis(asset.holding, isBond: isBond(asset)))
     }
 }
 
@@ -268,6 +280,14 @@ struct DepotPosition: Identifiable, Equatable {
     /// An item the user named himself (Sachwert): its name is personal data.
     var isOwnItem: Bool { asset.assetItemId != nil }
     var holding: Holding { asset.holding }
+    var missingValueText: String {
+        HoldingFigures.importedCoin(asset)
+            ? String(localized: "Nicht verfügbar") : String(localized: "Keine historischen Daten")
+    }
+    var subcent: Bool {
+        HoldingFigures.importedCoin(asset)
+            && holding.currentPriceCents == 0 && holding.valueCents > 0 && holding.quantity > 0
+    }
 
     var displayName: String {
         holding.name.isEmpty ? (holding.isin.isEmpty ? holding.wkn : holding.isin) : holding.name
@@ -275,7 +295,7 @@ struct DepotPosition: Identifiable, Equatable {
     var identifier: String { holding.isin.isEmpty ? holding.wkn : holding.isin }
     /// The row as plain text, with the figures the table shows.
     var clipboardLine: String {
-        HoldingFigures.clipboardLine(holding, hidesQuantity: hidesQuantity, hidesPrice: hidesPrice, hidesValue: hidesValue)
+        HoldingFigures.clipboardLine(holding, hidesQuantity: hidesQuantity, hidesPrice: hidesPrice, hidesValue: hidesValue, subcent: subcent)
     }
 
     /// Footer totals over `positions`: excludes rows with `hidesValue` from the value sum, returning
@@ -304,14 +324,16 @@ struct DepotPosition: Identifiable, Equatable {
             let base = "\(h.isin)|\(h.wkn)|\(h.name)|\(h.custodyType)"
             let n = seen[base, default: 0]
             seen[base] = n + 1
+            let unavailable = HoldingFigures.missingQuote(a)
+            let hidden = unavailable || hidesValue(a)
             return DepotPosition(id: n == 0 ? base : "\(base)#\(n)", asset: a,
                                  basis: HoldingFigures.priceBasis(h, isBond: HoldingFigures.isBond(a)),
-                                 gain: gainOf(a),
-                                 share: hidesValue(a) ? nil : DepotMetrics.share(valueCents: h.valueCents, totalCents: total),
-                                 hidesPrice: hidesPrice(a),
+                                 gain: unavailable ? nil : gainOf(a),
+                                 share: hidden ? nil : DepotMetrics.share(valueCents: h.valueCents, totalCents: total),
+                                 hidesPrice: unavailable || hidesPrice(a),
                                  hidesQuantity: hidesQuantity(a),
-                                 hidesValue: hidesValue(a),
-                                 day: hidesValue(a) ? nil : HoldingFigures.dayChange(h))
+                                 hidesValue: hidden,
+                                 day: hidden ? nil : HoldingFigures.dayChange(h))
         }
     }
 

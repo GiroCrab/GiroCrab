@@ -215,13 +215,13 @@ fn a_new_valuation_day_is_stored_even_if_nothing_changed() {
         .unwrap();
     let h = holding("IE00B4L5Y983", "ETF", 1.0, 100);
     let db = v.db().unwrap();
-    let day = record_fetch(&db, id, Some(&[&h]), &[], true, 4_000_000_000_000).unwrap();
+    let day = record_fetch(&db, id, Some(&[&h]), &[], true, 4_000_000_000_000, None).unwrap();
     assert_eq!(day.as_deref(), Some("2026-11-11"));
     drop(db);
     assert_eq!(count(&v), 4, "new day: total and position again");
     let db = v.db().unwrap();
     assert!(
-        record_fetch(&db, id, Some(&[&h]), &[], true, 4_000_000_001_000)
+        record_fetch(&db, id, Some(&[&h]), &[], true, 4_000_000_001_000, None)
             .unwrap()
             .is_none()
     );

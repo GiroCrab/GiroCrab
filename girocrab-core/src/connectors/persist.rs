@@ -1487,8 +1487,28 @@ pub(crate) fn store_fetch_with_portal_context(
     vault: &Vault,
     kind: ConnectorKind,
     connection_id: i64,
+    data: FetchResult,
+    unkeyed_capture: bool,
+) -> CoreResult<SyncSummary> {
+    store_fetch_inner(
+        vault,
+        kind,
+        connection_id,
+        data,
+        unkeyed_capture,
+        None,
+        None,
+    )
+}
+
+pub(super) fn store_fetch_inner(
+    vault: &Vault,
+    kind: ConnectorKind,
+    connection_id: i64,
     mut data: FetchResult,
     unkeyed_capture: bool,
+    version: Option<&(i64, i64, SecretString)>,
+    bitvavo_history: Option<&str>,
 ) -> CoreResult<SyncSummary> {
     {
         let db = vault.db()?;
@@ -1512,6 +1532,24 @@ pub(crate) fn store_fetch_with_portal_context(
             return Err(CoreError::NotFound {
                 what: trf("Bankverbindung {0}", &[&connection_id]),
             });
+        }
+        if let Some((created, login_ms, login)) = version {
+            let unchanged: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM bank_connections
+                 WHERE id = ?1 AND connector = ?2 AND created_ms = ?3 AND login_ms = ?4
+                     AND login_name = ?5 COLLATE BINARY)",
+                params![
+                    connection_id,
+                    kind.as_str(),
+                    created,
+                    login_ms,
+                    login.expose()
+                ],
+                |r| r.get(0),
+            )?;
+            if !unchanged {
+                return Err(CoreError::SessionClosed);
+            }
         }
         if kind == ConnectorKind::Advanzia {
             super::advanzia::prepare_import(&tx, connection_id, &mut data)?;
@@ -2831,13 +2869,18 @@ pub(crate) fn store_fetch_with_portal_context(
             let positions: Option<Vec<&crate::models::Holding>> = by_account
                 .get(&id)
                 .map(|list| list.iter().map(|r| &r.holding).collect());
-            crate::depot_values::record_fetch(
+            let unpriced = by_account
+                .get(&id)
+                .and_then(|list| list.first())
+                .and_then(|r| data.unpriced_holdings.get(&r.account_ref));
+            crate::depot_values::record_fetch_with_unpriced(
                 &tx,
                 id,
                 positions.as_deref(),
                 previous.get(&id).map_or(&[][..], |p| p.as_slice()),
                 !unknown.contains(&id),
                 observed_ms,
+                unpriced,
             )?;
         }
         // Repeated deliveries alone cannot re-create a link that the user removed.
@@ -2885,6 +2928,16 @@ pub(crate) fn store_fetch_with_portal_context(
                 "UPDATE bank_connections SET last_sync_unix = strftime('%s','now') WHERE id = ?1",
                 [connection_id],
             )?;
+        }
+        if let Some(request) = bitvavo_history
+            && !data.history_incomplete
+        {
+            if data.simulated || account_ids.contains_key(super::bitvavo::CASH) {
+                super::history::finish(&tx, connection_id, kind, request)?;
+            } else {
+                data.history_incomplete = true;
+                data.warnings.push(tr("Bitvavo: Das EUR-Konto ist abgewählt. Der angeforderte Zeitraum bleibt vorgemerkt.").into());
+            }
         }
         // Accounts by the name they carry here instead of their bank reference (an IBAN),
         // in warnings and hints alike (e.g. "Depotbestand … nicht angeboten", #1743).
@@ -3456,19 +3509,12 @@ impl Vault {
         postbox: PostboxMode,
         only_account: Option<String>,
     ) -> Result<Arc<SyncSession>, CoreError> {
-        // No PIN typed: use the one stored in the vault ("PIN im Tresor speichern").
-        let secret = if secret.is_empty() {
-            let db = self.db()?;
-            Vault::setting_inner(&db, &crate::vault::connections::pin_key(connection_id))?
-                .unwrap_or_default()
-        } else {
-            secret
-        };
-        let secret = SecretString::new(secret);
         let (
             kind,
             key_str,
+            version,
             login,
+            secret,
             state,
             ctx_settings,
             since,
@@ -3479,11 +3525,19 @@ impl Vault {
             demo,
         ) = {
             let db = self.db()?;
-            let (kind, login, state): (String, String, SecretJson) = db
+            // No PIN typed: use the one stored in the vault ("PIN im Tresor speichern").
+            let secret = if secret.is_empty() {
+                Vault::setting_inner(&db, &crate::vault::connections::pin_key(connection_id))?
+                    .unwrap_or_default()
+            } else {
+                secret
+            };
+            let secret = SecretString::new(secret);
+            let (kind, login, state, created_ms, login_ms): (String, String, SecretJson, i64, i64) = db
                 .query_row(
-                    "SELECT connector, login_name, state_json FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+                    "SELECT connector, login_name, state_json, created_ms, login_ms FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
                     [connection_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()?
                 .ok_or_else(|| CoreError::NotFound {
@@ -3665,13 +3719,16 @@ impl Vault {
             };
             let full_days = history
                 .as_deref()
-                .map(|v| super::history::HistoryRange::parse(v).days(kind));
+                .map(|v| super::history::HistoryRange::parse_pending(v).days(kind));
             let since = since_window(today, days, &newest, full_days);
             let last_fetch_by_account = crate::bank_balance::last_fetch_days(&db, connection_id)?;
             (
                 kind,
                 key_str,
+                (kind == ConnectorKind::Bitvavo)
+                    .then(|| (created_ms, login_ms, SecretString::new(login.clone()))),
                 login,
+                secret,
                 state,
                 settings,
                 since,
@@ -3741,13 +3798,9 @@ impl Vault {
                 since,
             ));
         }
-        Ok(Arc::new(SyncSession::new(
-            self.clone(),
-            kind,
-            connector,
-            ctx,
-            history,
-        )))
+        let mut session = SyncSession::new(self.clone(), kind, connector, ctx, history);
+        session.connection_version = version;
+        Ok(Arc::new(session))
     }
 
     /// `Some(oldest document date)` when this sync also fetches the comdirect

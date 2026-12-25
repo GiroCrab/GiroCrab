@@ -183,16 +183,16 @@ struct AssetHeaderCard<Subtitle: View, ValueNote: View, Accessory: View, Actions
                     if allowsCopy { AccountCopyMenu(account: account) }
                 }
             } value: {
-                Text(Money.format(valueCents, currency: currency)).sensitive(.amounts)
+                Text(account.awaitingDepotValuation ? "–" : Money.format(valueCents, currency: currency)).sensitive(.amounts)
                     .contextMenu {
-                        if allowsCopy {
+                        if allowsCopy && !account.awaitingDepotValuation {
                             Button("\(valueLabel) kopieren", systemImage: "doc.on.doc") {
                                 model.copyHoldings(Money.clipboard(valueCents))
                             }
                         }
                     }
             } caption: {
-                Text(valueLabel).help(valueHelp ?? "")
+                Text(account.awaitingDepotValuation ? String(localized: "Nicht verfügbar") : valueLabel).help(valueHelp ?? "")
             } extra: {
                 if let bandExtra { Text(bandExtra).sensitive(.amounts) }
             }

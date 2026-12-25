@@ -62,7 +62,7 @@ QtObject {
             return [field(p.displayName), field(h.isin), field(h.wkn), quantity(h.quantity),
                     field(p.basis === "percentOfNominal" ? qsTr("Nominal") : qsTr("Stück"), false),
                     price.purchase, price.current, field(price.unit),
-                    amount(h.value_cents), p.gain ? amount(p.gain.cents) : "",
+                    p.hidesValue ? "" : amount(h.value_cents), p.gain ? amount(p.gain.cents) : "",
                     p.gain && p.gain.percent !== null ? percent(p.gain.percent) : "",
                     field(AssetClassification.classTitle(c.asset_class), false),
                     field(AssetClassification.instrumentTitle(c.instrument), false), field(currency)]
@@ -73,7 +73,7 @@ QtObject {
     /// the table shows it, else the account currency; nothing where the table shows no price.
     function priceColumns(p, accountCurrency) {
         const h = p.holding
-        if (p.hidesPrice) return { purchase: "", current: "", unit: "" }
+        if (p.hidesPrice || DepotMetrics.subcent(p, h)) return { purchase: "", current: "", unit: "" }
         if (p.basis === "percentOfNominal")
             return { purchase: h.purchase_price_cents > 0 ? percent(h.purchase_price_cents / 100) : "",
                      current: percent(h.current_price_cents / 100), unit: "%" }

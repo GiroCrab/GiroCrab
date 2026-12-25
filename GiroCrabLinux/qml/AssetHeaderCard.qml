@@ -11,6 +11,7 @@ Card {
     id: hc
     padding: 16
     property var account
+    readonly property bool awaitingValuation: DepotMetrics.awaitingDepotValuation(account)
     property string title
     property real valueCents: 0
     property string valueLabel
@@ -82,7 +83,8 @@ Card {
                                   onTriggered: AppModel.copyToClipboard(hc.account.iban) }
                     AppMenuItem { text: qsTr("BIC"); visible: copyMenu.bic !== ""; height: visible ? implicitHeight : 0
                                   onTriggered: AppModel.copyToClipboard(copyMenu.bic) }
-                    AppMenuItem { text: qsTr("Kontostand"); onTriggered: AppModel.copyToClipboard(Fmt.clipboard(hc.account.balance_cents)) }
+                    AppMenuItem { text: qsTr("Kontostand"); enabled: !hc.awaitingValuation
+                                  onTriggered: AppModel.copyToClipboard(Fmt.clipboard(hc.account.balance_cents)) }
                 }
             }
             // Minimise the header: more room for the content (GitHub #358); the chart goes away with it.
@@ -138,7 +140,7 @@ Card {
         spacing: 2
         Text {
             Layout.alignment: vb.side
-            text: Fmt.money(hc.valueCents, hc.currency)
+            text: hc.awaitingValuation ? "–" : Fmt.money(hc.valueCents, hc.currency)
             font.pixelSize: hc.compact ? Theme.title3 + 3 : Theme.largeTitle + 4; font.weight: Font.DemiBold; font.features: { "tnum": 1 }
             color: Theme.text
             Sensitive { amounts: true }
@@ -147,9 +149,10 @@ Card {
             TapHandler { acceptedButtons: Qt.RightButton; onTapped: valueMenu.popup() }
             AppMenu { id: valueMenu
                 AppMenuItem { text: qsTr("%1 kopieren").arg(hc.valueLabel); icon.name: SF.icon("doc.on.doc")
+                              enabled: !hc.awaitingValuation
                               onTriggered: AppModel.copyToClipboard(Fmt.clipboard(hc.valueCents)) } }
         }
-        Text { visible: !hc.compact; Layout.alignment: vb.side; text: hc.valueLabel; font.pixelSize: Theme.caption; color: Theme.secondary }
+        Text { visible: !hc.compact; Layout.alignment: vb.side; text: hc.awaitingValuation ? qsTr("Nicht verfügbar") : hc.valueLabel; font.pixelSize: Theme.caption; color: Theme.secondary }
         Text {
             visible: !hc.compact && hc.valueNote !== ""
             Layout.alignment: vb.side

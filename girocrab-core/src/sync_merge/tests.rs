@@ -894,6 +894,39 @@ fn schema66_connection_identity_survives_edit_reuse_and_first_copy() {
 }
 
 #[test]
+fn bitvavo_merge_invalidates_only_the_secret_for_a_replaced_key() {
+    let dir = temp_dir("bitvavo-rotation");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let id = a
+        .add_bank_connection(ConnectorKind::Bitvavo, "Demo".into(), "fixture-one".into())
+        .unwrap();
+    merge(&b, &a);
+    let local = b.list_bank_connections().unwrap()[0].id;
+    b.set_connection_pin(local, Some("local-secret".into()))
+        .unwrap();
+    a.update_bank_connection(id, "New name".into(), "fixture-one".into())
+        .unwrap();
+    merge(&b, &a);
+    assert!(b.connection_status(local).unwrap().has_pin);
+    a.update_bank_connection_with_secret(
+        id,
+        "Demo".into(),
+        "fixture-two".into(),
+        a.connection_edit_guard(id).unwrap(),
+        Some("peer-secret".into()),
+        None,
+    )
+    .unwrap();
+    merge(&b, &a);
+    assert_eq!(
+        b.list_bank_connections().unwrap()[0].login_name,
+        "fixture-two"
+    );
+    assert!(!b.connection_status(local).unwrap().has_pin);
+    assert!(a.connection_status(id).unwrap().has_pin);
+}
+
+#[test]
 fn schema66_display_name_edit_repairs_missing_identity_without_stamping_login() {
     let dir = temp_dir("schema64-name-only");
     let v = open(&dir, "a.db");

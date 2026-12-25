@@ -112,6 +112,10 @@ extension Account {
     /// context-menu switch shows it.
     var showsTotalExclusionIndicator: Bool { !inTotal && kind != .order }
 
+    var awaitingDepotValuation: Bool {
+        connector == .bitvavo && kind == .brokerage && balanceDate.isEmpty
+    }
+
     /// What the sidebar row shows as the account's figure. An order account
     /// outside the money totals shows its evidence value (order sum after
     /// credits) as a positive number — a minus would read like debt (#337).

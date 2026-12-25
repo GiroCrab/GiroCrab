@@ -112,6 +112,8 @@ pub enum ConnectorKind {
     /// Ethereum addresses, watch-only: ETH balance via a node's JSON-RPC
     /// interface (PublicNode or the user's own node).
     Ethereum,
+    /// Bitvavo EUR cash account and crypto holdings via its read-only REST API.
+    Bitvavo,
 }
 
 impl ConnectorKind {
@@ -162,6 +164,7 @@ impl ConnectorKind {
             ConnectorKind::BwBankCard => "bwbank",
             ConnectorKind::Bitpanda => "bitpanda",
             ConnectorKind::Ethereum => "ethereum",
+            ConnectorKind::Bitvavo => "bitvavo",
         }
     }
     pub fn from_str(s: &str) -> Option<Self> {
@@ -241,6 +244,7 @@ impl ConnectorKind {
             ConnectorKind::BwBankCard,
             ConnectorKind::Bitpanda,
             ConnectorKind::Ethereum,
+            ConnectorKind::Bitvavo,
         ]
     }
 }

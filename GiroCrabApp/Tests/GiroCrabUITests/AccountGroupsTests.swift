@@ -43,6 +43,21 @@ final class AccountGroupsTests: XCTestCase {
         try XCTUnwrap(model.allAccounts.first { $0.kind == kind }, "demo account of kind \(kind)")
     }
 
+    func testOnlyUndatedBitvavoDepotAwaitsValuation() throws {
+        var a = try account(.checking)
+        a.connector = .bitvavo
+        a.balanceCents = 0
+        a.balanceDate = ""
+        XCTAssertFalse(a.awaitingDepotValuation)
+        a.kind = .brokerage
+        XCTAssertTrue(a.awaitingDepotValuation)
+        a.balanceDate = "2026-01-05"
+        XCTAssertFalse(a.awaitingDepotValuation)
+        a.balanceDate = ""
+        a.connector = nil
+        XCTAssertFalse(a.awaitingDepotValuation)
+    }
+
     private func members(_ uuid: String) throws -> [Int64] {
         try group(uuid).accounts.map(\.id)
     }

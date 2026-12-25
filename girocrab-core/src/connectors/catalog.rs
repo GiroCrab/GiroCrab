@@ -484,6 +484,17 @@ pub fn descriptor(kind: ConnectorKind) -> BankDescriptor {
             required_settings: vec![],
             note: tr("In der Trading 212 App unter Einstellungen → API einen API-Schlüssel samt Secret erzeugen und hier eintragen. GiroCrab liest Verrechnungskonto, Depot, Trades, Dividenden sowie Ein- und Auszahlungen. Unterstützt werden Live-Konten (Invest und Stocks ISA), keine CFDs. Nur Lesezugriff.").into(),
         },
+        ConnectorKind::Bitvavo => BankDescriptor {
+            kind,
+            name: "Bitvavo".into(),
+            protocol: "Bitvavo REST API".into(),
+            bank_code: String::new(),
+            sf_symbol: "chart.line.uptrend.xyaxis".into(),
+            login_label: tr("API-Schlüssel").into(),
+            secret_label: tr("API-Geheimnis").into(),
+            required_settings: vec![],
+            note: tr("Erstelle bei Bitvavo einen API-Schlüssel mit Leserechten für Salden und Transaktionen. Der Abruf lädt EUR-Buchungen und Krypto-Bestände mit verfügbaren EUR-Kursen.").into(),
+        },
         ConnectorKind::Bunq => BankDescriptor {
             kind,
             name: "bunq".into(),
@@ -947,6 +958,19 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         issues: &[],
     },
     MatrixEntry {
+        name: "Bitvavo",
+        kind: Some(ConnectorKind::Bitvavo),
+        interface: Interface::RestApi,
+        official: Some(true),
+        capabilities: &[
+            Capability::Transactions,
+            Capability::Balances,
+            Capability::Securities,
+        ],
+        status: Status::TestingWanted,
+        issues: &[2671],
+    },
+    MatrixEntry {
         name: "Bitcoin Core",
         kind: Some(ConnectorKind::BitcoinCore),
         interface: Interface::RestApi,
@@ -1317,6 +1341,7 @@ pub fn make_connector_for(kind: ConnectorKind, key: &str, demo: bool) -> Box<dyn
         ConnectorKind::GoAndGrow => Box::new(goandgrow::GoAndGrowConnector::new()),
         ConnectorKind::AyvensBank => Box::new(ayvens::AyvensConnector::new()),
         ConnectorKind::BwBankCard => Box::new(bwbank::BwBankCardConnector::new()),
+        ConnectorKind::Bitvavo => Box::new(bitvavo::BitvavoConnector::default()),
         ConnectorKind::ScalableCapital => Box::new(scalable::ScalableConnector::new()),
         ConnectorKind::Trading212 => Box::new(trading212::Trading212Connector::new()),
         ConnectorKind::EnableBanking => {

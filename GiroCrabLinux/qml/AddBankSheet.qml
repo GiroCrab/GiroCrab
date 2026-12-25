@@ -463,7 +463,7 @@ Sheet {
             // (customer number, user name, token, API key)
             readonly property bool loginRequired: ["Comdirect", "TradeRepublic", "Advanzia", "VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "AlteLeipziger",
                                                    "HanseaticBank", "Easybank", "Ibkr", "Trading212", "Kontist", "VolkswagenBank", "Uberspace", "FordMoney",
-                                                   "OpelDirektbank", "Bhw", "Monefit", "GoAndGrow", "AyvensBank", "BwBankCard", "Ethereum"].indexOf(kind) >= 0
+                                                   "OpelDirektbank", "Bhw", "Monefit", "GoAndGrow", "AyvensBank", "BwBankCard", "Ethereum", "Bitvavo"].indexOf(kind) >= 0
             readonly property bool canAdd: !loginRequired || login.text.trim() !== ""
             function commit() {
                 AppModel.addConnection(kind, kind === "TradeRepublic" ? AppModel.core("normalize_phone_number", { input: login.text }) : login.text)
@@ -472,7 +472,7 @@ Sheet {
             GridLayout {
                 columns: 2; columnSpacing: 12; rowSpacing: 8; Layout.fillWidth: true
                 Text { text: kf.d ? kf.d.login_label : ""; color: Theme.text }
-                TextField { id: login; Layout.fillWidth: true; placeholderText: kf.loginRequired ? "" : qsTr("Optional") }
+                TextField { id: login; Layout.fillWidth: true; placeholderText: kf.loginRequired ? "" : qsTr("Optional"); Sensitive { when: kf.kind === "Bitvavo" } }
                 Text { text: qsTr("Verfahren"); color: Theme.text }
                 Text { text: kf.d ? kf.d.protocol : ""; color: Theme.secondary }
                 Text { visible: kf.d && kf.d.bank_code !== ""; text: qsTr("Bankleitzahl"); color: Theme.text }

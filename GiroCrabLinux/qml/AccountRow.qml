@@ -143,7 +143,7 @@ SidebarRow {
                 // archived accounts show no balance (#667)
                 Text {
                     visible: !row.archived
-                    text: Fmt.money(row.displayBalance, row.account.currency)
+                    text: DepotMetrics.awaitingDepotValuation(row.account) ? "–" : Fmt.money(row.displayBalance, row.account.currency)
                     Accessible.name: AppModel.masking((row.visaUsed !== null ? qsTr("Verbraucht") + ": " : "") + text, AppModel.redactAmounts)
                     font.pixelSize: row.compact ? Theme.subheadline : Theme.callout; font.features: { "tnum": 1 }
                     color: row.selected ? Theme.text : (row.account.kind === "Loan" ? Theme.loan

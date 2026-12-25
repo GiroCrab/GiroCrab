@@ -136,7 +136,7 @@ pub(crate) fn store_state(
 /// All or nothing: runs in a savepoint (works inside a caller's transaction too).
 pub(crate) fn deduplicate(conn: &Connection) -> CoreResult<u32> {
     conn.execute_batch("SAVEPOINT dedup_logins")?;
-    match deduplicate_inner(conn) {
+    match deduplicate_inner(conn, None) {
         Ok(n) => {
             conn.execute_batch("RELEASE dedup_logins")?;
             Ok(n)
@@ -376,7 +376,7 @@ pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -
     Ok(())
 }
 
-fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
+fn deduplicate_inner(conn: &Connection, protected: Option<i64>) -> CoreResult<u32> {
     let rows: Vec<(i64, String, String, String)> = {
         let mut st =
             conn.prepare("SELECT id, connector, login_name, bank_code FROM bank_connections WHERE deleted_ms IS NULL ORDER BY id")?;
@@ -405,6 +405,11 @@ fn deduplicate_inner(conn: &Connection) -> CoreResult<u32> {
         };
         let identity = (kind_s, bank, norm.to_ascii_lowercase());
         if let Some(&keep) = keepers.get(&identity) {
+            if protected == Some(id) || protected == Some(keep) {
+                return Err(CoreError::invalid(tr(
+                    "Diese Kennung gehört bereits zu einem anderen Zugang.",
+                )));
+            }
             fold_duplicate_connection(conn, keep, id)?;
             removed += 1;
         } else {
@@ -445,6 +450,22 @@ pub(crate) fn set_pin_inner(
     Ok(())
 }
 
+#[derive(Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ConnectionEditGuard {
+    pub login_name: String,
+    pub created_ms: i64,
+}
+
+enum SecretUpdate {
+    Unspecified,
+    Checked {
+        expected: ConnectionEditGuard,
+        secret: Option<SecretString>,
+        history: Option<String>,
+    },
+}
+
 #[uniffi::export]
 impl Vault {
     /// Edits a bank login (display name, Benutzerkennung / phone number).
@@ -455,13 +476,69 @@ impl Vault {
         display_name: String,
         login_name: String,
     ) -> Result<(), CoreError> {
+        self.update_bank_connection_inner(
+            connection_id,
+            display_name,
+            login_name,
+            SecretUpdate::Unspecified,
+        )
+    }
+
+    /// Capture at dialog opening. Re-adding a deleted login can reuse both ID and login name.
+    pub fn connection_edit_guard(
+        &self,
+        connection_id: i64,
+    ) -> Result<ConnectionEditGuard, CoreError> {
+        self.db()?.query_row(
+            "SELECT login_name, created_ms FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+            [connection_id],
+            |r| Ok(ConnectionEditGuard { login_name: r.get(0)?, created_ms: r.get(1)? }),
+        ).optional()?.ok_or_else(|| CoreError::NotFound {
+            what: trf("Bankzugang {0}", &[&connection_id]),
+        })
+    }
+
+    /// Checks the original login and its creation time. None removes the secret.
+    /// An untouched empty field keeps it only when the login is unchanged.
+    /// History: None preserves the request, an empty string cancels it, otherwise max or days.
+    pub fn update_bank_connection_with_secret(
+        &self,
+        connection_id: i64,
+        display_name: String,
+        login_name: String,
+        expected: ConnectionEditGuard,
+        secret: Option<String>,
+        history: Option<String>,
+    ) -> Result<(), CoreError> {
+        let secret = secret.map(SecretString::new);
+        self.update_bank_connection_inner(
+            connection_id,
+            display_name,
+            login_name,
+            SecretUpdate::Checked {
+                expected,
+                secret,
+                history,
+            },
+        )
+    }
+}
+
+impl Vault {
+    fn update_bank_connection_inner(
+        &self,
+        connection_id: i64,
+        display_name: String,
+        login_name: String,
+        secret: SecretUpdate,
+    ) -> CoreResult<()> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        let (kind, old_name, old_login, bank_code): (String, String, String, String) = tx
+        let (kind, old_name, old_login, bank_code, created_ms): (String, String, String, String, i64) = tx
             .query_row(
-                "SELECT connector, display_name, login_name, bank_code FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+                "SELECT connector, display_name, login_name, bank_code, created_ms FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
                 [connection_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?
             .ok_or_else(|| CoreError::NotFound {
@@ -470,6 +547,39 @@ impl Vault {
         let baseline = crate::sync_merge::key_of_connection(&kind, &old_login, &bank_code);
         let kind = ConnectorKind::from_str(&kind).ok_or_else(|| CoreError::invalid(kind))?;
         let login = normalize_login(kind, &login_name);
+        if let SecretUpdate::Checked {
+            expected, secret, ..
+        } = &secret
+        {
+            if expected.login_name != old_login || expected.created_ms != created_ms {
+                return Err(CoreError::invalid(tr(
+                    "Der Zugang hat sich geändert. Bitte den Dialog erneut öffnen.",
+                )));
+            }
+            if let Some(value) = secret
+                && value.expose().trim().is_empty()
+                && (login != old_login || !value.expose().is_empty())
+            {
+                return Err(CoreError::invalid(tr("PIN ist leer")));
+            }
+        }
+        if kind == ConnectorKind::Bitvavo && login != old_login {
+            if login.is_empty()
+                || tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM bank_connections WHERE connector = ?1
+                 AND id <> ?2 AND deleted_ms IS NULL AND trim(login_name) = ?3 COLLATE NOCASE)",
+                    params![kind.as_str(), connection_id, login],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
+                return Err(CoreError::invalid(tr(
+                    "Bitvavo: Der API-Schlüssel fehlt oder gehört bereits zu einem anderen Zugang.",
+                )));
+            }
+            if matches!(secret, SecretUpdate::Unspecified) {
+                set_pin_inner(&tx, connection_id, None)?;
+            }
+        }
         let generic = crate::connectors::descriptor(kind).name;
         let name = if display_name.trim().is_empty() {
             generic.clone()
@@ -498,11 +608,30 @@ impl Vault {
              WHERE connection_id = ?2 AND bank_name IN (?3, ?4, '') AND bank_name <> ?1",
             params![name, connection_id, old_name, generic],
         )?;
-        deduplicate(&tx)?;
+        match secret {
+            SecretUpdate::Checked {
+                secret, history, ..
+            } => {
+                deduplicate_inner(&tx, Some(connection_id))?;
+                let value = secret.as_ref().map(SecretString::expose);
+                if value != Some("") {
+                    set_pin_inner(&tx, connection_id, value)?;
+                }
+                if let Some(period) = history {
+                    crate::connectors::history::apply_period(&tx, connection_id, kind, &period)?;
+                }
+            }
+            SecretUpdate::Unspecified => {
+                deduplicate(&tx)?;
+            }
+        }
         tx.commit()?;
         Ok(())
     }
+}
 
+#[uniffi::export]
+impl Vault {
     /// Stores (Some) or removes (None / empty) the PIN of a login inside the
     /// encrypted vault. Used by `begin_sync` when no PIN is typed.
     pub fn set_connection_pin(
@@ -512,6 +641,32 @@ impl Vault {
     ) -> Result<(), CoreError> {
         let db = self.db()?;
         set_pin_inner(&db, connection_id, pin.as_deref())
+    }
+
+    /// Reject stale prompts before storing or removing the secret for a different login.
+    pub fn set_connection_pin_for_login(
+        &self,
+        connection_id: i64,
+        expected: ConnectionEditGuard,
+        pin: Option<String>,
+    ) -> Result<(), CoreError> {
+        let pin = pin.map(SecretString::new);
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let current: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bank_connections
+              WHERE id = ?1 AND login_name = ?2 COLLATE BINARY AND created_ms = ?3 AND deleted_ms IS NULL)",
+            params![connection_id, expected.login_name, expected.created_ms],
+            |r| r.get(0),
+        )?;
+        if !current {
+            return Err(CoreError::invalid(tr(
+                "Der Zugang hat sich geändert. Bitte den Abruf neu starten.",
+            )));
+        }
+        set_pin_inner(&tx, connection_id, pin.as_ref().map(SecretString::expose))?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Exports a privacy-safe Markdown capability report for a bank connection
@@ -1254,6 +1409,44 @@ mod tests {
     }
 
     #[test]
+    fn explicit_secret_update_rejects_a_collision_without_changing_legacy_merges() {
+        let dir = crate::test_support::TempDir::new("secret-collision");
+        let v = Vault::open(dir.join("test.db").to_string_lossy().into(), vec![4; 32]).unwrap();
+        let add = |login: &str| {
+            v.add_bank_connection(ConnectorKind::Kontist, "Test".into(), login.into())
+                .unwrap()
+        };
+        let first = add("first");
+        let second = add("second");
+        v.set_connection_pin(first, Some("one".into())).unwrap();
+        v.set_connection_pin(second, Some("two".into())).unwrap();
+        for secret in [Some("replacement".into()), None] {
+            assert!(
+                v.update_bank_connection_with_secret(
+                    second,
+                    "Test".into(),
+                    " FIRST ".into(),
+                    v.connection_edit_guard(second).unwrap(),
+                    secret,
+                    None
+                )
+                .is_err()
+            );
+            assert_eq!(
+                v.get_setting(pin_key(first)).unwrap().as_deref(),
+                Some("one")
+            );
+            assert_eq!(
+                v.get_setting(pin_key(second)).unwrap().as_deref(),
+                Some("two")
+            );
+        }
+        v.update_bank_connection(second, "Test".into(), "first".into())
+            .unwrap();
+        assert_eq!(v.list_bank_connections().unwrap().len(), 1);
+    }
+
+    #[test]
     fn a_new_login_drops_the_stored_session_a_rename_keeps_it() {
         let dir = crate::test_support::TempDir::new("girocrab-login-change");
         let path = dir.join("v.db");
@@ -1271,11 +1464,16 @@ mod tests {
                 .unwrap();
         };
         store(&v);
+        v.set_connection_pin(c, Some("fixture-pin".into())).unwrap();
         v.update_bank_connection(c, "Firma".into(), "a@b.de".into())
             .unwrap();
         assert!(v.connection_status(c).unwrap().has_session);
         v.update_bank_connection(c, "Firma".into(), "x@y.de".into())
             .unwrap();
+        assert_eq!(
+            v.get_setting(pin_key(c)).unwrap().as_deref(),
+            Some("fixture-pin")
+        );
         assert!(!v.connection_status(c).unwrap().has_session);
     }
 

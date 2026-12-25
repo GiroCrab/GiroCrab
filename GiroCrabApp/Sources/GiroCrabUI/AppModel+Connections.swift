@@ -513,6 +513,29 @@ extension AppModel {
         }
     }
 
+    func connectionEditGuard(_ id: Int64) -> ConnectionEditGuard? {
+        var snapshot: ConnectionEditGuard?
+        runCore { snapshot = try vault?.connectionEditGuard(connectionId: id) }
+        return snapshot
+    }
+
+    func updateConnectionWithSecret(_ id: Int64, name: String, login: String, expected: ConnectionEditGuard,
+                                    secret: String?, history: String?) -> Bool {
+        guard let vault else {
+            errorMessage = String(localized: "Tresor gesperrt")
+            return false
+        }
+        do {
+            try vault.updateBankConnectionWithSecret(connectionId: id, displayName: name, loginName: login,
+                                                     expected: expected, secret: secret, history: history)
+            reloadAccounts()
+            return true
+        } catch {
+            errorMessage = describe(error)
+            return false
+        }
+    }
+
     func updateConnection(_ id: Int64, name: String, login: String) {
         guard let vault else { return }
         runCore { try vault.updateBankConnection(connectionId: id, displayName: name, loginName: login) }
@@ -571,15 +594,27 @@ extension AppModel {
 
     /// Stores or clears a connection PIN and reports whether the vault write succeeded.
     @discardableResult
-    func setConnectionPin(_ id: Int64, _ pin: String?) -> Bool {
-        guard let vault else { return false }
+    func setConnectionPin(_ id: Int64, _ pin: String?, expected: ConnectionEditGuard? = nil) -> Bool {
+        guard let vault else {
+            errorMessage = String(localized: "Tresor gesperrt")
+            return false
+        }
         do {
-            try vault.setConnectionPin(connectionId: id, pin: pin)
+            if let expected {
+                try vault.setConnectionPinForLogin(connectionId: id, expected: expected, pin: pin)
+            } else {
+                try vault.setConnectionPin(connectionId: id, pin: pin)
+            }
             return true
         } catch {
             errorMessage = describe(error)
             return false
         }
+    }
+
+    func saveConnectionSecret(_ id: Int64, store: Bool, entered: String) -> Bool {
+        if store && entered.isEmpty { return true }
+        return setConnectionPin(id, store ? entered : nil)
     }
 
     func clearSession(_ id: Int64) {

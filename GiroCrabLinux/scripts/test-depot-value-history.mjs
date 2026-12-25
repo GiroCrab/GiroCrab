@@ -189,7 +189,7 @@ const past = load("DepotMetrics.qml",
     ["has", "makeGain", "calculatedGain", "gainOf", "matchesValue", "priceBasis", "isBond", "assetGain", "nativeCurrency", "share",
      "displayName", "compositionKey", "makePositions", "mergedPositions", "lacksField", "positionsAcrossDepots", "compareNames", "sortedPositions",
      "dayChange",
-     "clipboardLine", "tangibleGain", "tangibleAssets", "tangiblePositions"],
+     "importedCoin", "missingQuote", "subcent", "unitPrice", "clipboardLine", "tangibleGain", "tangibleAssets", "tangiblePositions"],
     { Fmt: { money }, Qt: { locale: () => undefined } });
 const security = (isin, name, value, quantity, price) => ({
     holding: { isin, wkn: "", name, quantity: quantity ?? 0, current_price_cents: price ?? 0, purchase_price_cents: 0, value_cents: value,
@@ -202,6 +202,63 @@ const held = { 1: [security(WORLD, "World ETF", 50000, 5, 10000), security(EM, "
                2: [security(WORLD, "World ETF", 30000, null, null), security(EM, "EM ETF", 30000, 3, 10000)] };
 const gaps = { unknownQuantityKeys: { 2: { [WORLD]: true } }, unknownPriceKeys: { 2: { [WORLD]: true } } };
 const row = (rows, isin) => Array.from(rows).find(p => p.holding.isin === isin);
+
+test("imported crypto keeps subcent prices and omits unavailable values when copied", () => {
+    const coin = security("", "SHIB", 2000, 1000000, 0);
+    coin.classification = { asset_class: "crypto", asset_class_source: "Import" };
+    const [priced] = past.makePositions([coin]);
+    assert.ok(past.clipboardLine(coin.holding, "EUR", priced).includes("< 0.01 EUR"));
+    coin.holding.value_cents = 0;
+    const [missing] = past.makePositions([coin]);
+    assert.equal(missing.hidesValue, true);
+    assert.equal(missing.hidesPrice, true);
+    assert.equal(missing.hidesQuantity, false);
+    assert.ok(!past.clipboardLine(coin.holding, "EUR", missing).includes("EUR"));
+});
+
+test("a confirmed coin without a quote never becomes a loss after reclassification", () => {
+    const coin = security("", "BTC", 0, 2, 0);
+    coin.holding.purchase_price_cents = 100;
+    coin.holding.profit_loss_purchase_cents = -200;
+    coin.classification = { security_key: "crypto:BTC", asset_class: "crypto", asset_class_source: "User" };
+    const [missing] = past.makePositions([coin]);
+    assert.ok(missing.hidesValue && missing.hidesPrice);
+    assert.equal(missing.gain, null);
+    assert.equal(past.assetGain(coin), null);
+    coin.classification.asset_class = "equity";
+    coin.holding.value_cents = 1;
+    assert.equal(past.unitPrice(missing, coin.holding, "EUR"), "< 0.01 EUR");
+    coin.classification.security_key = "isin:DE0000000000";
+    coin.holding.value_cents = 0;
+    assert.equal(past.assetGain(coin).cents, -200);
+});
+
+test("only an undated Bitvavo depot awaits its first valuation", () => {
+    const { awaitingDepotValuation } = load("DepotMetrics.qml", ["awaitingDepotValuation"]);
+    const depot = { connector: "Bitvavo", kind: "Brokerage", balance_date: "", balance_cents: 0 };
+    assert.equal(awaitingDepotValuation(depot), true);
+    assert.equal(awaitingDepotValuation({ ...depot, balance_date: "2026-01-05" }), false);
+    assert.equal(awaitingDepotValuation({ ...depot, kind: "Checking" }), false);
+    assert.equal(awaitingDepotValuation({ ...depot, connector: null }), false);
+    assert.equal(awaitingDepotValuation(null), false);
+});
+
+test("depot footer distinguishes unknown valuations from zero and excludes hidden rows", () => {
+    const coin = security("", "SHIB", 0, 123, 0);
+    coin.classification = { asset_class: "crypto", asset_class_source: "Import" };
+    const [missing] = past.makePositions([coin]);
+    const [known] = past.makePositions([security(WORLD, "ETF", 5000, 1, 5000)]);
+    const [zero] = past.makePositions([security(EM, "ETF", 0, 1, 0)]);
+    const { footerTotals, missingValueText } = load("DepotMetrics.qml", ["importedCoin", "footerTotals", "missingValueText"]);
+    assert.equal(missingValueText(missing), "Nicht verfügbar");
+    assert.equal(missingValueText(known), "Keine historischen Daten");
+    for (const [rows, value, share] of [[[missing], null, null], [[], 0, 0], [[zero], 0, null],
+        [[known, missing], 5000, 1], [[{ ...known, hidesValue: true }], null, null]]) {
+        const totals = footerTotals(rows);
+        assert.equal(totals.value, value);
+        assert.equal(totals.share, share);
+    }
+});
 
 test("another depot's missing quantity never hides the figures of the depot shown", () => {
     const hers = row(past.positionsAcrossDepots([depots[0]], held, gaps), WORLD);

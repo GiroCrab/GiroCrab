@@ -297,7 +297,7 @@ AssetAccountFrame {
         wide: dv.wide
         currency: dv.currency
         onSortRequested: s => dv.sort = s
-        onCopyAll: AppModel.copyHoldings(dv.positions.map(p => DepotMetrics.clipboardLine(p.holding, dv.currency)).join("\n"))
+        onCopyAll: AppModel.copyHoldings(dv.positions.map(p => DepotMetrics.clipboardLine(p.holding, dv.currency, p)).join("\n"))
         historyAvailable: p => !!dv.heldHistory[p.id]
         onHistoryRequested: p => { const v = dv.heldHistory[p.id]; if (v) dv.openHistory(v) }
         // „Aktivitäten anzeigen“: the activities tab, searched for the position's ISIN (or WKN), every kind
