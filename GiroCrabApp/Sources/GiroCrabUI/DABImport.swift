@@ -806,6 +806,7 @@ struct DABAccountProgress {
     mutating func finishSelection(success: Bool) { selected = success ? .complete : .incomplete }
 }
 
+// Design: docs/DAB_IMPORT_UI.md
 struct DABImportSheet: View {
     @StateObject private var session = DABSession()
     @Environment(\.dismiss) private var dismiss

@@ -7444,6 +7444,28 @@
         }
       }
     },
+    "App-Protokoll (neueste zuerst):" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App log (newest first):"
+          }
+        }
+      }
+    },
+    "App-Protokoll anhängen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Attach app log"
+          }
+        }
+      }
+    },
     "Application-ID" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15699,6 +15721,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The position was saved in the vault that was open before."
+          }
+        }
+      }
+    },
+    "Die Protokolle werden nicht angehängt: Sie konnten nicht vollständig geladen und bereinigt werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The logs are not attached: they could not be fully loaded and sanitized."
           }
         }
       }
@@ -41663,6 +41696,28 @@
         }
       }
     },
+    "Tresor-Abgleich: Schreiben des eigenen Stands nicht abgeschlossen (Zugriff verweigert)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vault sync: writing this device's snapshot not completed (access denied)"
+          }
+        }
+      }
+    },
+    "Tresor-Abgleich: Öffnen des Ordners nicht abgeschlossen (nicht gefunden oder nicht erreichbar)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vault sync: opening the folder not completed (not found or not reachable)"
+          }
+        }
+      }
+    },
     "Tresor-Schlüssel einfügen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43409,6 +43464,17 @@
         }
       }
     },
+    "Verwende für verschiedene DAB-Zugänge unterschiedliche Bezeichnungen. Eine vorhandene Bezeichnung kann nicht erneut hinzugefügt werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use different labels for different DAB logins. An existing label cannot be added again."
+          }
+        }
+      }
+    },
     "Verwenden" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -44630,6 +44696,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Which cards should be fetched?"
+          }
+        }
+      }
+    },
+    "Welche Namen und Konten geschwärzt werden müssen, steht in deinem Tresor. Solange er nicht geöffnet ist, lässt sich das App-Protokoll nur allgemein bereinigen und wird nur auf Wunsch angehängt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your vault holds the names and accounts that must be redacted. While it is not open, the app log can only be sanitized in general and is attached only if you choose to."
           }
         }
       }

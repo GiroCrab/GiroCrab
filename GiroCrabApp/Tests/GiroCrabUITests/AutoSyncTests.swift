@@ -154,6 +154,45 @@ final class ConnectionAutoSyncTests: XCTestCase {
         XCTAssertEqual(model.autoSyncStatus.lastRun, now)
     }
 
+    /// Banking stopped because the policy could not be checked: a due login still triggers the
+    /// check at every tick, so scheduled fetches resume by themselves once it succeeds.
+    func testADueLoginChecksThePolicyAgainAfterAFailedCheck() async throws {
+        defer { clearBankingBlock() }
+        let model = AppModel(options: LaunchOptions(arguments: [], environment: [:]))
+        let offline = FakeFetcher()
+        model.bankingPolicy = BankingPolicy(publicKeys: ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="], store: MemoryStore(),
+                                            fetcher: offline, bundled: nil, distribution: .developerID,
+                                            bundleVersion: "1")
+        clearBankingBlock() // for the set-up only: nothing here contacts a bank
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let vault = try Vault.open(path: folder.appendingPathComponent("test.girocrab").path,
+                                   key: Data(repeating: 0x54, count: 32))
+        let id = try vault.addBankConnection(connector: .hanseaticBank, displayName: "", loginName: "4711")
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let key = AutoSync.attemptKey(id)
+        let oldAttempt = AppDefaults.store.object(forKey: key)
+        defer {
+            model.releaseVaultState()
+            AppDefaults.store.set(oldAttempt, forKey: key)
+        }
+        model.useVault(vault, demo: true)
+        model.demoActive = false
+        XCTAssertTrue(model.setConnectionPin(id, "12345"))
+        XCTAssertTrue(model.setSyncSchedule(id, 2))
+        AppDefaults.store.set(now.timeIntervalSince1970 - 3 * 3600, forKey: key)
+        await model.bankingPolicy.refresh(force: true)
+        XCTAssertEqual(model.bankingPolicy.gate?.reason, .checkUnavailable)
+        let before = offline.calls
+
+        model.autoSyncTick(now: now)
+        for _ in 0..<500 where offline.calls == before { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(offline.calls, before + 1)
+        for _ in 0..<500 where model.bankingPolicyChecking { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(model.syncingConnectionID, "still blocked: no bank contact")
+    }
+
     /// A sync asked for in the closing Einstellungen sheet (#1831) is the user's, like an open
     /// PIN prompt: no scheduled fetch of another login starts before it.
     func testNoScheduledFetchWhileASyncWaitsForSettingsToClose() throws {
