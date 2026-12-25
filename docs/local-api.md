@@ -120,7 +120,7 @@ Schlüsselprüfung beantwortet.
 | `summary` | `date_from`, `date_to` (höchstens drei Jahre), `account_ids` | Einnahmen/Ausgaben je Währung, Netto-Summen je Kategorie |
 | `set_category` | `transaction_ids` (1–500), `category_id` (`null` entfernt sie), `overwrite_manual` | je Buchung `status`, vorherige Kategorie und Quelle |
 | `set_tags` | `transaction_ids` (1–500), `add`, `remove` (Tag-Namen) | angelegte Tags, je Buchung `status` |
-| `set_splits` | `transaction_id`, `parts` (Liste aus `amount_cents`, optional `uuid`, `category_id`, `note`; `[]` hebt die Aufteilung auf), `overwrite_manual` | die geänderte Buchung im Format von `transactions` |
+| `set_splits` | `transaction_id`, `parts` (Liste aus `amount_cents`, optional `uuid`, `category_id`, `note`, `tags`; `[]` hebt die Aufteilung auf), `overwrite_manual` | die geänderte Buchung im Format von `transactions` |
 | `rules` | – | Regeln, die ein geteiltes Konto erreichen, in der Reihenfolge, in der sie greifen (siehe „Regeln“) |
 | `create_rule` | `name`, `pattern`, `account_ids` (Pflicht), `category_id`, `field`, `match_kind`, `case_sensitive`, `min_amount_cents`, `max_amount_cents`, `tags`, `apply` | `id` der neuen Regel, bei `apply` auch `changed_transactions` |
 
@@ -181,7 +181,11 @@ App bei aktiviertem iCloud-Abgleich an die anderen Geräte.
   seiner maskierten Form zurückgeschickt), bleibt die gespeicherte Notiz unverändert erhalten
   (`"note": null` oder `""` löscht sie). Ein Teil ohne `category_id` übernimmt die Kategorie, die die
   Buchung vor dem Aufteilen hatte (`"category_id": null` lässt den Teil ohne Kategorie). Neue Teile erben
-  die gemeinsamen Tags der Buchung; `note` höchstens 2000 Zeichen. Ungültige Summen, unbekannte
+  die gemeinsamen Tags der Buchung. Mit `tags: ["Urlaub"]` ersetzt der Client die Tags dieses Teils
+  durch vorhandene Namen (Groß-/Kleinschreibung egal), mit `tags: []` entfernt er sie. Beides erfordert
+  zusätzlich „Kategorien und Tags ändern erlauben“ (`allow_edits`), sonst `read_only`. Unbekannte oder nicht eindeutige
+  Namen und `tags: null` führen zu `invalid_params`. Dann bleibt die gesamte Aufteilung unverändert.
+  `note` höchstens 2000 Zeichen. Ungültige Summen, unbekannte
   Kategorien oder UUIDs sowie vorgemerkte oder einem Darlehen zugeordnete Buchungen ergeben
   `invalid_params`. Antwort ist die geänderte Buchung im Format von `transactions`.
 
