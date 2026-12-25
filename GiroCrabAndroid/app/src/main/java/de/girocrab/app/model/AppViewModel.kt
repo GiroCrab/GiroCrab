@@ -9,6 +9,7 @@ import androidx.annotation.MainThread
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import de.girocrab.app.security.BankingPolicy
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.ManagedVault
 import de.girocrab.app.security.CoreBuiltinMerchant
@@ -6852,6 +6853,7 @@ class AppViewModel(
             // Die im Dialog eingegebene PIN nimmt der erste Abruf direkt mit — der Kern bekommt
             // sie nur mit diesem einen Lauf, gespeichert wird sie nicht.
             var newId: Long? = null
+            refreshPolicyBeforeAdding(login)
             val outcome = runBankWrite("Bankzugang anlegen", vault, guard) {
                 // Mit Bankleitzahl, wenn die Oberfläche eine kennt: der Kern schlüsselt den Zugang
                 // dann als `fints:<blz>` und findet die FinTS-URL des richtigen Instituts
@@ -6876,6 +6878,16 @@ class AppViewModel(
     }
 
     /**
+     * Holt die Banking-Richtlinie, bevor der Kern einen neuen Zugang annimmt oder ablehnt. Vor dem
+     * Schreibzugriff, nicht darin: der Abruf kann dauern und hielte sonst jedes andere Speichern
+     * auf. Der Anmeldename `demo` steht für die simulierte Bank und ruft nichts ab.
+     */
+    private suspend fun refreshPolicyBeforeAdding(loginName: String) {
+        if (loginName.trim().equals("demo", ignoreCase = true)) return
+        withContext(Dispatchers.IO) { BankingPolicy.refresh() }
+    }
+
+    /**
      * PSD2-Zugang über Enable Banking anlegen. Land und ASPSP kommen aus dem
      * Kern-Verzeichnis (`search_banks`); der Kern schlüsselt den Zugang als
      * `enablebanking:<land>:<aspsp>` — ohne sie wäre der Zugang anonym (#2848 Review).
@@ -6891,6 +6903,7 @@ class AppViewModel(
         lastWrite = viewModelScope.launch {
             // Wie FinTS: nach dem Anlegen den ersten Abruf anstoßen (iOS-Parität).
             var newId: Long? = null
+            refreshPolicyBeforeAdding(loginName)
             val outcome = runBankWrite("PSD2-Zugang anlegen", vault, null) {
                 newId = it.addEnableBankingConnection(aspsp.trim(), country.trim(), name, loginName.trim())
             }
