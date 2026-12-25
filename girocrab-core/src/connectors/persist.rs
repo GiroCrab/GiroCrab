@@ -3652,6 +3652,7 @@ impl Vault {
             for key in [
                 format!("fints.tan_medium.{connection_id}"),
                 fints::tan_function_key(connection_id),
+                fints::customer_id_key(connection_id),
             ] {
                 if let Some(v) = Vault::setting_inner(&db, &key)?
                     && !v.trim().is_empty()

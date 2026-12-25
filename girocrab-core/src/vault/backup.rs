@@ -25,6 +25,7 @@ pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
 /// never repoint a bank endpoint that later receives a PIN, nor bring back a local
 /// API key that was revoked or replaced after the backup was written.
 const DEVICE_SETTINGS_WHERE: &str = "key LIKE 'fints.url.%' OR key LIKE 'fints.tan_medium.%' \
+     OR key LIKE 'fints.customer_id.%' \
      OR key LIKE 'pin.%' OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope'";
 
 #[cfg(test)]
@@ -108,7 +109,7 @@ fn copy_private(from: &str, dest: &str) -> CoreResult<()> {
 }
 
 /// The settings in [`DEVICE_SETTINGS_WHERE`] that belong to one login.
-const LOGIN_SETTING_PREFIXES: [&str; 2] = ["pin.conn.", "fints.tan_medium."];
+const LOGIN_SETTING_PREFIXES: [&str; 3] = ["pin.conn.", "fints.tan_medium.", "fints.customer_id."];
 
 /// `pin.conn.7.login` → (`pin.conn.`, 7, `.login`); `None` for any other key.
 /// The id is `None` where the number is not written the way the app writes it

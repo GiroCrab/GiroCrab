@@ -177,6 +177,9 @@ struct ConnectionEditSheet: View {
     @State private var advanziaSettings = AdvanziaConnectionSettingsState()
     @State private var storePin = false
     @State private var tanMedium = ""
+    @State private var customerID = ""
+    @State private var initialCustomerID = ""
+    private var customerIDKey: String { "fints.customer_id.\(connection.id)" }
     private var isFinTs: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric].contains(connection.connector) }
     private var tanMediumKey: String { "fints.tan_medium.\(connection.id)" }
     /// TAN method chosen for this login, "" = automatic (#2047), and the bank's methods to choose from.
@@ -397,6 +400,12 @@ struct ConnectionEditSheet: View {
                         // (Deutsche Bank / Postbank BestSign, error 9210).
                         TextField("TAN-Medium", text: $tanMedium, prompt: Text("Optional"))
                             .autocorrectionDisabled()
+                    }
+                    // A key file brings its own customer ID.
+                    if isFinTs, !isRah10 {
+                        TextField("Kunden-ID", text: $customerID, prompt: Text("Optional"))
+                            .autocorrectionDisabled()
+                            .sensitive()
                     }
                     // The bank's methods are known after the first sync (#2047); a key file login has no TAN.
                     if isFinTs, !isRah10 {
@@ -924,6 +933,7 @@ struct ConnectionEditSheet: View {
         if usesPin, storePin != (status?.hasPin ?? false) || !pin.isEmpty { return true }
         if values != initialValues { return true }
         if isFinTs, tanMedium.trimmingCharacters(in: .whitespaces) != initialTanMedium { return true }
+        if isFinTs, customerID.trimmingCharacters(in: .whitespaces) != initialCustomerID { return true }
         if isFinTs, tanChoice.changed { return true }
         if documentsSupported, documentsFetch != initialDocumentsFetch { return true }
         if connection.connector == .sharinbox, rightsFetch != initialRightsFetch { return true }
@@ -1037,6 +1047,7 @@ struct ConnectionEditSheet: View {
         initialFullHistory = fullHistory
         if isFinTs {
             tanMedium = model.revealSetting(tanMediumKey)
+            customerID = model.revealSetting(customerIDKey)
             tanFunctions = model.finTsTanFunctions(connection.id)
             tanChoice = TanChoiceDraft(model.finTsTanChoice(connection.id, offered: tanFunctions))
         }
@@ -1068,6 +1079,7 @@ struct ConnectionEditSheet: View {
         }
         initialValues = values
         initialTanMedium = tanMedium.trimmingCharacters(in: .whitespaces)
+        initialCustomerID = customerID.trimmingCharacters(in: .whitespaces)
     }
 
     private func saveSettings(_ keys: [String]) {
@@ -1176,11 +1188,14 @@ struct ConnectionEditSheet: View {
         if isFinTs {
             let medium = tanMedium.trimmingCharacters(in: .whitespaces)
             if medium != model.revealSetting(tanMediumKey) { model.saveSetting(tanMediumKey, medium) }
+            let customer = customerID.trimmingCharacters(in: .whitespaces)
+            if customer != model.revealSetting(customerIDKey) { model.saveSetting(customerIDKey, customer) }
         }
         pin = ""
         // the sheet can stay open (Speichern): what was saved is the new "unchanged"
         initialValues = values
         initialTanMedium = tanMedium.trimmingCharacters(in: .whitespaces)
+        initialCustomerID = customerID.trimmingCharacters(in: .whitespaces)
         if connection.connector == .amazonVisa { portalUser = storePortalLogin ? (portalEmail ?? "") : "" }
         initialPortalUser = portalUser.trimmingCharacters(in: .whitespaces)
         initialStorePortalLogin = storePortalLogin

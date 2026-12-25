@@ -133,6 +133,12 @@ pub(crate) fn tan_medium_key(connection_id: i64) -> String {
     format!("{TAN_MEDIUM_PREFIX}{connection_id}")
 }
 
+/// Setting with the customer ID (Kundenkennung) of a login whose bank issues one besides the
+/// user ID; empty = the login name is sent.
+pub(crate) fn customer_id_key(connection_id: i64) -> String {
+    format!("fints.customer_id.{connection_id}")
+}
+
 /// `state` without the name of the TAN device, `None` if it holds none.
 fn without_tan_medium(state: &SecretJson) -> Option<SecretJson> {
     let mut st: FinTsState = state.decode().ok()?;

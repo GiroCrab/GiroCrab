@@ -150,20 +150,22 @@ extension AppModel {
     }
 
     /// Adds a login at any FinTS 3.0 bank (BLZ + https URL), then starts setup / PIN entry.
-    func addFinTsConnection(name: String, blz: String, url: String, login: String, tanMedium: String = "") {
+    func addFinTsConnection(name: String, blz: String, url: String, login: String, tanMedium: String = "", customerID: String = "") {
         let history = newLoginHistory
         withFreshBankingPolicy { [self] in
             guard Self.isMagicDemoLogin(login) || bankingAllowsAdding(bankingGate(forNewFinTS: blz)) else { return }
-            addFinTsConnectionChecked(name: name, blz: blz, url: url, login: login, tanMedium: tanMedium, history: history)
+            addFinTsConnectionChecked(name: name, blz: blz, url: url, login: login, tanMedium: tanMedium, customerID: customerID, history: history)
         }
     }
 
-    private func addFinTsConnectionChecked(name: String, blz: String, url: String, login: String, tanMedium: String, history: String?) {
+    private func addFinTsConnectionChecked(name: String, blz: String, url: String, login: String, tanMedium: String, customerID: String, history: String?) {
         runInOwnVault(allowDemo: Self.isMagicDemoLogin(login)) { [self] in
             guard let vault else { return }
             var newID: Int64?
             runCore {
                 let id = try vault.addFintsConnection(blz: blz, url: url, displayName: name, loginName: login, tanMedium: tanMedium)
+                let customer = customerID.trimmingCharacters(in: .whitespaces)
+                if !customer.isEmpty { try vault.setSetting(key: "fints.customer_id.\(id)", value: customer) }
                 try Self.requestNewLoginHistory(history, for: id, in: vault)
                 newID = id
             }

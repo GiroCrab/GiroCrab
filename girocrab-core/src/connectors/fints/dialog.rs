@@ -482,10 +482,12 @@ impl FinTsConnector {
     }
 
     pub(super) fn hkidn(&self, ctx: &ConnectContext, n: u32) -> Vec<u8> {
+        let entered = ctx.setting_or(&super::customer_id_key(ctx.connection_id), "");
         let customer = self
             .rah
             .as_ref()
             .map(|r| r.identity.customer_id.as_str())
+            .or(Some(entered.trim()))
             .filter(|c| !c.is_empty())
             .unwrap_or(&ctx.login_name);
         SegmentBuilder::new("HKIDN", n, 2)
