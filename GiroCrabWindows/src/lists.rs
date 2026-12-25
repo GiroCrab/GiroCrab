@@ -255,6 +255,9 @@ pub const RULE_KIND_LABELS: [&str; 4] = [
 /// Applying the form's rule writes one category to all matches, which a transfer rule does not do.
 pub const COUNTER_RULE_APPLY_HINT: &str =
     "Eine Umbuchungsregel bitte speichern und dann „Regeln anwenden“ wählen.";
+/// The selected saved rule is disabled; `apply_rule` would categorise nothing.
+pub const COUNTER_RULE_DISABLED_HINT: &str =
+    "Die ausgewählte Umbuchungsregel ist abgeschaltet; bitte einschalten und speichern.";
 
 pub fn rule_field(i: i32) -> RuleField {
     match i {
@@ -362,6 +365,33 @@ pub fn validate_rule(
         return Err("Der Mindestbetrag darf nicht über dem Höchstbetrag liegen.".into());
     }
     Ok(rule)
+}
+
+/// True when saving the form would change the selected rule. Used to refuse scoped
+/// application of a counter-booking rule while the form holds unsaved edits.
+pub fn form_differs_from_rule(form: &RuleForm, saved: &Rule, categories: &[Category]) -> bool {
+    let pattern = form.pattern.trim();
+    let name = form.name.trim();
+    let name = if name.is_empty() { pattern } else { name };
+    let Ok(min) = parse_bound(&form.min_amount, "Mindestbetrag") else {
+        return true;
+    };
+    let Ok(max) = parse_bound(&form.max_amount, "Höchstbetrag") else {
+        return true;
+    };
+    let category_matches = usize::try_from(form.category_index)
+        .ok()
+        .and_then(|i| categories.get(i))
+        .is_some_and(|c| c.id == saved.category_id);
+    name != saved.name
+        || pattern != saved.pattern
+        || !category_matches
+        || rule_field(form.field_index) != saved.field
+        || rule_kind(form.kind_index) != saved.match_kind
+        || form.enabled != saved.enabled
+        || form.case_sensitive != saved.case_sensitive
+        || min != saved.min_amount_cents
+        || max != saved.max_amount_cents
 }
 
 fn parse_bound(text: &str, what: &str) -> Result<Option<i64>, String> {
@@ -749,5 +779,58 @@ mod tests {
         assert!(d.contains("Kategorie gelöscht"));
         assert_eq!(next_priority(&[]), 0);
         assert_eq!(next_priority(&[r]), 1);
+    }
+
+    #[test]
+    fn counter_rule_apply_refuses_unsaved_form_changes() {
+        let cats = cats();
+        let f = form();
+        let mut saved = validate_rule(&f, None, &cats, 7).unwrap();
+        saved.match_kind = MatchKind::CounterBooking;
+        let mut unchanged = f.clone();
+        unchanged.kind_index = rule_kind_index(MatchKind::CounterBooking);
+        assert!(!form_differs_from_rule(&unchanged, &saved, &cats));
+
+        // Priority, account restriction and match count are not part of the form.
+        saved.priority = 42;
+        saved.match_count = 9;
+        assert!(!form_differs_from_rule(&unchanged, &saved, &cats));
+
+        let mut changed = unchanged.clone();
+        changed.pattern = "REWE".into();
+        assert!(form_differs_from_rule(&changed, &saved, &cats));
+        let mut changed = unchanged.clone();
+        changed.name = "Andere Regel".into();
+        assert!(form_differs_from_rule(&changed, &saved, &cats));
+        let mut changed = unchanged.clone();
+        changed.category_index = 0;
+        assert!(form_differs_from_rule(&changed, &saved, &cats));
+        let mut changed = unchanged.clone();
+        changed.enabled = false;
+        assert!(form_differs_from_rule(&changed, &saved, &cats));
+        let mut changed = unchanged.clone();
+        changed.case_sensitive = true;
+        assert!(form_differs_from_rule(&changed, &saved, &cats));
+        let mut changed = unchanged.clone();
+        changed.field_index = 2;
+        assert!(form_differs_from_rule(&changed, &saved, &cats));
+        let mut changed = unchanged.clone();
+        changed.kind_index = 0;
+        assert!(form_differs_from_rule(&changed, &saved, &cats));
+        let mut changed = unchanged.clone();
+        changed.min_amount = "10".into();
+        assert!(form_differs_from_rule(&changed, &saved, &cats));
+        let mut changed = unchanged.clone();
+        changed.max_amount = "nicht eine Zahl".into();
+        assert!(form_differs_from_rule(&changed, &saved, &cats));
+
+        saved.min_amount_cents = Some(1000);
+        saved.max_amount_cents = Some(5000);
+        let mut bounded = unchanged.clone();
+        bounded.min_amount = bound_text(Some(1000));
+        bounded.max_amount = bound_text(Some(5000));
+        assert!(!form_differs_from_rule(&bounded, &saved, &cats));
+        bounded.max_amount = bound_text(Some(6000));
+        assert!(form_differs_from_rule(&bounded, &saved, &cats));
     }
 }
