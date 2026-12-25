@@ -114,7 +114,10 @@ if [[ -z "$NDK" || ! -d "$NDK" ]]; then
 fi
 export ANDROID_NDK_HOME="$NDK"
 
-command -v cargo-ndk >/dev/null || { echo "cargo-ndk missing: GiroCrabAndroid/scripts/install-cargo-ndk.sh" >&2; exit 1; }
+command -v cargo-ndk >/dev/null || {
+  printf 'cargo-ndk missing: %q\n' "$ROOT/GiroCrabAndroid/scripts/install-cargo-ndk.sh" >&2
+  exit 1
+}
 echo "==> NDK: $NDK"
 
 # --- Rust targets ------------------------------------------------------------
