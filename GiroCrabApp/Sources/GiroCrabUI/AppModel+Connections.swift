@@ -494,8 +494,10 @@ extension AppModel {
     /// with a sheet of its own keeps one there, until its last login is removed. None in
     /// the demo: that store is the user's own.
     func portalSignedOut(byRemoving id: Int64) -> ConnectorKind? {
-        guard !isDemo, let kind = connections.first(where: { $0.id == id })?.connector, !kind.portalHosts.isEmpty,
-              !connections.contains(where: { $0.id != id && $0.connector == kind }) else { return nil }
+        // a login `demo` is simulated and never signs in to the portal
+        let real = connections.filter { !Self.isMagicDemoLogin($0.loginName) }
+        guard !isDemo, let kind = real.first(where: { $0.id == id })?.connector, !kind.portalHosts.isEmpty,
+              !real.contains(where: { $0.id != id && $0.connector == kind }) else { return nil }
         return kind
     }
 
