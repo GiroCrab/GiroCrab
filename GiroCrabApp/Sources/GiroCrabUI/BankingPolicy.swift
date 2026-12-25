@@ -275,12 +275,15 @@ public struct StoredBankingPolicy: Codable, Equatable, Sendable {
     public var signature: Data
     public var pqSignature: Data?
     public var verifiedOnline: Bool
+    /// When a policy was last verified online (nil: stored before this was kept).
+    public var checked: Date?
 
-    public init(json: Data, signature: Data, pqSignature: Data? = nil, verifiedOnline: Bool) {
+    public init(json: Data, signature: Data, pqSignature: Data? = nil, verifiedOnline: Bool, checked: Date? = nil) {
         self.json = json
         self.signature = signature
         self.pqSignature = pqSignature
         self.verifiedOnline = verifiedOnline
+        self.checked = checked
     }
 }
 
@@ -468,7 +471,8 @@ public final class BankingPolicy {
     /// How long a release build may talk to banks on the strength of the policy
     /// bundled at build time alone, i.e. without any successful online check
     /// on this device (firewalls such as Little Snitch that only allow the bank
-    /// servers). Counted from `GiroCrabBuildDate` in Info.plist.
+    /// servers). Counted from `GiroCrabBuildDate` in Info.plist. An online check
+    /// counts for the same time: after it the device is back to the bundled policy.
     nonisolated public static let bundledGracePeriod: TimeInterval = 90 * 24 * 60 * 60
 
     /// Info.plist key with the build time (ISO 8601, UTC), written by
@@ -496,6 +500,13 @@ public final class BankingPolicy {
     public let isEnabled: Bool
     public private(set) var document: BankingPolicyDocument?
     public private(set) var verifiedOnline = false
+    /// When a policy was last verified online, kept with the stored policy.
+    @ObservationIgnored private var lastVerified: Date?
+    /// Verified online, and not longer ago than `bundledGracePeriod`.
+    private var onlineCheckIsCurrent: Bool {
+        guard verifiedOnline, let lastVerified else { return false }
+        return now().timeIntervalSince(lastVerified) < Self.bundledGracePeriod
+    }
     public private(set) var lastSuccessfulCheck: Date?
     public private(set) var lastFailure: String?
     /// The block for this build (nil = banking allowed).
@@ -628,9 +639,10 @@ public final class BankingPolicy {
         return buildDate.addingTimeInterval(Self.bundledGracePeriod)
     }
 
-    /// Banking runs on the bundled policy alone right now (never verified online).
+    /// Banking runs on the bundled policy alone right now (never verified online,
+    /// or too long ago).
     public var reliesOnBundledPolicy: Bool {
-        guard !verifiedOnline, let until = bundledPolicyValidUntil else { return false }
+        guard !onlineCheckIsCurrent, let until = bundledPolicyValidUntil else { return false }
         return now() < until
     }
 
@@ -647,6 +659,8 @@ public final class BankingPolicy {
         let stored = store.load()
         var storedDoc = stored.flatMap { verifiedDocument(json: $0.json, signature: $0.signature, pqSignature: $0.pqSignature) }
         let wasOnline = storedDoc != nil && stored?.verifiedOnline == true
+        // Stored before the time was kept: the period starts now.
+        let checked = wasOnline ? stored?.checked ?? now() : nil
         bundledDocument = bundled.flatMap {
             verifiedDocument(json: $0.json, signature: $0.signature, pqSignature: $0.pqSignature)
         }
@@ -654,11 +668,16 @@ public final class BankingPolicy {
            bundledDoc.sequence > (storedDoc?.sequence ?? 0) || storedDoc == nil {
             storedDoc = bundledDoc
             try? store.save(StoredBankingPolicy(
-                json: bundled.json, signature: bundled.signature, pqSignature: bundled.pqSignature, verifiedOnline: wasOnline
+                json: bundled.json, signature: bundled.signature, pqSignature: bundled.pqSignature,
+                verifiedOnline: wasOnline, checked: checked
             ))
+        } else if var stored, wasOnline, stored.checked == nil {
+            stored.checked = checked
+            try? store.save(stored)
         }
         document = storedDoc
         verifiedOnline = wasOnline
+        lastVerified = checked
         apply()
     }
 
@@ -705,11 +724,18 @@ public final class BankingPolicy {
             apply()
             return
         }
-        try? store.save(StoredBankingPolicy(json: json, signature: signature, pqSignature: pqSignature, verifiedOnline: true))
+        var saveFailure: String?
+        do {
+            try store.save(StoredBankingPolicy(json: json, signature: signature, pqSignature: pqSignature, verifiedOnline: true, checked: now()))
+        } catch {
+            // The check counts for this session, but the next start does not know of it.
+            saveFailure = error.localizedDescription
+        }
         document = doc
         verifiedOnline = true
+        lastVerified = now()
         lastSuccessfulCheck = now()
-        lastFailure = nil
+        lastFailure = saveFailure
         apply()
     }
 
@@ -718,10 +744,11 @@ public final class BankingPolicy {
         let newGate: BankingGate?
         if !isEnabled {
             newGate = nil
-        } else if !verifiedOnline {
+        } else if !onlineCheckIsCurrent {
             // Never verified online on this device (fresh install, GitHub
-            // blocked by a firewall, or the keychain item was lost): only the
-            // bundled floor is known. It is trusted for `bundledGracePeriod`
+            // blocked by a firewall, or the keychain item was lost), or the last
+            // check is older than `bundledGracePeriod`: only the stored floor is
+            // known. It is trusted for `bundledGracePeriod`
             // after the build date – at release time it was current. Older
             // builds must not talk to a bank unchecked.
             let bundledGate = document.flatMap {
@@ -731,17 +758,17 @@ public final class BankingPolicy {
                 reason: .checkUnavailable, all: true, connectorIDs: [],
                 minimumVersion: nil, advisory: nil, updateAvailable: true
             )
-            if let bundledGate {
+            if reliesOnBundledPolicy || bundledGate?.all == true {
                 newGate = bundledGate
-            } else if reliesOnBundledPolicy {
-                newGate = nil
             } else if lastFailure == nil {
                 // Not tried yet: no banner, but the core stays closed until the
                 // first check (every bank entry point awaits `refresh()` first).
-                if gate != nil { gate = nil }
+                if gate != bundledGate { gate = bundledGate }
                 setBankingBlock(all: true, connectorIds: [], message: unchecked.message)
                 return
             } else {
+                // also where the stored policy blocks some banks only: it says nothing
+                // current about the others
                 newGate = unchecked
             }
         } else {
