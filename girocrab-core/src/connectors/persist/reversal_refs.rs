@@ -37,7 +37,19 @@ pub(super) fn separate_reversals(
     let mut claimed: HashMap<(String, String), bool> = HashMap::new();
     for t in transactions {
         if t.external_id.contains('\u{1f}') {
-            t.external_id = escape_reference(&t.external_id);
+            let raw = std::mem::take(&mut t.external_id);
+            let escaped = escape_reference(&raw);
+            let mut exists = |id: &str| -> CoreResult<bool> {
+                Ok(stored
+                    .query_row(params![connection_id, t.account_ref, id], |_| Ok(()))
+                    .optional()?
+                    .is_some())
+            };
+            // A row stored before the escaping keeps its id and deletion state, unless the
+            // raw id has the shape of a generated one.
+            let generated = raw.ends_with(REVERSAL_IN) || raw.ends_with(REVERSAL_OUT);
+            let keep_raw = !generated && !exists(&escaped)? && exists(&raw)?;
+            t.external_id = if keep_raw { raw } else { escaped };
         }
         let debit = t.amount_cents < 0;
         let mut debit_under = |id: &str| -> CoreResult<Option<bool>> {

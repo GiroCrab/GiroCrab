@@ -183,3 +183,19 @@ fn a_reference_with_the_separator_never_equals_a_generated_id() {
     let ids: std::collections::HashSet<_> = rows(&v).into_iter().map(|r| r.1).collect();
     assert_eq!(ids.len(), 3);
 }
+
+/// A booking stored under a raw reference with the separator (before the escaping) is found again.
+#[test]
+fn a_stored_reference_with_the_separator_keeps_its_row() {
+    let (v, conn, _dir) = setup();
+    let raw = "r\u{1f}x";
+    fetch(&v, conn, vec![booking(raw, -100)]);
+    v.db()
+        .unwrap()
+        .execute("UPDATE transactions SET external_id = ?1", [raw])
+        .unwrap();
+    fetch(&v, conn, vec![booking(raw, -100)]);
+    let got = rows(&v);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].1, raw);
+}
