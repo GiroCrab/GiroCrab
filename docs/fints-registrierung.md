@@ -59,6 +59,11 @@ GiroCrab-Registrierung läuft ausschließlich bei Releases im Hauptrepository.
 Die ID in Logs ausgeben (`set -x`, `echo`) ist tabu. `fints-registrierung.sh scan` (Hook
 `pre-push` und CI) schlägt an, wenn eine ID-förmige Zuweisung eingecheckt wird.
 
+### Windows
+
+`windows-package` (Release) und der Windows-Job der Nightly-Builds reichen dasselbe Secret an
+`cargo build` von `GiroCrabWindows` weiter. Forks bauen ohne ID.
+
 ## Entwickler und Forks
 
 Ohne die Variable baut alles wie bisher; die App fragt dann nach der eigenen Registrierung.
