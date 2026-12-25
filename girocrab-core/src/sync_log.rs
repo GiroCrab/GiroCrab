@@ -11,8 +11,7 @@
 //! category/booking mutations do not log here.
 //!
 //! App errors and operational warnings outside that scope (failed vault syncs,
-//! safety backups) belong in the separate `app_log` of ADR 0007
-//! (`docs/adr/0007-app-log.md`; not implemented yet, #2171), not in this table:
+//! safety backups) belong in [`crate::app_log`] (ADR 0007), not in this table:
 //! a write here raises `Vault::change_count` and could schedule another sync.
 //!
 //! The log lives in the vault (encrypted, local to this device: it is not part

@@ -10,9 +10,12 @@ import androidx.compose.foundation.background
 import android.app.LocaleManager
 import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.res.Configuration
+import android.content.res.Resources
 import android.os.Build
 import android.os.SystemClock
 import android.os.Bundle
+import java.util.Locale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import android.os.LocaleList
@@ -113,10 +116,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.girocrab.app.model.Account
+import de.girocrab.app.model.AnnouncementCenter
 import de.girocrab.app.model.AppViewModel
+import de.girocrab.app.model.LanguageChoice
 import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.Scope
+import de.girocrab.app.model.manualBookingSessionKey
+import de.girocrab.app.model.nextManualBookingSession
+import de.girocrab.app.model.safeDocumentFileName
 import de.girocrab.app.security.AndroidCipherPrompt
+import de.girocrab.app.security.DebitFile
 import de.girocrab.app.security.ImportResult
 import de.girocrab.app.security.ManagedVault
 import de.girocrab.app.security.NativeVaultOpener
@@ -126,6 +135,8 @@ import de.girocrab.app.security.VaultKeyStore
 import de.girocrab.app.security.VaultImporter
 import de.girocrab.app.security.VaultUnlocker
 import de.girocrab.app.ui.screens.BiometricLockScreen
+import de.girocrab.app.ui.screens.AnnouncementsBanner
+import de.girocrab.app.ui.screens.MergeVaultDialogs
 import de.girocrab.app.ui.screens.DemoBanner
 import de.girocrab.app.ui.screens.EmptyVaultCard
 import de.girocrab.app.ui.theme.GiroCrabTheme
@@ -148,8 +159,32 @@ class MainActivity : FragmentActivity() {
         object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                AppViewModel(hasLocalVault = VaultUnlocker.hasLocalVault(applicationContext.filesDir)) as T
+                AppViewModel(
+                    hasLocalVault = VaultUnlocker.hasLocalVault(applicationContext.filesDir),
+                    initialLanguage = storedLanguage(applicationContext),
+                    announcementCenter = AnnouncementCenter(applicationContext),
+                ) as T
         }
+    }
+
+    /**
+     * Die Sprachwahl liegt in den App-Einstellungen (wie iOS `AppleLanguages` im eigenen
+     * Defaults-Bereich) und wird beim Aufbau der Activity auf die Ressourcen angewandt.
+     */
+    override fun attachBaseContext(newBase: Context) {
+        val choice = storedLanguage(newBase)
+        if (choice == LanguageChoice.SYSTEM) {
+            // API 33+: switching back to System recreates the activity without resetting the
+            // process-wide default set by an earlier explicit choice; clear it here.
+            Locale.setDefault(newBase.resources.configuration.locales[0])
+            super.attachBaseContext(newBase)
+            return
+        }
+        val locale = Locale.forLanguageTag(choice)
+        Locale.setDefault(locale)
+        val config = Configuration(newBase.resources.configuration)
+        config.setLocale(locale)
+        super.attachBaseContext(newBase.createConfigurationContext(config))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -185,11 +220,15 @@ class MainActivity : FragmentActivity() {
                             )
                         }
                     },
+                    onMergeVault = {
+                        if (vm.prepareMerge()) launchMergePicker { mergeLauncher.launch(arrayOf("*/*")) }
+                    },
                     onExportVault = { vault ->
                         vm.prepareVaultExport(vault)?.let { name ->
                             launchVaultExportPicker { vaultExportLauncher.launch(name) }
                         }
                     },
+                    onExportCollectionFile = ::exportCollectionFile,
                     backupBusy = backup.busy,
                 )
                 GiroCrabIntro(
@@ -234,6 +273,24 @@ class MainActivity : FragmentActivity() {
         vm.stageFileImport(uri, applicationContext)
     }
 
+    private val mergeLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        vm.stageMergeDocument(uri, applicationContext)
+    }
+
+    private val collectionExportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/xml")) { uri ->
+        // The file lives in the ViewModel: a recreated activity still resolves what was exported.
+        vm.finishCollectionExport(uri, applicationContext, vm.takePendingCollectionExport())
+    }
+
+    private fun exportCollectionFile(file: DebitFile) {
+        if (!vm.prepareCollectionExport(file)) return
+        try {
+            collectionExportLauncher.launch(file.fileName)
+        } catch (_: ActivityNotFoundException) {
+            vm.collectionExportPickerUnavailable()
+        }
+    }
+
     private fun launchBackupPicker(launch: () -> Unit) {
         try {
             launch()
@@ -258,9 +315,31 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun launchMergePicker(launch: () -> Unit) {
+        try {
+            launch()
+        } catch (_: ActivityNotFoundException) {
+            vm.mergePickerUnavailable()
+        }
+    }
+
     private fun applyLanguage(code: String) {
+        val choice = LanguageChoice.normalize(code)
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(LANGUAGE_KEY, choice).apply()
         if (Build.VERSION.SDK_INT >= 33) {
-            getSystemService(LocaleManager::class.java)?.applicationLocales = LocaleList.forLanguageTags(code)
+            val locales = if (choice == LanguageChoice.SYSTEM) LocaleList.getEmptyLocaleList()
+            else LocaleList.forLanguageTags(choice)
+            getSystemService(LocaleManager::class.java)?.applicationLocales = locales
+        } else {
+            // attachBaseContext applies the stored choice on the next instance.
+            if (choice != LanguageChoice.SYSTEM) {
+                Locale.setDefault(Locale.forLanguageTag(choice))
+            } else {
+                // resources.configuration still carries the previous attachBaseContext override;
+                // the system resources reflect the device locale that "System" means here.
+                Locale.setDefault(Resources.getSystem().configuration.locales[0])
+            }
+            recreate()
         }
     }
 
@@ -272,6 +351,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // Beim Start und bei jeder Rückkehr: die Systemsprache kann sich geändert haben oder
+        // ein Gültigkeitszeitraum abgelaufen sein; materialisierte Texte neu auflösen.
+        vm.refreshAnnouncements()
         // Rückkehr aus dem Hintergrund: nach der Frist sperrt das ViewModel die Oberfläche,
         // innerhalb der Frist bleibt sie offen (kurzer Wechsel in die Bank-App und zurück).
         vm.appCameToForeground(SystemClock.elapsedRealtime())
@@ -284,6 +366,25 @@ class MainActivity : FragmentActivity() {
         // Gesperrt wird erst, wenn die Rückkehr nach der Frist kommt (appCameToForeground).
         if (!isChangingConfigurations) vm.appWentToBackground(SystemClock.elapsedRealtime())
     }
+
+    private companion object {
+        const val PREFS = "girocrab_preferences"
+        const val LANGUAGE_KEY = "language"
+
+        fun storedLanguage(context: Context): String {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (prefs.contains(LANGUAGE_KEY)) {
+                return LanguageChoice.normalize(prefs.getString(LANGUAGE_KEY, LanguageChoice.SYSTEM))
+            }
+            // Before the SharedPreferences key existed, API 33+ stored the choice only in the
+            // framework LocaleManager; migrate it so a previous explicit language is not lost.
+            val frameworkLanguage = if (Build.VERSION.SDK_INT >= 33) {
+                val locales = context.getSystemService(LocaleManager::class.java)?.applicationLocales
+                if (locales != null && !locales.isEmpty) locales[0]?.language else null
+            } else null
+            return LanguageChoice.normalize(frameworkLanguage)
+        }
+    }
 }
 
 @Composable
@@ -294,7 +395,9 @@ fun GiroCrabRoot(
     onExportBackup: (String) -> Unit = {},
     onRestoreBackup: () -> Unit = {},
     onImportFile: () -> Unit = {},
+    onMergeVault: () -> Unit = {},
     onExportVault: (ManagedVault) -> Unit = {},
+    onExportCollectionFile: (DebitFile) -> Unit = {},
     backupBusy: Boolean = false,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -304,14 +407,38 @@ fun GiroCrabRoot(
     val appContext = LocalContext.current.applicationContext
     LaunchedEffect(Unit) { vm.attachCacheDir(appContext.cacheDir) }
     val fileImport by vm.fileImport.collectAsStateWithLifecycle()
+    val merge by vm.merge.collectAsStateWithLifecycle()
     val vaultManagement by vm.vaults.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<Booking?>(null) }
-    // 4.8a: Händler-Historie der offenen Buchung kommt aus dem Kern; beim Schließen die Karte leeren.
-    // `analyticsEpoch` steigt bei Tresorübernahme und nach jedem Bank-Schreibzugriff: eine automatisch
-    // synchronisierte Buchung lädt die Historie damit neu, statt bis zum nächsten Öffnen alt zu bleiben.
-    LaunchedEffect(detail?.id, detail?.merchantKey, state.vaultState, state.analyticsEpoch) {
-        val booking = detail
-        if (booking == null) vm.clearMerchantHistory() else vm.loadMerchantHistory(booking)
+    // Die gewählte Buchung kann sich durch einen Kern-Write (Domain, Kategorie …) ändern: lies
+    // den aktuellen Stand aus dem Snapshot, statt am alten Objekt zu kleben.
+    val openBooking = detail?.let { selected ->
+        state.data.bookings.firstOrNull { it.id == selected.id } ?: selected
+    }
+    // 4.8a/b: Händler-Historie und Logo der offenen Buchung kommen aus dem Kern; beim Schließen
+    // beide leeren. `analyticsEpoch` und `merchantSettingsRevision` steigen nach Schreibzugriffen,
+    // damit eine geänderte Domain sofort neu gelesen und geladen wird.
+    LaunchedEffect(
+        openBooking?.id,
+        openBooking?.merchantKey,
+        openBooking?.merchantDomain,
+        state.vaultState,
+        state.analyticsEpoch,
+        state.merchantSettingsRevision,
+    ) {
+        val booking = openBooking
+        if (booking == null) {
+            vm.clearMerchantHistory()
+            vm.clearMerchantLogo()
+        } else {
+            vm.loadMerchantHistory(booking)
+            vm.loadMerchantLogo(booking.merchantDomain)
+        }
+    }
+    // 4.5: die Serienliste steht nicht im Snapshot. Sie muss auch beim Öffnen der Buchungsdetails
+    // da sein, damit die Karte den Ist-Turnus zeigt und nicht „nicht erkannt".
+    LaunchedEffect(detail?.id, state.vaultState, state.recurringEpoch) {
+        if (detail != null && state.vaultState == VaultState.Own) vm.loadRecurring()
     }
     var showSyncLog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
@@ -327,6 +454,20 @@ fun GiroCrabRoot(
     val accountEditStateHolder = rememberSaveableStateHolder()
     val manualBookingStateHolder = rememberSaveableStateHolder()
     val fileImportStateHolder = rememberSaveableStateHolder()
+    // Session-Zähler und -Schlüssel überleben die Activity-Neuerstellung: sonst könnte nach
+    // Recreation dieselbe Nummer vergeben und der alte Entwurf aus dem SaveableStateHolder
+    // wiederhergestellt werden (#3670 review).
+    var manualBookingSession by rememberSaveable { mutableStateOf(0) }
+    var manualBookingKey by rememberSaveable { mutableStateOf(manualBookingSessionKey(0)) }
+    val openManualBooking: (ManualBookingRequest) -> Unit = { request ->
+        manualBookingSession = nextManualBookingSession(manualBookingSession)
+        manualBookingKey = manualBookingSessionKey(manualBookingSession)
+        manualBooking = request
+    }
+    val closeManualBooking: () -> Unit = {
+        manualBookingStateHolder.removeState(manualBookingKey)
+        manualBooking = null
+    }
     var tab by rememberSaveable { mutableStateOf(MainTab.Bookings) }
     var tabHistory by rememberSaveable(
         stateSaver = listSaver(
@@ -375,7 +516,9 @@ fun GiroCrabRoot(
         if (tab == MainTab.Payments && state.vaultState == VaultState.Own) vm.loadRecurring()
     }
     // 4.1a: Das Ungelesen-Abzeichen am Einstieg „Mehr“ kommt aus dem Kern, nur im eigenen Tresor.
-    LaunchedEffect(state.vaultState) {
+    // `analyticsEpoch` steigt auch nach einem Bank-Schreibzugriff, der neue ungelesene PDFs
+    // ablegen kann, ohne den Tresorzustand zu ändern (#3670 review).
+    LaunchedEffect(state.vaultState, state.analyticsEpoch) {
         if (state.vaultState == VaultState.Own) vm.loadDocumentBadge()
     }
 
@@ -531,18 +674,27 @@ fun GiroCrabRoot(
     val snackbarHostState = remember { SnackbarHostState() }
     // #1430 rule: a rejected write has to be VISIBLE. While locked the snackbar would run
     // 4 s unseen and clear the error, so only show and clear it when unlocked; the message
-    // then appears right after the unlock.
-    LaunchedEffect(state.error, locked) {
-        if (locked) return@LaunchedEffect
+    // then appears right after the unlock. While the account editor is open, its own error
+    // text stays visible inside the sheet instead of disappearing behind the modal (#3670 review).
+    LaunchedEffect(state.error, locked, editingAccount) {
+        if (locked || editingAccount != null) return@LaunchedEffect
         val message = state.error ?: return@LaunchedEffect
         // Fehler bleiben stehen, bis man sie schließt: ein Abruf, der beim PIN-Eintrag scheitert,
         // verschwand sonst nach Sekunden — der Nutzer sah „keine Fehlermeldung" (#2848).
         snackbarHostState.showSnackbar(message, withDismissAction = true, duration = SnackbarDuration.Indefinite)
         vm.clearError()
     }
-    LaunchedEffect(state.notice, locked) {
+    LaunchedEffect(state.notice, state.noticeDomain, state.privacyMode, locked) {
         if (locked) return@LaunchedEffect
-        val message = state.notice ?: return@LaunchedEffect
+        val notice = state.notice ?: return@LaunchedEffect
+        // Der Datenschutzmodus kann sich noch ändern, während der Hinweis queued oder sichtbar
+        // ist: deshalb erst beim Anzeigen verdecken, nicht nur beim Speichern (CodeRabbit #3741).
+        val domain = state.noticeDomain
+        val message = if (state.privacyMode && !domain.isNullOrEmpty()) {
+            notice.replace(domain, "••••••")
+        } else {
+            notice
+        }
         snackbarHostState.showSnackbar(message, withDismissAction = true)
         vm.clearNotice()
     }
@@ -648,7 +800,13 @@ fun GiroCrabRoot(
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
                     else -> when (tab) {
-                        MainTab.Bookings -> BookingStreamScreen(
+                        MainTab.Bookings -> Column(Modifier.fillMaxSize()) {
+                          AnnouncementsBanner(
+                            announcements = state.announcements,
+                            dismissedIds = state.dismissedAnnouncementIds,
+                            onDismiss = vm::dismissAnnouncement,
+                          )
+                          BookingStreamScreen(
                             state = state,
                             bookings = visible,
                             onSearch = vm::setSearch,
@@ -665,6 +823,7 @@ fun GiroCrabRoot(
                             onToggleSelection = vm::toggleBookingSelection,
                             onClearSelection = vm::clearSelection,
                             onApplySuggestion = vm::setCategory,
+                            onSetCategory = vm::setCategoryForBookings,
                             onClearScope = vm::selectAll,
                             onBackToAccounts = {
                                 var hist = tabHistory
@@ -679,7 +838,9 @@ fun GiroCrabRoot(
                                 tab = dest ?: MainTab.Accounts
                                 tabHistory = hist
                             },
-                        )
+                            modifier = Modifier.weight(1f),
+                          )
+                        }
                         MainTab.Accounts -> Column(Modifier.fillMaxSize()) {
                           // Das Abruf-Ergebnis steht als eigene, benannte Karte oben — nicht
                           // beziehungslos unter der Kontenliste. Im Privatsphäre-Modus bleibt es
@@ -717,7 +878,7 @@ fun GiroCrabRoot(
                             onSelectAccount = { vm.selectAccount(it); navigateTo(MainTab.Bookings) },
                             onSync = { vm.startAccountSync(it.id) },
                             onEditAccount = { editingAccount = it },
-                            onNewManualBooking = { accountId -> manualBooking = ManualBookingRequest(accountId) },
+                            onNewManualBooking = { accountId -> openManualBooking(ManualBookingRequest(accountId)) },
                             onOpenWealth = {
                                 // Vermögen ist eine tresorweite Seite (wie „Vermögen“ in der iOS-Sidebar):
                                 // der zuletzt gewählte Kontofilter darf die Summen nicht auf ein Konto verzerren.
@@ -738,6 +899,7 @@ fun GiroCrabRoot(
                             state = state,
                             onIgnoreRecurring = vm::ignoreRecurring,
                             onResetRecurring = vm::resetRecurring,
+                            onSetRecurringInterval = vm::setRecurringInterval,
                             onSubmitTransfer = vm::startTransfer,
                             onSubmitTransferCode = vm::submitTransferCode,
                             onConfirmTransferPayee = vm::confirmTransferPayee,
@@ -748,6 +910,21 @@ fun GiroCrabRoot(
                             onSaveTransferTemplate = vm::saveTransferTemplate,
                             onDeleteTransferTemplate = vm::deleteTransferTemplate,
                             onSubmitStandingOrder = vm::startStandingOrder,
+                            onSubmitBatchTransfer = { draft, pin -> vm.startBatchTransfer(draft, pin) },
+                            onBatchDraftChange = vm::updateBatchDraft,
+                            onCloseBatch = vm::clearBatchDraft,
+                            onOpenCollection = { vm.openCollection() },
+                            onCloseCollection = vm::closeCollection,
+                            onSelectCollectionAccount = vm::selectCollectionAccount,
+                            onSaveCreditorId = vm::saveCreditorId,
+                            onEditCollectionLines = vm::updateCollectionLines,
+                            onChangeCollectionDue = vm::updateCollectionDraftDue,
+                            onBuildCollection = vm::buildCollectionFiles,
+                            onSubmitCollection = vm::submitCollection,
+                            onMarkCollected = vm::markCollectedFiles,
+                            onClearCollectionFiles = vm::clearCollectionFiles,
+                            onExportCollectionFile = onExportCollectionFile,
+                            onAcknowledgeCollectionUnknown = vm::acknowledgeCollectionUnknown,
                             onPasteClipboard = {
                                 runCatching {
                                     context.getSystemService(android.content.ClipboardManager::class.java)
@@ -795,6 +972,9 @@ fun GiroCrabRoot(
                             onExportBackup = onExportBackup,
                             onRestoreBackup = onRestoreBackup,
                             onImportFile = onImportFile,
+                            onMergeVault = onMergeVault,
+                            onToggleAnnouncements = vm::setAnnouncementsEnabled,
+                            onDismissAnnouncement = vm::dismissAnnouncement,
                             onStartQuietSync = vm::startQuietSyncAll,
                             onOpenSyncLog = { showSyncLog = true },
                             onSaveSetting = vm::setVaultSetting,
@@ -864,47 +1044,48 @@ fun GiroCrabRoot(
     // ModalBottomSheet opens its own window, which would draw ABOVE the lock overlay — gate it
     // like the AlertDialogs; `detail` stays set, so the sheet returns right after the unlock.
     if (!locked) {
-        detail?.let { shown ->
-            // Der Sheet-Eingang ist ein Schnappschuss; nach einer Korrektur liest der Kern neu.
-            // Anzeige und Entwürfe folgen deshalb dem aktuellen Stand aus state.data.
-            val current = state.data.bookings.firstOrNull { it.id == shown.id } ?: shown
+        openBooking?.let { current ->
             BookingDetailSheet(
                 current, state, vm,
                 onDismiss = { detail = null },
                 onEditManualBooking = { booking ->
-                    manualBooking = ManualBookingRequest(booking.accountId, booking)
+                    openManualBooking(ManualBookingRequest(booking.accountId, booking))
                     detail = null
                 },
             )
         }
         manualBooking?.let { request ->
-            manualBookingStateHolder.SaveableStateProvider("manual-booking") {
+            manualBookingStateHolder.SaveableStateProvider(manualBookingKey) {
                 key(request.booking?.id ?: request.accountId) {
                     ManualBookingSheet(
                         request = request,
                         state = state,
                         onDismiss = {
-                            manualBookingStateHolder.removeState("manual-booking")
-                            manualBooking = null
+                            closeManualBooking()
                         },
                         onClearError = vm::clearError,
                         onSave = { accountId, bookingId, date, cents, counterparty, purpose, categoryId, note ->
                             vm.saveManualBooking(
                                 accountId, bookingId, date, cents, counterparty, purpose, categoryId, note,
                             )
-                            manualBookingStateHolder.removeState("manual-booking")
-                            manualBooking = null
+                            closeManualBooking()
                         },
                         onDelete = { id ->
                             vm.deleteManualBooking(id)
-                            manualBookingStateHolder.removeState("manual-booking")
-                            manualBooking = null
+                            closeManualBooking()
                         },
                     )
                 }
             }
         }
         if (showSyncLog) SyncLogSheet(state = state, vm = vm, onDismiss = { showSyncLog = false })
+        MergeVaultDialogs(
+            state = merge,
+            privacyMode = state.privacyMode,
+            onConfirm = vm::confirmMerge,
+            onSubmitKey = vm::submitMergeKey,
+            onCancel = vm::cancelMerge,
+        )
         if (fileImport.open) {
             fileImportStateHolder.SaveableStateProvider("file-import") {
                 FileImportSheet(
@@ -941,6 +1122,8 @@ fun GiroCrabRoot(
                     AccountEditSheet(
                         account = acc,
                         privacyMode = state.privacyMode,
+                        error = state.error,
+                        onClearError = vm::clearError,
                         onDismiss = {
                             accountEditStateHolder.removeState("account-edit")
                             editingAccount = null
@@ -1458,10 +1641,10 @@ private fun documentName(context: android.content.Context, uri: android.net.Uri)
             if (cursor.moveToFirst()) {
                 val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
                 if (index >= 0) {
-                    cursor.getString(index)?.takeIf { it.isNotBlank() }?.let { return it }
+                    cursor.getString(index)?.takeIf { it.isNotBlank() }?.let { return safeDocumentFileName(it) }
                 }
             }
         }
     }
-    return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "beleg"
+    return safeDocumentFileName(uri.lastPathSegment)
 }

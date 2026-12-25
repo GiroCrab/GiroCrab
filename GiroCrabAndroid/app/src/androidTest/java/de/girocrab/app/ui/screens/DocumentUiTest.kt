@@ -2,6 +2,9 @@ package de.girocrab.app.ui.screens
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -16,6 +19,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.model.Account
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.AppUiState
+import de.girocrab.app.model.BankConnection
 import de.girocrab.app.model.Booking
 import de.girocrab.app.model.DocumentFilter
 import de.girocrab.app.model.DocumentInfo
@@ -23,6 +27,7 @@ import de.girocrab.app.model.VaultSnapshot
 import de.girocrab.app.model.VaultState
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -292,5 +297,315 @@ class DocumentUiTest {
         }
         compose.onNodeWithText("Dokumente").assertExists()
         compose.onNodeWithText("0").assertDoesNotExist()
+    }
+
+    private class StateHolder(initial: AppUiState) {
+        var state by mutableStateOf(initial)
+    }
+
+    private fun uiDoc(id: Long, title: String): DocumentInfo =
+        doc(id, title).copy(accountName = "", bookingLabel = "")
+
+    private fun account(id: Long, name: String) = Account(
+        id = id.toString(),
+        groupId = "1",
+        bankName = "Bank",
+        name = name,
+        iban = null,
+        kind = AccountKind.Giro,
+        balanceCents = 0,
+    )
+
+    private fun connection(id: Long, name: String) = BankConnection(
+        id = id,
+        connector = null,
+        connectorLabel = "FinTS",
+        displayName = name,
+        loginName = "",
+    )
+
+    private fun documentState(
+        accounts: List<Account>,
+        connections: List<BankConnection>,
+        documentAccountIds: List<Long> = emptyList(),
+        documentConnectionAccountIds: List<Long> = emptyList(),
+        documentConnectionAccountIdsFor: Long? = null,
+        documentsLoadedGen: Int = 0,
+        documentsLoading: Boolean = false,
+        documentsError: String? = null,
+    ) = AppUiState(
+        vaultState = VaultState.Own,
+        data = VaultSnapshot(accounts = accounts),
+        bankConnections = connections,
+        documents = listOf(uiDoc(1L, "Kassenbeleg")),
+        unseenDocuments = 1,
+        documentAccountIds = documentAccountIds,
+        documentConnectionAccountIds = documentConnectionAccountIds,
+        documentConnectionAccountIdsFor = documentConnectionAccountIdsFor,
+        documentsLoadedGen = documentsLoadedGen,
+        documentsLoading = documentsLoading,
+        documentsError = documentsError,
+    )
+
+    private fun selectFilter(chip: String, option: String) {
+        compose.onNodeWithText(chip).performClick()
+        compose.onNodeWithText(option).performClick()
+        compose.waitForIdle()
+    }
+
+    private fun setDocumentsState(holder: StateHolder, transform: AppUiState.() -> AppUiState) {
+        compose.runOnUiThread { holder.state = holder.state.transform() }
+        compose.waitForIdle()
+    }
+
+    private fun renderDocuments(
+        holder: StateHolder,
+        onLoad: (DocumentFilter) -> Unit,
+    ) {
+        compose.setContent {
+            MaterialTheme {
+                DocumentsScreen(
+                    state = holder.state,
+                    onLoad = onLoad,
+                    onMarkSeen = { _, _ -> },
+                    onMarkAllSeen = {},
+                    onOpen = {},
+                )
+            }
+        }
+        compose.waitForIdle()
+    }
+
+    /** #3602 follow-up: Nur nach einem erfolgreichen Lauf für die gewählte Verbindung validieren. */
+    @Test
+    fun aCompatibleAccountSurvivesASuccessfulLoadForTheSelectedConnection() {
+        val holder = StateHolder(
+            documentState(
+                accounts = listOf(account(10L, "Girokonto"), account(11L, "Tagesgeld")),
+                connections = listOf(connection(1L, "Bank Eins")),
+                documentAccountIds = listOf(10L, 11L),
+                documentConnectionAccountIds = listOf(10L, 11L),
+                documentConnectionAccountIdsFor = 1L,
+                documentsLoadedGen = 1,
+            ),
+        )
+        val filters = mutableListOf<DocumentFilter>()
+        renderDocuments(holder) { filters += it }
+        selectFilter("Alle Verbindungen", "Bank Eins")
+        selectFilter("Alle Konten", "Girokonto")
+        assertEquals(DocumentFilter(accountId = 10L, connectionId = 1L), filters.last())
+
+        // Erfolgreicher Reload nach Sync/Import für dieselbe Verbindung.
+        setDocumentsState(holder) {
+            copy(
+                documentAccountIds = listOf(10L, 11L),
+                documentConnectionAccountIds = listOf(10L, 11L),
+                documentsLoadedGen = 2,
+            )
+        }
+
+        assertEquals(DocumentFilter(accountId = 10L, connectionId = 1L), filters.last())
+        compose.onNodeWithText("Girokonto").assertExists()
+    }
+
+    @Test
+    fun anImportedAccountIsSelectableAndKeptAfterTheSuccessfulLoad() {
+        val holder = StateHolder(
+            documentState(
+                accounts = listOf(account(10L, "Girokonto"), account(20L, "Importiertes Konto")),
+                connections = listOf(connection(1L, "Bank Eins")),
+                documentAccountIds = listOf(10L),
+                documentConnectionAccountIds = listOf(10L),
+                documentConnectionAccountIdsFor = 1L,
+                documentsLoadedGen = 1,
+            ),
+        )
+        val filters = mutableListOf<DocumentFilter>()
+        renderDocuments(holder) { filters += it }
+        selectFilter("Alle Verbindungen", "Bank Eins")
+        selectFilter("Alle Konten", "Girokonto")
+
+        // Ein Sync importiert Belege für ein neues Konto derselben Verbindung.
+        setDocumentsState(holder) {
+            copy(
+                documentAccountIds = listOf(10L, 20L),
+                documentConnectionAccountIds = listOf(10L, 20L),
+                documentsLoadedGen = 2,
+            )
+        }
+        assertEquals("das bisherige Konto bleibt", 10L, filters.last().accountId)
+
+        selectFilter("Girokonto", "Importiertes Konto")
+        assertEquals(DocumentFilter(accountId = 20L, connectionId = 1L), filters.last())
+
+        setDocumentsState(holder) { copy(documentsLoadedGen = 3) }
+
+        assertEquals(20L, filters.last().accountId)
+        compose.onNodeWithText("Importiertes Konto").assertExists()
+    }
+
+    @Test
+    fun anIncompatibleAccountIsClearedAfterASuccessfulLoadForTheSelectedConnection() {
+        val holder = StateHolder(
+            documentState(
+                accounts = listOf(account(10L, "Girokonto"), account(20L, "Fremdkonto")),
+                connections = listOf(connection(1L, "Bank Eins"), connection(2L, "Bank Zwei")),
+                documentAccountIds = listOf(10L, 20L),
+                documentConnectionAccountIds = listOf(10L, 20L),
+                documentConnectionAccountIdsFor = 1L,
+                documentsLoadedGen = 1,
+            ),
+        )
+        val filters = mutableListOf<DocumentFilter>()
+        renderDocuments(holder) { filters += it }
+        selectFilter("Alle Verbindungen", "Bank Eins")
+        selectFilter("Alle Konten", "Girokonto")
+
+        // Der erfolgreiche Lauf für die gewählte Verbindung kennt nur noch das andere Konto.
+        setDocumentsState(holder) {
+            copy(
+                documentConnectionAccountIds = listOf(20L),
+                documentConnectionAccountIdsFor = 1L,
+                documentsLoadedGen = 2,
+            )
+        }
+
+        assertEquals(DocumentFilter(connectionId = 1L), filters.last())
+        compose.onNodeWithText("Alle Konten").assertExists()
+    }
+
+    @Test
+    fun switchingConnectionsNeverValidatesAgainstThePreviousConnectionsIds() {
+        val holder = StateHolder(
+            documentState(
+                accounts = listOf(account(10L, "Girokonto"), account(20L, "Fremdkonto")),
+                connections = listOf(connection(1L, "Bank Eins"), connection(2L, "Bank Zwei")),
+                documentAccountIds = listOf(10L, 20L),
+                documentConnectionAccountIds = listOf(10L),
+                documentConnectionAccountIdsFor = 1L,
+                documentsLoadedGen = 1,
+            ),
+        )
+        val filters = mutableListOf<DocumentFilter>()
+        renderDocuments(holder) { filters += it }
+        selectFilter("Alle Verbindungen", "Bank Eins")
+        selectFilter("Alle Konten", "Girokonto")
+        selectFilter("Bank Eins", "Bank Zwei")
+        assertEquals(DocumentFilter(connectionId = 2L), filters.last())
+
+        // Erst der erfolgreiche Lauf für Bank Zwei liefert die neue Konto-Menge.
+        setDocumentsState(holder) {
+            copy(
+                documentConnectionAccountIds = listOf(20L),
+                documentConnectionAccountIdsFor = 2L,
+                documentsLoadedGen = 2,
+            )
+        }
+
+        assertEquals(DocumentFilter(connectionId = 2L), filters.last())
+        compose.onNodeWithText("Alle Konten").assertExists()
+    }
+
+    @Test
+    fun aDelayedOrStaleLoadForThePreviousConnectionDoesNotClearTheSelection() {
+        val holder = StateHolder(
+            documentState(
+                accounts = listOf(account(10L, "Girokonto"), account(20L, "Fremdkonto")),
+                connections = listOf(connection(1L, "Bank Eins"), connection(2L, "Bank Zwei")),
+                documentAccountIds = listOf(10L, 20L),
+                documentConnectionAccountIds = listOf(10L),
+                documentConnectionAccountIdsFor = 1L,
+                documentsLoadedGen = 1,
+            ),
+        )
+        val filters = mutableListOf<DocumentFilter>()
+        renderDocuments(holder) { filters += it }
+        selectFilter("Alle Verbindungen", "Bank Eins")
+        selectFilter("Alle Konten", "Girokonto")
+
+        // Der neue Lauf ist noch unterwegs.
+        setDocumentsState(holder) {
+            copy(
+                documentsLoading = true,
+                documentConnectionAccountIds = emptyList(),
+                documentConnectionAccountIdsFor = null,
+            )
+        }
+        assertEquals(10L, filters.last().accountId)
+
+        // Eine verspätete Antwort für eine andere Verbindung darf nicht validieren.
+        setDocumentsState(holder) {
+            copy(
+                documentsLoading = false,
+                documentConnectionAccountIds = listOf(10L),
+                documentConnectionAccountIdsFor = 2L,
+                documentsLoadedGen = 2,
+            )
+        }
+        assertEquals(10L, filters.last().accountId)
+
+        // Erst der erfolgreiche Lauf für die gewählte Verbindung entfernt das inkompatible Konto.
+        setDocumentsState(holder) {
+            copy(
+                documentConnectionAccountIds = listOf(20L),
+                documentConnectionAccountIdsFor = 1L,
+                documentsLoadedGen = 3,
+            )
+        }
+        assertNull(filters.last().accountId)
+        assertEquals(1L, filters.last().connectionId)
+    }
+
+    @Test
+    fun aFailedLoadDoesNotClearTheAccountSelection() {
+        val holder = StateHolder(
+            documentState(
+                accounts = listOf(account(10L, "Girokonto"), account(20L, "Fremdkonto")),
+                connections = listOf(connection(1L, "Bank Eins"), connection(2L, "Bank Zwei")),
+                documentAccountIds = listOf(10L, 20L),
+                documentConnectionAccountIds = listOf(10L),
+                documentConnectionAccountIdsFor = 1L,
+                documentsLoadedGen = 1,
+            ),
+        )
+        val filters = mutableListOf<DocumentFilter>()
+        renderDocuments(holder) { filters += it }
+        selectFilter("Alle Verbindungen", "Bank Eins")
+        selectFilter("Alle Konten", "Girokonto")
+
+        // Ein fehlgeschlagener Lauf darf nicht validieren — auch nicht mit leerer Ids-Liste.
+        setDocumentsState(holder) {
+            copy(
+                documentsLoading = false,
+                documentsError = "Dokumente konnten nicht gelesen werden",
+            )
+        }
+        assertEquals(10L, filters.last().accountId)
+        compose.onNodeWithText("Dokumente konnten nicht gelesen werden").assertExists()
+        compose.onNodeWithText("Girokonto").assertExists()
+
+        setDocumentsState(holder) {
+            copy(
+                documentConnectionAccountIds = emptyList(),
+                documentConnectionAccountIdsFor = null,
+            )
+        }
+        assertEquals(10L, filters.last().accountId)
+
+        setDocumentsState(holder) { copy(documentsLoading = true) }
+        assertEquals(10L, filters.last().accountId)
+
+        // Erst ein erfolgreicher Lauf mit Nachweis für die gewählte Verbindung validiert.
+        setDocumentsState(holder) {
+            copy(
+                documentsLoading = false,
+                documentsError = null,
+                documentConnectionAccountIds = listOf(20L),
+                documentConnectionAccountIdsFor = 1L,
+                documentsLoadedGen = 2,
+            )
+        }
+        assertNull(filters.last().accountId)
+        assertEquals(1L, filters.last().connectionId)
     }
 }

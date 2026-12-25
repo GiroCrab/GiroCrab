@@ -147,3 +147,65 @@ struct AdvanziaWebHost: UIViewRepresentable {
     }
 }
 #endif
+
+/// Previously withdrawn reservations require the user's approval.
+struct AdvanziaDelayedHoldAction: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.privacyModeRedaction) private var privacyMode
+    @State private var candidate: (bookingID: Int64, holdID: Int64, vaultRevision: Int)?
+    @State private var asksForConfirmation = false
+    @State private var isSaving = false
+    @State private var retry = 0
+    let bookingID: Int64
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            if candidate?.bookingID == bookingID, candidate?.vaultRevision == model.vaultRevision {
+                Button("Angaben aus Vormerkung übernehmen …") { asksForConfirmation = true }
+                    .appFont(.callout)
+                    .disabled(isSaving)
+                    .flatSection()
+                    .sensitive()
+            }
+        }
+        .task(id: [bookingID, Int64(model.vaultRevision), Int64(model.advanziaHoldRevision), Int64(retry)]) {
+            let id = bookingID
+            let revision = model.vaultRevision
+            if candidate?.bookingID != id || candidate?.vaultRevision != revision {
+                candidate = nil
+                asksForConfirmation = false
+            }
+            do {
+                let result = try await model.vaultOffMain { try $0.advanziaDelayedHoldMatch(postingId: id) } ?? nil
+                guard !Task.isCancelled, revision == model.vaultRevision else { return }
+                if candidate?.bookingID != id || candidate?.holdID != result || candidate?.vaultRevision != revision {
+                    asksForConfirmation = false
+                }
+                candidate = result.map { (id, $0, revision) }
+            } catch {
+                // A failed read does not invalidate a previously found candidate.
+            }
+        }
+        .confirmationDialog("Ausgeblendete Vormerkung zuordnen?", isPresented: $asksForConfirmation,
+                            titleVisibility: .visible) {
+            Button("Kategorie und Notiz übernehmen") {
+                guard let candidate, candidate.bookingID == bookingID,
+                      candidate.vaultRevision == model.vaultRevision,
+                      privacyMode.effective.isDisjoint(with: .personal) else { return }
+                isSaving = true
+                Task {
+                    let confirmed = await model.confirmAdvanziaDelayedHold(postingID: candidate.bookingID,
+                        holdID: candidate.holdID, revision: candidate.vaultRevision)
+                    isSaving = false
+                    if confirmed, self.candidate?.bookingID == candidate.bookingID,
+                       self.candidate?.vaultRevision == candidate.vaultRevision {
+                        self.candidate = nil
+                    }
+                    retry &+= 1
+                }
+            }
+        } message: {
+            Text("Bestätigen Sie nur, wenn Vormerkung und Buchung dieselbe Zahlung betreffen. Bereits bearbeitete Angaben auf der Buchung bleiben erhalten.")
+        }
+    }
+}

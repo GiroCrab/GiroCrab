@@ -1189,18 +1189,23 @@ struct ConnectionEditSheet: View {
 // MARK: - Trade Republic in-app browser login (WKWebView)
 
 /// Opens app.traderepublic.com/login in an embedded WKWebView (solves the AWS
-/// WAF natively). As soon as the `tr_session` cookie appears in
-/// WKWebsiteDataStore.default(), the cookies are handed to the Rust core,
-/// which then opens the WebSocket (connect 31 → cash → timelineTransactions).
+/// WAF natively). As soon as the `tr_session` cookie appears in the window's
+/// data store, the cookies are handed to the Rust core, which then opens the
+/// WebSocket (connect 31 → cash → timelineTransactions).
+///
+/// The store lives in memory and ends with the window: the session is kept in
+/// the vault only, as on Linux, not a second time in the browser's files.
 struct WebLoginSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let connection: BankConnection
     @State private var found: String?
     @State private var info = String(localized: "Melden Sie sich wie gewohnt an (Telefonnummer, PIN, Code aus der App).")
-    /// The old `tr_session` cookie is gone: only now the login page loads, so
-    /// any session found afterwards was set in this window.
+    /// What earlier versions kept in the shared browser store is gone: only now
+    /// the login page loads.
     @State private var storeCleared = false
+    /// This window's own store, in memory only: a session found in it was set here.
+    @State private var store = WKWebsiteDataStore.nonPersistent()
     /// Last automatic hand-over per login: if the core rejects a fresh session
     /// right away, the sheet comes back – then the user decides (no loop).
     @MainActor private static var lastAutoApply: [Int64: Date] = [:]
@@ -1225,7 +1230,7 @@ struct WebLoginSheet: View {
             Divider()
             Group {
                 if storeCleared {
-                    TRWebView(url: URL(string: "https://app.traderepublic.com/login")!, phone: connection.loginName)
+                    TRWebView(url: URL(string: "https://app.traderepublic.com/login")!, phone: connection.loginName, store: store)
                 } else {
                     ProgressView()
                 }
@@ -1248,14 +1253,13 @@ struct WebLoginSheet: View {
             .padding(12)
         }
         .task {
-            // A session cookie left from an earlier (expired) login would be taken
-            // over at once, rejected by Trade Republic and bring this sheet back
-            // in a loop: drop it before the login page loads.
-            await Self.removeSessionCookies()
+            // Earlier versions signed in through the shared, persistent store and left
+            // the session there: remove it for good.
+            await Self.clearAllTradeRepublicWebData()
             storeCleared = true
-            // Poll the shared cookie store until a new tr_session shows up.
+            // Poll this window's cookie store until tr_session shows up.
             while !Task.isCancelled {
-                if let c = await Self.trCookies(), c.contains("tr_session=") {
+                if let c = await Self.trCookies(in: store), c.contains("tr_session=") {
                     if found == nil {
                         found = c
                         let recent = Self.lastAutoApply[connection.id].map { Date().timeIntervalSince($0) < 120 } ?? false
@@ -1286,16 +1290,9 @@ struct WebLoginSheet: View {
         return h == "traderepublic.com" || h.hasSuffix(".traderepublic.com")
     }
 
-    @MainActor
-    static func removeSessionCookies() async {
-        let store = WKWebsiteDataStore.default().httpCookieStore
-        for c in await store.allCookies() where isTradeRepublicHost(c.domain) && c.name == "tr_session" {
-            await store.deleteCookie(c)
-        }
-    }
-
-    /// Removes everything the embedded browser keeps for traderepublic.com:
-    /// all cookies (tr_session, tr_refresh, …) and all website data records.
+    /// Removes everything earlier versions kept for traderepublic.com in the shared,
+    /// persistent browser store: all cookies (tr_session, tr_refresh, …) and all
+    /// website data records.
     @MainActor
     static func clearAllTradeRepublicWebData() async {
         let data = WKWebsiteDataStore.default()
@@ -1308,9 +1305,21 @@ struct WebLoginSheet: View {
         await data.removeData(ofTypes: types, for: records.filter { isTradeRepublicHost($0.displayName) || $0.displayName.lowercased().contains("traderepublic.com") })
     }
 
+    nonisolated static let earlierWebDataClearedKey = "girocrab.tradeRepublic.earlierWebDataCleared"
+
+    /// Once per device, when the own vault opens: the login window may not open for
+    /// weeks while the session in the vault is valid, and the copy earlier versions
+    /// left in the shared store would stay that long.
     @MainActor
-    static func trCookies() async -> String? {
-        let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
+    static func clearEarlierWebDataOnce() async {
+        guard !AppDefaults.store.bool(forKey: earlierWebDataClearedKey) else { return }
+        await clearAllTradeRepublicWebData()
+        AppDefaults.store.set(true, forKey: earlierWebDataClearedKey)
+    }
+
+    @MainActor
+    static func trCookies(in store: WKWebsiteDataStore) async -> String? {
+        let cookies = await store.httpCookieStore.allCookies()
         let tr = cookies.filter { isTradeRepublicHost($0.domain) }
         guard !tr.isEmpty else { return nil }
         return tr.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
@@ -1324,13 +1333,13 @@ final class TRWebCoordinator: NSObject, WKNavigationDelegate {
     let phone: String
     init(phone: String) { self.phone = phone }
 
-    /// The default data store is the one `WebLoginSheet` polls for `tr_session`. Desktop mode
+    /// `store` is the one `WebLoginSheet` polls for `tr_session` (in memory only). Desktop mode
     /// (Safari's "Request Desktop Website"): Trade Republic's web app shows an iPhone or iPad
     /// user agent only "get the app", without a login form (#2074); on macOS it changes nothing.
     @MainActor
-    static func makeConfiguration() -> WKWebViewConfiguration {
+    static func makeConfiguration(store: WKWebsiteDataStore) -> WKWebViewConfiguration {
         let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .default()
+        cfg.websiteDataStore = store
         cfg.defaultWebpagePreferences.preferredContentMode = .desktop
         return cfg
     }
@@ -1370,9 +1379,10 @@ final class TRWebCoordinator: NSObject, WKNavigationDelegate {
 struct TRWebView: NSViewRepresentable {
     let url: URL
     var phone: String = ""
+    let store: WKWebsiteDataStore
     func makeCoordinator() -> TRWebCoordinator { TRWebCoordinator(phone: phone) }
     func makeNSView(context: Context) -> WKWebView {
-        let v = WKWebView(frame: .zero, configuration: TRWebCoordinator.makeConfiguration())
+        let v = WKWebView(frame: .zero, configuration: TRWebCoordinator.makeConfiguration(store: store))
         v.navigationDelegate = context.coordinator
         v.load(URLRequest(url: url))
         return v
@@ -1383,9 +1393,10 @@ struct TRWebView: NSViewRepresentable {
 struct TRWebView: UIViewRepresentable {
     let url: URL
     var phone: String = ""
+    let store: WKWebsiteDataStore
     func makeCoordinator() -> TRWebCoordinator { TRWebCoordinator(phone: phone) }
     func makeUIView(context: Context) -> WKWebView {
-        let v = WKWebView(frame: .zero, configuration: TRWebCoordinator.makeConfiguration())
+        let v = WKWebView(frame: .zero, configuration: TRWebCoordinator.makeConfiguration(store: store))
         v.navigationDelegate = context.coordinator
         v.load(URLRequest(url: url))
         return v

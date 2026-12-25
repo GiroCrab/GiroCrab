@@ -121,6 +121,24 @@ impl Fx {
         insert_rule(&self.v.db().unwrap(), "keyword", pattern, cat, prio)
     }
 
+    /// A rule of this kind before the general one, only for the savings account.
+    fn special_rule_for_savings(&self) {
+        let db = self.v.db().unwrap();
+        let special = insert_rule(
+            &db,
+            "counter_booking",
+            "umbuchung",
+            self.paypal_transfers,
+            1,
+        );
+        db.execute(
+            "UPDATE rules SET account_id = ?1 WHERE id = ?2",
+            [self.savings, special],
+        )
+        .unwrap();
+        crate::rules::store_rule_accounts(&db, special, &[self.savings]).unwrap();
+    }
+
     fn cat(&self, id: i64) -> Option<i64> {
         self.v
             .db()
@@ -334,17 +352,15 @@ fn payment_service_and_card_pairs() {
     // seven days apart, only the card's text names the settlement
     let settled = f.add(f.card, 10, 45_90, "AUSGLEICH", "");
     let debit = f.add(f.giro, 16, -45_90, "Karte 03", "");
-    // the bank funds a purchase: no transfer
+    // the bank funds a purchase: only the payment to the shop is spending
     let funding = f.add(f.giro, 22, -30_00, "PayPal", "");
     let top_up = f.add(f.paypal, 22, 30_00, "Bankgutschrift", "");
     let shop = f.add(f.paypal, 22, -30_00, "Bestellung", "");
     f.run();
-    for id in [payout, credit, settled, debit] {
+    for id in [payout, credit, settled, debit, funding, top_up] {
         assert_eq!(f.cat(id), Some(f.transfers));
     }
-    for id in [funding, top_up, shop] {
-        assert_eq!(f.cat(id), None);
-    }
+    assert_eq!(f.cat(shop), None);
 }
 
 /// Without a neutral target, switched off, or limited to another account: nothing.
@@ -494,28 +510,6 @@ fn a_fetch_keeps_the_assignment_without_the_counter_booking() {
     assert_eq!(f.cat(out), Some(f.transfers));
 }
 
-/// The bank funds a purchase on the payment service: no transfer, even if the wording of the
-/// top-up is one of the rule's own words.
-#[test]
-fn funding_of_a_purchase_is_no_transfer_whatever_the_wording() {
-    let f = fx();
-    let funding = f.add(f.giro, 22, -30_00, "PayPal", "");
-    let top_up = f.add(f.paypal, 22, 30_00, "Einzahlung", "");
-    let shop = f.add(f.paypal, 22, -30_00, "Bestellung", "");
-    // without a purchase it is one
-    let (sent, received) = (
-        f.add(f.giro, 10, -40_00, "", ""),
-        f.add(f.paypal, 10, 40_00, "Einzahlung", ""),
-    );
-    f.run();
-    for id in [funding, top_up, shop] {
-        assert_eq!(f.cat(id), None);
-    }
-    for id in [sent, received] {
-        assert_eq!(f.cat(id), Some(f.transfers));
-    }
-}
-
 /// Only separators: no wording, so an empty booking text is no evidence.
 #[test]
 fn a_pattern_without_words_is_no_evidence() {
@@ -566,19 +560,6 @@ fn follows_a_changed_neutral_category() {
     assert_eq!([f.cat(out), f.cat(back)], [Some(f.transfers); 2]);
 }
 
-/// The purchase the bank funds arrives after the pair was assigned.
-#[test]
-fn a_later_purchase_releases_its_funding() {
-    let f = fx();
-    let funding = f.add(f.giro, 22, -30_00, "PayPal", "");
-    let top_up = f.add(f.paypal, 22, 30_00, "Bankgutschrift", "");
-    f.run();
-    assert_eq!([f.cat(funding), f.cat(top_up)], [Some(f.transfers); 2]);
-    let shop = f.add(f.paypal, 23, -30_00, "Bestellung", "");
-    f.run();
-    assert_eq!([f.cat(funding), f.cat(top_up), f.cat(shop)], [None; 3]);
-}
-
 /// Card pairs may lie seven days apart, but only with the wording of a settlement.
 #[test]
 fn a_distant_card_pair_needs_settlement_wording() {
@@ -595,16 +576,7 @@ fn a_distant_card_pair_needs_settlement_wording() {
 fn a_special_rule_decides_for_both_sides_in_any_order() {
     for order in ["together", "out first", "back first"] {
         let f = fx();
-        {
-            let db = f.v.db().unwrap();
-            let special = insert_rule(&db, "counter_booking", "umbuchung", f.paypal_transfers, 1);
-            db.execute(
-                "UPDATE rules SET account_id = ?1 WHERE id = ?2",
-                [f.savings, special],
-            )
-            .unwrap();
-            crate::rules::store_rule_accounts(&db, special, &[f.savings]).unwrap();
-        }
+        f.special_rule_for_savings();
         let send = || f.add(f.giro, 2, -500_00, "Umbuchung", SAVINGS);
         let receive = || f.add(f.savings, 2, 500_00, "", GIRO);
         let (out, back) = match order {
@@ -625,4 +597,320 @@ fn a_special_rule_decides_for_both_sides_in_any_order() {
         let got = [f.cat(out), f.cat(back)];
         assert_eq!(got, [Some(f.paypal_transfers); 2], "{order}");
     }
+}
+
+/// Paying 30 € through the payment service, funded by the bank, is 30 € of spending and no income:
+/// bank debit and top-up are a transfer, whichever booking arrives first.
+#[test]
+fn a_funded_purchase_counts_once_in_any_order() {
+    for iban in ["", GIRO] {
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0], [0, 2, 1]] {
+            let f = fx();
+            let mut ids = [0; 3];
+            for i in order {
+                ids[i] = match i {
+                    0 => f.add(f.giro, 22, -30_00, "PayPal", ""),
+                    1 => f.add(f.paypal, 22, 30_00, "Bankgutschrift", iban),
+                    _ => f.add(f.paypal, 23, -30_00, "Bestellung", ""),
+                };
+                f.run();
+            }
+            let got = ids.map(|id| f.cat(id));
+            let transfer = Some(f.transfers);
+            assert_eq!(got, [transfer, transfer, None], "{order:?} {iban}");
+            let page = f.v.list_transactions(BookingFilter::default()).unwrap();
+            assert_eq!((page.consumption_cents, page.income_cents), (-30_00, 0));
+        }
+    }
+}
+
+/// The payment to the shop stays spending, also next to money from the service on the bank account.
+#[test]
+fn a_refund_to_the_bank_does_not_pair_with_the_purchase() {
+    let f = fx();
+    let bank = f.add(f.giro, 22, -30_00, "PayPal", "");
+    let top_up = f.add(f.paypal, 22, 30_00, "Bankgutschrift", "");
+    let shop = f.add(f.paypal, 22, -30_00, "Bestellung", "");
+    let refund = f.add(f.giro, 24, 30_00, "PayPal", "");
+    f.run();
+    assert_eq!([f.cat(bank), f.cat(top_up)], [Some(f.transfers); 2]);
+    assert_eq!([f.cat(shop), f.cat(refund)], [None; 2]);
+}
+
+/// Paid from the balance, so nothing tells the shop from a payout: the refund pairs with it until
+/// the user files it as spending. Then it is a refund, and the purchase counts again.
+#[test]
+fn a_refund_filed_by_hand_reduces_the_spending() {
+    let f = fx();
+    let shop = f.add(f.paypal, 22, -30_00, "Bestellung", "");
+    let refund = f.add(f.giro, 24, 30_00, "PayPal", "");
+    f.run();
+    assert_eq!([f.cat(shop), f.cat(refund)], [Some(f.transfers); 2]);
+    f.set_manual(refund, f.coffee);
+    f.run();
+    assert_eq!([f.cat(shop), f.cat(refund)], [None, Some(f.coffee)]);
+    let page = f.v.list_transactions(BookingFilter::default()).unwrap();
+    assert_eq!((page.consumption_cents, page.income_cents), (0, 0));
+    f.v.apply_rule(f.rule, false).unwrap();
+    assert_eq!(f.cat(refund), Some(f.coffee));
+}
+
+/// A purchase and, days later, its refund, both by way of the payment service: only the payment to
+/// the shop and the shop's refund count, and with the refund filed as spending they cancel out.
+#[test]
+fn a_refund_by_way_of_the_service_leaves_only_shop_bookings() {
+    let f = fx();
+    let bought = [
+        f.add(f.giro, 2, -30_00, "PayPal", ""),
+        f.add(f.paypal, 2, 30_00, "Bankgutschrift", ""),
+    ];
+    let shop = f.add(f.paypal, 2, -30_00, "Bestellung", "");
+    f.run();
+    let refund = f.add(f.paypal, 12, 30_00, "Rückzahlung", "");
+    let back = [
+        f.add(f.paypal, 12, -30_00, "Auszahlung", ""),
+        f.add(f.giro, 14, 30_00, "PayPal", ""),
+    ];
+    f.run();
+    assert_eq!(
+        [bought, back]
+            .concat()
+            .iter()
+            .map(|id| f.cat(*id))
+            .collect::<Vec<_>>(),
+        [Some(f.transfers); 4]
+    );
+    assert_eq!([f.cat(shop), f.cat(refund)], [None; 2]);
+    f.set_manual(shop, f.coffee);
+    f.set_manual(refund, f.coffee);
+    f.run();
+    let page = f.v.list_transactions(BookingFilter::default()).unwrap();
+    assert_eq!((page.consumption_cents, page.income_cents), (0, 0));
+}
+
+/// A debit right after a top-up of the same amount looks like a purchase, unless its own text,
+/// an own IBAN or the rule's wording shows the payout.
+#[test]
+fn a_debit_next_to_a_top_up_needs_evidence_of_a_payout() {
+    for (text, iban, clear) in [
+        ("Weiter", "", false),
+        ("Shop, Bankeinzug", "", false),
+        ("Weiter", GIRO, true),
+        ("Umbuchung", "", true),
+        ("Auszahlung", "", true),
+    ] {
+        let f = fx();
+        let bank = f.add(f.giro, 22, -30_00, "PayPal", "");
+        let top_up = f.add(f.paypal, 22, 30_00, "Bankgutschrift", "");
+        let payout = f.add(f.paypal, 23, -30_00, text, iban);
+        let received = f.add(f.giro, 24, 30_00, "PayPal", "");
+        f.run();
+        assert_eq!([f.cat(bank), f.cat(top_up)], [Some(f.transfers); 2]);
+        let expected = clear.then_some(f.transfers);
+        assert_eq!(
+            [f.cat(payout), f.cat(received)],
+            [expected; 2],
+            "{text} {iban}"
+        );
+    }
+}
+
+/// Two payment services, each with a top-up and a purchase: no purchase pairs with the top-up of
+/// the other service, whichever booking arrives first and whether that account has an IBAN.
+#[test]
+fn purchases_on_two_services_stay_spending_in_any_order() {
+    for (top_ups_first, iban) in [(true, ""), (false, ""), (true, SAVINGS), (false, SAVINGS)] {
+        let f = fx();
+        let db = f.v.db().unwrap();
+        db.execute(
+            "INSERT INTO accounts(group_id, external_ref, name, kind, iban) VALUES (1, 'P2', 'P2', 'payment_service', ?1)",
+            [iban],
+        )
+        .unwrap();
+        let second = db.last_insert_rowid();
+        drop(db);
+        let mut bookings = vec![(30_00, "Bankgutschrift"), (-30_00, "Bestellung")];
+        if !top_ups_first {
+            bookings.reverse();
+        }
+        let mut ids = Vec::new();
+        for (cents, text) in bookings {
+            ids.extend([f.paypal, second].map(|a| f.add(a, 22, cents, text, "")));
+        }
+        f.run();
+        for id in ids {
+            assert_eq!(f.cat(id), None, "top-ups first: {top_ups_first} {iban}");
+        }
+    }
+}
+
+/// Parking paid with PayPal on three days: which debit funds which top-up is open, but all of them
+/// are transfers. Until the last debit arrives, the bookings near the gap stay open.
+#[test]
+fn equal_amounts_on_consecutive_days_are_paired() {
+    let f = fx();
+    let days = [6, 7, 8];
+    let shops = days.map(|d| f.add(f.paypal, d, -2_50, "Parken", ""));
+    let top_ups = days.map(|d| f.add(f.paypal, d, 2_50, "Bankgutschrift", ""));
+    let first = [9, 9].map(|d| f.add(f.giro, d, -2_50, "PayPal", ""));
+    f.run();
+    assert_eq!(top_ups.map(|id| f.cat(id)), [None; 3]);
+    let last = f.add(f.giro, 10, -2_50, "PayPal", "");
+    f.run();
+    for id in top_ups.into_iter().chain(first).chain([last]) {
+        assert_eq!(f.cat(id), Some(f.transfers));
+    }
+    assert_eq!(shops.map(|id| f.cat(id)), [None; 3]);
+    let page = f.v.list_transactions(BookingFilter::default()).unwrap();
+    assert_eq!((page.consumption_cents, page.income_cents), (-7_50, 0));
+}
+
+/// Parking every day: a debit still missing at the end does not give back the days long before.
+#[test]
+fn a_missing_debit_leaves_distant_days_alone() {
+    let f = fx();
+    let top_ups: Vec<i64> = (1..=12)
+        .map(|d| f.add(f.paypal, d, 2_50, "Bankgutschrift", ""))
+        .collect();
+    let debits: Vec<i64> = (1..=11)
+        .map(|d| f.add(f.giro, d + 1, -2_50, "PayPal", ""))
+        .collect();
+    f.run();
+    for id in top_ups[..6].iter().chain(&debits[..6]) {
+        assert_eq!(f.cat(*id), Some(f.transfers));
+    }
+    assert_eq!([f.cat(top_ups[11]), f.cat(debits[10])], [None; 2]);
+}
+
+/// The same number on both sides, but one may belong to a third account, or has no evidence.
+#[test]
+fn equal_amounts_need_the_same_two_accounts_and_evidence() {
+    let f = fx();
+    let outs = [2, 3].map(|d| f.add(f.giro, d, -50_00, "Umbuchung", ""));
+    let ins = [f.savings, f.cash].map(|a| f.add(a, 3, 50_00, "", ""));
+    // only the first debit reads like a transfer
+    let rent = ["Umbuchung", "Miete"].map(|t| f.add(f.giro, 20, -80_00, t, ""));
+    let other = [20, 21].map(|d| f.add(f.savings, d, 80_00, "", ""));
+    f.run();
+    for id in [outs, ins, rent, other].concat() {
+        assert_eq!(f.cat(id), None);
+    }
+}
+
+/// The user files the bank's debit as the purchase: the top-up follows no longer.
+#[test]
+fn a_bank_debit_filed_by_hand_releases_the_top_up() {
+    let f = fx();
+    let bank = f.add(f.giro, 22, -30_00, "PayPal", "");
+    let top_up = f.add(f.paypal, 22, 30_00, "Bankgutschrift", "");
+    f.add(f.paypal, 23, -30_00, "Bestellung", "");
+    f.run();
+    assert_eq!(f.cat(top_up), Some(f.transfers));
+    f.set_manual(bank, f.coffee);
+    f.run();
+    assert_eq!(f.cat(top_up), None);
+}
+
+#[test]
+fn service_and_card_pairs_need_the_same_currency() {
+    let f = fx();
+    let payout = f.add(f.paypal, 2, -20_00, "Auszahlung", "");
+    let credit = f.add(f.giro, 3, 20_00, "PayPal", "");
+    let settled = f.add(f.card, 10, 45_90, "AUSGLEICH", "");
+    let debit = f.add(f.giro, 12, -45_90, "Karte 03", "");
+    f.v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET currency = 'USD' WHERE id IN (?1, ?2)",
+            [payout, settled],
+        )
+        .unwrap();
+    f.run();
+    for id in [payout, credit, settled, debit] {
+        assert_eq!(f.cat(id), None);
+    }
+}
+
+/// A credit in another currency did not fund the debit, so that one is no purchase.
+#[test]
+fn a_credit_in_another_currency_makes_no_purchase() {
+    for (currency, is_transfer) in [("USD", true), ("EUR", false)] {
+        let f = fx();
+        let payout = f.add(f.paypal, 2, -20_00, "Weiter", "");
+        let other = f.add(f.paypal, 2, 20_00, "Rückzahlung", "");
+        f.v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET currency = ?2 WHERE id = ?1",
+                params![other, currency],
+            )
+            .unwrap();
+        let credit = f.add(f.giro, 3, 20_00, "PayPal", "");
+        f.run();
+        let expected = is_transfer.then_some(f.transfers);
+        assert_eq!([f.cat(payout), f.cat(credit)], [expected; 2], "{currency}");
+        assert_eq!(f.cat(other), None, "{currency}");
+    }
+}
+
+/// The same with the debit on the second of two payment services.
+#[test]
+fn a_credit_in_another_currency_on_the_second_service_makes_no_purchase() {
+    for (currency, is_transfer) in [("USD", true), ("EUR", false)] {
+        let f = fx();
+        let db = f.v.db().unwrap();
+        db.execute(
+            "INSERT INTO accounts(group_id, external_ref, name, kind) VALUES (1, 'P2', 'P2', 'payment_service')",
+            [],
+        )
+        .unwrap();
+        let second = db.last_insert_rowid();
+        drop(db);
+        let top_up = f.add(f.paypal, 2, 30_00, "Bankgutschrift", "");
+        let debit = f.add(second, 2, -30_00, "Weiter", "");
+        let other = f.add(second, 2, 30_00, "Rückzahlung", "");
+        f.v.db()
+            .unwrap()
+            .execute(
+                "UPDATE transactions SET currency = ?2 WHERE id = ?1",
+                params![other, currency],
+            )
+            .unwrap();
+        f.run();
+        let expected = is_transfer.then_some(f.transfers);
+        assert_eq!([f.cat(top_up), f.cat(debit)], [expected; 2], "{currency}");
+        assert_eq!(f.cat(other), None, "{currency}");
+    }
+}
+
+/// One search finds a counter booking on the savings account, another one on the card.
+#[test]
+fn different_partners_in_two_searches_are_ambiguous() {
+    let f = fx();
+    let debit = f.add(f.giro, 16, -45_90, "", "");
+    let settled = f.add(f.card, 10, 45_90, "AUSGLEICH", "");
+    f.run();
+    assert_eq!([f.cat(debit), f.cat(settled)], [Some(f.transfers); 2]);
+    let savings = f.add(f.savings, 17, 45_90, "", "");
+    f.set_manual(savings, f.paypal_transfers);
+    f.run();
+    assert_eq!([f.cat(debit), f.cat(settled)], [None; 2]);
+}
+
+/// What the first of two rules gives back is open to the second in the same run.
+#[test]
+fn a_booking_given_back_is_open_to_the_next_rule() {
+    let f = fx();
+    f.special_rule_for_savings();
+    let bank = f.add(f.giro, 7, -10_00, "Einzahlung", "");
+    let savings = f.add(f.savings, 7, 10_00, "PayPal", "");
+    let service = f.add(f.paypal, 8, -10_00, "", "");
+    f.run();
+    assert_eq!(
+        [f.cat(savings), f.cat(service)],
+        [Some(f.paypal_transfers); 2]
+    );
+    f.set_manual(service, f.coffee);
+    f.run();
+    assert_eq!([f.cat(bank), f.cat(savings)], [Some(f.transfers); 2]);
 }

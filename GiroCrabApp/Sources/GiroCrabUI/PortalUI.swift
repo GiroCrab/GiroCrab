@@ -108,10 +108,11 @@ extension AppModel {
                 guard let target = visaHistory, let pin = visaPin, isCurrent(pin) else {
                     return (false, false, nil, [])
                 }
-                // Core logs this attempt, including an import error. Notify the
-                // observer only while the same vault is still active.
+                // Core logs this attempt, including an import error. Notify only
+                // the same vault generation, including after unlocking again.
+                let revision = vaultRevision
                 defer {
-                    if isCurrent(pin) { syncLogVersion += 1 }
+                    if isCurrent(pin), revision == vaultRevision { syncLogVersion += 1 }
                 }
                 let id = c.id
                 let gate = visaPortalWriteGate
@@ -124,7 +125,12 @@ extension AppModel {
                 }
                 // A committed write is not a failure. Never publish its result
                 // or complete history through a pin that is no longer active.
-                guard isCurrent(pin) else { return (true, false, nil, []) }
+                guard isCurrent(pin), revision == vaultRevision else {
+                    // The single Core log row remains partial. Never write to
+                    // the retired vault again merely to report this outcome.
+                    AppModel.debugLog("portal import: vault changed after committed Visa import")
+                    return (true, false, nil, [])
+                }
                 s = result.summary
                 completion = result.completion
                 unlistedHolds = result.unlistedHolds
@@ -188,8 +194,15 @@ extension AppModel {
         return Int((try? await vaultOffMain { try $0.previewPortalCapture(connectionId: id, jsonBodies: bodies, domRowsJson: domRowsJSON) }) ?? 0)
     }
 
-    func visaPortalHistory(_ id: Int64) async -> VisaPortalHistory? {
-        try? await vaultOffMain { try $0.amazonVisaPortalHistory(connectionId: id) }
+    func visaPortalHistory(_ id: Int64, pin: VaultPin) async -> VisaPortalHistory? {
+        guard isCurrent(pin) else { return nil }
+        let revision = vaultRevision
+        let gate = visaPortalWriteGate
+        let target = try? await pin.run { vault in
+            try gate.run { try vault.amazonVisaPortalHistory(connectionId: id) }
+        }
+        guard isCurrent(pin), revision == vaultRevision else { return nil }
+        return target
     }
 
     func visaPortalCoverage(_ target: VisaPortalHistory, pages: [VisaPortalPage]) async -> VisaPortalCoverage? {
@@ -336,7 +349,19 @@ func clearPortalSession(_ kind: ConnectorKind) async {
     let store = WKWebsiteDataStore.default()
     let records = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
     let hosts = kind.portalHosts
-    await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: records.filter { r in hosts.contains { r.displayName.contains($0) } })
+    await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: records.filter { portalRecord($0.displayName, belongsTo: hosts) })
+}
+
+/// Whether the website data record `name` holds data of one of `hosts`. WebKit names a
+/// record after the registrable domain ("schwaebisch-hall.de" for "www.schwaebisch-hall.de"),
+/// so a host also matches the record of the domain it lies in.
+func portalRecord(_ name: String, belongsTo hosts: [String]) -> Bool {
+    let name = name.lowercased()
+    guard name.contains(".") else { return false }
+    return hosts.contains { host in
+        let host = host.lowercased()
+        return name.contains(host) || host == name || host.hasSuffix("." + name)
+    }
 }
 
 /// Deletes the data store of a removed login (`AppModel.removeDeletedPortalStores`).
@@ -344,6 +369,10 @@ func clearPortalSession(_ kind: ConnectorKind) async {
 @MainActor
 @discardableResult
 func removePortalDataStore(_ id: UUID) async -> Bool {
+    // WebKit crashes (SIGSEGV in `removeDataStoreWithIdentifierImpl`) on a class-level
+    // data store call while this process has made no data store yet, as right after an
+    // unlock (#3210): make the default one first.
+    _ = WKWebsiteDataStore.default()
     do {
         try await WKWebsiteDataStore.remove(forIdentifier: id)
         return true
@@ -473,9 +502,14 @@ struct PortalDomains: Sendable {
         self.init(kind.portalHosts + [kind.portalURL?.host].compactMap { $0 }, kind: kind)
     }
 
+    /// Domains under which anyone can host a page: a host there stands for itself only.
+    static let sharedHostingDomains: Set<String> = ["herokuapp.com"]
+
     /// Last two labels ("portal.fnz.de" -> "fnz.de"); enough for the portals' TLDs.
+    /// A host on a shared hosting domain has no base domain of its own.
     static func baseDomain(_ host: String) -> String {
-        host.split(separator: ".").suffix(2).joined(separator: ".")
+        let base = host.split(separator: ".").suffix(2).joined(separator: ".")
+        return sharedHostingDomains.contains(base) ? host : base
     }
 
     func allows(_ host: String?) -> Bool {
@@ -1860,8 +1894,11 @@ struct PortalWebSheet: View {
     /// The portal offers older history ("Umsätze anzeigen" + SMS code).
     @State private var olderOffered = false
     @State private var visaVaultPin: VaultPin?
+    @State private var visaVaultRevision: Int?
     @State private var visaHistory: VisaPortalHistory?
     @State private var visaHistoryComplete = false
+    /// A later explicit range belongs to its own sheet, not this capture.
+    @State private var visaChoiceSuperseded = false
     @State private var visaResumeAfterInteraction = false
     @State private var visaCompleteKey: VisaCoverageCache.Key?
     @State private var visaCoverageCache: VisaCoverageCache?
@@ -1944,7 +1981,8 @@ struct PortalWebSheet: View {
             return String(localized: "\(holdsToCheck) vorgemerkte Umsätze sind nicht mehr offen. „Umsätze übernehmen“ gleicht sie mit den Buchungen ab – liegt eine Buchung in einem früheren Abrechnungszeitraum, öffnen Sie diesen vorher im Portal.")
         }
         if connection.connector == .amazonVisa
-            && (browser.visaNeedsFlush || visaUnacknowledgedRevision == browser.visaCaptureRevision) {
+            && (visaChoiceSuperseded || browser.visaNeedsFlush
+                || visaUnacknowledgedRevision == browser.visaCaptureRevision) {
             return String(localized: "Erneut versuchen") + ": "
                 + String(localized: "Umsätze übernehmen (\(recognized) erkannt)")
         }
@@ -2023,7 +2061,7 @@ struct PortalWebSheet: View {
                 // the login page: the dump records `on_login_page` itself.
                 if model.options.developer && recognized == 0 {
                     Button("Portal-Struktur prüfen") { Task { await dumpSchema() } }
-                        .help("Speichert nur Feldnamen und Typen (keine Werte) nach /tmp/girocrab-portal-schema.json")
+                        .help("Speichert nur Feldnamen und Typen (keine Werte) in eine Datei im temporären Ordner der App")
                 }
                 Spacer()
                 Button("Umsätze übernehmen (\(recognized) erkannt)") { Task { await attempt(fromButton: true) } }
@@ -2043,6 +2081,7 @@ struct PortalWebSheet: View {
         .task {
             if connection.connector == .amazonVisa {
                 visaVaultPin = model.pinVault()
+                visaVaultRevision = model.vaultRevision
                 await recoverVisaHistory()
             }
             // Billing-period portals: the first sync of a connection offers the older periods.
@@ -2123,7 +2162,7 @@ struct PortalWebSheet: View {
                 if connection.connector == .amazonVisa {
                     visaHistoryComplete = false
                     visaCompleteKey = nil
-                    guard !away, !browser.loading, !browser.visaTrafficPending,
+                    guard !visaChoiceSuperseded, !away, !browser.loading, !browser.visaTrafficPending,
                           browser.currentURL?.path == connection.connector.portalTransactionsURL?.path else { continue }
                     if visaHistory == nil { await recoverVisaHistory() }
                     guard !busy else { continue }
@@ -2144,7 +2183,7 @@ struct PortalWebSheet: View {
                     guard !Task.isCancelled, !busy, revision == browser.visaCaptureRevision,
                           key == visaCoverageKey, !browser.loading, !browser.visaTrafficPending,
                           browser.currentURL?.path == connection.connector.portalTransactionsURL?.path,
-                          visaVaultPin.map({ model.isCurrent($0) }) == true else { continue }
+                          visaPinCurrent else { continue }
                     guard !browser.visaNeedsFlush else { continue }
                     let reached = coverage?.reached == true
                     let restart = coverage?.restartNeeded == true && !visaRestarted
@@ -2266,6 +2305,11 @@ struct PortalWebSheet: View {
         }
     }
 
+    private var visaPinCurrent: Bool {
+        guard let pin = visaVaultPin else { return false }
+        return model.isCurrent(pin) && visaVaultRevision == model.vaultRevision
+    }
+
     private var visaCoverageKey: VisaCoverageCache.Key? {
         guard let target = visaHistory else { return nil }
         return VisaCoverageCache.Key(sessionID: target.sessionId, captureRevision: browser.visaCaptureRevision,
@@ -2302,10 +2346,48 @@ struct PortalWebSheet: View {
     }
 
     private func recoverVisaHistory() async {
-        guard visaHistory == nil, let pin = visaVaultPin, model.isCurrent(pin) else { return }
-        let target = await model.visaPortalHistory(connection.id)
-        guard !Task.isCancelled, model.isCurrent(pin), visaHistory == nil else { return }
+        guard visaHistory == nil, let pin = visaVaultPin, visaPinCurrent else { return }
+        let target = await model.visaPortalHistory(connection.id, pin: pin)
+        guard !Task.isCancelled, visaPinCurrent, visaHistory == nil else { return }
         visaHistory = target
+    }
+
+    enum VisaTargetRefresh: Equatable {
+        case unchanged, refreshed, superseded
+    }
+
+    /// The retry marker can be renewed by another interrupted import of the
+    /// same choice. A new selection (even the same range) is not ours to finish.
+    static func visaTargetRefresh(cached: VisaPortalHistory, fresh: VisaPortalHistory) -> VisaTargetRefresh {
+        guard cached.request == fresh.request, cached.requestInstance == fresh.requestInstance,
+              cached.knownAccount == nil || cached.knownAccount == fresh.knownAccount else {
+            return .superseded
+        }
+        // Every lookup has a new session ID. Keep the existing one when nothing
+        // relevant changed, so a valid proof can survive the read-only lookup.
+        return cached.retryMarker == fresh.retryMarker && cached.since == fresh.since
+            && cached.maximum == fresh.maximum && cached.singleAccount == fresh.singleAccount
+            && cached.knownAccount == fresh.knownAccount && cached.startedOn == fresh.startedOn
+            ? .unchanged : .refreshed
+    }
+
+    private func refreshVisaTargetForImport() async -> VisaTargetRefresh? {
+        guard let cached = visaHistory, let pin = visaVaultPin, visaPinCurrent else { return nil }
+        if visaChoiceSuperseded { return .superseded }
+        guard let fresh = await model.visaPortalHistory(connection.id, pin: pin),
+              !Task.isCancelled, visaPinCurrent else { return nil }
+        let refresh = Self.visaTargetRefresh(cached: cached, fresh: fresh)
+        if refresh != .unchanged {
+            visaHistoryComplete = false
+            visaCompleteKey = nil
+            visaCoverageCache = nil
+            if refresh == .refreshed {
+                visaHistory = fresh
+            } else {
+                visaChoiceSuperseded = true
+            }
+        }
+        return refresh
     }
 
     /// Imports what is recognised and closes. Unresolved pending charges (#629) keep the
@@ -2316,12 +2398,23 @@ struct PortalWebSheet: View {
         guard !busy else { return false }
         busy = true
         defer { busy = false }
-        let rows = flushBuffer ? "[]" : await browser.domRowsJSON()
         var complete = false
         let visa = connection.connector == .amazonVisa
         if visa {
             if visaHistory == nil { await recoverVisaHistory() }
-            guard visaHistory != nil else { return false }
+            let expectedCompletion = !flushBuffer && closing && visaHistoryComplete
+            guard let refresh = await refreshVisaTargetForImport() else { return false }
+            // Recompute coverage before a closing import of a refreshed target.
+            // A superseded sheet can still save bookings explicitly (or flush)
+            // but never acknowledges the newer choice or closes automatically.
+            if refresh == .refreshed && expectedCompletion { return false }
+            if refresh == .superseded && !fromButton && !flushBuffer {
+                visaUnacknowledgedRevision = browser.visaCaptureRevision
+                return false
+            }
+        }
+        let rows = flushBuffer ? "[]" : await browser.domRowsJSON()
+        if visa && !visaChoiceSuperseded {
             if !flushBuffer {
                 // Recheck the proof even if the recognized counter is unchanged.
                 let expectedCompletion = closing && visaHistoryComplete
@@ -2347,7 +2440,7 @@ struct PortalWebSheet: View {
             }
         }
         guard !Task.isCancelled,
-              !visa || visaVaultPin.map({ model.isCurrent($0) }) == true else { return false }
+              !visa || visaPinCurrent else { return false }
         let bodies = browser.bodies
         let revision = browser.visaCaptureRevision
         let bookingRevision = browser.visaBookingRevision
@@ -2357,8 +2450,11 @@ struct PortalWebSheet: View {
                                                  cards: browser.cards, domRowsJSON: rows,
                                                  visaHistory: visaHistory, visaPin: visaVaultPin,
                                                  visaComplete: complete)
-        guard !Task.isCancelled,
-              !visa || visaVaultPin.map({ model.isCurrent($0) }) == true else { return false }
+        guard !Task.isCancelled else { return false }
+        if visa, !visaPinCurrent {
+            visaUnacknowledgedRevision = revision
+            return false
+        }
         guard result.stored else {
             if visa { visaUnacknowledgedRevision = revision }
             return false
@@ -2372,6 +2468,10 @@ struct PortalWebSheet: View {
         }
         importedCount = max(importedCount, recognized)
         if flushBuffer { return result.allStored }
+        if visa && visaChoiceSuperseded {
+            visaUnacknowledgedRevision = revision
+            return false
+        }
         holdsToCheck = 0
         // The ordinary preview intentionally ignores a capture with no posted
         // rows. A verified empty history has its own exact Core hold result.
@@ -2381,7 +2481,7 @@ struct PortalWebSheet: View {
             await model.portalOpenHolds(connection, bodies: bodies)
         }
         guard !Task.isCancelled,
-              !visa || visaVaultPin.map({ model.isCurrent($0) }) == true else { return false }
+              !visa || visaPinCurrent else { return false }
         let automaticVisa = visa && !fromButton
         let prepared = result.completion != nil
         let lateBookings = visa && Self.visaNeedsFollowUp(fromButton: fromButton,
@@ -2413,7 +2513,7 @@ struct PortalWebSheet: View {
             // before finalising, with no suspension between commit and close.
             let finalPager = prepared ? await browser.pager(clickMore: false) : PortalBrowser.Pager()
             guard !Task.isCancelled,
-                  !visa || visaVaultPin.map({ model.isCurrent($0) }) == true else { return false }
+                  !visa || visaPinCurrent else { return false }
             let interactionActive = prepared && finalPager.interaction.active
             let needsFollowUp = visa && (Self.visaNeedsFollowUp(fromButton: fromButton,
                 prepared: prepared, bookingRevision: bookingRevision, latest: browser.visaBookingRevision,
@@ -2468,7 +2568,7 @@ struct PortalWebSheet: View {
         loadingStatements = true
         defer { loadingStatements = false }
         let r = await model.importPortalStatementPDFs(connection, browser: browser, all: all)
-        guard connection.connector != .amazonVisa || visaVaultPin.map({ model.isCurrent($0) }) == true else { return }
+        guard connection.connector != .amazonVisa || visaPinCurrent else { return }
         var notes: [String] = []
         if r.added > 0 { notes.append(String(localized: "\(r.added) neue Kontoauszüge")) }
         if r.failed > 0 { notes.append(String(localized: "\(r.failed) Kontoauszüge konnten nicht geladen werden – beim nächsten Abruf erneut versuchen.")) }
@@ -2656,9 +2756,17 @@ struct PortalWebSheet: View {
         let shape = await browser.domShapeJSON()
         let paths = (try? JSONSerialization.data(withJSONObject: browser.seenPaths)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
         let dump = "{\n\"core\": \(core),\n\"json_paths\": \(paths),\n\"dom_shape\": \(shape),\n\"on_login_page\": \(browser.onLoginPage)\n}"
+        // The user's own temporary folder, readable by the owner only: the shape of a
+        // banking portal is nothing for other accounts on this Mac.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("girocrab-portal-schema.json")
         do {
-            try dump.write(toFile: "/tmp/girocrab-portal-schema.json", atomically: true, encoding: .utf8)
-            model.toast = String(localized: "Struktur gespeichert: /tmp/girocrab-portal-schema.json (\(browser.bodies.count) Antworten, ohne Werte)")
+            try Data(dump.utf8).write(to: file, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            model.toast = String(localized: "Struktur gespeichert: \(file.path) (\(browser.bodies.count) Antworten, ohne Werte)")
+            #if os(macOS)
+            // The toast is brief and hidden in privacy mode; nobody finds this folder by hand.
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+            #endif
         } catch {
             model.errorMessage = describe(error)
         }

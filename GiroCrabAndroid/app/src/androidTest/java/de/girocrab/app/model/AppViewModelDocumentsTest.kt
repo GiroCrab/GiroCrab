@@ -75,6 +75,11 @@ class AppViewModelDocumentsTest {
 
         override val accountCount: Int get() = 0
         override val accountNames: List<String> get() = emptyList()
+        override fun listVaults(): List<de.girocrab.app.security.ManagedVault> = emptyList()
+        override fun createVault(name: String): de.girocrab.app.security.ManagedVault =
+            throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
+        override fun deleteVault(id: String): Unit =
+            throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
         override fun writeBackup(destPath: String, password: String) = Unit
         override fun restoreBackup(backupPath: String, password: String) = Unit
         override fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long) = 0L
@@ -266,6 +271,8 @@ class AppViewModelDocumentsTest {
         assertEquals(4, state.unseenDocuments)
         assertEquals(listOf(7L, 8L), state.documentAccountIds)
         assertEquals(listOf(7L), state.documentConnectionAccountIds)
+        assertEquals(3L, state.documentConnectionAccountIdsFor)
+        assertTrue("der erfolgreiche Lauf hat eine Generation", state.documentsLoadedGen > 0)
         assertNull(state.documentsError)
         assertEquals(false, state.documentsLoading)
     }
@@ -353,6 +360,31 @@ class AppViewModelDocumentsTest {
         assertEquals("das Abzeichen bleibt beim fehlgeschlagenen Reload erhalten", 3, vm.state.value.unseenDocuments)
         assertNotNull(vm.state.value.documentsError)
         assertEquals(false, vm.state.value.documentsLoading)
+    }
+
+    @Test
+    fun aFailedLoadDoesNotAdvanceTheSuccessfulConnectionProof() {
+        val vm = AppViewModel()
+        val vault = RecordingVault(
+            docs = listOf(doc(1, "Beleg")),
+            accountIds = listOf(7L),
+            connectionIds = listOf(7L),
+        )
+        vm.adoptOwnVault(VaultSnapshot(), vault)
+        vm.loadDocuments(DocumentFilter(connectionId = 3L))
+        await(vm.documentsLoad)
+        val loaded = vm.state.value
+
+        vault.failure = IllegalStateException("Kern nicht erreichbar")
+        vm.loadDocuments(DocumentFilter(connectionId = 4L))
+        await(vm.documentsLoad)
+        val failed = vm.state.value
+
+        assertEquals("der Nachweis bleibt bei der letzten erfolgreichen Verbindung", 3L, failed.documentConnectionAccountIdsFor)
+        assertEquals(loaded.documentsLoadedGen, failed.documentsLoadedGen)
+        assertEquals(listOf(7L), failed.documentConnectionAccountIds)
+        assertNotNull("der Fehler wird sichtbar gemeldet", failed.documentsError)
+        assertEquals(false, failed.documentsLoading)
     }
 
     @Test

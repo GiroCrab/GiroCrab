@@ -1,8 +1,8 @@
 //! Scalable Capital – the GraphQL API behind the official open-source CLI
 //! (<https://github.com/ScalableCapital/scalable-cli>). Read-only.
 //!
-//! Some GraphQL query texts below come from that project (Apache-2.0, v1.3.0) and are
-//! adapted here; see THIRD_PARTY_NOTICES.md.
+//! Some GraphQL query texts below come from that project (Apache-2.0, v1.3.0; Wealth:
+//! v1.4.0) and are adapted here; see THIRD_PARTY_NOTICES.md.
 //!
 //!  1. POST {issuer}/oauth/device/code  (DPoP)           -> user_code + URL
 //!     the user signs in in the browser; we poll
@@ -10,7 +10,7 @@
 //!  3. optional 2FA-on-login (approve in the Scalable app) via GraphQL
 //!  4. GraphQL: ResolveBrokerIds, BrokerOverview, BrokerLimits, BrokerHoldings,
 //!     BrokerTransactions, DiscoverOvernightAccounts, OvernightSummary,
-//!     OvernightTransactions, ListFixedTermAccounts
+//!     OvernightTransactions, ListFixedTermAccounts, WealthPortfolios, WealthOverview
 //!
 //! Sessions last at most 7 days (24 h idle); afterwards the browser login is
 //! requested again. The refresh token and the DPoP key live in the connector
@@ -1597,6 +1597,88 @@ fn retry_holdings_without_day_change(e: &CoreError) -> bool {
     }
 }
 
+/// Whether a Wealth portfolio is fetched: like the CLI no junior or joint ones, and a closed one
+/// only while it is `stored`, so its last value does not stay in the totals.
+fn wants_wealth(portfolio: &Value, stored: bool) -> bool {
+    let summary = &portfolio["portfolioSummary"];
+    let closed = summary["cancelled"] == true && summary["invested"] == false;
+    portfolio["configuration"] == "SINGLE" && (stored || !closed)
+}
+
+/// Takes one `WealthOverview` answer. A failed one is kept in `result` and its portfolio is still
+/// listed. Returns whether to ask for the next portfolio: not after an error that every further
+/// query would run into as well (rate limit, session, connection).
+fn take_wealth(
+    out: &mut FetchResult,
+    id: &str,
+    portfolio: &Value,
+    overview: CoreResult<Value>,
+    result: &mut CoreResult<()>,
+) -> bool {
+    let (overview, go_on) = match overview {
+        Ok(o) => (o, true),
+        Err(e) => {
+            // 401: refused again although the token was just refreshed
+            let stop = is_rate_limited(&e)
+                || matches!(&e, CoreError::Bank { code, .. } if code == "401")
+                || matches!(
+                    e,
+                    CoreError::Authentication { .. } | CoreError::Network { .. }
+                );
+            *result = Err(e);
+            (Value::Null, !stop)
+        }
+    };
+    push_wealth(out, id, portfolio, &overview);
+    go_on
+}
+
+/// What the depot log says about a failed query. The answers to Wealth queries can name a
+/// portfolio, its ID or an amount, so only the error codes are logged for them.
+fn loggable_error(op: &str, codes: &str, text: &str) -> String {
+    if op.starts_with("Wealth") {
+        format!("details omitted [{codes}]")
+    } else {
+        text.to_string()
+    }
+}
+
+/// A Wealth portfolio as a depot; the API reports its value, but no positions or bookings.
+/// Without a valuation it is still listed: the stored balance stays, and another depot is not
+/// taken for the only one when an imported account is adopted.
+pub(crate) fn push_wealth(out: &mut FetchResult, id: &str, portfolio: &Value, overview: &Value) {
+    let valuation = &overview["portfolioOverview"]["realTimeValuation"]["valuation"];
+    let balance = json_number_to_cents_rounded(valuation).ok();
+    let external_ref = format!("sc:wealth:{id}");
+    match balance {
+        Some(_) => out.balances_reported.push(external_ref.clone()),
+        None => out.balances_unknown.push(external_ref.clone()),
+    }
+    // worth 0 means nothing is held: the empty inventory confirms the 0 for the value history
+    if balance == Some(0) {
+        out.holdings_fetched.push(external_ref.clone());
+    }
+    let mut name = str_of(&portfolio["personalizations"]["name"]);
+    if name.is_empty() {
+        name = str_of(&portfolio["portfolioSummary"]["name"]);
+    }
+    out.accounts.push(RemoteAccount {
+        external_ref,
+        name: if name.is_empty() {
+            "Wealth".into()
+        } else {
+            name
+        },
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::Brokerage,
+        balance_cents: balance.unwrap_or(0),
+        balance_date: super::today(),
+    });
+}
+
 // ------------------------------------------------------------------ GraphQL documents
 
 const Q_RESOLVE_IDS: &str =
@@ -1701,6 +1783,17 @@ const Q_FIXED_TERM: &str = r#"query ListFixedTermAccounts($accountId: ID!) {
     endDate { time }
     personalizations { name }
   } } }"#;
+
+const Q_WEALTH_PORTFOLIOS: &str = r#"query WealthPortfolios($accountId: ID!) {
+  account(id: $accountId) { wealthPortfolios {
+    id configuration
+    personalizations { name }
+    portfolioSummary { name cancelled invested }
+  } } }"#;
+
+const Q_WEALTH_OVERVIEW: &str = r#"query WealthOverview($portfolioId: ID!) {
+  portfolioOverview(id: $portfolioId) { realTimeValuation { valuation } }
+}"#;
 
 const Q_2FA_STATE: &str = r#"query Is2faOnLoginEnabled($input: Is2faOnLoginEnabledInput!) { is2faOnLoginEnabled(input: $input) { enabled hasApprovedSession } }"#;
 const M_2FA_START: &str = r#"mutation Start2faOnLogin($input: Start2faOnLoginInput!) { start2faOnLogin(input: $input) { mfaSessionId } }"#;
@@ -1847,7 +1940,16 @@ impl ScalableConnector {
                         .filter(|m| !m.is_empty())
                         .collect::<Vec<_>>()
                         .join("; ");
-                    log(&format!("{op}: graphql errors: {msg}"));
+                    let codes = errs
+                        .iter()
+                        .map(|e| str_of(&e["extensions"]["code"]))
+                        .filter(|c| !c.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    log(&format!(
+                        "{op}: graphql errors: {}",
+                        loggable_error(op, &codes, &msg)
+                    ));
                     if is_graphql_rate_limited(errs) {
                         return Err(rate_limit_error());
                     }
@@ -1885,7 +1987,7 @@ impl ScalableConnector {
             }
             log(&format!(
                 "{op}: HTTP {status}: {}",
-                body.chars().take(160).collect::<String>()
+                loggable_error(op, "", &body.chars().take(160).collect::<String>())
             ));
             return Err(CoreError::Bank {
                 code: status.to_string(),
@@ -2681,6 +2783,65 @@ impl ScalableConnector {
         }
         Ok(())
     }
+
+    async fn fetch_wealth(
+        &mut self,
+        ctx: &ConnectContext,
+        account_id: &str,
+        out: &mut FetchResult,
+    ) -> CoreResult<()> {
+        // a sync of one other account stores nothing of Wealth
+        let other_account = ctx
+            .only_account
+            .as_deref()
+            .is_some_and(|r| !r.starts_with("sc:wealth:"));
+        if ctx.cancelled.is_set() || other_account {
+            log("wealth: not requested");
+            return Ok(());
+        }
+        let v = self
+            .graphql(
+                "WealthPortfolios",
+                Q_WEALTH_PORTFOLIOS,
+                json!({"accountId": account_id}),
+            )
+            .await
+            .inspect_err(|_| out.depots_incomplete = true)?;
+        let portfolios = v["account"]["wealthPortfolios"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        log(&format!("wealth: {} portfolio(s)", portfolios.len()));
+        let mut result = Ok(());
+        for portfolio in portfolios {
+            if ctx.cancelled.is_set() {
+                log("fetch cancelled before Wealth portfolio");
+                break;
+            }
+            let id = str_of(&portfolio["id"]);
+            // every active stored account has an entry there
+            let stored = ctx
+                .since_by_account
+                .contains_key(&format!("sc:wealth:{id}"));
+            if id.is_empty() || !wants_wealth(&portfolio, stored) {
+                log("wealth: skipping a portfolio");
+                continue;
+            }
+            let overview = self
+                .graphql(
+                    "WealthOverview",
+                    Q_WEALTH_OVERVIEW,
+                    json!({"portfolioId": id}),
+                )
+                .await;
+            // the caller reports the error
+            if !take_wealth(out, &id, &portfolio, overview, &mut result) {
+                log("wealth: stopping after an error that affects every query");
+                break;
+            }
+        }
+        result
+    }
 }
 
 #[async_trait]
@@ -2789,6 +2950,16 @@ impl BankConnector for ScalableConnector {
             {
                 broker_inputs.push(input);
             }
+        }
+        // Wealth erst nach den Broker-Basisdaten: Ein Ratenlimit bricht dort den ganzen Abruf
+        // ab, bei Wealth und den Details nicht.
+        if self.fetch_wealth(ctx, &account_id, &mut out).await.is_err() {
+            // without the error text, see `loggable_error`
+            log("wealth fetch incomplete");
+            out.warnings.push(
+                tr("Scalable Capital: Wealth konnte nicht vollständig abgerufen werden – der bisherige Stand bleibt erhalten.")
+                    .into(),
+            );
         }
         let mut detail_budget = DETAIL_BATCH;
         let mut detail_run = DetailRun::default();
@@ -3070,6 +3241,173 @@ mod tests {
         assert_eq!(h[0].current_price_cents, 125_46);
         assert_eq!(h[0].purchase_price_cents, 98_12);
         assert_eq!(h[0].value_cents, 412_39);
+    }
+
+    #[test]
+    fn maps_wealth_portfolios_as_depots() {
+        let portfolio = |own: &str, strategy: &str| json!({"personalizations": {"name": own}, "portfolioSummary": {"name": strategy}});
+        let overview =
+            |v: Value| json!({"portfolioOverview": {"realTimeValuation": {"valuation": v}}});
+        let mut out = FetchResult::default();
+        for (id, portfolio, overview) in [
+            (
+                "w1",
+                portfolio("Mein Ziel", "Strategie"),
+                overview(json!("1234.565")),
+            ),
+            // strategy name, then a generic one; a reported 0 counts
+            ("w2", portfolio("", "Strategie"), overview(json!(0))),
+            ("w3", json!({}), overview(json!(5))),
+            // no valuation, failed query: listed, the stored balance stays
+            ("w4", portfolio("", "Leer"), overview(Value::Null)),
+            ("w5", portfolio("", "Fehler"), Value::Null),
+        ] {
+            push_wealth(&mut out, id, &portfolio, &overview);
+        }
+        let got: Vec<_> = out
+            .accounts
+            .iter()
+            .map(|a| (a.external_ref.as_str(), a.name.as_str(), a.balance_cents))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("sc:wealth:w1", "Mein Ziel", 1234_57),
+                ("sc:wealth:w2", "Strategie", 0),
+                ("sc:wealth:w3", "Wealth", 5_00),
+                ("sc:wealth:w4", "Leer", 0),
+                ("sc:wealth:w5", "Fehler", 0),
+            ]
+        );
+        assert_eq!(
+            out.balances_reported,
+            ["sc:wealth:w1", "sc:wealth:w2", "sc:wealth:w3"]
+        );
+        assert_eq!(out.balances_unknown, ["sc:wealth:w4", "sc:wealth:w5"]);
+        assert_eq!(out.holdings_fetched, ["sc:wealth:w2"]);
+    }
+
+    #[test]
+    fn wealth_stops_only_after_errors_that_affect_every_query() {
+        let bank = |code: &str| CoreError::Bank {
+            code: code.into(),
+            message: "x".into(),
+        };
+        let message = || "x".to_string();
+        // (error of the first of two portfolios, listed portfolios)
+        for (error, listed) in [
+            (rate_limit_error(), 1),
+            (CoreError::Authentication { message: message() }, 1),
+            (CoreError::Network { message: message() }, 1),
+            (bank("401"), 1),
+            (bank("500"), 2),
+            (bank(""), 2),
+            (CoreError::Protocol { message: message() }, 2),
+        ] {
+            let case = format!("{error:?}");
+            let value =
+                json!({"portfolioOverview": {"realTimeValuation": {"valuation": "100.00"}}});
+            let (mut out, mut result) = (FetchResult::default(), Ok(()));
+            for (id, overview) in [("w1", Err(error)), ("w2", Ok(value))] {
+                if !take_wealth(&mut out, id, &json!({}), overview, &mut result) {
+                    break;
+                }
+            }
+            // the failed one is listed either way and the error reaches the caller
+            assert_eq!(out.accounts.len(), listed, "{case}");
+            assert_eq!(out.balances_unknown, ["sc:wealth:w1"], "{case}");
+            assert_eq!(out.balances_reported.len(), listed - 1, "{case}");
+            assert!(result.is_err(), "{case}");
+        }
+    }
+
+    /// Without a session every query fails before it is sent.
+    #[tokio::test]
+    async fn wealth_is_requested_only_when_needed_and_a_failed_list_is_marked() {
+        // (only this account, cancelled, requested)
+        for (only, cancelled, requested) in [
+            (None, false, true),
+            (Some("sc:wealth:w1"), false, true),
+            (Some("sc:depot:p1"), false, false),
+            (None, true, false),
+        ] {
+            let ctx = ConnectContext {
+                only_account: only.map(Into::into),
+                ..Default::default()
+            };
+            if cancelled {
+                ctx.cancelled.set();
+            }
+            let mut out = FetchResult::default();
+            let result = ScalableConnector::new()
+                .fetch_wealth(&ctx, "a1", &mut out)
+                .await;
+            assert_eq!(result.is_err(), requested, "{only:?} {cancelled}");
+            assert_eq!(out.depots_incomplete, requested, "{only:?} {cancelled}");
+        }
+    }
+
+    #[test]
+    fn wealth_error_texts_stay_out_of_the_depot_log() {
+        let text = "portfolio 'Mein Ziel' (w-123): 1234.56";
+        for op in ["WealthPortfolios", "WealthOverview"] {
+            assert_eq!(
+                loggable_error(op, "NOT_FOUND", text),
+                "details omitted [NOT_FOUND]"
+            );
+        }
+        assert_eq!(loggable_error("BrokerHoldings", "", text), text);
+    }
+
+    #[test]
+    fn wealth_value_survives_a_failed_query_and_drops_to_a_reported_zero() {
+        let dir = crate::test_support::TempDir::new("scalable-wealth");
+        let path = dir.join("v.db").to_string_lossy().to_string();
+        let v = crate::vault::Vault::open(path, vec![3u8; 32]).unwrap();
+        let kind = crate::models::ConnectorKind::ScalableCapital;
+        let login = v
+            .add_bank_connection(kind, String::new(), "user@example.org".into())
+            .unwrap();
+        let day = |ago| crate::dates::iso(crate::dates::today() - crate::dates::days(ago));
+        // (days ago, reported value, stored balance)
+        for (ago, value, expected) in [
+            (2, json!("100.00"), 100_00),
+            (1, Value::Null, 100_00),
+            (0, json!(0), 0),
+        ] {
+            let mut fetch = FetchResult::default();
+            let overview =
+                json!({"portfolioOverview": {"realTimeValuation": {"valuation": value}}});
+            push_wealth(&mut fetch, "w1", &json!({}), &overview);
+            fetch.accounts[0].balance_date = day(ago);
+            super::super::store_fetch(&v, kind, login, fetch).unwrap();
+            let accounts = v.list_accounts().unwrap();
+            let account = accounts.iter().find(|a| a.name == "Wealth").unwrap();
+            assert_eq!(account.kind, AccountKind::Brokerage);
+            assert_eq!(account.balance_cents, expected, "{ago} days ago");
+            let history = v.depot_value_history(vec![account.id], 3).unwrap();
+            assert_eq!(history.last().unwrap().value_cents, expected);
+        }
+    }
+
+    #[test]
+    fn closed_wealth_portfolios_are_fetched_only_while_stored() {
+        let portfolio = |configuration: &str, cancelled: bool, invested: bool| json!({"configuration": configuration, "portfolioSummary": {"cancelled": cancelled, "invested": invested}});
+        // (portfolio, fetched when new, fetched when stored)
+        for (p, new, stored) in [
+            (portfolio("SINGLE", false, true), true, true),
+            // not funded yet; cancelled, but still invested
+            (portfolio("SINGLE", false, false), true, true),
+            (portfolio("SINGLE", true, true), true, true),
+            (portfolio("SINGLE", true, false), false, true),
+            (portfolio("JOINT", false, true), false, false),
+        ] {
+            assert_eq!(
+                (wants_wealth(&p, false), wants_wealth(&p, true)),
+                (new, stored),
+                "{p}"
+            );
+        }
     }
 
     #[test]

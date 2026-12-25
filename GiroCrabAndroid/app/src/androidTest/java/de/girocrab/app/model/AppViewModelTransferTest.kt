@@ -686,6 +686,10 @@ class AppViewModelTransferTest {
             return VaultSnapshot()
         }
 
+        // 4.8b: Händler-Domain und Logo sind nicht Teil der Transfertests.
+        override fun setMerchantDomain(merchantKey: String, domain: String?): String? = null
+        override suspend fun fetchLogo(domain: String): ByteArray? = null
+
         // Splits haben ihren eigenen Test (`AppViewModelWriteTest`).
         override fun setTransactionSplits(
             bookingId: Long,
@@ -760,6 +764,11 @@ class AppViewModelTransferTest {
             return recipients
         }
         override fun seedDemoData(): Int = unused("seedDemoData")
+        override fun markBookingRecurring(
+            bookingId: Long,
+            interval: RecurrenceInterval,
+            customDates: List<String>,
+        ) = unused("markBookingRecurring")
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = unused("setTransactionCategory")
         override fun updateTransactionNote(bookingId: Long, note: String) = unused("updateTransactionNote")
         override fun setTransactionChecked(bookingId: Long, checked: Boolean) = unused("setTransactionChecked")

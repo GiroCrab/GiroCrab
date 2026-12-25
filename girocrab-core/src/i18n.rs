@@ -248,6 +248,25 @@ fn default_name_en(de: &str) -> Option<&'static str> {
 /// English text for a German source string; `None` = no translation.
 fn english(de: &str) -> Option<&'static str> {
     Some(match de {
+        "Tresor-Abgleich: {0} nicht abgeschlossen ({1})" => "Vault sync: {0} not completed ({1})",
+        "Öffnen des Ordners" => "opening the folder",
+        "Lesen eines anderen Geräts" => "reading another device",
+        "Übernehmen eines anderen Geräts" => "merging another device",
+        "Schreiben des eigenen Stands" => "writing this device's snapshot",
+        "Schlüssel passt nicht" => "key does not match",
+        "Tresor-Schema {0} ist neuer als das der App, {1}" => {
+            "vault schema {0} is newer than the app's, {1}"
+        }
+        "Datenbankfehler" => "database error",
+        "Zugriff verweigert" => "access denied",
+        "nicht gefunden oder nicht erreichbar" => "not found or not reachable",
+        "Dateifehler, Code {0}" => "file error, code {0}",
+        "Dateifehler" => "file error",
+        "unterbrochen" => "interrupted",
+        "Ursache unbekannt" => "cause unknown",
+        "Das App-Protokoll konnte nicht gelöscht werden: {0}" => {
+            "The app log could not be deleted: {0}"
+        }
         "Die Datei ist zu groß (mehr als 5 MB)." => "The file is too large (more than 5 MB).",
         "Die Datei ist leer." => "The file is empty.",
         "Die erste Zeile braucht Spalten für Datum und Kurs (z. B. „Datum;Kurs;Währung“ oder „Date,Close“)." => {
@@ -266,6 +285,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Kurs fehlt oder ist nicht lesbar" => "Price missing or unreadable",
         "Kurs muss größer als 0 sein" => "Price must be greater than 0",
+        "Die gespeicherten Kurse sind inzwischen andere. Es wurde nichts gelöscht oder übernommen. Bitte prüfen Sie die neuen Angaben." => {
+            "The stored prices are different ones by now. Nothing was deleted or imported. Please check the new details."
+        }
         "Die Währung fehlt. Es wurde nichts importiert." => {
             "The currency is missing. Nothing was imported."
         }
@@ -417,6 +439,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Diese Vormerkung darf nicht verworfen werden." => {
             "This pending charge cannot be discarded."
         }
+        "Die Vormerkung kann dieser Buchung nicht mehr zugeordnet werden." => {
+            "This pending transaction can no longer be matched to the posting."
+        }
         "Ungültiger Betrag." => "Invalid amount.",
         "Ungültiger Bankkontostand." => "Invalid bank balance.",
         "Antwort zu groß." => "Response is too large.",
@@ -489,6 +514,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Die Bank lieferte die Terminüberweisungen nicht vollständig (zu viele Seiten)." => {
             "The bank did not return the scheduled transfers completely (too many pages)."
+        }
+        "Die Bank lieferte die Terminüberweisungen nicht vollständig." => {
+            "The bank did not return the scheduled transfers completely."
         }
         "{0}: Terminüberweisungen – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Terminüberweisungen bleiben unverändert." => {
             "{0}: scheduled transfers – The bank did not allow this request ({1}). The stored scheduled transfers stay as they are."
@@ -1527,6 +1555,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Scalable Capital: Anmeldung vorübergehend abgelehnt – offene Details werden später nachgeladen." => {
             "Scalable Capital: sign-in temporarily rejected – remaining details will be fetched later."
+        }
+        "Scalable Capital: Wealth konnte nicht vollständig abgerufen werden – der bisherige Stand bleibt erhalten." => {
+            "Scalable Capital: Wealth could not be fetched completely – the previous values are kept."
         }
         "Scalable Capital: {0} Transaktionsdetail(s) konnten nicht geladen werden – offene Details werden in späteren Abrufen erneut versucht." => {
             "Scalable Capital: {0} transaction detail(s) could not be loaded – remaining details will be retried on later syncs."
@@ -2933,6 +2964,15 @@ fn english(de: &str) -> Option<&'static str> {
         "Bestellung" => "Order",
         "Erstattung" => "Refund",
         "Zahlung" => "Payment",
+        "PayPal-Gebühr" => "PayPal fee",
+        "Währungsumrechnung" => "Currency conversion",
+        "Übertrag vom Bankkonto" => "Transfer from bank account",
+        "Auszahlung an Hyperwallet" => "Payout to Hyperwallet",
+        "Übertrag auf das Bankkonto" => "Transfer to bank account",
+        "Kartenvorgang" => "Card transaction",
+        "Erstattung oder Rückbuchung" => "Refund or chargeback",
+        "Korrektur" => "Adjustment",
+        "Einbehalt oder Freigabe" => "Hold or release",
         "Überweisung" => "Transfer",
         "Buchung" => "Transaction",
         "Ordner nicht gefunden: {0}" => "Folder not found: {0}",

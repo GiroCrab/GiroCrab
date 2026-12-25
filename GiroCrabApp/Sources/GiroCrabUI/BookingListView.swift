@@ -2302,7 +2302,7 @@ private struct BookingTagPills: View {
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
                             .fill(onSelection ? palette.tagFill : Self.pillFill))
-                        .help(redaction.contains(.personal) ? "" : t.name)
+                        .help(redaction.contains(.tagNames) ? "" : t.name)
                 }
                 if tags.count > 2 {
                     TagOverflowBadge(tags: tags)
@@ -2310,7 +2310,7 @@ private struct BookingTagPills: View {
             }
             .foregroundStyle(onSelection ? palette.primary : Theme.secondary)
             .fixedSize()
-            .sensitive()
+            .sensitive(.tagNames)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Text("Tags: \(tags.map(\.name).joined(separator: ", "))"))
         }

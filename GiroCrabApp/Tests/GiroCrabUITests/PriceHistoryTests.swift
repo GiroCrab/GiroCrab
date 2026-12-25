@@ -30,7 +30,7 @@ final class PriceHistoryTests: XCTestCase {
         let held = DepotPosition.make(data.assets)
         XCTAssertFalse(held.isEmpty)
         for p in held {
-            XCTAssertEqual(data.priceHistory(p)?.key, p.holding.isin, "history of \(p.holding.isin)")
+            XCTAssertEqual(PriceHistoryRequest(position: p)?.key, p.holding.isin, "history of \(p.holding.isin)")
         }
         // the sold ETF and the demo's imported USD series of a security no longer held
         XCTAssertEqual(Set(data.soldPositions.map(\.position)), ["IE00BKM4GZ66", "IE00B0M62Q58"])
@@ -39,7 +39,7 @@ final class PriceHistoryTests: XCTestCase {
 
     func testTheDemoShowsPricesOfTheBankAndMarksItsTrades() async throws {
         let data = try await depotData("Welt-Depot ETF")
-        let key = try XCTUnwrap(DepotPosition.make(data.assets).lazy.compactMap { data.priceHistory($0) }.first).key
+        let key = try XCTUnwrap(DepotPosition.make(data.assets).lazy.compactMap { PriceHistoryRequest(position: $0) }.first).key
         let loaded = try await model.vaultOffMain {
             PriceSeries(prices: try $0.securityPriceSeries(key: key), trades: try $0.securityTradeMarks(key: key))
         }
@@ -55,8 +55,9 @@ final class PriceHistoryTests: XCTestCase {
             ValuePosition(position: key, name: key, currency: "EUR", firstDate: "2026-01-02", lastDate: "2026-01-02", lastValueCents: 1, held: true)
         }
         XCTAssertNil(PriceHistoryRequest(position: position("cash")))
-        XCTAssertEqual(PriceHistoryRequest(position: position("name:foo"))?.hasTrades, false, "no ISIN, no trades")
-        XCTAssertEqual(PriceHistoryRequest(position: position("IE00B4L5Y983"))?.hasTrades, true)
+        XCTAssertEqual(PriceHistoryRequest(position: position("name:foo"))?.key, "name:foo")
+        XCTAssertNil(PriceHistoryRequest(position: position("name:foo"))?.isin, "no ISIN, no trades and no import")
+        XCTAssertEqual(PriceHistoryRequest(position: position("IE00B4L5Y983"))?.isin, "IE00B4L5Y983")
     }
 
     func testATinyPriceIsNotShownAsZero() {

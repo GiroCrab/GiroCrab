@@ -179,6 +179,7 @@ test("archived accounts are grouped under Archiviert, masked with Sensitive, and
         when: true,
         labels: false,
         amounts: false,
+        tagName: false,
         parent: { paintedWidth: 80 },
         AppModel: { effectiveRedaction, redactPersonal: 1, redactAmounts: 2, redactLabels: 4 },
     }));

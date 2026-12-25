@@ -32,6 +32,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.Account
 import de.girocrab.app.model.AccountEditDraft
+import de.girocrab.app.model.AccountEditField
 import de.girocrab.app.model.AccountKind
 import java.util.Locale
 
@@ -56,6 +58,18 @@ private val ACCOUNT_COLORS = listOf(
     "#2563EB", "#D97706", "#059669", "#DC2626", "#C026D3", "#65A30D",
     "#DB2777", "#7C3AED", "#0891B2", "#EA580C", "#4F46E5", "#0D9488",
 )
+
+private val editedFieldsSaver = listSaver<Set<AccountEditField>, String>(
+    save = { it.map(AccountEditField::name) },
+    restore = { names ->
+        names.mapNotNull { runCatching { AccountEditField.valueOf(it) }.getOrNull() }.toSet()
+    },
+)
+
+/** Fehlertext im Konto-Editor; im Privatsphäre-Modus ohne Kernmeldung, die Kontodaten enthalten kann. */
+internal fun formatAccountEditError(message: String, privacyMode: Boolean): String =
+    if (privacyMode) "Aktion nicht möglich. Details sind im Privatsphäre-Modus ausgeblendet."
+    else message
 
 private fun argb(hex: String): Long = 0xFF000000L or hex.removePrefix("#").toLongOrNull(16)!!
 
@@ -70,14 +84,16 @@ internal fun centsInput(cents: Long): String =
 
 /**
  * 4.2 Konten pflegen: Stammdaten eines Kontos, gespiegelt an iOS `SidebarView`/`AccountSettingsView`.
- * Der eigene Tresor schreibt über den Kern, die Demo ändert lokal. Fehler erscheinen im
- * bestehenden Snackbar der Activity, nicht still im Sheet.
+ * Der eigene Tresor schreibt über den Kern, die Demo ändert lokal. Abgelehnte Schreibvorgänge
+ * erscheinen als Fehlertext im Sheet statt hinter dem Modal im Snackbar der Activity zu verschwinden.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountEditSheet(
     account: Account,
     privacyMode: Boolean = false,
+    error: String? = null,
+    onClearError: () -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (AccountEditDraft) -> Unit,
     onCorrect: (Long) -> Unit,
@@ -98,6 +114,15 @@ fun AccountEditSheet(
     }
     var correctionTarget by remember(account.id) { mutableStateOf("") }
     var confirmCorrection by remember(account.id) { mutableStateOf(false) }
+    // Dirty-Felder überleben Rotation und Prozess-Tod: ein nicht angefasster Entwurf darf einen
+    // während des offenen Sheets nachgeladenen Kernwert (z. B. Inhaber aus dem Bank-Sync) nicht
+    // überschreiben (#3670 review).
+    var editedFields by rememberSaveable(account.id, stateSaver = editedFieldsSaver) {
+        mutableStateOf(emptySet<AccountEditField>())
+    }
+    fun markEdited(field: AccountEditField) {
+        editedFields = editedFields + field
+    }
     val showOpening = account.balanceDerived && !account.archived
     // Der Kern prüft selbst; wir blenden den Knopf nur dort ein, wo er nicht sicher scheitert.
     val canCorrect = account.connectionId == null && !account.archived &&
@@ -118,12 +143,32 @@ fun AccountEditSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            // Der Snackbar der Activity liegt hinter diesem Sheet; ein abgelehnter Write oder eine
+            // gescheiterte Saldokorrektur bleibt hier sichtbar, ohne das Sheet zu schließen (#3670 review).
+            error?.let { message ->
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(MaterialTheme.shapes.medium)
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        formatAccountEditError(message, privacyMode),
+                        Modifier.weight(1f),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton(onClick = onClearError) { Text("OK") }
+                }
+            }
             // Im Datenschutzmodus stehen nur Punkte da: kein Lesen, kein Kopieren, kein Editieren.
             // Der echte Entwurf bleibt im State, damit ein unveränderter Speichern nichts schreibt.
             val hiddenHint: @Composable () -> Unit = { Text("Zum Bearbeiten den Datenschutzmodus ausschalten.") }
             OutlinedTextField(
                 value = if (privacyMode) "••••••" else name,
-                onValueChange = { if (!privacyMode) name = it },
+                onValueChange = { if (!privacyMode) { name = it; markEdited(AccountEditField.Name) } },
                 label = { Text("Name") },
                 singleLine = true,
                 readOnly = privacyMode,
@@ -133,7 +178,7 @@ fun AccountEditSheet(
             )
             OutlinedTextField(
                 value = if (privacyMode) "••••••" else owner,
-                onValueChange = { if (!privacyMode) owner = it },
+                onValueChange = { if (!privacyMode) { owner = it; markEdited(AccountEditField.Owner) } },
                 label = { Text("Kontoinhaber") },
                 singleLine = true,
                 readOnly = privacyMode,
@@ -143,7 +188,7 @@ fun AccountEditSheet(
             )
             OutlinedTextField(
                 value = iban,
-                onValueChange = { iban = it },
+                onValueChange = { iban = it; markEdited(AccountEditField.Iban) },
                 label = { Text("IBAN") },
                 singleLine = true,
                 readOnly = !account.ibanEditable,
@@ -153,11 +198,14 @@ fun AccountEditSheet(
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("In Gesamtsummen einbeziehen", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                Switch(checked = includeInTotal, onCheckedChange = { includeInTotal = it })
+                Switch(
+                    checked = includeInTotal,
+                    onCheckedChange = { includeInTotal = it; markEdited(AccountEditField.IncludeInTotal) },
+                )
             }
             OutlinedTextField(
                 value = note,
-                onValueChange = { note = it },
+                onValueChange = { note = it; markEdited(AccountEditField.Note) },
                 label = { Text("Notiz") },
                 supportingText = { Text("Erscheint unter dem Kontonamen.") },
                 maxLines = 3,
@@ -166,7 +214,7 @@ fun AccountEditSheet(
             if (showOpening) {
                 OutlinedTextField(
                     value = if (privacyMode) "••••••" else opening,
-                    onValueChange = { if (!privacyMode) opening = it },
+                    onValueChange = { if (!privacyMode) { opening = it; markEdited(AccountEditField.OpeningBalance) } },
                     label = { Text("Startsaldo") },
                     supportingText = {
                         Text(
@@ -222,7 +270,10 @@ fun AccountEditSheet(
                                 .size(30.dp)
                                 .clip(CircleShape)
                                 .background(Color(value))
-                                .selectable(selected = color == value, onClick = { color = value })
+                                .selectable(
+                                    selected = color == value,
+                                    onClick = { color = value; markEdited(AccountEditField.Color) },
+                                )
                                 .semantics(mergeDescendants = true) {
                                     contentDescription = "Farbe $hex"
                                     stateDescription = if (color == value) "ausgewählt" else "nicht ausgewählt"
@@ -237,7 +288,7 @@ fun AccountEditSheet(
                 }
             }
             TextButton(
-                onClick = { color = null },
+                onClick = { color = null; markEdited(AccountEditField.Color) },
                 contentPadding = PaddingValues(
                     horizontal = 0.dp,
                     vertical = ButtonDefaults.TextButtonContentPadding.calculateTopPadding(),
@@ -257,7 +308,7 @@ fun AccountEditSheet(
                     AccountKind.values().forEach { option ->
                         DropdownMenuItem(
                             text = { Text(accountKindLabel(option)) },
-                            onClick = { kind = option; kindMenuOpen = false },
+                            onClick = { kind = option; kindMenuOpen = false; markEdited(AccountEditField.Kind) },
                         )
                     }
                 }
@@ -268,7 +319,13 @@ fun AccountEditSheet(
                 Switch(
                     checked = archived,
                     onCheckedChange = { checked ->
-                        if (checked && !account.archived) confirmArchive = true else archived = checked
+                        if (checked && !account.archived) {
+                            markEdited(AccountEditField.Archived)
+                            confirmArchive = true
+                        } else {
+                            archived = checked
+                            markEdited(AccountEditField.Archived)
+                        }
                     },
                 )
             }
@@ -288,6 +345,7 @@ fun AccountEditSheet(
                                 archived = archived,
                                 kind = kind,
                                 openingCents = if (showOpening) openingCents else null,
+                                editedFields = editedFields,
                             ),
                         )
                         onDismiss()

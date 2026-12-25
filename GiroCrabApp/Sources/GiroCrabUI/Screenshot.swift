@@ -8,6 +8,22 @@ import SwiftUI
 public enum WindowScreenshot {
     @MainActor private static var resized = false
     @MainActor private static var scrolled = false
+    @MainActor private static var settled = false
+
+    /// `--screenshot-window`: windows of their own and their scene ids. Sheets and popovers need
+    /// none of this, they are captured with the window they belong to.
+    static let windowIDs = ["rules": RuleEditorWindow.id, "report": "bug-report"]
+
+    /// Whether the window with this identifier is the one to capture; `named` is `--screenshot-window`.
+    static func isWanted(identifier: String?, width: CGFloat, named: String?, settings: Bool) -> Bool {
+        if let named {
+            guard let id = windowIDs[named] else { return false }
+            return identifier?.contains(id) == true
+        }
+        let isSettings = identifier?.localizedCaseInsensitiveContains("settings") == true
+        if settings { return isSettings }
+        return !isSettings && width > 400 && !windowIDs.values.contains { identifier?.contains($0) == true }
+    }
 
     @MainActor
     public static func scheduleIfRequested(_ options: LaunchOptions = .current) {
@@ -45,8 +61,8 @@ public enum WindowScreenshot {
         let candidates = NSApp.windows.filter { window in
             guard (window.isVisible || window.isMiniaturized), window.contentView != nil,
                   window.frame.width > 300, !window.isSheet else { return false }
-            let isSettings = window.identifier?.rawValue.localizedCaseInsensitiveContains("settings") == true
-            return wantsSettings ? isSettings : !isSettings && window.frame.width > 400
+            return isWanted(identifier: window.identifier?.rawValue, width: window.frame.width,
+                            named: LaunchOptions.current.screenshotWindow, settings: wantsSettings)
         }
         let candidate = candidates.first(where: \.isVisible) ?? candidates.first
         // The view can draw while minimized. The native capture needs an onscreen window.
@@ -72,6 +88,12 @@ public enum WindowScreenshot {
             }
             window.setFrame(frame, display: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { capture(to: path, attempt: attempt) }
+            return
+        }
+        // A window of its own opens after the main one and loads its content then (the report: picture and logs).
+        if LaunchOptions.current.screenshotWindow != nil, !settled {
+            settled = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { capture(to: path, attempt: attempt) }
             return
         }
         // --scroll-end: the largest scroll view of the window to its bottom, then capture after a pause

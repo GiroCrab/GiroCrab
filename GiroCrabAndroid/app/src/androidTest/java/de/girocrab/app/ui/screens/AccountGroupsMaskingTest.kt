@@ -2,6 +2,7 @@ package de.girocrab.app.ui.screens
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -10,6 +11,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.model.Account
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.UserGroup
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -50,7 +52,10 @@ class AccountGroupsMaskingTest {
         account("a2", "Tagesgeld", "g2", bankName = "Volksbank", iban = "DE02100100109307118603"),
     )
 
-    private fun render(masked: Boolean) {
+    private fun render(
+        masked: Boolean,
+        onMoveAccount: (String, String?) -> Unit = { _, _ -> },
+    ) {
         compose.setContent {
             MaterialTheme {
                 GroupAccountsEditor(
@@ -58,7 +63,7 @@ class AccountGroupsMaskingTest {
                     groups = groups,
                     accounts = accounts,
                     masked = masked,
-                    onMoveAccount = { _, _ -> },
+                    onMoveAccount = onMoveAccount,
                     onReorderAccounts = { _, _ -> },
                 )
             }
@@ -87,5 +92,21 @@ class AccountGroupsMaskingTest {
         compose.onAllNodesWithText("Volksbank · DE02100100109307118603").assertCountEquals(0)
         // Zusätzlich der Eintrag im Hinzufügen-Menü.
         compose.onAllNodesWithText("••••••").assertCountEquals(3)
+    }
+
+    @Test
+    fun maskedMenuIsDisabled() {
+        render(masked = true)
+        compose.onNodeWithText("Konto hinzufügen").performClick()
+        compose.onAllNodesWithText("••••••")[2].assertIsNotEnabled()
+    }
+
+    @Test
+    fun unmaskedMenuInvokesMoveAccount() {
+        val moves = mutableListOf<Pair<String, String?>>()
+        render(masked = false, onMoveAccount = { id, target -> moves += id to target })
+        compose.onNodeWithText("Konto hinzufügen").performClick()
+        compose.onNodeWithText("Tagesgeld").performClick()
+        assertEquals(listOf("a2" to "g1"), moves)
     }
 }

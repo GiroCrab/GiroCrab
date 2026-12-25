@@ -136,10 +136,31 @@ if (( ! BINDINGS_ONLY )); then
   # be packaged next to freshly generated bindings and fail UniFFI's API check.
   rm -rf "$JNI_DIR"
   mkdir -p "$JNI_DIR"
+  ALIGN_FLAG='-C link-arg=-Wl,-z,max-page-size=16384'
+  US=$'\x1f'
+  ALIGN_ENCODED="-C${US}link-arg=-Wl,-z,max-page-size=16384"
   for abi in "${ABIS[@]}"; do
     echo "==> Building $CRATE ($PROFILE) for $abi"
-    cargo ndk -t "$abi" -P 26 -o "$JNI_DIR" build -p "$CRATE" --lib \
-      "${BUILD_FLAGS[@]}" --target-dir "$TARGET_DIR"
+    # Android 15+ requires 16 KB ELF LOAD segment alignment for 64-bit ABIs; NDK r27
+    # still defaults to 4 KB unless max-page-size=16384 is passed explicitly.
+    # Append to whichever flag source Cargo actually uses, and only when that source
+    # is already set: exporting an unset RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS would
+    # shadow build.rustflags and target-specific flags from Cargo configuration.
+    # Encoded flags are split only on 0x1f (not whitespace), so "-C link-arg=..."
+    # must be encoded as two separate elements there.
+    (
+      case "$abi" in
+        arm64-v8a|x86_64)
+          if [[ ${CARGO_ENCODED_RUSTFLAGS+x} ]]; then
+            export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+$CARGO_ENCODED_RUSTFLAGS$US}$ALIGN_ENCODED"
+          elif [[ ${RUSTFLAGS+x} ]]; then
+            export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$ALIGN_FLAG"
+          fi
+          ;;
+      esac
+      cargo ndk -t "$abi" -P 26 -o "$JNI_DIR" build -p "$CRATE" --lib \
+        "${BUILD_FLAGS[@]}" --target-dir "$TARGET_DIR"
+    )
     [[ -f "$(so_path "$abi")" ]] || { echo "error: $abi produced no $(so_path "$abi")" >&2; exit 1; }
   done
 fi

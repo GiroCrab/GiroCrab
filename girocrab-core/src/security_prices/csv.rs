@@ -50,11 +50,14 @@ pub struct PriceImportPreview {
     pub overwritten: u32,
     pub unchanged: u32,
     pub rejected: u32,
+    /// A rejected row is faulty, not just without a price: the file cannot replace the series.
+    pub faulty: bool,
     /// The file is in other units than the stored prices (e.g. after a split): it is only imported
     /// if it replaces the series.
     pub other_units: bool,
-    /// Imported prices whose day the file does not state; replacing the series removes them.
-    pub not_in_file: u32,
+    /// Days of imported prices the file does not state, oldest first; replacing the series removes
+    /// them. [`Vault::import_price_data`] takes them as confirmed.
+    pub not_in_file: Vec<String>,
     /// Rows replaced by a later row of the same file for the same day.
     pub duplicates_in_file: u32,
     /// The file names no currency: the user has to choose one, nothing else is filled in yet.
@@ -470,13 +473,16 @@ struct Plan {
 }
 
 /// A price of an earlier import.
-struct Stored {
+pub(super) struct Stored {
     micros: i64,
     currency: String,
     units_date: String,
 }
 
-fn stored_imports(conn: &Connection, isin: &str) -> CoreResult<BTreeMap<String, Stored>> {
+pub(super) fn stored_imports(
+    conn: &Connection,
+    isin: &str,
+) -> CoreResult<BTreeMap<String, Stored>> {
     let mut q = conn.prepare(
         "SELECT date, price_micros, currency, units_date FROM security_prices
          WHERE key = ?1 AND source = ?2 AND price_micros > 0",
@@ -555,7 +561,14 @@ fn count(days: &[String]) -> u32 {
     u32::try_from(days.len()).unwrap_or(u32::MAX)
 }
 
-fn checked_isin(isin: &str) -> CoreResult<String> {
+/// The user confirmed a deletion of other prices than those stored now.
+pub(super) fn changed_meanwhile() -> CoreError {
+    CoreError::invalid(tr(
+        "Die gespeicherten Kurse sind inzwischen andere. Es wurde nichts gelöscht oder übernommen. Bitte prüfen Sie die neuen Angaben.",
+    ))
+}
+
+pub(super) fn checked_isin(isin: &str) -> CoreResult<String> {
     normalized_isin(isin)
         .ok_or_else(|| CoreError::invalid(tr("Die ISIN ist ungültig (Prüfziffer stimmt nicht).")))
 }
@@ -581,8 +594,9 @@ impl Vault {
             overwritten: plan.overwritten,
             unchanged: plan.unchanged,
             rejected: parsed.rejected,
+            faulty: parsed.faulty,
             other_units: plan.other_units,
-            not_in_file: count(&plan.missing),
+            not_in_file: plan.missing,
             duplicates_in_file: plan.duplicates,
             needs_currency: parsed.needs_currency,
             differs_from_holding: holding.filter(|own| plan.currencies.iter().any(|c| c != own)),
@@ -598,15 +612,17 @@ impl Vault {
     }
 
     /// Imports the prices of `isin` all or nothing, see [`Self::preview_price_import`]. The same
-    /// file again changes nothing. With `replace_series` the file takes the place of all earlier
+    /// file again changes nothing. With `replacing` the file takes the place of all earlier
     /// imported prices of the security (typed-in ones stay); a file in other units needs it. Days
-    /// the file has no price for are removed, so a file with faulty rows is refused.
+    /// the file has no price for are removed, so a file with faulty rows is refused. `replacing`
+    /// names those days as the user confirmed them (`not_in_file` of the preview): if they are
+    /// others by now, e.g. after a merge, nothing is written.
     pub fn import_price_data(
         &self,
         isin: String,
         data: Vec<u8>,
         currency: Option<String>,
-        replace_series: bool,
+        replacing: Option<Vec<String>>,
     ) -> CoreResult<PriceImportResult> {
         let isin = checked_isin(&isin)?;
         let parsed = parse(&data, &isin, currency.as_deref())?;
@@ -618,20 +634,23 @@ impl Vault {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         let plan = plan(&tx, &isin, parsed.rows, &parsed.units_date)?;
-        if plan.other_units && !replace_series {
+        if plan.other_units && replacing.is_none() {
             return Err(CoreError::invalid(tr(
                 "Die Datei hat eine andere Stückelung als die gespeicherten Kurse, z. B. nach einem Aktiensplit. Sie kann die importierten Kurse nur vollständig ersetzen.",
             )));
         }
         // the day of a faulty row would count as missing and be removed
-        if replace_series && parsed.faulty {
+        if replacing.is_some() && parsed.faulty {
             return Err(CoreError::invalid(tr(
                 "Die Datei enthält fehlerhafte Zeilen und kann die gespeicherten Kurse deshalb nicht ersetzen.",
             )));
         }
         // a file without any price replaces nothing
-        let replace = replace_series && plan.dates.is_some();
-        let removed = if replace { &plan.missing[..] } else { &[] };
+        let removed = match replacing.filter(|_| plan.dates.is_some()) {
+            Some(confirmed) if confirmed != plan.missing => return Err(changed_meanwhile()),
+            Some(_) => &plan.missing[..],
+            None => &[],
+        };
         let now = now_ms();
         {
             // strictly after the stored import, also when this device's clock is behind

@@ -1409,7 +1409,7 @@ impl BankConnector for FinTsConnector {
             // orders: orders placed elsewhere show up, and the bank's order id is kept for later.
             if kind == AccountKind::Checking && self.bank_supports("HKCSB") && allowed("HKCSB") {
                 match self.scheduled_transfers(ctx, acc, label).await {
-                    Ok((orders, unreadable)) => {
+                    Ok((orders, unreadable, ended)) => {
                         ok_any = true;
                         if unreadable > 0 {
                             let of = unreadable + orders.len();
@@ -1419,8 +1419,16 @@ impl BankConnector for FinTsConnector {
                             );
                             errors.push(trf("{0}: Terminüberweisungen – {1}", &[&label, &what]));
                         }
+                        if !ended {
+                            let what =
+                                tr("Die Bank lieferte die Terminüberweisungen nicht vollständig.");
+                            errors.push(trf("{0}: Terminüberweisungen – {1}", &[&label, &what]));
+                        }
                         result.scheduled_transfers.extend(orders);
-                        result.scheduled_transfers_fetched.push(label.clone());
+                        // only a complete list settles the orders missing from it (#3660)
+                        if unreadable == 0 && ended {
+                            result.scheduled_transfers_fetched.push(label.clone());
+                        }
                     }
                     Err(e) if scheduled::refused_for_this_dialog(&e) => {
                         let said = match &e {

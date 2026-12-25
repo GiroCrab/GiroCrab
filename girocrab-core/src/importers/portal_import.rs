@@ -4320,6 +4320,59 @@ mod tests {
     }
 
     #[test]
+    fn visa_reloaded_target_can_finish_but_older_receipt_cannot() {
+        use crate::connectors::HistoryRange;
+        use crate::dates::today;
+        let dir = crate::test_support::TempDir::new("girocrab-visa-reloaded-target");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().to_string(), vec![3; 32]).unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::AmazonVisa, String::new(), "Test card".into())
+            .unwrap();
+        let body = visa_demo_page(&[iso(today()).as_str()], None);
+        v.clone()
+            .import_portal_capture(conn, vec![body.clone()], "[]".into())
+            .unwrap();
+        v.request_full_history(conn, HistoryRange::Maximum).unwrap();
+        let first = v.amazon_visa_portal_history(conn).unwrap();
+        let cached = v.amazon_visa_portal_history(conn).unwrap();
+        let prepare = |target: VisaPortalHistory| {
+            v.clone()
+                .import_amazon_visa_portal_capture(
+                    conn,
+                    vec![body.clone()],
+                    vec![],
+                    vec![],
+                    "[]".into(),
+                    target,
+                    true,
+                )
+                .unwrap()
+                .completion
+                .unwrap()
+        };
+        let old = prepare(first.clone());
+        let fresh = v.amazon_visa_portal_history(conn).unwrap();
+        assert_eq!(fresh.request_instance, cached.request_instance);
+        assert_ne!(fresh.retry_marker, cached.retry_marker);
+        assert_ne!(fresh.session_id, cached.session_id);
+        let new = prepare(fresh.clone());
+        assert_ne!(new.receipt, old.receipt);
+        assert!(
+            !v.finish_amazon_visa_portal_history(conn, first, old)
+                .unwrap()
+        );
+        assert_eq!(
+            v.pending_full_history(conn).unwrap(),
+            Some(HistoryRange::Maximum)
+        );
+        assert!(
+            v.finish_amazon_visa_portal_history(conn, fresh, new)
+                .unwrap()
+        );
+        assert_eq!(v.pending_full_history(conn).unwrap(), None);
+    }
+
+    #[test]
     fn visa_portal_keeps_request_while_stored_holds_remain_unmatched() {
         use crate::connectors::HistoryRange;
         use crate::dates::{days, today};

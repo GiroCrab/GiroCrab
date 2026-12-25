@@ -458,6 +458,35 @@ final class PortalCardsTests: XCTestCase {
         XCTAssertNil(cache.value(for: Key(sessionID: "demo", captureRevision: 7, vaultRevision: 1, totalsVersion: 5)))
     }
 
+    func testVisaTargetRefreshKeepsProofOnlyForAnUnchangedChoiceAndRetry() {
+        func target(session: String = "fresh", instance: String? = "choice",
+                    marker: String? = nil, since: String? = "2026-01-01",
+                    request: String? = "90", single: Bool = true, account: Int64? = 1,
+                    started: String = "2026-12-23", maximum: Bool = false) -> VisaPortalHistory {
+            VisaPortalHistory(since: since, request: request, requestInstance: instance,
+                retryMarker: marker, sessionId: session, startedOn: started, maximum: maximum,
+                singleAccount: single, knownAccount: account)
+        }
+        let original = target(session: "original")
+        XCTAssertEqual(PortalWebSheet.visaTargetRefresh(cached: original, fresh: target()), .unchanged)
+        // The same range saved again belongs to a different request instance.
+        XCTAssertEqual(PortalWebSheet.visaTargetRefresh(cached: original, fresh: target(instance: "new")),
+                       .superseded)
+        XCTAssertEqual(PortalWebSheet.visaTargetRefresh(cached: original, fresh: target(request: nil)),
+                       .superseded)
+        XCTAssertEqual(PortalWebSheet.visaTargetRefresh(cached: original, fresh: target(account: 2)),
+                       .superseded)
+        XCTAssertEqual(PortalWebSheet.visaTargetRefresh(cached: original, fresh: target(account: nil)),
+                       .superseded)
+        // The first import may have established the account identity.
+        XCTAssertEqual(PortalWebSheet.visaTargetRefresh(cached: target(account: nil), fresh: original),
+                       .refreshed)
+        for fresh in [target(marker: "2026-01-01|other"), target(since: "2025-01-01"),
+                      target(single: false), target(started: "2026-12-24"), target(maximum: true)] {
+            XCTAssertEqual(PortalWebSheet.visaTargetRefresh(cached: original, fresh: fresh), .refreshed)
+        }
+    }
+
     func testOnlyTheBookingListNamesACard() {
         XCTAssertTrue(PortalBrowser.isBookingList(url + "?limit=1000&status=posted"))
         XCTAssertFalse(PortalBrowser.isBookingList("https://global.americanexpress.com/api/servicing/v1/financials/transaction_summary"))
