@@ -211,6 +211,9 @@ Other windows (Hilfe, Abruf-Protokoll), alerts and print output are never captur
   or `--privacy` / `--privacy=all` (privacy mode).
   A dialog in the picture: `--demo-seed --demo-sheet report:<sheet>` (e.g. `report:transfer`, `report:category`)
   opens the report over that demo sheet.
+- Redaction tests compare the masked text (`redaction.masking`, pattern: `SelectionSummaryTests.testCategorizerHiddenAmountsAreAllAlike`),
+  not the bytes of two rendered pictures: the same content is not reliably drawn identically, so such a test fails at random.
+  `PrivacyModeTests` checks once that `.sensitive()` draws nothing of its content. For layout compare sizes, not pictures.
 - Text that goes into a public issue (log lines, messages) only via `sanitize_report_text` with the vault's known
   terms; never paste raw log or bank text. New log/diagnostic fields get a test in `report_sanitizer.rs` or
   `BugReportTests`.
