@@ -226,14 +226,24 @@ struct DistributionsView: View {
             if hasNetOnly {
                 Text("Bei einzelnen Zahlungen nennt die Bank nur den Nettobetrag. Er zählt hier auch als Brutto; die Steuern fehlen.")
                     .appFont(.caption).foregroundStyle(Theme.secondary)
+            } else if summaryYield != nil, yieldHasNetOnly {
+                // another year is shown than the one the yield is for
+                Text("Die Rendite enthält Zahlungen, von denen die Bank nur den Nettobetrag nennt.")
+                    .appFont(.caption).foregroundStyle(Theme.secondary)
             }
         }
     }
 
     /// The shown period has a payment whose gross amount and taxes are unknown.
     private var hasNetOnly: Bool {
-        let prefix = year.map { "\($0)-" } ?? ""
-        return transactions.contains { $0.direction == .dividend && $0.netOnly && $0.bookingDate.hasPrefix(prefix) }
+        let (from, to) = DistributionRange.bounds(year: year, today: today)
+        return DistributionData.hasNetOnly(transactions, from: from, to: to)
+    }
+
+    /// So have the twelve months the yields are for.
+    private var yieldHasNetOnly: Bool {
+        let (from, to) = DistributionRange.lastTwelveMonths(today: today)
+        return DistributionData.hasNetOnly(transactions, from: from, to: to)
     }
 
     /// "+10,7 % zum Vorjahr" (a closed year) or "+10,7 % zum Vorjahreszeitraum" (the running year up to
@@ -1029,7 +1039,8 @@ struct DistributionsView: View {
                 Spacer()
                 Text("Zeitraum: \(periodTitle)").appFont(.caption).foregroundStyle(Theme.secondary)
             }
-            Text("Positionsrendite: Brutto der letzten zwölf Monate.")
+            Text(yieldHasNetOnly ? "Positionsrendite: Brutto der letzten zwölf Monate, bei einzelnen Zahlungen nur das Netto."
+                : "Positionsrendite: Brutto der letzten zwölf Monate.")
                 .appFont(.caption).foregroundStyle(Theme.secondary)
             Divider()
             if data.period.isEmpty {

@@ -17,6 +17,11 @@ struct DistributionData: Equatable {
     var spanBefore: [DistributionCurrency] = []
 
     var isEmpty: Bool { all.isEmpty }
+    /// A payment booked in `from...to` whose gross amount and taxes are unknown.
+    static func hasNetOnly(_ transactions: [SecurityTransaction], from: String, to: String) -> Bool {
+        transactions.contains { $0.direction == .dividend && $0.netOnly && $0.bookingDate >= from && $0.bookingDate <= to }
+    }
+
     /// The currency of charts, grid and figures: euro if anything was ever paid in euro (the core lists it first).
     var currency: String { all.first?.currency ?? "EUR" }
     private func primary(_ c: [DistributionCurrency]) -> DistributionCurrency? { c.first { $0.currency == currency } }

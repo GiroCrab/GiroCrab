@@ -121,6 +121,15 @@ final class DistributionMetricsTests: XCTestCase {
         XCTAssertNil(DistributionPayment.month("2026-05", in: list)[0].changePercent)
     }
 
+    func testNetOnlyPaymentsAreFoundInTheTwelveMonthsOfTheYield() {
+        let list = [dividend(1, "2026-02-10", value: 800, netOnly: true), dividend(2, "2025-02-10", value: 900, taxes: 100)]
+        let today = DateText.date("2026-06-15")!
+        let (from, to) = DistributionRange.lastTwelveMonths(today: today)
+        XCTAssertTrue(DistributionData.hasNetOnly(list, from: from, to: to))
+        let (first, last) = DistributionRange.bounds(year: 2025, today: today)
+        XCTAssertFalse(DistributionData.hasNetOnly(list, from: first, to: last), "the year shown has none")
+    }
+
     func testPaymentsOfAMonthCompareTheAmountPerShareWithTheYearBefore() {
         let list = [
             dividend(1, "2025-05-07", value: 1_000, quantity: 10),         // 1,00 € per share

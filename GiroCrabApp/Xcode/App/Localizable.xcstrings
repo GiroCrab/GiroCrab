@@ -15009,6 +15009,16 @@
         }
       }
     },
+    "Die Rendite enthält Zahlungen, von denen die Bank nur den Nettobetrag nennt." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The yield includes payments for which the bank states only the net amount."
+          }
+        }
+      }
+    },
     "Die Restschuld am Ende des Stichtags, z. B. aus dem Jahreskontoauszug. Raten ab dem Folgetag werden abgezogen. Fehlt etwas oder stimmt etwas nicht, setzen Sie einfach einen neuen Stand." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -31012,6 +31022,16 @@
         }
       }
     },
+    "Nettobetrag" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Net amount"
+          }
+        }
+      }
+    },
     "Nettovermögen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -34843,6 +34863,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Position yield on cost (12 mo) %@"
+          }
+        }
+      }
+    },
+    "Positionsrendite: Brutto der letzten zwölf Monate, bei einzelnen Zahlungen nur das Netto." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Position yield: gross of the last twelve months, for some payments only the net amount."
           }
         }
       }
@@ -46286,6 +46316,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "no"
+          }
+        }
+      }
+    },
+    "netto" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "net"
           }
         }
       }
