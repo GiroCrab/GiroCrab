@@ -160,6 +160,8 @@
 //!   older build would read one as a keyword rule, so it must not open or merge them.
 //! - 82: `transaction_splits.tags_ms`, the edit stamp of one part's tags (#2773); NULL = the
 //!   booking's `transactions.tags_ms`.
+//! - 83: explicit unknown balance on newly created accounts: `accounts.balance_unknown`
+//!   (0 = a balance is known or preserved from before, 1 = no balance was ever reported).
 //!
 //! Schema changes are a new step at the end of [`STEPS`]; never edit an
 //! existing step. After a bump, run
@@ -258,6 +260,7 @@ const STEPS: &[Step] = &[
     Step::Hook(advanzia_category_provenance),   // 80 (#3355)
     Step::Sql(""),                              // 81: counter-booking rules (#3510)
     Step::Hook(crate::tags::part_stamps),       // 82 (#2773)
+    Step::Hook(account_balance_unknown),        // 83: unknown balance on new accounts
 ];
 
 fn advanzia_category_provenance(conn: &Connection) -> CoreResult<()> {
@@ -1393,6 +1396,15 @@ fn account_card_balance_derived(conn: &Connection) -> CoreResult<()> {
     Ok(())
 }
 
+fn account_balance_unknown(conn: &Connection) -> CoreResult<()> {
+    if !has_column(conn, "main", "accounts", "balance_unknown")? {
+        conn.execute_batch(
+            "ALTER TABLE accounts ADD COLUMN balance_unknown INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    Ok(())
+}
+
 /// Keep each row's pre-upgrade key, including tombstones. An existing login is
 /// the baseline, so a later user edit on either device outranks it.
 fn bank_connection_keys(conn: &Connection) -> CoreResult<()> {
@@ -1760,7 +1772,7 @@ pub(crate) mod tests {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 82);
+        assert_eq!(SCHEMA_VERSION, 83);
     }
 
     /// A vault written by schema 55 with a pair from the switch to camt whose

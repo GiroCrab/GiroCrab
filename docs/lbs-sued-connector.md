@@ -34,7 +34,7 @@ Die anderen Landesbausparkassen haben eigene Portale und sind nicht angebunden.
 ## Regeln
 
 * **Konten:** eines je Vertrag, Kennung `lbs-sued-<Vertragsnummer>`. Kontoart „Darlehen“ → Darlehen, sonst Bausparen.
-* **Kein Kontostand**: Der Saldo gilt als unbekannt, nicht als 0; der gespeicherte bleibt. Ein neu angelegtes Konto beginnt mit 0.
+* **Kein Kontostand**: Der Saldo gilt als unbekannt, nicht als 0; der gespeicherte bleibt. Ein neu angelegtes Konto bleibt ohne bekannten Saldo (Anzeige „—“), bis die Übersicht einen Kontostand meldet.
 * **Darlehen:** Der Kontostand kann um etwa eine Monatszinsrate höher sein als die Summe der Buchungen.
 * **Umsätze:** Das Portal zeigt die Historie auf einer Seite. Eine Buchungs-ID gibt es nicht, der Tresor bildet sie aus dem Inhalt. Der Buchungstext steht wie bei importierten Umsätzen als Name, damit importierte Buchungen erkannt werden.
 * Nennt eine Umsatzseite nicht die Nummer des abgefragten Vertrags, wird sie verworfen.

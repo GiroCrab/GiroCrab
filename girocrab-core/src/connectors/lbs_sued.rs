@@ -167,6 +167,9 @@ struct Contract {
 }
 
 impl Contract {
+    /// A contract without a reported balance gets a 0 placeholder only so
+    /// `RemoteAccount` can carry it; `FetchResult::balances_unknown` marks it as
+    /// unknown, and no balance date is invented for it.
     fn account(&self, balance_date: &str) -> RemoteAccount {
         RemoteAccount {
             external_ref: self.account_ref(),
@@ -177,7 +180,11 @@ impl Contract {
             currency: "EUR".into(),
             kind: self.kind,
             balance_cents: self.balance_cents.unwrap_or(0),
-            balance_date: balance_date.into(),
+            balance_date: if self.balance_cents.is_some() {
+                balance_date.into()
+            } else {
+                String::new()
+            },
         }
     }
 
@@ -255,6 +262,12 @@ fn balance_date(page: &str) -> Option<String> {
 static BOOKINGS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)<h1\b[^>]*>(.*?)(<table\b.*?</table\s*>)").unwrap());
 
+/// The first cell of a booking row tries to name a date, even when the calendar
+/// day is impossible (e.g. `31.02.2026`). A title, column header or summary row
+/// has no such leading date.
+static DATE_CELL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*\d{1,4}[./-]\d{1,2}[./-]\d{1,4}").unwrap());
+
 /// The bookings of `contract` from `since` (`YYYY-MM-DD`) on. The page names
 /// its contract between title and table: bookings of another one are never taken over,
 /// even if one of their texts mentions this contract.
@@ -273,8 +286,9 @@ fn parse_bookings(
     let mut out = Vec::new();
     for row in html::table_texts(&found[2]) {
         let first = row.first().map(String::as_str).unwrap_or_default();
-        // a title or column names; an unreadable date is no reason to leave a booking out
-        if !first.contains(|c: char| c.is_ascii_digit()) {
+        // title, column names or a summary row; a row that names a date with an
+        // impossible calendar day must be reported instead of silently dropped
+        if !DATE_CELL.is_match(first) {
             continue;
         }
         let parsed = match row.as_slice() {
