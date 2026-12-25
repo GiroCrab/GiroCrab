@@ -997,6 +997,7 @@ extension AppModel {
         }
         // a failed reload ends a ⌘A waiting for it (#1696); on success `publish` has taken it
         selectAllAfterReload = false
+        if loadMoreTask == nil { pendingDayJump = nil }
         // a failed load published nothing: the switch is over (#1808)
         viewSwitchPending = false
         reloadSelectionKPIs()
@@ -1036,7 +1037,7 @@ extension AppModel {
             heldReadGeneration &+= 1
         }
         // taken first: the fallback selection below would otherwise cancel it
-        let selectAll = selectAllAfterReload
+        let (selectAll, day) = (selectAllAfterReload, pendingDayJump)
         selectAllAfterReload = false
         page = p
         if viewSwitchPending {
@@ -1067,7 +1068,7 @@ extension AppModel {
         }
         viewSwitchPending = false
         pruneMultiSelection()
-        if selectAll { selectAllShownBookings() }
+        if selectAll { selectAllShownBookings() } else if let day { goToDay(day) }
     }
 
     /// Running balances (#577) fit only a selection of accounts (one account, a
@@ -1188,6 +1189,7 @@ extension AppModel {
                 guard !Task.isCancelled, let self else { return }
                 // no new list: a ⌘A waiting for it ends with the error (#1696)
                 self.selectAllAfterReload = false
+                self.pendingDayJump = nil
                 self.errorMessage = describe(error)
             }
         }
@@ -1445,18 +1447,22 @@ extension AppModel {
 
     /// Jump to `date` in the booking stream: that day, or the nearest earlier
     /// day with bookings (the balance of a quiet day comes from there). A day further back than the
-    /// loaded pages follows once they are in, unless another jump or selection came meanwhile.
-    func jumpToDay(_ date: Date) {
-        let day = DateText.iso(date)
-        let (jump, selected) = (scrollToDay, selectedBookingID)
+    /// loaded pages follows once they are in, unless the user did something else meanwhile.
+    func jumpToDay(_ date: Date) { goToDay(DateText.iso(date)) }
+
+    private func goToDay(_ day: String) {
+        pendingDayJump = day
         let loading = loadBookings(through: day) { [weak self] in
-            guard let self, self.scrollToDay == jump, self.selectedBookingID == selected else { return }
+            guard let self, self.pendingDayJump == day, !self.isReloadingList else { return }
             self.scrollToLoadedDay(day)
         }
-        if !loading { scrollToLoadedDay(day) }
+        // a new list on its way replaces the fetched bookings again: `publish` goes on from there
+        if loading || isReloadingList && dayGroups.last.map({ $0.date > day }) ?? true { return }
+        scrollToLoadedDay(day)
     }
 
     private func scrollToLoadedDay(_ day: String) {
+        pendingDayJump = nil
         let groups = dayGroups // newest first
         guard let target = groups.first(where: { $0.date <= day }) ?? groups.last else { return }
         scrollToDay = DayJump(day: target.date)

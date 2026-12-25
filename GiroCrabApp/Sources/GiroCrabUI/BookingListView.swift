@@ -168,6 +168,9 @@ struct BookingStreamView: View {
                 }
                 #endif
                 .onScrollPhaseChange { _, phase in scrollPhase = phase }
+                // the user moves the list while a clicked day still loads: stay there. Not by the phase,
+                // a mouse wheel leaves it idle.
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, _ in model.pendingDayJump = nil }
                 // Scrolled or dragged to the very end with bookings still missing: a jump past the
                 // rows that fetch the next page early, load the rest and stay at the end (#2372).
                 // Only while the user scrolls: a shorter new list also ends where the old one was.

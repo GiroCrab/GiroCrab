@@ -611,7 +611,7 @@ public final class AppModel {
             if stickyBookingID != selectedBookingID { stickyBookingID = nil }
             pruneHeldBookings()
             // a newer selection (click, arrow keys) supersedes a pending ⌘A (#1696)
-            if selectedBookingID != oldValue { isSelectingAllBookings = false; selectAllAfterReload = false; pendingEndMove = false }
+            if selectedBookingID != oldValue { isSelectingAllBookings = false; selectAllAfterReload = false; pendingEndMove = false; pendingDayJump = nil }
             if let id = lingeringBookingID, id != selectedBookingID {
                 lingeringBookingID = nil
                 bookings.removeAll { $0.id == id }
@@ -661,6 +661,7 @@ public final class AppModel {
             refreshSelectionShares()
             if isSelectingAllBookings { isSelectingAllBookings = false }
             if selectAllAfterReload { selectAllAfterReload = false }
+            pendingDayJump = nil
         }
     }
 
@@ -1225,6 +1226,9 @@ public final class AppModel {
     /// final move, also one that comes back to the same row (#2372), and so does ⌘A, which takes
     /// over its load (#2461).
     @ObservationIgnored var pendingEndMove = false
+    /// Day a click in the balance chart waits for while its bookings load (`goToDay`), also across a
+    /// reload of the same list. Cleared by a newer selection or list, and when the user scrolls.
+    @ObservationIgnored var pendingDayJump: String?
     /// The filter the list on screen was loaded with: further pages continue that list,
     /// even when `listFilter` already describes the next one (#1696).
     @ObservationIgnored var shownListFilter: BookingFilter?
@@ -2522,8 +2526,9 @@ public final class AppModel {
         dashboardTask?.cancel()
         endSelectionLoad()
         dropPendingPage()
-        // a ⌘A waiting at lock time must not run on the first list after unlocking (#1696)
+        // a ⌘A or a jump waiting at lock time must not run on the first list after unlocking (#1696)
         selectAllAfterReload = false
+        pendingDayJump = nil
         shownListFilter = nil
         merchantStatsTask?.cancel()
         merchantStatsCache = [:]

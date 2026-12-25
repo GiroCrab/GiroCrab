@@ -260,6 +260,7 @@ extension AppModel {
         let pending = keepingPendingSelectAll && (isSelectingAllBookings || selectAllAfterReload)
         isSelectingAllBookings = false
         selectAllAfterReload = false
+        pendingDayJump = nil
         if isMultiSelection {
             selectedBookingIDs = selectedBookingID.map { [$0] } ?? []
         }
@@ -513,8 +514,9 @@ extension AppModel {
     func failSelectionLoad(_ error: Error, cycleLoaded: Bool = false) {
         selectionLoadTask = nil
         endSelectionLoad()
-        // no new list: a ⌘A waiting for it ends with the error (#1696)
+        // no new list: a ⌘A or a jump waiting for it ends with the error (#1696)
         selectAllAfterReload = false
+        pendingDayJump = nil
         if shownSelection != sidebarSelection || shownPeriod != requestedPeriod {
             showSelectionWithoutData()
         } else if !cycleLoaded {
@@ -620,6 +622,7 @@ extension AppModel {
 
     func scheduleSearch() {
         searchTask?.cancel()
+        pendingDayJump = nil // another list is coming
         let query = searchText
         searchTask = Task { [weak self] in
             // a newer search cancels this one first: not cancelled = still the current task

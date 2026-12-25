@@ -483,4 +483,54 @@ final class BookingPagingTests: XCTestCase {
         try await awaitCount(above: loaded)
         XCTAssertEqual(model.scrollToDay?.day, near)
     }
+
+    private func awaitJump() async throws {
+        for _ in 0..<300 where model.scrollToDay == nil { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    /// The same list loads again while the day loads (sync, edit) or is loading at the click: the day
+    /// is still wanted and follows on the new list.
+    func testAPendingJumpSurvivesAReloadOfTheSameList() async throws {
+        let all = try allMatching()
+        let day = all[all.count * 2 / 3].bookingDate
+        let date = try XCTUnwrap(DateText.date(day))
+        let reloads: [(String, () -> Void)] = [
+            ("synchronous", { self.model.reloadBookings() }),
+            ("background", { self.model.reloadScopeBookings() }),
+            ("after a sync", { self.model.startSelectionLoad(keepingShown: true) }),
+        ]
+        for (name, reload) in reloads {
+            for clickFirst in [true, false] {
+                loadFirstPage(of: 20)
+                model.scrollToDay = nil
+                if clickFirst { model.jumpToDay(date); reload() } else { reload(); model.jumpToDay(date) }
+                XCTAssertNil(model.scrollToDay, "\(name): the day is not loaded yet")
+                try await awaitJump()
+                XCTAssertEqual(model.scrollToDay?.day, day, "\(name), click first: \(clickFirst)")
+                for _ in 0..<300 where model.isReloadingList || model.isLoadingMoreBookings { try await Task.sleep(for: .milliseconds(10)) }
+                XCTAssertTrue(model.dayGroups.contains { $0.date == day }, "\(name), click first: \(clickFirst): the list still holds the day")
+            }
+        }
+    }
+
+    /// Another account or search is another list: nothing jumps in it.
+    func testAnotherListCancelsThePendingJump() async throws {
+        let all = try allMatching()
+        let far = try XCTUnwrap(DateText.date(all[all.count * 2 / 3].bookingDate))
+        let account = try XCTUnwrap(model.allAccounts.first { !$0.isArchived }).id
+        let changes: [(String, () -> Void)] = [
+            ("search", { self.model.searchText = "e" }),
+            ("account", { self.model.sidebarSelection = .account(account) }),
+        ]
+        for (name, change) in changes {
+            loadFirstPage(of: 20)
+            model.scrollToDay = nil
+            model.jumpToDay(far)
+            change()
+            try await Task.sleep(for: .milliseconds(100))
+            for _ in 0..<300 where model.isReloadingList || model.isLoadingMoreBookings { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertNil(model.scrollToDay, name)
+            model.searchText = ""
+        }
+    }
 }

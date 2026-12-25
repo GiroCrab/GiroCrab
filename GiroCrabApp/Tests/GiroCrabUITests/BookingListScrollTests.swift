@@ -292,5 +292,41 @@ final class BookingListScrollTests: XCTestCase {
             model.chartHoverDay = nil
         }
     }
+
+    /// The user scrolls while the clicked day still loads: the list stays where they are. Without
+    /// scrolling the same click jumps, also in a scrolled list that loads again meanwhile.
+    func testScrollingCancelsAPendingChartJump() async throws {
+        try await openStream(density: .standard)
+        for (scrolls, reloads) in [(false, false), (false, true), (true, false)] {
+            model.sidebarSelection = .wealth
+            try await Task.sleep(for: .milliseconds(300))
+            try await show(.allAccounts)
+            model.appendPageSize = 7
+            model.listLimit = 60
+            model.reloadBookings()
+            try list().contentView.scroll(to: NSPoint(x: 0, y: 300))
+            try await scrollSettles()
+            var filter = model.currentFilter
+            filter.limit = 0
+            let all = try XCTUnwrap(model.vault).listTransactions(filter: filter).transactions
+            model.scrollToDay = nil
+            model.jumpToDay(try XCTUnwrap(DateText.date(all[all.count * 2 / 3].bookingDate)))
+            XCTAssertTrue(model.isLoadingMoreBookings, "the day is not loaded yet")
+            if scrolls {
+                let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -3, wheel2: 0, wheel3: 0))
+                try list().scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
+            }
+            if reloads { model.startSelectionLoad(keepingShown: true) }
+            try await wait(for: "bookings") { !self.model.isReloadingList && !self.model.isLoadingMoreBookings }
+            try await scrollSettles()
+            if scrolls {
+                XCTAssertNil(model.scrollToDay)
+                XCTAssertLessThan(try offset(), 800)
+            } else {
+                XCTAssertNotNil(model.scrollToDay)
+                XCTAssertGreaterThan(try offset(), 2000)
+            }
+        }
+    }
 }
 #endif
