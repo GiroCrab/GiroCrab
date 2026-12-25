@@ -157,5 +157,13 @@ fn a_full_resync_recovers_the_missing_purchase_beside_another_one() {
     ];
     fetch(&v, conn, full.clone());
     fetch(&v, conn, full);
-    assert_eq!(amounts(&v), [-32_500, -32_500, 32_500]);
+    let ids: Vec<_> = rows(&v).into_iter().map(|r| (r.0, r.1)).collect();
+    assert_eq!(
+        ids,
+        [
+            (-32_500, "ref-d".to_string()),
+            (-32_500, format!("ref-e{}", crate::connectors::REVERSAL_OUT)),
+            (32_500, "ref-e".to_string()),
+        ]
+    );
 }
