@@ -552,7 +552,9 @@ jobs:
         with:
           version: '6.6.3'
           modules: 'qtwebengine qtwebchannel qtpositioning qtpdf'
-          cache: true
+          # The download takes about 10 s longer than the cache. The action puts the runner's kernel
+          # version into the key, so many PRs saved 328 MB of their own and evicted caches of main.
+          cache: false
       - run: rustup toolchain install  # version: rust-toolchain.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
