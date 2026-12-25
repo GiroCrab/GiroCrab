@@ -200,7 +200,7 @@ pub struct Vault {
     pub(crate) pending_account_fetches: Mutex<
         std::collections::HashMap<
             i64,
-            (crate::models::ConnectorKind, crate::connectors::FetchResult),
+            Vec<crate::connectors::account_selection::DeferredAccountFetch>,
         >,
     >,
     /// EquatePlus PDF import: the stored slots a download of the current run has already matched

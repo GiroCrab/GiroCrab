@@ -12,6 +12,105 @@
         }
       }
     },
+    " Ex-ante-Kostenausweise ausgefiltert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " ex-ante cost disclosures filtered out"
+          }
+        }
+      }
+    },
+    " erfolgreich" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " successful"
+          }
+        }
+      }
+    },
+    " erfolgreich · " : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " successful · "
+          }
+        }
+      }
+    },
+    " neu · " : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " new · "
+          }
+        }
+      }
+    },
+    " neue Buchungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " new transactions"
+          }
+        }
+      }
+    },
+    " ohne Umsätze im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " with no transactions in this period"
+          }
+        }
+      }
+    },
+    " von " : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " of "
+          }
+        }
+      }
+    },
+    " vorhanden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " existing"
+          }
+        }
+      }
+    },
+    " weitere ausgelassen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " more skipped"
+          }
+        }
+      }
+    },
     " · " : {
       "extractionState" : "manual",
       "localizations" : {
@@ -23,6 +122,127 @@
         }
       },
       "shouldTranslate" : false
+    },
+    " · %lld Positionen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " · %lld positions"
+          }
+        }
+      }
+    },
+    " · Auswahlliste wird geladen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " · Loading selection …"
+          }
+        }
+      }
+    },
+    " · Automatische Anmeldung nicht bestätigt. Bitte DAB-Seite prüfen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " · Automatic sign-in not confirmed. Check the DAB page."
+          }
+        }
+      }
+    },
+    " · Bitte auch gelesene Dokumente prüfen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " · Also check read documents"
+          }
+        }
+      }
+    },
+    " · Bitte die Anmeldung direkt auf der DAB-Seite abschließen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " · Complete sign-in directly on the DAB page."
+          }
+        }
+      }
+    },
+    " · Bitte prüfen: " : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " · Check: "
+          }
+        }
+      }
+    },
+    " · Keine Umsätze im Zeitraum" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " · No transactions in this period"
+          }
+        }
+      }
+    },
+    " · Letzte 30 Tage" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " · Last 30 days"
+          }
+        }
+      }
+    },
+    " · Nur aktuelle Seite" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " · Current page only"
+          }
+        }
+      }
+    },
+    " · Zeile %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " · Row %lld"
+          }
+        }
+      }
+    },
+    " übersprungen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " skipped"
+          }
+        }
+      }
     },
     "%@ %@ × %@" : {
       "extractionState" : "manual",
@@ -3744,6 +3964,149 @@
         }
       }
     },
+    "A01 · Anmeldung nicht erkannt. Bitte nach SecurePlus erneut starten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A01 · Sign-in not detected. Restart after SecurePlus."
+          }
+        }
+      }
+    },
+    "A02 Übersicht fehlt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A02 Overview missing"
+          }
+        }
+      }
+    },
+    "A03 Auswahl fehlt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A03 Selection missing"
+          }
+        }
+      }
+    },
+    "A04 Nummern nicht eindeutig" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A04 Ambiguous numbers"
+          }
+        }
+      }
+    },
+    "A05 Wechsel nicht möglich" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A05 Switch unavailable"
+          }
+        }
+      }
+    },
+    "A06 Tabelle fehlt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A06 Table missing"
+          }
+        }
+      }
+    },
+    "A07 · Abruf unterbrochen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A07 · Sync interrupted"
+          }
+        }
+      }
+    },
+    "A08a Übersicht nicht erreicht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A08a Overview unavailable"
+          }
+        }
+      }
+    },
+    "A08b Auswahl unverändert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A08b Selection unchanged"
+          }
+        }
+      }
+    },
+    "A08c Alte Tabellenzeilen noch sichtbar" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A08c Previous rows still visible"
+          }
+        }
+      }
+    },
+    "A08d Anmeldung oder Seitenaufbau nicht bestätigt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A08d Sign-in or page load not confirmed"
+          }
+        }
+      }
+    },
+    "A08e Seite nicht fertig geladen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A08e Page still loading"
+          }
+        }
+      }
+    },
+    "A09 · Auswahl geändert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A09 · Selection changed."
+          }
+        }
+      }
+    },
     "AM = Dauermandat: gilt für wiederkehrende Lastschriften." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4180,6 +4543,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fetching"
+          }
+        }
+      }
+    },
+    "Abruf stoppen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop sync"
           }
         }
       }
@@ -4839,6 +5213,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Updated %1$@ to %2$@"
+          }
+        }
+      }
+    },
+    "Aktualisiert · Endziffern " : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Updated · Ending in "
           }
         }
       }
@@ -5702,6 +6087,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Save all (%lld)"
+          }
+        }
+      }
+    },
+    "Alle synchronisieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync all"
           }
         }
       }
@@ -6669,6 +7065,17 @@
         }
       }
     },
+    "Anmelden und Schnellabruf aktivieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in and enable quick sync"
+          }
+        }
+      }
+    },
     "Anmeldename" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6724,6 +7131,17 @@
         }
       }
     },
+    "Anmeldung bei der DAB …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Signing in to DAB …"
+          }
+        }
+      }
+    },
     "Anmeldung blockiert (HTTP 403/426)?" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6731,6 +7149,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Login blocked (HTTP 403/426)?"
+          }
+        }
+      }
+    },
+    "Anmeldung erfolgreich. Der Schlüsselbund konnte die Daten nicht speichern." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Signed in successfully. Could not save credentials to Keychain."
           }
         }
       }
@@ -6775,6 +7204,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Couldn’t Use Sign-In"
+          }
+        }
+      }
+    },
+    "Anmeldung noch nicht erkannt. Bitte warten, bis die DAB-Übersicht erscheint, und erneut bestätigen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign-in not detected yet. Wait for the DAB overview and confirm again."
           }
         }
       }
@@ -8242,6 +8682,28 @@
         }
       }
     },
+    "Auswahl synchronisieren" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync selection"
+          }
+        }
+      }
+    },
+    "Auswahl wird geprüft …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking selection …"
+          }
+        }
+      }
+    },
     "Auswertungen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8409,6 +8871,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Automatic: GiroCrab picks the method. A chosen method applies as long as the bank offers it."
+          }
+        }
+      }
+    },
+    "Automatische Anmeldung gestoppt. Bitte Zugangsdaten erneut eingeben." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic sign-in stopped. Enter your credentials again."
           }
         }
       }
@@ -10699,6 +11172,17 @@
         }
       }
     },
+    "Bezeichnung oder WKN fehlt oder hat ein anderes Format." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Name or WKN missing or in an unexpected format."
+          }
+        }
+      }
+    },
     "Bezeichnung ändern" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10852,6 +11336,17 @@
         }
       }
     },
+    "Bitte Zugangsdaten erneut eingeben. Die letzte Anmeldung wurde nicht bestätigt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter your credentials again. The last sign-in was not confirmed."
+          }
+        }
+      }
+    },
     "Bitte aktualisieren Sie GiroCrab." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10903,6 +11398,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Enter the Advanzia password. Sign-in will continue in the background."
+          }
+        }
+      }
+    },
+    "Bitte das DAB-Tradingcenter öffnen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open DAB Tradingcenter."
           }
         }
       }
@@ -11156,6 +11662,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Please wait until the import has finished. “Cancel Import” discards everything – nothing is imported then."
+          }
+        }
+      }
+    },
+    "Bitte warten, bis die Bankseite geladen ist." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wait for the bank page to load."
           }
         }
       }
@@ -12151,6 +12668,237 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cyan"
+          }
+        }
+      }
+    },
+    "D00 · Bitte die DAB-Seite vollständig laden lassen und erneut prüfen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "D00 · Wait for the DAB page to load and try again."
+          }
+        }
+      }
+    },
+    "D13 · Die Seite hat sich geändert. Bitte erneut prüfen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "D13 · The page changed. Try again."
+          }
+        }
+      }
+    },
+    "D14 · WebKit konnte die Depotseite nicht auslesen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "D14 · WebKit could not read the portfolio page."
+          }
+        }
+      }
+    },
+    "D15 · Die Tabellendaten wurden unvollständig übergeben." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "D15 · Incomplete table data."
+          }
+        }
+      }
+    },
+    "DAB BNP Paribas · b2b.dab-bank.de" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB BNP Paribas · b2b.dab-bank.de"
+          }
+        }
+      }
+    },
+    "DAB SecurePlus" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB SecurePlus"
+          }
+        }
+      }
+    },
+    "DAB · Anmeldung erforderlich" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB · Sign-in required"
+          }
+        }
+      }
+    },
+    "DAB · Anmeldung läuft …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB · Signing in …"
+          }
+        }
+      }
+    },
+    "DAB · Anmeldung wird geprüft …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB · Checking sign-in …"
+          }
+        }
+      }
+    },
+    "DAB · Bitte Login auf der Bankseite bestätigen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB · Confirm sign-in on the bank page."
+          }
+        }
+      }
+    },
+    "DAB · Postmanager" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB · Postmanager"
+          }
+        }
+      }
+    },
+    "DAB · Schnellabruf einrichten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB · Set up quick sync"
+          }
+        }
+      }
+    },
+    "DAB · Warte auf SecurePlus …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB · Waiting for SecurePlus …"
+          }
+        }
+      }
+    },
+    "DAB-Abruf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB sync"
+          }
+        }
+      }
+    },
+    "DAB-Abruf abgeschlossen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB sync complete."
+          }
+        }
+      }
+    },
+    "DAB-Abruf läuft" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Syncing DAB"
+          }
+        }
+      }
+    },
+    "DAB-Abruf unvollständig. Bitte Zugang prüfen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB sync incomplete. Check your connection."
+          }
+        }
+      }
+    },
+    "DAB-Schnellabruf einrichten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set up DAB quick sync"
+          }
+        }
+      }
+    },
+    "DAB-Seite" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB page"
+          }
+        }
+      }
+    },
+    "DAB-Seite anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show DAB page"
+          }
+        }
+      }
+    },
+    "DAB: Konto oder Depot übersprungen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB: Account or portfolio skipped."
           }
         }
       }
@@ -13321,6 +14069,28 @@
         }
       }
     },
+    "Depotvorschau prüfen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check portfolio preview"
+          }
+        }
+      }
+    },
+    "Depotvorschau · %lld Positionen · %@ · nicht gespeichert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Portfolio preview · %lld positions · %@ · not saved"
+          }
+        }
+      }
+    },
     "Depotwert" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13486,6 +14256,17 @@
         }
       }
     },
+    "Der DAB-Abruf ist derzeit auf dem Mac verfügbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DAB sync is currently available on Mac."
+          }
+        }
+      }
+    },
     "Der Dauerauftrag wird bei der Bank gelöscht. Danach werden keine weiteren Zahlungen mehr ausgeführt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13493,6 +14274,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The standing order is deleted at the bank. No further payments will be made afterwards."
+          }
+        }
+      }
+    },
+    "Der EUR-Bestandswert ist nicht lesbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not read the EUR market value."
           }
         }
       }
@@ -14768,6 +15560,17 @@
         }
       }
     },
+    "Die Gesamtsumme ist kein lesbarer EUR-Betrag." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not read the EUR total."
+          }
+        }
+      }
+    },
     "Die Gruppe ist leer." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15131,6 +15934,17 @@
         }
       }
     },
+    "Die Summe der Bestandswerte weicht vom Gesamtwert ab." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Market values do not add up to the total."
+          }
+        }
+      }
+    },
     "Die Systemsprache wurde geändert" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15138,6 +15952,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The System Language Has Changed"
+          }
+        }
+      }
+    },
+    "Die Tabelle ist leer oder der Tabellenkopf weicht ab." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The table is empty or the header has changed."
           }
         }
       }
@@ -15265,6 +16090,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The webpage says:"
+          }
+        }
+      }
+    },
+    "Die Zeile hat zu wenige Spalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Too few columns in this row."
           }
         }
       }
@@ -15440,6 +16276,17 @@
         }
       }
     },
+    "Die gewünschte Übersicht öffnen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open the desired overview."
+          }
+        }
+      }
+    },
     "Die importierte Reihe ersetzen? Dabei fallen %@ Tage weg." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15601,6 +16448,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show these bookings in the list"
+          }
+        }
+      }
+    },
+    "Diese Dokumente bleiben bei der DAB ungeöffnet. Andere Kostenberichte werden berücksichtigt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "These documents stay unopened at DAB. Other cost reports are included."
           }
         }
       }
@@ -17271,6 +18129,17 @@
         }
       }
     },
+    "Eine WKN erscheint mehrfach." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Duplicate WKN."
+          }
+        }
+      }
+    },
     "Eine Zahlung am" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -17726,6 +18595,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Switch On"
+          }
+        }
+      }
+    },
+    "Einstand" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cost basis"
           }
         }
       }
@@ -18705,6 +19585,17 @@
         }
       }
     },
+    "Erwartet werden Stück oder bei Anleihen ein EUR-Nominalbetrag und ein lesbarer EUR-Kurs." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Expected units, or EUR face value and a readable EUR price for bonds."
+          }
+        }
+      }
+    },
     "Erwartet wird eine Exportdatei mit den Umsätzen eines Kontos (CSV, XML, camt.053 oder MT940). Kategorien werden übernommen, sofern die Datei sie enthält. Sie können die Datei auch hierher ziehen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18855,6 +19746,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Euro"
+          }
+        }
+      }
+    },
+    "Ex-ante-Kostenausweise überspringen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skip ex-ante cost disclosures"
           }
         }
       }
@@ -19837,6 +20739,17 @@
         }
       }
     },
+    "Freigabe abgeschlossen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Approval complete"
+          }
+        }
+      }
+    },
     "Freigabe starten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -20430,6 +21343,28 @@
         }
       }
     },
+    "G/V %" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P/L %"
+          }
+        }
+      }
+    },
+    "G/V EUR" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P/L EUR"
+          }
+        }
+      }
+    },
     "Garten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -20437,6 +21372,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Garden"
+          }
+        }
+      }
+    },
+    "Gattung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Type"
           }
         }
       }
@@ -20967,6 +21913,17 @@
         }
       }
     },
+    "Gesamtsumme fehlt. Bitte Wertpapierart „Alle“ auswählen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total missing. Select all security types."
+          }
+        }
+      }
+    },
     "Geschenk" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -21029,6 +21986,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Saved: %@"
+          }
+        }
+      }
+    },
+    "Gespeicherte Anmeldung löschen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete saved credentials"
+          }
+        }
+      }
+    },
+    "Gespeicherte DAB-Anmeldung entfernt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved DAB credentials removed."
           }
         }
       }
@@ -21106,6 +22085,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Yesterday, %@"
+          }
+        }
+      }
+    },
+    "Gestoppt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stopped"
           }
         }
       }
@@ -23266,6 +24256,17 @@
         }
       }
     },
+    "Identifier" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Identifier"
+          }
+        }
+      }
+    },
     "Ignorieren" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25208,6 +26209,17 @@
         }
       }
     },
+    "Kaufkurs" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Purchase price"
+          }
+        }
+      }
+    },
     "Kaufpreis" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -25237,6 +26249,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Purchase price per piece"
+          }
+        }
+      }
+    },
+    "Kaufwährung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Purchase currency"
           }
         }
       }
@@ -26194,6 +27217,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No valued positions"
+          }
+        }
+      }
+    },
+    "Keine eindeutige Depottabelle. Bitte unter Depot die Depotübersicht öffnen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not identify the portfolio table. Open the portfolio overview."
           }
         }
       }
@@ -28163,6 +29197,17 @@
         }
       }
     },
+    "Kurswährung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quote currency"
+          }
+        }
+      }
+    },
     "Kurzfristig verfügbar" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -28280,6 +29325,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Ticker"
+          }
+        }
+      }
+    },
+    "L03 · Falls das Anmeldeformular noch sichtbar ist, einmal „Login“ anklicken. Nach der TAN-Eingabe und erfolgreicher Anmeldung unten bestätigen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L03 · If the sign-in form is still visible, click “Login” once. Confirm below after entering your TAN and signing in."
           }
         }
       }
@@ -29142,6 +30198,17 @@
         }
       }
     },
+    "Manuell geöffnete PDFs speichern (bei mehreren passenden Währungen unter „Ohne Konto“)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save manually opened PDFs (under No Account when matching currencies differ)"
+          }
+        }
+      }
+    },
     "Manuell kategorisiert" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -29956,6 +31023,17 @@
         }
       }
     },
+    "Mit SecurePlus anmelden und alle Konten und Depots abrufen. Sammelabruf für die letzten 30 Tage. Der Einzelabruf verwendet den angezeigten Zeitraum." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in with SecurePlus and sync all accounts and portfolios. Batch sync covers the last 30 days. Individual sync uses the displayed period."
+          }
+        }
+      }
+    },
     "Mit Sollzins zählt von jeder Rate nur der Tilgungsanteil (Zinsen taggenau). Ohne Sollzins senkt die ganze Rate die Restschuld." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30299,6 +31377,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Coin"
+          }
+        }
+      }
+    },
+    "N01 · Kein eindeutiges Konto ausgewählt. Bitte Konto- oder Depotübersicht öffnen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "N01 · No unique account selected. Open the account or portfolio overview."
+          }
+        }
+      }
+    },
+    "N02 · Bitte gebuchte Umsätze bis heute öffnen. Währung und Salden müssen zur Umsatzliste passen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "N02 · Open booked transactions through today. Currency and balances must match the transactions."
+          }
+        }
+      }
+    },
+    "N03 · Übernahme nicht bestätigt. Bitte Konto, Datumsformat und Salden prüfen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "N03 · Import not confirmed. Check account, dates and balances."
           }
         }
       }
@@ -32995,6 +34106,17 @@
         }
       }
     },
+    "Nur Vorschau. Die automatische PDF-Speicherung ist aus." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preview only. Automatic PDF saving is off."
+          }
+        }
+      }
+    },
     "Nur automatisch bepreiste Objekte (Edelmetalle) haben einen Tagespreis; manuelle Bewertungen ändern sich nicht täglich." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33668,6 +34790,17 @@
         }
       }
     },
+    "Ohne Speichern im Browser anmelden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in using the browser without saving"
+          }
+        }
+      }
+    },
     "Ohne Tag" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33785,6 +34918,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Optional"
+          }
+        }
+      }
+    },
+    "Optional. Nach erfolgreicher Anmeldung speichert GiroCrab die Zugangsdaten und deine Dokumentenauswahl im lokalen macOS-Schlüsselbund. SecurePlus bleibt bei der DAB." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Optional. After sign-in, GiroCrab stores your credentials and document preferences in the local macOS Keychain. DAB handles SecurePlus."
           }
         }
       }
@@ -33943,6 +35087,17 @@
         }
       }
     },
+    "Original-PDF wird geladen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading original PDF …"
+          }
+        }
+      }
+    },
     "Originalgröße" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33950,6 +35105,314 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Actual Size"
+          }
+        }
+      }
+    },
+    "P01 · Dokument angefordert …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P01 · Document requested …"
+          }
+        }
+      }
+    },
+    "P02 · Kein neues Fenster. Bitte den Dokumenttitel in der DAB-Seite anklicken." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P02 · No new window. Click the document title on the DAB page."
+          }
+        }
+      }
+    },
+    "P03 · Das neue Fenster hat kein erlaubtes Postmanager-Ziel." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P03 · The new window has no allowed Postmanager destination."
+          }
+        }
+      }
+    },
+    "P04 · Postmanager-Fenster geöffnet …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P04 · Postmanager window opened …"
+          }
+        }
+      }
+    },
+    "P05 · Noch keine PDF-Antwort erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P05 · Still waiting for the PDF response."
+          }
+        }
+      }
+    },
+    "P06 · Die Bankseite hat das Fenster geschlossen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P06 · The bank closed the window."
+          }
+        }
+      }
+    },
+    "P07 · Unerwartete Antwort des Dokumentenfensters." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P07 · Unexpected response from the document window."
+          }
+        }
+      }
+    },
+    "P08 · Die Antwort ist kein anzeigbares PDF oder keine Postmanager-Seite." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P08 · Expected a viewable PDF or a Postmanager page."
+          }
+        }
+      }
+    },
+    "P09 · Dokument konnte nicht geladen werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P09 · Could not load the document."
+          }
+        }
+      }
+    },
+    "P10 · Anzeige abgebrochen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P10 · Preview cancelled."
+          }
+        }
+      }
+    },
+    "P11 · Weiterleitung außerhalb des erlaubten Dokumentenpfads." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P11 · Redirect outside the allowed document path."
+          }
+        }
+      }
+    },
+    "P12 · Fensterziel oder Ausgangsseite nicht erkannt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P12 · Unknown window destination or source page."
+          }
+        }
+      }
+    },
+    "P13 · Speichern fehlgeschlagen. Bitte zuerst das zugehörige Konto oder Depot synchronisieren." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P13 · Save failed. Sync the associated account or portfolio first."
+          }
+        }
+      }
+    },
+    "P15 · Keine eindeutige Dokumentzeile. Bitte den Titel im Postmanager anklicken." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P15 · Could not identify the document. Click its title in Postmanager."
+          }
+        }
+      }
+    },
+    "P16 · Unerwartete PDF-Antwort oder Datei größer als 32 MB." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P16 · Unexpected PDF response or file larger than 32 MB."
+          }
+        }
+      }
+    },
+    "P17 · Temporäre Datei konnte nicht angelegt werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P17 · Could not create temporary file."
+          }
+        }
+      }
+    },
+    "P18 · Keine lesbare Original-PDF erhalten." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P18 · No readable original PDF received."
+          }
+        }
+      }
+    },
+    "P19 · PDF-Download fehlgeschlagen. Bitte erneut öffnen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P19 · PDF download failed. Open it again."
+          }
+        }
+      }
+    },
+    "P20 · PDF-Download abgebrochen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P20 · PDF download cancelled."
+          }
+        }
+      }
+    },
+    "P21 · Zeitlimit beim PDF-Download erreicht." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P21 · PDF download timed out."
+          }
+        }
+      }
+    },
+    "P22 · Dokumentabruf aus" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P22 · Document sync off"
+          }
+        }
+      }
+    },
+    "P22 · Tresor oder Dokumentenabruf nicht verfügbar." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P22 · Vault or document sync unavailable."
+          }
+        }
+      }
+    },
+    "P23 · Postmanager nicht erkannt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P23 · Postmanager not recognized"
+          }
+        }
+      }
+    },
+    "P24 · Keine bestätigte Dokumentliste" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P24 · Document list not confirmed"
+          }
+        }
+      }
+    },
+    "P25 · PDF nicht empfangen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P25 · PDF not received"
+          }
+        }
+      }
+    },
+    "P26 · PDF nicht gespeichert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P26 · PDF not saved"
+          }
+        }
+      }
+    },
+    "P27 · Postmanager unterbrochen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P27 · Postmanager interrupted"
+          }
+        }
+      }
+    },
+    "P28 · Schaltfläche „Dokumente suchen“ nicht eindeutig erkannt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "P28 · Could not identify the “Dokumente suchen” button"
           }
         }
       }
@@ -33976,6 +35439,39 @@
         }
       }
     },
+    "PDF angefordert …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF requested …"
+          }
+        }
+      }
+    },
+    "PDF bereits vorhanden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF already saved."
+          }
+        }
+      }
+    },
+    "PDF im Tresor gespeichert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF saved in vault."
+          }
+        }
+      }
+    },
     "PDF konnte nicht erzeugt werden." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33994,6 +35490,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Save PDF%@"
+          }
+        }
+      }
+    },
+    "PDF wird im Tresor gespeichert …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saving PDF to vault …"
           }
         }
       }
@@ -34093,6 +35600,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Select PDFs or photos and link them to a matching booking"
+          }
+        }
+      }
+    },
+    "PDFs · " : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDFs · "
           }
         }
       }
@@ -35012,6 +36530,83 @@
         }
       }
     },
+    "Postmanager lesen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Read Postmanager"
+          }
+        }
+      }
+    },
+    "Postmanager · %lld Einträge auf dieser Seite · nur Vorschau" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Postmanager · %lld entries on this page · preview only"
+          }
+        }
+      }
+    },
+    "Postmanager · Dokument " : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Postmanager · Document "
+          }
+        }
+      }
+    },
+    "Postmanager · Dokumente suchen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Postmanager · Searching for documents …"
+          }
+        }
+      }
+    },
+    "Postmanager · Keine Dokumente für die gewählten Suchfilter" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Postmanager · No documents match the filters"
+          }
+        }
+      }
+    },
+    "Postmanager · Ungelesene Dokumente werden geprüft …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Postmanager · Checking unread documents …"
+          }
+        }
+      }
+    },
+    "Postmanager · Warte auf Suchergebnisse …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Postmanager · Waiting for results …"
+          }
+        }
+      }
+    },
     "Preis erhöht: %@ → %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35465,6 +37060,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Push notification sent"
+          }
+        }
+      }
+    },
+    "QR-Code mit SecurePlus scannen und TAN bei der DAB eingeben. Erst nach erfolgreicher Anmeldung unten bestätigen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan the QR code with SecurePlus and enter your TAN on the DAB page. Confirm below after signing in."
+          }
+        }
+      }
+    },
+    "QR-Code scannen und die TAN im Feld darunter bestätigen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan the QR code and confirm the TAN below."
           }
         }
       }
@@ -36944,6 +38561,28 @@
         }
       }
     },
+    "Schlüsselbund nicht verfügbar. Bitte direkt bei der DAB anmelden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keychain unavailable. Sign in directly with DAB."
+          }
+        }
+      }
+    },
+    "Schlüsselbund wird geprüft …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking Keychain …"
+          }
+        }
+      }
+    },
     "Schlüsselbund, geschützt durch %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36951,6 +38590,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Keychain, protected by %@"
+          }
+        }
+      }
+    },
+    "Schlüsselbund-Eintrag konnte nicht entfernt werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not remove the Keychain item."
           }
         }
       }
@@ -36990,6 +38640,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Jewellery"
+          }
+        }
+      }
+    },
+    "Schnellabruf einrichten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set up quick sync"
+          }
+        }
+      }
+    },
+    "Schnellabruf für diesen Zugang aktiviert." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quick sync enabled for this login."
           }
         }
       }
@@ -37445,6 +39117,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Backup saved"
+          }
+        }
+      }
+    },
+    "Sichtbare Umsätze prüfen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check visible transactions"
           }
         }
       }
@@ -38588,6 +40271,17 @@
         }
       }
     },
+    "Stoppen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop"
+          }
+        }
+      }
+    },
     "Stornierung nicht bestätigt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -38705,6 +40399,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Units %@"
+          }
+        }
+      }
+    },
+    "Stück / Nominal" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Units / face value"
           }
         }
       }
@@ -39018,6 +40723,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Total of selected accounts"
+          }
+        }
+      }
+    },
+    "Summe außerhalb des unterstützten Bereichs." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total out of range."
           }
         }
       }
@@ -39480,6 +41196,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "TAN Method"
+          }
+        }
+      }
+    },
+    "Tabelle unvollständig oder Summe nicht bestätigt. Es wurden keine Daten übernommen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Incomplete table or unconfirmed total. No data imported."
           }
         }
       }
@@ -41135,6 +42862,17 @@
         }
       }
     },
+    "Unbekanntes Tabellenformat." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown table format."
+          }
+        }
+      }
+    },
     "Ungelesen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -41142,6 +42880,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Unread"
+          }
+        }
+      }
+    },
+    "Ungelesene PDFs beim Sammelabruf speichern (DAB markiert sie als gelesen)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save unread PDFs during batch sync (DAB marks them as read)"
           }
         }
       }
@@ -42298,6 +44047,17 @@
         }
       }
     },
+    "Verwende für verschiedene DAB-Zugänge unterschiedliche Bezeichnungen. Eine vorhandene Bezeichnung kann nicht erneut hinzugefügt werden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use different labels for different DAB logins. An existing label cannot be added again."
+          }
+        }
+      }
+    },
     "Verwenden" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -42436,6 +44196,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Violet"
+          }
+        }
+      }
+    },
+    "Vollständige DAB-Seite anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show full DAB page"
           }
         }
       }
@@ -43104,6 +44875,17 @@
         }
       }
     },
+    "Warte auf die Freigabe im SecurePlus-Fenster …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Waiting for approval in the SecurePlus window …"
+          }
+        }
+      }
+    },
     "Warte auf macOS …" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43596,6 +45378,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Value"
+          }
+        }
+      }
+    },
+    "Wert EUR" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Value EUR"
           }
         }
       }
@@ -44487,6 +46280,61 @@
         }
       }
     },
+    "Z01 Zeitraumwahl fehlt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Z01 Date range missing"
+          }
+        }
+      }
+    },
+    "Z02 Suche fehlt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Z02 Search missing"
+          }
+        }
+      }
+    },
+    "Z03 Auswahl geändert" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Z03 Selection changed"
+          }
+        }
+      }
+    },
+    "Z04 30 Tage nicht bestätigt" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Z04 Last 30 days not confirmed"
+          }
+        }
+      }
+    },
+    "Z04 · Zeitraum nicht mehr bestätigt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Z04 · Date range no longer confirmed."
+          }
+        }
+      }
+    },
     "Zahltag" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45180,6 +47028,17 @@
         }
       }
     },
+    "Zugangsnummer" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Access number"
+          }
+        }
+      }
+    },
     "Zugangsschlüssel" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45470,6 +47329,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Go to the refunded order"
+          }
+        }
+      }
+    },
+    "Zur manuellen Anmeldung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sign in manually"
           }
         }
       }
@@ -48284,6 +50154,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“%@”: already present"
+          }
+        }
+      }
+    },
+    "„Alle synchronisieren“ startet den Sammelabruf. Mit „Auswahl synchronisieren“ übernimmst du nur die geöffnete Übersicht." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“Sync all” starts batch sync. “Sync selection” only imports the open overview."
           }
         }
       }

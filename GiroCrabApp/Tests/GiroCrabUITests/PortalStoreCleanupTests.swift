@@ -26,6 +26,81 @@ final class PortalStoreCleanupTests: XCTestCase {
         // Writing an empty value deletes the setting.
         XCTAssertNil(try XCTUnwrap(left, "Vault must still be open after cleanup"))
     }
+    #if os(macOS)
+    func testKeychainFailureDoesNotRetainCompletedWebKitCleanup() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let portalID = UUID(), dabID = UUID()
+        let portal = AppModel.removedPortalStoresKey, dab = AppModel.removedDABKeychainsKey
+        let migration = AppModel.migratedDABCleanupKey
+        _ = try await model.vaultOffMain { vault in
+            try vault.setSetting(key: migration, value: "1")
+            try vault.setSetting(key: portal, value: portalID.uuidString)
+            try vault.setSetting(key: dab, value: dabID.uuidString)
+        }
+        var webAttempts: [UUID] = [], dabAttempts: [UUID] = []
+        await model.removeDeletedPortalStores(removePortalStore: { id in
+            webAttempts.append(id); return true
+        }, removeDABKeychain: { id in
+            dabAttempts.append(id); return false
+        })
+        XCTAssertEqual(webAttempts, [portalID])
+        XCTAssertEqual(dabAttempts, [dabID])
+        var left = try await model.vaultOffMain { vault in
+            [try vault.getSetting(key: portal), try vault.getSetting(key: dab)]
+        }
+        XCTAssertEqual(left, [nil, dabID.uuidString])
+        await model.removeDeletedPortalStores(removePortalStore: { id in
+            webAttempts.append(id); return true
+        }, removeDABKeychain: { id in
+            dabAttempts.append(id); return true
+        })
+        XCTAssertEqual(webAttempts, [portalID], "Completed WebKit work must not be repeated")
+        XCTAssertEqual(dabAttempts, [dabID, dabID])
+        left = try await model.vaultOffMain { vault in
+            [try vault.getSetting(key: portal), try vault.getSetting(key: dab)]
+        }
+        XCTAssertEqual(left, [nil, nil])
+    }
+
+    func testMigrationFailureStillRemovesWebKitStore() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let legacy = UUID(), portal = AppModel.removedPortalStoresKey
+        let migration = AppModel.migratedDABCleanupKey
+        _ = try await model.vaultOffMain { vault in
+            try vault.setSetting(key: migration, value: "")
+            try vault.setSetting(key: portal, value: legacy.uuidString)
+        }
+        var attempts: [UUID] = []
+        await model.removeDeletedPortalStores(removePortalStore: { id in
+            attempts.append(id); return true
+        }, migrateDABQueue: { _ in throw CancellationError() }, removeDABKeychain: { _ in true })
+        XCTAssertEqual(attempts, [legacy])
+        let retained = try await model.vaultOffMain { try $0.getSetting(key: portal) }
+        XCTAssertEqual(try XCTUnwrap(retained), legacy.uuidString)
+        await model.removeDeletedPortalStores(removePortalStore: { _ in true }, removeDABKeychain: { _ in true })
+        let left = try await model.vaultOffMain { try $0.getSetting(key: portal) }
+        XCTAssertNil(try XCTUnwrap(left))
+    }
+
+    func testLegacyCleanupPreservesPendingKeychainWork() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let legacy = UUID()
+        let portal = AppModel.removedPortalStoresKey, dab = AppModel.removedDABKeychainsKey
+        let migration = AppModel.migratedDABCleanupKey
+        _ = try await model.vaultOffMain { vault in
+            try vault.setSetting(key: migration, value: "")
+            try vault.setSetting(key: portal, value: legacy.uuidString)
+        }
+        await model.removeDeletedPortalStores(removePortalStore: { _ in true }, removeDABKeychain: { id in
+            XCTAssertEqual(id, legacy); return false
+        })
+        let left = try await model.vaultOffMain { vault in
+            [try vault.getSetting(key: portal), try vault.getSetting(key: dab), try vault.getSetting(key: migration)]
+        }
+        XCTAssertEqual(left, [nil, legacy.uuidString, "1"])
+    }
+    #endif
+
 
     /// Right after an unlock the process has made no WebKit data store yet: removing a
     /// listed store crashed there on every unlock, because the id stayed listed (#3210).

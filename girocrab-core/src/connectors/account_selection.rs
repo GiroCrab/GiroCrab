@@ -234,8 +234,14 @@ pub(super) fn prepare(
     let mut choices = load(db, id)?;
     // A held-back account this fetch no longer delivers and that was never
     // stored (a card matched to another account since) is dropped.
+    let complete =
+        (data.accounts_complete && !data.accounts.is_empty()) || data.account_inventory.is_some();
     let mut stale = Vec::new();
-    for c in choices.iter().filter(|c| c.pending) {
+    // DAB captures one product at a time; omitted products remain selectable.
+    for c in choices
+        .iter()
+        .filter(|c| c.pending && (kind != ConnectorKind::Dab || !data.single_account || complete))
+    {
         let stored: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM accounts WHERE connection_id=?1 AND external_ref=?2)",
             params![id, c.account_ref],
@@ -251,8 +257,6 @@ pub(super) fn prepare(
         }
     }
     choices.retain(|c| !stale.contains(&c.account_ref));
-    let complete =
-        (data.accounts_complete && !data.accounts.is_empty()) || data.account_inventory.is_some();
     let mut visible_deleted = HashSet::new();
     let mut stmt = db.prepare(
         "SELECT a.external_ref, a.deleted_ms, a.deleted_ms > c.created_ms
@@ -422,6 +426,13 @@ pub(super) fn skipped_refs(db: &Connection, connection_id: i64) -> CoreResult<Ve
     Ok(refs)
 }
 
+/// Deferred browser captures retain the identity of the login that produced them.
+pub(crate) struct DeferredAccountFetch {
+    pub kind: ConnectorKind,
+    pub incarnation: Option<i64>,
+    pub data: FetchResult,
+}
+
 /// Retain only pending accounts for an immediate replay after the user chooses.
 pub(super) fn deferred(data: &FetchResult, pending: &HashSet<String>) -> FetchResult {
     let mut copy = data.clone();
@@ -559,8 +570,18 @@ impl Vault {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&connection_id);
-        if let Some((kind, data)) = deferred {
-            super::store_fetch(&self, kind, connection_id, data)?;
+        for DeferredAccountFetch {
+            kind,
+            incarnation,
+            data,
+        } in deferred.into_iter().flatten()
+        {
+            if let Some(incarnation) = incarnation {
+                crate::banking_gate::check_connector("dab")?;
+                super::store_dab_fetch(&self, connection_id, incarnation, data)?;
+            } else {
+                super::store_fetch(&self, kind, connection_id, data)?;
+            }
         }
         self.checkpoint()?;
         Ok(())
