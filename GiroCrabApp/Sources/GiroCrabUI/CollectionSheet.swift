@@ -73,8 +73,9 @@ struct CollectionSheet: View {
                     .appFont(.callout).foregroundStyle(Theme.negative)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 8)
             }
+            if model.orderStartWaiting { OrderStartWaitingLine() }
             Divider()
-            footer.disabled(model.transferBusy)
+            footer
         }
         #if os(macOS)
         .frame(minWidth: 720 * textScale, idealWidth: 820 * textScale, minHeight: 460 * textScale, idealHeight: 560 * textScale)
@@ -135,13 +136,14 @@ struct CollectionSheet: View {
                     .disabled(included.isEmpty || invalid > 0)
             } else {
                 Button("Als eingezogen markieren") { model.markCollected(model.collectionFiles, dueDate: due) }
+                    .disabled(model.transferBusy)  // not while a submit click waits: both would mark the same mandates
                 if model.canSubmitDebits {
                     Button("Bei der Bank einreichen") {
                         model.submitCollection(dueDate: due, b2bConfirmed: b2bConfirmed, pin: pin)
                         pin = ""
                     }
                     .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
-                    .disabled(model.collectionFiles.contains(where: { $0.scheme == .b2b }) && !b2bConfirmed)
+                    .disabled(model.transferBusy || (model.collectionFiles.contains(where: { $0.scheme == .b2b }) && !b2bConfirmed))
                 }
             }
         }

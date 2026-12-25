@@ -49,8 +49,9 @@ struct BatchTransferSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20).padding(.vertical, 8)
             }
+            if model.orderStartWaiting { OrderStartWaitingLine() }
             Divider()
-            buttons.padding(14).disabled(model.transferBusy)
+            buttons.padding(14)
         }
         #if os(macOS)
         // A table of many rows: the sheet can be resized (unlike the single transfer form).
@@ -389,9 +390,9 @@ struct BatchTransferSheet: View {
         Button("Abbrechen", role: .cancel) { model.cancelBatchSheet(); dismiss() }.keyboardShortcut(.cancelAction)
         Spacer()
         if reviewing {
-            Button("Zurück") { reviewing = false; model.transferError = nil }
+            Button("Zurück") { model.cancelOrderStart(); reviewing = false; model.transferError = nil }
             Button("Jetzt mit TAN freigeben") { model.startBatch() }
-                .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(model.transferBusy)
         } else {
             Button("Weiter") { model.transferError = nil; reviewing = true }
                 .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!canReview)

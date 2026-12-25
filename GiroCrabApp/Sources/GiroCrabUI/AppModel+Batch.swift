@@ -126,7 +126,7 @@ extension AppModel {
     }
 
     func startBatch() {
-        let draft = batchDraft
+        let draft = batchDraft.snapshot  // a copy: the draft itself is a class and can change during the wait
         startOrder { [self] in
             if let gate = bankingGate(forAccount: draft.accountID) {
                 transferError = gate.message
@@ -136,7 +136,7 @@ extension AppModel {
         }
     }
 
-    private func startBatchChecked(_ draft: BatchDraft) {
+    private func startBatchChecked(_ draft: BatchDraft.Snapshot) {
         guard let vault, let accID = draft.accountID, canSendTransfer(from: accID),
               let account = allAccounts.first(where: { $0.id == accID }),
               let connection = connections.first(where: { $0.id == account.connectionId }) else { return }

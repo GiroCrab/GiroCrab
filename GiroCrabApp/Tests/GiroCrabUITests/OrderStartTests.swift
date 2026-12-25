@@ -5,8 +5,9 @@ import GiroCrabCore
 @testable import GiroCrabUI
 
 /// "Jetzt mit TAN freigeben" while the banking policy is still being downloaded: one click is one
-/// order, built from what the form showed at the click. The demo bank counts an order per session
-/// that starts (`DemoConnector.orders_sent`) and "executes" it on the second poll.
+/// order, built from what the form showed at the click, and nothing starts once the click was
+/// cancelled, its sheet closed, a new form opened or the vault changed. The demo bank counts an order
+/// per session that starts (`DemoConnector.orders_sent`) and "executes" it on the second poll.
 @MainActor
 final class OrderStartTests: XCTestCase {
     private var model: AppModel!
@@ -21,10 +22,7 @@ final class OrderStartTests: XCTestCase {
         XCTAssertEqual(model.vaultState, .open)
         let json = Data(#"{"schema":1,"sequence":1,"rules":[]}"#.utf8)
         fetcher = HeldFetcher(.success((json, try key.signature(for: json))))
-        model.bankingPolicy = BankingPolicy(
-            publicKeys: [key.publicKey.rawRepresentation.base64EncodedString()],
-            store: MemoryStore(), fetcher: fetcher, bundled: nil,
-            distribution: .developerID, bundleVersion: "0.7.1")
+        model.bankingPolicy = policy(fetcher)
         model.transferDraft = TransferDraft(
             accountID: try XCTUnwrap(model.transferAccounts.first).id,
             name: "Erika Beispiel", iban: "DE89370400440532013000", amountText: "12,34", purpose: purpose)
@@ -36,6 +34,13 @@ final class OrderStartTests: XCTestCase {
         model.cancelSync()
         model = nil
         clearBankingBlock()
+    }
+
+    private func policy(_ fetcher: HeldFetcher) -> BankingPolicy {
+        BankingPolicy(
+            publicKeys: [key.publicKey.rawRepresentation.base64EncodedString()],
+            store: MemoryStore(), fetcher: fetcher, bundled: nil,
+            distribution: .developerID, bundleVersion: "0.7.1")
     }
 
     /// Notes the session an assignment replaces; `sessions` adds the current one.
@@ -83,7 +88,25 @@ final class OrderStartTests: XCTestCase {
         var filter = model.currentFilter
         filter.limit = 0
         filter.offset = 0
-        return try XCTUnwrap(model.vault).listTransactions(filter: filter).transactions.filter { $0.purpose == purpose }
+        return try XCTUnwrap(model.vault).listTransactions(filter: filter).transactions.filter { $0.purpose.hasPrefix(purpose) }
+    }
+
+    private func batchRow(_ amount: String, _ number: Int) -> BatchRow {
+        var row = BatchRow()
+        row.name = "Anna Becker"; row.iban = "DE89370400440532013000"; row.amountText = amount
+        row.purpose = "\(purpose) Zeile \(number)"
+        return row
+    }
+
+    /// The collection sheet with its files built, ready for "Bei der Bank einreichen".
+    private func prepareCollection() async throws -> Date {
+        _ = await model.reloadMandates()
+        model.openCollection()
+        let due = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 5, to: Date()))
+        model.buildCollection(dueDate: due)
+        try await waitUntil("the debit files") { !model.collectionFiles.isEmpty }
+        XCTAssertTrue(model.canSubmitDebits)
+        return due
     }
 
     func testASecondClickDuringThePolicyCheckStartsNoSecondOrder() async throws {
@@ -101,16 +124,15 @@ final class OrderStartTests: XCTestCase {
         model.startTransfer()
         try await waitUntil("the policy download") { fetcher.calls == 1 }
         model.transferDraft.amountText = "999,99"  // edited (or filled by a late import) during the wait
+        model.startTransfer()  // and a click on the edited form: the first click is the one that waits
         try await releaseDownload()
         let orders = try await executedOrders()
         XCTAssertEqual(orders.map(\.amountCents), [-1_234])
     }
 
     func testAnOrderOfAnotherKindDoesNotStartDuringTheCheckEither() async throws {
-        var row = BatchRow()
-        row.name = "Anna Becker"; row.iban = "DE89370400440532013000"; row.amountText = "60,00"; row.purpose = "Beitrag"
         model.batchDraft.accountID = try XCTUnwrap(model.batchAccounts.first).id
-        model.batchDraft.rows = [row]
+        model.batchDraft.rows = [batchRow("60,00", 1)]
         model.startTransfer()
         try await waitUntil("the policy download") { fetcher.calls == 1 }
         model.startBatch()
@@ -128,6 +150,195 @@ final class OrderStartTests: XCTestCase {
         XCTAssertFalse(model.transferBusy)
         XCTAssertNotNil(model.transferError)
         XCTAssertTrue(sessions.isEmpty)
+    }
+
+    /// A published block, not a failed download: refused, with the reason, and not busy; the other kinds too.
+    func testAPublishedBlockRefusesEveryStart() async throws {
+        let json = Data(#"{"schema":1,"sequence":2,"rules":[{"distribution":["developer-id"],"minimumVersion":"0.7.2"}]}"#.utf8)
+        fetcher.result = .success((json, try key.signature(for: json)))
+        model.startTransfer()
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        XCTAssertTrue(model.transferBusy)
+        try await releaseDownload()
+        XCTAssertFalse(model.transferBusy)
+        XCTAssertNotNil(model.transferError)
+        model.transferError = nil
+        model.batchDraft.accountID = model.transferDraft.accountID
+        model.batchDraft.rows = [batchRow("60,00", 1)]
+        model.startBatch()
+        try await releaseDownload()
+        XCTAssertFalse(model.transferBusy)
+        XCTAssertNotNil(model.transferError)
+        XCTAssertTrue(sessions.isEmpty)
+    }
+
+    /// The form's own checks refuse the click (here: no amount): an error, and the button works again.
+    func testAStartTheFormRefusesIsNotBusyAnyMore() async throws {
+        model.transferDraft.amountText = ""
+        model.startTransfer()
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        try await releaseDownload()
+        XCTAssertFalse(model.transferBusy)
+        XCTAssertNotNil(model.transferError)
+        XCTAssertTrue(sessions.isEmpty)
+    }
+
+    func testClicksDuringARunningOrderStartNothing() async throws {
+        fetcher.release()
+        model.startTransfer()
+        try await waitUntil("the order") { model.activeTransfer != nil }
+        model.startTransfer(); model.startBatch(); model.startStandingOrder()
+        try await releaseDownload()
+        XCTAssertEqual(sessions.count, 1)
+        XCTAssertTrue(model.transferBusy, "the running order stays busy")
+    }
+
+    // MARK: the other three kinds
+
+    /// The batch draft is a class: the order is built from its rows at the click, not from what an undone
+    /// row removal or a CSV dropped late made of it during the wait.
+    func testABatchCarriesTheRowsOfTheClick() async throws {
+        model.batchDraft.accountID = try XCTUnwrap(model.batchAccounts.first).id
+        model.batchDraft.rows = [batchRow("60,00", 1)]
+        model.batchDraft.singleBookings = true
+        model.startBatch()
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        XCTAssertTrue(model.transferBusy)
+        model.startBatch()
+        model.batchDraft.rows[0].amountText = "999,99"
+        model.batchDraft.rows.append(batchRow("555,55", 2))
+        try await releaseDownload()
+        XCTAssertEqual(sessions.count, 1)
+        XCTAssertTrue(model.activeTransferIsBatch)
+        let orders = try await executedOrders()
+        XCTAssertEqual(orders.map(\.amountCents), [-6_000])
+    }
+
+    func testAStandingOrderStartsOnceWithTheValuesOfTheClick() async throws {
+        var draft = StandingDraft()
+        draft.accountID = try XCTUnwrap(model.standingOrderAccounts.first).id
+        draft.name = "Erika Beispiel"; draft.iban = "DE89370400440532013000"; draft.amountText = "45,00"; draft.purpose = purpose
+        draft.execDay = Calendar.current.component(.day, from: draft.firstDate)
+        XCTAssertTrue(draft.isValid)
+        model.standingDraft = draft
+        model.startStandingOrder()
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        XCTAssertTrue(model.transferBusy)
+        model.startStandingOrder()
+        model.standingDraft.amountText = "999,99"
+        model.standingDraft.iban = "DE02120300000000202051"
+        try await releaseDownload()
+        XCTAssertEqual(sessions.count, 1)
+        XCTAssertTrue(model.activeTransferIsStanding)
+        XCTAssertEqual(model.activeTransferComparison, TanComparison(iban: "DE89370400440532013000", amountCents: 4_500))
+    }
+
+    func testACollectionStartsOnceWithTheLinesOfTheClick() async throws {
+        let due = try await prepareCollection()
+        let files = model.collectionFiles.count
+        let amounts = model.collectionLines.filter(\.included).compactMap(\.cents)
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        XCTAssertTrue(model.transferBusy)
+        XCTAssertNil(model.debitRun, "nothing runs before the check is through")
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        model.startTransfer()
+        for index in model.collectionLines.indices { model.collectionLines[index].amountText = "999,99" }
+        try await releaseDownload()
+        XCTAssertEqual(sessions.count, 1)
+        XCTAssertTrue(model.activeTransferIsDebit)
+        XCTAssertEqual(model.debitRun?.remaining.count, files)
+        XCTAssertEqual(model.debitRun?.items.map(\.amountCents), amounts)
+    }
+
+    // MARK: what ends a waiting click
+
+    /// Cancel and Back stay usable during the wait: they end the click, and the next one starts its own order.
+    func testCancelOrBackEndsAWaitingClickAndTheNextClickStartsItsOrder() async throws {
+        model.startTransfer()
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        model.cancelOrderStart()
+        XCTAssertFalse(model.transferBusy, "the approve button works again")
+        try await releaseDownload()
+        XCTAssertTrue(sessions.isEmpty, "the cancelled click sent nothing")
+        XCTAssertFalse(model.transferBusy)
+        model.transferDraft.amountText = "7,00"
+        model.startTransfer()
+        try await waitUntil("the order") { model.activeTransfer != nil }
+        try await releaseDownload()
+        XCTAssertEqual(sessions.count, 1)
+        let orders = try await executedOrders()
+        XCTAssertEqual(orders.map(\.amountCents), [-700])
+    }
+
+    /// A cancelled click's check returns while the next click still waits for its own: the old return
+    /// starts nothing and takes nothing from the new click.
+    func testTheReturnOfACancelledClickDoesNotStartTheNextOne() async throws {
+        model.startTransfer()
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        model.cancelOrderStart()
+        let json = Data(#"{"schema":1,"sequence":1,"rules":[]}"#.utf8)
+        let second = HeldFetcher(.success((json, try key.signature(for: json))))
+        addTeardownBlock { await second.release() }
+        model.bankingPolicy = policy(second)
+        model.transferDraft.amountText = "7,00"
+        model.startTransfer()
+        try await waitUntil("the second policy download") { second.calls == 1 }
+        fetcher.release()  // the first check ends
+        for _ in 0..<20 { await Task.yield() }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertNil(model.activeTransfer, "the new click's own check is not through")
+        XCTAssertTrue(model.transferBusy, "the new click still waits")
+        second.release()
+        try await waitUntil("the order") { model.activeTransfer != nil }
+        XCTAssertEqual(model.activeTransferComparison, TanComparison(iban: "DE89370400440532013000", amountCents: 700))
+        note(model.activeTransfer)
+        XCTAssertEqual(sessions.count, 1)
+    }
+
+    /// Any of the four order sheets closing ends the click made in it (swipe on iOS, "Abbrechen",
+    /// "Schließen"), so nothing goes out after its sheet is gone.
+    func testAnOrderSheetThatClosesEndsAWaitingClick() async throws {
+        let flags: [ReferenceWritableKeyPath<AppModel, Bool>] =
+            [\.showTransferSheet, \.showBatchSheet, \.showStandingSheet, \.showCollectionSheet]
+        for flag in flags {
+            model[keyPath: flag] = true
+            model.startTransfer()
+            XCTAssertTrue(model.transferBusy)
+            model[keyPath: flag] = false
+            XCTAssertFalse(model.transferBusy, "closed: the click is over")
+        }
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        try await releaseDownload()
+        XCTAssertTrue(sessions.isEmpty)
+        XCTAssertFalse(model.transferBusy)
+    }
+
+    /// "Neue Überweisung …" (⌘N) during the wait empties the form: the click on the old one is over.
+    func testANewFormEndsAWaitingClick() async throws {
+        model.showTransferSheet = true
+        model.startTransfer()
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        model.openTransfer()
+        XCTAssertEqual(model.transferDraft.amountText, "", "a new form")
+        XCTAssertFalse(model.transferBusy)
+        try await releaseDownload()
+        XCTAssertTrue(sessions.isEmpty)
+        XCTAssertFalse(model.transferBusy)
+    }
+
+    /// The built files are what "Bei der Bank einreichen" approved: replaced (a new due date), the click is over.
+    func testReplacingTheBuiltFilesEndsAWaitingCollection() async throws {
+        let due = try await prepareCollection()
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        XCTAssertTrue(model.transferBusy)
+        model.collectionFiles = []
+        XCTAssertFalse(model.transferBusy)
+        try await releaseDownload()
+        XCTAssertTrue(sessions.isEmpty)
+        XCTAssertNil(model.debitRun)
+        XCTAssertFalse(model.transferBusy)
     }
 
     func testAVaultThatClosesDuringTheCheckStartsNothing() async throws {
@@ -154,6 +365,41 @@ final class OrderStartTests: XCTestCase {
         XCTAssertTrue(sessions.isEmpty)
         XCTAssertFalse(model.transferBusy)
     }
+
+    /// A backup restored during the wait: the same vault object with other contents (`restoreBackup` ends
+    /// in `useVault`), so only the vault's revision tells that the click was made for another state.
+    func testAVaultRestoredDuringTheCheckStartsNothing() async throws {
+        model.startTransfer()
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        model.useVault(try XCTUnwrap(model.vault), demo: true)
+        XCTAssertTrue(model.canSendTransfer(from: model.transferDraft.accountID), "the account is still there")
+        try await releaseDownload()
+        XCTAssertTrue(sessions.isEmpty)
+        XCTAssertFalse(model.transferBusy)
+    }
+
+    /// The lock drops the waiting order at once, not when the download returns: the click's copy of the
+    /// form (PIN, recipient, amount) and the vault with its open database and key.
+    func testTheLockKeepsNothingOfAWaitingClick() async throws {
+        final class Kept: Sendable {}
+        var kept: Kept? = Kept()
+        let order = WeakReference(kept), vault = WeakReference(model.vault)
+        model.startOrder { [kept] in _ = kept }  // what a start hands over: the values of the click
+        kept = nil
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+        XCTAssertNotNil(order.object, "control: kept while the click waits")
+        model.releaseVaultState()  // what `lock()` does
+        XCTAssertNil(order.object)
+        try await waitUntil("the vault to be freed while the download still runs") { vault.object == nil }
+        XCTAssertEqual(fetcher.calls, 1)
+        XCTAssertFalse(model.transferBusy)
+    }
+}
+
+@MainActor
+private final class WeakReference<Object: AnyObject> {
+    weak var object: Object?
+    init(_ object: Object?) { self.object = object }
 }
 
 /// A policy download that waits until the test lets it go.

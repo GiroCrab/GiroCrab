@@ -192,8 +192,9 @@ struct TransferSheetView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20).padding(.bottom, 12)
             }
+            if model.orderStartWaiting { OrderStartWaitingLine() }
             Divider()
-            buttons.padding(14).disabled(model.transferBusy)
+            buttons.padding(14)
         }
         .macFrame(width: 560, height: fittedHeight == nil ? 700 : nil)
         .frame(height: fittedHeight)
@@ -690,7 +691,7 @@ struct TransferSheetView: View {
         case .review:
             // Back and the approval only: HIG, never Cancel, Back and Done
             // together. Esc goes back to the form; it closes from there.
-            Button("Zurück") { step = .form }
+            Button("Zurück") { model.cancelOrderStart(); step = .form }
                 .keyboardShortcut(.cancelAction)
             Spacer()
             Button(isBunq ? "In der bunq-App freigeben" : "Jetzt mit TAN freigeben") { model.startTransfer() }
@@ -716,6 +717,7 @@ struct TransferSheetView: View {
     }
 
     private func leaveForm(to next: Step) {
+        model.cancelOrderStart()  // "Als normale Überweisung senden" still waiting: this step is left
         model.transferError = nil
         model.transferDraft.iban = Self.groupedIBAN(model.transferDraft.iban)  // grouped even if the field never lost the focus
         step = next
@@ -867,6 +869,20 @@ struct RecipientIBANLine: View {
         .foregroundStyle(Theme.secondary)
         .lineLimit(1)
         .sensitive()
+    }
+}
+
+/// Above the buttons of an order sheet while a click on its approve button waits for the banking policy
+/// download (`AppModel.startOrder`, up to about 10 s): says why the button is off. Cancel and Back end the wait.
+struct OrderStartWaitingLine: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("Sicherheitssperre wird geprüft …").appFont(.callout).foregroundStyle(Theme.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20).padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
     }
 }
 
