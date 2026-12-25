@@ -81,7 +81,7 @@ enum ViewLayout {
     /// Which cards go above the list where analyses show (overview, or an
     /// account with „Auswertungen“ opened): cashflow follows the statistics
     /// switch, budgets their own (GitHub #1760).
-    static func cards(statistics: Bool, budgets: Bool) -> (cashflow: Bool, budgets: Bool, any: Bool) {
+    static func cards(statistics: Bool, budgets: Bool) -> (cashflow: Bool, budgets: Bool, `any`: Bool) {
         (statistics, budgets, statistics || budgets)
     }
 
