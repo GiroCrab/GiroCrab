@@ -75,7 +75,12 @@ android {
 
     buildTypes {
         debug {
-            if (releaseKeystore != null) signingConfig = signingConfigs.getByName("girocrabAlpha")
+            // The published alpha (scripts/signing.sh build) is this build type with the stable
+            // key: it is for users, so without the debugger and `run-as` access of a developer build.
+            if (releaseKeystore != null) {
+                signingConfig = signingConfigs.getByName("girocrabAlpha")
+                isDebuggable = false
+            }
         }
         release {
             isMinifyEnabled = true
@@ -100,7 +105,7 @@ android {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2025.06.01")
+    val composeBom = platform("androidx.compose:compose-bom:2025.09.01")
     implementation(composeBom)
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
@@ -118,7 +123,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     // UniFFI Kotlin bindings load the native library through JNA (AAR ships libjnidispatch).
-    implementation("net.java.dev.jna:jna:5.15.0@aar")
+    // 5.17.0 aligns all ABIs (including x86_64/32-bit, which were 0x1000 in 5.15.0) to 16 KB.
+    implementation("net.java.dev.jna:jna:5.17.0@aar")
 
     // Kotlin component of the Rust TLS verifier (rustls-platform-verifier).
     // The version is read from the root Cargo.lock so the Kotlin part always

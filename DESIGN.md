@@ -26,6 +26,7 @@ colors:
   invest-dark: "#5EC79F"
   loan: "#5A697E"
   loan-dark: "#94A3B8"
+  icon-plate: "#2A364B"
 typography:
   large-title:
     fontFamily: "SF Pro Rounded, system-ui"

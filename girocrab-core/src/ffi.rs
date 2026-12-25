@@ -3,6 +3,8 @@
 //! ends (Linux, Windows) call directly. `scripts/lint-ffi-exports.sh` keeps
 //! `#[uniffi::export] fn` out of other modules.
 
+use std::path::Path;
+
 use crate::asset_classification::{AssetClassification, ClassificationValues};
 use crate::assets::AssetWeightPreset;
 use crate::batch_csv::BatchCsvImport;
@@ -11,6 +13,7 @@ use crate::connectors::fints::bank_keys::Rah10KeyfileInfo;
 use crate::connectors::fints_directory::FinTsBankInfo;
 use crate::connectors::fints_presets::FinTsPreset;
 use crate::export::{ExportCsvBalanceLine, ExportCsvColumns, ExportCsvRow, PrintReportAssets};
+use crate::i18n::tr;
 use crate::loans::{LoanSchedule, LoanScheduleInput};
 use crate::mandates::MandateCsvImport;
 use crate::models::{
@@ -18,6 +21,9 @@ use crate::models::{
 };
 use crate::payment_input::{GiroCodeMatrix, PaymentDetails};
 use crate::planning::SplitDraft;
+use crate::privacy::{PrivacyLevel, ShownData};
+use crate::security_symbols::SecuritySymbolHit;
+use crate::vault_manager::VaultInfo;
 use crate::{BankDescriptor, CoreError};
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -27,6 +33,15 @@ async fn check_bitcoin_core(
     wallet: String,
 ) -> Result<String, CoreError> {
     crate::connectors::bitcoin_core::check_bitcoin_core(datadir, rpc_url, wallet).await
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+async fn lookup_security_symbol(
+    isin: String,
+    name: String,
+    currency: String,
+) -> Result<SecuritySymbolHit, CoreError> {
+    crate::security_symbols::lookup::lookup_security_symbol(isin, name, currency).await
 }
 
 #[uniffi::export]
@@ -41,6 +56,11 @@ fn category_role_choices(
 #[uniffi::export]
 fn loan_schedule_for(input: LoanScheduleInput) -> Result<LoanSchedule, CoreError> {
     crate::loans::loan_schedule_for(input)
+}
+
+#[uniffi::export]
+fn privacy_level(data: ShownData) -> PrivacyLevel {
+    crate::privacy::privacy_level(data)
 }
 
 #[uniffi::export]
@@ -334,4 +354,72 @@ fn verify_hybrid_policy_signature(
         mldsa65_sig.as_deref(),
         &pq_refs,
     )
+}
+
+#[uniffi::export]
+fn list_vaults(dir: String) -> Result<Vec<VaultInfo>, CoreError> {
+    let entries = crate::vault_manager::list_vaults(Path::new(&dir))?;
+    Ok(entries.iter().map(VaultInfo::from).collect())
+}
+
+#[uniffi::export]
+fn create_vault(dir: String, name: String) -> Result<VaultInfo, CoreError> {
+    let entry = crate::vault_manager::create_vault(Path::new(&dir), &name)?;
+    Ok(VaultInfo::from(&entry))
+}
+
+/// Deletes the vault `id` inside `dir`; only entries that `list_vaults` reports are
+/// accepted, so a caller-supplied id cannot escape the directory.
+#[uniffi::export]
+fn delete_vault(dir: String, id: String) -> Result<(), CoreError> {
+    let dir = Path::new(&dir);
+    let entry = crate::vault_manager::list_vaults(dir)?
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .ok_or_else(|| CoreError::invalid(tr("Kein Tresor mit dieser Kennung")))?;
+    crate::vault_manager::delete_vault(&entry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "girocrab-ffi-vaults-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn vault_manager_wrappers_round_trip() {
+        let dir = temp_dir("round-trip");
+        let dir_str = dir.to_string_lossy().into_owned();
+
+        assert!(list_vaults(dir_str.clone()).unwrap().is_empty());
+
+        let created = create_vault(dir_str.clone(), "Privat".into()).unwrap();
+        assert_eq!(created.id, "Privat");
+        assert_eq!(created.name, "Privat");
+        assert_eq!(
+            Path::new(&created.path),
+            dir.join("Privat.girocrab").as_path()
+        );
+        assert!(Path::new(&created.path).is_file());
+
+        assert_eq!(list_vaults(dir_str.clone()).unwrap(), vec![created]);
+        assert!(create_vault(dir_str.clone(), "privat".into()).is_err());
+        assert!(create_vault(dir_str.clone(), "../ausbruch".into()).is_err());
+        assert!(delete_vault(dir_str.clone(), "fehlt".into()).is_err());
+
+        delete_vault(dir_str.clone(), "Privat".into()).unwrap();
+        assert!(list_vaults(dir_str).unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

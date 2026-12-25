@@ -31,6 +31,8 @@ mod history;
 #[cfg(test)]
 mod link_tests;
 mod plan;
+pub(crate) mod rate_history;
+pub use rate_history::{LoanPayment, LoanPaymentHistory};
 #[cfg(test)]
 mod plan_tests;
 pub use history::LoanPaymentMonth;
@@ -524,8 +526,11 @@ pub(crate) fn apply_loan_rules_for(conn: &Connection, transaction_id: i64) -> Co
     if !has_table(conn, "main", "loan_terms")? {
         return Ok(());
     }
+    // Since #3376 a rule can link to a bank or offline loan; only manual loans have a plan to refresh.
     for loan in link_by_rules(conn, Some(transaction_id))? {
-        refresh(conn, loan)?;
+        if is_manual_loan(conn, loan)? {
+            refresh(conn, loan)?;
+        }
     }
     Ok(())
 }
@@ -535,7 +540,33 @@ pub(crate) fn apply_loan_rules_for(conn: &Connection, transaction_id: i64) -> Co
 /// manual loans match goes to the first (by id), as before. One that also matches a bank or
 /// offline loan stays open for the user to link by hand.
 fn link_by_rules(conn: &Connection, only: Option<i64>) -> CoreResult<Vec<i64>> {
-    let loans: Vec<(i64, SearchExpr, String, bool)> = {
+    let loans = rule_loans(conn)?;
+    let mut linked = Vec::new();
+    if !loans.is_empty() {
+        for (c, excluded_from, currency) in candidates(conn, true, only)? {
+            let hits = rule_hits(&loans, &c, &currency, excluded_from);
+            let loan = match hits.as_slice() {
+                [] => continue,
+                [(id, ..)] => id,
+                [(id, ..), ..] if !hits_a_bank_loan(&hits) => id,
+                _ => continue,
+            };
+            conn.execute(
+                "INSERT OR REPLACE INTO loan_links(transaction_id, part_uuid, loan_account_id, source) VALUES (?1, '', ?2, 'rule')",
+                params![c.id, loan],
+            )?;
+            linked.push(*loan);
+        }
+    }
+    Ok(linked)
+}
+
+/// A loan with a search expression: id, expression, currency, manual (else bank or offline).
+type RuleLoan = (i64, SearchExpr, String, bool);
+
+/// The active loans with a search expression, by id.
+fn rule_loans(conn: &Connection) -> CoreResult<Vec<RuleLoan>> {
+    Ok({
         let active = "a.kind = 'loan' AND a.archived_unix IS NULL AND a.deleted_ms IS NULL";
         let mut sql = format!(
             "SELECT l.account_id, l.match_expr, a.currency, 1 FROM loan_terms l JOIN accounts a ON a.id = l.account_id
@@ -554,41 +585,43 @@ fn link_by_rules(conn: &Connection, only: Option<i64>) -> CoreResult<Vec<i64>> {
         let rows: Vec<(i64, String, String, bool)> = st
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<Result<_, _>>()?;
-        // A stored expression that no longer parses links nothing.
+        // A stored expression that no longer parses links nothing. In a bank or offline loan's, a
+        // bare loan number matches as a whole number.
         rows.into_iter()
             .filter_map(|(id, e, curr, manual)| {
+                let e = if manual {
+                    e
+                } else {
+                    rate_history::effective(&e)
+                };
                 compile_expr(&e)
                     .ok()
                     .flatten()
                     .map(|x| (id, x, curr, manual))
             })
             .collect()
-    };
-    let mut linked = Vec::new();
-    if !loans.is_empty() {
-        for (c, excluded_from, currency) in candidates(conn, true, only)? {
-            let hits: Vec<_> = loans
-                .iter()
-                .filter(|(id, e, curr, _)| {
-                    Some(*id) != excluded_from
-                        && same_currency(&currency, curr)
-                        && c.matches_expr(e)
-                })
-                .collect();
-            let loan = match hits.as_slice() {
-                [] => continue,
-                [(id, ..)] => id,
-                [(id, ..), ..] if hits.iter().all(|h| h.3) => id,
-                _ => continue,
-            };
-            conn.execute(
-                "INSERT OR REPLACE INTO loan_links(transaction_id, part_uuid, loan_account_id, source) VALUES (?1, '', ?2, 'rule')",
-                params![c.id, loan],
-            )?;
-            linked.push(*loan);
-        }
-    }
-    Ok(linked)
+    })
+}
+
+/// The loans whose expression matches the booking `c` (same currency, not excluded from it).
+fn rule_hits<'a>(
+    loans: &'a [RuleLoan],
+    c: &RuleRow,
+    currency: &str,
+    excluded_from: Option<i64>,
+) -> Vec<&'a RuleLoan> {
+    loans
+        .iter()
+        .filter(|(id, e, curr, _)| {
+            Some(*id) != excluded_from && same_currency(currency, curr) && c.matches_expr(e)
+        })
+        .collect()
+}
+
+/// A booking a bank or offline loan's expression matches as well as another loan's stays open
+/// for the user (#3376); the preview of a manual loan skips it too (#3662).
+fn hits_a_bank_loan(hits: &[&RuleLoan]) -> bool {
+    hits.iter().any(|h| !h.3)
 }
 
 /// Takes over loan conditions (`loan_conditions`), search expressions (`loan_match_rules`), manual loans and their hand-made links from an attached vault
@@ -596,6 +629,7 @@ fn link_by_rules(conn: &Connection, only: Option<i64>) -> CoreResult<Vec<i64>> {
 pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> CoreResult<()> {
     conditions::merge_attached(conn, acc_map)?;
     match_rule::merge_attached(conn, acc_map)?;
+    rate_history::merge_attached(conn, acc_map)?;
     if !has_table(conn, "other", "loan_terms")? || !has_table(conn, "other", "loan_links")? {
         return Ok(());
     }
@@ -906,10 +940,16 @@ impl Vault {
         };
         let mut ids = HashSet::new();
         if let Some(expr) = &expr {
+            // the other loans' expressions, for the same check as saving (`link_by_rules`)
+            let others: Vec<RuleLoan> = rule_loans(&db)?
+                .into_iter()
+                .filter(|l| Some(l.0) != account_id)
+                .collect();
             for (c, excluded_from, currency) in candidates(&db, false, None)? {
                 if (excluded_from.is_none() || excluded_from != account_id)
                     && same_currency(&currency, &loan_currency)
                     && c.matches_expr(expr)
+                    && !hits_a_bank_loan(&rule_hits(&others, &c, &currency, excluded_from))
                 {
                     ids.insert(c.id);
                 }

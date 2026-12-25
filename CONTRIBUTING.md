@@ -182,6 +182,22 @@ To avoid two people building the same thing (it has happened, e.g. account group
 * Work through the checklist below. Tick what applies, write "n/a: <why>" for the rest.
 * By contributing you agree to license your work under GPL-3.0-or-later.
 
+### Draft bis zum abgeschlossenen CodeRabbit-Review / Draft until CodeRabbit review is complete
+
+**DE**
+- **Alle** Pull Requests — mit oder ohne KI-Unterstützung, eigene oder fremde — bleiben im **Draft**, bis der Autor auf dem **aktuellen Kopf** ein CodeRabbit-Review ausgelöst und **alle** Befunde eingearbeitet hat. Erst danach auf „Ready for review“ setzen.
+- Das Review löst der Autor aus, solange der PR noch Draft ist; der Maintainer ruft vorhandene Drafts nicht einzeln nach. Nicht vorzeitig auf „Ready for review“ setzen, nur um den Bot zu starten.
+- Ein Hinweis „Draft PR not reviewed“, `rate limited`, ein leerer Review-Body oder ein Review auf einem älteren Commit gilt **nicht** als abgeschlossenes Review. Nach inhaltlichen Änderungen ist erneut zu prüfen; ein reines Nachziehen von `main` braucht kein neues Review.
+- Vor dem Merge müssen Review und Bearbeitung der Befunde für den aktuellen Kopf belegt sein. Das Review ist eine Hilfe und ersetzt keine Freigabe.
+- Für KI-Agenten und Automatisierung gilt dasselbe: kein „Ready for review“, kein Merge-Request und kein „fertig“-Bericht, solange Review-Status und eingearbeitete Befunde nicht für den aktuellen Kopf belegt sind.
+
+**EN**
+- **Every** pull request — with or without AI help, your own or someone else's — stays in **Draft** until its author has triggered a CodeRabbit review of the **current head** and addressed **all** findings. Only then mark it ready for review.
+- The author triggers the review while the PR is still in draft; maintainers do not trigger existing drafts one by one. Do not mark it ready merely to start the bot.
+- A “Draft PR not reviewed” note, `rate limited`, an empty review body, or a review of an older commit does **not** count as a completed review. Substantive changes require another review; a plain `main` rebase does not.
+- Before merging, the review and the incorporated findings must be verifiable for the current head. The review is an aid and does not replace an approval.
+- The same rule applies to AI agents and automation: no “ready for review”, no merge request, and no “done” report until the review status and the incorporated findings are verified for the current head.
+
 ### Pull-Request-Checkliste: Security, Performance & Qualität / PR Checklist: Security, Performance & Quality
 
 Security and performance are **mandatory** for every PR, with or without AI help. The checklist is

@@ -18,10 +18,7 @@ use regex::Regex;
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
-use crate::connectors::{
-    FetchResult, RemoteAccount, RemoteTransaction, SyncSummary, store_fetch,
-    store_fetch_with_portal_context,
-};
+use crate::connectors::{FetchResult, ImportRun, RemoteAccount, RemoteTransaction, SyncSummary};
 use crate::dates::{day_month_on_or_before, de_dates, iso, month_from_name};
 use crate::error::CoreError;
 use crate::i18n::{tr, trf};
@@ -1136,8 +1133,27 @@ fn to_fetch(
     holds: Vec<Parsed>,
     balance: Option<i64>,
 ) -> FetchResult {
-    let (mut account, transactions) = card_account(
+    fetch_into(
         &account_ref(kind, connection_id),
+        name,
+        kind,
+        parsed,
+        holds,
+        balance,
+    )
+}
+
+/// [`to_fetch`] into the account with `account_ref` (see [`stored_account_ref`]).
+fn fetch_into(
+    account_ref: &str,
+    name: &str,
+    kind: ConnectorKind,
+    parsed: Vec<Parsed>,
+    holds: Vec<Parsed>,
+    balance: Option<i64>,
+) -> FetchResult {
+    let (mut account, transactions) = card_account(
+        account_ref,
         name,
         "",
         parsed,
@@ -1232,6 +1248,39 @@ pub(crate) fn account_ref(kind: ConnectorKind, connection_id: i64) -> String {
         kind.as_str().replace(':', "-"),
         connection_id
     )
+}
+
+/// The `external_ref` of the login's portal account as stored. [`account_ref`] holds the
+/// local connection id, which differs on every device: an account created on another
+/// device keeps that device's id when the vault merge brings it here, and a sync here
+/// looking only for its own id would open a second account. Takes this device's own
+/// ref first, then the oldest account of the login with another device's ref, else the
+/// own ref for a new account. Card accounts (`<ref>-<card>`) are not the portal account;
+/// logins with several cards keep their own base (statements and keyed cards build on it).
+fn stored_account_ref(
+    conn: &rusqlite::Connection,
+    kind: ConnectorKind,
+    connection_id: i64,
+) -> Result<String, CoreError> {
+    let own = account_ref(kind, connection_id);
+    let prefix = own.trim_end_matches(|c: char| c.is_ascii_digit());
+    let mut q = conn.prepare(
+        "SELECT external_ref FROM accounts
+          WHERE connection_id = ?1 AND deleted_ms IS NULL AND substr(external_ref, 1, ?2) = ?3
+          ORDER BY external_ref = ?4 DESC, id",
+    )?;
+    let refs = q.query_map(
+        params![connection_id, prefix.len() as i64, prefix, own],
+        |r| r.get::<_, String>(0),
+    )?;
+    for r in refs {
+        let r = r?;
+        let id = &r[prefix.len()..];
+        if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) {
+            return Ok(r);
+        }
+    }
+    Ok(own)
 }
 
 /// Connector of a portal the app reads in its embedded browser (Edenred): a
@@ -2211,10 +2260,11 @@ impl Vault {
         connection_id: i64,
     ) -> Result<Option<i64>, CoreError> {
         let db = self.db()?;
+        let reference = stored_account_ref(&db, kind, connection_id)?;
         Ok(db
             .query_row(
                 "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2 AND deleted_ms IS NULL",
-                params![connection_id, account_ref(kind, connection_id)],
+                params![connection_id, reference],
                 |r| r.get(0),
             )
             .optional()?)
@@ -2282,7 +2332,7 @@ impl Vault {
 
     fn import_parsed(
         &self,
-        connection_id: i64,
+        run: &ImportRun<'_>,
         parsed: Vec<Parsed>,
         holds: Vec<Parsed>,
         balance: Option<i64>,
@@ -2290,6 +2340,7 @@ impl Vault {
         unkeyed_capture: bool,
         credit: CardCredit,
     ) -> Result<SyncSummary, CoreError> {
+        let connection_id = run.connection_id;
         let (kind, name) = self.portal_connection(connection_id)?;
         // A live balance alone is worth storing (a card without bookings).
         let visa = kind == ConnectorKind::AmazonVisa;
@@ -2306,10 +2357,10 @@ impl Vault {
                 message: tr("Keine Umsätze erkannt.").into(),
             });
         }
-        let mut fetch = to_fetch(connection_id, &name, kind, parsed, holds, balance);
-        credit.add_to(&mut fetch, &account_ref(kind, connection_id));
-        let summary =
-            store_fetch_with_portal_context(self, kind, connection_id, fetch, unkeyed_capture)?;
+        let reference = stored_account_ref(&*self.db()?, kind, connection_id)?;
+        let mut fetch = fetch_into(&reference, &name, kind, parsed, holds, balance);
+        credit.add_to(&mut fetch, &reference);
+        let summary = run.store_portal(kind, fetch, unkeyed_capture)?;
         if kind != ConnectorKind::AmazonVisa
             && let Some(account) = self.portal_account(kind, connection_id)?
         {
@@ -2333,8 +2384,6 @@ impl Vault {
                 ));
             }
         }
-        // Fold the import into the main file; best effort, it is committed.
-        let _ = self.checkpoint();
         Ok(summary)
     }
 }
@@ -2365,6 +2414,22 @@ impl Vault {
         cards: Vec<PortalCard>,
         dom_rows_json: String,
     ) -> Result<SyncSummary, CoreError> {
+        self.logged_import(connection_id, |run| {
+            self.import_capture(run, json_bodies, card_keys, cards, dom_rows_json)
+        })
+    }
+}
+
+impl Vault {
+    fn import_capture(
+        &self,
+        run: &ImportRun<'_>,
+        json_bodies: Vec<String>,
+        card_keys: Vec<String>,
+        cards: Vec<PortalCard>,
+        dom_rows_json: String,
+    ) -> Result<SyncSummary, CoreError> {
+        let connection_id = run.connection_id;
         let (kind, name) = self.portal_connection(connection_id)?;
         let visa = kind == ConnectorKind::AmazonVisa;
         let stored = if visa || card_keys.iter().any(|k| !k.trim().is_empty()) {
@@ -2402,9 +2467,8 @@ impl Vault {
                 .iter()
                 .map(|a| a.external_ref.clone())
                 .collect();
-            let summary = store_fetch(&self, kind, connection_id, fetch)?;
+            let summary = run.store(kind, fetch)?;
             self.settle_holds(kind, connection_id, &refs)?;
-            let _ = self.checkpoint();
             return Ok(summary);
         }
         if !allow_unkeyed {
@@ -2477,17 +2541,12 @@ impl Vault {
             && parsed.is_empty()
             && pending.is_empty();
         let unkeyed = cards.is_empty() && card_keys.iter().all(|key| key.trim().is_empty());
-        self.import_parsed(
-            connection_id,
-            parsed,
-            pending,
-            balance,
-            listed_empty,
-            unkeyed,
-            credit,
-        )
+        self.import_parsed(run, parsed, pending, balance, listed_empty, unkeyed, credit)
     }
+}
 
+#[uniffi::export]
+impl Vault {
     /// How many bookings `import_portal_capture` would extract right now (nothing is stored).
     pub fn preview_portal_capture(
         self: Arc<Self>,
@@ -2538,17 +2597,19 @@ impl Vault {
         bytes: Vec<u8>,
         pdf_text_hint: String,
     ) -> Result<SyncSummary, CoreError> {
-        let (kind, _) = self.portal_connection(connection_id)?;
-        let parsed = parse_statement_bytes(&file_name, &bytes, &pdf_text_hint, kind);
-        self.import_parsed(
-            connection_id,
-            parsed,
-            Vec::new(),
-            None,
-            false,
-            false,
-            CardCredit::default(),
-        )
+        self.logged_import(connection_id, |run| {
+            let (kind, _) = self.portal_connection(connection_id)?;
+            let parsed = parse_statement_bytes(&file_name, &bytes, &pdf_text_hint, kind);
+            self.import_parsed(
+                run,
+                parsed,
+                Vec::new(),
+                None,
+                false,
+                false,
+                CardCredit::default(),
+            )
+        })
     }
 
     /// Pending charges (#629) the captured portal pages no longer list as open and whose
@@ -2984,6 +3045,51 @@ mod tests {
         assert_eq!((balance, kind.as_str()), (2500, "payment_service"));
     }
 
+    /// The portal account came from another device through the vault merge: its ref
+    /// holds that device's connection id. A sync here keeps using it instead of
+    /// opening a second account (Edenred fetched on iPad, then on the Mac).
+    #[test]
+    fn a_portal_account_from_another_device_is_reused() {
+        let dir = crate::test_support::TempDir::new("girocrab-edenred-other-device");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![3u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::Edenred, String::new(), "Edenred".into())
+            .unwrap();
+        let capture = |cents: i64| {
+            format!(r#"{{"data":[{{"card_ref":"C1","wallets":[{{"total_balance":{cents}}}]}}]}}"#)
+        };
+        v.clone()
+            .import_portal_capture(conn, vec![capture(2500)], "[]".into())
+            .unwrap();
+        // the same account as the merge brings it from a device where the login has id 57
+        let other = account_ref(ConnectorKind::Edenred, conn + 57);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET external_ref = ?1 WHERE connection_id = ?2",
+                params![other, conn],
+            )
+            .unwrap();
+
+        v.clone()
+            .import_portal_capture(conn, vec![capture(3000)], "[]".into())
+            .unwrap();
+        let rows: Vec<(String, i64)> = v
+            .db()
+            .unwrap()
+            .prepare("SELECT external_ref, balance_cents FROM accounts WHERE deleted_ms IS NULL")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows, vec![(other, 3000)], "one account, updated in place");
+    }
+
     #[test]
     fn amex_paid_statement_leaves_a_zero_balance() {
         // the last statement is paid by direct debit: nothing is owed any more
@@ -3006,6 +3112,7 @@ mod tests {
         assert_eq!(bal, Some(-687930));
     }
     use super::*;
+    use crate::connectors::store_fetch;
 
     #[test]
     fn dates() {
@@ -3702,6 +3809,82 @@ mod tests {
             )
             .unwrap();
         assert_eq!(live, 2);
+    }
+
+    /// The bank may post another amount than it authorised, and rules can match amounts: the
+    /// posted booking gets the category of the rule that fits it, not the one of its hold.
+    #[test]
+    fn a_posted_booking_does_not_inherit_the_rule_result_of_its_hold() {
+        use crate::models::{MatchKind, Rule, RuleField};
+        let rule = |category_id, min_amount_cents, max_amount_cents| Rule {
+            id: 0,
+            name: "r".into(),
+            category_id,
+            field: RuleField::Any,
+            match_kind: MatchKind::Keyword,
+            pattern: "MUSTER SHOP".into(),
+            case_sensitive: false,
+            min_amount_cents,
+            max_amount_cents,
+            account_ids: Vec::new(),
+            priority: 10,
+            enabled: true,
+            match_count: 0,
+            tag_ids: Vec::new(),
+        };
+        // unstamped as after a fetch, stamped as after "apply rule"
+        let posted = [0, 100].map(|stamp| {
+            let dir = crate::test_support::TempDir::new("girocrab-openbank-rule-hold");
+            let v = Vault::open(
+                dir.join("v.db").to_string_lossy().to_string(),
+                vec![3u8; 32],
+            )
+            .unwrap();
+            let conn = v
+                .add_bank_connection(
+                    ConnectorKind::AmazonVisa,
+                    String::new(),
+                    "Amazon Visa".into(),
+                )
+                .unwrap();
+            let category = |name: &str| {
+                v.create_category(name.into(), None, String::new(), String::new())
+                    .unwrap()
+            };
+            v.save_rule(rule(category("Small"), Some(-2200), None))
+                .unwrap();
+            v.save_rule(rule(category("Large"), None, Some(-2201)))
+                .unwrap();
+            let stored = || -> String {
+                v.db()
+                    .unwrap()
+                    .query_row(
+                        "SELECT c.name || '/' || t.category_source || t.amount_cents
+                           FROM transactions t JOIN categories c ON c.id = t.category_id
+                          WHERE t.deleted_ms IS NULL",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap()
+            };
+            let hold = r#"{"elements":[{"id":"A","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-20}],"transactionStatusCode":"AUTHORIZED"}]}"#;
+            v.clone()
+                .import_portal_capture(conn, vec![hold.into()], "[]".into())
+                .unwrap();
+            assert_eq!(stored(), "Small/rule-2000");
+            v.db()
+                .unwrap()
+                .execute("UPDATE transactions SET category_ms = ?1", [stamp])
+                .unwrap();
+            let booked = hold
+                .replace("AUTHORIZED", "LIQUIDATED")
+                .replace("-20", "-25");
+            v.clone()
+                .import_portal_capture(conn, vec![booked], "[]".into())
+                .unwrap();
+            stored()
+        });
+        assert_eq!(posted, ["Large/rule-2500"; 2]);
     }
 
     #[test]
@@ -4896,6 +5079,7 @@ mod hold_tests {
 #[cfg(test)]
 mod card_tests {
     use super::*;
+    use crate::connectors::store_fetch;
 
     #[test]
     fn amex_partner_cards_are_named() {

@@ -103,7 +103,7 @@ fn max_days(kind: ConnectorKind) -> i64 {
         | ConnectorKind::ScalableCapital
         | ConnectorKind::Trading212 => LONGEST_DAYS,
         // The start date goes to the bank; a refusal in the full fetch is tried
-        // again with 90 days ([`retry_since`]).
+        // again with 90 days ([`retry_since`], Volkswagen Bank: its own check).
         ConnectorKind::Comdirect
         | ConnectorKind::Kontist
         | ConnectorKind::VolkswagenBank
@@ -149,7 +149,8 @@ fn max_days(kind: ConnectorKind) -> i64 {
 /// about the failure (a GraphQL error without a status of its own). Only for
 /// the login's full fetch (`full_fetch`): the first fetch must not fail on its
 /// period, while an ordinary sync that fetched only the last 90 days would
-/// skip the bookings between its newest one and them for good.
+/// skip the bookings between its newest one and them for good. Volkswagen Bank
+/// has its own check, which also covers an ordinary sync.
 pub(crate) fn retry_since(since: &str, full_fetch: bool, err: CoreError) -> CoreResult<String> {
     let shorter = crate::dates::iso(crate::dates::today() - crate::dates::days(QUIET_MAX_DAYS));
     let refused = match &err {
@@ -202,6 +203,42 @@ pub(crate) fn since_after_listing(
         bound
     } else {
         since.to_string()
+    }
+}
+
+/// The period an account's bookings were read for without a gap: every day from
+/// `from` to `on` (`YYYY-MM-DD`). FinTS keeps one per account.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ListedPeriod {
+    from: String,
+    on: String,
+}
+
+impl ListedPeriod {
+    /// Start of the account's next listing, from its `own` start:
+    /// [`since_after_listing`], unless `own` lies before what was read.
+    pub(crate) fn next_start(&self, own: &str, today: jiff::civil::Date) -> String {
+        if own < self.from.as_str() {
+            own.to_string()
+        } else {
+            since_after_listing(own, &self.on, today)
+        }
+    }
+
+    /// The period read once a complete listing from `start` is added to `earlier`.
+    pub(crate) fn after_listing(
+        earlier: Option<&Self>,
+        start: &str,
+        today: jiff::civil::Date,
+    ) -> Self {
+        let from = match earlier {
+            Some(e) if start <= e.on.as_str() => start.min(e.from.as_str()),
+            _ => start,
+        };
+        Self {
+            from: from.to_string(),
+            on: crate::dates::iso(today),
+        }
     }
 }
 

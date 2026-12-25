@@ -251,7 +251,19 @@ func clearPortalSession(_ kind: ConnectorKind) async {
     let store = WKWebsiteDataStore.default()
     let records = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
     let hosts = kind.portalHosts
-    await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: records.filter { r in hosts.contains { r.displayName.contains($0) } })
+    await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: records.filter { portalRecord($0.displayName, belongsTo: hosts) })
+}
+
+/// Whether the website data record `name` holds data of one of `hosts`. WebKit names a
+/// record after the registrable domain ("schwaebisch-hall.de" for "www.schwaebisch-hall.de"),
+/// so a host also matches the record of the domain it lies in.
+func portalRecord(_ name: String, belongsTo hosts: [String]) -> Bool {
+    let name = name.lowercased()
+    guard name.contains(".") else { return false }
+    return hosts.contains { host in
+        let host = host.lowercased()
+        return name.contains(host) || host == name || host.hasSuffix("." + name)
+    }
 }
 
 /// Deletes the data store of a removed login (`AppModel.removeDeletedPortalStores`).
@@ -259,6 +271,10 @@ func clearPortalSession(_ kind: ConnectorKind) async {
 @MainActor
 @discardableResult
 func removePortalDataStore(_ id: UUID) async -> Bool {
+    // WebKit crashes (SIGSEGV in `removeDataStoreWithIdentifierImpl`) on a class-level
+    // data store call while this process has made no data store yet, as right after an
+    // unlock (#3210): make the default one first.
+    _ = WKWebsiteDataStore.default()
     do {
         try await WKWebsiteDataStore.remove(forIdentifier: id)
         return true
@@ -307,13 +323,26 @@ extension AppModel {
     /// Setting the core lists the stores of deleted logins in, whichever path deleted
     /// them (the login, its last account, an iCloud merge): one identifier per line.
     nonisolated static let removedPortalStoresKey = "web.portal_store.removed"
+    nonisolated static let removedDABKeychainsKey = "web.dab_keychain.removed"
+    nonisolated static let migratedDABCleanupKey = "web.dab_keychain.cleanup_v1"
 
     private static var portalCleanupRunning = false
     private static var portalCleanupAgain = false
 
     /// One run at a time: WebKit crashes when two calls remove the same store at once (#3210).
     /// A call during a run only asks it for another pass.
-    func removeDeletedPortalStores() async {
+    func removeDeletedPortalStores(
+        removePortalStore: @MainActor (UUID) async -> Bool = removePortalDataStore,
+        migrateDABQueue: @escaping @Sendable (Vault) throws -> Void = { try $0.migrateDabCleanupQueue() },
+        removeDABKeychain: @MainActor (UUID) async -> Bool = { id in
+            #if os(macOS)
+            do { try await Task.detached { try DABSecrets.delete(id) }.value; return true }
+            catch { return false }
+            #else
+            return true
+            #endif
+        }
+    ) async {
         if Self.portalCleanupRunning {
             Self.portalCleanupAgain = true
             return
@@ -322,31 +351,41 @@ extension AppModel {
         defer { Self.portalCleanupRunning = false }
         repeat {
             Self.portalCleanupAgain = false
-            await removeListedPortalStores()
+            guard let pin = pinVault() else { return }
+            let acknowledgePortal: Bool
+            #if os(macOS)
+            // Older experimental builds queued DAB Keychain UUIDs in the
+            // common list. Preserve those obligations once, separately from
+            // the WebKit acknowledgement; subsequent deletions are typed in core.
+            do { try await pin.run(migrateDABQueue); acknowledgePortal = true }
+            catch { acknowledgePortal = false }
+            #else
+            acknowledgePortal = true
+            #endif
+            // On migration failure still remove WebKit data, but keep the
+            // legacy list until any DAB obligations can be classified safely.
+            await removeListedStores(dabKeychain: false, pin: pin, acknowledge: acknowledgePortal, remove: removePortalStore)
+            #if os(macOS)
+            // A Keychain failure retains only the Keychain obligation, never
+            // a previously completed WebKit cleanup or a non-DAB login.
+            await removeListedStores(dabKeychain: true, pin: pin, remove: removeDABKeychain)
+            #endif
         } while Self.portalCleanupAgain
     }
 
-    /// Removes the stores of deleted logins and takes them off the list. A store WebKit
-    /// still uses, and identifiers listed meanwhile, stay for the next time (after a
-    /// deletion and when a vault opens).
-    private func removeListedPortalStores() async {
-        let key = Self.removedPortalStoresKey
-        guard let listed = try? await vaultOffMain({ try $0.getSetting(key: key) }), let listed else { return }
+    /// Remove completed entries from just this list. Entries still in use,
+    /// failures and identifiers listed meanwhile stay for the next pass.
+    private func removeListedStores(dabKeychain: Bool, pin: VaultPin, acknowledge: Bool = true, remove: @MainActor (UUID) async -> Bool) async {
+        let key = dabKeychain ? Self.removedDABKeychainsKey : Self.removedPortalStoresKey
+        guard let listed = try? await pin.run({ try $0.getSetting(key: key) }) else { return }
         var done: [String] = []
         for id in listed.split(whereSeparator: \.isNewline).map(String.init) {
-            if let uuid = UUID(uuidString: id), !(await removePortalDataStore(uuid)) { continue }
-            #if os(macOS)
-            if let uuid = UUID(uuidString: id) {
-                do { try await Task.detached { try DABSecrets.delete(uuid) }.value }
-                catch { continue }
-            }
-            #endif
+            if let uuid = UUID(uuidString: id), !(await remove(uuid)) { continue }
             done.append(id)
         }
-        guard !done.isEmpty else { return }
-        _ = try? await vaultOffMain { [done] v in
-            let now = (try v.getSetting(key: key) ?? "").split(whereSeparator: \.isNewline).map(String.init)
-            try v.setSetting(key: key, value: now.filter { !done.contains($0) }.joined(separator: "\n"))
+        guard acknowledge, !done.isEmpty else { return }
+        _ = try? await pin.run { [done] v in
+            try v.acknowledgeRemovedPortalStores(dabKeychain: dabKeychain, removed: done)
         }
     }
 }
@@ -394,9 +433,14 @@ struct PortalDomains: Sendable {
         self.init(kind.portalHosts + [kind.portalURL?.host].compactMap { $0 }, kind: kind)
     }
 
+    /// Domains under which anyone can host a page: a host there stands for itself only.
+    static let sharedHostingDomains: Set<String> = ["herokuapp.com"]
+
     /// Last two labels ("portal.fnz.de" -> "fnz.de"); enough for the portals' TLDs.
+    /// A host on a shared hosting domain has no base domain of its own.
     static func baseDomain(_ host: String) -> String {
-        host.split(separator: ".").suffix(2).joined(separator: ".")
+        let base = host.split(separator: ".").suffix(2).joined(separator: ".")
+        return sharedHostingDomains.contains(base) ? host : base
     }
 
     func allows(_ host: String?) -> Bool {
@@ -1560,7 +1604,7 @@ struct PortalWebSheet: View {
                 // the login page: the dump records `on_login_page` itself.
                 if model.options.developer && recognized == 0 {
                     Button("Portal-Struktur prüfen") { Task { await dumpSchema() } }
-                        .help("Speichert nur Feldnamen und Typen (keine Werte) nach /tmp/girocrab-portal-schema.json")
+                        .help("Speichert nur Feldnamen und Typen (keine Werte) in eine Datei im temporären Ordner der App")
                 }
                 Spacer()
                 Button("Umsätze übernehmen (\(recognized) erkannt)") { Task { await attempt(fromButton: true) } }
@@ -1912,9 +1956,17 @@ struct PortalWebSheet: View {
         let shape = await browser.domShapeJSON()
         let paths = (try? JSONSerialization.data(withJSONObject: browser.seenPaths)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
         let dump = "{\n\"core\": \(core),\n\"json_paths\": \(paths),\n\"dom_shape\": \(shape),\n\"on_login_page\": \(browser.onLoginPage)\n}"
+        // The user's own temporary folder, readable by the owner only: the shape of a
+        // banking portal is nothing for other accounts on this Mac.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("girocrab-portal-schema.json")
         do {
-            try dump.write(toFile: "/tmp/girocrab-portal-schema.json", atomically: true, encoding: .utf8)
-            model.toast = String(localized: "Struktur gespeichert: /tmp/girocrab-portal-schema.json (\(browser.bodies.count) Antworten, ohne Werte)")
+            try Data(dump.utf8).write(to: file, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            model.toast = String(localized: "Struktur gespeichert: \(file.path) (\(browser.bodies.count) Antworten, ohne Werte)")
+            #if os(macOS)
+            // The toast is brief and hidden in privacy mode; nobody finds this folder by hand.
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+            #endif
         } catch {
             model.errorMessage = describe(error)
         }

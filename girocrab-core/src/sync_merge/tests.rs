@@ -1,3 +1,4 @@
+mod rule_results;
 mod stored_files;
 
 use std::sync::Arc;
@@ -7933,6 +7934,124 @@ fn deleting_a_login_hands_its_portal_store_to_the_app() {
             .as_deref(),
         Some(format!("{store_c}\n{store_other}").as_str())
     );
+}
+
+#[test]
+fn deleting_dab_login_queues_its_keychain_separately() {
+    let dir = temp_dir("dab_keychain_cleanup");
+    let v = open(&dir, "a.db");
+    exec(
+        &v,
+        "INSERT INTO bank_connections(connector, display_name, login_name)
+         VALUES ('dab', 'DAB', 'demo'), ('enablebanking:amex', 'Amex', '')",
+    );
+    let dab = n(
+        &v,
+        "SELECT id FROM bank_connections WHERE connector = 'dab'",
+    );
+    let other = n(
+        &v,
+        "SELECT id FROM bank_connections WHERE connector = 'enablebanking:amex'",
+    );
+    let key = |id: i64| format!("web.portal_store.{id}");
+    let dab_profile = "7A3C9E2B-1D4F-4A8B-9C6E-5F2D8B1A3E70";
+    let other_store = "0B6D2F81-9E3A-4C57-8D1B-2A4F6E9C0D35";
+    v.set_setting(key(dab), dab_profile.into()).unwrap();
+    v.set_setting(key(other), other_store.into()).unwrap();
+    v.delete_bank_connection(dab).unwrap();
+    v.delete_bank_connection(other).unwrap();
+    assert_eq!(
+        v.get_setting("web.dab_keychain.removed".into())
+            .unwrap()
+            .as_deref(),
+        Some(dab_profile)
+    );
+    assert_eq!(
+        v.get_setting("web.portal_store.removed".into())
+            .unwrap()
+            .as_deref(),
+        Some(other_store)
+    );
+    assert_eq!(v.get_setting(key(dab)).unwrap(), None);
+    assert_eq!(v.get_setting(key(other)).unwrap(), None);
+
+    drop(v);
+    let v = open(&dir, "a.db");
+    assert_eq!(
+        v.get_setting("web.dab_keychain.removed".into())
+            .unwrap()
+            .as_deref(),
+        Some(dab_profile)
+    );
+    assert_eq!(
+        v.get_setting("web.portal_store.removed".into())
+            .unwrap()
+            .as_deref(),
+        Some(other_store)
+    );
+}
+
+#[test]
+fn portal_cleanup_acknowledgement_preserves_new_deletions() {
+    let dir = temp_dir("portal_cleanup_ack");
+    let v = open(&dir, "a.db");
+    let portal = "web.portal_store.removed";
+    let keychains = "web.dab_keychain.removed";
+    let legacy = "7A3C9E2B-1D4F-4A8B-9C6E-5F2D8B1A3E70";
+    let earlier_dab = "0B6D2F81-9E3A-4C57-8D1B-2A4F6E9C0D35";
+    let new_portal = "A9D0C156-8E1B-4FB0-9F9F-9C8BA7D6E4F0";
+    let new_dab = "CBC162E1-595D-4F4F-B350-2BEFD85CADF0";
+    let list = |key: &str| v.get_setting(key.into()).unwrap();
+    v.set_setting(portal.into(), legacy.into()).unwrap();
+    v.set_setting(keychains.into(), earlier_dab.into()).unwrap();
+    v.migrate_dab_cleanup_queue().unwrap();
+    assert_eq!(list(portal).as_deref(), Some(legacy));
+    assert_eq!(
+        list(keychains).as_deref(),
+        Some(format!("{earlier_dab}\n{legacy}").as_str())
+    );
+    // A worker has read the old lists. Deletions occurring while it removes
+    // external stores must survive its later acknowledgement of completed IDs.
+    exec(
+        &v,
+        "INSERT INTO bank_connections(connector, display_name, login_name)
+         VALUES ('dab', 'DAB', 'demo'), ('enablebanking:amex', 'Amex', '')",
+    );
+    let dab = n(
+        &v,
+        "SELECT id FROM bank_connections WHERE connector = 'dab'",
+    );
+    let other = n(
+        &v,
+        "SELECT id FROM bank_connections WHERE connector = 'enablebanking:amex'",
+    );
+    v.set_setting(format!("web.portal_store.{dab}"), new_dab.into())
+        .unwrap();
+    v.set_setting(format!("web.portal_store.{other}"), new_portal.into())
+        .unwrap();
+    v.delete_bank_connection(dab).unwrap();
+    v.delete_bank_connection(other).unwrap();
+
+    // Migration is one-time: do not copy newly typed portal entries again.
+    v.migrate_dab_cleanup_queue().unwrap();
+    assert_eq!(
+        list(keychains).as_deref(),
+        Some(format!("{earlier_dab}\n{legacy}\n{new_dab}").as_str())
+    );
+    v.acknowledge_removed_portal_stores(false, vec![legacy.into(), earlier_dab.into()])
+        .unwrap();
+    assert_eq!(list(portal).as_deref(), Some(new_portal));
+    assert_eq!(
+        list(keychains).as_deref(),
+        Some(format!("{earlier_dab}\n{legacy}\n{new_dab}").as_str())
+    );
+    v.acknowledge_removed_portal_stores(
+        true,
+        vec![earlier_dab.into(), legacy.into(), new_portal.into()],
+    )
+    .unwrap();
+    assert_eq!(list(keychains).as_deref(), Some(new_dab));
+    assert_eq!(list(portal).as_deref(), Some(new_portal));
 }
 
 fn connection_settings(v: &Vault, c: i64) -> i64 {

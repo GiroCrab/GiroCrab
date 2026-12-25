@@ -40,6 +40,8 @@ fn connector_domain(connector: ConnectorKind) -> Option<&'static str> {
         Finpension => "finpension.ch",
         AmericanExpress => "americanexpress.com",
         Edenred => "edenred.de",
+        // no institution behind a wallet: the logo of the Bitcoin project itself
+        Bitcoin | BitcoinCore => "bitcoin.org",
         _ => return None,
     })
 }
@@ -203,6 +205,12 @@ mod tests {
             domain(Some(Edenred), AccountKind::PaymentService, "", "").as_deref(),
             Some("edenred.de")
         );
+        for wallet in [Bitcoin, BitcoinCore] {
+            assert_eq!(
+                domain(Some(wallet), AccountKind::Brokerage, "", "").as_deref(),
+                Some("bitcoin.org")
+            );
+        }
         assert_eq!(
             institution_domain_for_connection(Edenred).as_deref(),
             Some("edenred.de")

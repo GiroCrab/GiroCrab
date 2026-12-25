@@ -50,6 +50,22 @@ pub(crate) fn matches_stored(conn: &Connection, id: i64) -> CoreResult<bool> {
     )?)
 }
 
+/// Day (YYYY-MM-DD, UTC) of each account's last fetch that was stored, by
+/// external ref. An account that is switched off or archived keeps its old day
+/// while the login's sync time goes on.
+pub(crate) fn last_fetch_days(
+    conn: &Connection,
+    connection_id: i64,
+) -> CoreResult<HashMap<String, String>> {
+    let mut st = conn.prepare(
+        "SELECT a.external_ref, date(b.fetched_ms / 1000, 'unixepoch')
+           FROM bank_balance_observations b JOIN accounts a ON a.id = b.account_id
+          WHERE a.connection_id = ?1",
+    )?;
+    let rows = st.query_map([connection_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 pub(crate) fn merge_attached(conn: &Connection, ids: &HashMap<i64, i64>) -> CoreResult<u32> {
     let mut read = conn.prepare(
         "SELECT b.account_id, b.fetched_ms, b.balance_date, b.balance_cents, b.currency

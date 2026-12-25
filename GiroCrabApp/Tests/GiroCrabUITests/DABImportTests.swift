@@ -42,6 +42,41 @@ final class DABImportTests: XCTestCase {
         XCTAssertNil(progress.documentFailure)
     }
 
+    func testSelectedSuccessIsNotACompleteRun() {
+        var progress = DABAccountProgress()
+        XCTAssertEqual(progress.result(requiringBatch: true), .idle)
+        progress.finishSelection(success: true)
+        XCTAssertEqual(progress.result(requiringBatch: false), .complete)
+        XCTAssertEqual(progress.result(requiringBatch: true), .incomplete)
+        progress.beginBatch()
+        progress.finishBatch(success: true)
+        XCTAssertEqual(progress.result(requiringBatch: true), .complete)
+    }
+
+    @MainActor
+    func testCancellationCannotUndoCommittedBatch() async throws {
+        let task = Task { @MainActor in
+            var progress = DABAccountProgress()
+            progress.beginBatch()
+            try await DABAccountProgress.commitBatch {
+                // The synchronous core write has committed as cancellation arrives.
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+            progress.finishBatch(success: true)
+            return progress.result(requiringBatch: true)
+        }
+        let result = try await task.value
+        XCTAssertEqual(result, .complete)
+        let cancelled = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await DABAccountProgress.commitBatch { XCTFail("Cancelled before commit") }
+        }
+        do {
+            try await cancelled.value
+            XCTFail("Cancellation before commit must not complete the run")
+        } catch is CancellationError {}
+    }
+
     @MainActor
     func testPendingDABLoginIsNotReplacedByBatch() {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
@@ -187,6 +222,15 @@ final class DABImportTests: XCTestCase {
             depot.evaluateScript(change)
             XCTAssertTrue(depot.evaluateScript(DABTable.depotScript)?.toDictionary()?["error"] as? String == "D09")
         }
+
+        // An explicitly empty, reconciled inventory is valid; a nonzero or
+        // missing total still cannot erase already stored holdings.
+        depot.evaluateScript("rows.splice(1,rows.length-1,footer);footer.querySelectorAll=()=>[node('0,00 EUR')]")
+        XCTAssertTrue(snapshot()?.isEmpty == true)
+        depot.evaluateScript("footer.querySelectorAll=()=>[node('1,00 EUR')]")
+        XCTAssertNil(snapshot())
+        depot.evaluateScript("rows.pop()")
+        XCTAssertNil(snapshot())
     }
 
     func testPDFRoutes() throws {
@@ -269,9 +313,27 @@ final class DABImportTests: XCTestCase {
         stage("mode='inspect';selected.id='secAccountNo:selectedItem';location.pathname='/Tradingcenter/Depot/Depotuebersicht/'", "ready")
         stage("mode='select';wanted=numbers[0]","moving")
         stage("mode='inspect'","ready")
+        stage("const emptyFooter={isConnected:true};table.rows.splice(1,table.rows.length-1,emptyFooter);mode='select';wanted=numbers[1]", "moving")
+        stage("mode='inspect'", "wait")
+        stage("emptyFooter.isConnected=false", "ready")
         stage("mode='reopen'", "moving")
         stage("auth=false", "wait")
-        XCTAssertTrue(batchContext.evaluateScript("clicks")!.toInt32() == 5)
+        XCTAssertTrue(batchContext.evaluateScript("clicks")!.toInt32() == 6)
+    }
+
+    func testPostDownloadLimitAndConfirmedPreferences() {
+        XCTAssertFalse(DABOriginal.isOversize(-1)) // unknown length: monitor progress
+        XCTAssertFalse(DABOriginal.isOversize(32_000_000))
+        XCTAssertTrue(DABOriginal.isOversize(32_000_001))
+
+        let prior = DABAccess(access: "demo", identifier: "demo", requiresConfirmation: true,
+                              documents: false, filter: true)
+        let updated = prior.confirmed(documents: true, filter: false)
+        XCTAssertEqual(updated.access, prior.access)
+        XCTAssertEqual(updated.identifier, prior.identifier)
+        XCTAssertNil(updated.requiresConfirmation)
+        XCTAssertEqual(updated.documents, true)
+        XCTAssertEqual(updated.filter, false)
     }
 
     func testPostSearch() throws {
@@ -290,20 +352,29 @@ final class DABImportTests: XCTestCase {
         const searchButton={getAttribute:key=>"myfaces.oam.submitForm()",click:()=>searches++};
         const searchLabel={textContent:"Dokumente suchen",getClientRects:()=>[1],closest:()=>searchButton};
         let labels=[searchLabel],results=[];
-        const document={getElementById:()=>display,querySelector:s=>auth&&s.includes("securityLogoff"),querySelectorAll:s=>s==="a[href]"?[nav]:s.includes("dokumente_suchen")?labels:results};
+        const document={readyState:"complete",getElementById:()=>display,querySelector:s=>auth&&s.includes("securityLogoff"),querySelectorAll:s=>s==="a[href]"?[nav]:s.includes("dokumente_suchen")?labels:results};
         """)
         func post16(_ command:String) -> [AnyHashable:Any] {
             pm.evaluateScript(command)
             return pm.evaluateScript(DABPost.batch)!.toDictionary()!
         }
         XCTAssertTrue(post16("")["state"] as? String == "moving")
-        XCTAssertTrue(post16("mode='search';labels=[]")["state"] as? String == "noSearch")
+        XCTAssertTrue(post16("mode='prepareSearch';document.readyState='loading'")["state"] as? String == "wait")
+        XCTAssertTrue(post16("document.readyState='complete';labels=[]")["state"] as? String == "noSearch")
         XCTAssertTrue(post16("labels=[searchLabel,searchLabel]")["state"] as? String == "noSearch")
-        XCTAssertTrue(post16("labels=[searchLabel]")["state"] as? String == "searching")
+        XCTAssertTrue(post16("labels=[searchLabel]")["empty"] as? Bool == true)
+        XCTAssertTrue(post16("mode='search'")["state"] as? String == "searching")
         XCTAssertTrue(post16("mode='list'")["state"] as? String == "wait")
         XCTAssertTrue(post16("")["state"] as? String == "wait")
         XCTAssertTrue(pm.evaluateScript("searches")!.toInt32() == 1)
         XCTAssertTrue(post16("display.isConnected=false;display={isConnected:true,innerHTML:'empty',textContent:'keine Dokumente gefunden'}")["state"] as? String == "none")
+        XCTAssertTrue(post16("mode='search';display=null")["state"] as? String == "searching")
+        XCTAssertTrue(post16("mode='list'")["state"] as? String == "wait")
+        XCTAssertTrue(post16("display={isConnected:true,innerHTML:'empty',textContent:'keine Dokumente gefunden'}")["state"] as? String == "none")
+        // Full navigation resets the isolated world. A repeated placeholder
+        // cannot confirm a completed search; newly appearing empty text can.
+        XCTAssertTrue(post16("delete globalThis.dabPendingSearch;expected=['empty']")["state"] as? String == "wait")
+        XCTAssertTrue(post16("expected=['notEmpty']")["state"] as? String == "none")
         XCTAssertTrue(post16("mode='search'")["state"] as? String == "searching")
         let candidates = post16("mode='list';display.innerHTML='updated';display.textContent='Titel';results=[{rows}]")["items"] as! [[String]]
         XCTAssertTrue(candidates == [["101","Dokument","000000001234","01.03.2026"]])
@@ -463,11 +534,15 @@ final class DABImportTests: XCTestCase {
             return errSecSuccess
         })
         let testID = UUID()
+        XCTAssertThrowsError(try DABSecrets.save(DABAccess(access: "demo", identifier: "synthetic", documents: false, filter: true), testID, using: fake, whileMapped: { false }))
+        XCTAssertTrue(fakeStore.isEmpty)
         try DABSecrets.save(DABAccess(access:"demo",identifier:"synthetic",documents:false,filter:true),testID,using:fake)
         let local = try DABSecrets.read(testID,using:fake)
         let other = try DABSecrets.read(UUID(),using:fake)
         XCTAssertTrue(local?.access=="demo" && local?.identifier=="synthetic" && other==nil)
         let first = try XCTUnwrap(local)
+        XCTAssertThrowsError(try DABSecrets.reserveAttempt(first, testID, using: fake, whileMapped: { false }))
+        XCTAssertEqual(try DABSecrets.read(testID, using: fake), first)
         var broken = fake
         broken.update = { _, _ in errSecAuthFailed }
         XCTAssertThrowsError(try DABSecrets.reserveAttempt(first, testID, using: broken))
@@ -479,6 +554,7 @@ final class DABImportTests: XCTestCase {
         try DABSecrets.save(first, testID, using: fake)
         XCTAssertEqual(try DABSecrets.read(testID, using: fake), first)
         try DABSecrets.delete(testID,using:fake)
+        XCTAssertThrowsError(try DABSecrets.save(first, testID, using: fake, whileMapped: { false }))
         XCTAssertTrue(fakeStore.isEmpty)
     }
 

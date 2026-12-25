@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 
 use super::*;
-use crate::secret::SecretJson;
+use crate::secret::{SecretJson, SecretString};
 use crate::vault::Vault;
 
 /// What the scripted connector saw.
@@ -385,6 +385,83 @@ async fn a_failed_fetch_without_news_leaves_the_stored_state_alone() {
     s.set_quiet();
     assert!(s.start().await.is_err());
     assert_eq!(stored_state(&vault, connection_id), "{}");
+}
+
+/// Hands back a state with a TAN device name; the user empties the field while it fetches.
+struct EmptiedWhileFetching {
+    vault: Arc<Vault>,
+    fails: bool,
+}
+
+const STATE_WITH_TAN_MEDIUM: &str = r#"{"system_id":"123","sec_func":"946","tan_method_name":"","tan_medium":"Altes Telefon","versions":{},"tan_required":{}}"#;
+
+#[async_trait]
+impl BankConnector for EmptiedWhileFetching {
+    async fn begin(&mut self, _ctx: &ConnectContext) -> CoreResult<Phase> {
+        Ok(Phase::Ready)
+    }
+    async fn respond(&mut self, _: &ConnectContext, _: ChallengeResponse) -> CoreResult<Phase> {
+        Err(CoreError::protocol("no login challenge"))
+    }
+    async fn fetch(&mut self, ctx: &ConnectContext) -> CoreResult<FetchResult> {
+        let key = format!("fints.tan_medium.{}", ctx.connection_id);
+        if ctx.settings.contains_key(&key) {
+            self.vault.set_setting(key, String::new()).unwrap();
+        }
+        if self.fails {
+            return Err(CoreError::protocol("nothing was read"));
+        }
+        Ok(FetchResult {
+            state: Some(SecretJson::from_text(STATE_WITH_TAN_MEDIUM.into())),
+            ..Default::default()
+        })
+    }
+    fn state_after_failed_fetch(&self) -> Option<SecretJson> {
+        Some(SecretJson::from_text(STATE_WITH_TAN_MEDIUM.into()))
+    }
+}
+
+#[tokio::test]
+async fn a_tan_medium_emptied_during_the_fetch_does_not_come_back_with_its_state() {
+    for fails in [false, true] {
+        // never entered: the bank's own name for the device stays (#3714)
+        for (entered, kept) in [(true, false), (false, true)] {
+            let (vault, connection_id) = test_vault();
+            let key = format!("fints.tan_medium.{connection_id}");
+            let mut ctx = ConnectContext {
+                connection_id,
+                since: "2026-01-01".into(),
+                ..Default::default()
+            };
+            if entered {
+                vault
+                    .set_setting(key.clone(), "Altes Telefon".into())
+                    .unwrap();
+                ctx.settings
+                    .insert(key, SecretString::new("Altes Telefon".into()));
+            }
+            let connector = EmptiedWhileFetching {
+                vault: vault.clone(),
+                fails,
+            };
+            let s = SyncSession::new(
+                vault.clone(),
+                ConnectorKind::FinTsGeneric,
+                Box::new(connector),
+                ctx,
+                None,
+            );
+            s.set_quiet();
+            assert_eq!(s.start().await.is_err(), fails);
+            let state = stored_state(&vault, connection_id);
+            assert!(state.contains(r#""system_id":"123""#), "{state}");
+            assert_eq!(
+                state.contains("Altes Telefon"),
+                kept,
+                "fails {fails}, entered {entered}: {state}"
+            );
+        }
+    }
 }
 
 /// A login of `kind` with neither login name nor password: `begin` refuses it

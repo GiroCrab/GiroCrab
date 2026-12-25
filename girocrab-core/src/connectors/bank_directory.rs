@@ -403,7 +403,6 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             "equateplus, equate plus, equatex",
             "mitarbeiteraktien aktienprogramme rsu sap",
         ),
-        #[cfg(target_os = "macos")]
         (
             ConnectorKind::Dab,
             "DAB BNP Paribas",
@@ -467,6 +466,9 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             "amazon kundenkonto bestellungen einkäufe shop",
         ),
     ]
+    .into_iter()
+    .filter(|(kind, ..)| *kind != ConnectorKind::Dab || crate::connectors::dab::AVAILABLE)
+    .collect()
 }
 
 /// Display name of a bank with its own API.
@@ -573,8 +575,7 @@ const EASYBANK_DE_BLZ: &str = "20130600";
 /// FinTS: the bank search offers that login, the MoneyMoney import sets it up.
 pub(crate) fn own_login_for_blz(blz: &str) -> Option<ConnectorKind> {
     Some(match blz {
-        #[cfg(target_os = "macos")]
-        "70120400" => ConnectorKind::Dab,
+        "70120400" if crate::connectors::dab::AVAILABLE => ConnectorKind::Dab,
         "10110600" => ConnectorKind::Quirion,
         "70013000" => ConnectorKind::Fnz,
         EASYBANK_DE_BLZ => ConnectorKind::Easybank,
@@ -672,15 +673,16 @@ pub fn search(
 
     // BIC ("DEUTDEFFXXX"): the FinTS banks that use it
     let by_bic = fints_directory::search_by_bic(query, per_group_limit);
-    #[cfg(target_os = "macos")]
-    if matches!(
-        query
-            .split_whitespace()
-            .collect::<String>()
-            .to_ascii_lowercase()
-            .as_str(),
-        "dabbdemm" | "dabbdemmxxx"
-    ) {
+    if crate::connectors::dab::AVAILABLE
+        && matches!(
+            query
+                .split_whitespace()
+                .collect::<String>()
+                .to_ascii_lowercase()
+                .as_str(),
+            "dabbdemm" | "dabbdemmxxx"
+        )
+    {
         out.extend(by_bic.into_iter().map(fints_result));
         out.push(own_result(ConnectorKind::Dab, "DAB BNP Paribas"));
         return out;
@@ -1369,7 +1371,7 @@ mod tests {
         for name in ["DAB", "DAB BNP Paribas", "Smartbroker"] {
             assert_eq!(
                 own_login_for_name(name) == Some(ConnectorKind::Dab),
-                cfg!(target_os = "macos")
+                crate::connectors::dab::AVAILABLE
             );
         }
         assert_ne!(own_login_for_name("DABei"), Some(ConnectorKind::Dab));
@@ -1388,7 +1390,7 @@ mod tests {
             );
             assert_eq!(
                 hits.iter().any(|r| r.connector == Some(ConnectorKind::Dab)),
-                cfg!(target_os = "macos"),
+                crate::connectors::dab::AVAILABLE,
                 "{q}"
             );
         }
@@ -1403,7 +1405,7 @@ mod tests {
                 search(q, vec![], 12)
                     .iter()
                     .any(|r| r.connector == Some(ConnectorKind::Dab)),
-                cfg!(target_os = "macos"),
+                crate::connectors::dab::AVAILABLE,
                 "{q}"
             );
         }

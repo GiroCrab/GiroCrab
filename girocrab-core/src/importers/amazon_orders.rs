@@ -17,7 +17,7 @@ use regex::Regex;
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
 
-use crate::connectors::{FetchResult, RemoteAccount, RemoteTransaction, SyncSummary, store_fetch};
+use crate::connectors::{FetchResult, RemoteAccount, RemoteTransaction, SyncSummary};
 use crate::dates::{find_de_date, iso, month_from_name};
 use crate::error::CoreError;
 use crate::i18n::tr;
@@ -332,31 +332,25 @@ impl Vault {
         connection_id: i64,
         orders_json: String,
     ) -> Result<SyncSummary, CoreError> {
-        let (kind, name) = self.portal_connection(connection_id)?;
-        if kind != ConnectorKind::AmazonOrders {
-            return Err(CoreError::InvalidInput {
-                message: "not an Amazon connection".into(),
-            });
-        }
-        let mut parsed = parse_capture(&orders_json);
-        // every order found was already known and skipped (#1035): nothing new
-        let none_sent =
-            serde_json::from_str::<Capture>(&orders_json).is_ok_and(|c| c.orders.is_empty());
-        if parsed.is_empty() && !none_sent {
-            return Err(CoreError::InvalidInput {
-                message: tr("Keine Bestellungen erkannt.").into(),
-            });
-        }
-        self.heal_amazon_amounts(connection_id, &mut parsed)?;
-        let summary = store_fetch(
-            &self,
-            kind,
-            connection_id,
-            to_fetch(connection_id, &name, parsed),
-        )?;
-        // Fold the import into the main file; best effort, it is committed.
-        let _ = self.checkpoint();
-        Ok(summary)
+        self.logged_import(connection_id, |run| {
+            let (kind, name) = self.portal_connection(connection_id)?;
+            if kind != ConnectorKind::AmazonOrders {
+                return Err(CoreError::InvalidInput {
+                    message: "not an Amazon connection".into(),
+                });
+            }
+            let mut parsed = parse_capture(&orders_json);
+            // every order found was already known and skipped (#1035): nothing new
+            let none_sent =
+                serde_json::from_str::<Capture>(&orders_json).is_ok_and(|c| c.orders.is_empty());
+            if parsed.is_empty() && !none_sent {
+                return Err(CoreError::InvalidInput {
+                    message: tr("Keine Bestellungen erkannt.").into(),
+                });
+            }
+            self.heal_amazon_amounts(connection_id, &mut parsed)?;
+            run.store(kind, to_fetch(connection_id, &name, parsed))
+        })
     }
 }
 
@@ -505,6 +499,7 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connectors::store_fetch;
 
     fn order(json: &str) -> Order {
         serde_json::from_str(json).unwrap()
@@ -688,6 +683,16 @@ mod tests {
         let other = new.replace("B08XYZ1234", "B0OTHER123");
         Arc::clone(&v).import_amazon_orders(conn, other).unwrap();
         assert_eq!(refs(&v), vec!["B08XYZ1234".to_string()]);
+        // every import is in the Abrufprotokoll, a failed one too (#3740)
+        assert!(
+            Arc::clone(&v)
+                .import_amazon_orders(conn, "no JSON".into())
+                .is_err()
+        );
+        let log = v.list_sync_log(Default::default()).unwrap();
+        assert_eq!(log.len(), 4);
+        assert_eq!(log[0].outcome, crate::sync_log::SyncLogOutcome::Error);
+        assert_eq!((log[3].connection_id, log[3].imported), (Some(conn), 1));
         let _ = std::fs::remove_file(p);
     }
 

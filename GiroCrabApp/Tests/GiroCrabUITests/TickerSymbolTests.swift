@@ -61,4 +61,57 @@ final class TickerSymbolTests: XCTestCase {
         let typed = try XCTUnwrap(draft.change)
         XCTAssertThrowsError(try XCTUnwrap(model.vault).setSecuritySymbol(isin: isin, symbol: typed))
     }
+
+    /// „Ermitteln“ never replaces a symbol in the field on its own, and alone saves nothing.
+    func testProposalNeedsAYesWhereTheFieldHoldsAnotherSymbol() {
+        let hit = SecuritySymbolHit(symbol: "EUNL.DE", exchange: "GER", currency: "EUR")
+        var typed = TickerDraft()
+        typed.text = "MINE"
+        XCTAssertFalse(typed.offer(hit))
+        XCTAssertEqual(typed.text, "MINE")
+        XCTAssertNil(typed.foundChange)
+        typed.take(hit) // the user's yes
+        XCTAssertEqual(typed.foundChange, hit)
+
+        var empty = TickerDraft()
+        XCTAssertTrue(empty.offer(hit))
+        XCTAssertEqual(empty.foundChange, hit)
+        empty.text = "OTHER" // edited afterwards: a typed symbol, not the proposal
+        XCTAssertNil(empty.foundChange)
+    }
+
+    /// The row's own currency, not the depot's, is what „Ermitteln“ looks for.
+    func testWealthRowCarriesTheCurrencyOfItsPosition() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        var depot = try XCTUnwrap(model.allAccounts.first { $0.name.contains("Welt-Depot") })
+        depot.currency = "EUR"
+        var item = try XCTUnwrap(vault.classifiedAssets(accountId: depot.id).first)
+        item.holding.currency = "USD"
+        let rows = WealthClassRow.make(WealthSummary(accounts: [depot]), assets: [depot.id: [item]])
+        XCTAssertEqual(rows.first?.currency, "USD")
+    }
+
+    func testRefreshReadsTheStoredSymbols() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let pin = try XCTUnwrap(model.pinVault())
+        try XCTUnwrap(model.vault).setSecuritySymbol(isin: isin, symbol: "EUNL.DE")
+        await model.refreshSecuritySymbols(pin)
+        XCTAssertEqual(model.ticker(for: isin), "EUNL.DE")
+    }
+
+    func testRefreshOlderThanAReloadIsDropped() async throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let pin = try XCTUnwrap(model.pinVault())
+        let vault = try XCTUnwrap(model.vault)
+        try vault.setSecuritySymbol(isin: isin, symbol: "EUNL.DE")
+        model.reloadSecuritySymbols()
+        try vault.setSecuritySymbol(isin: isin, symbol: "IWDA.AS")
+        let refresh = Task { await model.refreshSecuritySymbols(pin) }
+        await Task.yield() // the refresh is now reading off the main actor
+        try vault.setSecuritySymbol(isin: isin, symbol: "EUNL.DE") // as a merge would
+        model.reloadSecuritySymbols()
+        await refresh.value
+        XCTAssertEqual(model.ticker(for: isin), "EUNL.DE")
+    }
 }

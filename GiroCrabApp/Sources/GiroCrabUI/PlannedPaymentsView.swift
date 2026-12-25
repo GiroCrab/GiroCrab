@@ -102,7 +102,8 @@ struct PlannedPaymentsView: View {
                     Text("Alle Konten").tag(Int64?.none)
                     Divider()
                     ForEach(model.allAccounts) { a in
-                        Label(a.name, systemImage: a.sfSymbol).tag(Int64?.some(a.id))
+                        // names like „Girokonto“ repeat across banks
+                        Label(accountWithBank(a.name, bank: a.sidebarBankName), systemImage: a.sfSymbol).tag(Int64?.some(a.id))
                     }
                 }
                 .pickerStyle(.menu)
@@ -225,6 +226,10 @@ private struct PlannedRow: View {
 
     var body: some View {
         let p = payment
+        // all accounts: names like „Girokonto“ repeat across banks, so the bank comes along
+        let account = model.plannedAccountFilter == nil
+            ? p.accountLabel(bank: model.accountsByID[p.accountId]?.sidebarBankName)
+            : p.accountName
         let row = PaymentRowStyle(selected: model.selectedPlannedID == p.id, palette: palette)
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
@@ -235,7 +240,7 @@ private struct PlannedRow: View {
                     row.icon(p.kindSymbol)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(p.counterparty).appFont(.body, weight: .medium).lineLimit(typeSize.isAccessibilitySize ? nil : 1).sensitive()
-                        Text(p.purpose.isEmpty ? p.accountName : "\(p.purpose) · \(p.accountName)")
+                        Text(p.purpose.isEmpty ? account : "\(p.purpose) · \(account)")
                             .appFont(.callout).foregroundStyle(RowText.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 1).sensitive()
                         Text(p.kindText).appFont(.caption).foregroundStyle(RowText.tertiary)
                     }
@@ -268,7 +273,18 @@ private struct PlannedRow: View {
     }
 }
 
+/// An account name with its bank („Girokonto bei DKB“), where names like „Girokonto“ repeat
+/// across banks; the name alone when there is no bank to show or the name already says it.
+func accountWithBank(_ name: String, bank: String?) -> String {
+    let bank = (bank ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !bank.isEmpty, !name.localizedCaseInsensitiveContains(bank) else { return name }
+    return String(localized: "\(name) bei \(bank)")
+}
+
 extension PlannedPayment {
+    /// The account with its bank, for the list of all accounts (see [`accountWithBank`]).
+    func accountLabel(bank: String?) -> String { accountWithBank(accountName, bank: bank) }
+
     var kindSymbol: String {
         switch kind {
         case .standingOrder: "repeat"

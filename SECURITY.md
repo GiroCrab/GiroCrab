@@ -10,6 +10,8 @@ Bitte keine öffentlichen Issues für Schwachstellen. Nutze auf GitHub „Securi
 (privater Security Advisory) im Repository `GiroCrab/GiroCrab`. Bitte keine echten Finanzdaten, IBANs oder
 Zugangsdaten mitschicken.
 
+Wir streben eine erste Rückmeldung innerhalb von 7 Kalendertagen nach Eingang der Meldung an.
+
 ### Architektur im Überblick
 
 GiroCrab ist eine lokale Anwendung: Ein Rust-Kern (`girocrab-core`) hält alle Daten, die Oberflächen
@@ -78,6 +80,7 @@ Neben den Endpunkten, die du selbst einrichtest, kann GiroCrab diese Adressen ab
 | `api.frankfurter.dev` | Goldpreis | nur mit automatisch bewerteten Sachwerten; übertragen werden Metall und Zeitraum |
 | `api.kraken.com` | Bitcoin-Kurs | nur mit Bitcoin-Core-Konto |
 | `icons.duckduckgo.com` oder `www.google.com` | Händler-Logos | nur nach Auswahl (Standard: aus); übertragen wird die Händler-Domain |
+| `api.openfigi.com` (Bloomberg), `query1`/`query2.finance.yahoo.com` | Tickersymbol eines Wertpapiers | nur auf Klick auf „Ermitteln“; übertragen werden die ISIN und die gefundenen Ticker, nie Beträge oder Bestände |
 
 Wie bei jeder Verbindung sieht das Ziel deine IP-Adresse.
 
@@ -148,6 +151,8 @@ Eingesetzte Bibliotheken und Lizenzen: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NO
 Please do not open public issues for vulnerabilities. Use GitHub “Security › Report a vulnerability” (private
 security advisory) in `GiroCrab/GiroCrab`. Do not include real financial data, IBANs or credentials.
 
+We aim to provide an initial response within 7 calendar days of receiving the report.
+
 ### Architecture overview
 
 GiroCrab is a local application: a Rust core (`girocrab-core`) holds all data; the UIs (SwiftUI, Qt, Slint, …) display
@@ -215,6 +220,7 @@ Besides the endpoints you set up yourself, GiroCrab can contact:
 | `api.frankfurter.dev` | gold price | only with automatically valued tangible assets; sends the metal and date range |
 | `api.kraken.com` | Bitcoin price | only with a Bitcoin Core account |
 | `icons.duckduckgo.com` or `www.google.com` | merchant logos | only if chosen (default: off); sends the merchant domain |
+| `api.openfigi.com` (Bloomberg), `query1`/`query2.finance.yahoo.com` | ticker symbol of a security | only on a click on “Ermitteln”; sends the ISIN and the tickers found, never amounts or holdings |
 
 As with any connection, the target sees your IP address.
 

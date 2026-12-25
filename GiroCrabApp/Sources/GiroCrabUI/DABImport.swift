@@ -17,6 +17,8 @@ struct DABPDF: Identifiable, Sendable {
 
 
 enum DABOriginal {
+    static func isOversize(_ count: Int64) -> Bool { count > 32_000_000 }
+
     static func read(_ url: URL) -> Data? {
         guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
               (5...32_000_000).contains(size), let bytes = try? Data(contentsOf: url),
@@ -231,6 +233,7 @@ enum DABPost {
       if (location.origin !== "https://b2b.dab-bank.de" || !location.pathname.startsWith("/Tradingcenter/") ||
           !document.querySelector('a[href*="securityLogoff"]') ||
           document.querySelector('input[type=password],input[autocomplete=one-time-code]')) return {state:"blocked"};
+      if (document.readyState !== "complete") return {state:"wait"};
       const post = /^\/Tradingcenter\/Postmanager(?:\/(?:index\.xhtml)?)?$/;
       if (!post.test(location.pathname)) {
         if (mode !== "open") return {state:"wait"};
@@ -245,7 +248,10 @@ enum DABPost {
       const flat = el => (el.textContent || "").replace(/\s+/g," ").trim();
       const tables = document.querySelectorAll("table#tableInhalt");
       const display = document.getElementById("displayTable");
-      if (mode === "search") {
+      const area = display || tables[0];
+      const noDocuments = !!area && /\bkeine Dokumente gefunden\b/i.test(flat(area)) &&
+          !Array.from(tables[0]?.rows || []).some(r=>r.cells.length===8 && /^\d+$/.test(r.id));
+      if (mode === "prepareSearch" || mode === "search") {
         const buttons = Array.from(document.querySelectorAll("a[href='#'] .dokumente_suchen"))
           .filter(label=>flat(label)==="Dokumente suchen" && label.getClientRects().length)
           .map(label=>label.closest("a"));
@@ -253,21 +259,26 @@ enum DABPost {
             !buttons[0].getAttribute("onclick")?.includes("submitForm")) return {state:"noSearch"};
         // Full form navigation resets the isolated world. For partial updates,
         // never interpret the initial empty placeholder as a search result.
-        const old = display || tables[0];
-        globalThis.dabPendingSearch = old ? {node:old,html:old.innerHTML} : {node:document};
+        if (mode === "prepareSearch") return {state:"searchReady",empty:noDocuments};
+        const old = [display,tables[0]].filter(Boolean).map(node=>({node,html:node.innerHTML}));
+        globalThis.dabPendingSearch = old;
         buttons[0].click();
         return {state:"searching"};
       }
       const pending = globalThis.dabPendingSearch;
-      if (pending?.node.isConnected && pending.node.innerHTML === pending.html) return {state:"wait"};
-      delete globalThis.dabPendingSearch;
+      if (pending && pending.length === [display,tables[0]].filter(Boolean).length &&
+          pending.every(old=>old.node.isConnected && old.node.innerHTML === old.html)) return {state:"wait"};
       if (tables.length > 1) return {state:"blocked"};
-      const area = display || tables[0];
-      if (mode !== "download" && area && /\bkeine Dokumente gefunden\b/i.test(flat(area)) &&
-          !Array.from(tables[0]?.rows || []).some(r=>r.cells.length===8 && /^\d+$/.test(r.id)))
+      // A new document loses the isolated-world marker. An identical empty
+      // placeholder alone is not evidence that the bank ran the search.
+      if (mode !== "download" && noDocuments) {
+        if (!pending && expected[0] !== "notEmpty") return {state:"wait"};
+        delete globalThis.dabPendingSearch;
         return {state:"none"};
+      }
       if (tables.length !== 1 || tables[0].rows.length > 2002) return {state:"wait"};
       const rows = Array.from(tables[0].rows);
+      if (rows.length < 2) return {state:"wait"};
       if (rows[0]?.cells.length !== 8 || Array.from(rows[0].cells).slice(2).map(flat).join("|") !==
           "Titel|Konto/Depot|Status|Eingang|Gelesen|Funktionen") return {state:"blocked"};
       const paged = !!document.querySelector(".pag a");
@@ -300,6 +311,7 @@ enum DABPost {
         }
         items.push(item);
       }
+      delete globalThis.dabPendingSearch;
       return {state:"listed",items,skipped,paged};
     })()
     """#
@@ -448,7 +460,7 @@ enum DABTable {
             if (!number.test(s) || !/,\d{2}$/.test(s)) return null;
             return Number(s.replace(/[.,]/g,""));
           }
-          if (rows.length < 3 || rows.length > 5002 ||
+          if (rows.length < 2 || rows.length > 5002 ||
               !rows[0].querySelector(".mdt_wert") || !rows[0].querySelector(".mdt_best")) return {error:"D03"};
           const footer = rows.pop();
           if (!footer.classList?.contains("saldo_btm") ||
@@ -559,7 +571,9 @@ enum DABTable {
         if (!a || a.getAttribute("href") !== "#" || !/jsf\.ajax\.request/.test(a.getAttribute("onclick") || ""))
           return {state:"choice"};
         globalThis.dabOldRows = table ? Array.from(table.rows).slice(depot ? 1 : 2,-1) : [];
-        if (!depot && table && !globalThis.dabOldRows.length) globalThis.dabOldRows = [table.rows[0]];
+        // Even an empty inventory has a total: never reuse the previous depot's zero.
+        if (table && !globalThis.dabOldRows.length)
+          globalThis.dabOldRows = [depot ? table.rows[table.rows.length - 1] : table.rows[0]].filter(Boolean);
         a.click();
         return {state:"moving"};
       }
@@ -762,14 +776,18 @@ struct DABAccess: Codable, Sendable, Equatable {
     var requiresConfirmation: Bool? = nil
     let documents: Bool?
     let filter: Bool?
+
+    func confirmed(documents: Bool?, filter: Bool) -> Self {
+        Self(access: access, identifier: identifier, documents: documents, filter: filter)
+    }
 }
 
 enum DABSecrets {
-    private static let attemptLock = NSLock()
+    private static let attemptLock = NSRecursiveLock()
 
     // Persist the interlock before sending. A crash, cancellation or failed
     // login must never allow an unattended retry on the next sync.
-    static func reserveAttempt(_ value: DABAccess, _ profile: UUID, using client: AdvanziaKeychainClient = .system) throws {
+    static func reserveAttempt(_ value: DABAccess, _ profile: UUID, using client: AdvanziaKeychainClient = .system, whileMapped: () throws -> Bool = { true }) throws {
         attemptLock.lock()
         defer { attemptLock.unlock() }
         guard value.requiresConfirmation != true, try read(profile, using: client) == value else {
@@ -777,7 +795,7 @@ enum DABSecrets {
         }
         var blocked = value
         blocked.requiresConfirmation = true
-        try save(blocked, profile, using: client)
+        try save(blocked, profile, using: client, whileMapped: whileMapped)
     }
 
     private static func key(_ profile: UUID, _ protected: Bool) -> [String:Any] {
@@ -800,7 +818,12 @@ enum DABSecrets {
         return nil
     }
 
-    static func save(_ value: DABAccess, _ profile: UUID, using client: AdvanziaKeychainClient = .system) throws {
+    static func save(_ value: DABAccess, _ profile: UUID, using client: AdvanziaKeychainClient = .system, whileMapped: () throws -> Bool = { true }) throws {
+        attemptLock.lock()
+        defer { attemptLock.unlock() }
+        // A deletion before the check prevents the save; a deletion after
+        // the check queues cleanup, which must acquire the same lock.
+        guard try whileMapped() else { throw Failure.unavailable }
         guard !value.access.isEmpty, !value.identifier.isEmpty else { throw Failure.unavailable }
         let bytes = try JSONEncoder().encode(value)
         for protected in [true,false] {
@@ -822,6 +845,8 @@ enum DABSecrets {
     }
 
     static func delete(_ profile: UUID, using client: AdvanziaKeychainClient = .system) throws {
+        attemptLock.lock()
+        defer { attemptLock.unlock() }
         for protected in [true,false] {
             let status = client.delete(key(profile,protected))
             if ![errSecSuccess,errSecItemNotFound,errSecMissingEntitlement].contains(status) { throw Failure.unavailable }
@@ -870,6 +895,7 @@ final class DABSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownload
     private var currentDownload: WKDownload?
     private var folder: URL?
     private var timeout: Task<Void, Never>?
+    private var sizeWatch: Task<Void, Never>?
 
     func selectedDocument(_ fields: [String]) {
         guard popup == nil || metadata == nil else { return }
@@ -880,6 +906,8 @@ final class DABSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownload
 
     private func cleanDownload() {
         timeout?.cancel()
+        sizeWatch?.cancel()
+        sizeWatch = nil
         currentDownload?.delegate = nil
         currentDownload?.cancel(nil)
         currentDownload = nil
@@ -914,7 +942,7 @@ final class DABSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownload
         guard download === currentDownload else { completionHandler(nil); return }
         guard let http = response as? HTTPURLResponse,
               DABTable.isDocumentResponse(http.url, status: http.statusCode, mime: http.mimeType),
-              response.expectedContentLength <= 32_000_000 else {
+              !DABOriginal.isOversize(response.expectedContentLength) else {
             completionHandler(nil)
             stopTransfer(String(localized: "P16 · Unerwartete PDF-Antwort oder Datei größer als 32 MB."))
             return
@@ -925,6 +953,18 @@ final class DABSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownload
                                                     attributes: [.posixPermissions: 0o700])
             folder = directory
             completionHandler(directory.appendingPathComponent("Original.pdf"))
+            // Content-Length is advisory, and may be absent. Cancel an
+            // oversized live download instead of waiting for it to finish.
+            sizeWatch = Task { [weak self, weak download] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                    guard let self, let download, download === self.currentDownload else { return }
+                    if DABOriginal.isOversize(download.progress.completedUnitCount) {
+                        self.stopTransfer(String(localized: "P16 · Unerwartete PDF-Antwort oder Datei größer als 32 MB."))
+                        return
+                    }
+                }
+            }
         } catch {
             completionHandler(nil)
             stopTransfer(String(localized: "P17 · Temporäre Datei konnte nicht angelegt werden."))
@@ -1135,8 +1175,9 @@ final class DABSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownload
         let source = web.url
         reading = true
         web.evaluateJavaScript(DABPost.script, in: nil, in: .defaultClient) { [weak self] result in
-            guard let self, self.permitted else { return }
+            guard let self else { return }
             self.reading = false
+            guard self.permitted else { return }
             guard self.web.url == source, !self.web.isLoading,
                   case .success(let value) = result, let raw = value as? [[String]],
                   let entries = DABPost.parse(raw) else { self.failed = true; return }
@@ -1158,8 +1199,9 @@ final class DABSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownload
         let source = web.url
         reading = true
         web.evaluateJavaScript(DABTable.depotScript, in: nil, in: .defaultClient) { [weak self] result in
-            guard let self, self.permitted else { return }
+            guard let self else { return }
             self.reading = false
+            guard self.permitted else { return }
             guard self.web.url == source, !self.web.isLoading else {
                 self.depotHint = String(localized: "D13 · Die Seite hat sich geändert. Bitte erneut prüfen.")
                 return
@@ -1172,7 +1214,7 @@ final class DABSession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownload
                 self.depotHint = DABTable.depotMessage(code, data)
                 return
             }
-            guard let rows = data["positions"] as? [[String]], !rows.isEmpty,
+            guard let rows = data["positions"] as? [[String]],
                   rows.allSatisfy({ $0.count == 13 }), let sum = data["total"] as? String else {
                 self.depotHint = String(localized: "D15 · Die Tabellendaten wurden unvollständig übergeben.")
                 return
@@ -1258,7 +1300,7 @@ private struct DABDocumentWindow: NSViewRepresentable {
 
 // Keep a selected attempt independent of an unfinished multi-product run.
 struct DABAccountProgress {
-    enum Result: Equatable { case idle, incomplete, complete }
+    enum Result: Equatable, Sendable { case idle, incomplete, complete }
     private(set) var batch: Result = .idle
     private(set) var selected: Result = .idle
     private(set) var documentFailure: String?
@@ -1268,6 +1310,20 @@ struct DABAccountProgress {
         if batch == .incomplete || selected == .incomplete { return .incomplete }
         if batch == .complete || selected == .complete { return .complete }
         return .idle
+    }
+
+    func result(requiringBatch: Bool) -> Result {
+        if requiringBatch && batch == .idle && selected != .idle { return .incomplete }
+        return result
+    }
+
+    /// The durable completion call is the commit boundary. Cancellation before it
+    /// leaves the batch incomplete; cancellation while a successful write returns
+    /// cannot undo a connection timestamp or all the already imported products.
+    @MainActor
+    static func commitBatch(_ commit: @MainActor () async throws -> Void) async throws {
+        try Task.checkCancellation()
+        try await commit()
     }
 
     mutating func beginBatch() {
@@ -1293,8 +1349,11 @@ struct DABImportSheet: View {
     var accept: (Data) -> Void = { _ in }
     @State private var imported = 0
     @State private var accountProgress = DABAccountProgress()
-    private var accountResult: DABAccountProgress.Result { accountProgress.result }
-    private var synced: Bool { accountProgress.isComplete }
+    private var accountResult: DABAccountProgress.Result {
+        let inRun = connection.map { model.syncRun?.running?.connectionID == $0.id } ?? false
+        return accountProgress.result(requiringBatch: inRun)
+    }
+    private var synced: Bool { accountResult == .complete && accountProgress.documentFailure == nil }
     private var blocked: Bool {
         if let connection { return model.bankingGate(for: connection) != nil }
         return model.bankingGate(forNew: .dab) != nil
@@ -1311,6 +1370,7 @@ struct DABImportSheet: View {
     private enum Phase { case checking, setup, signingIn, challenge, browser, running, result }
     @State private var phase: Phase = .checking
     @State private var profile: UUID?
+    @State private var incarnation: Int64?
     @State private var access = ""
     @State private var identifier = ""
     @State private var remembered = false
@@ -1330,13 +1390,14 @@ struct DABImportSheet: View {
         }
         started = true
         do {
-            let key = AppModel.portalStoreKey(c.id)
-            guard let uuid = try await model.vaultOffMain({ vault -> UUID in
-                if let stored = try vault.getSetting(key:key), let uuid = UUID(uuidString:stored) { return uuid }
-                let uuid = UUID()
-                try vault.setSetting(key:key,value:uuid.uuidString)
-                return uuid
-            }) else { phase = .browser; return }
+            guard let incarnation, let pin = model.pinVault() else { phase = .browser; return }
+            let id = c.id
+            let candidate = UUID().uuidString
+            let storedProfile = try await pin.run {
+                try $0.dabCredentialProfile(connectionId: id, incarnation: incarnation, candidate: candidate)
+            }
+            try checkSession(pin)
+            guard let uuid = UUID(uuidString: storedProfile) else { throw DABSecrets.Failure.unavailable }
             profile = uuid
             let stored = try await Task.detached { try DABSecrets.read(uuid) }.value
             try Task.checkCancellation()
@@ -1385,6 +1446,7 @@ struct DABImportSheet: View {
         quickTask = Task { @MainActor in
             let web = session.web
             var attempted = false
+            var manualContinuation = false
             var waits = 0
             var code = "L01"
             for _ in 0..<70 {
@@ -1397,10 +1459,9 @@ struct DABImportSheet: View {
                     if state as? String == "signedIn" || state as? String == "challenge" { break }
                     waits += 1
                     if waits >= 8 {
-                        pendingAccess = nil
-                        if state as? String == "ready" || state as? String == "pending" {
-                            attempted = false
-                        }
+                        // The form may still be submitting. Keep the pending
+                        // credentials for a verified login, never submit twice.
+                        manualContinuation = true
                         break
                     }
                     continue
@@ -1414,9 +1475,14 @@ struct DABImportSheet: View {
                 if probe as? String == "manual" { code = "L04" }
                 guard session.permitted, probe as? String == "ready", !web.isLoading, DABTable.allowed(web.url) else { break }
                 if !persist {
-                    guard let uuid = profile else { break }
+                    guard let uuid = profile, let pin = model.pinVault() else { break }
+                    let key = AppModel.portalStoreKey(c.id)
                     do {
-                        try await Task.detached { try DABSecrets.reserveAttempt(value, uuid) }.value
+                        try await pin.run { vault in
+                            try DABSecrets.reserveAttempt(value, uuid, whileMapped: {
+                                (try vault.getSetting(key: key)).flatMap(UUID.init(uuidString:)) == uuid
+                            })
+                        }
                     } catch {
                         phase = .setup
                         keyHint = String(localized: "Automatische Anmeldung gestoppt. Bitte Zugangsdaten erneut eingeben.")
@@ -1431,7 +1497,7 @@ struct DABImportSheet: View {
                     in:nil, contentWorld:.defaultClient)
                 guard !Task.isCancelled else { return }
                 if result as? String == "click" {
-                    pendingAccess = nil
+                    pendingAccess = value
                     phase = .challenge
                     syncAll(manualLogin: true)
                     return
@@ -1443,7 +1509,7 @@ struct DABImportSheet: View {
             guard !Task.isCancelled else { return }
             if attempted {
                 phase = .challenge
-                syncAll()
+                syncAll(manualLogin: manualContinuation)
             } else {
                 phase = .browser
                 keyHint = code + String(localized: " · Automatische Anmeldung nicht bestätigt. Bitte DAB-Seite prüfen.")
@@ -1452,10 +1518,18 @@ struct DABImportSheet: View {
     }
 
     private func saveAfterLogin(_ pin: VaultPin) async {
-        guard let pending = pendingAccess, let uuid = profile else { return }
+        guard let pending = pendingAccess, let uuid = profile, let id = connection?.id else { return }
         pendingAccess = nil
         do {
-            try await Task.detached { try DABSecrets.save(pending,uuid) }.value
+            let allowed = !model.documentsOffConnectionIDs.contains(id)
+            let value = pending.confirmed(documents: allowed ? includePost : pending.documents,
+                                          filter: excludeExAnte)
+            let key = AppModel.portalStoreKey(id)
+            try await pin.run { vault in
+                try DABSecrets.save(value, uuid, whileMapped: {
+                    (try vault.getSetting(key: key)).flatMap(UUID.init(uuidString:)) == uuid
+                })
+            }
             guard model.isCurrent(pin), session.permitted else { return }
             remembered = true
             keyHint = String(localized: "Schnellabruf für diesen Zugang aktiviert.")
@@ -1639,32 +1713,39 @@ struct DABImportSheet: View {
         return value as? [String:Any] ?? [:]
     }
 
-    private func fetchPost(_ id: Int64, _ pin: VaultPin) async throws -> (message: String, complete: Bool) {
+    private func fetchPost(_ id: Int64, _ incarnation: Int64, _ pin: VaultPin) async throws -> (message: String, complete: Bool) {
         guard !model.documentsOffConnectionIDs.contains(id), session.popup == nil else { return (String(localized: "P22 · Dokumentabruf aus"), false) }
         notice = String(localized: "Postmanager · Ungelesene Dokumente werden geprüft …")
         var mode = "open"
+        var searchBaseline = ""
+        var failure = String(localized: "P24 · Keine bestätigte Dokumentliste")
         var listing: [String:Any] = [:]
         for _ in 0..<45 {
             try await Task.sleep(for: .milliseconds(400))
             try checkSession(pin)
             let page: [String:Any]
             do {
-                page = try await postStep(mode)
+                page = try await postStep(mode, [searchBaseline])
                 try checkSession(pin)
             } catch {
-                guard session.web.isLoading, mode == "open" || mode == "search" else { throw error }
-                mode = mode == "open" ? "search" : "list"
+                guard session.web.isLoading else { throw error }
+                if mode == "open" { mode = "prepareSearch" }
+                if mode == "search" { mode = "list" }
                 continue
             }
             switch page["state"] as? String {
-            case "blocked": return (String(localized: "P23 · Postmanager nicht erkannt"), false)
+            case "blocked": failure = String(localized: "P23 · Postmanager nicht erkannt")
             case "moving":
-                mode = "search"
+                mode = "prepareSearch"
                 notice = String(localized: "Postmanager · Dokumente suchen …")
+            case "searchReady":
+                searchBaseline = page["empty"] as? Bool == true ? "empty" : "notEmpty"
+                mode = "search"
             case "searching":
                 mode = "list"
                 notice = String(localized: "Postmanager · Warte auf Suchergebnisse …")
-            case "noSearch": return (String(localized: "P28 · Schaltfläche „Dokumente suchen“ nicht eindeutig erkannt"), false)
+            case "noSearch":
+                failure = String(localized: "P28 · Schaltfläche „Dokumente suchen“ nicht eindeutig erkannt")
             case "none": return (String(localized: "Postmanager · Keine Dokumente für die gewählten Suchfilter"), true)
 
             case "paging":
@@ -1676,16 +1757,16 @@ struct DABImportSheet: View {
             }
             if !listing.isEmpty { break }
         }
-        guard let items = listing["items"] as? [[String]] else { return (String(localized: "P24 · Keine bestätigte Dokumentliste"), false) }
+        guard let items = listing["items"] as? [[String]] else { return (failure, false) }
         var filtered = 0
         var added = 0, known = 0, skipped = listing["skipped"] as? Int ?? 0
         var issue = ""
         session.batchPDF = true
         defer {
             session.closePDF()
+            session.batchPDF = false
+            session.saveStatus = ""
             if model.isCurrent(pin), session.permitted {
-                session.batchPDF = false
-                session.saveStatus = ""
                 if added > 0 { model.documentsVersion += 1; model.reloadAll() }
             }
         }
@@ -1703,7 +1784,7 @@ struct DABImportSheet: View {
             notice = String(localized: "Postmanager · Dokument ") + String(index + 1) + String(localized: " von ") + String(items.count)
             guard model.isCurrent(pin), !model.documentsOffConnectionIDs.contains(id) else { throw CancellationError() }
             do {
-                let needed = try await pin.run { try $0.dabPostNeeded(connectionId:id,number:number,documentId:key) }
+                let needed = try await pin.run { try $0.dabPostNeeded(connectionId:id,incarnation:incarnation,number:number,documentId:key) }
                 if !needed { known += 1; continue }
             } catch { skipped += 1; continue }
             try checkSession(pin)
@@ -1723,7 +1804,7 @@ struct DABImportSheet: View {
             }
             try checkSession(pin)
             do {
-                let saved = try await pin.run { try $0.importDabPost(connectionId:id,number:number,title:title,received:day,bytes:bytes,documentId:key) }
+                let saved = try await pin.run { try $0.importDabPost(connectionId:id,incarnation:incarnation,number:number,title:title,received:day,bytes:bytes,documentId:key) }
                 if saved { added += 1 } else { known += 1 }
             } catch { issue = String(localized: "P26 · PDF nicht gespeichert"); break }
             session.closePDF()
@@ -1737,13 +1818,14 @@ struct DABImportSheet: View {
     }
 
     private func syncAll(manualLogin: Bool = false) {
-        guard !saving, session.permitted, let connection, let pin = model.pinVault() else { return }
+        guard !saving, session.permitted, let connection, let incarnation, let pin = model.pinVault() else { return }
         accountProgress.beginBatch()
         saving = true
         session.depotHint = nil
         session.failed = false
         session.holdings = []
         session.documents = []
+        session.total = ""
         emptyPeriods = 0
         awaitingBank = false
         checkApproval = false
@@ -1756,23 +1838,27 @@ struct DABImportSheet: View {
         batch = Task { @MainActor in
             var completed = false
             var done = 0
+            var capturedRefs: [String] = []
             var failures: [String] = []
             let before = imported
             defer {
-                if model.isCurrent(pin), session.permitted {
-                    saving = false
-                    if navigating { phase = .result }
-                    if phase == .challenge { fullPage = true; phase = .browser }
-                    layoutHint = ""
-                    session.compactActive = false
-                    session.submittedFromCompact = false
-                    if compact {
-                        compact = false
-                        Task { @MainActor in _ = await showSecurePlus(false) }
-                    }
-                    pendingAccess = nil
-                    navigating = false
-                    batch = nil
+                // Local task flags must be cleared even if the vault or banking
+                // permission changed. Only external effects require the original session.
+                let current = model.isCurrent(pin) && session.permitted
+                saving = false
+                if navigating { phase = .result }
+                if phase == .challenge { fullPage = true; phase = .browser }
+                layoutHint = ""
+                session.compactActive = false
+                session.submittedFromCompact = false
+                if compact {
+                    compact = false
+                    if current { Task { @MainActor in _ = await showSecurePlus(false) } }
+                }
+                pendingAccess = nil
+                navigating = false
+                batch = nil
+                if current {
                     if done > 0 { model.reloadAll(); model.checkPendingAccountSelection() }
                     if inline && !details && model.webLoginConnection?.id == connection.id {
                         model.toast = completed
@@ -1783,6 +1869,8 @@ struct DABImportSheet: View {
                 }
             }
             do {
+                let id = connection.id
+                try checkSession(pin)
                 var loggedIn = false
                 for _ in 0..<600 {
                     try await Task.sleep(for: .milliseconds(500))
@@ -1874,9 +1962,9 @@ struct DABImportSheet: View {
                                 }
                             }
                             try checkSession(pin)
-                            let success = await capture(connection.id, pin, product, number, dates)
+                            let captured = await capture(connection.id, incarnation, pin, product, number, dates)
                             try checkSession(pin)
-                            if success { done += 1; reopen = false }
+                            if let captured { capturedRefs.append(captured); done += 1; reopen = false }
                             else { failures.append(item + " " + String(notice.prefix(3))) }
                         } catch is CancellationError { throw CancellationError() }
                         catch {
@@ -1888,16 +1976,21 @@ struct DABImportSheet: View {
                 }
                 try checkSession(pin)
                 if failures.isEmpty && done > 0 {
-                    let id = connection.id
-                    try await pin.run { try $0.completeDabAccountSync(connectionId: id) }
+                    try await DABAccountProgress.commitBatch {
+                        try await pin.run { [capturedRefs] in
+                            try $0.completeDabAccountSync(connectionId: id, incarnation: incarnation, capturedRefs: capturedRefs)
+                        }
+                    }
                     await pin.checkpoint()
-                    try checkSession(pin)
+                    // Do not publish into a replaced/locked vault, but an ordinary
+                    // stop cannot turn a successfully committed batch into a failure.
+                    guard model.isCurrent(pin), session.permitted else { return }
                 }
                 accountProgress.finishBatch(success: failures.isEmpty && done > 0)
                 var postReport = (message: "", complete: true)
                 if includePost && !model.documentsOffConnectionIDs.contains(connection.id) {
                     accountProgress.finishDocuments(success: false, message: String(localized: "P27 · Postmanager unterbrochen"))
-                    do { postReport = try await fetchPost(connection.id, pin) }
+                    do { postReport = try await fetchPost(connection.id, incarnation, pin) }
                     catch { postReport = (String(localized: "P27 · Postmanager unterbrochen"), false) }
                     try checkSession(pin)
                     accountProgress.finishDocuments(success: postReport.complete, message: postReport.message)
@@ -1934,7 +2027,7 @@ struct DABImportSheet: View {
 
     private func syncVisible() {
         let web = session.web
-        guard let c = connection, let pin = model.pinVault(), !saving,
+        guard let c = connection, let incarnation, let pin = model.pinVault(), !saving,
               DABTable.allowed(web.url), !web.isLoading else {
             notice = String(localized: "Bitte warten, bis die Bankseite geladen ist.")
             return
@@ -1943,14 +2036,14 @@ struct DABImportSheet: View {
         saving = true
         notice = String(localized: "Auswahl wird geprüft …")
         Task { @MainActor in
-            let success = await capture(id, pin)
+            defer { saving = false }
+            let success = await capture(id, incarnation, pin) != nil
             guard model.isCurrent(pin), session.permitted else { return }
-            saving = false
             accountProgress.finishSelection(success: success)
         }
     }
 
-    private func capture(_ id: Int64, _ pin: VaultPin, _ product: String? = nil, _ expected: String? = nil, _ dates: [String] = []) async -> Bool {
+    private func capture(_ id: Int64, _ incarnation: Int64, _ pin: VaultPin, _ product: String? = nil, _ expected: String? = nil, _ dates: [String] = []) async -> String? {
         let web = session.web
         let source = web.url
         do {
@@ -1960,16 +2053,16 @@ struct DABImportSheet: View {
             guard web.url == source, !web.isLoading, let info = value as? [String:Any],
                   let number = info["number"] as? String else {
                 notice = String(localized: "N01 · Kein eindeutiges Konto ausgewählt. Bitte Konto- oder Depotübersicht öffnen.")
-                return false
+                return nil
             }
             guard expected == nil || (expected == number && (product == "depot" ? info["depot"] != nil : info["cash"] != nil)) else {
                 notice = String(localized: "A09 · Auswahl geändert.")
-                return false
+                return nil
             }
             session.depotHint = nil
             if let depot = info["depot"] as? [String:Any], let code = depot["error"] as? String {
                 notice = DABTable.depotMessage(code, depot)
-                return false
+                return nil
             }
             let payload: [String:Any]
             if let depot = info["depot"] as? [String:Any],
@@ -1979,44 +2072,46 @@ struct DABImportSheet: View {
                       let start = table.last, let end = table.first, let date = end[0].split(whereSeparator: { $0.isWhitespace }).last {
                 guard expected == nil || DABTable.coversPeriod(table, dates) else {
                     notice = String(localized: "Z04 · Zeitraum nicht mehr bestätigt.")
-                    return false
+                    return nil
                 }
                 payload = ["product":"cash","currency":currency,"number":number,"balance":end[1],"date":String(date),"opening":start[1],"rows":rows]
             } else {
                 notice = String(localized: "N02 · Bitte gebuchte Umsätze bis heute öffnen. Währung und Salden müssen zur Umsatzliste passen.")
-                return false
+                return nil
             }
             let json = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
             try Task.checkCancellation()
-            let summary = try await pin.run { try $0.importDabSnapshot(connectionId: id, snapshotJson: json) }
+            let summary = try await pin.run { try $0.importDabSnapshot(connectionId: id, incarnation: incarnation, snapshotJson: json) }
             await pin.checkpoint()
-            guard model.isCurrent(pin), session.permitted else { return false }
+            guard model.isCurrent(pin), session.permitted else { return nil }
             guard summary.accountsUpdated > 0 else {
                 notice = String(localized: "DAB: Konto oder Depot übersprungen.")
-                return false
+                return nil
             }
             imported += Int(summary.transactionsImported)
             let partial = !summary.warnings.isEmpty || summary.historyIncomplete || summary.approvalSkipped
             if expected == nil || partial { model.reloadAll(); model.checkPendingAccountSelection() }
             guard !partial else {
                 notice = String(localized: "DAB-Abruf unvollständig. Bitte Zugang prüfen.")
-                return false
+                return nil
             }
             notice = String(localized: "Aktualisiert · Endziffern ") + String(number.suffix(4)) + " · " + (payload["currency"] as? String ?? "EUR") + " · " + String(summary.transactionsImported) + String(localized: " neue Buchungen")
             if product != "depot", payload["product"] as? String == "cash", (payload["rows"] as? [[String]])?.isEmpty == true {
                 emptyPeriods += 1
                 notice += String(localized: " · Keine Umsätze im Zeitraum")
             }
-            return true
+            let kind = payload["product"] as? String ?? "cash"
+            let currency = payload["currency"] as? String ?? "EUR"
+            return currency == "EUR" ? "\(kind):\(number)" : "cash:\(currency):\(number)"
         } catch {
-            guard model.isCurrent(pin), session.permitted else { return false }
+            guard model.isCurrent(pin), session.permitted else { return nil }
             notice = String(localized: "N03 · Übernahme nicht bestätigt. Bitte Konto, Datumsformat und Salden prüfen.")
-            return false
+            return nil
         }
     }
 
     private func storePDF(_ capture: DABPDF) {
-        guard session.permitted, session.collectPDF, let c = connection, !model.documentsOffConnectionIDs.contains(c.id),
+        guard session.permitted, session.collectPDF, let c = connection, let incarnation, !model.documentsOffConnectionIDs.contains(c.id),
               let pin = model.pinVault() else {
             session.saveStatus = String(localized: "P22 · Tresor oder Dokumentenabruf nicht verfügbar.")
             return
@@ -2024,8 +2119,9 @@ struct DABImportSheet: View {
         savingPDF = true
         let id = c.id
         Task { @MainActor in
+            defer { savingPDF = false }
             do {
-                let inserted = try await pin.run { try $0.importDabPdf(connectionId: id, number: capture.number,
+                let inserted = try await pin.run { try $0.importDabPdf(connectionId: id, incarnation: incarnation, number: capture.number,
                     title: capture.title, received: capture.date, bytes: capture.data) }
                 guard model.isCurrent(pin), session.permitted else { return }
                 session.saveStatus = inserted ? String(localized: "PDF im Tresor gespeichert.") : String(localized: "PDF bereits vorhanden.")
@@ -2037,7 +2133,6 @@ struct DABImportSheet: View {
                 guard model.isCurrent(pin), session.permitted else { return }
                 session.saveStatus = String(localized: "P13 · Speichern fehlgeschlagen. Bitte zuerst das zugehörige Konto oder Depot synchronisieren.")
             }
-            savingPDF = false
         }
     }
 
@@ -2113,6 +2208,18 @@ struct DABImportSheet: View {
         .task {
             let owner = model
             let original = owner.pinVault()
+            if let connection {
+                guard let original else { return }
+                let id = connection.id
+                do {
+                    incarnation = try await original.run { try $0.dabSyncIncarnation(connectionId: id) }
+                    guard owner.isCurrent(original), !Task.isCancelled else { return }
+                } catch {
+                    notice = String(localized: "DAB-Abruf unvollständig. Bitte Zugang prüfen.")
+                    phase = .result
+                    return
+                }
+            }
             session.start { [weak owner, connection] in
                 guard let model = owner, let original, model.isCurrent(original) else { return false }
                 if let connection { return model.bankingGate(for: connection) == nil }
@@ -2189,7 +2296,7 @@ struct DABImportSheet: View {
                     }.frame(height: 155)
                 }.sensitive()
             }
-            if !session.holdings.isEmpty {
+            if !session.total.isEmpty {
                 VStack(alignment: .leading) {
                     Text("Depotvorschau · \(session.holdings.count) Positionen · \(session.total) · nicht gespeichert")
                     ScrollView([.horizontal, .vertical]) {

@@ -26,18 +26,41 @@ struct SubscriptionIcon: View {
 
 /// Colour for a subscription that needs attention (nil: none).
 extension SubscriptionAttention {
-    var color: Color? {
-        switch self {
+    var color: Color? { SubscriptionInk().status(self) }
+}
+
+/// The two detail lines are also used in the inspector, outside the selection.
+struct SubscriptionInk {
+    let selection: ListSelectionPalette?
+
+    init(selection: ListSelectionPalette? = nil) {
+        self.selection = selection
+    }
+
+    var secondary: Color { selection?.secondary ?? Theme.secondary }
+    var warning: Color { selection?.readable(hex: Theme.warningSpec.light) ?? Theme.warning }
+    var inflow: Color { selection?.positive ?? Theme.inflow }
+
+    func status(_ attention: SubscriptionAttention) -> Color? {
+        switch attention {
         case .none, .ended: nil
-        case .deadlineSoon: Theme.warning
-        case .cancelledRunning: Theme.inflow
+        case .deadlineSoon: warning
+        case .cancelledRunning: inflow
         }
+    }
+
+    func amount(_ cents: Int64, style: NegativeAmountStyle) -> Color {
+        guard let selection else { return style.ink(cents) }
+        if cents == 0 || (cents < 0 && style == .neutral) { return selection.primary }
+        if cents > 0 && style != .contrast { return selection.positive }
+        return selection.readable(hex: (cents > 0 ? style.positiveSpec : style.negativeSpec).light)
     }
 }
 
 /// Contract status of a subscription in one line: cancelled, deadline, end.
 struct SubscriptionContractLine: View {
     let item: SubscriptionItem
+    var ink = SubscriptionInk()
 
     private func day(_ date: Date) -> String { DateText.medium(DateText.iso(date)) }
 
@@ -47,36 +70,36 @@ struct SubscriptionContractLine: View {
             if d.cancelled {
                 if s.ended {
                     Label("Beendet am \(day(s.end))", systemImage: "xmark.circle")
-                        .appFont(.caption).foregroundStyle(Theme.secondary)
+                        .appFont(.caption).foregroundStyle(ink.secondary)
                 } else {
                     Label("Gekündigt · läuft bis \(day(s.end))", systemImage: "checkmark.circle.fill")
-                        .appFont(.caption, weight: .semibold).foregroundStyle(Theme.inflow)
+                        .appFont(.caption, weight: .semibold).foregroundStyle(ink.inflow)
                 }
             } else if s.expired {
                 Label("Vertrag abgelaufen am \(day(s.end))", systemImage: "exclamationmark.triangle")
-                    .appFont(.caption).foregroundStyle(Theme.warning)
+                    .appFont(.caption).foregroundStyle(ink.warning)
             } else if let deadline = s.deadline {
                 if s.deadlinePassed {
                     Text("Kündigungsfrist am \(day(deadline)) verstrichen · Ende \(day(s.end))")
-                        .appFont(.caption).foregroundStyle(Theme.secondary)
+                        .appFont(.caption).foregroundStyle(ink.secondary)
                 } else if let days = s.daysToDeadline, days <= 30 {
                     Label(days == 0 ? String(localized: "Kündigen nur noch heute · Ende \(day(s.end))")
                                     : String(localized: "Kündigen bis \(day(deadline)) · noch \(days) Tage"),
                           systemImage: "bell.badge")
-                        .appFont(.caption, weight: .semibold).foregroundStyle(Theme.warning)
+                        .appFont(.caption, weight: .semibold).foregroundStyle(ink.warning)
                 } else {
                     Label("Kündigen bis \(day(deadline)) · Ende \(day(s.end))", systemImage: "calendar")
-                        .appFont(.caption).foregroundStyle(Theme.secondary)
+                        .appFont(.caption).foregroundStyle(ink.secondary)
                 }
             } else if s.daysToEnd == 0 {
-                Text("Vertrag endet heute").appFont(.caption).foregroundStyle(Theme.secondary)
+                Text("Vertrag endet heute").appFont(.caption).foregroundStyle(ink.secondary)
             } else {
-                Text("Läuft bis \(day(s.end))").appFont(.caption).foregroundStyle(Theme.secondary)
+                Text("Läuft bis \(day(s.end))").appFont(.caption).foregroundStyle(ink.secondary)
             }
         } else if d.cancelled {
-            Label("Gekündigt", systemImage: "xmark.circle").appFont(.caption).foregroundStyle(Theme.secondary)
+            Label("Gekündigt", systemImage: "xmark.circle").appFont(.caption).foregroundStyle(ink.secondary)
         } else {
-            Text("\(item.series?.intervalText ?? item.group.title)").appFont(.caption).foregroundStyle(Theme.secondary)
+            Text("\(item.series?.intervalText ?? item.group.title)").appFont(.caption).foregroundStyle(ink.secondary)
         }
     }
 }
@@ -85,6 +108,7 @@ struct SubscriptionContractLine: View {
 struct SubscriptionExtraLines: View {
     @Environment(AppModel.self) private var model
     let item: SubscriptionItem
+    var ink = SubscriptionInk()
 
     private var priceChange: SubscriptionPriceChange? {
         let newestFirst = (model.subscriptionBookings[item.id] ?? []).sorted { $0.bookingDate > $1.bookingDate }
@@ -97,18 +121,18 @@ struct SubscriptionExtraLines: View {
             Label("Probezeit bis \(DateText.medium(DateText.iso(end))) · danach \(Money.format(item.amountCents, currency: item.currency)) / \(item.group.perPeriod)",
                   systemImage: "gift")
                 .appFont(.caption, weight: days <= 7 ? .semibold : .regular)
-                .foregroundStyle(days <= 7 ? Theme.warning : Theme.secondary)
+                .foregroundStyle(days <= 7 ? ink.warning : ink.secondary)
                 .sensitive(.amounts)
         }
         if item.details.cancelled, let end = item.status?.end,
            let late = (model.subscriptionBookings[item.id] ?? []).map(\.bookingDate).filter({ $0 > DateText.iso(end) }).max() {
             Label("Nach Vertragsende noch gebucht am \(DateText.medium(late))", systemImage: "exclamationmark.triangle")
-                .appFont(.caption).foregroundStyle(Theme.warning)
+                .appFont(.caption).foregroundStyle(ink.warning)
         }
         if let c = priceChange {
             Label("Preis erhöht: \(Money.format(c.old, currency: item.currency)) → \(Money.format(c.new, currency: item.currency))",
                   systemImage: "arrow.up.right.circle")
-                .appFont(.caption).foregroundStyle(Theme.warning)
+                .appFont(.caption).foregroundStyle(ink.warning)
                 .sensitive(.amounts)
         }
     }
@@ -118,6 +142,7 @@ struct SubscriptionExtraLines: View {
 /// bookings are in the inspector on the right. A coloured bar marks a deadline within 30 days (orange) and
 /// a cancelled contract that still runs (green); a contract that is over is struck through.
 struct SubscriptionRow: View {
+    @Environment(\.listSelectionPalette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.negativeAmountStyle) private var amountStyle
     @Environment(AppModel.self) private var model
@@ -125,6 +150,14 @@ struct SubscriptionRow: View {
     let basis: SubscriptionAmountBasis
 
     private var selected: Bool { model.selectedSubscriptionID == item.id }
+
+    private var ink: SubscriptionInk {
+        #if os(macOS)
+        SubscriptionInk(selection: selected ? palette : nil)
+        #else
+        SubscriptionInk()
+        #endif
+    }
 
     var body: some View {
         let attention = item.attention
@@ -146,40 +179,52 @@ struct SubscriptionRow: View {
     }
 
     private func rowContent(_ attention: SubscriptionAttention) -> some View {
+        let ink = self.ink
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
             : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
         return layout {
             HStack(alignment: .top, spacing: 12) {
-                SubscriptionIcon(item: item).opacity(item.isEnded ? 0.5 : 1)
+                SubscriptionIcon(item: item)
+                    .environment(\.onSelectedBookingRow, ink.selection != nil)
+                    .opacity(item.isEnded && ink.selection == nil ? 0.5 : 1)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(item.name).appFont(.body, weight: .semibold).lineLimit(typeSize.isAccessibilitySize ? nil : 1).sensitive()
-                            .strikethrough(item.isEnded, color: Theme.tertiary)
-                            .foregroundStyle(item.isEnded ? Theme.secondary : Theme.text)
+                            .strikethrough(item.isEnded, color: ink.selection?.secondary ?? Theme.tertiary)
+                            .foregroundStyle(item.isEnded ? ink.secondary : (ink.selection?.primary ?? Theme.text))
                         if item.isManual {
-                            Text("Manuell").appFont(.caption2).foregroundStyle(Theme.secondary)
+                            Text("Manuell").appFont(.caption2).foregroundStyle(ink.secondary)
                                 .padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(Theme.card, in: Capsule())
+                                .background(ink.selection?.tagFill ?? Theme.card, in: Capsule())
                         }
                     }
-                    SubscriptionContractLine(item: item)
-                    SubscriptionExtraLines(item: item)
+                    SubscriptionContractLine(item: item, ink: ink)
+                    SubscriptionExtraLines(item: item, ink: ink)
                     if !item.details.note.isEmpty {
-                        Text(item.details.note).appFont(.caption).foregroundStyle(Theme.secondary)
+                        Text(item.details.note).appFont(.caption).foregroundStyle(ink.secondary)
                             .lineLimit(1).sensitive()
                     }
                 }
             }
             if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
-            amounts
+            amounts(ink)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 10).padding(.horizontal, 10)
-        .background(background(attention), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background {
+            if let selection = ink.selection {
+                ListSelectionFill(palette: selection).clipShape(shape)
+            } else {
+                shape.fill(background(attention))
+            }
+        }
         .overlay(alignment: .leading) {
-            if let color = attention.color {
-                Capsule().fill(color).frame(width: 3).padding(.vertical, 8).padding(.leading, 2)
+            if let color = ink.status(attention) {
+                // Leave a gap after the 4 pt selection marker.
+                Capsule().fill(color).frame(width: 3).padding(.vertical, 8)
+                    .padding(.leading, ink.selection == nil ? 2 : 6)
             }
         }
         .contentShape(Rectangle())
@@ -190,28 +235,29 @@ struct SubscriptionRow: View {
         return attention.color?.opacity(0.10) ?? Color.clear
     }
 
-    private var amounts: some View {
+    private func amounts(_ ink: SubscriptionInk) -> some View {
         let ended = item.isEnded
         return VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
             SubscriptionAmount(text: Money.format(item.cents(in: basis), currency: item.currency), period: item.period(in: basis))
                 .appFont(.body, weight: .semibold, monospacedDigit: true)
-                .foregroundStyle(ended ? Theme.secondary : amountStyle.ink(item.amountCents))
+                .foregroundStyle(ended ? ink.secondary : ink.amount(item.amountCents, style: amountStyle))
                 .sensitive(.amounts)
             if basis == .original {
                 if item.group != .yearly {
                     SubscriptionAmount(text: Money.format(item.yearlyCents, currency: item.currency), period: String(localized: "Jahr"))
-                        .appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
+                        .appFont(.caption, monospacedDigit: true).foregroundStyle(ink.secondary)
                         .sensitive(.amounts)
                 }
             } else {
                 // the year next to the converted amount (the month next to a yearly one)
                 let second = basis == .yearly ? SubscriptionAmountBasis.monthly : SubscriptionAmountBasis.yearly
                 SubscriptionAmount(text: Money.format(item.cents(in: second), currency: item.currency), period: second.period ?? "")
-                    .appFont(.caption, monospacedDigit: true).foregroundStyle(Theme.secondary)
+                    .appFont(.caption, monospacedDigit: true).foregroundStyle(ink.secondary)
                     .sensitive(.amounts)
             }
             if let due = item.nextDue, item.isActive {
-                Text("nächste am \(DateText.medium(due))").appFont(.caption).foregroundStyle(Theme.tertiary).fixedSize(horizontal: false, vertical: true)
+                Text("nächste am \(DateText.medium(due))").appFont(.caption)
+                    .foregroundStyle(ink.selection?.secondary ?? Theme.tertiary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }

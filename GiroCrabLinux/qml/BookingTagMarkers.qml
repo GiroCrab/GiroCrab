@@ -30,11 +30,11 @@ RowLayout {
                     font.pixelSize: Theme.caption2; color: Theme.secondary
                     elide: Text.ElideRight
                     Layout.maximumWidth: 110 * Theme.textScale
-                    Sensitive {}
+                    Sensitive { tagName: true }
                 }
             }
             HoverHandler { id: pillHover }
-            ToolTip.visible: pillHover.hovered && (AppModel.effectiveRedaction & AppModel.redactPersonal) === 0
+            ToolTip.visible: pillHover.hovered && (AppModel.effectiveRedaction & AppModel.redactTagNames) === 0
             ToolTip.delay: 600
             ToolTip.text: pill.modelData.name
         }
