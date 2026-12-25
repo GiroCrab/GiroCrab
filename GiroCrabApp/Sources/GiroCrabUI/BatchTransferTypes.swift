@@ -63,7 +63,15 @@ struct BatchRow: Identifiable {
 @Observable
 final class BatchDraft {
     var accountID: Int64?
-    var rows: [BatchRow] = [BatchRow()]
+    /// On while an approve click waits for the policy check (set with `AppModel.waitingOrderStart`): the
+    /// order has the rows of the click and the review step shows them, so until the wait ends every change
+    /// of the rows is refused here, whoever makes it (the table, ⌘Z, a CSV file read late).
+    @ObservationIgnored var frozen = false
+    var rows: [BatchRow] {
+        get { storedRows }
+        set { if !frozen { storedRows = newValue } }
+    }
+    private var storedRows = [BatchRow()]
     /// false = one booking for the sum, true = one booking per payment.
     var singleBookings = false
     var scheduled = false
@@ -97,13 +105,14 @@ final class BatchDraft {
 
     func remove(_ ids: Set<BatchRow.ID>, undo: UndoManager?) {
         let removed = rows.enumerated().filter { ids.contains($0.element.id) }.map { ($0.offset, $0.element) }
-        guard !removed.isEmpty else { return }
+        guard !frozen, !removed.isEmpty else { return }  // refused: no undo step for a removal that did not happen
         rows.removeAll { ids.contains($0.id) }
         undo?.registerUndo(withTarget: self) { $0.restore(removed, undo: undo) }
         undo?.setActionName(String(localized: "Zeilen entfernen"))
     }
 
     private func restore(_ removed: [(Int, BatchRow)], undo: UndoManager?) {
+        guard !frozen else { return }  // ⌘Z during the wait brings nothing back; its step is spent
         for (index, row) in removed.sorted(by: { $0.0 < $1.0 }) {
             rows.insert(row, at: min(index, rows.count))
         }

@@ -107,6 +107,15 @@ final class OrderStartTests: XCTestCase {
         return row
     }
 
+    /// A payment list with one row, as dropped on the batch sheet.
+    private func csvFile(_ row: BatchRow) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("order-start-\(UUID().uuidString).csv")
+        try "Name;IBAN;Betrag;Verwendungszweck\n\(row.name);\(row.iban);\(row.amountText);\(row.purpose)\n"
+            .write(to: url, atomically: true, encoding: .utf8)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
     /// The collection sheet with its files built, ready for "Bei der Bank einreichen".
     private func prepareCollection() async throws -> Date {
         _ = await model.reloadMandates()
@@ -471,6 +480,105 @@ final class OrderStartTests: XCTestCase {
         let late = ParsedPayment(name: "Max Fremd", iban: "DE02120300000000202051", amountText: "1,00")
         XCTAssertFalse(model.fillTransferDraft(late))
         XCTAssertEqual(model.transferDraft.iban, "DE89370400440532013000")
+    }
+
+    // MARK: the batch draft under a waiting click and under a running order
+
+    /// The review step shows the draft, the order has the rows of the click: while the click waits the
+    /// rows rest. A CSV file read only now adds nothing and says nothing, ⌘Z brings no removed row back,
+    /// no row is added, edited or removed. After "Zurück" the file can be read.
+    func testTheBatchRowsRestWhileTheirClickWaits() async throws {
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        let late = try csvFile(batchRow("555,55", 4))
+        model.batchDraft.accountID = try XCTUnwrap(model.batchAccounts.first).id
+        model.batchDraft.rows = [batchRow("60,00", 1), batchRow("40,00", 2), batchRow("20,00", 3)]
+        undo.beginUndoGrouping()
+        model.batchDraft.remove([model.batchDraft.rows[2].id], undo: undo)
+        undo.endUndoGrouping()
+        let shown = model.batchDraft.rows.map(\.id)
+        XCTAssertEqual(shown.count, 2)
+        model.startBatch()
+        try await waitUntil("the policy download") { fetcher.calls == 1 }
+
+        model.importBatchCSV(late)  // dropped on the editor, read only now
+        XCTAssertNil(model.batchDraft.importNote, "nothing was taken: no word of payments taken over")
+        XCTAssertNil(model.transferError)
+        XCTAssertEqual(model.batchDraft.rows.map(\.id), shown, "the file added nothing")
+        undo.undo()
+        XCTAssertEqual(model.batchDraft.rows.map(\.id), shown, "the removed row did not come back")
+        model.batchDraft.rows.append(batchRow("555,55", 5))
+        model.batchDraft.rows[0].amountText = "999,99"
+        undo.beginUndoGrouping()
+        model.batchDraft.remove([shown[0]], undo: undo)
+        undo.endUndoGrouping()
+        XCTAssertEqual(model.batchDraft.rows.map(\.id), shown)
+        XCTAssertEqual(model.batchDraft.rows.map(\.amountText), ["60,00", "40,00"])
+
+        model.cancelOrderStart()  // "Zurück"
+        undo.undo()
+        XCTAssertEqual(model.batchDraft.rows.map(\.id), shown, "the refused removal left no step that brings a row back twice")
+        model.importBatchCSV(late)
+        XCTAssertEqual(model.batchDraft.rows.map(\.amountText), ["60,00", "40,00", "555,55"], "control: at rest the file is read")
+        XCTAssertNotNil(model.batchDraft.importNote)
+        try await releaseDownload()
+        XCTAssertTrue(sessions.isEmpty)
+    }
+
+    /// The order is out and the TAN is asked for: the sheet is closed, but a CSV file dropped on it before
+    /// can still be read. When the bank has the order, only its rows leave the draft; a row that came
+    /// later was not sent and stays.
+    func testOnlyTheSentRowsLeaveTheBatchDraft() async throws {
+        fetcher.release()
+        let account = try XCTUnwrap(model.batchAccounts.first)
+        let connection = try XCTUnwrap(model.connections.first { $0.id == account.connectionId })
+        let late = try csvFile(batchRow("555,55", 3))
+        model.batchDraft.accountID = account.id
+        model.batchDraft.rows = [batchRow("60,00", 1), batchRow("40,00", 2)]
+        model.batchDraft.singleBookings = true
+        model.startBatch()
+        try await waitUntil("the order") { model.activeTransfer != nil }
+        try await waitUntil("the bank's request for the TAN") { model.activeChallenge != nil }
+        let session = try XCTUnwrap(model.activeTransfer)
+        model.importBatchCSV(late)
+        XCTAssertEqual(model.batchDraft.rows.count, 3, "control: the file is in the draft")
+        var step: TransferStep?
+        for _ in 0..<8 {  // the demo login and the order each take two polls
+            step = try? await session.poll()
+            if case .finished = step { break }
+        }
+        guard case .finished = step else { return XCTFail("no finished step: \(String(describing: step))") }
+        model.handleTransfer(try XCTUnwrap(step), connection: connection)
+        XCTAssertNil(model.activeTransfer, "control: the order is through")
+        XCTAssertFalse(model.activeTransferIsBatch)
+        XCTAssertEqual(model.batchDraft.rows.map(\.amountText), ["555,55"], "sent rows are gone, the late one is kept")
+        XCTAssertEqual(model.batchDraft.accountID, account.id)
+        let orders = try await executedOrders()
+        XCTAssertEqual(orders.map(\.amountCents).sorted(), [-6_000, -4_000], "control: what the bank got")
+    }
+
+    /// Nothing came later: the form is empty after the order, as before.
+    func testASentBatchLeavesAnEmptyDraft() async throws {
+        fetcher.release()
+        let account = try XCTUnwrap(model.batchAccounts.first)
+        let connection = try XCTUnwrap(model.connections.first { $0.id == account.connectionId })
+        model.batchDraft.accountID = account.id
+        model.batchDraft.rows = [batchRow("60,00", 1), batchRow("40,00", 2)]
+        model.batchDraft.importNote = "2 Zahlungen"
+        model.startBatch()
+        try await waitUntil("the bank's request for the TAN") { model.activeChallenge != nil }
+        let session = try XCTUnwrap(model.activeTransfer)
+        var step: TransferStep?
+        for _ in 0..<8 {
+            step = try? await session.poll()
+            if case .finished = step { break }
+        }
+        guard case .finished = step else { return XCTFail("no finished step: \(String(describing: step))") }
+        model.handleTransfer(try XCTUnwrap(step), connection: connection)
+        XCTAssertEqual(model.batchDraft.rows.count, 1)
+        XCTAssertFalse(model.batchDraft.rows[0].isValid, "the empty starting row")
+        XCTAssertNil(model.batchDraft.importNote)
+        XCTAssertEqual(model.batchDraft.accountID, account.id)
     }
 
     // MARK: a late answer of an earlier order

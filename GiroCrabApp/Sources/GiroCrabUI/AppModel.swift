@@ -1083,6 +1083,8 @@ public final class AppModel {
     var showBatchSheet = false { didSet { cancelOrderStart(); if !showBatchSheet { resumePaymentLink() } } }
     var batchDraft = BatchDraft()
     var activeTransferIsBatch = false
+    /// The rows the running batch order carries (those of the click): only they leave the draft once it is sent.
+    @ObservationIgnored var activeBatchRows = Set<BatchRow.ID>()
     /// Standing orders (#496): sheet, the order being edited, the bank's orders, and whether the running session is one.
     var showStandingSheet = false { didSet { cancelOrderStart(); if !showStandingSheet { resumePaymentLink() } } }
     var standingDraft = StandingDraft()
@@ -1162,7 +1164,9 @@ public final class AppModel {
     var transferBusy = false
     /// The click on an approve button that still waits for the banking policy check (`startOrder`), with
     /// the order it starts. Nil when none waits; `cancelOrderStart` ends it without an order.
-    @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
+    @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)? {
+        didSet { batchDraft.frozen = waitingOrderStart != nil }  // the rows on screen stay those of the click
+    }
     var syncQueue: [BankConnection] = []
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.

@@ -258,6 +258,8 @@ extension AppModel {
     ///
     /// A further order sheet needs all of this (no test sees the view calls, so check them by hand):
     /// - its start takes a value copy of the draft at the click and gives only that to `startOrder`;
+    /// - a draft that can change without the form (`BatchDraft`: a class; undo, a file read late) refuses
+    ///   changes while the click waits, and a sent order takes only what it carried out of the draft;
     /// - the sheet's flag in `AppModel` calls `cancelOrderStart()` in its `didSet`;
     /// - Back and every button that leaves the approving step call `cancelOrderStart()`;
     /// - the approve button and the PIN field (anything the order reads) are `.disabled(model.transferBusy)`;
@@ -519,11 +521,15 @@ extension AppModel {
         }
     }
 
-    /// After a batch was sent: empty form, same account.
+    /// After a batch was sent: empty form, same account. Rows the order did not carry were not sent and
+    /// stay (a CSV file dropped on the sheet and read after the click's wait), with the note of that import.
     func resetBatchDraft() {
         let account = batchDraft.accountID
+        let unsent = batchDraft.rows.filter { !activeBatchRows.contains($0.id) }
+        let note = batchDraft.importNote
         batchDraft = BatchDraft()
         batchDraft.accountID = account
+        if !unsent.isEmpty { (batchDraft.rows, batchDraft.importNote) = (unsent, note) }
         activeTransferIsBatch = false
     }
 }
