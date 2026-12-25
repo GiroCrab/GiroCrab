@@ -40,6 +40,19 @@ impl Drop for TempDir {
     }
 }
 
+/// Fewer rounds for turning a password into a key, for every SQLCipher database this test process
+/// opens or creates from now on. The real number (256,000) is meant to be slow; imports and
+/// backups with a password took most of their test time there. `tests/password_hashing.rs` checks
+/// the real one: an integration test runs the code of the app, without this.
+pub(crate) fn fast_password_hashing() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        rusqlite::Connection::open_in_memory()
+            .and_then(|c| c.execute_batch("PRAGMA cipher_default_kdf_iter = 1000;"))
+            .expect("set the number of rounds");
+    });
+}
+
 thread_local! {
     static THREAD_DIR: TempDir = TempDir::new("thread");
 }
