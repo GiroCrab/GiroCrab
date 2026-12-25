@@ -167,24 +167,25 @@ if (( ! BINDINGS_ONLY )); then
   }
   LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/girocrab-android.XXXXXX")"
   PIDS=()
-  # Ctrl-C or an error must not leave compilers running in the background.
-  trap 'kill ${PIDS[@]+"${PIDS[@]}"} 2>/dev/null || true; rm -rf "$LOG_DIR"' EXIT
-  failed=()
-  finish_abi() {
-    wait "${PIDS[$1]}" || failed+=("${ABIS[$1]}")
-    echo "==> ${ABIS[$1]}"
-    cat "$LOG_DIR/${ABIS[$1]}"
-  }
+  # Ctrl-C or an error must not leave compilers running in the background: with job control
+  # each build is a process group of its own, so the kill reaches Cargo and rustc too.
+  set -m
+  trap 'for pid in ${PIDS[@]+"${PIDS[@]}"}; do kill -- "-$pid" 2>/dev/null || true; done; wait; rm -rf "$LOG_DIR"' EXIT
   echo "==> Building $CRATE ($PROFILE) for ${ABIS[*]}"
-  for i in "${!ABIS[@]}"; do
-    if (( i >= PARALLEL )); then finish_abi $((i - PARALLEL)); fi
-    build_abi "${ABIS[$i]}" >"$LOG_DIR/${ABIS[$i]}" 2>&1 &
+  for abi in "${ABIS[@]}"; do
+    # The next one starts as soon as any build is done (bash 3.2 has no `wait -n`).
+    while (( $(jobs -rp | wc -l) >= PARALLEL )); do sleep 1; done
+    build_abi "$abi" >"$LOG_DIR/$abi" 2>&1 &
     PIDS+=("$!")
   done
+  failed=()
   for i in "${!ABIS[@]}"; do
-    if (( i + PARALLEL >= ${#ABIS[@]} )); then finish_abi "$i"; fi
+    wait "${PIDS[$i]}" || failed+=("${ABIS[$i]}")
+    echo "==> ${ABIS[$i]}"
+    cat "$LOG_DIR/${ABIS[$i]}"
   done
   PIDS=()
+  set +m
   (( ${#failed[@]} == 0 )) || { echo "error: build failed for ${failed[*]}" >&2; exit 1; }
   for abi in "${ABIS[@]}"; do
     [[ -f "$(so_path "$abi")" ]] || { echo "error: $abi produced no $(so_path "$abi")" >&2; exit 1; }
