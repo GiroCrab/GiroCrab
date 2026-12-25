@@ -513,24 +513,65 @@ final class BookingPagingTests: XCTestCase {
         }
     }
 
-    /// Another account or search is another list: nothing jumps in it.
+    /// Any other list, another vault or a newer ⌘A: nothing jumps in it.
     func testAnotherListCancelsThePendingJump() async throws {
         let all = try allMatching()
         let far = try XCTUnwrap(DateText.date(all[all.count * 2 / 3].bookingDate))
         let account = try XCTUnwrap(model.allAccounts.first { !$0.isArchived }).id
+        let merchant = try XCTUnwrap(all.first { !$0.merchant.key.isEmpty })
         let changes: [(String, () -> Void)] = [
             ("search", { self.model.searchText = "e" }),
             ("account", { self.model.sidebarSelection = .account(account) }),
+            ("tags", { self.model.tagFilter = BookingTagFilter(untagged: true) }),
+            ("account filter", { self.model.toggleCategoryAccount(account) }),
+            ("merchant", { self.model.focusMerchant(of: merchant) }),
+            ("vault", { self.model.useVault(StubVault(copying: self.model.vault!), demo: true) }),
+            ("select all", { self.model.selectAllBookings(); self.model.startSelectionLoad(keepingShown: true) }),
         ]
         for (name, change) in changes {
+            model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
             loadFirstPage(of: 20)
+            model.selectedBookingID = nil // a cleared selection would cancel the jump by itself
             model.scrollToDay = nil
             model.jumpToDay(far)
             change()
             try await Task.sleep(for: .milliseconds(100))
             for _ in 0..<300 where model.isReloadingList || model.isLoadingMoreBookings { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertNil(model.scrollToDay, name)
-            model.searchText = ""
         }
+    }
+
+    /// No new list comes (locked, or the load fails): the wish ends there and does not run on the
+    /// next list, which can come much later.
+    func testALockOrAFailedLoadEndsThePendingJump() async throws {
+        let all = try allMatching()
+        let far = try XCTUnwrap(DateText.date(all[all.count * 2 / 3].bookingDate))
+        let vault = StubVault(copying: try XCTUnwrap(model.vault))
+        model.useVault(vault, demo: true)
+        let ends: [(String, () -> Void)] = [
+            ("failed selection load", { self.model.failSelectionLoad(StubVault.Failure()) }),
+            ("failed reload", { vault.fails = true; self.model.reloadBookings(); vault.fails = false }),
+            ("lock", { self.model.releaseVaultState() }),
+        ]
+        for (name, end) in ends {
+            loadFirstPage(of: 20)
+            model.jumpToDay(far)
+            XCTAssertNotNil(model.pendingDayJump, name)
+            end()
+            XCTAssertNil(model.pendingDayJump, name)
+        }
+    }
+}
+
+/// A second object for the same vault whose booking list can fail.
+private final class StubVault: Vault, @unchecked Sendable {
+    struct Failure: Error {}
+    var fails = false
+
+    convenience init(copying vault: Vault) { self.init(unsafeFromHandle: vault.uniffiCloneHandle()) }
+
+    override func listTransactions(filter: BookingFilter) throws -> BookingPage {
+        if fails { throw Failure() }
+        return try super.listTransactions(filter: filter)
     }
 }

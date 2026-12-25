@@ -1030,6 +1030,10 @@ extension AppModel {
     /// inspector after an edit moved it out of the filter). `held`: the held bookings
     /// read in the same load; a read taken since the load started stays (#2710).
     func publish(_ p: BookingPage, filter: BookingFilter, held: HeldRead) {
+        // a waiting day belongs to the list it was clicked in; more rows or balances are still that list
+        var same = filter
+        if let old = shownListFilter { (same.limit, same.offset, same.withBalances) = (old.limit, old.offset, old.withBalances) }
+        if same != shownListFilter { pendingDayJump = nil }
         shownListFilter = filter
         if let found = held.found, held.generation == heldReadGeneration {
             applyHeldBookings(ids: held.ids, found: found)

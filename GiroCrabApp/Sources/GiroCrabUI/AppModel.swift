@@ -2401,6 +2401,7 @@ public final class AppModel {
         demoIsEmptyVaultFallback = false
         if vault !== v {
             cancelPsd2Enrollment()
+            pendingDayJump = nil // the other vault's list can have the same filter
             // pairs of the previous vault (demo ↔ own) must not stay on screen
             closeDuplicates()
             // their bookings are the previous vault's: a confirmation must not write them here

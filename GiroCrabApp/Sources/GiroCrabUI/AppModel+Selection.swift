@@ -191,6 +191,7 @@ extension AppModel {
     ///   `dropMultiSelection` (kept for a status/search change, which narrows the same view).
     /// Never both at once: the completion turns the first into the second when a reload started.
     func selectAllBookings() {
+        pendingDayJump = nil // the newer wish wins, also across a reload
         // the previous list may still show while the new one loads: never select its rows,
         // select the new one's as soon as it is published
         if isReloadingList {
