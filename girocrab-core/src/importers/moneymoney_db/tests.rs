@@ -81,6 +81,7 @@ pub(crate) fn fake_db_with(compat3: bool, extra: &str) -> String {
     if compat3 {
         c.execute_batch("PRAGMA cipher_compatibility = 3;").unwrap();
     }
+    Vault::skip_disk_sync_in_tests(&c, "main");
     c.execute_batch(SCHEMA).unwrap();
     c.execute_batch(DATA).unwrap();
     c.execute_batch(extra).unwrap();
@@ -90,6 +91,7 @@ pub(crate) fn fake_db_with(compat3: bool, extra: &str) -> String {
 fn fake_db_unencrypted() -> String {
     let path = temp("plain-src.sqlite");
     let c = Connection::open(&path).unwrap();
+    Vault::skip_disk_sync_in_tests(&c, "main");
     c.execute_batch(SCHEMA).unwrap();
     c.execute_batch(DATA).unwrap();
     path.to_string_lossy().to_string()
