@@ -38,6 +38,7 @@ import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
 import uniffi.girocrab_core.BankConnection as CoreBankConnection
 import uniffi.girocrab_core.ConnectionStatus as CoreConnectionStatus
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.BookingCursor as CoreCursor
 import uniffi.girocrab_core.BookingFilter as CoreFilter
 import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
 import uniffi.girocrab_core.ConnectorKind as CoreConnector
@@ -1269,14 +1270,22 @@ class NativeVaultOpener {
             val accounts = callNoArgs("listAccounts") as? List<CoreAccount>
                 ?: throw IllegalStateException("listAccounts did not return a list")
             // Every page, not just the first: the analytics screen sums whatever arrived, so a
-            // truncated page made its totals too small without saying so (#1429, 3.3).
-            val coverage = BookingsPaging.readAll<CoreBooking> { offset, limit ->
+            // truncated page made its totals too small without saying so (#1429, 3.3). Keyset
+            // cursors keep each query bounded and remove the old page cap.
+            val coverage = BookingsPaging.readAll<CoreBooking> { cursor ->
                 val page = callWith(
                     "listTransactions",
-                    VaultSnapshotMapper.firstPageFilter(offset, limit.toUInt()),
+                    VaultSnapshotMapper.pageFilter(
+                        cursor?.let { CoreCursor(it.bookingDate, it.id) },
+                        BookingsPaging.PAGE_SIZE.toUInt(),
+                    ),
                 ) as? CorePage
                     ?: throw IllegalStateException("listTransactions did not return a page")
-                BookingsPaging.Page(page.transactions, page.totalCount.toInt())
+                BookingsPaging.Page(
+                    page.transactions,
+                    page.totalCount.toInt(),
+                    page.nextCursor?.let { BookingsPaging.Cursor(it.bookingDate, it.id) },
+                )
             }
             // The core wants both bounds explicitly; `null` means "no limit", not "today".
             val noDate: String? = null

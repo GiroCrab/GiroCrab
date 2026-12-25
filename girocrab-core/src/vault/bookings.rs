@@ -825,6 +825,11 @@ impl Vault {
         db: &rusqlite::Connection,
         filter: &BookingFilter,
     ) -> Result<FilterSql, CoreError> {
+        if filter.cursor.is_some() && filter.offset > 0 {
+            return Err(CoreError::invalid(tr(
+                "Ein Buchungs-Cursor darf nicht zusammen mit einem Offset verwendet werden.",
+            )));
+        }
         // linked refunds netted when the user chose so (#714), for links whose other booking
         // lies in the accounts this filter sums (`totals_set` in a totals context)
         let refund_scope = if self.refund_offsets_ready(db)? {
@@ -1111,6 +1116,15 @@ impl Vault {
             ));
         }
         let parts_as_stored = part_condition.is_empty() && refund_scope.is_none();
+        if let Some(cursor) = &filter.cursor {
+            let p_date = args.len() + 1;
+            let p_id = args.len() + 2;
+            args.push(Box::new(cursor.booking_date.clone()));
+            args.push(Box::new(cursor.id));
+            wh.push(format!(
+                "(t.booking_date < ?{p_date} OR (t.booking_date = ?{p_date} AND t.id < ?{p_id}))"
+            ));
+        }
         Ok(FilterSql {
             cte,
             where_sql: wh.join(" AND "),
@@ -2162,6 +2176,7 @@ impl PageSums {
             flow: self.flow,
             running_balances: Vec::new(),
             day_balances: Vec::new(),
+            next_cursor: None,
         }
     }
 }
@@ -2520,6 +2535,17 @@ impl Vault {
         if filter.with_balances {
             (page.running_balances, page.day_balances) =
                 super::balances::page_balances(&db, &filter.account_ids, &page.transactions)?;
+        }
+        if filter.limit > 0 {
+            let len = page.transactions.len() as u32;
+            let has_more = (filter.cursor.is_some() && len >= filter.limit)
+                || filter.offset.saturating_add(len) < page.total_count;
+            if has_more {
+                page.next_cursor = page.transactions.last().map(|b| BookingCursor {
+                    booking_date: b.booking_date.clone(),
+                    id: b.id,
+                });
+            }
         }
         Ok(page)
     }
@@ -3083,6 +3109,55 @@ mod paging_tests {
         assert_eq!(third.income_cents, all.income_cents);
         assert_eq!(third.expense_cents, all.expense_cents);
         assert!(page(all.total_count + 1, true).transactions.is_empty());
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn a_cursor_walk_matches_the_full_list() {
+        let (v, p) = demo();
+        let all = v.list_transactions(BookingFilter::default()).unwrap();
+        for whole_days in [false, true] {
+            let mut walked = Vec::new();
+            let mut cursor = None;
+            let mut pages = 0;
+            loop {
+                let page = v
+                    .list_transactions(BookingFilter {
+                        limit: 5,
+                        cursor: cursor.clone(),
+                        whole_days,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                let last = page.transactions.last().map(|b| BookingCursor {
+                    booking_date: b.booking_date.clone(),
+                    id: b.id,
+                });
+                if page.next_cursor.is_some() {
+                    assert_eq!(page.next_cursor, last);
+                }
+                walked.extend(page.transactions);
+                pages += 1;
+                if page.next_cursor.is_none() || pages > all.total_count {
+                    assert!(page.next_cursor.is_none(), "final page ends the walk");
+                    break;
+                }
+                cursor = page.next_cursor;
+            }
+            assert_eq!(debug(&walked), debug(&all.transactions));
+        }
+        let err = v
+            .list_transactions(BookingFilter {
+                limit: 5,
+                offset: 1,
+                cursor: Some(BookingCursor {
+                    booking_date: "2026-01-01".into(),
+                    id: 1,
+                }),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput { .. }));
         let _ = std::fs::remove_file(p);
     }
 
