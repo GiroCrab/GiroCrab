@@ -139,8 +139,12 @@ if (( ! BINDINGS_ONLY )); then
   ALIGN_FLAG='-C link-arg=-Wl,-z,max-page-size=16384'
   US=$'\x1f'
   ALIGN_ENCODED="-C${US}link-arg=-Wl,-z,max-page-size=16384"
-  for abi in "${ABIS[@]}"; do
-    echo "==> Building $CRATE ($PROFILE) for $abi"
+  # Compiling the core itself keeps one CPU core busy, so two ABIs build side by side. Not all
+  # three: each needs up to 6 GB of memory, and a GitHub runner has 16 GB. Each has its own
+  # target directory: Cargo locks a shared one and they would wait for each other.
+  PARALLEL=2
+  build_abi() {
+    local abi="$1"
     # Android 15+ requires 16 KB ELF LOAD segment alignment for 64-bit ABIs; NDK r27
     # still defaults to 4 KB unless max-page-size=16384 is passed explicitly.
     # Append to whichever flag source Cargo actually uses, and only when that source
@@ -148,19 +152,41 @@ if (( ! BINDINGS_ONLY )); then
     # shadow build.rustflags and target-specific flags from Cargo configuration.
     # Encoded flags are split only on 0x1f (not whitespace), so "-C link-arg=..."
     # must be encoded as two separate elements there.
-    (
-      case "$abi" in
-        arm64-v8a|x86_64)
-          if [[ ${CARGO_ENCODED_RUSTFLAGS+x} ]]; then
-            export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+$CARGO_ENCODED_RUSTFLAGS$US}$ALIGN_ENCODED"
-          elif [[ ${RUSTFLAGS+x} ]]; then
-            export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$ALIGN_FLAG"
-          fi
-          ;;
-      esac
-      cargo ndk -t "$abi" -P 26 -o "$JNI_DIR" build -p "$CRATE" --lib \
-        "${BUILD_FLAGS[@]}" --target-dir "$TARGET_DIR"
-    )
+    case "$abi" in
+      arm64-v8a|x86_64)
+        if [[ ${CARGO_ENCODED_RUSTFLAGS+x} ]]; then
+          export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+$CARGO_ENCODED_RUSTFLAGS$US}$ALIGN_ENCODED"
+        elif [[ ${RUSTFLAGS+x} ]]; then
+          export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$ALIGN_FLAG"
+        fi
+        ;;
+    esac
+    # ${arr[@]+"${arr[@]}"}: an empty array (--debug) is "unbound" for bash 3.2 under set -u.
+    cargo ndk -t "$abi" -P 26 -o "$JNI_DIR" build -p "$CRATE" --lib \
+      ${BUILD_FLAGS[@]+"${BUILD_FLAGS[@]}"} --target-dir "$TARGET_DIR/$abi"
+  }
+  LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/girocrab-android.XXXXXX")"
+  PIDS=()
+  # Ctrl-C or an error must not leave compilers running in the background.
+  trap 'kill ${PIDS[@]+"${PIDS[@]}"} 2>/dev/null || true; rm -rf "$LOG_DIR"' EXIT
+  failed=()
+  finish_abi() {
+    wait "${PIDS[$1]}" || failed+=("${ABIS[$1]}")
+    echo "==> ${ABIS[$1]}"
+    cat "$LOG_DIR/${ABIS[$1]}"
+  }
+  echo "==> Building $CRATE ($PROFILE) for ${ABIS[*]}"
+  for i in "${!ABIS[@]}"; do
+    if (( i >= PARALLEL )); then finish_abi $((i - PARALLEL)); fi
+    build_abi "${ABIS[$i]}" >"$LOG_DIR/${ABIS[$i]}" 2>&1 &
+    PIDS+=("$!")
+  done
+  for i in "${!ABIS[@]}"; do
+    if (( i + PARALLEL >= ${#ABIS[@]} )); then finish_abi "$i"; fi
+  done
+  PIDS=()
+  (( ${#failed[@]} == 0 )) || { echo "error: build failed for ${failed[*]}" >&2; exit 1; }
+  for abi in "${ABIS[@]}"; do
     [[ -f "$(so_path "$abi")" ]] || { echo "error: $abi produced no $(so_path "$abi")" >&2; exit 1; }
   done
 fi
