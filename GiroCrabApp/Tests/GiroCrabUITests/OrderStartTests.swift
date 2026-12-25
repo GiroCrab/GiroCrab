@@ -660,6 +660,36 @@ final class OrderStartTests: XCTestCase {
         XCTAssertEqual(sessions.count, 1)
         XCTAssertEqual(model.activeTransferComparison, TanComparison(iban: "DE89370400440532013000", amountCents: 1_234))
     }
+
+    /// The name check of an earlier order arrives while a new click waits, and the user takes the bank's
+    /// name: the form changes and says to approve again, so the click made with the old name is over.
+    func testTakingTheBankNameEndsAWaitingClick() async throws {
+        fetcher.release()
+        await model.bankingPolicy.refresh()
+        let account = try XCTUnwrap(model.transferAccounts.first)
+        let connection = try XCTUnwrap(model.connections.first { $0.id == account.connectionId })
+        model.transferDraft.name = "Erika fast"  // the demo bank knows the holder under another name
+        let request = SepaTransferRequest(
+            accountId: account.id, recipientName: "Erika fast", recipientIban: "DE89370400440532013000",
+            recipientBic: nil, amountCents: 100, purpose: "alt", instant: false, executionDate: nil)
+        let earlier = try XCTUnwrap(model.vault).beginTransfer(request: request, secret: "demo", demo: true)
+        var late: TransferStep? = try await earlier.start()
+        for _ in 0..<8 { if case .needsPayeeConfirmation = late { break }; late = try? await earlier.poll() }
+        guard case .needsPayeeConfirmation = late else { return XCTFail("no name check: \(String(describing: late))") }
+
+        let second = try heldAgain()
+        model.showTransferSheet = true
+        model.startTransfer()
+        try await waitUntil("the policy download") { second.calls == 1 }
+        model.handleTransfer(try XCTUnwrap(late), connection: connection)
+        model.cancelPayee(useBankName: true)
+        XCTAssertNotEqual(model.transferDraft.name, "Erika fast", "control: the form has the bank's name")
+        XCTAssertNil(model.waitingOrderStart, "the click approved the form as it was")
+        XCTAssertFalse(model.transferBusy, "the approve button works again")
+        second.release()
+        try await releaseDownload()
+        XCTAssertTrue(sessions.isEmpty, "nothing goes out with the old name")
+    }
 }
 
 @MainActor

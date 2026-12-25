@@ -448,6 +448,7 @@ extension AppModel {
     /// holder's name reported by the bank and reopens the form.
     func cancelPayee(useBankName: Bool = false) {
         guard let pending = payeeCheck else { return }
+        cancelOrderStart()  // the form changes, or says nothing was sent: a click still waiting is over
         let transfer = activeTransfer
         payeeCheck = nil
         activeTransfer = nil
