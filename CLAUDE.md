@@ -211,9 +211,10 @@ Other windows (Hilfe, Abruf-Protokoll), alerts and print output are never captur
   or `--privacy` / `--privacy=all` (privacy mode).
   A dialog in the picture: `--demo-seed --demo-sheet report:<sheet>` (e.g. `report:transfer`, `report:category`)
   opens the report over that demo sheet.
-- Redaction tests compare the masked text (`redaction.masking`, pattern: `SelectionSummaryTests.testCategorizerHiddenAmountsAreAllAlike`),
-  not the bytes of two rendered pictures: the same content is not reliably drawn identically, so such a test fails at random.
-  `PrivacyModeTests` checks once that `.sensitive()` draws nothing of its content. For layout compare sizes, not pictures.
+- Tests of redaction and layout read what a view draws: `DrawnContent(view)` (texts, their places, size) and `drawsColor(view)`
+  in `Tests/GiroCrabUITests/DrawnContent.swift`. Check that the text is there while visible, then that it is gone while hidden.
+  Never compare two rendered pictures: the same view is not reliably drawn into the same bytes, so the test fails at random
+  (`scripts/lint-picture-tests.sh`, CI).
 - Text that goes into a public issue (log lines, messages) only via `sanitize_report_text` with the vault's known
   terms; never paste raw log or bank text. New log/diagnostic fields get a test in `report_sanitizer.rs` or
   `BugReportTests`.

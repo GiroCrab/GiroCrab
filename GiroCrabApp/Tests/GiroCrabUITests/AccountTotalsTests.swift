@@ -171,19 +171,16 @@ final class AccountTotalsTests: XCTestCase {
         XCTAssertNil(model.headerOverallTotal)
     }
 
-    /// The new row shows money: in privacy mode and in a bug report capture (`.amounts`) it is not drawn,
-    /// the same amounts of equal length leave identical pictures; removing `.sensitive(.amounts)` fails this.
+    /// The new row shows money: in privacy mode and in a bug report capture (`.amounts`) it is not drawn;
+    /// removing `.sensitive(.amounts)` fails this.
     func testOverallTotalLineIsNotDrawnWhileAmountsAreRedacted() throws {
-        func picture(_ cents: Int64, _ redaction: ReportRedaction) throws -> Data {
-            let renderer = ImageRenderer(content: OverallTotalLine(cents: cents, currency: "EUR", stacked: false)
-                .environment(\.reportRedaction, redaction))
-            renderer.scale = 1
-            let image = try XCTUnwrap(renderer.cgImage)
-            return try XCTUnwrap(image.dataProvider?.data as Data?)
+        func text(_ redaction: ReportRedaction) throws -> String {
+            try DrawnContent(OverallTotalLine(cents: 123_456, currency: "EUR", stacked: false)
+                .environment(\.reportRedaction, redaction)).text
         }
-        XCTAssertNotEqual(try picture(123_456, []), try picture(987_654, []), "visible: the amount is drawn")
-        XCTAssertEqual(try picture(123_456, .amounts), try picture(987_654, .amounts), "hidden: nothing of the amount is drawn")
-        XCTAssertEqual(try picture(123_456, .personal), try picture(987_654, .personal), "personal redaction hides amounts too")
-        XCTAssertEqual(try picture(123_456, .labels), try picture(123_456, []), "label redaction leaves the amount")
+        XCTAssertTrue(try text([]).contains("1.234,56"), "visible: the amount is drawn")
+        XCTAssertEqual(try text(.amounts), "", "hidden: nothing of the line is drawn")
+        XCTAssertEqual(try text(.personal), "", "personal redaction hides amounts too")
+        XCTAssertEqual(try text(.labels), try text([]), "label redaction leaves the amount")
     }
 }

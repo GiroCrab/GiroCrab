@@ -61,21 +61,21 @@ final class SelectionSummaryTests: XCTestCase {
     }
 
     func testCategorizerWrapsAmountsAtLargeTextSize() throws {
-        let view = try categorizerAmounts(-123_456_789)
-        func height(width: CGFloat) throws -> Int {
-            try XCTUnwrap(ImageRenderer(content: view.frame(width: width)
-                .environment(\.textScale, AppTextSize.larger.scale)).cgImage).height
-        }
-        XCTAssertGreaterThan(try height(width: 150), try height(width: 520))
+        let view = try categorizerAmounts(-123_456_789).environment(\.textScale, AppTextSize.larger.scale)
+        XCTAssertGreaterThan(try DrawnContent(view.frame(width: 150)).size.height,
+                             try DrawnContent(view.frame(width: 520)).size.height)
     }
 
-    /// Texts of equal length for every amount; that `.sensitive()` hides them: `PrivacyModeTests`.
+    /// Mask widths and line breaks must not depend on the hidden amounts either.
     func testCategorizerHiddenAmountsAreAllAlike() throws {
-        let small = try categorizerAmounts(1), large = try categorizerAmounts(-123_456_789)
-        XCTAssertNotEqual(small.shown([]), large.shown([]))
+        func drawn(_ cents: Int64, _ redaction: ReportRedaction) throws -> DrawnContent {
+            try DrawnContent(categorizerAmounts(cents).environment(\.reportRedaction, redaction))
+        }
+        XCTAssertTrue(try drawn(-123_456_789, []).contains(Money.format(-123_456_789, currency: "USD")))
         for mode: ReportRedaction in [.amounts, .personal] {
-            XCTAssertEqual(small.shown(mode), [ReportRedaction.placeholder, ReportRedaction.placeholder])
-            XCTAssertEqual(large.shown(mode), small.shown(mode))
+            let hidden = try drawn(-123_456_789, mode)
+            XCTAssertEqual(hidden.text, "")
+            XCTAssertEqual(try drawn(1, mode), hidden)
         }
     }
 
@@ -136,12 +136,9 @@ final class SelectionSummaryTests: XCTestCase {
     }
 
     func testRedactedAmountsKeepTheSameLayoutAtNarrowAndWideWidths() throws {
-        func picture(_ totals: [SelectionTotal], _ width: CGFloat, _ redaction: ReportRedaction) throws -> Data {
-            let renderer = ImageRenderer(content: SelectionSummaryContent(count: 4, totals: totals)
+        func drawn(_ totals: [SelectionTotal], _ width: CGFloat?, _ redaction: ReportRedaction) throws -> DrawnContent {
+            try DrawnContent(SelectionSummaryContent(count: 4, totals: totals)
                 .frame(width: width).environment(\.reportRedaction, redaction))
-            renderer.scale = 1
-            let image = try XCTUnwrap(renderer.cgImage)
-            return try XCTUnwrap(image.dataProvider?.data as Data?)
         }
         // Same net totals in both currencies, very different widths for the subtotals.
         func mixed(_ cents: Int64) -> [SelectionTotal] {
@@ -153,11 +150,16 @@ final class SelectionSummaryTests: XCTestCase {
         // The balance is already visible while the core shares are still loading.
         let small = [SelectionTotal(currency: "EUR", cents: 1, flow: nil)]
         let large = [SelectionTotal(currency: "EUR", cents: -123_456_789, flow: nil)]
-        for width: CGFloat in [280, 1000] {
-            for (a, b) in [(mixed(100), mixed(123_456_789)), (small, large)] {
-                XCTAssertNotEqual(try picture(a, width, []), try picture(b, width, []))
-                XCTAssertEqual(try picture(a, width, .amounts), try picture(b, width, .amounts))
-                XCTAssertEqual(try picture(a, width, .personal), try picture(b, width, .personal))
+        // nil: the ideal width, which gives away the width of every mask
+        for width: CGFloat? in [280, 1000, nil] {
+            for (a, b, amount) in [(mixed(100), mixed(123_456_789), Int64(123_456_789)), (small, large, -123_456_789)] {
+                XCTAssertTrue(try drawn(b, width, []).contains(Money.format(amount, currency: "EUR")))
+                for mode: ReportRedaction in [.amounts, .personal] {
+                    let hidden = try drawn(b, width, mode)
+                    XCTAssertTrue(hidden.contains("Summe"))
+                    XCTAssertFalse(hidden.contains("€"))
+                    XCTAssertEqual(try drawn(a, width, mode), hidden)
+                }
             }
         }
     }

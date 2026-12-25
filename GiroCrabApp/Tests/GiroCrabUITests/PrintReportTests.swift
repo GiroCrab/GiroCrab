@@ -430,36 +430,14 @@ final class PrintReportTests: XCTestCase {
     /// selection row are hidden under `.amounts` redaction; removing `.sensitive(.amounts)` from
     /// either text fails this test.
     func testPrintSheetRowAmountHidesBothAmountsUnderAmountsRedaction() throws {
-        func picture(shown: Int64, whole: Int64, redaction: ReportRedaction) throws -> Data {
-            let row = PrintRow(
-                id: 60, accountId: 10, accountName: "Giro", date: "2025-03-05", amountCents: whole,
-                counterparty: "Supermarkt", purpose: "Einkauf", shownCents: shown
-            )
-            let renderer = ImageRenderer(
-                content: PrintSheetRowAmount(row: row).environment(\.reportRedaction, redaction)
-            )
-            renderer.scale = 1
-            let image = try XCTUnwrap(renderer.cgImage)
-            return try XCTUnwrap(image.dataProvider?.data as Data?)
-        }
-
-        // Unredacted controls: changing either the filtered share or the whole amount changes pixels.
-        XCTAssertNotEqual(
-            try picture(shown: -12_345, whole: -111_111, redaction: []),
-            try picture(shown: -98_765, whole: -111_111, redaction: []),
-            "visible: filtered share is drawn"
-        )
-        XCTAssertNotEqual(
-            try picture(shown: -12_345, whole: -111_111, redaction: []),
-            try picture(shown: -12_345, whole: -888_888, redaction: []),
-            "visible: full 'von' amount is drawn"
-        )
-        // Redacted: changing both amounts of equal length yields identical pixels.
-        XCTAssertEqual(
-            try picture(shown: -12_345, whole: -111_111, redaction: .amounts),
-            try picture(shown: -98_765, whole: -888_888, redaction: .amounts),
-            "hidden: neither filtered share nor full 'von' amount is drawn"
-        )
+        let row = PrintSheetRowAmount(row: PrintRow(
+            id: 60, accountId: 10, accountName: "Giro", date: "2025-03-05", amountCents: -111_111,
+            counterparty: "Supermarkt", purpose: "Einkauf", shownCents: -12_345
+        ))
+        let visible = try DrawnContent(row)
+        XCTAssertTrue(visible.contains("123,45"), "the filtered share")
+        XCTAssertTrue(visible.contains("1.111,11"), "the full 'von' amount")
+        XCTAssertEqual(try DrawnContent(row.environment(\.reportRedaction, .amounts)).text, "")
     }
 
     // MARK: - Report through the core (#3066)

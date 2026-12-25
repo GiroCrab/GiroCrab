@@ -381,7 +381,7 @@ final class AdvanziaBackgroundTests: XCTestCase {
             host.layoutSubtreeIfNeeded()
             let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: image)
-            let data = try XCTUnwrap(image.representation(using: .png, properties: [:]))
+            let data = try XCTUnwrap(image.representation(using: .png, properties: [:])) // picture: written to a file
             try data.write(to: directory.appendingPathComponent("advanzia-vormerkung-\(name).png"))
         }
     }

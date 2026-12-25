@@ -101,20 +101,19 @@ final class SidebarValueColumnsTests: XCTestCase {
     }
 
     func testCompactBalancesAlignWithAndWithoutBadgeAndLeaveCategoriesAlone() throws {
-        // Only the amount paints pixels. Its position must match even when the count changes.
-        func pixels(_ row: some View, maxCount: Int) throws -> Data {
+        // Where the amount ends must match even when the count changes.
+        func trailingEdge(_ row: some View, maxCount: Int) throws -> CGFloat {
             let columns = SidebarValueColumns(compactMaxCount: maxCount, textScale: 1)
-            let view = row.environment(\.sidebarValueColumns, columns).frame(width: 240, height: 24)
-            let image = try XCTUnwrap(ImageRenderer(content: view).cgImage)
-            return try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+            let drawn = try DrawnContent(row.environment(\.sidebarValueColumns, columns).frame(width: 240, height: 24))
+            return try XCTUnwrap(drawn.lines.first { $0.text.contains("Betrag") }).frame.maxX
         }
-        let amount = Color.black.frame(width: 66, height: 12)
+        let amount = Text(verbatim: "Betrag").fixedSize()
         let total = SidebarValueRow { Color.clear } amount: { amount }
         let category = SidebarValueRow(reservesCount: false) { Color.clear } amount: { amount }
-        XCTAssertEqual(try pixels(total, maxCount: 0), try pixels(total, maxCount: 99))
+        XCTAssertEqual(try trailingEdge(total, maxCount: 0), try trailingEdge(total, maxCount: 99))
         for largest in [0, 99, 100, 1_000] {
-            let expected = try pixels(total, maxCount: largest)
-            XCTAssertNotEqual(expected, try pixels(category, maxCount: largest))
+            let expected = try trailingEdge(total, maxCount: largest)
+            XCTAssertLessThan(expected, try trailingEdge(category, maxCount: largest))
             for count in [0, 1, 13, 99, 100, 1_000] where count <= largest {
                 let row = SidebarValueRow(hasAmount: true, hasCount: count > 0) {
                     Color.clear
@@ -123,7 +122,7 @@ final class SidebarValueColumnsTests: XCTestCase {
                 } count: {
                     NewCountBadge(count: count).hidden()
                 }
-                XCTAssertEqual(try pixels(row, maxCount: largest), expected, "count = \(count)")
+                XCTAssertEqual(try trailingEdge(row, maxCount: largest), expected, "count = \(count)")
             }
         }
     }

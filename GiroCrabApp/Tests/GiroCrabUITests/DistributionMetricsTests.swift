@@ -193,16 +193,15 @@ final class DistributionMetricsTests: XCTestCase {
 
     /// With amounts hidden the badge must not tell by its colour whether the figure rose or fell.
     @MainActor
-    func testTheRedactedGrowthBadgeLooksTheSameForARiseAndAFall() throws {
-        func pixels(_ percent: Double, _ redaction: ReportRedaction) throws -> Data {
+    func testTheRedactedGrowthBadgeHasNeitherTextNorColour() throws {
+        for percent in [10.0, -10] {
             let badge = DistributionGrowthBadge(percent: percent, toDate: false)
-                .environment(\.reportRedaction, redaction).frame(width: 260, height: 60).background(Color.white)
-            let renderer = ImageRenderer(content: badge)
-            renderer.scale = 1
-            return try XCTUnwrap(XCTUnwrap(renderer.cgImage).dataProvider?.data as Data?)
+            XCTAssertTrue(try DrawnContent(badge).contains(DistributionsView.signedPercent(percent)))
+            XCTAssertTrue(try drawsColor(badge))
+            let hidden = badge.environment(\.reportRedaction, .amounts)
+            XCTAssertEqual(try DrawnContent(hidden).text, "")
+            XCTAssertFalse(try drawsColor(hidden))
         }
-        XCTAssertEqual(try pixels(10, .amounts), try pixels(-10, .amounts))
-        XCTAssertNotEqual(try pixels(10, []), try pixels(-10, []))
     }
 
     func testOnlyTheDistributionsTileOpensTheDistributions() {

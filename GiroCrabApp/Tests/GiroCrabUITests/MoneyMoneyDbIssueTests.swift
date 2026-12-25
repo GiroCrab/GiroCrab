@@ -45,22 +45,15 @@ final class MoneyMoneyDbIssueTests: XCTestCase {
     }
 
     func testBookingIssueRowRedactsPersonalDataAndAmounts() throws {
-        func picture(_ issue: MoneyMoneyDbBookingIssue, _ redaction: ReportRedaction) throws -> Data {
-            let renderer = ImageRenderer(content: MoneyMoneyDatabaseImportView.issueRow(issue)
-                .frame(width: 520)
-                .environment(\.reportRedaction, redaction))
-            renderer.scale = 1
-            let image = try XCTUnwrap(renderer.cgImage)
-            return try XCTUnwrap(image.dataProvider?.data as Data?)
+        func shows(_ redaction: ReportRedaction) throws -> (name: Bool, amount: Bool, reason: Bool) {
+            let row = try DrawnContent(MoneyMoneyDatabaseImportView.issueRow(issue())
+                .frame(width: 520).environment(\.reportRedaction, redaction))
+            return (row.contains("A B"), row.contains("123,45"),
+                    row.contains(MoneyMoneyDatabaseImportView.issueReason(.splitSumDiffers)))
         }
-        let original = issue()
-        let otherAmount = issue(amount: -67_890)
-        let otherName = issue(name: "B A")
-        XCTAssertNotEqual(try picture(original, []), try picture(otherAmount, []))
-        XCTAssertEqual(try picture(original, .amounts), try picture(otherAmount, .amounts))
-        XCTAssertNotEqual(try picture(original, .amounts), try picture(otherName, .amounts))
-        XCTAssertEqual(try picture(original, .personal), try picture(otherName, .personal))
-        XCTAssertEqual(try picture(original, .personal), try picture(otherAmount, .personal))
+        XCTAssertTrue(try shows([]) == (name: true, amount: true, reason: true))
+        XCTAssertTrue(try shows(.amounts) == (name: true, amount: false, reason: true))
+        XCTAssertTrue(try shows(.personal) == (name: false, amount: false, reason: true))
     }
 }
 #endif
