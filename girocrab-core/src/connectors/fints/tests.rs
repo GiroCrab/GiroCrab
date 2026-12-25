@@ -519,6 +519,56 @@ async fn sync_dialog_ends_with_the_new_system_id_and_sends_no_hktab() {
     }
 }
 
+/// Names HKTAN with the TAN medium it carries, other segments by name.
+fn tan_medium_label(s: &syntax::Segment) -> String {
+    match s.id() {
+        "HKTAN" => format!("HKTAN {}", s.get(11, 0)),
+        id => id.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn an_emptied_tan_medium_field_stops_sending_the_name() {
+    // every fetch copies the entered name into the state, where it outlived the setting (#3714)
+    for (emptied, sent) in [(false, "HKTAN Altes Telefon"), (true, "HKTAN ")] {
+        let (url, seen) = mock_bank_with(vec![ACCEPT], tan_medium_label);
+        let dir = crate::test_support::TempDir::new("girocrab-3714");
+        let v = crate::vault::Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![5u8; 32],
+        )
+        .unwrap();
+        let id = v
+            .add_fints_connection(
+                "50010517".into(),
+                "https://bank.example/fints".into(),
+                "Bank".into(),
+                "login".into(),
+                "Altes Telefon".into(),
+            )
+            .unwrap();
+        for (key, value) in [
+            ("fints.url.50010517", url.as_str()),
+            ("fints.product_id", "TESTPRODUCT"),
+            ("fints.product_id_mode", "own"),
+        ] {
+            v.set_setting(key.into(), value.into()).unwrap();
+        }
+        let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "Altes Telefon", "versions": {}, "tan_required": {}});
+        crate::vault::connections::store_state(&v.db().unwrap(), id, &state.into()).unwrap();
+        if emptied {
+            v.set_setting(format!("fints.tan_medium.{id}"), String::new())
+                .unwrap();
+        }
+        let sync = v.clone().begin_sync(id, "12345".into(), false).unwrap();
+        let _ = sync.start().await;
+        let seen = seen.lock().unwrap();
+        // the login keeps its system ID, so it is not synchronised again
+        assert!(!seen[0].contains(&"HKSYN".to_string()), "{seen:?}");
+        assert!(seen[0].contains(&sent.to_string()), "{emptied}: {seen:?}");
+    }
+}
+
 #[test]
 fn step_trace_names_the_dialog_id_state_but_never_the_id() {
     assert_eq!(dialog::dialog_trace("0", "DIALOG1"), "new");
@@ -3301,6 +3351,122 @@ async fn each_account_asks_for_its_bookings_from_its_own_start() {
     assert_eq!(requests, [from(&dormant), from(&current)]);
 }
 
+/// Two fetches of [`IBAN_A`], the second with the state the first one left: the start date
+/// (HKCAZ) of each. `reply`: the bank's answer; `first`, `second`: how each fetch asks.
+async fn starts_of_two_fetches(
+    reply: &'static str,
+    first: ConnectContext,
+    second: ConnectContext,
+) -> [String; 2] {
+    let mut state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+    let mut starts = Vec::new();
+    for ctx in [first, second] {
+        let (url, seen) = mock_bank_with(vec![reply], hkcaz_with_start);
+        let mut c = two_step_connector(&url, state);
+        c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Sparkonto", &["HKCAZ"])];
+        let result = c.fetch(&ctx).await.unwrap();
+        state = result
+            .state
+            .unwrap()
+            .with_value(|v| serde_json::to_value(v).unwrap());
+        let seen = seen.lock().unwrap();
+        let from = seen
+            .iter()
+            .flatten()
+            .find_map(|i| i.strip_prefix("HKCAZ from="));
+        starts.push(from.unwrap().to_string());
+    }
+    starts.try_into().unwrap()
+}
+
+fn from_days_ago(n: i64) -> ConnectContext {
+    ConnectContext {
+        since: days_ago(n),
+        since_by_account: [(IBAN_A.to_string(), days_ago(n))].into(),
+        ..test_ctx()
+    }
+}
+
+fn compact(n: i64) -> String {
+    days_ago(n).replace('-', "")
+}
+
+#[tokio::test]
+async fn a_quiet_account_read_once_asks_only_for_the_days_without_a_tan() {
+    // VR-Bank: the last booking is the quarter's closing 84 days ago, so the account starts
+    // 94 days back and the bank wants an approval, at every sync until the next booking.
+    let starts = starts_of_two_fetches(ACCEPT, from_days_ago(94), from_days_ago(94)).await;
+    assert_eq!(starts, [compact(94), compact(90)]);
+    // a start within the 90 days stays
+    let starts = starts_of_two_fetches(ACCEPT, from_days_ago(94), from_days_ago(20)).await;
+    assert_eq!(starts, [compact(94), compact(20)]);
+}
+
+#[tokio::test]
+async fn bookings_never_read_are_still_asked_for() {
+    // the first fetch reached back less far than the account's start
+    let starts = starts_of_two_fetches(ACCEPT, from_days_ago(90), from_days_ago(400)).await;
+    assert_eq!(starts[1], compact(400));
+    // the user asks for the whole history again
+    let full = ConnectContext {
+        full_fetch: true,
+        ..from_days_ago(400)
+    };
+    let starts = starts_of_two_fetches(ACCEPT, from_days_ago(400), full).await;
+    assert_eq!(starts[1], compact(400));
+    // the bank delivered only a part (3997)
+    const PARTIAL: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:3+3997::Teilweise ausgefuehrt'";
+    let starts = starts_of_two_fetches(PARTIAL, from_days_ago(400), from_days_ago(400)).await;
+    assert_eq!(starts[1], compact(400));
+    // a booking without a readable amount was left out
+    let unreadable = reply_with_binary(
+        "HICAZ:3:1:3+K+F+",
+        "<Document><Ntry><Amt Ccy=\"EUR\">?</Amt><CdtDbtInd>CRDT</CdtDbtInd></Ntry></Document>",
+    );
+    let starts = starts_of_two_fetches(unreadable, from_days_ago(400), from_days_ago(400)).await;
+    assert_eq!(starts[1], compact(400));
+    // an account switched off: its bookings were not stored
+    let off = ConnectContext {
+        skipped_accounts: [IBAN_A.to_string()].into(),
+        ..from_days_ago(400)
+    };
+    let starts = starts_of_two_fetches(ACCEPT, off, from_days_ago(400)).await;
+    assert_eq!(starts[1], compact(400));
+    // an account that is no longer stored starts anew
+    let gone = ConnectContext {
+        since: days_ago(400),
+        ..test_ctx()
+    };
+    let starts = starts_of_two_fetches(ACCEPT, from_days_ago(400), gone).await;
+    assert_eq!(starts[1], compact(400));
+}
+
+#[tokio::test]
+async fn a_partial_reply_is_reported_for_its_own_account_only() {
+    const PARTIAL: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:3+3997::Teilweise ausgefuehrt'";
+    const PARTIAL_PAGE: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:3+3997::Teilweise ausgefuehrt+3040::Fortsetzung:next'";
+    const REFUSED: &str =
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:3+9010::Abgelehnt'";
+    let warnings = async |tx: &str, replies: Vec<&'static str>| {
+        let (url, _) = mock_bank(replies);
+        let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {tx: [if tx == "HKKAZ" { 7 } else { 1 }]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+        let mut c = two_step_connector(&url, state);
+        c.upd = vec![
+            upd_acc("0532013000", "", IBAN_A, "Sparkonto", &[tx]),
+            upd_acc("0000202051", "", IBAN_B, "Girokonto", &[tx]),
+        ];
+        c.fetch(&from_days_ago(30)).await.unwrap().warnings
+    };
+    // camt says it like MT940
+    let camt = warnings("HKCAZ", vec![PARTIAL, ACCEPT]).await;
+    assert_eq!(camt.len(), 1, "{camt:?}");
+    assert!(camt[0].starts_with(IBAN_A) && camt[0].contains("3997"));
+    // the first account fails after a partial page: nothing about the second one
+    let mt940 = warnings("HKKAZ", vec![PARTIAL_PAGE, REFUSED, ACCEPT]).await;
+    assert_eq!(mt940.len(), 1, "{mt940:?}");
+    assert!(mt940[0].starts_with(IBAN_A) && !mt940[0].contains("3997"));
+}
+
 #[test]
 fn the_period_hint_survives_the_log_scrubber_in_every_language() {
     // "TAN:" would be taken for a TAN value and blanked in the log row
@@ -5687,4 +5853,90 @@ fn the_bank_parameters_say_whether_a_number_may_be_given() {
     assert!(c.st.eka_by_number);
     c.learn_bpd(&reply(b"HIEKAS:32:5:3+1+1+0+N:J:N:3'"));
     assert!(!c.st.eka_by_number);
+}
+
+// --- name check (VoP) for scheduled transfers and standing orders ---
+
+/// Berliner Sparkasse: HKCSA and HKCDE are refused with 9076 when no HKVPP is in front.
+const NAME_CHECK_REQUIRED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Die Nachricht enthält Fehler.'HIRMS:3:2:3+9076::Die Bank hat die Überweisung abgelehnt: Namensabgleich erforderlich. Bitte Software-Update prüfen.'";
+const SCA_REQUIRED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Die Nachricht enthält Fehler.'HIRMS:3:2:3+9076::Starke Kundenauthentifizierung erforderlich.'";
+const VOP_FORMAT: &str = "urn:iso:std:iso:20022:tech:xsd:pain.002.001.14";
+
+/// A connector with an open dialog and a prepared order `seg_id`; `listed` = the bank names the
+/// order in HIVPPS.
+async fn connector_with_order(
+    url: &str,
+    seg_id: &'static str,
+    vop: Option<(&[&str], &str)>,
+) -> FinTsConnector {
+    let state = state_with_functions("913", &[("913", "chipTAN QR")]);
+    let mut c = two_step_connector(url, state);
+    assert!(matches!(
+        c.open_dialog(&test_ctx()).await.unwrap(),
+        Phase::Ready
+    ));
+    order_for(&mut c);
+    c.order.as_mut().unwrap().seg_id = seg_id;
+    if let Some((orders, format)) = vop {
+        c.st.vop_format = format.into();
+        c.st.vop_orders = orders.iter().map(|s| s.to_string()).collect();
+    }
+    c
+}
+
+fn position(ids: &[String], seg: &str) -> Option<usize> {
+    ids.iter().position(|i| i == seg)
+}
+
+/// HKVPP is in the message and comes before the order (`None < Some` would pass without it).
+fn name_check_in_front(ids: &[String], order: &str) -> bool {
+    matches!((position(ids, "HKVPP"), position(ids, order)), (Some(a), Some(b)) if a < b)
+}
+
+#[tokio::test]
+async fn an_order_the_bank_lists_for_the_name_check_goes_behind_hkvpp() {
+    for seg in ["HKCDE", "HKCSA"] {
+        let (url, seen) = mock_bank(vec![ACCEPT]);
+        let mut c = connector_with_order(&url, seg, Some((&[seg], VOP_FORMAT))).await;
+        let phase = c.submit_order(&test_ctx(), seg).await.unwrap();
+        assert!(matches!(phase, Phase::Ready));
+        let seen = seen.lock().unwrap();
+        // dialog init, then one message: HKVPP in front of the order, never the order alone
+        assert_eq!(seen.len(), 2, "{seg}");
+        assert!(name_check_in_front(&seen[1], seg), "{seg}: {:?}", seen[1]);
+    }
+}
+
+#[tokio::test]
+async fn an_unlisted_order_the_bank_refuses_for_want_of_the_name_check_is_sent_again_with_it() {
+    for seg in ["HKCDE", "HKCSA"] {
+        // HIVPPS names only HKCCS, as at the Berliner Sparkasse
+        let (url, seen) = mock_bank(vec![ACCEPT, NAME_CHECK_REQUIRED, ACCEPT]);
+        let mut c = connector_with_order(&url, seg, Some((&["HKCCS"], VOP_FORMAT))).await;
+        let phase = c.submit_order(&test_ctx(), seg).await.unwrap();
+        assert!(matches!(phase, Phase::Ready), "{seg}");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3, "{seg}: {seen:?}");
+        assert!(position(&seen[1], "HKVPP").is_none() && position(&seen[1], seg).is_some());
+        assert!(name_check_in_front(&seen[2], seg), "{seg}: {:?}", seen[2]);
+    }
+}
+
+#[tokio::test]
+async fn other_refusals_are_not_sent_again() {
+    // 9076 for another reason (strong authentication), and the right words but no name check
+    // offered by the bank: both end with the bank's error after the one message
+    for (reply, vop) in [
+        (SCA_REQUIRED, Some((&["HKCCS"][..], VOP_FORMAT))),
+        (NAME_CHECK_REQUIRED, None),
+    ] {
+        let (url, seen) = mock_bank(vec![ACCEPT, reply, ACCEPT]);
+        let mut c = connector_with_order(&url, "HKCSA", vop).await;
+        let err = c.submit_order(&test_ctx(), "HKCSA").await.unwrap_err();
+        assert!(
+            matches!(err, CoreError::Bank { ref code, .. } if code == "9050"),
+            "{err:?}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 2, "{reply}");
+    }
 }

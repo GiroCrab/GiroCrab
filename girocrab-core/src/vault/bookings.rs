@@ -1502,7 +1502,13 @@ pub(crate) fn write_manual_category(
 ) -> Result<(), CoreError> {
     let n = conn.execute(
         // never behind the stamp a split or another device's clock left (#1662)
-        "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END, category_ms = MAX(category_ms + 1, ?3) WHERE id = ?2",
+        "UPDATE transactions SET category_id = ?1, rule_id = NULL,
+            category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END,
+            category_ms = MAX(category_ms + 1, ?3),
+            advanzia_category_clear_ms = CASE WHEN ?1 IS NULL AND
+                (external_id LIKE 'pending-hold-portal-advanzia-%' OR external_id LIKE 'advanzia-hold-%')
+                THEN MAX(category_ms + 1, ?3) ELSE advanzia_category_clear_ms END
+          WHERE id = ?2",
         params![category_id, transaction_id, crate::dates::now_ms()],
     )?;
     if n == 0 {

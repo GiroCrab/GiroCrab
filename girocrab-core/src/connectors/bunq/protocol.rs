@@ -17,16 +17,39 @@ use super::parse::find;
 use super::{BunqConnector, BunqState, MIN_GAP};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
+use crate::secret::SecretString;
 
 /// Error returned by bunq: HTTP status + `Error[0].error_description`.
 #[derive(Debug)]
 pub(super) struct ApiError {
     pub(super) status: u16,
     pub(super) message: String,
+    /// No answer from bunq (offline, connection dropped).
+    pub(super) network: bool,
 }
 
 impl ApiError {
+    /// An error of this side; `status` is 0.
+    pub(super) fn local(message: impl Into<String>) -> Self {
+        ApiError {
+            status: 0,
+            message: message.into(),
+            network: false,
+        }
+    }
+
+    /// bunq was not reachable or is having trouble: says nothing about the
+    /// session, the device or the key, so the login must not start over.
+    pub(super) fn is_disturbance(&self) -> bool {
+        self.network || matches!(self.status, 408 | 409 | 429 | 500..)
+    }
+
     pub(super) fn into_core(self) -> CoreError {
+        if self.network {
+            return CoreError::Network {
+                message: self.message,
+            };
+        }
         match self.status {
             401 | 403 => CoreError::Authentication {
                 message: format!(
@@ -49,9 +72,12 @@ pub(super) type ApiResult<T> = Result<T, ApiError>;
 
 impl From<CoreError> for ApiError {
     fn from(e: CoreError) -> Self {
-        ApiError {
-            status: 0,
-            message: e.to_string(),
+        match e {
+            CoreError::Network { message } => ApiError {
+                network: true,
+                ..ApiError::local(message)
+            },
+            e => ApiError::local(e.to_string()),
         }
     }
 }
@@ -84,10 +110,7 @@ impl BunqConnector {
         // Paths can come from bunq (pagination); the session token must
         // never leave the bunq host, so only plain API paths are sent.
         if !is_api_path(path) {
-            return Err(ApiError {
-                status: 0,
-                message: format!("invalid bunq API path: {path}"),
-            });
+            return Err(ApiError::local(format!("invalid bunq API path: {path}")));
         }
         let mut attempt = 0;
         loop {
@@ -153,12 +176,10 @@ impl BunqConnector {
             }
             if !(200..300).contains(&status) {
                 let v: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+                let message = v["Error"][0]["error_description"].as_str();
                 return Err(ApiError {
                     status,
-                    message: v["Error"][0]["error_description"]
-                        .as_str()
-                        .unwrap_or("bunq error")
-                        .to_string(),
+                    ..ApiError::local(message.unwrap_or("bunq error"))
                 });
             }
             self.verify_response(&raw, server_sig.as_deref())?;
@@ -215,7 +236,8 @@ impl BunqConnector {
             .await
     }
 
-    /// POST /installation with a fresh 2048-bit key.
+    /// POST /installation with a fresh 2048-bit key. What was fetched before
+    /// (receipts, statements) stays known.
     pub(super) async fn install(&mut self) -> CoreResult<()> {
         let key = tokio::task::spawn_blocking(|| PrivateKey::new(&mut getrandom::SysRng, 2048))
             .await
@@ -225,15 +247,18 @@ impl BunqConnector {
             .to_public_key()
             .to_public_key_pem(LineEnding::LF)
             .map_err(|e| CoreError::protocol(e.to_string()))?;
+        let private_pem = key
+            .to_pkcs8_pem(LineEnding::LF)
+            .map_err(|e| CoreError::protocol(e.to_string()))?
+            .to_string();
         self.state = BunqState {
-            env: self.state.env.clone(),
-            key_fp: self.state.key_fp.clone(),
-            private_key_pem: key
-                .to_pkcs8_pem(LineEnding::LF)
-                .map_err(|e| CoreError::protocol(e.to_string()))?
-                .to_string()
-                .into(),
-            ..Default::default()
+            private_key_pem: private_pem.into(),
+            installation_token: SecretString::default(),
+            server_public_key: String::new(),
+            device_registered: false,
+            session_token: SecretString::default(),
+            user_id: 0,
+            ..std::mem::take(&mut self.state)
         };
         let v = self
             .call(
@@ -321,13 +346,39 @@ impl BunqConnector {
         Ok(())
     }
 
-    /// Reuses the stored session if it is still valid.
-    pub(super) async fn session_alive(&mut self) -> bool {
+    /// Whether the stored session is still valid. An error: bunq did not say.
+    async fn session_alive(&mut self) -> ApiResult<bool> {
         if self.state.session_token.is_empty() || self.state.user_id == 0 {
-            return false;
+            return Ok(false);
         }
         let path = format!("/v1/user/{}", self.state.user_id);
-        self.get(&path).await.is_ok()
+        match self.get(&path).await {
+            Ok(_) => Ok(true),
+            Err(e) if e.is_disturbance() => Err(e),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Stored session, else a new one on the registered device. Only when bunq
+    /// refuses that does the login start over as a new device.
+    pub(super) async fn login(&mut self, api_key: &str) -> CoreResult<()> {
+        if self.session_alive().await.map_err(ApiError::into_core)? {
+            return Ok(());
+        }
+        self.state.session_token = SecretString::default();
+        if !self.state.installation_token.is_empty() && self.state.device_registered {
+            match self.open_session(api_key).await {
+                Ok(()) => return Ok(()),
+                Err(e) if e.is_disturbance() => return Err(e.into_core()),
+                Err(_) => {}
+            }
+        }
+        // Start over: new key pair, installation, device and session.
+        self.install().await?;
+        self.register_device(api_key).await?;
+        self.open_session(api_key)
+            .await
+            .map_err(ApiError::into_core)
     }
 }
 

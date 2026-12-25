@@ -14,6 +14,7 @@ accounts (kind = 'brokerage')
 
 security_classifications       Nutzerwahl je Wertpapier (security_key), unabhängig vom Konto
 security_symbols               Tickersymbol je ISIN (Schritt 76), unabhängig vom Konto
+security_prices                Tageskurse je ISIN und Quelle (Schritt 77), unabhängig vom Konto
 ```
 
 Sachwerte (`kind` mit `assets::is_tangible`) haben ein eigenes Modell: `asset_items`, `asset_quantities`,
@@ -99,13 +100,59 @@ Vorschlag im Feld, bei belegtem Feld erst nach Rückfrage. Erst „Speichern“ 
 Währung); ein inzwischen von Hand geändertes oder entferntes Symbol bleibt. Gesendet werden die ISIN und die gefundenen
 Ticker, nie Namen, Beträge oder Bestände.
 
+## Tageskurse eines Wertpapiers (`security_prices`, Schritt 77)
+
+Kurse sind andere Daten als der Wertverlauf unten und füllen dessen Lücken nicht: [ADR 0015](adr/0015-price-series-vs-value-history.md).
+Gespeichert werden nur Kurse aus einem **manuellen** Import je Position; die App ruft dafür nichts ab.
+
+- **Tabelle:** `security_prices(key, date, price_micros, currency, source, units_date, imported_ms)`, Schlüssel
+  `(key, date, source)`. `key` ist die ISIN, `price_micros` der Kurs in Millionstel der Währungseinheit, `units_date` der Tag, in
+  dessen Stückelung der Kurs gilt (Chart-Antwort: `meta.regularMarketTime`; CSV: leer). Zehn Jahre Tageskurse eines Wertpapiers
+  brauchen etwa 180 kB.
+- **Quellen und Vorrang** je Tag: `manual` > `import` > `service` > `bank`. Der Dateiimport schreibt `import`,
+  ein von Hand eingetragener Kurs (`edit.rs`) `manual`; er gilt deshalb auch nach dem nächsten Import weiter.
+  Bankkurse stehen am Ende, weil sie nach einem Split nicht umgerechnet werden.
+- **Korrigieren und löschen:** Ein erneuter Import ersetzt den Kurs des Tages in seiner Quelle. Löschen in
+  der App betrifft alle gespeicherten Kurse des Tages, auch den von Hand eingetragenen; „Alle importierten Kurse löschen“
+  (`delete_imported_prices`) nur die der Quelle `import`. Ein gelöschter Kurs bleibt als
+  Zeile mit `price_micros = 0`, damit die Löschung andere Geräte erreicht. Im Abgleich gewinnt der neuere `imported_ms`, bei
+  Gleichstand der größere Kurs, dann Währung und `units_date`. Grenzen davon: Geht die Uhr eines Geräts vor, kann dessen älterer
+  Kurs eine spätere Löschung auf einem anderen Gerät überstimmen; und eine Korrektur von Hand, die beim Löschen noch nicht
+  abgeglichen war, bleibt erhalten.
+- **Bestätigter Umfang:** Beim Ersetzen der Reihe und bei „Alle importierten Kurse löschen“ gibt die App mit, was die Rückfrage
+  gezählt hat: die Tage, deren importierter Kurs wegfällt. Sind es inzwischen andere, etwa nach einem Abgleich, schreibt der Core
+  nichts, und die App zeigt den neuen Umfang. Geprüft werden nur diese Tage: Ein inzwischen abgeglichener Kurs eines anderen
+  Tages wird beim Übernehmen durch den Kurs der Datei ersetzt.
+- **CSV** (`security_prices/csv.rs`): `Datum;Kurs(;Währung)` oder die Historie eines Kursportals (`Close` zählt, nicht `Adj Close`).
+  `a/b/JJJJ` wird nur gelesen, wenn die Datei Tag oder Monat beweist. Ob `1.234` Tausender enthält, entscheiden die übrigen Kurse
+  der Datei; geben sie keinen Hinweis, wird die Datei abgelehnt.
+- **Chart-Antwort** (`chart_json.rs`, als Datei gesichertes JSON): nur mit `dataGranularity` = `1d`; es gilt der Tag an der Börse
+  (`exchangeTimezoneName`, sonst wird die Datei abgelehnt). `GBp`, `ZAc` und
+  `ILA` werden in die Hauptwährung umgerechnet. Der letzte Kurs kann von einem noch offenen Handelstag stammen; der nächste Import
+  ersetzt ihn.
+- **Währung:** aus der Datei oder vom Nutzer gewählt, nie geraten und nie umgerechnet (#569). Weicht sie von der Währung der
+  Position ab, meldet die Vorschau das; der Import bleibt möglich.
+- **Aktiensplits:** Kursportale rechnen alte Kurse nach einem Split um. Weichen alle gemeinsamen Tage (mindestens zwei) um denselben
+  Faktor von 1,4 oder mehr ab, lehnt der Import die Datei ab und die Vorschau meldet `other_units`. Mit `replacing` ersetzt sie
+  die ganze importierte Reihe; Tage ohne Kurs in der Datei werden gelöscht, deshalb darf sie dafür keine fehlerhaften Zeilen
+  enthalten (`faulty` in der Vorschau sagt das vorab). Kurse der Quelle `manual` bleiben.
+- **Symbol:** Die Vorschau nennt das Symbol der Datei zum Vergleich, gespeichert wird es nicht.
+- **Kursreihe** (`security_prices/series.rs`, `Vault::security_price_series`): je Tag und Währung höchstens ein Kurs. Ein
+  gespeicherter Kurs gewinnt. Vor dem ersten und nach dem letzten geladenen Kurs (`import`, `service`) derselben Währung
+  ergänzen Bankkurse (`bank`) die Tage, dazwischen nicht: Portale rechnen alte Kurse nach einem Split um, die Bank nicht. Ein
+  Kurs der Quelle `manual` verdrängt den Bankkurs nur an seinem Tag. Bankkurs = Wert ÷ Stückzahl der Position aus
+  `depot_observations`, nur Abrufe mit Stückzahl, bei mehreren am Tag der letzte. Bankkurse werden bei jeder Abfrage berechnet
+  und nicht in `security_prices` gespeichert. Gelöschte Konten zählen nicht, Tage ohne Kurs fehlen in der Reihe.
+- **Käufe und Verkäufe** (`Vault::security_trade_marks`) gehören nicht zur Reihe: je Tag, Richtung und Währung eine Marke mit dem
+  Durchschnittskurs (Bruttowert ÷ Stückzahl) über alle Depots.
+
 ## Wertverlauf eines Depots (`depot_observations` → `depot_values`, Schritt 28)
 
 **Umfang:** Gespeichert werden die **Werte** von Depots und ihren Positionen, so wie eine Quelle sie gemeldet hat:
 keine Kurse je Stück (außer Menge und Kurs eines Abrufs), keine berechneten Werte. Ein Depot hat keine Buchungen, über
 die man den Wert zurückrechnen könnte, und die angebundenen Banken melden nur den aktuellen Wert. Der Verlauf entsteht
 deshalb aus Punkten: je Abruf der gemeldete Depotwert mit seinem Stichtag, dazu die Historie eines Datenbank-Imports.
-Eine Kursquelle gibt es nicht und ist nicht geplant (ein Verlauf aus Kursen bräuchte Kursserien je Handelsplatz und
+Eine automatische Kursquelle gibt es nicht und ist nicht geplant (ein Verlauf aus Kursen bräuchte Kursserien je Handelsplatz und
 Währung, die Menge je Tag und eine Weitergabe von Kennungen an Dritte; Ausnahme: das Nachladen von Krypto-Kursen, unten).
 
 Zwei Schichten (`girocrab-core/src/depot_values.rs`, `depot_values/`):
@@ -213,8 +260,8 @@ depot_values(
   Zuwachs in die Summe springt.
 - `Vault::depot_value_positions(account_id)`: Positionen mit Verlauf, verkaufte eingeschlossen (`held`), mit erstem und
   letztem Tag. `Vault::position_value_history(account_id, position)`: Tageswert einer Position aus `depot_observations`
-  ab ihrem ersten Wert, bis heute oder bis zum Verkauf (`PositionHistorySheet`). Eine Reihe in anderer Währung wird in
-  ihrer eigenen gezeigt.
+  ab ihrem ersten Wert, bis heute oder bis zum Verkauf. Eine Reihe in anderer Währung wird in ihrer eigenen gezeigt. Die
+  Apple-App zeigt je Position statt dessen den Kursverlauf (`PriceHistorySheet`, ADR 0015), Linux und Windows noch diesen Wert.
 
 **Datenlage** (`Vault::depot_history_coverage(account_ids)`, `depot_values/coverage.rs`): welche Tage ein Depot und jede
 Position als Wert haben, als Abschnitte (`spans`) und Lücken (`gaps`), nicht als Tagespunkte. Reine Leseabfrage auf
@@ -243,4 +290,5 @@ der Datenlage als „Berechnet“ getrennt gezeigt. Positionsverläufe entstehen
 **Demo** (`--demo-seed`): Das Welt-Depot hat ein Jahr lückenloser Abruf-Werte mit Positionen und einer vor 60 Tagen
 verkauften Position, einer drei Wochen nicht gemeldeten Position und einer importierten Reihe in USD, das Einzeltitel-Depot
 beginnt erst vor 120 Tagen (Teilsumme in der Summe, eine Position ohne Verlauf), das Krypto-Depot hat wenige Lücken von ein
-bis sieben Tagen und eine ältere importierte Strecke, an deren Überlappung der Abruf gewinnt.
+bis sieben Tagen und eine ältere importierte Strecke, an deren Überlappung der Abruf gewinnt. Die Abrufe von Welt- und Einzeltitel-Depot nennen auch die Stückzahl, daraus
+entstehen die Bankkurse des Kursverlaufs.

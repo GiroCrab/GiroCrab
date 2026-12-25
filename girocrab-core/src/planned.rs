@@ -114,6 +114,27 @@ pub struct PlannedPayment {
     pub rhythm_interval: u32,
 }
 
+/// A scheduled transfer the bank numbered, the handle for changing or deleting it
+/// ([`crate::models::ScheduledTransferRequest::order_row_id`]).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ScheduledTransferInfo {
+    /// `planned_transfers.id`; the planned payment of it has the id `transfer-<id>`.
+    pub id: i64,
+    pub account_id: i64,
+    /// The bank's order id.
+    pub order_id: String,
+    pub recipient_name: String,
+    pub recipient_iban: String,
+    /// Positive = outgoing.
+    pub amount_cents: i64,
+    pub purpose: String,
+    /// `YYYY-MM-DD`.
+    pub execution_date: String,
+    pub can_change: bool,
+    pub can_delete: bool,
+}
+
 /// Sums of the planned payments in a period (SQL aggregate, no row loading).
 #[derive(Debug, Clone, Default, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -167,6 +188,63 @@ impl Vault {
 }
 
 impl Vault {
+    /// One open, numbered scheduled transfer by its row id, with its EndToEndId.
+    pub(crate) fn scheduled_transfer(
+        &self,
+        row_id: i64,
+    ) -> CoreResult<Option<(ScheduledTransferInfo, String)>> {
+        let db = self.db()?;
+        let mut q = db.prepare(&format!(
+            "SELECT {SCHEDULED_COLUMNS} FROM planned_transfers p
+             JOIN accounts a ON a.id = p.account_id
+             WHERE p.id = ?1 AND a.deleted_ms IS NULL AND p.kind = 'transfer'
+               AND p.settled_ms IS NULL"
+        ))?;
+        let mut rows = q.query_map([row_id], scheduled_from)?;
+        Ok(rows.next().transpose()?)
+    }
+
+    /// After the bank accepted a change or deletion: mirror it until the next fetch. A change
+    /// gives the order a new number at the bank: the row takes it, or loses its own until the
+    /// fetch matches it again when the bank did not say; a deleted order leaves the list like a settled one.
+    pub(crate) fn record_scheduled_order(
+        &self,
+        account_id: i64,
+        job: &crate::connectors::ScheduledTransferJob,
+        new_order_id: Option<&str>,
+    ) -> CoreResult<()> {
+        use crate::models::ScheduledTransferAction as Action;
+        let db = self.db()?;
+        match job.action {
+            Action::Delete => {
+                db.execute(
+                    "UPDATE planned_transfers SET settled_ms = ?3 WHERE id = ?1 AND account_id = ?2",
+                    params![job.row_id, account_id, crate::dates::now_ms()],
+                )?;
+            }
+            Action::Change => {
+                db.execute(
+                    "UPDATE planned_transfers SET execution_date = ?3, recipient_name = ?4,
+                            recipient_iban = ?5, amount_cents = ?6, purpose = ?7, bank_order_id = ?8
+                     WHERE id = ?1 AND account_id = ?2 AND settled_ms IS NULL",
+                    params![
+                        job.row_id,
+                        account_id,
+                        job.execution_date,
+                        job.recipient_name,
+                        job.recipient_iban,
+                        job.amount_cents,
+                        job.purpose,
+                        new_order_id.unwrap_or_default()
+                    ],
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Vault {
     /// Remembers a collection the bank accepted (incoming on `date`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn insert_planned_debit(
@@ -214,6 +292,25 @@ pub(crate) fn reconcile_scheduled(
     conn: &Connection,
     account_id: i64,
     orders: &[&crate::connectors::RemoteScheduledTransfer],
+) -> CoreResult<Vec<i64>> {
+    match_scheduled(conn, account_id, orders, true)
+}
+
+/// Like [`reconcile_scheduled`] for a list the bank did not deliver completely (#3660): the orders
+/// read are added or updated, none is settled for missing from it.
+pub(crate) fn update_scheduled(
+    conn: &Connection,
+    account_id: i64,
+    orders: &[&crate::connectors::RemoteScheduledTransfer],
+) -> CoreResult<Vec<i64>> {
+    match_scheduled(conn, account_id, orders, false)
+}
+
+fn match_scheduled(
+    conn: &Connection,
+    account_id: i64,
+    orders: &[&crate::connectors::RemoteScheduledTransfer],
+    complete: bool,
 ) -> CoreResult<Vec<i64>> {
     prune_old(conn)?;
     let mut claimed: Vec<i64> = Vec::new();
@@ -318,6 +415,9 @@ pub(crate) fn reconcile_scheduled(
             }
         }
     }
+    if !complete {
+        return Ok(claimed);
+    }
     let mut q = conn.prepare(
         "SELECT id FROM planned_transfers
          WHERE account_id = ?1 AND kind = 'transfer' AND settled_ms IS NULL AND bank_order_id <> ''",
@@ -340,8 +440,55 @@ fn check_date(label: &str, d: &str) -> CoreResult<()> {
         .map_err(|_| CoreError::invalid(format!("{label}: {d}")))
 }
 
+const SCHEDULED_COLUMNS: &str = "p.id, p.account_id, p.bank_order_id, p.recipient_name,
+    p.recipient_iban, p.amount_cents, p.purpose, p.execution_date, p.can_change, p.can_delete,
+    p.end_to_end_id";
+
+fn scheduled_from(r: &rusqlite::Row) -> rusqlite::Result<(ScheduledTransferInfo, String)> {
+    Ok((
+        ScheduledTransferInfo {
+            id: r.get(0)?,
+            account_id: r.get(1)?,
+            order_id: r.get(2)?,
+            recipient_name: r.get(3)?,
+            recipient_iban: r.get(4)?,
+            amount_cents: r.get(5)?,
+            purpose: r.get(6)?,
+            execution_date: r.get(7)?,
+            can_change: r.get(8)?,
+            can_delete: r.get(9)?,
+        },
+        r.get(10)?,
+    ))
+}
+
 #[uniffi::export]
 impl Vault {
+    /// The scheduled transfers the bank numbered (see `reconcile_scheduled`), still open, of the
+    /// given accounts (empty = all), by execution date. Only these can be changed or deleted.
+    pub fn list_scheduled_transfers(
+        &self,
+        account_ids: Vec<i64>,
+    ) -> Result<Vec<ScheduledTransferInfo>, CoreError> {
+        let db = self.db()?;
+        let mut q = db.prepare(&format!(
+            "SELECT {SCHEDULED_COLUMNS} FROM planned_transfers p
+             JOIN accounts a ON a.id = p.account_id
+             WHERE a.deleted_ms IS NULL AND p.kind = 'transfer' AND p.settled_ms IS NULL
+               AND p.bank_order_id <> '' AND p.execution_date >= ?1
+             ORDER BY p.execution_date, p.id"
+        ))?;
+        let rows = q.query_map([today()], scheduled_from)?;
+        let mut out = Vec::new();
+        for o in rows {
+            let (o, _) = o?;
+            if account_ids.is_empty() || account_ids.contains(&o.account_id) {
+                out.push(o);
+            }
+        }
+        Ok(out)
+    }
+
     /// Planned payments with execution date in `[from, to]` (`YYYY-MM-DD`,
     /// `None` = from today / open end), oldest first. `account_ids` empty = all.
     pub fn list_planned_payments(

@@ -708,6 +708,8 @@ fn call(method: &str, a: &Value) -> R {
     match method {
         "refund_vault_identity" => ok(pin_refund_target(&vault()?)),
         "core_version" => ok(girocrab_core::core_version()),
+        // Sensitive.qml (#3760): how private a kind of data is
+        "privacy_level" => ok(girocrab_core::privacy::privacy_level(arg(a, "data")?)),
         // --- Settings › Allgemein › Sprache (LanguagePreference.swift) ---
         // HelpView.swift › HelpCatalog, read by build.rs: topics (de/en) and shortcut labels.
         "help_content" => {
@@ -3830,6 +3832,14 @@ mod tests {
         assert_eq!(p["pixels"], json!(32));
         assert!(p["url"].as_str().unwrap().starts_with("data:image/x-icon;"));
         assert_eq!(logo_payload(b"\xff\xd8\xff")["pixels"], json!(0));
+    }
+
+    /// The names AppModel.redactTagNames sends and compares (#3760).
+    #[test]
+    fn privacy_level_by_name() {
+        let level = |data: &str| call_ok("privacy_level", json!({ "data": data }));
+        assert_eq!(level("TagName"), json!("Personal"));
+        assert_eq!(level("CategoryName"), json!("Label"));
     }
 
     /// AppModel.loadOffMain: a batch answers in call order, stops at the first error and

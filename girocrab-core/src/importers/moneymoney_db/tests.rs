@@ -3056,24 +3056,20 @@ fn comdirect_can_be_connected_via_fints() {
     assert_eq!(giro.connection_id, Some(fints.id));
 }
 
-/// #1377: the FinTS endpoint URL MoneyMoney stores in `banks.server` is
-/// taken over to `fints.url.<blz>`. Without this the connection settings
-/// show an empty URL field and the user has to copy it from the DK list by
-/// hand. The server URL wins over GiroCrab's built-in directory entry, so a
-/// bank that moved to a new host keeps the MoneyMoney address.
+/// #1377: the import stores the FinTS endpoint as `fints.url.<blz>`. Without
+/// this the connection settings show an empty URL field and the user has to
+/// copy it from the DK list by hand. For a bank in GiroCrab's directory it is
+/// the directory's address, as for a login added by hand, whatever
+/// `banks.server` holds.
 #[test]
-fn fints_server_url_is_imported_from_moneymoney() {
+fn fints_url_of_a_directory_bank_comes_from_the_directory() {
     // Sparkasse Rosenheim-Bad/Aibling (BLZ 71150000) is in the FinTS directory,
-    // so it maps to `ConnectorKind::FinTsGeneric`. MoneyMoney stores its own
-    // URL which may differ from the bundled directory (bank-side migrations).
-    const MM_URL: &str = "https://banking-by2.s-fints-pt-by.de/fints30";
-    let extra = format!(
-        "INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
-         VALUES (4, 'DE', '71150000', 'max.m', 'max.m', 'GEHEIM-4', 'Sparkasse Rosenheim', '{MM_URL}', 'SYS', 'LS');
+    // so it maps to `ConnectorKind::FinTsGeneric`.
+    let extra = "INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+         VALUES (4, 'DE', '71150000', 'max.m', 'max.m', 'GEHEIM-4', 'Sparkasse Rosenheim', 'https://fints.example.org/fints30', 'SYS', 'LS');
          INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) \
-         VALUES (5, 4, '4713', '71150000', 0, '', 'EUR', 'Sparkassen-Konto', 'Max Mustermann', 0, 0, 5, 0, 1, 'GEHEIM');"
-    );
-    let path = fake_db_with(false, &extra);
+         VALUES (5, 4, '4713', '71150000', 0, '', 'EUR', 'Sparkassen-Konto', 'Max Mustermann', 0, 0, 5, 0, 1, 'GEHEIM');";
+    let path = fake_db_with(false, extra);
     let v = vault();
     let p = v
         .preview_moneymoney_database(path.clone(), PW.into(), None)
@@ -3086,9 +3082,53 @@ fn fints_server_url_is_imported_from_moneymoney() {
         v.get_setting("fints.url.71150000".into())
             .unwrap()
             .as_deref(),
-        Some(MM_URL),
-        "MoneyMoney's banks.server URL must be stored as fints.url.<blz>"
+        crate::connectors::fints_directory::url_for_blz("71150000"),
     );
+}
+
+/// A Postbank bank code the directory does not list: the address comes from
+/// `banks.server`, but only for a login the import creates. The setting is per
+/// bank code, so a login of that bank code that is already set up keeps its
+/// address (here: none yet).
+#[test]
+fn fints_url_from_the_file_only_for_a_new_login() {
+    const BLZ: &str = "80010090";
+    assert!(crate::connectors::fints_directory::url_for_blz(BLZ).is_none());
+    const MM_URL: &str = "https://fints.example.org/fints30";
+    let extra = format!(
+        "INSERT INTO banks (rowid, country, bankcode, username, customer, credential, name, server, systemid, local_storage) \
+         VALUES (4, 'DE', '{BLZ}', 'max.m', 'max.m', 'GEHEIM-4', 'Postbank', '{MM_URL}', 'SYS', 'LS');
+         INSERT INTO accounts (rowid, bank_key, account, bankcode, portfolio, iban, currency, name, owner, kind, type, sort, initial_balance, group_key, cred) \
+         VALUES (5, 4, '4713', '{BLZ}', 0, '', 'EUR', 'Postbank-Konto', 'Max Mustermann', 0, 0, 5, 0, 1, 'GEHEIM');"
+    );
+    let url = |v: &Vault| v.get_setting(format!("fints.url.{BLZ}")).unwrap();
+
+    let path = fake_db_with(false, &extra);
+    let v = vault();
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO bank_connections(connector, display_name, login_name, bank_code)
+             VALUES (?1, 'Postbank', 'erika', ?2)",
+            [ConnectorKind::fints_key(BLZ), BLZ.to_string()],
+        )
+        .unwrap();
+    }
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    v.import_moneymoney_database(path, PW.into(), options_from(&p, true))
+        .unwrap();
+    assert_eq!(url(&v), None);
+
+    let path = fake_db_with(false, &extra);
+    let v = vault();
+    let p = v
+        .preview_moneymoney_database(path.clone(), PW.into(), None)
+        .unwrap();
+    v.import_moneymoney_database(path, PW.into(), options_from(&p, true))
+        .unwrap();
+    assert_eq!(url(&v).as_deref(), Some(MM_URL));
 }
 
 /// A bogus or http URL in `banks.server` must not be written through. The
@@ -10328,6 +10368,137 @@ fn adopt_account_rejects_ambiguous_unlinked_scalable_accounts() {
         .unwrap(),
         None
     );
+}
+
+/// Nothing shows which depot an import is: a Wealth portfolio never takes it over, neither
+/// on the first fetch nor for a deleted duplicate, also as the only one fetched.
+#[test]
+fn scalable_wealth_never_takes_over_an_import() {
+    use crate::connectors::scalable::push_wealth;
+    use serde_json::{Value, json};
+    for (deleted_duplicate, portfolios) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
+        let v = vault();
+        let login = v
+            .add_bank_connection(
+                ConnectorKind::ScalableCapital,
+                String::new(),
+                "user@example.org".into(),
+            )
+            .unwrap();
+        let original = {
+            let db = v.db().unwrap();
+            let gid = Vault::ensure_group(&db, "Depots", "banknote", 1).unwrap();
+            db.execute(
+                "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, balance_cents)
+                 VALUES (?1, ?2, 'moneymoney-db:original', 'Original', 'EUR', 'brokerage', 4200)",
+                params![login, gid],
+            )
+            .unwrap();
+            let original = db.last_insert_rowid();
+            if deleted_duplicate {
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, deleted_ms)
+                     VALUES (?1, ?2, 'sc:wealth:w1', 'Duplicate', 'EUR', 'brokerage', 1000)",
+                    params![login, gid],
+                )
+                .unwrap();
+            }
+            original
+        };
+        let mut fetch = crate::connectors::FetchResult::default();
+        let value = json!({"portfolioOverview": {"realTimeValuation": {"valuation": "100.00"}}});
+        push_wealth(&mut fetch, "w1", &json!({}), &value);
+        if portfolios == 2 {
+            push_wealth(&mut fetch, "w2", &json!({}), &Value::Null);
+        }
+        crate::connectors::store_fetch(&v, ConnectorKind::ScalableCapital, login, fetch).unwrap();
+        let kept: (String, i64) = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT external_ref, balance_cents FROM accounts WHERE id = ?1",
+                [original],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            kept,
+            ("moneymoney-db:original".to_string(), 4200),
+            "deleted duplicate: {deleted_duplicate}, portfolios: {portfolios}"
+        );
+    }
+}
+
+/// A broker depot takes the only imported depot over, but not when the list of Wealth
+/// portfolios failed: the import may be one of them.
+#[test]
+fn scalable_broker_leaves_an_import_alone_when_depots_are_missing() {
+    for (deleted_duplicate, incomplete) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let v = vault();
+        let login = v
+            .add_bank_connection(
+                ConnectorKind::ScalableCapital,
+                String::new(),
+                "user@example.org".into(),
+            )
+            .unwrap();
+        let original = {
+            let db = v.db().unwrap();
+            let gid = Vault::ensure_group(&db, "Depots", "banknote", 1).unwrap();
+            db.execute(
+                "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind)
+                 VALUES (?1, ?2, 'moneymoney-db:original', 'Original', 'EUR', 'brokerage')",
+                params![login, gid],
+            )
+            .unwrap();
+            let original = db.last_insert_rowid();
+            if deleted_duplicate {
+                db.execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, currency, kind, deleted_ms)
+                     VALUES (?1, ?2, 'sc:depot:p1', 'Duplicate', 'EUR', 'brokerage', 1000)",
+                    params![login, gid],
+                )
+                .unwrap();
+            }
+            original
+        };
+        let fetch = crate::connectors::FetchResult {
+            accounts: vec![crate::connectors::RemoteAccount {
+                external_ref: "sc:depot:p1".into(),
+                name: "Depot".into(),
+                owner: String::new(),
+                iban: String::new(),
+                account_number: String::new(),
+                currency: "EUR".into(),
+                kind: AccountKind::Brokerage,
+                balance_cents: 100_00,
+                balance_date: crate::dates::today_iso(),
+            }],
+            depots_incomplete: incomplete,
+            ..Default::default()
+        };
+        crate::connectors::store_fetch(&v, ConnectorKind::ScalableCapital, login, fetch).unwrap();
+        let reference: String = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT external_ref FROM accounts WHERE id = ?1",
+                [original],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let expected = if incomplete {
+            "moneymoney-db:original"
+        } else {
+            "sc:depot:p1"
+        };
+        assert_eq!(
+            reference, expected,
+            "deleted duplicate: {deleted_duplicate}, incomplete: {incomplete}"
+        );
+    }
 }
 
 /// The German easybank cards (bank code of the former issuer, listed as BAWAG)

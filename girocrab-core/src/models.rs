@@ -31,7 +31,7 @@ pub enum ConnectorKind {
     /// The bank lives in the connection's connector key
     /// `enablebanking:<country>:<ASPSP name>`.
     EnableBanking,
-    /// Scalable Capital Broker / Overnight / Fixed-Term via the GraphQL API
+    /// Scalable Capital Broker / Overnight / Fixed-Term / Wealth via the GraphQL API
     /// of the official CLI (OAuth device flow, DPoP-bound tokens).
     ScalableCapital,
     /// Amazon customer account (order history) via embedded web login
@@ -1091,6 +1091,11 @@ pub enum MatchKind {
     /// A search expression: AND/OR/NOT, "phrases", wildcards, /regex/,
     /// field prefixes and amount comparisons (see `search_expr`).
     Expression,
+    /// Transfers between own accounts (#3510): an own IBAN, or the counter booking on another
+    /// own account plus a second piece of evidence. `pattern` holds the transfer words, as
+    /// for `Keyword`. Cannot be saved yet: the starter rule brings the schema step that keeps
+    /// older builds, which would read it as `Keyword`, from merging it.
+    CounterBooking,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1505,6 +1510,37 @@ pub struct StandingOrderRequest {
     pub interval: u32,
     /// Day of the month (1–31, 31 = last day) or weekday (1 = Monday … 7).
     pub exec_day: u32,
+}
+
+/// What to do with a scheduled transfer (Terminüberweisung) at the bank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ScheduledTransferAction {
+    /// Replace the data of the order `order_row_id` (HKCSA).
+    Change,
+    /// Delete the order `order_row_id` (HKCSL). Only the account and the id count.
+    Delete,
+}
+
+/// Change or delete a scheduled transfer (Terminüberweisung, HKCSA/HKCSL). The order is the
+/// stored one (`order_row_id`, from `list_scheduled_transfers`); the bank's order id and, for a
+/// deletion, the data to send come from the vault, not from the caller.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ScheduledTransferRequest {
+    pub account_id: i64,
+    pub action: ScheduledTransferAction,
+    /// `ScheduledTransferInfo::id` of the order to change or delete.
+    pub order_row_id: i64,
+    pub recipient_name: String,
+    pub recipient_iban: String,
+    pub recipient_bic: Option<String>,
+    /// Must be > 0.
+    pub amount_cents: i64,
+    /// Verwendungszweck, max. 140 characters.
+    pub purpose: String,
+    /// Execution date `YYYY-MM-DD`, in the future.
+    pub execution_date: String,
 }
 
 /// What the bank allows when creating or changing a standing order, as far as its

@@ -248,6 +248,94 @@ fn default_name_en(de: &str) -> Option<&'static str> {
 /// English text for a German source string; `None` = no translation.
 fn english(de: &str) -> Option<&'static str> {
     Some(match de {
+        "Tresor-Abgleich: {0} nicht abgeschlossen ({1})" => "Vault sync: {0} not completed ({1})",
+        "Öffnen des Ordners" => "opening the folder",
+        "Lesen eines anderen Geräts" => "reading another device",
+        "Übernehmen eines anderen Geräts" => "merging another device",
+        "Schreiben des eigenen Stands" => "writing this device's snapshot",
+        "Schlüssel passt nicht" => "key does not match",
+        "Tresor-Schema {0} ist neuer als das der App, {1}" => {
+            "vault schema {0} is newer than the app's, {1}"
+        }
+        "Datenbankfehler" => "database error",
+        "Zugriff verweigert" => "access denied",
+        "nicht gefunden oder nicht erreichbar" => "not found or not reachable",
+        "Dateifehler, Code {0}" => "file error, code {0}",
+        "Dateifehler" => "file error",
+        "unterbrochen" => "interrupted",
+        "Ursache unbekannt" => "cause unknown",
+        "Das App-Protokoll konnte nicht gelöscht werden: {0}" => {
+            "The app log could not be deleted: {0}"
+        }
+        "Die Datei ist zu groß (mehr als 5 MB)." => "The file is too large (more than 5 MB).",
+        "Die Datei ist leer." => "The file is empty.",
+        "Die erste Zeile braucht Spalten für Datum und Kurs (z. B. „Datum;Kurs;Währung“ oder „Date,Close“)." => {
+            "The first row needs columns for date and price (e.g. “Datum;Kurs;Währung” or “Date,Close”)."
+        }
+        "Die Währung muss ein Code aus drei Großbuchstaben sein, z. B. EUR." => {
+            "The currency must be a code of three capital letters, e.g. EUR."
+        }
+        "Die Zeile gehört nicht zu diesem Wertpapier" => {
+            "The row does not belong to this security"
+        }
+        "ISIN fehlt oder ist ungültig" => "ISIN missing or invalid",
+        "Währung fehlt" => "Currency missing",
+        "Währung ist kein Code aus drei Großbuchstaben" => {
+            "Currency is not a code of three capital letters"
+        }
+        "Kurs fehlt oder ist nicht lesbar" => "Price missing or unreadable",
+        "Kurs muss größer als 0 sein" => "Price must be greater than 0",
+        "Die gespeicherten Kurse sind inzwischen andere. Es wurde nichts gelöscht oder übernommen. Bitte prüfen Sie die neuen Angaben." => {
+            "The stored prices are different ones by now. Nothing was deleted or imported. Please check the new details."
+        }
+        "Die Währung fehlt. Es wurde nichts importiert." => {
+            "The currency is missing. Nothing was imported."
+        }
+        "Die Datei ist keine gültige Kursantwort (JSON nicht lesbar)." => {
+            "The file is not a valid price answer (JSON unreadable)."
+        }
+        "Die Datei enthält keine Kursdaten („chart“ fehlt)." => {
+            "The file contains no price data (“chart” is missing)."
+        }
+        "Der Kursdienst meldet einen Fehler statt Kursen (z. B. Symbol unbekannt). Prüfen Sie das Symbol und laden Sie die Datei neu." => {
+            "The price service reports an error instead of prices (e.g. unknown symbol). Check the symbol and download the file again."
+        }
+        "Die Datei enthält keine Kursdaten (leere Antwort)." => {
+            "The file contains no price data (empty answer)."
+        }
+        "Die Datei enthält keine Kurse für den Zeitraum." => {
+            "The file contains no prices for the period."
+        }
+        "Die Kursdaten sind unvollständig (Tage und Kurse passen nicht zusammen)." => {
+            "The price data is incomplete (days and prices do not match)."
+        }
+        "In der Datei fehlt die Zeitzone der Börse; die Tage ließen sich nicht sicher zuordnen." => {
+            "The file lacks the exchange’s time zone; the days could not be assigned reliably."
+        }
+        "Die gewählte Währung weicht von der Währung in der Datei ab." => {
+            "The chosen currency differs from the currency in the file."
+        }
+        "Datum nicht lesbar" => "Date unreadable",
+        "Datum liegt in der Zukunft" => "Date is in the future",
+        "Datumsformat nicht eindeutig (Tag/Monat oder Monat/Tag)" => {
+            "Date format ambiguous (day/month or month/day)"
+        }
+        "Kein Schlusskurs für diesen Tag" => "No closing price for this day",
+        "Die Datei enthält keine Tageskurse. Laden Sie sie mit dem Intervall „1d“ und einem festen Zeitraum statt „max“ neu." => {
+            "The file contains no daily prices. Download it again with the interval “1d” and a fixed period instead of “max”."
+        }
+        "Die Datei hat eine andere Stückelung als die gespeicherten Kurse, z. B. nach einem Aktiensplit. Sie kann die importierten Kurse nur vollständig ersetzen." => {
+            "The file has other units than the stored prices, e.g. after a stock split. It can only replace all imported prices."
+        }
+        "In der Datei ist nicht erkennbar, ob Punkt oder Komma die Nachkommastellen trennt (z. B. bei „1.234“). Es wurde nichts importiert." => {
+            "The file does not show whether a point or a comma separates the decimals (e.g. in “1.234”). Nothing was imported."
+        }
+        "Die Datei enthält fehlerhafte Zeilen und kann die gespeicherten Kurse deshalb nicht ersetzen." => {
+            "The file contains faulty rows and can therefore not replace the stored prices."
+        }
+        "Falsche Zahl von Feldern oder fehlerhafte Anführungszeichen" => {
+            "Wrong number of fields or faulty quotation marks"
+        }
         "Die ISIN ist ungültig (Prüfziffer stimmt nicht)." => {
             "The ISIN is invalid (check digit does not match)."
         }
@@ -351,6 +439,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Diese Vormerkung darf nicht verworfen werden." => {
             "This pending charge cannot be discarded."
         }
+        "Die Vormerkung kann dieser Buchung nicht mehr zugeordnet werden." => {
+            "This pending transaction can no longer be matched to the posting."
+        }
         "Ungültiger Betrag." => "Invalid amount.",
         "Ungültiger Bankkontostand." => "Invalid bank balance.",
         "Antwort zu groß." => "Response is too large.",
@@ -400,8 +491,32 @@ fn english(de: &str) -> Option<&'static str> {
         "{0}: Daueraufträge – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Daueraufträge bleiben unverändert." => {
             "{0}: standing orders – The bank did not allow this request ({1}). The stored standing orders stay as they are."
         }
+        "Für diese Bank werden Terminüberweisungen nicht geändert." => {
+            "Scheduled transfers cannot be changed for this bank."
+        }
+        "Terminüberweisungen lassen sich nur bei FinTS-Konten ändern." => {
+            "Scheduled transfers can only be changed for FinTS accounts."
+        }
+        "Die Terminüberweisung ist nicht mehr vorhanden. Bitte die Konten neu abrufen." => {
+            "The scheduled transfer no longer exists. Please fetch the accounts again."
+        }
+        "Die Bank hat für diese Terminüberweisung keine Auftragsnummer gemeldet. Bitte die Konten neu abrufen." => {
+            "The bank did not report an order number for this scheduled transfer. Please fetch the accounts again."
+        }
+        "Die Bank erlaubt nicht, diese Terminüberweisung zu ändern." => {
+            "The bank does not allow changing this scheduled transfer."
+        }
+        "Die Bank erlaubt nicht, diese Terminüberweisung zu löschen." => {
+            "The bank does not allow deleting this scheduled transfer."
+        }
+        "Dieses Konto oder diese Bank erlaubt diese Änderung an der Terminüberweisung per FinTS ({0}) nicht. Bitte in der Banking-App ändern." => {
+            "This account or bank does not allow this change to the scheduled transfer via FinTS ({0}). Please change it in your banking app."
+        }
         "Die Bank lieferte die Terminüberweisungen nicht vollständig (zu viele Seiten)." => {
             "The bank did not return the scheduled transfers completely (too many pages)."
+        }
+        "Die Bank lieferte die Terminüberweisungen nicht vollständig." => {
+            "The bank did not return the scheduled transfers completely."
         }
         "{0}: Terminüberweisungen – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Terminüberweisungen bleiben unverändert." => {
             "{0}: scheduled transfers – The bank did not allow this request ({1}). The stored scheduled transfers stay as they are."
@@ -786,6 +901,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Keine Tresor-Datei" => "Not a vault file",
         "Ein Tresor mit diesem Namen existiert bereits" => "A vault with this name already exists",
         "Ungültiger Tresorname" => "Invalid vault name",
+        "Kein Tresor mit dieser Kennung" => "No vault with this id",
         // ------------------------------------------------------------ connectors (catalog, sessions, persist)
         "VR-NetKey oder Alias" => "VR-NetKey or alias",
         "Online-Banking-PIN" => "Online banking PIN",
@@ -1439,6 +1555,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Scalable Capital: Anmeldung vorübergehend abgelehnt – offene Details werden später nachgeladen." => {
             "Scalable Capital: sign-in temporarily rejected – remaining details will be fetched later."
+        }
+        "Scalable Capital: Wealth konnte nicht vollständig abgerufen werden – der bisherige Stand bleibt erhalten." => {
+            "Scalable Capital: Wealth could not be fetched completely – the previous values are kept."
         }
         "Scalable Capital: {0} Transaktionsdetail(s) konnten nicht geladen werden – offene Details werden in späteren Abrufen erneut versucht." => {
             "Scalable Capital: {0} transaction detail(s) could not be loaded – remaining details will be retried on later syncs."
@@ -2214,6 +2333,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         // ------------------------------------------------------------ importers/portal_import.rs
         "Keine Umsätze erkannt." => "No transactions found.",
+        "Die Datei gehört zu einem anderen Konto (IBAN endet auf {0}). Es wurde nichts importiert." => {
+            "The file belongs to another account (IBAN ends in {0}). Nothing was imported."
+        }
         "Kartenzuordnung nicht eindeutig. Keine Daten übernommen." => {
             "The card could not be identified unambiguously. No data was imported."
         }
@@ -2239,6 +2361,13 @@ fn english(de: &str) -> Option<&'static str> {
         }
         // ------------------------------------------------------------ importers/moneymoney_db.rs
         "Datenimport" => "Data import",
+        "Datei-Import" => "File import",
+        "Datei-Import: {0} neue Buchungen, {1} bereits vorhanden, {2} ergänzt" => {
+            "File import: {0} new bookings, {1} already present, {2} updated"
+        }
+        "Die Datei wurde nicht übernommen. Den Grund nennt die Meldung beim Import." => {
+            "The file was not imported. The message shown during the import gives the reason."
+        }
         "Konten der Datenbank in {0} und {1} können nicht in dasselbe Konto übernommen werden – es wurde nichts übernommen." => {
             "Accounts in {0} and {1} from the database cannot be imported into the same account – nothing was imported."
         }
@@ -2409,6 +2538,7 @@ fn english(de: &str) -> Option<&'static str> {
         "Der Suchausdruck eines manuellen Darlehens steht in dessen Einstellungen." => {
             "The search expression of a manual loan is kept in its settings."
         }
+        "Zu viele Sondertilgungen." => "Too many extra repayments.",
         "Der Tilgungssatz darf höchstens 30 % betragen und nicht negativ sein." => {
             "The repayment rate can be at most 30 % and can't be negative."
         }
@@ -2566,6 +2696,9 @@ fn english(de: &str) -> Option<&'static str> {
             "A category can’t be moved into itself."
         }
         "Die Zielkategorie existiert nicht mehr." => "The target category no longer exists.",
+        "Diese Regelart lässt sich noch nicht speichern." => {
+            "This kind of rule cannot be saved yet."
+        }
         "Das Suchmuster ist leer." => "The pattern is empty.",
         "Die Regel braucht eine Kategorie oder mindestens einen Tag." => {
             "The rule needs a category or at least one tag."
@@ -2840,6 +2973,15 @@ fn english(de: &str) -> Option<&'static str> {
         "Bestellung" => "Order",
         "Erstattung" => "Refund",
         "Zahlung" => "Payment",
+        "PayPal-Gebühr" => "PayPal fee",
+        "Währungsumrechnung" => "Currency conversion",
+        "Übertrag vom Bankkonto" => "Transfer from bank account",
+        "Auszahlung an Hyperwallet" => "Payout to Hyperwallet",
+        "Übertrag auf das Bankkonto" => "Transfer to bank account",
+        "Kartenvorgang" => "Card transaction",
+        "Erstattung oder Rückbuchung" => "Refund or chargeback",
+        "Korrektur" => "Adjustment",
+        "Einbehalt oder Freigabe" => "Hold or release",
         "Überweisung" => "Transfer",
         "Buchung" => "Transaction",
         "Ordner nicht gefunden: {0}" => "Folder not found: {0}",
