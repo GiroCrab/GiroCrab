@@ -5034,6 +5034,10 @@ class AppViewModel(
      * what the user sees when something is wrong with IBAN, amount or purpose.
      */
     fun startTransfer(draft: SepaTransferDraft, pin: String = "") {
+        if (_state.value.privacyMode) {
+            _state.update { it.copy(error = "Im Datenschutzmodus lassen sich keine Überweisungen senden.") }
+            return
+        }
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             submitTransfer(draft)
