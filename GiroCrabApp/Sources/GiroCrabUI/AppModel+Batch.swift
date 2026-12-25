@@ -126,7 +126,10 @@ extension AppModel {
     }
 
     func startBatch() {
-        let draft = batchDraft.snapshot  // a copy: the draft itself is a class and can change during the wait
+        // A copy: the draft itself is a class and can change during the wait. The order carries the rows
+        // of the click; the review step shows the draft, so it may show other rows if the draft is
+        // changed during the wait (undo, a CSV file that arrives late).
+        let draft = batchDraft.snapshot
         startOrder { [self] in
             if let gate = bankingGate(forAccount: draft.accountID) {
                 transferError = gate.message

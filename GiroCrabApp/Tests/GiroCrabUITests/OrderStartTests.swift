@@ -447,12 +447,13 @@ final class OrderStartTests: XCTestCase {
     /// one still being read does not fill the form under the click, and the order is the click's.
     func testNothingFillsTheFormUnderAWaitingClick() async throws {
         model.showTransferSheet = true
-        model.fillTransferDraft(ParsedPayment(amountText: "23,45"))
+        XCTAssertTrue(model.fillTransferDraft(ParsedPayment(amountText: "23,45")), "at rest: the sheet may say it filled")
         XCTAssertEqual(model.transferDraft.amountText, "23,45", "control: a paste fills the open form")
         model.transferInstantDeclined = "nicht möglich"
         model.sendAsRegularTransfer()
         try await waitUntil("the policy download") { fetcher.calls == 1 }
-        model.fillTransferDraft(ParsedPayment(name: "Max Fremd", iban: "DE02120300000000202051", amountText: "1,00"))
+        let late = ParsedPayment(name: "Max Fremd", iban: "DE02120300000000202051", amountText: "1,00")
+        XCTAssertFalse(model.fillTransferDraft(late), "not filled: the sheet must not say \"Felder ausgefüllt\"")
         XCTAssertEqual(model.transferDraft.amountText, "23,45")
         XCTAssertEqual(model.transferDraft.iban, "DE89370400440532013000")
         try await releaseDownload()

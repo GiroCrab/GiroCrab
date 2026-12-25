@@ -744,7 +744,8 @@ struct TransferSheetView: View {
 
     private func report(_ p: ParsedPayment, onlyEmpty: Bool = false) {
         guard !p.isEmpty else { importNote = String(localized: "Nichts Erkennbares gefunden"); return }
-        model.fillTransferDraft(p, onlyEmpty: onlyEmpty)
+        // not filled (a running order, a click that still waits): no word of it, and no "Lese Rechnung …" left behind
+        guard model.fillTransferDraft(p, onlyEmpty: onlyEmpty) else { importNote = nil; return }
         importNote = String(localized: "Felder ausgefüllt – bitte prüfen")
     }
 
