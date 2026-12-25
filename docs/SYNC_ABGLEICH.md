@@ -50,6 +50,9 @@ Text), **Schlüssel einfügen …** nimmt ihn auf dem anderen Gerät auf. Dieser
 (Handoff) und setzt deshalb denselben Apple Account voraus. Ohne den Schlüssel lässt sich ein fremdes Abbild nicht
 öffnen; passt er nicht, meldet GiroCrab das und öffnet das Eingabefeld.
 
+**Altlast aus v0.4.0:** Damals lag der Schlüssel als Datei `tresor.key` im iCloud-Ordner. GiroCrab löscht sie beim
+nächsten Abgleich. In iCloud-Versionen oder im Papierkorb kann sie noch liegen; einen Schlüsselwechsel gibt es bisher nicht.
+
 ## Was es bewusst nicht gibt
 
 - **Kein Netzwerk-Client im Kern:** GiroCrab spricht den Ordner über das Dateisystem an. WebDAV, S3 oder ein eigenes
