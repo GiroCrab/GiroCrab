@@ -1246,6 +1246,30 @@ pub struct DepotValuePoint {
     pub coverage_changed: bool,
 }
 
+/// One day of the overall wealth history (`Vault::wealth_history`, #3728), EUR only. Every class
+/// comes from its own history (bookings, depot values, Sachwert valuations); a class has 0 before
+/// its first value and after its last day (archived accounts, #2781).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct WealthHistoryPoint {
+    pub date: String,
+    pub cash_cents: i64,
+    pub securities_cents: i64,
+    pub tangibles_cents: i64,
+    /// The positive balances of the card and loan accounts (>= 0): an asset, also without debts.
+    pub card_credit_cents: i64,
+    /// The negative balances of the card and loan accounts (<= 0).
+    pub liabilities_cents: i64,
+    /// cash + securities + tangibles + card credit.
+    pub gross_cents: i64,
+    /// gross + liabilities.
+    pub net_cents: i64,
+    /// Coverage of `securities_cents` as in [`DepotValuePoint`]; 0 of 0 without depot values.
+    pub covered_depots: u32,
+    pub total_depots: u32,
+    pub coverage_changed: bool,
+}
+
 /// An amount in one currency: what a category holds in currencies other than EUR (#1049).
 #[derive(Debug, Clone, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
