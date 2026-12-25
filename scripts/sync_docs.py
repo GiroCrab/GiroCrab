@@ -160,6 +160,7 @@ CONNECTOR_DOCS = {
     "bitcoin-core": ("Bitcoin Core", "Bitcoin Core"),
     "bitpanda": ("Bitpanda", "Bitpanda"),
     "bwbank": ("BW-Bank Kreditkarte (Kartenservice online)", "BW-Bank"),
+    "lbs-sued": ("LBS Süd (Bausparen)", "LBS Süd"),
     "consorsbank": ("Consorsbank", "Consorsbank"),
     "easybank": ("easybank (ehem. Barclays)", "easybank"),
     "equateplus": ("EquatePlus", "EquatePlus"),

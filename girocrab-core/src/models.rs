@@ -107,6 +107,9 @@ pub enum ConnectorKind {
     /// BW-Bank credit cards via "Kartenservice online", the card portal's JSON API
     /// (card number + PIN, unofficial; #2084).
     BwBankCard,
+    /// LBS Süd (Landesbausparkasse): building-savings contracts and loans via the web pages of
+    /// its "Online-Vertragsauskunft" (online ID + PIN, unofficial).
+    LbsSued,
     /// Bitpanda depot and fiat wallets via the official Bitpanda Public API (read-only API key).
     Bitpanda,
     /// Ethereum addresses, watch-only: ETH balance via a node's JSON-RPC
@@ -160,6 +163,7 @@ impl ConnectorKind {
             ConnectorKind::AirPlus => "airplus",
             ConnectorKind::AyvensBank => "ayvens",
             ConnectorKind::BwBankCard => "bwbank",
+            ConnectorKind::LbsSued => "lbssued",
             ConnectorKind::Bitpanda => "bitpanda",
             ConnectorKind::Ethereum => "ethereum",
         }
@@ -239,6 +243,7 @@ impl ConnectorKind {
             ConnectorKind::AirPlus,
             ConnectorKind::AyvensBank,
             ConnectorKind::BwBankCard,
+            ConnectorKind::LbsSued,
             ConnectorKind::Bitpanda,
             ConnectorKind::Ethereum,
         ]

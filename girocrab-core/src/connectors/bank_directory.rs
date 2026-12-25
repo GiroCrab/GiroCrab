@@ -311,6 +311,13 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             "bhw, mybhw",
             "bausparvertrag bausparen baufinanzierung darlehen",
         ),
+        // the other Landesbausparkassen have portals of their own: no bare "lbs"
+        (
+            ConnectorKind::LbsSued,
+            "LBS Süd (Bausparen)",
+            "lbs sud, lbs baden wurttemberg, lbs bayern, lbs sudwest",
+            "lbs rheinland-pfalz bausparvertrag bausparen bauspardarlehen",
+        ),
         (
             ConnectorKind::Kontist,
             "Kontist",
