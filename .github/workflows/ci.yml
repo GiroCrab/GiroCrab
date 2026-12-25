@@ -703,6 +703,8 @@ jobs:
           arch: ${{ matrix.arch }}
           cache: true
           cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
+          # Over 500 MB that no other PR can read; it would evict caches of main.
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           upload-artifact: true
       - name: Flatpak bauen (zweiter Versuch)
         if: steps.build.outcome == 'failure'
@@ -713,4 +715,5 @@ jobs:
           arch: ${{ matrix.arch }}
           cache: true
           cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           upload-artifact: true
