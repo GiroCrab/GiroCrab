@@ -461,6 +461,18 @@ final class OrderStartTests: XCTestCase {
         XCTAssertEqual(model.activeTransferComparison, TanComparison(iban: "DE89370400440532013000", amountCents: 2_345))
     }
 
+    /// A running order keeps its form (#949): the sheet reopens with that draft after a bank error or
+    /// a declined instant transfer, so an invoice read late must not have changed it.
+    func testNothingFillsTheFormOfARunningOrder() async throws {
+        fetcher.release()
+        model.showTransferSheet = true
+        model.startTransfer()
+        try await waitUntil("the order") { model.activeTransfer != nil }
+        let late = ParsedPayment(name: "Max Fremd", iban: "DE02120300000000202051", amountText: "1,00")
+        XCTAssertFalse(model.fillTransferDraft(late))
+        XCTAssertEqual(model.transferDraft.iban, "DE89370400440532013000")
+    }
+
     // MARK: a late answer of an earlier order
 
     /// The answer of an earlier, cancelled order arrives while a new click waits (the tasks behind

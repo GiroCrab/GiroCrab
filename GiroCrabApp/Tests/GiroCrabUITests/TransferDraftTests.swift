@@ -88,8 +88,9 @@ final class TransferDraftTests: XCTestCase {
         model.transferDraft.ownTransfer = true
         model.transferDraft.name = "Erika Mustermann"
         model.transferDraft.iban = "DE89 3704 0044 0532 0130 00"
-        model.fillTransferDraft(ParsedPayment(name: "Fremd GmbH", iban: "DE02120300000000202051",
-                                              amountText: "12,50", purpose: "Rechnung"))
+        XCTAssertTrue(model.fillTransferDraft(ParsedPayment(name: "Fremd GmbH", iban: "DE02120300000000202051",
+                                                            amountText: "12,50", purpose: "Rechnung")),
+                      "amount and purpose were taken: the sheet may say it filled")
         XCTAssertTrue(model.transferDraft.ownTransfer)
         XCTAssertEqual(model.transferDraft.name, "Erika Mustermann")
         XCTAssertEqual(model.transferDraft.iban, "DE89 3704 0044 0532 0130 00")
