@@ -223,22 +223,53 @@ pub(crate) fn replace_ibans(s: &str, f: impl Fn(&str) -> String) -> String {
 /// debugging; the public report strips their paths. The result is cut to
 /// [`MAX_MESSAGE_CHARS`].
 pub(crate) fn scrub(message: &str, login: &str) -> String {
-    let mut s = message.trim().to_string();
-    let login = login.trim();
-    if login.chars().count() >= 4 {
-        s = s.replace(login, "•••");
-    } else if login.chars().count() >= 2 {
-        // A short login ("jay", "m1") is replaced only as a whole word: plain
-        // `replace` would also eat the same letters inside other words.
-        // (`\b` needs a word character at both ends of the login.)
-        let (first, last) = (login.chars().next(), login.chars().last());
-        if first.is_some_and(char::is_alphanumeric) && last.is_some_and(char::is_alphanumeric) {
-            let pattern = format!(r"\b{}\b", regex::escape(login));
-            if let Ok(re) = Regex::new(&pattern) {
-                s = re.replace_all(&s, "•••").into_owned();
+    scrub_all(message, &[login])
+}
+
+/// Replaces every identifier. All of them are searched in the original text and
+/// overlapping matches are covered together, so masking one (or a digit rule)
+/// cannot leave a part of another behind.
+fn mask_identifiers(text: &str, ids: &[&str]) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    for id in ids.iter().map(|id| id.trim()) {
+        let length = id.chars().count();
+        // A short identifier ("jay", "m1") counts only as a whole word.
+        let short = length < 4;
+        if length < 2
+            || (short
+                && !(id.starts_with(char::is_alphanumeric) && id.ends_with(char::is_alphanumeric)))
+        {
+            continue;
+        }
+        for (at, _) in text.char_indices() {
+            let end = at + id.len();
+            if text[at..].starts_with(id)
+                && !(short && (text[..at].ends_with(word) || text[end..].starts_with(word)))
+            {
+                found.push((at, end));
             }
         }
     }
+    found.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    let mut matches = found.into_iter().peekable();
+    while let Some((start, mut end)) = matches.next() {
+        while let Some((_, next)) = matches.next_if(|(s, _)| *s < end) {
+            end = end.max(next);
+        }
+        out.push_str(&text[last..start]);
+        out.push_str("•••");
+        last = end;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// [`scrub`] for a login with more than one identifier.
+fn scrub_all(message: &str, ids: &[&str]) -> String {
+    let mut s = mask_identifiers(message.trim(), ids);
     // before the key rule, or `Authorization: Bearer <token>` would leave the token behind
     static BEARER: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}").unwrap());
@@ -336,10 +367,18 @@ type Entry<'a> = (Option<i64>, SyncLogSource, SyncLogOutcome, &'a str, u32);
 
 /// Stores one row now, for a caller that holds the connection.
 pub(crate) fn store_now(db: &Connection, entry: Entry) -> CoreResult<()> {
-    store(db, entry, now_ms(), KEEP_MS, MAX_BYTES).map(|_| ())
+    store(db, entry, now_ms(), KEEP_MS, MAX_BYTES, &[]).map(|_| ())
 }
 
-fn store(db: &Connection, entry: Entry, now: i64, keep_ms: i64, max_bytes: i64) -> CoreResult<i64> {
+/// `used`: further customer IDs of the connection to mask (sent by this run of the app).
+fn store(
+    db: &Connection,
+    entry: Entry,
+    now: i64,
+    keep_ms: i64,
+    max_bytes: i64,
+    used: &[&str],
+) -> CoreResult<i64> {
     let (connection_id, source, outcome, message, imported) = entry;
     let (name, login): (String, String) = match connection_id {
         Some(id) => db
@@ -352,11 +391,13 @@ fn store(db: &Connection, entry: Entry, now: i64, keep_ms: i64, max_bytes: i64) 
             .unwrap_or_default(),
         None => Default::default(),
     };
-    let customer = match connection_id {
-        Some(id) => crate::vault::Vault::setting_inner(db, &crate::connectors::fints::customer_id_key(id))?
-            .unwrap_or_default(),
-        None => String::new(),
-    };
+    let mut ids = vec![zeroize::Zeroizing::new(login)];
+    if let Some(id) = connection_id {
+        let key = crate::connectors::fints::customer_id_key(id);
+        ids.extend(crate::vault::Vault::setting_inner(db, &key)?.map(zeroize::Zeroizing::new));
+    }
+    let mut ids: Vec<&str> = ids.iter().map(|v| v.as_str()).collect();
+    ids.extend_from_slice(used);
     db.execute(
         "INSERT INTO sync_log(ts_ms, connection_id, connection_name, source, outcome, message, imported)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -366,7 +407,7 @@ fn store(db: &Connection, entry: Entry, now: i64, keep_ms: i64, max_bytes: i64) 
             name,
             source.as_str(),
             outcome.as_str(),
-            scrub(&scrub(message, &customer), &login),
+            scrub_all(message, &ids),
             imported
         ],
     )?;
@@ -385,7 +426,19 @@ impl Vault {
         keep_ms: i64,
         max_bytes: i64,
     ) -> CoreResult<i64> {
-        store(&*self.db()?, entry, now, keep_ms, max_bytes)
+        let used: Vec<zeroize::Zeroizing<String>> = match entry.0 {
+            Some(id) => self
+                .used_customer_ids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .filter(|(c, _)| *c == id)
+                .map(|(_, v)| v.clone())
+                .collect(),
+            None => Vec::new(),
+        };
+        let used: Vec<&str> = used.iter().map(|v| v.as_str()).collect();
+        store(&*self.db()?, entry, now, keep_ms, max_bytes, &used)
     }
 
     /// A data import in the log: no bank login, so `name` fills the column its name fills

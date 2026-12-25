@@ -3508,4 +3508,50 @@ mod customer_id_tests {
         let log = vault.list_sync_log(Default::default()).unwrap();
         assert!(!log[0].message.contains("KUNDE42"), "{}", log[0].message);
     }
+
+    fn logged(vault: &Vault, id: i64, message: &str) -> String {
+        vault
+            .log_sync(
+                Some(id),
+                crate::sync_log::SyncLogSource::Manual,
+                crate::sync_log::SyncLogOutcome::Error,
+                message.into(),
+                0,
+            )
+            .unwrap();
+        vault.list_sync_log(Default::default()).unwrap()[0]
+            .message
+            .clone()
+    }
+
+    #[test]
+    fn customer_id_of_a_running_fetch_stays_masked_after_a_change() {
+        let (_dir, vault) = open();
+        let id = add(&vault, "anna");
+        vault.set_setting(key(id), "KUNDE42".into()).unwrap();
+        vault
+            .set_setting("fints.product_id".into(), "TEST".into())
+            .unwrap();
+        let _session = vault.clone().begin_sync(id, "12345".into(), false).unwrap();
+        vault.set_setting(key(id), "NEU77".into()).unwrap();
+        let message = logged(&vault, id, "Kunde KUNDE42 oder NEU77 unbekannt");
+        assert_eq!(message, "Kunde ••• oder ••• unbekannt");
+    }
+
+    #[test]
+    fn a_login_with_many_digits_is_masked_whole() {
+        let (_dir, vault) = open();
+        let id = add(&vault, "anna123456");
+        let message = logged(&vault, id, "Login anna123456 unbekannt");
+        assert_eq!(message, "Login ••• unbekannt");
+    }
+
+    #[test]
+    fn overlapping_login_and_customer_id_are_both_masked() {
+        let (_dir, vault) = open();
+        let id = add(&vault, "anna.berg");
+        vault.set_setting(key(id), "berg-kd".into()).unwrap();
+        let message = logged(&vault, id, "Zugang anna.berg-kd gesperrt");
+        assert_eq!(message, "Zugang ••• gesperrt");
+    }
 }

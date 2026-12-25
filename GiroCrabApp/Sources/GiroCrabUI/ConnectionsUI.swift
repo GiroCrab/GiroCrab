@@ -1198,9 +1198,10 @@ struct ConnectionEditSheet: View {
                 }?.id ?? connection.id
             let key = "fints.customer_id.\(survivor)"
             // An untouched field must not overwrite what the surviving login has.
-            if customer != initialCustomerID, customer != model.revealSetting(key),
-               !model.saveSetting(key, customer) {
-                return false
+            let former = model.revealSetting(key)
+            if customer != initialCustomerID, customer != former {
+                if !model.saveSetting(key, customer) { return false }
+                if !former.isEmpty { BugReport.formerCustomerIDs.append(former) }
             }
         }
         pin = ""

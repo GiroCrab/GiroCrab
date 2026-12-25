@@ -3657,6 +3657,12 @@ impl Vault {
                 if let Some(v) = Vault::setting_inner(&db, &key)?
                     && !v.trim().is_empty()
                 {
+                    if key == fints::customer_id_key(connection_id) {
+                        self.used_customer_ids
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push((connection_id, zeroize::Zeroizing::new(v.clone())));
+                    }
                     settings.insert(key, SecretString::new(v));
                 }
             }
