@@ -1270,13 +1270,14 @@ impl Stored {
 /// A booking the bank delivers again: fills bank fields an older version did
 /// not store yet (codes, SEPA references, product ids, an empty counterparty) and heals corrupted text
 /// (U+FFFD / mojibake) with the freshly decoded one. Writes only when a column
-/// changes, since most bookings of every fetch are already stored.
+/// changes, since most bookings of every fetch are already stored. True when the
+/// counterparty, purpose or booking text changed: the texts rules read.
 fn refresh_existing(
     tx: &rusqlite::Connection,
     s: &Stored,
     t: &RemoteTransaction,
     tr_transfer_reference: bool,
-) -> CoreResult<()> {
+) -> CoreResult<bool> {
     // A group is filled only while all of it is empty, so a row never mixes
     // codes or references of two deliveries.
     fn fill<'a, const N: usize>(stored: [&str; N], fresh: [&'a String; N]) -> [Option<&'a str>; N] {
@@ -1333,7 +1334,7 @@ fn refresh_existing(
         text,
     ];
     if set == [None; 9] {
-        return Ok(());
+        return Ok(false);
     }
     let [
         counterparty,
@@ -1366,7 +1367,7 @@ fn refresh_existing(
         items,
         text
     ])?;
-    Ok(())
+    Ok(counterparty.is_some() || purpose.is_some() || text.is_some())
 }
 
 /// Persists accounts, bookings and documents of one fetch (shared by bank
@@ -2185,6 +2186,10 @@ pub(crate) fn store_fetch_with_portal_context(
         // every booking this fetch inserted or adopted from an import (settles planned
         // payments, #1881)
         let mut inserted_ids = HashSet::new();
+        // Stored bookings that are as good as new to the rules (#2957): this fetch brings them
+        // back, gives them another text (the recipient of a comdirect direct debit comes later)
+        // or puts them in the place of a duplicate.
+        let mut renewed_ids = HashSet::new();
         // FinTS holds this fetch stored for the first time (#3056)
         let mut new_holds: Vec<NewHold> = Vec::new();
         let mut changed_document_ids = HashSet::new();
@@ -2274,6 +2279,9 @@ pub(crate) fn store_fetch_with_portal_context(
                         {
                             continue;
                         }
+                        if stored.deleted {
+                            renewed_ids.insert(stored.id);
+                        }
                         let tr_transfer_reference = kind == ConnectorKind::TradeRepublic
                             && t.account_ref == "tr:cash"
                             && super::trade_republic::is_transfer_status(&t.booking_text)
@@ -2302,9 +2310,15 @@ pub(crate) fn store_fetch_with_portal_context(
                             }
                         }
                         if !merged {
-                            refresh_existing(&tx, &stored, t, tr_transfer_reference)?;
+                            if refresh_existing(&tx, &stored, t, tr_transfer_reference)? {
+                                renewed_ids.insert(stored.id);
+                            }
                         } else {
                             rename_taken_over(&tx, *acc_id, t)?;
+                            // the duplicate took its rule result with it
+                            if let Some(kept) = Stored::read(&tx, *acc_id, &t.external_id)? {
+                                renewed_ids.insert(kept.id);
+                            }
                         }
                     }
                     // New: adopt the row imported from MoneyMoney (keeps category +
@@ -2870,9 +2884,13 @@ pub(crate) fn store_fetch_with_portal_context(
         if kind == ConnectorKind::TradeRepublic
             && let Some(&cash_id) = account_ids.get("tr:cash")
         {
-            imported += super::trade_republic::ensure_saveback_credits(&tx, cash_id)?;
+            let credits = super::trade_republic::ensure_saveback_credits(&tx, cash_id)?;
+            imported += credits.len() as u32;
+            inserted_ids.extend(credits);
         }
-        let categorized = Vault::apply_rules_inner(&tx, true)?;
+        // any other stored booking keeps its category, or none (#2957)
+        inserted_ids.extend(renewed_ids);
+        let categorized = Vault::apply_rules_to_new(&tx, &inserted_ids)?;
         if let Some(state) = &mut data.state {
             fints::drop_tan_medium_emptied_meanwhile(
                 &tx,

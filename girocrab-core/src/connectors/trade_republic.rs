@@ -2799,10 +2799,12 @@ fn saveback_offset_window(booking_date: &str) -> (String, String) {
 /// - an existing active positive offset with the same amount and currency in
 ///   `[booking_date - 4d, booking_date + 2d]` (e.g. an imported `mm-…` credit,
 ///   a manual adjustment, or a booking mentioning Saveback).
+///
+/// Returns the ids of the credits it added.
 pub(crate) fn ensure_saveback_credits(
     tx: &rusqlite::Connection,
     cash_account_id: i64,
-) -> CoreResult<u32> {
+) -> CoreResult<Vec<i64>> {
     use rusqlite::{OptionalExtension, params};
     use std::collections::HashSet;
 
@@ -2859,7 +2861,7 @@ pub(crate) fn ensure_saveback_credits(
     drop(stmt);
 
     if purchases.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
 
     let mut exists_stmt = tx
@@ -2945,7 +2947,7 @@ pub(crate) fn ensure_saveback_credits(
     let matched_purchases: HashSet<usize> = assigned_offset.values().copied().collect();
 
     // Phase 3: insert a synthetic credit only for purchases left unassigned.
-    let mut added = 0u32;
+    let mut added = Vec::new();
     for (idx, (p, credit_cents, credit_ext_id)) in pending.into_iter().enumerate() {
         if matched_purchases.contains(&idx) {
             continue;
@@ -2966,7 +2968,7 @@ pub(crate) fn ensure_saveback_credits(
             p.checked,
             checked_ms,
         ])?;
-        added += 1;
+        added.push(tx.last_insert_rowid());
     }
 
     Ok(added)
