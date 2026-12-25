@@ -15,8 +15,10 @@ class OfflineAccountCreationTokenTest {
     @Test
     fun publishesCompletionOnlyForTheCurrentSubmission() {
         val vm = AppViewModel(hasLocalVault = true)
-        val first = vm.beginOfflineAccountCreation()
-        val second = vm.beginOfflineAccountCreation()
+        val first = vm.beginOfflineAccountCreation()!!
+        vm.finishOfflineAccountCreation(first, success = true)
+        vm.consumeOfflineAccountCreation(first)
+        val second = vm.beginOfflineAccountCreation()!!
 
         vm.finishOfflineAccountCreation(first, success = true)
         assertNull("a superseded submission must not report completion", vm.offlineAccountCreation.value)
@@ -31,14 +33,14 @@ class OfflineAccountCreationTokenTest {
     @Test
     fun cancelAndLockInvalidatePendingSubmissions() {
         val vm = AppViewModel(hasLocalVault = true)
-        val first = vm.beginOfflineAccountCreation()
+        val first = vm.beginOfflineAccountCreation()!!
         vm.finishOfflineAccountCreation(first, success = true)
         vm.cancelOfflineAccountCreation()
         assertNull(vm.offlineAccountCreation.value)
         vm.finishOfflineAccountCreation(first, success = true)
         assertNull("a cancelled submission must stay ignored", vm.offlineAccountCreation.value)
 
-        val second = vm.beginOfflineAccountCreation()
+        val second = vm.beginOfflineAccountCreation()!!
         vm.lock()
         assertNull(vm.offlineAccountCreation.value)
         vm.finishOfflineAccountCreation(second, success = true)
@@ -50,7 +52,7 @@ class OfflineAccountCreationTokenTest {
         val vm = AppViewModel(hasLocalVault = true)
         assertFalse("a fresh process starts with no live submission", vm.offlineAccountSubmitting.value)
 
-        val token = vm.beginOfflineAccountCreation()
+        val token = vm.beginOfflineAccountCreation()!!
         assertTrue(vm.offlineAccountSubmitting.value)
 
         // Activity recreation keeps the same ViewModel: a new composition reads the same live flag.
@@ -65,10 +67,30 @@ class OfflineAccountCreationTokenTest {
         vm.consumeOfflineAccountCreation(token)
         assertFalse(vm.offlineAccountSubmitting.value)
 
-        val second = vm.beginOfflineAccountCreation()
+        val second = vm.beginOfflineAccountCreation()!!
         vm.cancelOfflineAccountCreation()
         assertFalse("dismissal or vault switch releases ownership", vm.offlineAccountSubmitting.value)
         vm.finishOfflineAccountCreation(second, success = true)
         assertFalse(vm.offlineAccountSubmitting.value)
+    }
+
+    @Test
+    fun secondSubmissionIsRejectedSynchronouslyWhileFirstIsLive() {
+        val vm = AppViewModel(hasLocalVault = true)
+        val first = vm.beginOfflineAccountCreation()!!
+        assertNull(
+            "a second tap must not invalidate the first token or queue another create call",
+            vm.beginOfflineAccountCreation(),
+        )
+        assertTrue(vm.offlineAccountSubmitting.value)
+
+        vm.finishOfflineAccountCreation(first, success = false)
+        vm.consumeOfflineAccountCreation(first)
+        assertFalse(vm.offlineAccountSubmitting.value)
+
+        val retry = vm.beginOfflineAccountCreation()!!
+        vm.cancelOfflineAccountCreation()
+        val afterCancel = vm.beginOfflineAccountCreation()!!
+        assertTrue("retries remain possible after failure or dismissal", afterCancel > retry)
     }
 }

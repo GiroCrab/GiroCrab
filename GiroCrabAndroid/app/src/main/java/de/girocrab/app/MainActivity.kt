@@ -1197,7 +1197,7 @@ fun GiroCrabRoot(
             offlineAccountStateHolder.SaveableStateProvider(sheetKey) {
                 OfflineAccountSheet(
                     masked = state.privacyMode,
-                    saving = state.saving || offlineSubmissionUncertain,
+                    saving = state.saving || offlineAccountSubmitting || offlineSubmissionUncertain,
                     error = if (offlineSubmissionUncertain) {
                         "Die letzte Anlage konnte nach einem Neustart nicht bestätigt werden. " +
                             "Bitte prüfen, ob das Konto bereits existiert, und das Formular schließen."
@@ -1213,7 +1213,7 @@ fun GiroCrabRoot(
                         } else vm.clearError()
                     },
                     onCreate = { submission ->
-                        val submitToken = vm.beginOfflineAccountCreation()
+                        val submitToken = vm.beginOfflineAccountCreation() ?: return@OfflineAccountSheet
                         pendingOfflineBaselineIds = state.offlineAccountIds +
                             state.data.accounts.filter { it.connectionId == null }
                                 .mapNotNull { it.id.toLongOrNull() }

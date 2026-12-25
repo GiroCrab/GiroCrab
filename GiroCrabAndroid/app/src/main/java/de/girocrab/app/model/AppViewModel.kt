@@ -4685,7 +4685,8 @@ class AppViewModel(
      * submissions and lets the current composition observe the completion in [offlineAccountCreation].
      */
     @MainThread
-    fun beginOfflineAccountCreation(): Int {
+    fun beginOfflineAccountCreation(): Int? {
+        if (_offlineAccountSubmitting.value) return null
         _offlineAccountCreation.value = null
         _offlineAccountSubmitting.value = true
         return ++offlineAccountSubmitToken
