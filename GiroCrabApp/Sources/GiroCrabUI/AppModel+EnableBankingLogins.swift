@@ -153,6 +153,7 @@ extension AppModel {
             return true
         } catch {
             Self.debugLog("enablebanking login adopt failed: \(error)")
+            AppLog.recordInBackground(.keySyncFailed(cause: .of(error)))
             return false
         }
     }
