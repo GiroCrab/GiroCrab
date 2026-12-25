@@ -26,7 +26,7 @@ extension AppModel {
         // FNZ: direct login with the Zugangs-ID + PIN (PIN sheet, "PIN im
         // Tresor speichern"). The browser window with the FNZsecure approval
         // is the fallback, offered in the PIN sheet and on a missing PIN.
-        if !isDemo, [.advanzia, .airPlus, .amazonOrders, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .berghausCie, .raisin, .schwaebischHall, .equatePlus, .edenred].contains(c.connector) { return true }
+        if !isDemo, [.advanzia, .airPlus, .amazonOrders, .dab, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .berghausCie, .raisin, .schwaebischHall, .equatePlus, .edenred].contains(c.connector) { return true }
         guard !isDemo, c.connector == .americanExpress || c.connector == .amazonVisa else { return false }
         return nil
     }
@@ -189,6 +189,7 @@ extension ConnectorKind {
         // Open Bank's general site without the card login.
         case .amazonVisa: return URL(string: "https://kunden.openbankpay.com/amazon/login")
         case .equatePlus: return URL(string: "https://www.equateplus.com/EquatePlusParticipant2/?login")
+        case .dab: return URL(string: "https://b2b.dab-bank.de/Tradingcenter/")
         case .quirion: return URL(string: "https://banking.quirion.de/login/")
         case .sharinbox: return URL(string: "https://sharinbox.sgmarkets.com/home")
         case .axaShareplan: return URL(string: "https://espace-salarie.axa-mon-epargne-entreprises.com/")
@@ -223,6 +224,7 @@ extension ConnectorKind {
         // the sign-in runs on Edenred's SSO host
         case .edenred: return ["edenred.de", "edenred.io"]
         case .equatePlus: return ["www.equateplus.com", "www.emea.equateplus.com", "www.na.equateplus.com"]
+        case .dab: return ["b2b.dab-bank.de"]
         case .quirion: return ["banking.quirion.de"]
         // sign-in runs on sso.sgmarkets.com (SG Connect); the data pages are served by sharinbox.*
         case .sharinbox: return ["sharinbox.sgmarkets.com", "sso.sgmarkets.com"]
@@ -321,13 +323,26 @@ extension AppModel {
     /// Setting the core lists the stores of deleted logins in, whichever path deleted
     /// them (the login, its last account, an iCloud merge): one identifier per line.
     nonisolated static let removedPortalStoresKey = "web.portal_store.removed"
+    nonisolated static let removedDABKeychainsKey = "web.dab_keychain.removed"
+    nonisolated static let migratedDABCleanupKey = "web.dab_keychain.cleanup_v1"
 
     private static var portalCleanupRunning = false
     private static var portalCleanupAgain = false
 
     /// One run at a time: WebKit crashes when two calls remove the same store at once (#3210).
     /// A call during a run only asks it for another pass.
-    func removeDeletedPortalStores() async {
+    func removeDeletedPortalStores(
+        removePortalStore: @MainActor (UUID) async -> Bool = removePortalDataStore,
+        migrateDABQueue: @escaping @Sendable (Vault) throws -> Void = { try $0.migrateDabCleanupQueue() },
+        removeDABKeychain: @MainActor (UUID) async -> Bool = { id in
+            #if os(macOS)
+            do { try await Task.detached { try DABSecrets.delete(id) }.value; return true }
+            catch { return false }
+            #else
+            return true
+            #endif
+        }
+    ) async {
         if Self.portalCleanupRunning {
             Self.portalCleanupAgain = true
             return
@@ -336,25 +351,41 @@ extension AppModel {
         defer { Self.portalCleanupRunning = false }
         repeat {
             Self.portalCleanupAgain = false
-            await removeListedPortalStores()
+            guard let pin = pinVault() else { return }
+            let acknowledgePortal: Bool
+            #if os(macOS)
+            // Older experimental builds queued DAB Keychain UUIDs in the
+            // common list. Preserve those obligations once, separately from
+            // the WebKit acknowledgement; subsequent deletions are typed in core.
+            do { try await pin.run(migrateDABQueue); acknowledgePortal = true }
+            catch { acknowledgePortal = false }
+            #else
+            acknowledgePortal = true
+            #endif
+            // On migration failure still remove WebKit data, but keep the
+            // legacy list until any DAB obligations can be classified safely.
+            await removeListedStores(dabKeychain: false, pin: pin, acknowledge: acknowledgePortal, remove: removePortalStore)
+            #if os(macOS)
+            // A Keychain failure retains only the Keychain obligation, never
+            // a previously completed WebKit cleanup or a non-DAB login.
+            await removeListedStores(dabKeychain: true, pin: pin, remove: removeDABKeychain)
+            #endif
         } while Self.portalCleanupAgain
     }
 
-    /// Removes the stores of deleted logins and takes them off the list. A store WebKit
-    /// still uses, and identifiers listed meanwhile, stay for the next time (after a
-    /// deletion and when a vault opens).
-    private func removeListedPortalStores() async {
-        let key = Self.removedPortalStoresKey
-        guard let listed = try? await vaultOffMain({ try $0.getSetting(key: key) }), let listed else { return }
+    /// Remove completed entries from just this list. Entries still in use,
+    /// failures and identifiers listed meanwhile stay for the next pass.
+    private func removeListedStores(dabKeychain: Bool, pin: VaultPin, acknowledge: Bool = true, remove: @MainActor (UUID) async -> Bool) async {
+        let key = dabKeychain ? Self.removedDABKeychainsKey : Self.removedPortalStoresKey
+        guard let listed = try? await pin.run({ try $0.getSetting(key: key) }) else { return }
         var done: [String] = []
         for id in listed.split(whereSeparator: \.isNewline).map(String.init) {
-            if let uuid = UUID(uuidString: id), !(await removePortalDataStore(uuid)) { continue }
+            if let uuid = UUID(uuidString: id), !(await remove(uuid)) { continue }
             done.append(id)
         }
-        guard !done.isEmpty else { return }
-        _ = try? await vaultOffMain { [done] v in
-            let now = (try v.getSetting(key: key) ?? "").split(whereSeparator: \.isNewline).map(String.init)
-            try v.setSetting(key: key, value: now.filter { !done.contains($0) }.joined(separator: "\n"))
+        guard acknowledge, !done.isEmpty else { return }
+        _ = try? await pin.run { [done] v in
+            try v.acknowledgeRemovedPortalStores(dabKeychain: dabKeychain, removed: done)
         }
     }
 }

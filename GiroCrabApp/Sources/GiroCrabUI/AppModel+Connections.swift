@@ -138,7 +138,7 @@ extension AppModel {
             var newID: Int64?
             runCore {
                 let id = try vault.addBankConnection(connector: kind, displayName: "", loginName: login)
-                try Self.requestNewLoginHistory(history, for: id, in: vault)
+                if kind != .dab { try Self.requestNewLoginHistory(history, for: id, in: vault) }
                 newID = id
             }
             reloadAccounts()

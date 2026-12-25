@@ -35,8 +35,16 @@ struct SyncRunSheet: View {
                 }
                 .frame(height: min(max(listHeight, 44), listCap))
                 Divider()
+                #if os(macOS)
+                if let c = model.webLoginConnection, c.connector == .dab {
+                    DABImportSheet(connection: c, inline: true).id(c.id)
+                } else {
+                    current(run).frame(maxWidth: .infinity)
+                }
+                #else
                 current(run)
                     .frame(maxWidth: .infinity)
+                #endif
                 Divider()
                 footer(run)
                     .padding(.horizontal, 24)
@@ -51,8 +59,7 @@ struct SyncRunSheet: View {
                 if !Task.isCancelled { model.closeSyncRun() }
             }
             // Browser logins of the run (Trade Republic, FNZ, a bank asking for one) over the window.
-            .capturableSheet(item: Binding(get: { model.webLoginConnection },
-                                           set: { model.webLoginConnection = $0 })) { c in
+            .capturableSheet(item: browserSheetLogin(model, inRun: true)) { c in
                 WebLoginContent(connection: c).environment(model)
             }
             .modifier(ModelErrorAlert(enabled: true))
@@ -142,7 +149,7 @@ struct SyncRunSheet: View {
                     .help("Den Abruf für alle restlichen Bankzugänge beenden.")
                 Spacer()
                 // a prompt has its own "Überspringen"; without one, the running sync is skipped here
-                if !model.syncRunPromptShown, run.running != nil {
+                if !model.syncRunPromptShown, model.webLoginConnection?.connector != .dab, run.running != nil {
                     Button("Überspringen") { model.skipCurrentSync() }
                         .help("Diesen Bankzugang auslassen und mit dem nächsten weitermachen.")
                 }
@@ -266,6 +273,21 @@ private struct SyncRunRow: View {
     }
 }
 
+// Only one presenter owns a login. A hidden DAB session must not be cleared
+// by the dismissal callback of another bank's sheet.
+@MainActor
+func browserSheetLogin(_ model: AppModel, inRun: Bool) -> Binding<BankConnection?> {
+    func ownsLogin() -> Bool {
+        guard (model.syncRun != nil) == inRun else { return false }
+        #if os(macOS)
+        if model.webLoginConnection?.connector == .dab { return false }
+        #endif
+        return true
+    }
+    return Binding(get: { ownsLogin() ? model.webLoginConnection : nil },
+                   set: { if ownsLogin() { model.webLoginConnection = $0 } })
+}
+
 /// The in-app browser login of a connection (from the main window or the sync window).
 struct WebLoginContent: View {
     let connection: BankConnection
@@ -276,6 +298,13 @@ struct WebLoginContent: View {
         else if c.connector == .amazonOrders { AmazonWebSheet(connection: c) }
         else if c.connector == .fnz { FnzWebSheet(connection: c) }
         else if c.connector == .equatePlus { EquatePlusWebSheet(connection: c) }
+        else if c.connector == .dab {
+            #if os(macOS)
+            DABImportSheet(connection: c)
+            #else
+            Text("Der DAB-Abruf ist derzeit auf dem Mac verfügbar.")
+            #endif
+        }
         else if c.connector == .quirion { QuirionWebSheet(connection: c) }
         else if c.connector == .sharinbox { SharinboxWebSheet(connection: c) }
         else if c.connector == .axaShareplan { AxaShareplanWebSheet(connection: c) }

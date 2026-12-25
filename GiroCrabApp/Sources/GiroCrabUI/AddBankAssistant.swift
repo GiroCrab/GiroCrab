@@ -453,20 +453,22 @@ struct AddBankSheet: View {
                     }
                 }
                 .id(s.id) // a new form reports its own readiness
-                Section {
-                    Picker("Zeitraum beim ersten Abruf", selection: firstFetchPeriod) {
-                        ForEach(HistoryRange.pickerOptions, id: \.setting) { Text($0.title).tag($0.setting) }
-                        // a value set elsewhere (e.g. synced from another device) stays selectable
-                        if !HistoryRange.pickerOptions.contains(where: { $0.setting == firstFetchPeriod.wrappedValue }) {
-                            Text("\(Int(firstFetchPeriod.wrappedValue) ?? 90) Tage").tag(firstFetchPeriod.wrappedValue)
+                if s.connector != .dab {
+                    Section {
+                        Picker("Zeitraum beim ersten Abruf", selection: firstFetchPeriod) {
+                            ForEach(HistoryRange.pickerOptions, id: \.setting) { Text($0.title).tag($0.setting) }
+                            // a value set elsewhere (e.g. synced from another device) stays selectable
+                            if !HistoryRange.pickerOptions.contains(where: { $0.setting == firstFetchPeriod.wrappedValue }) {
+                                Text("\(Int(firstFetchPeriod.wrappedValue) ?? 90) Tage").tag(firstFetchPeriod.wrappedValue)
+                            }
                         }
+                    } header: {
+                        Text("Erster Abruf").appSectionHeader()
+                    } footer: {
+                        Text("„Maximum“ reicht so weit zurück, wie Bank und Anbindung es zulassen. Für mehr als 90 Tage verlangen viele Banken eine TAN. Später lässt sich ein Zeitraum in den Einstellungen des Zugangs erneut abrufen.")
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                            .leadingFooter()
                     }
-                } header: {
-                    Text("Erster Abruf").appSectionHeader()
-                } footer: {
-                    Text("„Maximum“ reicht so weit zurück, wie Bank und Anbindung es zulassen. Für mehr als 90 Tage verlangen viele Banken eine TAN. Später lässt sich ein Zeitraum in den Einstellungen des Zugangs erneut abrufen.")
-                        .appFont(.caption).foregroundStyle(Theme.secondary)
-                        .leadingFooter()
                 }
             }
             .formStyle(.grouped)

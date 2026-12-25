@@ -1105,7 +1105,11 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
         _ => {}
     }
     // no FinTS access: GiroCrab's own logins, as the bank search routes them
-    if let Some(kind) = bank_directory::own_login_for_blz(&code) {
+    // DAB shares a bank code with Consorsbank. Keep existing FinTS logins.
+    if let Some(kind) = bank_directory::own_login_for_blz(&code)
+        && (kind != ConnectorKind::Dab
+            || crate::connectors::fints_directory::lookup(&code).is_none())
+    {
         return Some(kind);
     }
     if code.len() == 8 && crate::connectors::fints_presets::known_fints_blz(&code) {
@@ -1129,6 +1133,18 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
     } else {
         None // incl. any other German bank with an 8-digit code
     }
+}
+
+#[test]
+fn dab_shared_code_preserves_fints() {
+    assert_eq!(
+        connector_key_for("70120400", "DAB"),
+        Some((ConnectorKind::FinTsGeneric, "fints:70120400".into()))
+    );
+    assert_eq!(
+        connector_for_inner("", "Smartbroker"),
+        crate::connectors::dab::AVAILABLE.then_some(ConnectorKind::Dab)
+    );
 }
 
 /// A German easybank card account: MoneyMoney's login may carry no bank code

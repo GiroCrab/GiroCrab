@@ -260,7 +260,7 @@ struct ConnectionEditSheet: View {
         case .bunq: return ["bunq.environment"]
         case .bitcoinCore: return ["bitcoin_core.datadir", "bitcoin_core.rpc_url"]
         case .enableBanking: return ["enablebanking.application_id", "enablebanking.private_key_pem", "enablebanking.redirect_url"]
-        case .scalableCapital, .trading212, .amazonOrders, .fnz, .ibkr, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .bitpanda: return []
+        case .scalableCapital, .trading212, .amazonOrders, .fnz, .ibkr, .dab, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .bitpanda: return []
         }
     }
 
@@ -662,20 +662,22 @@ struct ConnectionEditSheet: View {
                             .leadingFooter()
                     }
                 }
-                Section {
-                    Picker("Beim nächsten Abruf", selection: $fullHistory) {
-                        Text("Ab dem neuesten Umsatz").tag("")
-                        ForEach(HistoryRange.pickerOptions, id: \.setting) { Text($0.title).tag($0.setting) }
-                        if !fullHistory.isEmpty, !HistoryRange.pickerOptions.contains(where: { $0.setting == fullHistory }) {
-                            Text("\(Int(fullHistory) ?? 90) Tage").tag(fullHistory)
+                if connection.connector != .dab {
+                    Section {
+                        Picker("Beim nächsten Abruf", selection: $fullHistory) {
+                            Text("Ab dem neuesten Umsatz").tag("")
+                            ForEach(HistoryRange.pickerOptions, id: \.setting) { Text($0.title).tag($0.setting) }
+                            if !fullHistory.isEmpty, !HistoryRange.pickerOptions.contains(where: { $0.setting == fullHistory }) {
+                                Text("\(Int(fullHistory) ?? 90) Tage").tag(fullHistory)
+                            }
                         }
+                    } header: {
+                        Text("Umsätze").appSectionHeader()
+                    } footer: {
+                        Text("Ein Zeitraum holt beim nächsten Abruf alle Umsätze daraus, auch für Konten, die schon Umsätze haben. Vorhandene Umsätze werden nicht doppelt angelegt. Für mehr als 90 Tage verlangen viele Banken eine TAN.")
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                            .leadingFooter()
                     }
-                } header: {
-                    Text("Umsätze").appSectionHeader()
-                } footer: {
-                    Text("Ein Zeitraum holt beim nächsten Abruf alle Umsätze daraus, auch für Konten, die schon Umsätze haben. Vorhandene Umsätze werden nicht doppelt angelegt. Für mehr als 90 Tage verlangen viele Banken eine TAN.")
-                        .appFont(.caption).foregroundStyle(Theme.secondary)
-                        .leadingFooter()
                 }
                 Section {
                     // saved by the sheet's own Speichern, so there is a single place to confirm
@@ -980,6 +982,7 @@ struct ConnectionEditSheet: View {
     /// `force`: a fetch starts right away, so the shown period is stored even when it is the one
     /// loaded: a full sync that finished while the sheet was open has deleted the stored one.
     private func saveFullHistoryIfChanged(force: Bool = false) -> Bool {
+        guard connection.connector != .dab else { return true }
         guard force || fullHistory != initialFullHistory else { return true }
         guard model.setFullHistory(connection.id, fullHistory) else { return false }
         initialFullHistory = fullHistory

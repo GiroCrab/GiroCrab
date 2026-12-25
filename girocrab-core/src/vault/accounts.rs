@@ -24,6 +24,9 @@ pub(crate) const IN_TOTAL_SQL: &str =
 /// Setting with the browser data stores of deleted logins (one identifier per line,
 /// #3001): the app removes them and takes them off the list.
 pub(crate) const PORTAL_STORES_REMOVED: &str = "web.portal_store.removed";
+/// DAB keeps its credentials in a separate Keychain entry, not a persistent WebKit store.
+pub(crate) const DAB_KEYCHAINS_REMOVED: &str = "web.dab_keychain.removed";
+const DAB_CLEANUP_MIGRATION: &str = "web.dab_keychain.cleanup_v1";
 
 impl Vault {
     /// Fills `initial_balance_cents` from the largest historical absolute
@@ -112,6 +115,12 @@ impl Vault {
         display_name: String,
         login_name: String,
     ) -> CoreResult<(i64, bool)> {
+        if connector == ConnectorKind::Dab
+            && !crate::connectors::dab::AVAILABLE
+            && !crate::demo::is_magic_demo_login(&login_name)
+        {
+            return Err(crate::connectors::dab::unavailable());
+        }
         let info = crate::connectors::descriptor(connector);
         let login_name = super::connections::normalize_login(connector, &login_name);
         // Same provider + same login: update instead of creating a duplicate.
@@ -206,12 +215,22 @@ impl Vault {
         // moves to the list of stores the app still has to remove
         let store_key = format!("web.portal_store.{connection_id}");
         if let Some(store) = Self::setting_inner(db, &store_key)? {
-            let mut removed = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
+            let is_dab: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM bank_connections WHERE id = ?1 AND connector = 'dab')",
+                [connection_id],
+                |r| r.get(0),
+            )?;
+            let removed_key = if is_dab {
+                DAB_KEYCHAINS_REMOVED
+            } else {
+                PORTAL_STORES_REMOVED
+            };
+            let mut removed = Self::setting_inner(db, removed_key)?.unwrap_or_default();
             if !removed.lines().any(|l| l == store) {
                 removed.push('\n');
                 removed.push_str(&store);
             }
-            Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &removed)?;
+            Self::set_setting_inner(db, removed_key, &removed)?;
             db.execute("DELETE FROM settings WHERE key = ?1", [store_key])?;
         }
         // stored secrets of this connection (PIN, portal user name `pin.conn.<id>.login`);
@@ -319,6 +338,50 @@ impl Vault {
 impl Vault {
     // ---------------------------------------------------------------- bank connections
 
+    /// Older experimental builds queued DAB Keychain UUIDs in the common
+    /// WebKit list. Preserve those obligations once, without acknowledging
+    /// WebKit work or discarding credentials queued during migration.
+    pub fn migrate_dab_cleanup_queue(&self) -> CoreResult<()> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        if Self::setting_inner(&tx, DAB_CLEANUP_MIGRATION)?.is_none() {
+            let legacy = Self::setting_inner(&tx, PORTAL_STORES_REMOVED)?.unwrap_or_default();
+            let pending = Self::setting_inner(&tx, DAB_KEYCHAINS_REMOVED)?.unwrap_or_default();
+            let mut ids: Vec<_> = pending.lines().collect();
+            for id in legacy.lines() {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            Self::set_setting_inner(&tx, DAB_KEYCHAINS_REMOVED, &ids.join("\n"))?;
+            Self::set_setting_inner(&tx, DAB_CLEANUP_MIGRATION, "1")?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Acknowledge only completed entries in the selected cleanup queue. Hold
+    /// the vault lock from reading to writing, so newly queued IDs survive.
+    pub fn acknowledge_removed_portal_stores(
+        &self,
+        dab_keychain: bool,
+        removed: Vec<String>,
+    ) -> CoreResult<()> {
+        let key = if dab_keychain {
+            DAB_KEYCHAINS_REMOVED
+        } else {
+            PORTAL_STORES_REMOVED
+        };
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let done: std::collections::HashSet<&str> = removed.iter().map(String::as_str).collect();
+        let pending = Self::setting_inner(&tx, key)?.unwrap_or_default();
+        let remaining: Vec<_> = pending.lines().filter(|id| !done.contains(id)).collect();
+        Self::set_setting_inner(&tx, key, &remaining.join("\n"))?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn list_bank_connections(&self) -> Result<Vec<BankConnection>, CoreError> {
         let db = self.db()?;
         let mut stmt = db.prepare(
@@ -421,11 +484,25 @@ impl Vault {
             crate::banking_gate::check_connector(connector.as_str())?;
         }
         let db = self.db()?;
-        // the login and its full fetch together: a retry finds the login and marks nothing
+        // The DAB login name is a display label, not a bank principal. A new
+        // access must not silently open another live access with that label.
         let tx = db.unchecked_transaction()?;
+        let dab_browser =
+            connector == ConnectorKind::Dab && !crate::demo::is_magic_demo_login(&login_name);
+        if dab_browser && !login_name.trim().is_empty() {
+            let mut query = tx.prepare("SELECT login_name FROM bank_connections WHERE connector='dab' AND deleted_ms IS NULL")?;
+            for label in query.query_map([], |r| r.get::<_, String>(0))? {
+                if label?.trim().eq_ignore_ascii_case(login_name.trim()) {
+                    return Err(CoreError::invalid(tr(
+                        "Diese Bezeichnung wird für diese Bank bereits verwendet. Bitte eine andere Bezeichnung eingeben.",
+                    )));
+                }
+            }
+        }
+        // Other connectors and simulated DAB logins keep the normal history request.
         let (id, created) =
             Self::add_bank_connection_inner(&tx, connector, display_name, login_name)?;
-        if created {
+        if created && !dab_browser {
             crate::connectors::history::request_default(&tx, id)?;
         }
         tx.commit()?;
