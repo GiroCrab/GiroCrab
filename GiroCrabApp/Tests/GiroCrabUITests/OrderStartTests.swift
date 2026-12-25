@@ -552,6 +552,7 @@ final class OrderStartTests: XCTestCase {
         XCTAssertEqual(model.batchDraft.rows.map(\.id), shown, "the file added nothing")
         undo.undo()
         XCTAssertEqual(model.batchDraft.rows.map(\.id), shown, "the removed row did not come back")
+        XCTAssertFalse(undo.canRedo, "and nothing was undone that could be redone")
         model.batchDraft.rows.append(batchRow("555,55", 5))
         model.batchDraft.rows[0].amountText = "999,99"
         undo.beginUndoGrouping()
