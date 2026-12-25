@@ -112,7 +112,10 @@ impl Vault {
         display_name: String,
         login_name: String,
     ) -> CoreResult<(i64, bool)> {
-        if connector == ConnectorKind::Dab && !crate::connectors::dab::AVAILABLE {
+        if connector == ConnectorKind::Dab
+            && !crate::connectors::dab::AVAILABLE
+            && !crate::demo::is_magic_demo_login(&login_name)
+        {
             return Err(crate::connectors::dab::unavailable());
         }
         let info = crate::connectors::descriptor(connector);
@@ -424,11 +427,25 @@ impl Vault {
             crate::banking_gate::check_connector(connector.as_str())?;
         }
         let db = self.db()?;
-        // the login and its full fetch together: a retry finds the login and marks nothing
+        // The DAB login name is a display label, not a bank principal. A new
+        // access must not silently open another live access with that label.
         let tx = db.unchecked_transaction()?;
+        let dab_browser =
+            connector == ConnectorKind::Dab && !crate::demo::is_magic_demo_login(&login_name);
+        if dab_browser && !login_name.trim().is_empty() {
+            let mut query = tx.prepare("SELECT login_name FROM bank_connections WHERE connector='dab' AND deleted_ms IS NULL")?;
+            for label in query.query_map([], |r| r.get::<_, String>(0))? {
+                if label?.trim().eq_ignore_ascii_case(login_name.trim()) {
+                    return Err(CoreError::invalid(tr(
+                        "Diese Bezeichnung wird für diese Bank bereits verwendet. Bitte eine andere Bezeichnung eingeben.",
+                    )));
+                }
+            }
+        }
+        // Other connectors and simulated DAB logins keep the normal history request.
         let (id, created) =
             Self::add_bank_connection_inner(&tx, connector, display_name, login_name)?;
-        if created {
+        if created && !dab_browser {
             crate::connectors::history::request_default(&tx, id)?;
         }
         tx.commit()?;
