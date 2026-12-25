@@ -228,6 +228,8 @@ jobs:
         run: scripts/lint-brand-names.sh
       - name: Linux version (Cargo.toml, Cargo.lock, metainfo) follows the workspace version
         run: scripts/lint-linux-version.sh
+      - name: No new direct label classifications in Swift or QML
+        run: scripts/lint-privacy-labels.sh
       - name: Sheets and popovers captured by the bug report (redacted)
         run: scripts/lint-report-dialogs.sh
       - name: Legacy crypto stays within its connector scope
