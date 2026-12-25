@@ -15757,13 +15757,13 @@
         }
       }
     },
-    "Diese Position hat keine ISIN. Käufe und Verkäufe werden deshalb nicht angezeigt, und Kurse lassen sich nicht importieren." : {
+    "Diese Position lässt sich keiner Kursreihe eindeutig zuordnen, etwa weil die ISIN fehlt. Käufe und Verkäufe werden deshalb nicht angezeigt, und Kurse lassen sich nicht importieren." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This position has no ISIN. Purchases and sales are therefore not shown, and prices cannot be imported."
+            "value" : "This position cannot be matched to one price series, for example because the ISIN is missing. Purchases and sales are therefore not shown, and prices cannot be imported."
           }
         }
       }

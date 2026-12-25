@@ -76,8 +76,12 @@ struct PriceHistorySheet: View {
     @State private var outcome: String?
     /// Counts the clicks on „Nachladen“; the load belongs to the sheet and ends with it.
     @State private var loadRequest = 0
-    /// Where the next click goes on, while days are left.
-    @State private var loadBefore: String?
+    /// Where the next click goes on, while days are left: only for these prices, and only until stored ones were edited.
+    @State private var loadBefore: (key: String, day: String)?
+    /// Counts what makes `loadBefore` of a load under way void.
+    @State private var loadResets = 0
+    /// The newest `reload` decides what is shown; an older one may finish later.
+    @State private var reloads = 0
 
     private var priceKey: String? {
         if case .loaded(_, let key, _) = load { key } else { nil }
@@ -122,7 +126,7 @@ struct PriceHistorySheet: View {
                 PriceImportSheet(key: key, name: request.name) { outcome = $0; Task { await reload() } }.environment(model)
             }
         }
-        .capturableSheet(isPresented: $editingPrices, onDismiss: { loadBefore = nil; Task { await reload() } }) {
+        .capturableSheet(isPresented: $editingPrices, onDismiss: { loadBefore = nil; loadResets += 1; Task { await reload() } }) {
             if let key = priceKey { StoredPricesSheet(key: key, name: request.name).environment(model) }
         }
         // the request names a position of this vault: another vault (demo / own) closes the sheet
@@ -189,7 +193,7 @@ struct PriceHistorySheet: View {
     @ViewBuilder
     private func priceData(_ all: PriceSeries, key: String?, _ importedPrices: PriceCoverage?) -> some View {
         if key == nil {
-            note("Diese Position hat keine ISIN. Käufe und Verkäufe werden deshalb nicht angezeigt, und Kurse lassen sich nicht importieren.")
+            note("Diese Position lässt sich keiner Kursreihe eindeutig zuordnen, etwa weil die ISIN fehlt. Käufe und Verkäufe werden deshalb nicht angezeigt, und Kurse lassen sich nicht importieren.")
         } else {
             Divider()
             let stored = PriceSeries.stored(all.prices)
@@ -297,8 +301,11 @@ struct PriceHistorySheet: View {
 
     private func loadMissing(_ key: String) async {
         outcome = nil
-        guard let done = await model.loadMissingPrices(key: key, before: loadBefore) else { return }
-        (outcome, loadBefore) = done
+        let resets = loadResets
+        let before = loadBefore.flatMap { $0.key == key ? $0.day : nil }
+        guard let done = await model.loadMissingPrices(key: key, before: before) else { return }
+        outcome = done.text
+        loadBefore = resets == loadResets ? done.next.map { (key, $0) } : nil
         await reload()
     }
 
@@ -307,6 +314,8 @@ struct PriceHistorySheet: View {
     @discardableResult
     private func reload() async -> String? {
         let request = request
+        reloads += 1
+        let current = reloads
         do {
             let loaded = try await model.vaultOffMain {
                 let stored = try request.priceKey(in: $0), key = stored ?? request.position
@@ -315,11 +324,11 @@ struct PriceHistorySheet: View {
             }
             // nil: locked or swapped meanwhile
             guard !Task.isCancelled, let loaded else { return nil }
-            load = .loaded(loaded.series, key: loaded.key, imported: loaded.imported)
+            if current == reloads { load = .loaded(loaded.series, key: loaded.key, imported: loaded.imported) }
             return loaded.key
         } catch {
             guard !Task.isCancelled else { return nil }
-            load = .failed(describe(error))
+            if current == reloads { load = .failed(describe(error)) }
             return nil
         }
     }
