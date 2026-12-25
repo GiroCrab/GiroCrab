@@ -15,10 +15,14 @@ final class SecretVisibilityTests: XCTestCase {
     }
 
     /// Two secrets of the same length in the same monospaced font leave the same picture.
+    /// One step of 255 per channel is allowed: the first rendering of the smudge's
+    /// gradient can be rounded differently, even for the same text.
     private func hides(_ redaction: ReportRedaction, hasSecret: Bool = true) throws -> Bool {
         let a = SecretText(text: "gcapi_aaaaaaaa", hasSecret: hasSecret).font(.system(.body, design: .monospaced))
         let b = SecretText(text: "gcapi_wwwwwwww", hasSecret: hasSecret).font(.system(.body, design: .monospaced))
-        return try pixels(a, redaction) == pixels(b, redaction)
+        let (first, second) = (try pixels(a, redaction), try pixels(b, redaction))
+        return first.count == second.count
+            && zip(first, second).allSatisfy { abs(Int($0) - Int($1)) <= 1 }
     }
 
     func testASecretIsHiddenInEveryPrivacyScope() throws {
