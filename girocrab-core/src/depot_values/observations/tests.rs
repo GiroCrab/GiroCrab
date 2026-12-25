@@ -725,7 +725,7 @@ fn an_unread_balance_records_the_positions_but_no_total() {
         .unwrap()
         .prepare(
             "SELECT kind, value_date, date_assumed, value_cents FROM depot_observations
-             ORDER BY observed_ms, kind",
+             ORDER BY kind, value_cents",
         )
         .unwrap()
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
@@ -734,7 +734,8 @@ fn an_unread_balance_records_the_positions_but_no_total() {
         .unwrap();
     let today = crate::dates::today_iso();
     assert_eq!(rows.len(), 3, "no second total: {rows:?}");
-    assert_eq!(rows[2], ("position".into(), today, true, 120));
+    // not by time: both fetches can fall into the same millisecond
+    assert_eq!(rows[1], ("position".into(), today, true, 120));
 }
 
 #[test]
