@@ -158,12 +158,14 @@ struct Psd2DirectoryRow {
     aspsp: &'static str,
     /// `fold(aspsp)`: a directory bank's name is its ASPSP name.
     folded: String,
-    key: String,
+    key: Psd2Key,
 }
 
 /// What makes two PSD2 entries the same bank: country and ASPSP name, case ignored.
-fn psd2_key(country: &str, aspsp: &str) -> String {
-    format!("{}\u{1f}{}", country.to_uppercase(), aspsp.to_lowercase())
+type Psd2Key = (String, String);
+
+fn psd2_key(country: &str, aspsp: &str) -> Psd2Key {
+    (country.to_uppercase(), aspsp.to_lowercase())
 }
 
 /// The directory with folded names and keys, built once: the search runs on every
@@ -644,12 +646,12 @@ fn psd2_result(b: Psd2Bank) -> BankSearchResult {
 fn merged_psd2(live: Vec<Psd2Bank>) -> Vec<Psd2Bank> {
     let key = |b: &Psd2Bank| psd2_key(&b.country, &b.aspsp);
     // The live list has some 2,500 banks: by key, not by comparing each with each.
-    let mut first_live: HashMap<String, usize> = HashMap::with_capacity(live.len());
+    let mut first_live: HashMap<Psd2Key, usize> = HashMap::with_capacity(live.len());
     for (i, l) in live.iter().enumerate() {
         first_live.entry(key(l)).or_insert(i);
     }
     let mut out: Vec<Psd2Bank> = Vec::with_capacity(live.len());
-    let mut seen: HashSet<String> = HashSet::with_capacity(live.len());
+    let mut seen: HashSet<Psd2Key> = HashSet::with_capacity(live.len());
     for mut b in psd2_catalog() {
         let k = key(&b);
         if let Some(&i) = first_live.get(&k) {
@@ -746,7 +748,7 @@ pub fn search(
         .iter()
         .map(|b| (fold(&b.name), fold(&b.aspsp)))
         .collect();
-    let seen: HashSet<String> = merged
+    let seen: HashSet<Psd2Key> = merged
         .iter()
         .map(|b| psd2_key(&b.country, &b.aspsp))
         .collect();
@@ -1526,6 +1528,66 @@ mod tests {
             .collect();
         assert_eq!(de.len(), 1, "{:?}", ids(&r));
         assert_eq!(de[0].aspsp, "n26", "the first live spelling");
+    }
+
+    /// Country and ASPSP name are compared as two values: a live list whose entries
+    /// differ only in where one ends and the other begins names two banks.
+    #[test]
+    fn two_live_banks_are_not_one_because_their_parts_join_alike() {
+        let bank = |name: &str, aspsp: &str, country: &str| Psd2Bank {
+            name: name.into(),
+            country: country.into(),
+            aspsp: aspsp.into(),
+            connector: None,
+            live: true,
+            tested: String::new(),
+        };
+        let live = vec![
+            bank("Erste Trennbank", "z", "X\u{1f}1"),
+            bank("Zweite Trennbank", "1\u{1f}z", "X"),
+        ];
+        assert_eq!(search("trennbank", live, 12).len(), 2);
+    }
+
+    /// The shipped directory only fills what the catalog and the live list left of
+    /// the limit: a group never grows beyond it.
+    #[test]
+    fn the_directory_fills_a_group_only_up_to_the_limit() {
+        let psd2 =
+            |r: &[BankSearchResult]| r.iter().filter(|b| b.mode == BankAccessMode::Psd2).count();
+        // "at" reads as the country Austria: catalog banks first, then the directory
+        let r = search("at", Vec::new(), 3);
+        assert_eq!(psd2(&r), 3, "{:?}", ids(&r));
+        assert!(
+            psd2(&search("at", Vec::new(), 50)) > 3,
+            "more than the limit exist"
+        );
+    }
+
+    /// A query that is exactly the name of a directory bank is that bank in every
+    /// country that has it, not a country filter plus the rest.
+    #[test]
+    fn an_exact_directory_name_is_not_read_as_a_country() {
+        let r = search("Banque de Luxembourg", Vec::new(), 10);
+        let countries: Vec<&str> = r
+            .iter()
+            .filter(|b| b.aspsp == "Banque de Luxembourg")
+            .map(|b| b.country.as_str())
+            .collect();
+        assert_eq!(countries, vec!["BE", "LU"], "{:?}", ids(&r));
+        assert_eq!(r.len(), 2, "{:?}", ids(&r));
+    }
+
+    /// A word may be in the bank's ASPSP name alone ("Openbank" is listed as
+    /// "Open Bank" by the provider).
+    #[test]
+    fn a_word_only_in_the_aspsp_name_finds_the_bank() {
+        let r = search("bank", Vec::new(), 3);
+        assert!(
+            ids(&r).contains(&"psd2:DE:Open Bank".to_string()),
+            "{:?}",
+            ids(&r)
+        );
     }
 
     #[test]
