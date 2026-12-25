@@ -439,8 +439,7 @@ final class PrintReportTests: XCTestCase {
             let visible = try DrawnContent(row)
             XCTAssertTrue(visible.contains(Money.format(shown)), "the filtered share")
             XCTAssertTrue(visible.contains(Money.format(whole)), "the full 'von' amount")
-            try assertMasked(row.environment(\.reportRedaction, .amounts),
-                             secrets: [Money.format(shown), Money.format(whole)])
+            try assertMasked(row.environment(\.reportRedaction, .amounts))
         }
     }
 

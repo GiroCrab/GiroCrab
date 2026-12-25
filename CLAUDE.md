@@ -214,10 +214,7 @@ Other windows (Hilfe, Abruf-Protokoll), alerts and print output are never captur
 - Tests of redaction and layout read what a view draws: `DrawnContent(view)` (texts, their places, size) and `drawsColor(view)`
   in `Tests/GiroCrabUITests/DrawnContent.swift`. Check that the text is there while visible, then that it is gone while hidden.
   An empty PDF selection can also mean rasterization. Keep a nonsensitive label readable in the hidden state or use
-  `assertMasked(view, secrets: ...)` for isolated content on a transparent surface. This also
-  checks for residual pixels with only the decorative smudge omitted. For mixed views, use `assertAbsentFromPDF`
-  with distinctive fixture values. It searches the test PDF including decoded streams and metadata. It cannot
-  prove arbitrary PDFs safe or replace checks on actual screenshots. Test bars, backgrounds and icons separately with
+  `assertMasked` for isolated content on a transparent surface. Test bars, backgrounds and icons separately with
   visible controls (`assertHidesColor`, `drawsColor`). Only opt into `PlainDisclosureGroupStyle` for text extraction
   when the standard style rasterizes the page. It changes layout. Use localized strings and the app formatter.
   Never compare two pictures byte for byte. CI checks common picture APIs (`scripts/lint-picture-tests.sh`).

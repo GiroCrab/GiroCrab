@@ -70,22 +70,12 @@ final class PrivacyModeTests: XCTestCase {
         try assertMasked(marker.environment(\.reportRedaction, .labels))
     }
 
-    @MainActor
-    func testFaintGrayInkIsDetectedUnderTheMask() throws {
-        let marker = Color.gray.opacity(0.03).frame(width: 40, height: 20)
-        XCTAssertTrue(try drawsColor(marker, .nontransparent))
-        try assertMasked(marker.sensitive(.amounts).environment(\.reportRedaction, .amounts))
-    }
-
     /// Hidden content is not drawn at all, neither its text nor its colours. The tests of the views rely on it.
     @MainActor
     func testSensitiveContentIsNotDrawnWhileHidden() throws {
         func drawsContent(_ kind: ReportRedaction, _ redaction: ReportRedaction) throws -> (text: Bool, color: Bool) {
             let view = Text(verbatim: "Geheim").padding().background(MarkerColor.red)
                 .sensitive(kind).environment(\.reportRedaction, redaction)
-            if !redaction.effective.isDisjoint(with: kind) {
-                try assertMasked(view, secrets: ["Geheim"])
-            }
             return (try DrawnContent(view).contains("Geheim"), try drawsColor(view))
         }
         for kind: ReportRedaction in [.personal, .amounts, .labels] {

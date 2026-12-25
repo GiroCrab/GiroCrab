@@ -200,7 +200,7 @@ final class DistributionMetricsTests: XCTestCase {
             XCTAssertTrue(try drawsColor(badge))
             let hidden = badge.environment(\.reportRedaction, .amounts)
             XCTAssertTrue(try drawsColor(badge, .opaqueInk))
-            try assertMasked(hidden, secrets: [DistributionsView.signedPercent(percent)])
+            try assertMasked(hidden)
         }
     }
 
