@@ -64,8 +64,8 @@ Umsätze eines Depots, getrennt von den Geldbuchungen (`transactions`).
   jedem Abruf aus allen gespeicherten Buchungen des Zugangs, bisher nur für comdirect (REST und FinTS). Regeln gibt
   es nur für Banken mit belegtem Wortlaut. Die Kennung besteht aus WKN, Ertragstag, Nettobetrag, Währung und einem
   Fingerabdruck des Verrechnungskontos (`sync_merge::account_mark`, aus der IBAN gebildet, ohne sie zu nennen). Sie
-  ist deshalb bei jedem Abrufweg und auf jedem Gerät gleich. Zwei gleiche Gutschriften auf demselben Konto zählen als
-  eine. Bleibt offen, zu welchem Depot die Zahlung gehört, entsteht keine Zeile. Hat der Zugang mehrere Depots,
+  ist deshalb bei jedem Abrufweg und auf jedem Gerät gleich. Wird die IBAN erst später bekannt, geht die
+  Zeile mit ihrem Depot auf die neue Kennung über. Zwei gleiche Gutschriften auf demselben Konto zählen als eine. Bleibt offen, zu welchem Depot die Zahlung gehört, entsteht keine Zeile. Hat der Zugang mehrere Depots,
   muss die genannte Stückzahl zum Ertragstag dort belegt sein: durch die Umsätze oder durch einen Bestand, der
   höchstens 14 Tage entfernt gemeldet wurde, ohne Umsatz des Wertpapiers dazwischen. Eine vorhandene
   Ausschüttung mit gleichem Wertpapier, Nettobetrag und Tag geht vor und wird mit der Gutschrift verknüpft.

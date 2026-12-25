@@ -244,13 +244,25 @@ pub(super) fn derive(conn: &Connection, connection_id: i64, kind: ConnectorKind)
             remove(conn, &rows)?;
             continue;
         };
-        let isin = depots.isin_of(&p.credit.wkn);
+        let mut isin = depots.isin_of(&p.credit.wkn);
         if reported_elsewhere(conn, connection_id, p, &isin)? {
             remove(conn, &rows)?;
             continue;
         }
-        let found = depots.depot_of(&p.credit, &isin);
-        // An assignment stays although the security was sold or moved since.
+        let mut found = depots.depot_of(&p.credit, &isin);
+        // An assignment stays although the security was sold or moved since, also when the
+        // payment got another id (the IBAN of the account became known later). The row under the
+        // old id goes below: its removal has to reach the other devices.
+        let former = stored.iter().find(|r| {
+            !payments.contains_key(&r.external_id)
+                && p.bookings.iter().any(|b| Some(b.id) == r.booking)
+        });
+        if let (true, Some(former)) = (rows.is_empty(), former) {
+            found = Some(former.depot);
+            if isin.is_empty() {
+                isin = former.isin.clone();
+            }
+        }
         let (keep, extra): (Vec<Row>, Vec<Row>) = if rows.len() > 1 {
             rows.into_iter().partition(|r| Some(r.depot) == found)
         } else {
@@ -291,8 +303,8 @@ pub(super) fn derive(conn: &Connection, connection_id: i64, kind: ConnectorKind)
             )?;
         }
     }
-    // Rows no booking stands for any more: it was deleted, or it counts under another id (the
-    // IBAN of the account became known later). One whose text the user changed keeps its row.
+    // Rows no booking stands for any more: it was deleted, or it counts under another id
+    // now. One whose text the user changed keeps its row.
     let counted: BTreeSet<i64> = payments
         .values()
         .flat_map(|p| p.bookings.iter().map(|b| b.id))

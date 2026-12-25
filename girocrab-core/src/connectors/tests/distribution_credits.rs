@@ -751,21 +751,59 @@ fn the_id_of_a_payment_does_not_depend_on_the_other_accounts() {
     assert_eq!(both, want);
 }
 
-/// The IBAN changes the id of the payment: the row under the old one gives way.
+/// The IBAN changes the id of the payment. The row keeps its depot although the security has moved
+/// since, and two devices end up with the one row.
 #[test]
-fn an_iban_that_comes_later_does_not_double_the_payment() {
-    let b = rest();
-    let first = b.after(vec![booking("b1", "2026-01-15", 203_84, FULL)]);
-    b.v.db()
-        .unwrap()
-        .execute(
-            "UPDATE accounts SET iban = 'DE00000000000000000001' WHERE name = 'cash'",
-            [],
-        )
+fn an_iban_that_comes_later_changes_the_id_and_nothing_else() {
+    let holding = |depot: usize, paid: Vec<RemoteTransaction>| {
+        let mut f = fetch(&["depot", "depot 2"], paid);
+        f.holdings.remove(1 - depot);
+        f
+    };
+    let (a, b) = (rest(), rest());
+    a.store(holding(0, vec![paid_when_reported()]));
+    let [first] = a.of("depot").try_into().unwrap();
+    let merge = |from: &Bank, into: &Bank| {
+        let path = from._dir.join("copy.db").to_string_lossy().to_string();
+        let _ = std::fs::remove_file(&path);
+        from.v.write_snapshot(path.clone()).unwrap();
+        into.v.merge_other_vault(path, vec![8u8; 32]).unwrap();
+    };
+    merge(&a, &b);
+
+    let cash = a.account_id("cash");
+    a.v.set_account_iban(cash, "DE89370400440532013000".into())
         .unwrap();
-    let list = b.after(vec![]);
-    assert_eq!(list.len(), 1);
-    assert_ne!(list[0].external_id, first[0].external_id);
+    // moved to the other depot and bought more: a new search would find no depot
+    let moved = || {
+        let mut f = holding(1, vec![]);
+        f.holdings[0].holding.quantity = 150.0;
+        f.accounts
+            .iter_mut()
+            .for_each(|a| a.balance_date = "2026-06-01".into());
+        f
+    };
+    a.store(moved());
+    let [now] = a.of("depot").try_into().unwrap();
+    assert_ne!(now.external_id, first.external_id);
+    let without_id = |t: &SecurityTransaction| SecurityTransaction {
+        id: 0,
+        external_id: String::new(),
+        ..t.clone()
+    };
+    assert_eq!(without_id(&now), without_id(&first));
+
+    for _ in 0..2 {
+        merge(&a, &b);
+        merge(&b, &a);
+        a.store(moved());
+        b.store(moved());
+    }
+    for bank in [&a, &b] {
+        let [row] = bank.of("depot").try_into().unwrap();
+        assert_eq!(row.external_id, now.external_id);
+        assert!(bank.of("depot 2").is_empty());
+    }
 }
 
 /// Amount and day alone linked the dividend of another security to the credit.
