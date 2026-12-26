@@ -722,3 +722,26 @@ fn a_logo_domain_set_on_a_booking_of_an_own_merchant_sticks() {
         assert_eq!(m.domain_source, "override");
     }
 }
+
+#[test]
+fn a_copy_of_a_place_named_insurer_still_finds_it() {
+    // #3704: the copy takes the listed search words, matched as whole words.
+    let dir = TempDir::new("merchant-place-copy");
+    let v = open(&dir, "v.db");
+    let listed = v.merchant_recognition().unwrap().builtin;
+    let zurich = listed.into_iter().find(|m| m.key == "zurich").unwrap();
+    assert!(zurich.needles.iter().all(|n| !n.starts_with('=')));
+    v.save_custom_merchant(None, "Police".into(), zurich.needles, Some("zurich".into()))
+        .unwrap();
+    let id = book(&v, "Zurich Versicherung AG", "", "", "2026-01-02", -100);
+    let hotel = book(&v, "BEISPIELHOTEL ZURICH TOWER", "", "", "2026-01-03", -100);
+    assert_eq!(booking(&v, id).merchant.name, "Police");
+    let life = "Zurich Lebensversicherung AG";
+    let life = book(&v, life, "", "", "2026-01-04", -100);
+    assert_eq!(booking(&v, life).merchant.name, "Police");
+    assert_ne!(booking(&v, hotel).merchant.name, "Police");
+    for cp in ["Zurich", "ZURICH AG"] {
+        let bare = book(&v, cp, "", "", "2026-01-05", -100);
+        assert_eq!(booking(&v, bare).merchant.name, "Police", "{cp}");
+    }
+}
