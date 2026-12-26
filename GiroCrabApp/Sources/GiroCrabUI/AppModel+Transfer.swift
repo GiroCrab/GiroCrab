@@ -178,7 +178,7 @@ extension AppModel {
     func presentPendingPaymentLink() {
         // `vaultState`, not only `vault`: the lock-screen preview keeps the demo vault loaded.
         guard let payment = pendingPaymentLink, vault != nil, vaultState == .open, accountsLoaded,
-              syncingConnectionID == nil, activeTransfer == nil, !orderEnding, !transferKindSwitching,
+              syncingConnectionID == nil, activeTransfer == nil, !orderEnding, transferCancelNotice == nil, !transferKindSwitching,
               !showTransferSheet, !showBatchSheet, !showStandingSheet else { return }
         pendingPaymentLink = nil
         // The link names a recipient, and a savings account books only to own accounts:
@@ -262,12 +262,16 @@ extension AppModel {
     func startOrder(approving shown: () -> Void = {}, _ action: @escaping @MainActor () -> Void) {
         guard waitingOrderStart == nil, activeTransfer == nil, !orderEnding else { return }
         // An order may have gone out and nobody has read it: iOS can drop that alert, and a sheet can cover it.
-        // This click is told so here instead of sending; the next one sends.
+        // This click is told so here instead of sending; a later one sends.
+        let now = uptime()
         if let notice = transferCancelNotice {
             transferCancelNotice = nil
-            if showCollectionSheet { mandateError = notice.message } else { transferError = notice.message }
+            noticeToldAt = now
+            if showCollectionSheet { mandateError = notice.formMessage } else { transferError = notice.formMessage }
             return
         }
+        // The rest of a double click, or a held Return: nobody has read the text yet. Each one waits anew.
+        if now - noticeToldAt < 1 { noticeToldAt = now; return }
         let id = UUID()
         waitingOrderStart = (id, action)
         transferBusy = true
@@ -456,9 +460,10 @@ extension AppModel {
     // MARK: One order at a time
 
     /// Hands an order to the bank. An answer to one given up meanwhile belongs to no order on screen: `endOrder`
-    /// tells what became of it, except that it could not be stored.
+    /// tells what became of it, except that it could not be stored, and the reference of an unclear one.
     func sendOrder(_ session: TransferSession, connection: BankConnection) {
         let debit = activeTransferIsDebit
+        let standing = activeTransferIsStanding
         Task {
             do {
                 let step = try await session.start()
@@ -466,6 +471,9 @@ extension AppModel {
                     handleTransfer(step, connection: connection)
                 } else if case .finished(let outcome) = step, let error = outcome.recordError {
                     reportUnrecordedOrder(error, debit: debit)
+                } else if case .outcomeUnknown(_, let reference) = step, !debit, !standing {
+                    unclearOrder = (ObjectIdentifier(session), reference)
+                    if transferCancelNotice?.session === session { transferCancelNotice?.reference = reference }
                 }
             } catch {
                 if activeTransfer === session { finishTransfer(error: error) }
@@ -478,6 +486,7 @@ extension AppModel {
     /// approved (`orderEnding`), and only then its form comes back, or is emptied. `message`, `bankName`: for the form.
     func endOrder(_ session: TransferSession, message: String = "", bankName: String? = nil) {
         let ranIn = vault
+        unclearOrder = nil
         orderEnding = true  // before `activeTransfer`, whose end lets a waiting payment link look again
         activeTransfer = nil
         activeChallenge = nil
@@ -506,7 +515,9 @@ extension AppModel {
 
     private func showUnconfirmedCancel(_ session: TransferSession, _ outcome: CancelOutcome, ranIn: Vault?) {
         let sameVault = vault != nil && vault === ranIn
-        transferCancelNotice = UnconfirmedTransferCancel(session: sameVault ? session : nil, outcome: outcome)
+        let reference = unclearOrder.flatMap { $0.session == ObjectIdentifier(session) ? $0.reference : nil }
+        transferCancelNotice = UnconfirmedTransferCancel(session: sameVault ? session : nil, outcome: outcome,
+                                                         reference: sameVault ? reference : nil)
     }
 
     /// Nothing was sent: the form of the order comes back as it was approved.

@@ -28,8 +28,8 @@ extension AppModel {
         let run = DebitRun(accountID: acc, items: items, due: DateText.iso(dueDate),
                            remaining: collectionFiles, total: collectionFiles.count,
                            batchBooking: true, b2bConfirmed: b2bConfirmed, pin: pin)
-        mandateError = nil
         startOrder { [self] in
+            mandateError = nil
             if let gate = bankingGate(forAccount: acc) {
                 mandateError = gate.message
                 debitRun = nil

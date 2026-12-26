@@ -737,8 +737,23 @@ struct UnconfirmedTransferCancel: Identifiable {
     var session: TransferSession?
     var outcome: CancelOutcome
     var busy = false
+    /// EndToEnd ID of an unclear single or batch transfer, which the core stored as a booking „Status unklar“.
+    var reference: String?
 
-    var message: String {
+    /// Locked, or another vault (demo): what belongs to the vault goes, the text stays.
+    mutating func leaveVault() { session = nil; reference = nil }
+
+    var message: String { text(reference: reference) }
+
+    /// For the form of the next order, which any of the four kinds shows: no reference, no button to check again.
+    var formMessage: String {
+        var notice = self
+        notice.session = nil
+        return String(format: String(localized: "Dieser Auftrag wurde noch nicht gesendet. Lesen Sie zuerst, was mit dem vorigen, abgebrochenen Auftrag ist:\n\n%@\n\nUm diesen Auftrag zu senden, geben Sie ihn erneut frei."),
+                      notice.text(reference: nil))
+    }
+
+    func text(reference shown: String?) -> String {
         let head: String
         let reason: String
         switch outcome {
@@ -754,8 +769,12 @@ struct UnconfirmedTransferCancel: Identifiable {
             head = String(localized: "Die Überweisung konnte nicht storniert werden.")
             reason = r
         }
-        let advice = String(localized: "Sie kann möglicherweise noch in der bunq-App freigegeben werden. Prüfen Sie den Status erneut oder lehnen Sie sie dort ab.")
-        return "\(head)\n\n\(reason)\n\n\(advice)"
+        let advice = session != nil
+            ? String(localized: "Sie kann möglicherweise noch in der bunq-App freigegeben werden. Prüfen Sie den Status erneut oder lehnen Sie sie dort ab.")
+            : String(localized: "Prüfen Sie in der App oder im Online-Banking Ihrer Bank, ob sie noch offen ist oder ausgeführt wurde.")
+        let booking = reference.map { _ in String(localized: "In GiroCrab ist sie als „Status unklar“ vorgemerkt.") }
+        return [head, reason, advice, booking, shown.map { String(localized: "Referenz (EndToEnd-ID): \($0)") }]
+            .compactMap { $0 }.joined(separator: "\n\n")
     }
 }
 

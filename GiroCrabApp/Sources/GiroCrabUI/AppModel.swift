@@ -1091,6 +1091,11 @@ public final class AppModel {
     }
     /// A cancelled order may still go out: its `cancel()` has not returned (`endOrder`). Outlives a lock.
     var orderEnding = false
+    /// The last order given up during its start whose outcome is unclear, and its EndToEnd ID (`sendOrder`).
+    @ObservationIgnored var unclearOrder: (session: ObjectIdentifier, reference: String)?
+    /// When an unread `transferCancelNotice` was last told in a form (`startOrder`), on the clock `uptime`.
+    @ObservationIgnored var noticeToldAt = -TimeInterval.infinity
+    @ObservationIgnored var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// Recipient IBAN and amount of the single transfer as handed to the bank (#949), frozen when it
     /// starts: the TAN card never follows later edits of `transferDraft`. Nil for batch, standing order, debit.
     var activeTransferComparison: TanComparison?
@@ -1158,7 +1163,9 @@ public final class AppModel {
     /// The order reached the bank but its result is unclear.
     var transferUnknown: TransferUnknownNotice?
     /// The user cancelled, but the bank did not confirm it (re-check or retry).
-    var transferCancelNotice: UnconfirmedTransferCancel?
+    var transferCancelNotice: UnconfirmedTransferCancel? {
+        didSet { if transferCancelNotice == nil { resumePaymentLink() } }
+    }
     /// Split bookings that are to get a category (#1662): RootView asks before their split goes.
     var splitCategoryRequest: SplitCategoryRequest?
     /// The booking whose SplitSheet is open (its id; `splitBooking`, #2710); closing it drops the preset share.
@@ -2435,6 +2442,7 @@ public final class AppModel {
             pendingDayJump = nil // the other vault's list can have the same filter
             // pairs of the previous vault (demo ↔ own) must not stay on screen
             closeDuplicates()
+            transferCancelNotice?.leaveVault()
             // their bookings are the previous vault's: a confirmation must not write them here
             newCategoryRequest = nil
             splitCategoryRequest = nil
@@ -2599,7 +2607,7 @@ public final class AppModel {
         let session = activeSession
         activeSession = nil
         if let activeTransfer { endOrder(activeTransfer) }
-        transferCancelNotice?.session = nil
+        transferCancelNotice?.leaveVault()
         activeChallenge = nil
         payeeCheck = nil
         pendingLogin = nil

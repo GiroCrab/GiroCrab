@@ -15944,6 +15944,17 @@
         }
       }
     },
+    "Dieser Auftrag wurde noch nicht gesendet. Lesen Sie zuerst, was mit dem vorigen, abgebrochenen Auftrag ist:\n\n%@\n\nUm diesen Auftrag zu senden, geben Sie ihn erneut frei." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This order has not been sent yet. First read what became of the previous, cancelled order:\n\n%@\n\nTo send this order, approve it again."
+          }
+        }
+      }
+    },
     "Dieser Beta-Build enthält die FinTS-Registrierung von GiroCrab nicht. Bitte melden Sie das den Entwicklern." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24103,6 +24114,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Include in overall totals"
+          }
+        }
+      }
+    },
+    "In GiroCrab ist sie als „Status unklar“ vorgemerkt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GiroCrab has recorded it as “status unclear”."
           }
         }
       }
@@ -35791,6 +35813,17 @@
         }
       }
     },
+    "Prüfen Sie in der App oder im Online-Banking Ihrer Bank, ob sie noch offen ist oder ausgeführt wurde." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check in your bank’s app or online banking whether it is still open or has been executed."
+          }
+        }
+      }
+    },
     "Prüfsumme korrekt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36007,6 +36040,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Reference"
+          }
+        }
+      }
+    },
+    "Referenz (EndToEnd-ID): %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reference (EndToEnd ID): %@"
           }
         }
       }

@@ -14,12 +14,14 @@ final class OneOrderAtATimeTests: XCTestCase {
     private var model: AppModel!
     private var vault: ScriptedVault!
     private var due = Date()
+    private var clock: TimeInterval = 1000
     private let iban = "DE89370400440532013000"
     private var sessions: [ScriptedSession] { ScriptedVault.sessions }
 
     override func setUp() async throws {
         model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         vault = ScriptedVault(unsafeFromHandle: try XCTUnwrap(model.vault).uniffiCloneHandle())
+        model.uptime = { [unowned self] in clock }
         clearBankingBlock()  // the app's own policy check just failed: no network in a test run
         // no key: no download, a start runs at once
         model.bankingPolicy = BankingPolicy(publicKeys: [], store: MemoryStore(), fetcher: nil, bundled: nil,
@@ -261,7 +263,8 @@ final class OneOrderAtATimeTests: XCTestCase {
     }
 
     /// The alert „Stornierung nicht bestätigt“ did not appear (iOS can drop one): nothing is switched off without a
-    /// reason on screen, but the first approval, of any kind, is told in its form instead of going out.
+    /// reason on screen, but the first approval, of any kind, is told in its form instead of going out. Nor does the
+    /// rest of a double click or a held Return: the text says that this order was not sent, so it has to be read.
     func testAnUnreadNoticeIsToldBeforeTheNextOrder() async throws {
         for order in Order.allCases {
             try await reset()
@@ -275,11 +278,78 @@ final class OneOrderAtATimeTests: XCTestCase {
             try await settle()
             XCTAssertEqual(sessions.count, 1, "nothing goes out (\(order))")
             XCTAssertTrue(sheet(order) && isFilled(order) && !model.transferBusy, "\(order)")
-            XCTAssertTrue((order == .collection ? model.mandateError : model.transferError)?.contains("Ausgang unklar") == true, "\(order): \(told)")
+            let text = { (order == .collection ? self.model.mandateError : self.model.transferError) ?? "" }
+            XCTAssertTrue(text().hasPrefix("Dieser Auftrag wurde noch nicht gesendet. Lesen Sie zuerst, was mit dem vorigen, abgebrochenen Auftrag ist"), "\(order): \(told)")
+            XCTAssertTrue(text().contains("Ausgang unklar") && text().contains("„Status unklar“ vorgemerkt"), "\(order): \(told)")
+            XCTAssertFalse(text().contains("Status erneut") || text().contains("GC1"), "no button here, no reference (\(order)): \(told)")
             XCTAssertNil(model.transferCancelNotice, "told once (\(order))")
 
+            for pause in [0, 0.12, 0.9, 0.9] {  // the last one more than a second after the text: still the same burst
+                clock += pause
+                approve(order)
+                try await settle()
+                XCTAssertEqual(sessions.count, 1, "nobody has read it yet (\(order), \(pause))")
+                XCTAssertTrue(sheet(order) && isFilled(order) && !model.transferBusy && text().contains("Ausgang unklar"), "\(order), \(pause): \(told)")
+            }
+            clock += 1.1
             approve(order)
-            try await waitUntil("control: the next click sends (\(order))") { sessions.count == 2 }
+            try await waitUntil("control: a later click sends (\(order))") { sessions.count == 2 }
+            XCTAssertEqual(text(), "", "it speaks of an order not sent (\(order))")
+        }
+    }
+
+    /// An unclear single or batch transfer: the notice names the reference and the booking „Status unklar“, whichever
+    /// answer comes first, also after a check. The other kinds have no such booking.
+    func testTheNoticeNamesTheReferenceOfAnUnclearTransfer() async throws {
+        for order in Order.allCases {
+            for startFirst in [true, false] {
+                let what = "\(order), start answered first: \(startFirst)"
+                try await reset()
+                let session = try await run(order)
+                model.cancelSync()
+                if startFirst { try await answer(session, .unknown, cancelToo: false) }
+                session.cancelled.open(.cancellationUnknown(reason: "Ausgang unklar"))
+                try await settle()
+                if !startFirst { try await answer(session, .unknown, cancelToo: false) }
+                let named = order == .transfer || order == .batch
+                for checked in [false, true] {
+                    if checked { model.recheckTransferCancel(); try await settle() }
+                    let text = model.transferCancelNotice?.message ?? ""
+                    XCTAssertTrue(text.contains("Prüfen Sie den Status erneut"), "control (\(what)): \(text)")
+                    XCTAssertEqual(text.contains("Referenz (EndToEnd-ID): GC1"), named, "\(what): \(text)")
+                    XCTAssertEqual(text.contains("„Status unklar“ vorgemerkt"), named, "\(what): \(text)")
+                }
+            }
+        }
+        // executed, and an unclear order before it: not that one's reference
+        clearMessages()
+        try await reset()
+        let session = try await run(.transfer)
+        model.cancelSync()
+        try await answer(session, .finished)
+        XCTAssertEqual(model.transferCancelNotice?.message.contains("Referenz"), false, "\(told)")
+    }
+
+    /// After a lock, or in another vault (demo), the notice names no reference and no button that is gone.
+    func testTheNoticeLeavesTheReferenceWithItsVault() async throws {
+        for (leaves, answered) in [(true, true), (true, false), (false, true)] {
+            let what = "lock: \(leaves), answered before: \(answered)"
+            try await reset()
+            let session = try await run(.transfer)
+            model.cancelSync()
+            if answered {
+                try await answer(session, .unknown)
+                XCTAssertTrue(model.transferCancelNotice?.message.contains("GC1") == true, "control (\(what))")
+            }
+            if leaves { model.releaseVaultState() }
+            if !answered { try await answer(session, .unknown) }
+            try await unlock()  // a new vault object, without a lock too (demo ↔ own)
+            let notice = try XCTUnwrap(model.transferCancelNotice, what)
+            for text in [notice.message, notice.formMessage] {
+                XCTAssertTrue(text.contains("Ausgang unklar"), "\(what): \(text)")
+                XCTAssertFalse(text.contains("GC1") || text.contains("Status erneut"), "\(what): \(text)")
+            }
+            XCTAssertNil(notice.reference, what)
         }
     }
 
@@ -319,7 +389,7 @@ final class OneOrderAtATimeTests: XCTestCase {
         }
     }
 
-    /// A payment link waits for the end of the cancelled order and is not lost.
+    /// A payment link waits for the end of the cancelled order and until its notice was read, and is not lost.
     func testAPaymentLinkWaitsForTheCancelledOrder() async throws {
         let session = try await run(.batch)
         model.cancelSync()
@@ -327,6 +397,9 @@ final class OneOrderAtATimeTests: XCTestCase {
         try await settle()
         XCTAssertTrue(model.pendingPaymentLink != nil && !model.showTransferSheet && model.errorMessage == nil)
         try await answer(session, .finished)
+        XCTAssertTrue(model.pendingPaymentLink != nil && !model.showTransferSheet && model.transferCancelNotice != nil)
+        model.transferCancelNotice = nil
+        try await settle()
         XCTAssertTrue(model.pendingPaymentLink == nil && model.showTransferSheet)
     }
 }

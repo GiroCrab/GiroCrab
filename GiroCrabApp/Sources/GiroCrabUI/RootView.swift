@@ -515,6 +515,7 @@ struct LockView: View {
 struct MainSplitView: View {
     @Environment(AppModel.self) private var model
     @State private var cancelNoticeShown = false
+    @Environment(\.reportRedaction) private var redaction
     @Environment(\.surfaceStyle) private var surfaceStyle
     @AppStorage(EnableBankingKeySync.noticeSuppressedKey) private var enableBankingNoticeSuppressed = false
     @Environment(\.textScale) private var textScale
@@ -1243,7 +1244,7 @@ struct MainSplitView: View {
             }
             Button("Schließen", role: .cancel) { model.transferCancelNotice = nil }
         } message: {
-            Text(model.transferCancelNotice?.message ?? "")
+            Text(model.transferCancelNotice.map { $0.text(reference: $0.reference.map { redaction.masking($0) }) } ?? "")
         }
         // while the sync window is open, its own copy of the alert shows instead
         .modifier(ModelErrorAlert(enabled: model.syncRun == nil))
