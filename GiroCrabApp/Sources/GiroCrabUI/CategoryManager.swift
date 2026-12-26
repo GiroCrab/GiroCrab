@@ -53,6 +53,8 @@ struct CategoryManagerEditor: View {
     @Environment(AppModel.self) private var model
     @State private var selection: Int64?
     @State private var search = ""
+    /// Created in this editor, not by a sync: its name gets the focus.
+    @State private var created: Int64?
     @State private var deleting: GiroCrabCore.Category?
 
     private var isSearching: Bool { !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -70,6 +72,7 @@ struct CategoryManagerEditor: View {
                     selection = new.first
                 }
             }
+            .onChange(of: selection) { _, id in if id != created { created = nil } }
             .confirmationDialog(
                 deleting.map { Text("Kategorie „\($0.name)“ löschen?") } ?? Text(verbatim: ""),
                 isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
@@ -84,8 +87,17 @@ struct CategoryManagerEditor: View {
 
     /// New main category; it gets selected, so its name can be changed right away.
     private func createMainCategory() {
-        model.createCategory(name: String(localized: "Neue Hauptkategorie"), parent: nil,
-                             symbol: SymbolCatalog.defaultCategorySymbol, color: CategoryDetailEditor.defaultColor)
+        createHere {
+            model.createCategory(name: String(localized: "Neue Hauptkategorie"), parent: nil,
+                                 symbol: SymbolCatalog.defaultCategorySymbol, color: CategoryDetailEditor.defaultColor)
+        }
+    }
+
+    /// Runs a creating call (synchronous) and remembers what it added.
+    private func createHere(_ create: () -> Void) {
+        let before = Set(model.categories.map(\.id))
+        create()
+        created = model.categories.first { !before.contains($0.id) }?.id
     }
 
     private var footer: LocalizedStringKey {
@@ -167,7 +179,7 @@ struct CategoryManagerEditor: View {
                 Group {
                     if let id = selected?.id {
                         // the detail stays even when the search hides the category
-                        CategoryDetailEditor(id: id).id(id)
+                        CategoryDetailEditor(id: id, focusesName: id == created, createHere: createHere).id(id)
                     } else {
                         ContentUnavailableView {
                             Label(model.categories.isEmpty ? "Noch keine Kategorien" : "Keine Kategorie ausgewählt", systemImage: "tag")
@@ -279,6 +291,9 @@ struct CategoryDetailEditor: View {
     @Environment(AppModel.self) private var model
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
     let id: Int64
+    var focusesName = false
+    /// Wraps the buttons that create a category, so that the list knows it came from here.
+    var createHere: (() -> Void) -> Void = { $0() }
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var budget = ""
@@ -358,10 +373,12 @@ struct CategoryDetailEditor: View {
                         .disabled(!model.canShiftCategory(id, by: -1))
                     Button("Nach unten", systemImage: "arrow.down") { model.shiftCategory(id, by: 1) }
                         .disabled(!model.canShiftCategory(id, by: 1))
-                    Button("Duplizieren", systemImage: "plus.square.on.square") { model.duplicateCategory(id) }
+                    Button("Duplizieren", systemImage: "plus.square.on.square") { createHere { model.duplicateCategory(id) } }
                     Button("Neue Unterkategorie", systemImage: "plus") {
-                        model.createCategory(name: String(localized: "Neue Unterkategorie"), parent: id,
-                                             symbol: SymbolCatalog.defaultCategorySymbol, color: c.colorHex)
+                        createHere {
+                            model.createCategory(name: String(localized: "Neue Unterkategorie"), parent: id,
+                                                 symbol: SymbolCatalog.defaultCategorySymbol, color: c.colorHex)
+                        }
                     }
                     Button("Kategorie löschen …", systemImage: "trash", role: .destructive) { confirmDelete = true }
                 }
@@ -378,6 +395,7 @@ struct CategoryDetailEditor: View {
             .onAppear {
                 name = c.editName; loadedName = name
                 budget = Self.budgetText(c); loadedBudget = budget
+                if focusesName { DispatchQueue.main.async { focus = .name } }
             }
             // a change from elsewhere (sync, sidebar menu) reaches the fields that were not edited here
             .onChange(of: c.editName) { _, new in
