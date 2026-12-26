@@ -204,17 +204,32 @@ extension AppModel {
 
     // MARK: Einzug
 
+    /// Not during a running collection: it still needs its lines and date.
+    var canOpenCollection: Bool { mandates.contains(where: \.active) && !orderEnding && debitRun == nil }
+
     func openCollection() {
         let active = mandates.filter(\.active)
-        guard !active.isEmpty, !orderEnding else { return }
+        guard canOpenCollection else { return }
         collectionLines = active.map {
             CollectionLine(mandate: $0, included: true,
                            amountText: $0.defaultAmountCents > 0 ? Money.plain($0.defaultAmountCents) : "",
                            purpose: $0.defaultPurpose)
         }
         collectionFiles = []
+        collectionDue = Calendar.current.date(byAdding: .day, value: 5, to: Date()) ?? Date()
         mandateError = nil
         showCollectionSheet = true
+    }
+
+    /// The form comes back with what is left of its collection. Files for a day that has passed meanwhile do not:
+    /// the date picker cannot show it, so the form would say another date than the one that is submitted.
+    func reopenCollection() {
+        if DateText.iso(collectionDue) < DateText.iso(Date()) {
+            collectionDue = Date()
+            collectionFiles = []
+        }
+        showCollectionSheet = true
+        mandatesVersion += 1
     }
 
     /// Builds the files for the included lines.
@@ -224,12 +239,16 @@ extension AppModel {
             l.cents.map { CollectionItem(mandateId: l.mandate.id, amountCents: $0, purpose: l.purpose, lastCollection: l.lastCollection) }
         }
         let due = DateText.iso(dueDate)
+        collectionBuild &+= 1
+        let build = collectionBuild
         Task { @MainActor in
             do {
-                guard let files = try await vaultOffMain({ try $0.buildCollectionFiles(accountId: acc, items: items, collectionDate: due) }) else { return }
+                guard let files = try await vaultOffMain({ try $0.buildCollectionFiles(accountId: acc, items: items, collectionDate: due) }),
+                      build == collectionBuild else { return }
                 collectionFiles = files
                 mandateError = nil
             } catch {
+                guard build == collectionBuild else { return }
                 collectionFiles = []
                 mandateError = describe(error)
             }
