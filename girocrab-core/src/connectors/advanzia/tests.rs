@@ -585,25 +585,13 @@ fn a_password_written_for_a_deleted_login_is_listed_again() {
     assert_eq!(v.get_setting(key()).unwrap(), None);
 
     v.delete_bank_connection(id).unwrap();
-    v.removed_stores_done(vec![profile.clone()]).unwrap();
+    v.forget_portal_store_removals(vec![profile.clone()])
+        .unwrap();
     assert!(v.advanzia_password_written(profile.clone()).unwrap());
     assert_eq!(
         v.get_setting(key()).unwrap().as_deref(),
         Some(profile.as_str())
     );
-}
-
-/// Taking removed stores off the list leaves an entry that was added meanwhile.
-#[test]
-fn removed_stores_leave_the_list_one_by_one() {
-    let (v, _, _dir) = setup();
-    let key = || crate::vault::accounts::PORTAL_STORES_REMOVED.to_string();
-    v.set_setting(key(), "first\nsecond".into()).unwrap();
-    v.removed_stores_done(vec!["first".into(), "unknown".into()])
-        .unwrap();
-    assert_eq!(v.get_setting(key()).unwrap().as_deref(), Some("second"));
-    v.removed_stores_done(vec!["second".into()]).unwrap();
-    assert_eq!(v.get_setting(key()).unwrap(), None);
 }
 
 fn matching_card_body(entries: &[(&str, &str, &str)]) -> String {

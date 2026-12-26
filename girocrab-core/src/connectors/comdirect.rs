@@ -11,6 +11,8 @@
 //!     GET  /api/banking/v1/accounts/{accountId}/transactions
 //!     GET  /api/brokerage/clients/user/v3/depots (+ positions)
 
+use std::collections::{HashMap, HashSet};
+
 use async_trait::async_trait;
 use base64::Engine;
 use serde_json::{Value, json};
@@ -37,6 +39,12 @@ pub struct ComdirectConnector {
     challenge_id: String,
     challenge_link: Option<String>,
     challenge: Option<Challenge>,
+    /// Keys of stored PostBox documents of this login: no repeated download
+    /// when one failed download keeps the time window open.
+    postbox_known: HashSet<String>,
+    /// Stored PDF bytes of those without an account yet, for identifying their
+    /// account without downloading them again.
+    postbox_bytes: HashMap<String, Vec<u8>>,
 }
 
 impl ComdirectConnector {
@@ -49,7 +57,27 @@ impl ComdirectConnector {
             challenge_id: String::new(),
             challenge_link: None,
             challenge: None,
+            postbox_known: HashSet::new(),
+            postbox_bytes: HashMap::new(),
         }
+    }
+
+    pub(crate) fn with_postbox_known(
+        mut self,
+        known: HashSet<String>,
+        bytes: HashMap<String, Vec<u8>>,
+    ) -> Self {
+        self.postbox_known = known;
+        self.postbox_bytes = bytes;
+        self
+    }
+
+    pub(crate) fn knows_postbox(&self, source_url: &str) -> bool {
+        self.postbox_known.contains(source_url)
+    }
+
+    pub(crate) fn postbox_bytes(&self, source_url: &str) -> Option<&[u8]> {
+        self.postbox_bytes.get(source_url).map(Vec::as_slice)
     }
 
     fn client(&mut self) -> CoreResult<reqwest::Client> {
@@ -999,9 +1027,17 @@ pub(crate) fn parse_security_transactions(
                 "SELL" => SecurityDirection::Sell,
                 _ => SecurityDirection::Other,
             };
-            let booking_date = s(&t["bookingDate"]["date"]);
-            let settlement = s(&t["settlementDate"]["dateTime"]);
-            let settlement_date = settlement.get(..10).unwrap_or_default().to_string();
+            // an object by the API's description, a plain day in the other lists of the bank
+            let day = |v: &Value| {
+                let text = [v, &v["date"], &v["dateTime"]]
+                    .iter()
+                    .find_map(|v| v.as_str());
+                text.and_then(|d| d.get(..10))
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let booking_date = day(&t["bookingDate"]);
+            let settlement_date = day(&t["settlementDate"]);
             let isin = s(&ins["isin"]);
             let price_cents = amount(&t["executionPrice"]).unwrap_or(0);
             let external_id = match s(&t["transactionId"]) {
@@ -1125,7 +1161,7 @@ mod tests {
              "transactionDirection": "IN", "transactionType": "BUY",
              "fxRate": {"bid": {"value": "1,1752 USD (1 EUR)"}}},
             {"transactionId": "T2", "bookingStatus": "BOOKED",
-             "bookingDate": {"date": "2026-11-06"},
+             "bookingDate": "2026-11-06",
              "quantity": {"value": "10"}, "instrument": {"isin": "DE0001"},
              "transactionValue": {"value": "50.00", "unit": "EUR"},
              "transactionType": "TRANSFER_IN"},
@@ -1154,6 +1190,7 @@ mod tests {
         assert_eq!(t.fx_rate, Some(1.1752));
         assert_eq!(r[1].transaction.direction, SecurityDirection::Other);
         assert_eq!(r[1].transaction.booking_text, "TRANSFER_IN");
+        assert_eq!(r[1].transaction.booking_date, "2026-11-06", "a plain day");
     }
 
     #[test]

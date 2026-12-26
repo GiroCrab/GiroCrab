@@ -920,7 +920,7 @@ impl PostboxSource for ConsorsbankArchive {
         }
     }
 
-    async fn download(&mut self, entry: &Value) -> Option<RemoteDocument> {
+    async fn download(&mut self, _ctx: &ConnectContext, entry: &Value) -> Option<RemoteDocument> {
         for attempt in 0..3u64 {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_secs(attempt)).await;

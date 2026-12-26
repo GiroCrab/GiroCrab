@@ -365,3 +365,57 @@ pub(super) fn plan(conn: &Connection) -> CoreResult<HashMap<i64, Match>> {
     }
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vault::Vault;
+
+    fn identity(id: i64, current: &str, live: bool, login_ms: i64, origins: &[&str]) -> Identity {
+        Identity {
+            id,
+            key: "fints:12345678".into(),
+            scope: "fints:12345678".into(),
+            current: current.into(),
+            has_login: true,
+            login_ms,
+            live,
+            origins: origins.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    /// Another device knows two rows as one access, but here they still have different user
+    /// names: the PIN, key file and TAN medium of the one must not reach the other.
+    #[test]
+    fn another_users_secrets_do_not_reach_the_kept_login() {
+        let p = crate::test_support::thread_temp_path("fold-other-user.db");
+        let v = Vault::open(p.to_string_lossy().to_string(), vec![7u8; 32]).unwrap();
+        v.db()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO bank_connections(id, connector, display_name, login_name) VALUES
+               (1, 'fints:12345678', 'Bank', 'max'), (2, 'fints:12345678', 'Bank', 'erika');",
+            )
+            .unwrap();
+        v.set_connection_pin(2, Some("erikas-pin".into())).unwrap();
+        for (key, value) in [
+            ("fints.rah10.private.2", "erikas-key"),
+            ("fints.tan_medium.2", "Erikas Telefon"),
+        ] {
+            v.set_setting(key.into(), value.into()).unwrap();
+        }
+        let local = vec![
+            identity(1, "max", true, 10, &["a"]),
+            identity(2, "erika", true, 0, &["b"]),
+        ];
+        let peer = vec![identity(99, "max", true, 0, &["a", "b"])];
+        assert!(fold_shared_origins(&v.db().unwrap(), &local, &peer).unwrap());
+        for part in ["pin.conn", "fints.rah10.private", "fints.tan_medium"] {
+            for id in [1, 2] {
+                let key = format!("{part}.{id}");
+                assert_eq!(v.get_setting(key.clone()).unwrap(), None, "{key}");
+            }
+        }
+        let _ = std::fs::remove_file(p);
+    }
+}

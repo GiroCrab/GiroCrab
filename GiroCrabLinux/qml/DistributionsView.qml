@@ -16,6 +16,8 @@ ColumnLayout {
     property var assets: []
     /// Their activities (for "Zuletzt …" and the depots without a payment).
     property var transactions: []
+    /// Depots whose activities are not read (still loading, or failed): unknown, not without a payment.
+    property var unreadIds: []
     property bool wide: true
     /// Loads only while shown (a hidden depot tab asks the core nothing).
     property bool active: true
@@ -505,8 +507,13 @@ ColumnLayout {
         if (depots.length < 2) return []
         const paying = {}
         for (const t of transactions) if (t.direction === "Dividend") paying[t.account_id] = true
-        return depots.filter(d => !paying[d.id]).map(d => d.name)
+        return depots.filter(d => !paying[d.id] && unreadIds.indexOf(d.id) < 0).map(d => d.name)
     }
+    readonly property var unread: depots.filter(d => unreadIds.indexOf(d.id) >= 0).map(d => d.name)
+    Text { visible: dv.loaded && dv.unread.length > 0; Layout.fillWidth: true; wrapMode: Text.WordWrap
+           text: qsTr("Zahlungen in den Listen unvollständig, Umsätze nicht geladen:") + " " + dv.unread.join(", ")
+           font.pixelSize: Theme.caption; color: Theme.secondary
+           Sensitive {} }
     Text { visible: dv.loaded && dv.silent.length > 0; Layout.fillWidth: true; wrapMode: Text.WordWrap
            text: qsTr("Keine Ausschüttungen gespeichert:") + " " + dv.silent.join(", ")
            font.pixelSize: Theme.caption; color: Theme.secondary

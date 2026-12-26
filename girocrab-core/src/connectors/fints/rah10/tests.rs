@@ -245,3 +245,22 @@ fn segment_ranges_follow_parser_binary_rule() {
     assert_eq!(ranges.len(), syntax::parse(data).unwrap().len());
     assert_eq!(&data[ranges[0].0..ranges[0].1], b"A:1:1+x@3@'");
 }
+
+#[test]
+fn hkidn_uses_the_entered_customer_id_when_the_key_file_has_none() {
+    use crate::connectors::fints::{FinTsConnector, customer_id_key, tests::test_ctx};
+
+    let own = PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
+    let remote = PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
+    let mut rah = peer(own, &remote, "user", "bank");
+    rah.identity.customer_id.clear();
+    let mut client = FinTsConnector::new("12345678");
+    client.rah = Some(rah);
+    let mut ctx = test_ctx();
+    ctx.settings.insert(
+        customer_id_key(ctx.connection_id),
+        crate::secret::SecretString::new("KUNDE42".to_string()),
+    );
+    let sent = String::from_utf8(client.hkidn(&ctx, 3)).unwrap();
+    assert!(sent.contains("+KUNDE42+"), "{sent}");
+}

@@ -326,21 +326,6 @@ impl Vault {
 
 #[uniffi::export]
 impl Vault {
-    /// The app removed these browser data stores of deleted logins: takes them off the
-    /// list in one step, so an entry another deletion adds meanwhile stays.
-    pub fn removed_stores_done(&self, stores: Vec<String>) -> Result<(), CoreError> {
-        let db = self.db()?;
-        let key = super::accounts::PORTAL_STORES_REMOVED;
-        let Some(listed) = Self::setting_inner(&db, key)? else {
-            return Ok(());
-        };
-        let left: Vec<&str> = listed
-            .lines()
-            .filter(|l| !l.is_empty() && !stores.iter().any(|s| s == l))
-            .collect();
-        Self::set_setting_inner(&db, key, &left.join("\n"))
-    }
-
     pub fn list_settings(&self) -> Result<Vec<SettingEntry>, CoreError> {
         let db = self.db()?;
         let mut out = vec![];

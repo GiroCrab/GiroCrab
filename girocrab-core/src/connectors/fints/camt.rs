@@ -208,6 +208,59 @@ fn card_timestamp_date(text: &str) -> Option<String> {
     None
 }
 
+/// Marks of one entry (`Ntry`) as sent, for the debug log.
+#[derive(Default)]
+pub(super) struct EntryMarks {
+    pub status: Option<String>,
+    pub indicator: Option<String>,
+    pub reversal: Option<String>,
+    pub reference: Option<String>,
+    /// The entry has `NtryDtls`.
+    pub details: bool,
+}
+
+/// The marks of every entry, read from the entry itself, not from its `NtryDtls`.
+pub(super) fn entry_marks(xml: &str) -> Vec<EntryMarks> {
+    if xml.len() > MAX_CAMT_BYTES {
+        return Vec::new();
+    }
+    let mut out: Vec<EntryMarks> = Vec::new();
+    let mut in_entry = false;
+    let (mut parent, mut element) = (String::new(), String::new());
+    for tok in tokenize(xml) {
+        match tok {
+            Tok::Start(name, _) => {
+                if name == "Ntry" {
+                    out.push(EntryMarks::default());
+                    in_entry = true;
+                } else if name == "NtryDtls" && in_entry {
+                    if let Some(e) = out.last_mut() {
+                        e.details = true;
+                    }
+                    in_entry = false;
+                }
+                parent = std::mem::replace(&mut element, name);
+            }
+            Tok::End(name) => {
+                in_entry &= name != "Ntry";
+                element.clear();
+            }
+            Tok::Text(text) if in_entry => {
+                let Some(e) = out.last_mut() else { continue };
+                match (parent.as_str(), element.as_str()) {
+                    (_, "Sts") | ("Sts", "Cd") => e.status = Some(text),
+                    (_, "CdtDbtInd") => e.indicator = Some(text),
+                    (_, "RvslInd") => e.reversal = Some(text),
+                    (_, "AcctSvcrRef") => e.reference = Some(text),
+                    _ => {}
+                }
+            }
+            Tok::Text(_) => {}
+        }
+    }
+    out
+}
+
 /// Parses one camt.052 document into booked transactions for `account_ref`;
 /// not yet booked entries go to [`CamtReport::pending`].
 pub fn parse(xml: &str, account_ref: &str) -> (Vec<RemoteTransaction>, CamtReport) {

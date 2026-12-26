@@ -142,7 +142,7 @@ pub(crate) fn list_profile_for_removal(db: &Connection, id: i64) -> CoreResult<(
     if profile.is_empty() {
         return Ok(());
     }
-    Vault::list_removed_store(db, &profile)
+    Vault::add_portal_store_removal(db, &profile)
 }
 
 /// Whether a live login keeps its browser data and password under `profile`.
@@ -356,7 +356,7 @@ impl Vault {
         if profile_in_use(&db, &profile_id)? {
             return Ok(false);
         }
-        Vault::list_removed_store(&db, &profile_id)?;
+        Vault::add_portal_store_removal(&db, &profile_id)?;
         Ok(true)
     }
 

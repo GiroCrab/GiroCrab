@@ -107,6 +107,9 @@ pub enum ConnectorKind {
     /// BW-Bank credit cards via "Kartenservice online", the card portal's JSON API
     /// (card number + PIN, unofficial; #2084).
     BwBankCard,
+    /// LBS Süd (Landesbausparkasse): building-savings contracts and loans via the web pages of
+    /// its "Online-Vertragsauskunft" (online ID + PIN, unofficial).
+    LbsSued,
     /// Bitpanda depot and fiat wallets via the official Bitpanda Public API (read-only API key).
     Bitpanda,
     /// Ethereum addresses, watch-only: ETH balance via a node's JSON-RPC
@@ -160,6 +163,7 @@ impl ConnectorKind {
             ConnectorKind::AirPlus => "airplus",
             ConnectorKind::AyvensBank => "ayvens",
             ConnectorKind::BwBankCard => "bwbank",
+            ConnectorKind::LbsSued => "lbssued",
             ConnectorKind::Bitpanda => "bitpanda",
             ConnectorKind::Ethereum => "ethereum",
         }
@@ -239,6 +243,7 @@ impl ConnectorKind {
             ConnectorKind::AirPlus,
             ConnectorKind::AyvensBank,
             ConnectorKind::BwBankCard,
+            ConnectorKind::LbsSued,
             ConnectorKind::Bitpanda,
             ConnectorKind::Ethereum,
         ]
@@ -444,6 +449,11 @@ pub struct SecurityTransaction {
     pub booking_text: String,
     /// The matching cash booking on a settlement account, when found.
     pub cash_transaction_id: Option<i64>,
+    /// The bank named only what was paid out: `value_cents` is the net amount, gross and
+    /// withheld tax are unknown.
+    #[uniffi(default = false)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub net_only: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -946,6 +956,15 @@ pub enum BookingDirection {
     Expense,
 }
 
+/// Keyset position in the `booking_date DESC, id DESC` order of `BookingPage` (#1431, 3.3).
+/// Passed back as `BookingFilter::cursor` to read the next page without an `OFFSET` scan.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BookingCursor {
+    pub booking_date: String,
+    pub id: i64,
+}
+
 #[derive(Debug, Clone, Default, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BookingFilter {
@@ -1004,6 +1023,11 @@ pub struct BookingFilter {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub exclude_archived_accounts: bool,
+    /// Keyset position of the last row of the previous page (`BookingPage::next_cursor`).
+    /// Mutually exclusive with `offset > 0`; `offset` must be 0 when a cursor is set.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub cursor: Option<BookingCursor>,
 }
 
 /// Serde default of [`Account::include_in_total`].
@@ -1040,6 +1064,11 @@ pub struct BookingPage {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub day_balances: Vec<DailyBalance>,
+    /// Position of the last row of this page, for `BookingFilter::cursor` to read the next
+    /// one; `None` when no further rows follow (#1431, 3.3).
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub next_cursor: Option<BookingCursor>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -1093,8 +1122,8 @@ pub enum MatchKind {
     Expression,
     /// Transfers between own accounts (#3510): an own IBAN, or the counter booking on another
     /// own account plus a second piece of evidence. `pattern` holds the transfer words, as
-    /// for `Keyword`. Cannot be saved yet: the starter rule brings the schema step that keeps
-    /// older builds, which would read it as `Keyword`, from merging it.
+    /// for `Keyword`. Builds before schema 81 would read it as `Keyword`; that step keeps them from
+    /// merging it.
     CounterBooking,
 }
 
@@ -1234,6 +1263,38 @@ pub struct DepotValuePoint {
     #[uniffi(default = false)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub coverage_changed: bool,
+}
+
+/// One day of the overall wealth history (`Vault::wealth_history`, #3728), EUR only. Every class
+/// comes from its own history (bookings, depot values, Sachwert valuations); a class has 0 before
+/// its first value and after its last day (archived accounts, #2781).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct WealthHistoryPoint {
+    pub date: String,
+    pub cash_cents: i64,
+    pub securities_cents: i64,
+    pub tangibles_cents: i64,
+    /// The positive balances of the card and loan accounts (>= 0): an asset, also without debts.
+    pub card_credit_cents: i64,
+    /// The negative balances of the card and loan accounts (<= 0).
+    pub liabilities_cents: i64,
+    /// cash + securities + tangibles + card credit.
+    pub gross_cents: i64,
+    /// gross + liabilities.
+    pub net_cents: i64,
+    /// Coverage of `securities_cents` as in [`DepotValuePoint`]; 0 of 0 without depot values.
+    pub covered_depots: u32,
+    pub total_depots: u32,
+    pub coverage_changed: bool,
+}
+
+/// The wealth history of one currency other than EUR (`Vault::wealth_history_other_currencies`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CurrencyWealthHistory {
+    pub currency: String,
+    pub points: Vec<WealthHistoryPoint>,
 }
 
 /// An amount in one currency: what a category holds in currencies other than EUR (#1049).

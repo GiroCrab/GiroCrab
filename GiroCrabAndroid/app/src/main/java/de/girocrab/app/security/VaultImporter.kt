@@ -49,6 +49,13 @@ class VaultImporter(
     private val subtitle: String = "Bestätige deine Identität, damit der Geräteschlüssel geschützt wird",
     /** Native restore and file work must not run on the prompt's callback thread (Main). */
     private val io: Executor = Executors.newSingleThreadExecutor(),
+    /**
+     * Called on [io] after a successful restore, before the wrapped key is published. Used to
+     * rotate the offline-account draft identity so a process death right after the commit cannot
+     * leave a replacement vault sharing the previous vault's draft scope. A failure aborts the
+     * import cleanly through [restore]'s rollback.
+     */
+    private val onBeforeCommit: () -> Unit = {},
 ) {
     /** One import at a time: two overlapping runs would fight over the same vault file. */
     private var running = false
@@ -220,8 +227,12 @@ class VaultImporter(
                 )
             }
 
-            // Published only after the data is in place — see the class comment.
-            keyStore.storeWrapped(key, authenticated)
+            // Rotate the draft identity BEFORE publishing the wrapped key: if the process dies
+            // after storeWrapped but before the caller adopts the handle, the replacement vault
+            // must never derive the previous vault's draft scope. A rotation failure aborts the
+            // whole import here (rollback below closes the handle and clears the wrapped key)
+            // instead of escaping into the main-thread callback with an unadopted vault.
+            commitReplacementVault(onBeforeCommit) { keyStore.storeWrapped(key, authenticated) }
             vault = null // ownership moves to the caller
             previous?.delete()
             ImportResult.Imported(opened)
@@ -254,4 +265,14 @@ class VaultImporter(
 
     /** Marks a failure that is already phrased for the lock screen. */
     private class ImportFailed(override val message: String) : Exception(message)
+}
+
+/**
+ * Commits a replacement vault: [beforeCommit] (draft identity rotation) must succeed before the
+ * wrapped key is published. A failure leaves nothing committed and propagates into the importer's
+ * rollback, which reports a clean `ImportResult.Failed` instead of crashing the callback.
+ */
+internal fun commitReplacementVault(beforeCommit: () -> Unit, storeWrapped: () -> Unit) {
+    beforeCommit()
+    storeWrapped()
 }

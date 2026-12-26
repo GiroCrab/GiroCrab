@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 
+use crate::app_log::{AppLog, AppLogSeverity};
 use crate::error::CoreError;
 use crate::vault::{SCHEMA_VERSION, Vault};
 
@@ -29,6 +30,19 @@ fn bookings(v: &Vault) -> i64 {
         .unwrap()
         .query_row("SELECT count(*) FROM transactions", [], |r| r.get(0))
         .unwrap()
+}
+
+/// `hex::encode` returns a plain `String`: of the vault key it would stay readable in
+/// freed memory. Code that writes the key into SQL uses `secret::raw_key_sql`.
+#[test]
+fn the_vault_key_is_never_hex_encoded_into_a_plain_string() {
+    for (file, source) in [
+        ("vault.rs", include_str!("../../vault.rs")),
+        ("merge.rs", include_str!("../merge.rs")),
+        ("backup.rs", include_str!("../backup.rs")),
+    ] {
+        assert!(!source.contains("hex::encode"), "{file}");
+    }
 }
 
 #[test]
@@ -210,6 +224,34 @@ fn pre_fints_reg_backup_is_made_once_and_never_overwritten() {
     drop(v);
     let copy = Vault::open(bak, key).unwrap();
     assert_eq!(bookings(&copy), before, "backup was not overwritten");
+}
+
+/// The vault opens anyway, so the log is the only trace of the missing copy.
+#[test]
+fn a_failed_safety_copy_is_in_the_app_log_beside_the_vault() {
+    let dir = crate::test_support::TempDir::new("prefints-log");
+    let elsewhere = crate::test_support::TempDir::new("prefints-other");
+    let log = AppLog::open(path(dir.path()));
+    let other = AppLog::open(path(elsewhere.path()));
+    let p = dir.join("v.db");
+    let v = Vault::open(path(&p), vec![5u8; 32]).unwrap();
+    v.seed_demo_data().unwrap();
+    forget_marker(&v);
+    drop(v);
+    // a directory in the way of the temporary file
+    let tmp = format!("{}.tmp", Vault::pre_fints_reg_backup_path(&path(&p)));
+    std::fs::create_dir(&tmp).unwrap();
+
+    let v = Vault::open(path(&p), vec![5u8; 32]).unwrap();
+    assert!(bookings(&v) > 0);
+    let entries = log.entries();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].severity, AppLogSeverity::Warning);
+    assert_eq!(
+        entries[0].message,
+        "Sicherheitskopie des Tresors nicht angelegt (Datenbankfehler)"
+    );
+    assert!(other.entries().is_empty());
 }
 
 #[test]
@@ -705,10 +747,10 @@ fn restore_drops_a_login_setting_with_an_unusual_number() {
     assert_eq!(get(format!("pin.conn.0{there}")), None);
 }
 
-/// Two logins the device cannot tell apart: the settings stay with the login
-/// that kept its number, as before, and do not move to the other one.
+/// Two logins the device cannot tell apart: the settings survive the restore, which
+/// then folds the two into one, and end up with the login that is left.
 #[test]
-fn restore_keeps_settings_of_look_alike_logins_at_their_number() {
+fn restore_keeps_settings_of_look_alike_logins_with_the_one_left() {
     let (src, _) = filled(1);
     let first = add_login(&src, "37050198", "max");
     let second = add_login(&src, "37050198", "max");
@@ -724,8 +766,8 @@ fn restore_keeps_settings_of_look_alike_logins_at_their_number() {
 
     let get = |k: String| dst.get_setting(k).unwrap();
     assert_eq!(
-        get(format!("fints.tan_medium.{second}")).as_deref(),
+        get(format!("fints.tan_medium.{first}")).as_deref(),
         Some("medium-second")
     );
-    assert_eq!(get(format!("fints.tan_medium.{first}")), None);
+    assert_eq!(get(format!("fints.tan_medium.{second}")), None);
 }

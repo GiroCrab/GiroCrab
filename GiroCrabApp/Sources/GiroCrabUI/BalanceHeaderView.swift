@@ -128,9 +128,8 @@ struct StreamHeaderCard: View {
     @AppStorage(ViewLayout.headerAccountIdentifierKey) private var showAccountIdentifier = true
     @AppStorage(ViewLayout.headerAccountHolderKey) private var showAccountHolder = true
     @AppStorage(ViewLayout.headerAccountNoteKey) private var showAccountNote = true
-    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var visaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
-    @AppStorage(ViewLayout.advanziaUsedCreditKey) private var advanziaUsedCredit = ""
-    var showVisaUsedCredit: Bool { _ = advanziaUsedCredit; return visaUsedCredit }
+    @AppStorage(ViewLayout.usedCreditAccountsKey) private var usedCreditAccounts = ""
+    var usedCreditIDs: Set<Int64> { UsedCreditDisplay.ids(usedCreditAccounts) }
     #if os(macOS)
     @AppStorage(ViewLayout.headerCardAvailabilityKey) private var showCardAvailability = true
     @AppStorage(ViewLayout.headerCardAvailabilityPlacementKey) private var cardPlacement = CardAvailabilityPlacement.trailing
@@ -243,7 +242,7 @@ struct StreamHeaderCard: View {
         switch model.shownSelection {
         case .allAccounts, .none:
             let counted = String(localized: "„Verfügbar“ zählt Giro-, Tagesgeld-, Karten-, Zahlungsdienst- und Bargeldkonten sowie eingerechnete Bestellkonten – ohne Festgeld, Bausparen, Depots und Kredite.")
-            guard model.displayHeaderOverallTotal(showUsedCredit: showVisaUsedCredit) != nil else { return counted }
+            guard model.displayHeaderOverallTotal(showUsedCredit: usedCreditIDs) != nil else { return counted }
             return counted + " " + String(localized: "Die Summe aller Konten steht darunter.")
         default: return ""
         }
@@ -335,7 +334,7 @@ struct StreamHeaderCard: View {
             CategorySumChart(sums: model.categoryHistory, style: chartStyle)
                 .frame(height: headerChartHeight)
         } else {
-            BalanceChart(points: model.displayHistory(showUsedCredit: showVisaUsedCredit), currency: model.historyCurrency, usesLargerAxisLabels: usesLargerBalanceAxes,
+            BalanceChart(points: model.displayHistory(showUsedCredit: usedCreditIDs), currency: model.historyCurrency, usesLargerAxisLabels: usesLargerBalanceAxes,
                          preferredChartHeight: headerChartHeight) { model.jumpToDay($0) }
         }
     }
@@ -495,14 +494,13 @@ struct StreamHeaderCard: View {
         .capturablePopover(isPresented: $model.showCustomPeriod, arrowEdge: .bottom) {
             CustomPeriodForm()
         }
-        #if os(macOS)
         // anchored on the tag button, so its arrow points there and not at the row's middle
+        // (iPhone: a sheet)
         .capturablePopover(isPresented: $model.showTagFilter,
                            attachmentAnchor: tagButtonFrame.isEmpty ? .rect(.bounds) : .rect(.rect(tagButtonFrame)),
                            arrowEdge: .bottom) {
             TagFilterPopover()
         }
-        #endif
     }
 
     #if os(macOS)
@@ -555,7 +553,8 @@ struct StreamHeaderCard: View {
                 ForEach(model.accountFilterCandidates, id: \.id) { categoryAccountToggle($0) }
             }
         } label: {
-            Label(model.categoryAccountFilterTitle,
+            // with exactly one account chosen the title is its name
+            Label(model.categoryAccountIDs.count == 1 ? redaction.masking(model.categoryAccountFilterTitle) : model.categoryAccountFilterTitle,
                   systemImage: model.categoryAccountIDs.isEmpty ? "building.columns" : "building.columns.fill")
                 .lineLimit(1).fixedSize(horizontal: true, vertical: false)
         }
@@ -571,7 +570,7 @@ struct StreamHeaderCard: View {
             get: { model.categoryAccountIDs.contains(a.id) },
             set: { _ in model.toggleCategoryAccount(a.id) }
         )) {
-            Text(verbatim: a.bankName.isEmpty || a.name.localizedCaseInsensitiveContains(a.bankName) ? a.name : "\(a.name) · \(a.bankName)")
+            Text(verbatim: redaction.masking(a.bankName.isEmpty || a.name.localizedCaseInsensitiveContains(a.bankName) ? a.name : "\(a.name) · \(a.bankName)"))
         }
     }
 
@@ -751,12 +750,10 @@ struct StreamHeaderCard: View {
         case .period: periodMenu
         case .filters: bookingFilterMenu
         case .tags:
-            #if os(macOS)
             if model.showsTagFilter {
                 TagFilterButton { tagButtonFrame = $0 }
                     .filterPill(active: model.tagFilter.isActive)
             }
-            #endif
         case .accounts:
             if model.showsAccountFilter && model.accountFilterCandidates.count > 1 { categoryAccountMenu }
         case .amount: amountFilterPill

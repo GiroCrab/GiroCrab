@@ -75,7 +75,10 @@
 //! COPIES=600 STEP_DAYS=7 PAYPAL=3000 (2026-11-16): category selection, period "all"
 //! ~360 ms (selection_flow 175 ms of it); local_api page 6.5 ms (did not finish in
 //! 10 minutes before the `tx_amount_date` index).
-//! Rules that add tags (#580, 2026-11-17, 41,469 bookings): apply_rules(fetch) 127 ms with one
+//! A fetch with ten new bookings (#2957, 2026-12-25, STEP_DAYS=7; COPIES=30 / 160 → 10,726 /
+//!   55,706 bookings): 26 / 84 ms, was 54 / 236 while its rules ran over the whole vault. Only
+//!   the rules that pair transfers still do.
+//! Rules that add tags (#580, 2026-11-17, 41,469 bookings): apply_rules(open) 127 ms with one
 //! tag rule (124 without; only bookings whose tags nobody touched), apply_rules(all) 230 ms;
 //! rule_tag_counts (rule list, four tag rules, a third of the bookings tagged) 34 ms (off main).
 //! Known recipients (#978, 44,474 bookings, 2026-11-19): suggest_recipients 259 ms per keystroke
@@ -83,8 +86,8 @@
 //!   `tx_recipients`, 4,207 bookings with an IBAN; the write itself not timed), 0.0 ms while the
 //!   data is unchanged; 10.7 ms after a write when every outgoing booking (36,060) carries an IBAN.
 use girocrab_core::models::{
-    BookingDirection, BookingFilter, BookingScope, CategoryRole, MatchKind, Rule, RuleField,
-    TransactionSplitInput,
+    BookingDirection, BookingFilter, BookingScope, CategoryRole, ConnectorKind, MatchKind, Rule,
+    RuleField, TransactionSplitInput,
 };
 use girocrab_core::vault::Vault;
 
@@ -510,11 +513,9 @@ fn main() {
             vault.tag_account_counts(tags[0].id)
         });
         time("list_tags", || vault.list_tags());
-        // Rules that add tags (#580): a fetch runs them over the bookings whose tags
-        // nobody touched, "Regeln anwenden" over all.
-        time("apply_rules(fetch), no tag rule", || {
-            vault.apply_rules(true)
-        });
+        // Rules that add tags (#580): over the bookings whose tags nobody touched, and over all
+        // ("Regeln anwenden"). A fetch only runs them over its own (`store_fetch`).
+        time("apply_rules(open), no tag rule", || vault.apply_rules(true));
         vault
             .save_rule(Rule {
                 id: 0,
@@ -533,7 +534,7 @@ fn main() {
                 tag_ids: vec![tags[0].id],
             })
             .unwrap();
-        time("apply_rules(fetch), one tag rule", || {
+        time("apply_rules(open), one tag rule", || {
             vault.apply_rules(true)
         });
         time("apply_rules(all), one tag rule", || {
@@ -614,6 +615,7 @@ fn main() {
     category_selection(&vault, &cats);
     // Last: it writes (a document, a recurring series).
     small_results(&vault, &all.transactions);
+    store_fetch(vault);
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -735,6 +737,27 @@ fn small_results(vault: &Vault, all: &[girocrab_core::models::Booking]) {
                 vec![],
             )
             .unwrap()
+    });
+}
+
+/// What a fetch costs beyond the network (#2957): a statement import stores its bookings the
+/// same way. Ten new ones per run.
+fn store_fetch(vault: std::sync::Arc<Vault>) {
+    let card = vault
+        .add_bank_connection(ConnectorKind::AmericanExpress, String::new(), String::new())
+        .unwrap();
+    let mut day = 0;
+    time("store a fetch with 10 new bookings", || {
+        day += 1;
+        let mut csv = "Datum;Beschreibung;Betrag\n".to_string();
+        for i in 1..=10 {
+            csv += &format!("{day:02}.03.2026;Musterladen {i};{day},{i:02}\n");
+        }
+        let summary = vault
+            .clone()
+            .import_statement(card, "a.csv".into(), csv.into_bytes(), String::new())
+            .unwrap();
+        assert_eq!(summary.transactions_imported, 10);
     });
 }
 

@@ -38,6 +38,7 @@ import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
 import uniffi.girocrab_core.BankConnection as CoreBankConnection
 import uniffi.girocrab_core.ConnectionStatus as CoreConnectionStatus
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.BookingCursor as CoreCursor
 import uniffi.girocrab_core.BookingFilter as CoreFilter
 import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
 import uniffi.girocrab_core.ConnectorKind as CoreConnector
@@ -510,9 +511,20 @@ interface OwnVault : AutoCloseable {
     /**
      * Creates a local account — needed to prove an import really brought data along (#1428, 2.6)
      * and the entry point for manual accounts later. [kind] is one of `CHECKING`, `SAVINGS`,
-     * `CREDIT_CARD`, `PAYMENT_SERVICE`, `BROKERAGE`, `CASH`, `LOAN`.
+     * `TIME_DEPOSIT`, `CREDIT_CARD`, `PAYMENT_SERVICE`, `CASH`.
      */
     fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long
+
+    /**
+     * Creates an offline loan (`Vault::create_offline_loan`); both amounts are positive magnitudes
+     * (`originalCents > 0`, `remainingCents >= 0`).
+     */
+    fun createOfflineLoan(
+        name: String,
+        currency: String,
+        originalCents: Long,
+        remainingCents: Long,
+    ): Long = throw UnsupportedOperationException("createOfflineLoan läuft hier nicht über den Kern")
 
     /** Stammdatenbearbeitung (4.2): die Setter des Kerns, nur im eigenen Tresor. */
     fun renameAccount(accountId: Long, name: String): Unit =
@@ -1204,6 +1216,17 @@ class NativeVaultOpener {
                 ?: throw IllegalStateException("createOfflineAccount did not return an id")
         }
 
+        override fun createOfflineLoan(
+            name: String,
+            currency: String,
+            originalCents: Long,
+            remainingCents: Long,
+        ): Long {
+            val raw = callWith("createOfflineLoan", name, currency, originalCents, remainingCents)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("createOfflineLoan did not return an id")
+        }
+
         override fun renameAccount(accountId: Long, name: String) {
             callWith("renameAccount", accountId, name)
         }
@@ -1269,14 +1292,22 @@ class NativeVaultOpener {
             val accounts = callNoArgs("listAccounts") as? List<CoreAccount>
                 ?: throw IllegalStateException("listAccounts did not return a list")
             // Every page, not just the first: the analytics screen sums whatever arrived, so a
-            // truncated page made its totals too small without saying so (#1429, 3.3).
-            val coverage = BookingsPaging.readAll<CoreBooking> { offset, limit ->
+            // truncated page made its totals too small without saying so (#1429, 3.3). Keyset
+            // cursors keep each query bounded and remove the old page cap.
+            val coverage = BookingsPaging.readAll<CoreBooking> { cursor ->
                 val page = callWith(
                     "listTransactions",
-                    VaultSnapshotMapper.firstPageFilter(offset, limit.toUInt()),
+                    VaultSnapshotMapper.pageFilter(
+                        cursor?.let { CoreCursor(it.bookingDate, it.id) },
+                        BookingsPaging.PAGE_SIZE.toUInt(),
+                    ),
                 ) as? CorePage
                     ?: throw IllegalStateException("listTransactions did not return a page")
-                BookingsPaging.Page(page.transactions, page.totalCount.toInt())
+                BookingsPaging.Page(
+                    page.transactions,
+                    page.totalCount.toInt(),
+                    page.nextCursor?.let { BookingsPaging.Cursor(it.bookingDate, it.id) },
+                )
             }
             // The core wants both bounds explicitly; `null` means "no limit", not "today".
             val noDate: String? = null
@@ -2100,6 +2131,8 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            // before bank contact: the current banking policy (the demo bank contacts nobody)
+            if (!demo) BankingPolicy.refresh()
             // The request is a generated record, so it is built typed instead of assembled by
             // reflection: a wrong order of `i64`/`Option` arguments would otherwise only show up as a
             // `IllegalArgumentException` from `Method.invoke` at the worst possible moment.
@@ -2160,6 +2193,7 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            if (!demo) BankingPolicy.refresh()
             val coreRequest = CoreStandingOrderRequest(
                 accountId = request.accountId,
                 action = when (request.action) {
@@ -2189,6 +2223,7 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            if (!demo) BankingPolicy.refresh()
             val payments = request.payments.map {
                 CoreBatchPaymentInput(
                     name = it.name,
@@ -2247,6 +2282,7 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            if (!demo) BankingPolicy.refresh()
             val coreItems = request.items.map {
                 CoreCollectionItem(
                     mandateId = it.mandateId,
@@ -2282,18 +2318,24 @@ class NativeVaultOpener {
         }
 
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
+            // before bank contact: the current banking policy (the demo bank contacts nobody)
+            if (!demo) BankingPolicy.refresh()
             val session = callWith("beginSync", connectionId, secret, demo)
                 ?: throw IllegalStateException("beginSync did not return a session")
             return CoreSyncRun(session as CoreSyncSession)
         }
 
         override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
+            // before bank contact: the current banking policy (the demo bank contacts nobody)
+            if (!demo) BankingPolicy.refresh()
             val session = callWith("beginQuietSync", connectionId, secret, demo)
                 ?: throw IllegalStateException("beginQuietSync did not return a session")
             return CoreSyncRun(session as CoreSyncSession)
         }
 
         override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun {
+            // before bank contact: the current banking policy (the demo bank contacts nobody)
+            if (!demo) BankingPolicy.refresh()
             val session = callWith("beginAccountSync", accountId, secret, demo)
                 ?: throw IllegalStateException("beginAccountSync did not return a session")
             return CoreSyncRun(session as CoreSyncSession)

@@ -103,6 +103,7 @@ struct AccountsSectionHeader: View {
                     .paneCaption()
                     .onTapGesture(perform: toggle)
                 Spacer()
+                if model.showsInSidebar(.accountTools) {
                 // grouping as a compact icon menu instead of a wide segmented control
                 Menu {
                     Picker("Konten anzeigen nach", selection: $model.accountView) {
@@ -140,18 +141,21 @@ struct AccountsSectionHeader: View {
                     .help("Gruppen bearbeiten …")
                     .accessibilityLabel("Gruppen bearbeiten")
                 }
+                }
             }
             .buttonStyle(.borderless)
             .foregroundStyle(Theme.secondary)
             // same height in every view (#596): the buttons only exist under „Gruppen“
             .frame(minHeight: 18)
-            if open || model.isSidebarAccountSearching {
+            .sidebarOptionsMenu(model)
+            if model.showsInSidebar(.accountTools), open || model.isSidebarAccountSearching {
                 PillSearchField(placeholder: "Suchen…", text: $model.sidebarAccountSearch)
                     .sensitive() // typed owner names / IBANs (#301)
                     .accessibilityLabel("Konten suchen")
             }
         }
-        .padding(.top, 12)
+        // no gap to rows above when the heading is the first row
+        .padding(.top, model.showsInSidebar(.newBookings) || model.showsInSidebar(.wealth) ? 12 : 4)
     }
 }
 
@@ -159,9 +163,8 @@ struct AccountsSectionHeader: View {
 struct UserGroupHeader: View {
     @Environment(AppModel.self) private var model
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
-    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var visaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
-    @AppStorage(ViewLayout.advanziaUsedCreditKey) private var advanziaUsedCredit = ""
-    private var showVisaUsedCredit: Bool { _ = advanziaUsedCredit; return visaUsedCredit }
+    @AppStorage(ViewLayout.usedCreditAccountsKey) private var usedCreditAccounts = ""
+    private var usedCreditIDs: Set<Int64> { UsedCreditDisplay.ids(usedCreditAccounts) }
     @Environment(\.selectedSidebarPalette) private var selection
     private var selected: Bool { model.sidebarRowSelection(for: .userGroup(group.uuid)).isSelected }
     let group: UserGroup
@@ -229,7 +232,7 @@ struct UserGroupHeader: View {
 
     private var groupTotals: some View {
         // One amount per currency, EUR last, stacked under the first one (#1844).
-        let totals = model.displayUserGroupBalances(group, enabled: showVisaUsedCredit)
+        let totals = model.displayUserGroupBalances(group, enabled: usedCreditIDs)
         return VStack(alignment: .trailing, spacing: 1) {
             ForEach(totals, id: \.currency) { total in
                 Text(Money.format(groupSumCents(total.cents), currency: total.currency))

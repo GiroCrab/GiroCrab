@@ -18,7 +18,7 @@ enum BugReport {
     /// GitHub answers longer `issues/new` URLs with an error; measured on the
     /// percent-encoded URL (umlauts and "·" take 6 bytes there).
     static let maxURLLength = 7500
-    /// Abrufprotokoll entries in the diagnostics.
+    /// Entries of the Abrufprotokoll, and of the app log, in the diagnostics.
     static let logEntries: UInt32 = 15
 
     /// The report's choices. Carried through "Andere Ansicht aufnehmen"
@@ -28,6 +28,16 @@ enum BugReport {
         var autoRedact = true
         var hideLabels = false
         var includeLog = true
+        /// The app log (ADR 0007) with a vault open, and without one: then its names
+        /// cannot be removed from the log, so it is only attached on request.
+        /// Two choices: one made with the vault open must not outlast its lock.
+        /// The demo vault counts as open: its report never has the real log (`appLogEntries`).
+        var includeAppLog = true
+        var includeAppLogWithoutVault = false
+
+        func includesAppLog(vaultOpen: Bool) -> Bool {
+            vaultOpen ? includeAppLog : includeAppLogWithoutVault
+        }
 
         func redaction(demo: Bool) -> ReportRedaction {
             var r: ReportRedaction = autoRedact || !demo ? .personal : []
@@ -476,9 +486,9 @@ enum BugReport {
 
     // MARK: Diagnostics
 
-    /// One Abrufprotokoll entry: `head` is built by the app from time,
-    /// connector kind, trigger and result (no user data); `message` is the
-    /// bank's text and the only part that passes the sanitizer.
+    /// One entry of the Abrufprotokoll or the app log: `head` is built by the
+    /// app from time, connector kind, trigger and result (no user data);
+    /// `message` is the logged text and the only part that passes the sanitizer.
     struct LogLine: Equatable, Sendable {
         var head: String
         var message: String
@@ -493,13 +503,15 @@ enum BugReport {
         var demo: Bool
         var connectors: [String]
         var logLines: [LogLine]
+        var appLogLines: [LogLine] = []
     }
 
     /// The diagnostics block. Only the log lines carry user data: they pass
     /// the core sanitizer with `knownTerms`; the header is built from
     /// version, system and connector names alone.
     static func diagnostics(_ info: Info, knownTerms: [String]) -> String {
-        render(info, log: sanitizedLog(info.logLines, knownTerms: knownTerms))
+        render(info, log: sanitizedLog(info.logLines, knownTerms: knownTerms),
+               appLog: sanitizedLog(info.appLogLines, knownTerms: knownTerms))
     }
 
     /// The log lines with sanitized messages (IBANs, e-mails, amounts,
@@ -525,7 +537,9 @@ enum BugReport {
         message.isEmpty ? head : "\(head) · \(message)"
     }
 
-    static func render(_ info: Info, log: [String]) -> String {
+    /// In demo mode every log line says so: it is made up.
+    static func render(_ info: Info, log: [String], appLog: [String]) -> String {
+        let marked = { (line: String) in info.demo ? "Demo · \(line)" : line }
         var lines = [
             "GiroCrab \(info.appVersion)",
             "\(info.system) · \(info.architecture)",
@@ -535,10 +549,19 @@ enum BugReport {
         if !log.isEmpty {
             lines.append("")
             lines.append(String(localized: "Abruf-Protokoll (neueste zuerst):"))
-            lines.append(contentsOf: log)
+            lines.append(contentsOf: log.map(marked))
+        }
+        if !appLog.isEmpty {
+            lines.append("")
+            lines.append(String(localized: "App-Protokoll (neueste zuerst):"))
+            lines.append(contentsOf: appLog.map(marked))
         }
         return lines.joined(separator: "\n")
     }
+
+    /// Customer IDs replaced since the app started: a fetch that was running may
+    /// still have logged one.
+    @MainActor static var formerCustomerIDs: [String] = []
 
     /// Counterparty names read from the vault at most (newest first).
     static let maxCounterpartyTerms: UInt32 = 5000
@@ -551,11 +574,14 @@ enum BugReport {
     static func knownTerms(model: AppModel, counterparties: [String],
                            catalog: [BankDescriptor] = bankCatalog()) -> [String] {
         let accounts = model.accountsByID.values.flatMap { [$0.name, $0.owner, $0.iban, $0.accountNumber] }
-        let connections = model.connections.flatMap { [$0.displayName, $0.loginName] }
+        let connections = model.connections.flatMap {
+            [$0.displayName, $0.loginName, model.revealSetting("fints.customer_id.\($0.id)")]
+        }
         // Bank and connector names are not personal, and an account named like
         // its bank ("PayPal") must not blank the bank out of every message.
         let banks = Set((catalog.map(\.name) + model.accountsByID.values.map(\.bankName)).map(normalizedTerm))
-        return publicTermsRemoved(accounts + connections + counterpartyTerms(counterparties), banks: banks)
+        return publicTermsRemoved(accounts + connections + formerCustomerIDs
+                                  + counterpartyTerms(counterparties), banks: banks)
     }
 
     /// Booking texts that stand where a payee would ("VISA", "Zinsen",
@@ -594,7 +620,7 @@ enum BugReport {
     }
 
     @MainActor
-    static func info(model: AppModel, log: [SyncLogEntry], catalog: [BankDescriptor] = bankCatalog()) -> Info {
+    static func info(model: AppModel, log: [SyncLogEntry], appLog: [AppLogEntry] = [], catalog: [BankDescriptor] = bankCatalog()) -> Info {
         let connectorName = connectorNamer(catalog)
         return Info(
             appVersion: AppVersionDisplay.current(core: coreVersion()),
@@ -603,7 +629,8 @@ enum BugReport {
             language: Locale.current.identifier,
             demo: model.isDemo,
             connectors: Set(model.connections.map(\.connector)).map(connectorName).sorted(),
-            logLines: logLines(model: model, entries: log, connectorName: connectorName)
+            logLines: logLines(model: model, entries: log, connectorName: connectorName),
+            appLogLines: appLogLines(appLog)
         )
     }
 
@@ -618,17 +645,43 @@ enum BugReport {
     private static func logLines(model: AppModel, entries log: [SyncLogEntry],
                                  connectorName: (ConnectorKind) -> String) -> [LogLine] {
         let byConnection = Dictionary(model.connections.map { ($0.id, $0.connector) }, uniquingKeysWith: { a, _ in a })
-        let time = DateFormatter()
-        time.locale = Locale(identifier: "en_US_POSIX")
-        time.dateFormat = "yyyy-MM-dd HH:mm"
         return log.map { e in
             // The connection's own name is the user's; the connector kind is enough.
             let kind = e.connectionId.flatMap { byConnection[$0] }.map(connectorName) ?? "–"
-            let date = time.string(from: Date(timeIntervalSince1970: TimeInterval(e.timestampMs) / 1000))
-            var head = "\(date) · \(kind) · \(e.source) · \(e.outcome)"
+            var head = "\(logTime(e.timestampMs)) · \(kind) · \(e.source) · \(e.outcome)"
             if e.imported > 0 { head += " · +\(e.imported)" }
             return LogLine(head: head, message: e.message.replacingOccurrences(of: "\n", with: " "))
         }
+    }
+
+    /// The app log for the report. In demo mode made-up entries: this device's log
+    /// is never read there, so nothing real gets into a demo report or its screenshot.
+    static func appLogEntries(demo: Bool) -> [AppLogEntry] {
+        guard demo else { return AppLog.shared.entries() }
+        let hour: Int64 = 3_600_000
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        return [
+            AppLogEntry(firstSeenMs: now - 26 * hour, lastSeenMs: now - hour, count: 3, severity: .error,
+                        message: String(localized: "Tresor-Abgleich: Öffnen des Ordners nicht abgeschlossen (nicht gefunden oder nicht erreichbar)")),
+            AppLogEntry(firstSeenMs: now - 50 * hour, lastSeenMs: now - 50 * hour, count: 1, severity: .error,
+                        message: String(localized: "Tresor-Abgleich: Schreiben des eigenen Stands nicht abgeschlossen (Zugriff verweigert)")),
+        ]
+    }
+
+    /// The latest entries of the app log. One that repeated names its first time too.
+    static func appLogLines(_ entries: [AppLogEntry]) -> [LogLine] {
+        entries.prefix(Int(logEntries)).map { e in
+            var head = "\(logTime(e.lastSeenMs)) · \(e.severity)"
+            if e.count > 1 { head += " · \(e.count)× " + String(localized: "seit \(logTime(e.firstSeenMs))") }
+            return LogLine(head: head, message: e.message.replacingOccurrences(of: "\n", with: " "))
+        }
+    }
+
+    private static func logTime(_ ms: Int64) -> String {
+        let time = DateFormatter()
+        time.locale = Locale(identifier: "en_US_POSIX")
+        time.dateFormat = "yyyy-MM-dd HH:mm"
+        return time.string(from: Date(timeIntervalSince1970: TimeInterval(ms) / 1000))
     }
 
     @MainActor
@@ -690,22 +743,24 @@ enum BugReport {
         return longest
     }
 
-    /// The prefilled `issues/new` URL. Drops log lines from the end (the
-    /// oldest) until the encoded URL fits `maxURLLength`.
+    /// The prefilled `issues/new` URL. Drops lines from the end (the oldest) of
+    /// the longer log until the encoded URL fits `maxURLLength`.
     static func issueURL(info: Info, knownTerms: [String], withScreenshot: Bool) -> URL {
-        issueURL(info: info, sanitizedLog: sanitizedLog(info.logLines, knownTerms: knownTerms), withScreenshot: withScreenshot)
+        issueURL(info: info, sanitizedLog: sanitizedLog(info.logLines, knownTerms: knownTerms),
+                 sanitizedAppLog: sanitizedLog(info.appLogLines, knownTerms: knownTerms), withScreenshot: withScreenshot)
     }
 
     /// Same, with log lines already passed through `sanitizedLog`.
-    static func issueURL(info: Info, sanitizedLog: [String], withScreenshot: Bool) -> URL {
+    static func issueURL(info: Info, sanitizedLog: [String], sanitizedAppLog: [String], withScreenshot: Bool) -> URL {
         var log = sanitizedLog
+        var appLog = sanitizedAppLog
         var body: String
         var url: URL
         repeat {
-            body = issueBody(diagnostics: render(info, log: log), withScreenshot: withScreenshot)
+            body = issueBody(diagnostics: render(info, log: log, appLog: appLog), withScreenshot: withScreenshot)
             url = issueURL(body: body)
-            if url.absoluteString.utf8.count <= maxURLLength || log.isEmpty { break }
-            log.removeLast()
+            if url.absoluteString.utf8.count <= maxURLLength || (log.isEmpty && appLog.isEmpty) { break }
+            if log.count >= appLog.count { log.removeLast() } else { appLog.removeLast() }
         } while true
         // Without any log line still too long (not expected): cut the text.
         while url.absoluteString.utf8.count > maxURLLength, !body.isEmpty {

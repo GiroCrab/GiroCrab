@@ -33,12 +33,14 @@ mod accounts;
 mod bookings;
 mod categories;
 pub(crate) mod connection_ids;
+mod reversal_ids;
 mod rules;
 pub(crate) mod twins;
 
 pub(crate) use accounts::{merge_accounts, merge_connections, merge_kind_owner_amount};
 pub(crate) use bookings::{fold_booking_edits, merge_bookings};
 pub(crate) use categories::{RoleEntry, merge_categories, role_winners};
+pub(crate) use reversal_ids::align_reversal_ids;
 pub(crate) use rules::merge_rules;
 
 /// Fixed namespace for the deterministic (v5) uuids.
@@ -700,6 +702,21 @@ pub(crate) fn account_key(conn: &Connection, id: i64) -> CoreResult<String> {
         None => String::new(),
     };
     Ok(format!("{prefix}|{}", unmarked(&external_ref)))
+}
+
+/// Fingerprint of an account for ids that travel between devices: from the IBAN, which every
+/// way of access and every device shares, else from [`account_key`]. Holds neither in the clear.
+pub(crate) fn account_mark(conn: &Connection, id: i64) -> CoreResult<String> {
+    let iban: String = conn.query_row("SELECT iban FROM accounts WHERE id = ?1", [id], |r| {
+        r.get(0)
+    })?;
+    let iban: String = iban.split_whitespace().collect();
+    let key = match iban.is_empty() {
+        true => account_key(conn, id)?,
+        false => iban.to_ascii_uppercase(),
+    };
+    let mark = Uuid::new_v5(&NAMESPACE, format!("account{SEP}{key}").as_bytes());
+    Ok(mark.simple().to_string())
 }
 
 /// Separator between the account keys of a rule restricted to several accounts.
