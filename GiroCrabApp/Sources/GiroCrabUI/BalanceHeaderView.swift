@@ -481,8 +481,19 @@ struct StreamHeaderCard: View {
         // (menus, pop-up buttons) and dropped it again in the layout right after (#1131).
         HStack(spacing: 12) {
             #if os(macOS)
-            TagFlow(spacing: 8, minLineWidth: 240 * textScale) { filterControls }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            // A second line costs the list its height: a low window, where the chart is already
+            // squeezed, keeps one line and scrolls it.
+            Group {
+                if chartAreaHeight >= ChartArea.fullHeight {
+                    TagFlow(spacing: 8, minLineWidth: 240 * textScale) { filterControls }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) { filterControls }.fixedSize(horizontal: true, vertical: false)
+                    }
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                }
+            }
                 .coordinateSpace(.named(HeaderHoverHint.space))
                 .overlay(alignment: .topLeading) {
                     if let hoveredHeaderButton {

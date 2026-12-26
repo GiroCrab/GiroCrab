@@ -119,8 +119,6 @@ final class BookingListScrollTests: XCTestCase {
         model.moveSelection(-.max)
         try await scrollSettles()
         let start = try offset()
-        print("PROBE arrows screen", NSScreen.main?.visibleFrame.size ?? .zero, "window", window.frame.size,
-              "list", try list().contentView.bounds.size, "scroller", NSScroller.preferredScrollerStyle.rawValue)
         for (delta, index) in [(1, 1), (1, 2), (-1, 1)] {
             model.moveSelection(delta)
             try await scrollSettles()
@@ -152,8 +150,6 @@ final class BookingListScrollTests: XCTestCase {
         try await scrollSettles()
         model.moveSelection(-1)
         try await scrollSettles()
-        print("PROBE resize screen", NSScreen.main?.visibleFrame.size ?? .zero, "window", window.frame.size,
-              "list", try list().contentView.bounds.size, "offset", try offset(), "visible", visibleIDs.count)
         XCTAssertEqual(model.selectedBookingID, picked)
         XCTAssertTrue(visibleIDs.contains(picked))
     }
