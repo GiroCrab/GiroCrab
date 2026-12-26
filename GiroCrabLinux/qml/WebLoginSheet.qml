@@ -339,8 +339,10 @@ Item {
                         settings.pdfViewerEnabled: !(sheet.flow && sheet.flow.takesDownloads)
                         Component.onCompleted: sheet.startView(webView)
                         Component.onDestruction: if (sheet.view === webView) sheet.view = null
-                        onUrlChanged: sheet.currentURL = url.toString()
+                        // a view retired while scripts finish must not touch the current login
+                        onUrlChanged: if (sheet.view === webView) sheet.currentURL = url.toString()
                         onLoadingChanged: info => {
+                            if (sheet.view !== webView) return
                             sheet.loading = webView.loading
                             // a job's result counts only from the document that started it
                             if (info.status === WebEngineView.LoadStartedStatus) sheet.rejectJobs()
