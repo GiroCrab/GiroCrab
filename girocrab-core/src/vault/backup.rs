@@ -42,6 +42,10 @@ const DEVICE_SETTINGS_WHERE: &str = concat!(
 /// All RAH-10 keys, as still found in a backup written by an older app.
 const RAH10_SETTINGS_WHERE: &str = "key LIKE 'fints.rah10.%' ESCAPE '!'";
 
+/// Shared message when folded destination logins collide on one restore target.
+/// A single literal (no line continuation) keeps the i18n scanner working on CRLF.
+const RESTORE_LOGIN_COLLISION: &str = "Die Sicherung kann nicht wiederhergestellt werden: zwei Bankzugänge dieses Tresors treffen auf denselben Zugang der Sicherung.";
+
 /// Test-only hook invoked while `restore_via` holds the vault connection, right
 /// after reading this device's settings (interleaving tests).
 #[cfg(test)]
@@ -508,10 +512,7 @@ impl Vault {
             if let Some(other) = seen_targets.insert((target, prefix), id)
                 && other != id
             {
-                return Err(CoreError::invalid(tr(
-                    "Die Sicherung kann nicht wiederhergestellt werden: zwei Bankzugänge \
-                     dieses Tresors treffen auf denselben Zugang der Sicherung.",
-                )));
+                return Err(CoreError::invalid(tr(RESTORE_LOGIN_COLLISION)));
             }
         }
         let own_rah10_keys: HashSet<String> = device
@@ -622,10 +623,7 @@ impl Vault {
             // Folded non-RAH-10 login keys (PIN, TAN choice, portal cookies)
             // must not collide on the settings primary key and abort the restore.
             if !inserted_keys.insert(k.clone()) {
-                return Err(CoreError::invalid(tr(
-                    "Die Sicherung kann nicht wiederhergestellt werden: zwei Bankzugänge \
-                     dieses Tresors treffen auf denselben Zugang der Sicherung.",
-                )));
+                return Err(CoreError::invalid(tr(RESTORE_LOGIN_COLLISION)));
             }
             tmp.execute(
                 "INSERT INTO main.settings(key, value, is_secret) VALUES (?1, ?2, ?3)",
