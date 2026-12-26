@@ -251,6 +251,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Tresor-Abgleich: {0} nicht abgeschlossen ({1})" => "Vault sync: {0} not completed ({1})",
         "Tresor nicht geöffnet ({0})" => "Vault not opened ({0})",
         "Sicherung nicht wiederhergestellt ({0})" => "Backup not restored ({0})",
+        "Die Sicherung kann nicht wiederhergestellt werden: zwei Bankzugänge dieses Tresors treffen auf denselben Zugang der Sicherung." => {
+            "This backup cannot be restored: two bank accounts in this vault map to the same account in the backup."
+        }
         "Enable-Banking-Schlüssel nicht abgeglichen ({0})" => {
             "Enable Banking key not synced ({0})"
         }
