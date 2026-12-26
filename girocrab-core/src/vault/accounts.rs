@@ -213,6 +213,10 @@ impl Vault {
                 format!("fints.tan_function.{connection_id}")
             ],
         )?;
+        db.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            [crate::connectors::fints::customer_id_key(connection_id)],
+        )?;
         // portal session cookies the Linux front end keeps per login; dropped here
         // so cleanup does not depend on which UI path deleted the login
         db.execute(

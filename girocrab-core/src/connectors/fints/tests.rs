@@ -71,7 +71,7 @@ async fn bank_without_fints_says_so_unless_an_address_is_set() {
     ));
 }
 
-fn test_ctx() -> ConnectContext {
+pub(super) fn test_ctx() -> ConnectContext {
     ConnectContext {
         connection_id: 1,
         login_name: "user:1".into(),
@@ -5876,4 +5876,15 @@ async fn other_refusals_are_not_sent_again() {
         );
         assert_eq!(seen.lock().unwrap().len(), 2, "{reply}");
     }
+}
+
+#[test]
+fn hkidn_sends_the_entered_customer_id_instead_of_the_login_name() {
+    let client = FinTsConnector::new("33020000");
+    let mut ctx = test_ctx();
+    let key = customer_id_key(ctx.connection_id);
+    ctx.settings
+        .insert(key, SecretString::new(" KUNDE42 ".to_string()));
+    let sent = String::from_utf8(client.hkidn(&ctx, 3)).unwrap();
+    assert!(sent.contains("+KUNDE42+"), "{sent}");
 }

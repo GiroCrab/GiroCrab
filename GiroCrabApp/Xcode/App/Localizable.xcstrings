@@ -28035,6 +28035,16 @@
         }
       }
     },
+    "Kunden-ID" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Customer ID"
+          }
+        }
+      }
+    },
     "Kundenreferenz" : {
       "extractionState" : "manual",
       "localizations" : {

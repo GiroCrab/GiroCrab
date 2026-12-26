@@ -223,40 +223,91 @@ pub(crate) fn replace_ibans(s: &str, f: impl Fn(&str) -> String) -> String {
 /// debugging; the public report strips their paths. The result is cut to
 /// [`MAX_MESSAGE_CHARS`].
 pub(crate) fn scrub(message: &str, login: &str) -> String {
-    let mut s = message.trim().to_string();
-    let login = login.trim();
-    if login.chars().count() >= 4 {
-        s = s.replace(login, "•••");
-    } else if login.chars().count() >= 2 {
-        // A short login ("jay", "m1") is replaced only as a whole word: plain
-        // `replace` would also eat the same letters inside other words.
-        // (`\b` needs a word character at both ends of the login.)
-        let (first, last) = (login.chars().next(), login.chars().last());
-        if first.is_some_and(char::is_alphanumeric) && last.is_some_and(char::is_alphanumeric) {
-            let pattern = format!(r"\b{}\b", regex::escape(login));
-            if let Ok(re) = Regex::new(&pattern) {
-                s = re.replace_all(&s, "•••").into_owned();
+    scrub_all(message, &[login])
+}
+
+/// A part of a message to replace: start, end and what stands there instead.
+type Span = (usize, usize, &'static str);
+
+/// Where the values sit that follow `Bearer`, a cookie header, a secret-like key
+/// or `PIN`. Group 1 of each rule is replaced.
+fn secret_spans(text: &str) -> Vec<Span> {
+    static RULES: LazyLock<[(Regex, &str); 4]> = LazyLock::new(|| {
+        [
+            (
+                r"(?i)\b(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{8,})",
+                "•••",
+            ),
+            // A cookie header holds several `name=value` pairs: drop the rest of the line.
+            (r"(?i)\b(?:set-cookie|cookie)(\s*:[^\r\n]*)", ": •••"),
+            // Longer keys match as a suffix ("accessToken", "JSESSIONID"); `pin` and
+            // `tan` only as whole words, or "Bestand: 12" would lose its value.
+            (
+                r#"(?i)"?\b(?:pin|tan|[a-z_]*(?:passwort|password|kennwort|token|secret|api[-_ ]?key|authorization|session_?id|cookie))\b"?(\s*[:=]\s*(?:"[^"]*"|'[^']*'|\S+))"#,
+                ": •••",
+            ),
+            // "PIN 12345": only a value with a digit, so "TAN eingeben" stays readable.
+            (r"(?i)\b(?:pin|tan)\s+([a-z]*\d[a-z0-9]*)\b", "•••"),
+        ]
+        .map(|(rule, with)| (Regex::new(rule).unwrap(), with))
+    });
+    let mut spans = Vec::new();
+    for (rule, with) in RULES.iter() {
+        let values = rule.captures_iter(text).filter_map(|c| c.get(1));
+        spans.extend(values.map(|m| (m.start(), m.end(), *with)));
+    }
+    spans
+}
+
+/// Replaces every identifier and secret value. All of them are searched in the
+/// original text and overlapping matches are covered together, so masking one
+/// (or a digit rule) cannot leave a part of another behind, and an identifier
+/// like "token" cannot hide the label that marks a secret. `ids[0]` is the login name, the
+/// rest are customer IDs.
+fn mask_originals(text: &str, ids: &[&str]) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut found = secret_spans(text);
+    for (i, id) in ids.iter().map(|id| id.trim()).enumerate() {
+        let length = id.chars().count();
+        // A short identifier ("jay", "m1") counts only as a whole word.
+        let short = length < 4;
+        // A login of one character or with punctuation at an end stays: it would
+        // mask ordinary text. A customer ID is masked however short it is.
+        let skipped_login = i == 0
+            && short
+            && (length < 2
+                || !(id.starts_with(char::is_alphanumeric) && id.ends_with(char::is_alphanumeric)));
+        if id.is_empty() || skipped_login {
+            continue;
+        }
+        for (at, _) in text.char_indices() {
+            let end = at + id.len();
+            if text[at..].starts_with(id)
+                && !(short && (text[..at].ends_with(word) || text[end..].starts_with(word)))
+            {
+                found.push((at, end, "•••"));
             }
         }
     }
-    // before the key rule, or `Authorization: Bearer <token>` would leave the token behind
-    static BEARER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}").unwrap());
-    s = BEARER.replace_all(&s, "$1 •••").into_owned();
-    // A cookie header holds several `name=value` pairs: drop the rest of the line.
-    static COOKIE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(set-cookie|cookie)\s*:[^\r\n]*").unwrap());
-    s = COOKIE.replace_all(&s, "$1: •••").into_owned();
-    // Longer keys match as a suffix ("accessToken", "JSESSIONID"); `pin` and
-    // `tan` only as whole words, or "Bestand: 12" would lose its value.
-    static SECRET: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)("?\b(?:pin|tan|[a-z_]*(?:passwort|password|kennwort|token|secret|api[-_ ]?key|authorization|session_?id|cookie))\b"?)\s*[:=]\s*("[^"]*"|'[^']*'|\S+)"#).unwrap()
-    });
-    s = SECRET.replace_all(&s, "$1: •••").into_owned();
-    // "PIN 12345": only a value with a digit, so "TAN eingeben" stays readable.
-    static SPACED_PIN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(pin|tan)\s+[a-z]*\d[a-z0-9]*\b").unwrap());
-    s = SPACED_PIN.replace_all(&s, "$1 •••").into_owned();
+    found.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    let mut matches = found.into_iter().peekable();
+    while let Some((start, mut end, with)) = matches.next() {
+        while let Some((_, next, _)) = matches.next_if(|(s, ..)| *s < end) {
+            end = end.max(next);
+        }
+        out.push_str(&text[last..start]);
+        out.push_str(with);
+        last = end;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// [`scrub`] for a login with more than one identifier.
+fn scrub_all(message: &str, ids: &[&str]) -> String {
+    let mut s = mask_originals(message.trim(), ids);
     s = replace_ibans(&s, |compact| {
         let n = compact.chars().count();
         format!(
@@ -336,10 +387,18 @@ type Entry<'a> = (Option<i64>, SyncLogSource, SyncLogOutcome, &'a str, u32);
 
 /// Stores one row now, for a caller that holds the connection.
 pub(crate) fn store_now(db: &Connection, entry: Entry) -> CoreResult<()> {
-    store(db, entry, now_ms(), KEEP_MS, MAX_BYTES).map(|_| ())
+    store(db, entry, now_ms(), KEEP_MS, MAX_BYTES, &[]).map(|_| ())
 }
 
-fn store(db: &Connection, entry: Entry, now: i64, keep_ms: i64, max_bytes: i64) -> CoreResult<i64> {
+/// `used`: further customer IDs of the connection to mask (sent by this run of the app).
+fn store(
+    db: &Connection,
+    entry: Entry,
+    now: i64,
+    keep_ms: i64,
+    max_bytes: i64,
+    used: &[&str],
+) -> CoreResult<i64> {
     let (connection_id, source, outcome, message, imported) = entry;
     let (name, login): (String, String) = match connection_id {
         Some(id) => db
@@ -352,6 +411,15 @@ fn store(db: &Connection, entry: Entry, now: i64, keep_ms: i64, max_bytes: i64) 
             .unwrap_or_default(),
         None => Default::default(),
     };
+    let mut ids = vec![zeroize::Zeroizing::new(login)];
+    if let Some(id) = connection_id {
+        let key = crate::connectors::fints::customer_id_key(id);
+        // An unreadable ID must not cost the whole row; the IDs in `used` stay masked.
+        let stored = crate::vault::Vault::setting_inner(db, &key).ok().flatten();
+        ids.extend(stored.map(zeroize::Zeroizing::new));
+    }
+    let mut ids: Vec<&str> = ids.iter().map(|v| v.as_str()).collect();
+    ids.extend_from_slice(used);
     db.execute(
         "INSERT INTO sync_log(ts_ms, connection_id, connection_name, source, outcome, message, imported)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -361,7 +429,7 @@ fn store(db: &Connection, entry: Entry, now: i64, keep_ms: i64, max_bytes: i64) 
             name,
             source.as_str(),
             outcome.as_str(),
-            scrub(message, &login),
+            scrub_all(message, &ids),
             imported
         ],
     )?;
@@ -380,7 +448,19 @@ impl Vault {
         keep_ms: i64,
         max_bytes: i64,
     ) -> CoreResult<i64> {
-        store(&*self.db()?, entry, now, keep_ms, max_bytes)
+        let used: Vec<zeroize::Zeroizing<String>> = match entry.0 {
+            Some(id) => self
+                .used_customer_ids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .filter(|(c, _)| *c == id)
+                .map(|(_, v)| v.clone())
+                .collect(),
+            None => Vec::new(),
+        };
+        let used: Vec<&str> = used.iter().map(|v| v.as_str()).collect();
+        store(&*self.db()?, entry, now, keep_ms, max_bytes, &used)
     }
 
     /// A data import in the log: no bank login, so `name` fills the column its name fills

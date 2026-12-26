@@ -931,6 +931,9 @@ fn collect_connection_personal_terms(
     if let Some(tan_medium) = get_setting(db, &format!("fints.tan_medium.{connection_id}"))? {
         add_term(&mut terms, &tan_medium);
     }
+    if let Some(id) = get_setting(db, &format!("fints.customer_id.{connection_id}"))? {
+        add_term(&mut terms, &id);
+    }
     let mut stmt = db.prepare(
         "SELECT iban, account_number, external_ref, owner, name
            FROM accounts

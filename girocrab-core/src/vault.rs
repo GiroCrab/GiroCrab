@@ -230,6 +230,9 @@ pub struct Vault {
     data_generation: AtomicU64,
     /// Bumped to end a running load of daily prices (`security_prices::load`).
     pub(crate) price_loads: AtomicU64,
+    /// Customer IDs that fetches of this run of the app sent, by connection: the log
+    /// masks them even after the setting changed. Never stored.
+    pub(crate) used_customer_ids: Mutex<Vec<(i64, Zeroizing<String>)>>,
     _open: OpenVault,
     /// Advisory lock on `<path>.lock` (flock on Unix, LockFileEx on Windows),
     /// declared after `conn` so SQLite closes before the lock is released.
@@ -908,6 +911,7 @@ impl Vault {
             merchant_rules: Mutex::new(crate::merchants::MerchantRules::builtin().clone()),
             data_generation: AtomicU64::new(0),
             price_loads: AtomicU64::new(0),
+            used_customer_ids: Default::default(),
             _open: OpenVault::new(),
             _lock: lock,
         });
