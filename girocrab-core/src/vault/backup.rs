@@ -4,6 +4,7 @@
 //! The backup is an ordinary SQLCipher database keyed with the password
 //! (SQLCipher derives the key with PBKDF2), so no extra crypto is needed.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use rusqlite::backup::Backup;
@@ -21,14 +22,31 @@ use crate::secret::raw_key_sql;
 pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
 
 /// Settings that belong to this device, not to the data: where logins are sent,
-/// stored PINs, the unattended-fetch interval and the local API share (#136). A
-/// backup is written without them, and a restore keeps this device's values and
-/// drops what an older backup still holds, so a backup file can
-/// never repoint a bank endpoint that later receives a PIN, nor bring back a local
-/// API key that was revoked or replaced after the backup was written.
-const DEVICE_SETTINGS_WHERE: &str = "key LIKE 'fints.url.%' OR key LIKE 'fints.tan_medium.%' \
-     OR key LIKE 'fints.customer_id.%' \
-     OR key LIKE 'pin.%' OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope'";
+/// stored PINs, RAH-10 key files and counters, the TAN medium and TAN choice,
+/// portal session cookies, the unattended-fetch interval and the local API share
+/// (#136). A backup is written without them, and a restore keeps this device's
+/// values and drops what an older backup still holds, so a backup file can never
+/// repoint a bank endpoint that later receives a PIN, hand out a RAH-10 private
+/// key or portal session to anyone with the backup password, nor bring back a
+/// local API key that was revoked or replaced after the backup was written.
+/// `_` is a single-character wildcard in LIKE, so literal underscores in the
+/// key names are escaped (`ESCAPE '!'`), or look-alike keys would be stripped.
+const DEVICE_SETTINGS_WHERE: &str = concat!(
+    "key LIKE 'fints.url.%' ESCAPE '!' OR key LIKE 'fints.tan!_medium.%' ESCAPE '!' ",
+    "OR key LIKE 'fints.tan!_function.%' ESCAPE '!' ",
+    "OR key LIKE 'fints.rah10.%' ESCAPE '!' ",
+    "OR key LIKE 'web.secret!_cookies.%' ESCAPE '!' OR key LIKE 'pin.%' ESCAPE '!' ",
+    "OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope'"
+);
+
+/// All RAH-10 keys, as still found in a backup written by an older app.
+const RAH10_SETTINGS_WHERE: &str = "key LIKE 'fints.rah10.%' ESCAPE '!'";
+
+/// Test-only hook invoked while `restore_via` holds the vault connection, right
+/// after reading this device's settings (interleaving tests).
+#[cfg(test)]
+static RESTORE_LOCK_HOOK: std::sync::Mutex<Option<Box<dyn Fn(&str) + Send>>> =
+    std::sync::Mutex::new(None);
 
 #[cfg(test)]
 #[test]
@@ -135,8 +153,19 @@ fn copy_private(from: &str, dest: &str) -> CoreResult<()> {
     Ok(())
 }
 
-/// The settings in [`DEVICE_SETTINGS_WHERE`] that belong to one login.
-const LOGIN_SETTING_PREFIXES: [&str; 3] = ["pin.conn.", "fints.tan_medium.", "fints.customer_id."];
+/// The settings in [`DEVICE_SETTINGS_WHERE`] that belong to one login. Every
+/// login-id-keyed prefix is listed here so none is copied verbatim into a
+/// restored vault where the numeric id can belong to another login.
+const LOGIN_SETTING_PREFIXES: [&str; 8] = [
+    "pin.conn.",
+    "fints.tan_medium.",
+    "fints.customer_id.",
+    "fints.tan_function.",
+    "fints.rah10.private.",
+    "fints.rah10.counter.",
+    "fints.rah10.bank_keys.",
+    "web.secret_cookies.",
+];
 
 /// `pin.conn.7.login` → (`pin.conn.`, 7, `.login`); `None` for any other key.
 /// The id is `None` where the number is not written the way the app writes it
@@ -159,6 +188,28 @@ fn split_login_key(key: &str) -> Option<(&'static str, Option<i64>, &str)> {
         id.filter(|id| id.to_string() == tail[..digits]),
         rest,
     ))
+}
+
+/// The login key behind `id` among live logins, if that id is present.
+fn login_key_of(id: i64, logins: &[(i64, String)]) -> Option<&str> {
+    logins
+        .iter()
+        .find(|(i, _)| *i == id)
+        .map(|(_, key)| key.as_str())
+}
+
+/// Where a RAH-10 setting of the login `id` here belongs in `there`, even when the
+/// backup holds several live logins under the same identity key: the first (lowest)
+/// matching login then carries this device's bundle, so it is never dropped.
+fn rah10_login_id_there(id: i64, here: &[(i64, String)], there: &[(i64, String)]) -> Option<i64> {
+    login_id_there(id, here, there).or_else(|| {
+        let key = login_key_of(id, here)?;
+        there
+            .iter()
+            .filter(|(_, k)| k == key)
+            .map(|(i, _)| *i)
+            .min()
+    })
 }
 
 /// The live logins of `conn`'s main database: row id and what makes them the same
@@ -200,6 +251,18 @@ fn login_id_there(id: i64, here: &[(i64, String)], there: &[(i64, String)]) -> O
 
 /// What SQLite may keep next to a database file.
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
+
+/// Where a setting key of `from`'s vault belongs in `to`'s, or `None` if it is
+/// tied to a login with no counterpart there. Non-login keys keep their name.
+fn remap_login_key(key: &str, from: &[(i64, String)], to: &[(i64, String)]) -> Option<String> {
+    match split_login_key(key) {
+        Some((prefix, id, rest)) => Some(format!(
+            "{prefix}{}{rest}",
+            id.and_then(|id| login_id_there(id, from, to))?
+        )),
+        None => Some(key.to_string()),
+    }
+}
 
 fn remove_with_sidecars(path: &str) {
     for suffix in ["", SIDECARS[0], SIDECARS[1], SIDECARS[2]] {
@@ -368,6 +431,9 @@ impl Vault {
         Self::export_at_once(&tmp, "SELECT sqlcipher_export('main', 'bak')")?;
         // The export copies the backup's whole schema; only data may come along.
         drop_triggers_and_views(&tmp, "main")?;
+        // Hold the vault connection from the device-settings read through the
+        // replacement: a concurrent begin_sync must not reserve a counter range
+        // that the restored pages then overwrite with the earlier value.
         // Device-owned settings stay as they are on this device.
         // Read together with the logins they belong to, and held until the copy: an
         // edit in between must neither hand a stored PIN to another login nor be
@@ -382,6 +448,24 @@ impl Vault {
             drop(stmt);
             (rows, login_ids(&main)?)
         };
+        // A legacy backup still holds RAH-10 bundles under its own login ids.
+        // Read them before removing the device settings so restoring such a
+        // backup leaves its RAH-10 logins usable; this device's own settings
+        // are written first and take precedence.
+        let legacy_rah10: Vec<(String, String, i64)> = {
+            let mut stmt = tmp.prepare(&format!(
+                "SELECT key, value, is_secret FROM main.settings WHERE {RAH10_SETTINGS_WHERE}"
+            ))?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        #[cfg(test)]
+        {
+            let hook = RESTORE_LOCK_HOOK.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(hook) = hook.as_ref() {
+                hook(&self.path);
+            }
+        }
         tmp.execute(
             &format!("DELETE FROM main.settings WHERE {DEVICE_SETTINGS_WHERE}"),
             [],
@@ -389,19 +473,182 @@ impl Vault {
         // Settings of one login carry its row id, and the backup numbers its logins
         // itself: they follow their login to its id there, or go with it.
         let there = login_ids(&tmp)?;
-        for (k, v, secret) in device {
-            let k = match split_login_key(&k) {
-                Some((prefix, id, rest)) => {
-                    match id.and_then(|id| login_id_there(id, &here, &there)) {
-                        Some(new_id) => format!("{prefix}{new_id}{rest}"),
-                        None => continue,
-                    }
+        // Choose the RAH-10 bundle source per login, not per setting. A valid
+        // destination keyfile can carry its bank keys inside the file and have
+        // no separate bank_keys row; inserting only that missing row from a
+        // legacy backup would replace the destination's embedded bank keys on
+        // the next fetch (FinTsConnector::begin). Any destination RAH-10 row
+        // therefore owns the whole bundle for that login, including partial
+        // state (a counter or bank-key override without a key file), and legacy
+        // bundles are skipped by login key as well as by id: a backup with
+        // several live logins under one key must not displace this device's key.
+        let rah10_key = |k: &str| -> Option<(i64, &'static str)> {
+            match split_login_key(k) {
+                Some((prefix, Some(id), "")) if prefix.starts_with("fints.rah10.") => {
+                    Some((id, prefix))
                 }
-                None => k,
+                _ => None,
+            }
+        };
+        // Map this device's RAH-10 rows to their target login in the backup. Two
+        // distinct live logins here must never collapse onto one target setting:
+        // that would abort the restore with a primary-key error (or silently drop
+        // a private key). Fail with a clear message instead.
+        let mut seen_targets: HashMap<(i64, &'static str), i64> = HashMap::new();
+        for (k, v, _) in &device {
+            if v.is_empty() {
+                continue;
+            }
+            let Some((id, prefix)) = rah10_key(k) else {
+                continue;
+            };
+            let Some(target) = rah10_login_id_there(id, &here, &there) else {
+                continue;
+            };
+            if let Some(other) = seen_targets.insert((target, prefix), id)
+                && other != id
+            {
+                return Err(CoreError::invalid(tr(
+                    "Die Sicherung kann nicht wiederhergestellt werden: zwei Bankzugänge \
+                     dieses Tresors treffen auf denselben Zugang der Sicherung.",
+                )));
+            }
+        }
+        let own_rah10_keys: HashSet<String> = device
+            .iter()
+            .filter(|(k, v, _)| !v.is_empty() && rah10_key(k).is_some())
+            .filter_map(|(k, _, _)| {
+                let (id, _) = rah10_key(k)?;
+                login_key_of(id, &here).map(str::to_string)
+            })
+            .collect();
+        let own_rah10: HashSet<i64> = device
+            .iter()
+            .filter(|(k, v, _)| !v.is_empty() && rah10_key(k).is_some())
+            .filter_map(|(k, _, _)| {
+                let (id, _) = rah10_key(k)?;
+                rah10_login_id_there(id, &here, &there)
+            })
+            .collect();
+        // If the same key file is present on both sides, the higher recorded
+        // counter wins: restoring an older backup must not roll the counter back
+        // and make a future fetch reserve ranges already used on the source.
+        // Match legacy key files across the whole login identity group, because
+        // duplicate backup logins may keep the matching key under another id.
+        let mut counter_override: HashMap<i64, String> = HashMap::new();
+        for (k, v, _) in &device {
+            let Some((dest_id, "fints.rah10.private.")) = rah10_key(k) else {
+                continue;
+            };
+            if v.is_empty() {
+                continue;
+            }
+            let Some(target) = rah10_login_id_there(dest_id, &here, &there) else {
+                continue;
+            };
+            let Some(dest_identity) = login_key_of(dest_id, &here) else {
+                continue;
+            };
+            let legacy_private = |backup_id: i64| -> Option<&str> {
+                legacy_rah10.iter().find_map(|(k, v, _)| {
+                    (rah10_key(k) == Some((backup_id, "fints.rah10.private.")) && !v.is_empty())
+                        .then_some(v.as_str())
+                })
+            };
+            let mut best: Option<(u64, String)> = None;
+            for (backup_id, identity) in &there {
+                if identity != dest_identity || legacy_private(*backup_id) != Some(v.as_str()) {
+                    continue;
+                }
+                let Some((_, counter, _)) = legacy_rah10
+                    .iter()
+                    .find(|(k, _, _)| rah10_key(k) == Some((*backup_id, "fints.rah10.counter.")))
+                else {
+                    continue;
+                };
+                if let Ok(value) = counter.parse::<u64>()
+                    && best.as_ref().is_none_or(|(cur, _)| value > *cur)
+                {
+                    best = Some((value, counter.clone()));
+                }
+            }
+            let Some((_, candidate)) = best else {
+                continue;
+            };
+            let dest_counter = device
+                .iter()
+                .find_map(|(k, v, _)| {
+                    let (id, prefix) = rah10_key(k)?;
+                    (prefix == "fints.rah10.counter."
+                        && !v.is_empty()
+                        && rah10_login_id_there(id, &here, &there) == Some(target))
+                    .then_some(v.as_str())
+                })
+                .unwrap_or("0")
+                .parse::<u64>()
+                .unwrap_or(0);
+            if candidate.parse::<u64>().unwrap_or(0) > dest_counter {
+                counter_override.insert(target, candidate);
+            }
+        }
+        let mut inserted_keys: HashSet<String> = HashSet::new();
+        for (k, v, secret) in &device {
+            let Some(k) = remap_login_key(k, &here, &there).or_else(|| {
+                // Keep this device's RAH-10 rows even when the backup has
+                // duplicate logins under the same identity key.
+                let (id, prefix) = rah10_key(k)?;
+                let key = login_key_of(id, &here)?;
+                if !own_rah10_keys.contains(key) {
+                    return None;
+                }
+                let target = rah10_login_id_there(id, &here, &there)?;
+                Some(format!("{prefix}{target}"))
+            }) else {
+                continue;
+            };
+            let v = match rah10_key(&k) {
+                Some((target, "fints.rah10.counter.")) => counter_override
+                    .get(&target)
+                    .cloned()
+                    .unwrap_or_else(|| v.clone()),
+                _ => v.clone(),
             };
             tmp.execute(
                 "INSERT INTO main.settings(key, value, is_secret) VALUES (?1, ?2, ?3)",
                 params![k, v, secret],
+            )?;
+            inserted_keys.insert(k);
+        }
+        // A destination with the same key file but no counter row still gets the
+        // higher counter from the backup, so its next fetch starts beyond it.
+        for (target, counter) in &counter_override {
+            let key = format!("fints.rah10.counter.{target}");
+            if !inserted_keys.contains(&key) {
+                tmp.execute(
+                    "INSERT INTO main.settings(key, value, is_secret) VALUES (?1, ?2, 0)",
+                    params![key, counter],
+                )?;
+            }
+        }
+        for (k, v, secret) in legacy_rah10 {
+            let Some((prefix, Some(id), rest)) = split_login_key(&k) else {
+                continue;
+            };
+            // Only a live login in the backup may own these settings; its id is
+            // the one the restored vault uses for that login.
+            let Some(id) = login_id_there(id, &there, &there) else {
+                continue;
+            };
+            // This login has its own RAH-10 bundle here: keep the whole
+            // destination bundle and do not mix in parts of the legacy backup.
+            let backup_key = login_key_of(id, &there).unwrap_or("");
+            if own_rah10.contains(&id) || own_rah10_keys.contains(backup_key) {
+                continue;
+            }
+            tmp.execute(
+                "INSERT INTO main.settings(key, value, is_secret) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(key) DO NOTHING",
+                params![format!("{prefix}{id}{rest}"), v, secret],
             )?;
         }
         tmp.execute_batch(&format!("PRAGMA main.user_version = {version}"))?;
