@@ -1622,3 +1622,59 @@ fn a_backup_may_have_the_longest_name_the_file_system_takes() {
     super::copy_private(&from.display().to_string(), &dest.display().to_string()).unwrap();
     assert_eq!(std::fs::read(&dest).unwrap(), b"new");
 }
+
+#[test]
+fn restore_keeps_this_devices_customer_id_over_a_legacy_backup() {
+    let (src, _) = filled(1);
+    let backup = temp_path("bak-customer-id");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    {
+        let c = Connection::open(&backup).unwrap();
+        c.pragma_update(None, "key", PASSWORD).unwrap();
+        c.execute(
+            "INSERT INTO settings(key, value, is_secret) VALUES ('fints.customer_id.1', 'stale-customer', 1)",
+            [],
+        )
+        .unwrap();
+    }
+    let (dst, _) = filled(2);
+    dst.set_setting("fints.customer_id.1".into(), "live-customer".into())
+        .unwrap();
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    assert_eq!(
+        dst.get_setting("fints.customer_id.1".into())
+            .unwrap()
+            .as_deref(),
+        Some("live-customer")
+    );
+}
+
+#[test]
+fn restore_rejects_two_folded_logins_with_two_tan_functions() {
+    let (src, _) = filled(1);
+    src.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    add_rah10_login(&src, "28040000", "max", "1");
+    add_rah10_login(&src, "28040000", "max", "2");
+    let backup = temp_path("bak-tan-collision");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    let (dst, _) = filled(2);
+    dst.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    for n in 1..=3 {
+        add_login(&dst, &format!("9999999{n}"), "filler");
+    }
+    let here_a = add_rah10_login(&dst, "28040000", "max", "7");
+    let here_b = add_rah10_login(&dst, "28040000", "max", "8");
+    dst.set_setting(format!("fints.tan_function.{here_a}"), "912".into())
+        .unwrap();
+    dst.set_setting(format!("fints.tan_function.{here_b}"), "913".into())
+        .unwrap();
+    let err = dst
+        .restore_backup(path(&backup), PASSWORD.into())
+        .unwrap_err();
+    assert!(
+        matches!(&err, CoreError::InvalidInput { message } if message.contains("denselben Zugang der Sicherung")),
+        "{err:?}"
+    );
+}

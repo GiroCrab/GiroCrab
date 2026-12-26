@@ -33,7 +33,7 @@ pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
 /// key names are escaped (`ESCAPE '!'`), or look-alike keys would be stripped.
 const DEVICE_SETTINGS_WHERE: &str = concat!(
     "key LIKE 'fints.url.%' ESCAPE '!' OR key LIKE 'fints.tan!_medium.%' ESCAPE '!' ",
-    "OR key LIKE 'fints.tan!_function.%' ESCAPE '!' ",
+    "OR key LIKE 'fints.tan!_function.%' ESCAPE '!' OR key LIKE 'fints.customer!_id.%' ESCAPE '!' ",
     "OR key LIKE 'fints.rah10.%' ESCAPE '!' ",
     "OR key LIKE 'web.secret!_cookies.%' ESCAPE '!' OR key LIKE 'pin.%' ESCAPE '!' ",
     "OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope'"
@@ -593,6 +593,12 @@ impl Vault {
         }
         let mut inserted_keys: HashSet<String> = HashSet::new();
         for (k, v, secret) in &device {
+            // An empty RAH-10 row on this device must not block a legacy bundle's
+            // private key via ON CONFLICT DO NOTHING while its counter/bank_keys
+            // rows still come along.
+            if v.is_empty() && rah10_key(k).is_some() {
+                continue;
+            }
             let Some(k) = remap_login_key(k, &here, &there).or_else(|| {
                 // Keep this device's RAH-10 rows even when the backup has
                 // duplicate logins under the same identity key.
@@ -613,11 +619,18 @@ impl Vault {
                     .unwrap_or_else(|| v.clone()),
                 _ => v.clone(),
             };
+            // Folded non-RAH-10 login keys (PIN, TAN choice, portal cookies)
+            // must not collide on the settings primary key and abort the restore.
+            if !inserted_keys.insert(k.clone()) {
+                return Err(CoreError::invalid(tr(
+                    "Die Sicherung kann nicht wiederhergestellt werden: zwei Bankzugänge \
+                     dieses Tresors treffen auf denselben Zugang der Sicherung.",
+                )));
+            }
             tmp.execute(
                 "INSERT INTO main.settings(key, value, is_secret) VALUES (?1, ?2, ?3)",
                 params![k, v, secret],
             )?;
-            inserted_keys.insert(k);
         }
         // A destination with the same key file but no counter row still gets the
         // higher counter from the backup, so its next fetch starts beyond it.
@@ -636,7 +649,16 @@ impl Vault {
             };
             // Only a live login in the backup may own these settings; its id is
             // the one the restored vault uses for that login.
-            let Some(id) = login_id_there(id, &there, &there) else {
+            let Some(id) = login_id_there(id, &there, &there).or_else(|| {
+                // Several live backup logins under one identity key: let the
+                // lowest matching login carry the legacy bundle.
+                let key = login_key_of(id, &there)?;
+                there
+                    .iter()
+                    .filter(|(_, k)| k == key)
+                    .map(|(i, _)| *i)
+                    .min()
+            }) else {
                 continue;
             };
             // This login has its own RAH-10 bundle here: keep the whole
