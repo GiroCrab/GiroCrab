@@ -56,3 +56,8 @@ test("the account menu shows and keeps its own value while the setting is off", 
     assert.equal(store.hiddenCategoryChipAccounts, "1,2");
     assert.match(read("CategoryChipToggle.qml"), /BookingPrefs\.accountShowsCategoryChip\(account\.id\)/);
 });
+
+test("the booking rows behind a cashflow bar follow the setting too", () => {
+    const sheet = readFileSync(new URL("../qml/CashflowDetailSheet.qml", import.meta.url), "utf8");
+    assert.match(sheet, /visible: modelData\.booking\.category_name !== "" && BookingPrefs\.showsCategoryChip\(modelData\.booking\.account_id\)/);
+});
