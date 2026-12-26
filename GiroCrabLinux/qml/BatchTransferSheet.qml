@@ -208,8 +208,8 @@ Sheet {
             readonly property real chrome: head.implicitHeight + 28 + (kindPicker.visible ? kindPicker.implicitHeight + 10 : 0)
                 + (sheet.reviewing ? summary.implicitHeight + 24 + reviewFooter.implicitHeight : options.implicitHeight + 24 + editorFooter.implicitHeight + 20)
                 + columns.implicitHeight + 8 + messages.implicitHeight + buttonRow.implicitHeight + 34 + waitingHeight
-            // the waiting line takes its room from the table, also from its minimum: the buttons stay put
-            Layout.preferredHeight: Math.max(160 - waitingHeight, Math.min(680 * Theme.textScale, sheet.maxBodyHeight) - chrome)
+            // at most the room the window leaves (minimum height 480): the buttons below stay visible
+            Layout.preferredHeight: Math.max(60, Math.min(680 * Theme.textScale, sheet.maxBodyHeight) - chrome)
             clip: true
             model: Payments.batchRows
             boundsBehavior: Flickable.StopAtBounds
