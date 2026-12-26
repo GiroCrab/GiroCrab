@@ -442,6 +442,53 @@ mod tests {
     }
 
     #[test]
+    fn a_position_with_an_abbreviated_etf_name_gets_the_issuer_logo() {
+        let d = |name: &str| security_logo_domain(String::new(), String::new(), name.into());
+        // short names of the Xetra instrument list
+        for (name, domain) in [
+            ("ISHSIII-S+P SM.CAP600 DLD", "ishares.com"),
+            ("ISHSIV-DIGITALISATION DLA", "ishares.com"),
+            ("ISHSV-EM DIVID.U.ETF DLD", "ishares.com"),
+            ("X(IE) - MSCI USA 1C", "deutsche-am.com"),
+            ("X(I)-AI+BIG DATA ETF 1CDL", "deutsche-am.com"),
+            ("AIS-A.CAC 40 ESG CEOA", "amundi.com"),
+            ("AIS-AM.MSCI EM EOC", "amundi.com"),
+            ("MUL AMUN DAX III ETF ACC", "amundi.com"),
+            ("MUL-AMUN ST600 BANK ETF A", "amundi.com"),
+            ("AME-MWSCPAAL DLA", "amundi.com"),
+            ("AME-MSCIUSAESGSEL.UE DL A", "amundi.com"),
+            ("VANG.FTSE A.-WO.U.ETF DLD", "de.vanguard"),
+            ("FT ICAV-F.EUR S.M.ETF EOA", "franklintempleton.de"),
+            ("UBS(I)ETF-JP C.P.A. YNA", "ubs.com"),
+            ("UBS(Lux)Fund Solutions MSCI EMU", "ubs.com"),
+            ("UBSMSCIEMSOCRES DLA", "ubs.com"),
+        ] {
+            assert_eq!(d(name).as_deref(), Some(domain), "{name}");
+        }
+        // the abbreviation stands before the name of another issuer's ETF row
+        assert_eq!(d("AIS-AM.MSCI WORLD USD").as_deref(), Some("amundi.com"));
+        // only the whole abbreviation at the start of the name
+        for name in [
+            "ISHS Holding AG",
+            "Matrix(IE) Fund",
+            "X(I) Holding",
+            "AIS Holding AG",
+            "Thais-Airways",
+            "MUL Invest AG",
+            "Formul Amun",
+            "AME-Holding",
+            "Frame-Meta Fund",
+            "VANG. Holding AB",
+            "Soft ICAV-Fund",
+            "UBS(I) Holding",
+            "Hubsmsci AG",
+            "Fonds UBSMSCI",
+        ] {
+            assert_eq!(d(name), None, "{name}");
+        }
+    }
+
+    #[test]
     fn a_payees_brand_does_not_lend_its_logo_to_a_position() {
         // "Amazon" and "Netflix" are merchants, not securities
         assert_eq!(
