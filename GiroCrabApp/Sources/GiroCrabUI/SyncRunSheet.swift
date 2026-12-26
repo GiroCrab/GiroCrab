@@ -325,10 +325,13 @@ struct ModelErrorAlert: ViewModifier {
         .task(id: [shown, waiting]) {
             if shown != nil { if shown != waiting { close() }; return }
             guard waiting != nil else { return }
+            // iOS drops an alert asked for while the last one still closes. macOS only has to see it gone once.
             #if os(iOS)
-            // iOS drops an alert asked for while the last one still closes.
-            if let closed { try? await Task.sleep(until: closed + .milliseconds(600)) }
+            let pause = Duration.milliseconds(600)
+            #else
+            let pause = Duration.milliseconds(50)
             #endif
+            if let closed { try? await Task.sleep(until: closed + pause) }
             if !Task.isCancelled { shown = waiting }
         }
     }
