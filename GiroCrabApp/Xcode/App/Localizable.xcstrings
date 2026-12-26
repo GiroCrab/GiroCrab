@@ -21149,6 +21149,16 @@
         }
       }
     },
+    "Gesamttilgung" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total repayment"
+          }
+        }
+      }
+    },
     "Gesamtverlauf" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32229,6 +32239,16 @@
         }
       }
     },
+    "Nicht eingerechnet, ursprünglicher Kreditbetrag fehlt: %lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not included, original loan amount missing: %lld"
+          }
+        }
+      }
+    },
     "Nicht erreichbar: Die Schnittstelle läuft gerade nicht (siehe Status oben)." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36482,6 +36502,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Outstanding balance"
+          }
+        }
+      }
+    },
+    "Restschuld %@ von %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outstanding %1$@ of %2$@"
           }
         }
       }
