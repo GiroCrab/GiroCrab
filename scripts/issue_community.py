@@ -20,6 +20,24 @@ INVITE = '<!-- girocrab-bank-invite:v1 -->'
 BOT = 'github-actions[bot]'
 EXCLUDED_ASSOC = {'CONTRIBUTOR', 'COLLABORATOR', 'MEMBER', 'OWNER'}
 VOLUNTEER_PREFIX = '[Bank Community]'
+VOLUNTEER_LABEL = 'bank-community-application'
+VOLUNTEER_FIELDS = {'### Rolle / Role', '### Freiwillige Teilnahme / Voluntary participation'}
+
+
+class LabelHistoryUnavailable(RuntimeError):
+    """Routing must be retried; outreach must remain suppressed."""
+
+
+def volunteer_application(issue):
+    if issue.get('pull_request'):
+        return False
+    if (issue.get('title', '').startswith(VOLUNTEER_PREFIX)
+            or any(label.get('name') == VOLUNTEER_LABEL for label in issue.get('labels', []))):
+        return True
+    # Retain detection if a title was edited or the form label was unavailable.
+    # This is only an outreach exclusion, never a proof of consent or membership.
+    lines = set((issue.get('body') or '').splitlines())
+    return VOLUNTEER_FIELDS <= lines
 
 
 def gh(*args, timeout=30):
@@ -112,7 +130,7 @@ def outreach_history(repo, author, number, now):
         if recent:
             break
     query = urlencode({'creator': author, 'state': 'open', 'per_page': 100})
-    pending = any(not issue.get('pull_request') and issue['title'].startswith(VOLUNTEER_PREFIX)
+    pending = any(volunteer_application(issue)
                   for issue in bounded_history_pages(f'repos/{repo}/issues?{query}', budget))
     return recent, pending
 
@@ -125,9 +143,9 @@ def reconcile_route(repo, issue, route):
         return True
     try:
         events = pages(f'repos/{repo}/issues/{issue["number"]}/events?per_page=100')
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
         # Without the label history, neither routing nor outreach is safe.
-        raise ValueError('label history unavailable') from exc
+        raise LabelHistoryUnavailable('label history unavailable') from exc
     if any(event.get('event') == 'unlabeled' and (event.get('label') or {}).get('name') == 'bank-related'
            for event in events):
         return False
@@ -142,7 +160,7 @@ def main():
     if (type(number) is not int or number < 1 or not bc.LOGIN.fullmatch(author)
             or issue['user'].get('type') == 'Bot' or issue.get('pull_request')):
         return
-    if issue.get('title', '').startswith(VOLUNTEER_PREFIX):
+    if volunteer_application(issue):
         return  # A volunteer application is not a request to implement an issue.
     repo = os.environ['GH_REPO']
     comments = pages(f'repos/{repo}/issues/{number}/comments?per_page=100')
@@ -166,6 +184,10 @@ def main():
             try:
                 if not reconcile_route(repo, current, route):
                     route = None
+            except LabelHistoryUnavailable:
+                routing_failed = True
+                route = None
+                print('Label history unavailable; rerun to retry routing.', file=sys.stderr)
             except (OSError, subprocess.SubprocessError):
                 routing_failed = True
                 print('Project routing failed; rerun to retry the label.', file=sys.stderr)

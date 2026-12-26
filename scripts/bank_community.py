@@ -211,6 +211,8 @@ def explicit_route(body, routes):
     values, field, fence = [], False, None
     in_comment, list_indents = False, []
     for line in body.splitlines():
+        # CommonMark expands tabs to four-column tab stops, including lists.
+        line = line.expandtabs(4)
         # Only top-level fields count. Track list indentation so fenced code
         # inside a list is ignored without swallowing a following root field.
         indent = len(line) - len(line.lstrip(' '))
@@ -232,7 +234,7 @@ def explicit_route(body, routes):
                 base += bullet.end()
                 list_indents.append(base)
                 field = False
-            if indent >= base + 4 or line.startswith('\t'):
+            if indent >= base + 4:
                 continue  # Indented code, not a visible field or HTML comment.
             opener = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line[base:])
             if opener and (opener[1][0] == '~' or '`' not in opener[2]):
@@ -270,6 +272,10 @@ def explicit_route(body, routes):
     # Explicit routing ID (e.g. fints:12030000), or exact catalogue name plus adapter.
     if value in routes and not routes[value]['generic'] and ':' in value:
         return routes[value]
+    # PayPal has a dedicated connector and distinct PSD2 routes.
+    # Require the exact case-sensitive dedicated ID, not a bare display name.
+    if value.casefold() == 'paypal' and value != 'paypal':
+        return None
     if ' | ' in value:
         bank, adapter = value.split(' | ', 1)
         matches = [r for r in routes.values() if not r['generic'] and r['bank'].casefold() == bank.casefold() and r['adapter'] == adapter]

@@ -87,6 +87,15 @@ class BankCommunity(unittest.TestCase):
         route = next(r for r in self.routes.values() if r['id'].startswith('enablebanking:'))
         self.assertEqual(bc.explicit_route('### Bank / Konnektor\n' + route['id'], self.routes), route)
 
+    def test_paypal_requires_explicit_route(self):
+        heading = '### Bank / Konnektor\n'
+        for value in ('PayPal', 'PAYPAL', 'PayPal (DE)', 'PayPal (DE) | enablebanking'):
+            self.assertIsNone(bc.explicit_route(heading + value, self.routes), value)
+        for value, route_id in [('paypal', 'paypal'), ('PayPal | paypal', 'paypal'),
+                                ('matrix:PayPal (DE)', 'matrix:PayPal (DE)'),
+                                ('enablebanking:DE:PayPal', 'enablebanking:DE:PayPal')]:
+            self.assertEqual(bc.explicit_route(heading + value, self.routes)['id'], route_id)
+
     def test_outreach_history_uses_comment_creation_not_issue_creation(self):
         now = dt.datetime(2026, 12, 26, 12, tzinfo=dt.timezone.utc)
         old_issue = {'number': 4, 'created_at': '2025-01-01T00:00:00Z'}
@@ -111,6 +120,22 @@ class BankCommunity(unittest.TestCase):
             self.assertEqual(ic.outreach_history('owner/repo', 'example-user', 5, now), (False, True))
         with mock.patch.object(ic, 'api', side_effect=[[], [{**application, 'pull_request': { 'url': 'example'}}]]):
             self.assertEqual(ic.outreach_history('owner/repo', 'example-user', 5, now), (False, False))
+
+    def test_renamed_application_detected_by_label_or_form(self):
+        now = dt.datetime(2026, 12, 26, tzinfo=dt.timezone.utc)
+        form_body = '### Bank / Konnektor\nfints:12030000\n### Rolle / Role\nBank Tester\n### Freiwillige Teilnahme / Voluntary participation\n- [x] Consent'
+        for application in [
+            {'number': 6, 'title': 'Edited title', 'labels': [{'name': ic.VOLUNTEER_LABEL}]},
+            {'number': 6, 'title': 'Edited title', 'body': form_body},
+        ]:
+            with mock.patch.object(ic, 'api', side_effect=[[], [application]]):
+                self.assertEqual(ic.outreach_history('owner/repo', 'example-user', 5, now), (False, True))
+            self.assertFalse(ic.volunteer_application({**application, 'pull_request': {'url': 'example'}}))
+        self.assertFalse(ic.volunteer_application({'title': '[BUG] Test', 'body': '### Rolle / Role'}))
+        template = (bc.ROOT / '.github/ISSUE_TEMPLATE/bank-volunteer.yml').read_text()
+        self.assertIn('labels: ["' + ic.VOLUNTEER_LABEL + '"]', template)
+        for field in ic.VOLUNTEER_FIELDS:
+            self.assertIn('label: ' + field.removeprefix('### '), template)
 
     def test_routing_retry_after_welcome_does_not_duplicate_comment(self):
         issue = {'number': 5, 'state': 'open', 'title': '[BUG] Example', 'body': '### Bank / Konnektor\nfints:12030000',
@@ -139,12 +164,14 @@ class BankCommunity(unittest.TestCase):
             '- list\n    ```\n    ### Bank / Konnektor\n    fints:12030000\n    ```',
             '- outer\n  - inner\n  ### Bank / Konnektor\n  fints:12030000',
             '- ```\n  ### Bank / Konnektor\n  fints:12030000\n  ```',
+            '- item\n\t```\n  ### Bank / Konnektor\n  fints:12030000\n  ```',
         ]:
             self.assertIsNone(bc.explicit_route(body, self.routes), body)
         for body in [
             '    ```\n' + heading,
             '```\n````   \n' + heading,
             '- list\n    ```\n    ### Bank / Konnektor\n    matrix:ING\n    ```\n' + heading,
+            '- item\n\t```\n  ### Bank / Konnektor\n  matrix:ING\n  ```\n' + heading,
         ]:
             self.assertEqual(bc.explicit_route(body, self.routes)['id'], 'fints:12030000', body)
 
@@ -166,6 +193,30 @@ class BankCommunity(unittest.TestCase):
         with mock.patch.object(ic, 'pages', return_value=[{'event': 'unlabeled', 'label': {'name': 'bank-related'}}]), mock.patch.object(ic, 'gh') as gh:
             self.assertFalse(ic.reconcile_route('owner/repo', issue, route))
             gh.assert_not_called()
+
+    def test_label_history_failure_preserves_welcome_and_signals_retry(self):
+        issue = {'number': 5, 'state': 'open', 'title': '[BUG] Example',
+                 'body': '### Bank / Konnektor\nfints:12030000',
+                 'user': {'login': 'example-user', 'type': 'User'}, 'author_association': 'NONE'}
+        with tempfile.TemporaryDirectory() as directory:
+            event = Path(directory) / 'event.json'
+            event.write_text(json.dumps({'issue': issue}))
+            env = {'GITHUB_EVENT_PATH': str(event), 'GH_REPO': 'owner/repo', 'BANK_COMMUNITY_ENABLED': 'true'}
+            with mock.patch.dict(ic.os.environ, env), mock.patch.object(ic.bc, 'load', return_value=(self.routes, self.data())), mock.patch.object(ic, 'api', return_value=issue):
+                for error in [subprocess.CalledProcessError(1, 'gh'), ValueError('bad history')]:
+                    with mock.patch.object(ic, 'pages', side_effect=[[], error]), mock.patch.object(ic, 'outreach_history') as history, mock.patch.object(ic, 'gh', side_effect=['[{"number":5}]', '[]', '']) as gh:
+                        with self.assertRaisesRegex(SystemExit, 'routing incomplete'):
+                            ic.main()
+                        history.assert_not_called()
+                        self.assertEqual(gh.call_count, 3)
+                        self.assertEqual(gh.call_args.args[:4], ('issue', 'comment', '5', '--body'))
+                        self.assertIn('Interaktive Mitbau-Anleitung', gh.call_args.args[4])
+                        self.assertNotIn(ic.INVITE, gh.call_args.args[4])
+                welcome = {'user': {'login': ic.BOT}, 'body': ic.MARKER}
+                with mock.patch.object(ic, 'pages', side_effect=[[welcome], []]), mock.patch.object(ic, 'gh', return_value='') as gh, mock.patch.object(ic, 'outreach_history') as history:
+                    ic.main()
+                    gh.assert_called_once_with('issue', 'edit', '5', '--add-label', 'bank-related')
+                    history.assert_not_called()
 
     def test_stale_open_event_and_history_failure_preserve_welcome(self):
         issue = {'number': 5, 'state': 'open', 'title': '[BUG] Example', 'body': '### Bank / Konnektor\nfints:12030000',
