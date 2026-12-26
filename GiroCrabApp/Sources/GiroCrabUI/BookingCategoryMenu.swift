@@ -202,18 +202,14 @@ struct BookingCategoryPicker: View {
                     if search.escape() { dismiss() }
                     return .handled
                 }
-                // Not `.onSubmit`: SwiftUI hands an unhandled key press on to the booking list behind the
-                // popover, where Return edits the note and these keys move the selection.
-                .onKeyPress(.return) {
+                .onSubmit {
                     switch target {
                     case nil: break
                     case BookingCategorySearch.uncategorized: choose(nil)
                     case BookingCategorySearch.suggestion: choose(suggestion?.id)
                     case let id: choose(id)
                     }
-                    return .handled
                 }
-                .onKeyPress(keys: [.pageUp, .pageDown, .home, .end]) { _ in .handled }
                 .padding(8)
             Divider()
             ScrollViewReader { proxy in
