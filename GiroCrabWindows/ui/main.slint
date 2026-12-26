@@ -27,6 +27,7 @@ export struct TileRow { index: int, name: string, color: color }
 export struct SideRow { kind: int, key: string, label: string, detail: string, badge: string, amount: string, negative: bool, progress: float, dot: color, has-dot: bool, icon: string, depth: int, fold: int }
 export struct TableRow { id: int, c0: string, c1: string, c2: string, c3: string, c4: string, negative: bool, unread: bool }
 export struct KpiTile { label: string, value: string, negative: bool }
+export struct WealthLayer { path: string, color: color, line: bool }
 export struct ShareBar { label: string, value: string, share: float, color: color }
 export struct RuleItem { title: string, detail: string }
 export struct BankHit { name: string, detail: string, note: string }
@@ -1071,6 +1072,16 @@ export component MainWindow inherits Window {
     in property <string> depot-chart-readout;
     in-out property <int> depot-chart-range: 1;
     in-out property <int> wealth-tab: 0;
+    // Vermögen chart (#3728): layers from wealth_chart.rs; `wealth-series` = class picked in the legend (-1 = none).
+    in property <bool> wealth-chart-shown;
+    in property <[WealthLayer]> wealth-layers;
+    in property <[string]> wealth-chart-ticks;
+    in property <string> wealth-chart-readout;
+    in property <string> wealth-chart-extra;
+    in-out property <int> wealth-chart-range: 1;
+    in-out property <int> wealth-series: -1;
+    // 0 = Aufgeteilt, 1 = Nur Summe (Standard).
+    in-out property <int> wealth-style: 1;
     in-out property <int> interval-index: 0;
     in property <[string]> period-labels;
     in property <[string]> interval-labels;
@@ -2104,7 +2115,7 @@ export component MainWindow inherits Window {
                     for label[i] in ["Alles", "Cash", "Wertpapiere", "Sachwerte"]: SegButton {
                         text: label;
                         checked: root.wealth-tab == i;
-                        clicked => { root.wealth-tab = i; root.view-changed(); }
+                        clicked => { root.wealth-tab = i; root.wealth-series = -1; root.view-changed(); }
                     }
                     Rectangle { horizontal-stretch: 2; }
                 }
@@ -2123,6 +2134,69 @@ export component MainWindow inherits Window {
                         spacing: 4px;
                         Text { text: "Zusammensetzung"; color: Theme.muted; font-size: 11px; font-weight: 700; }
                         for s in root.shares: ShareBarLine { s: s; }
+                    }
+                }
+                if root.view-mode == 2 && root.wealth-chart-shown: Rectangle {
+                    height: root.wealth-chart-extra != "" ? 236px : 220px;
+                    background: Theme.surface;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: "Verlauf"; color: Theme.muted; font-size: 11px; font-weight: 700; vertical-alignment: center; }
+                            if root.wealth-tab == 0 && root.wealth-style == 0: HorizontalLayout {
+                                spacing: 6px;
+                                for label[i] in ["Cash", "Wertpapiere", "Sachwerte"]: SegButton {
+                                    text: label;
+                                    checked: root.wealth-series == i;
+                                    clicked => { root.wealth-series = root.wealth-series == i ? -1 : i; root.view-changed(); }
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            for label[i] in ["1 M", "1 J", "Max"]: SegButton {
+                                text: label;
+                                checked: root.wealth-chart-range == i;
+                                clicked => { root.wealth-chart-range = i; root.view-changed(); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: space-between;
+                                for t in root.wealth-chart-ticks: Text { text: t; color: Theme.muted; font-size: 10px; horizontal-alignment: right; }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                for l in root.wealth-layers: Path {
+                                    width: 100%;
+                                    height: 100%;
+                                    commands: l.path;
+                                    viewbox-width: 1000;
+                                    viewbox-height: 100;
+                                    fill: l.line ? transparent : l.color.with-alpha(0.55);
+                                    stroke: l.line ? l.color : transparent;
+                                    stroke-width: l.line ? 1.5px : 0px;
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            if root.wealth-tab == 0: HorizontalLayout {
+                                spacing: 6px;
+                                for label[i] in ["Aufgeteilt", "Nur Summe"]: SegButton {
+                                    text: label;
+                                    checked: root.wealth-style == i;
+                                    clicked => { root.wealth-style = i; root.wealth-series = -1; root.view-changed(); }
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Text { text: root.wealth-chart-readout; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+                        if root.wealth-chart-extra != "": Text { text: root.wealth-chart-extra; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
                     }
                 }
                 // Shrinks with the window so Positionen/Aktivitäten stay reachable at the 600px minimum height:
