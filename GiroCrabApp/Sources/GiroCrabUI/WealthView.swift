@@ -319,6 +319,7 @@ struct WealthView: View {
     @Environment(\.textScale) private var textScale
     /// Securities activities of all depots (the tiles and the income card filter them to the shown depots).
     @State private var securityTransactions: [SecurityTransaction] = []
+    @State private var archivedTransactions = ArchivedDepotTransactions()
     @State private var positionsSort = DepotSort()
     @State private var compositionFilter: Set<String>?
     /// Wide enough for the table layouts.
@@ -424,10 +425,15 @@ struct WealthView: View {
         }
     }
     /// Distributions and costs of the selected owner's depots (the activities are loaded for all
-    /// owners): the twelve months up to the Stichtag, else up to today.
+    /// owners): the twelve months up to the Stichtag, else up to today. Empty while the transactions
+    /// of a depot archived since are not known: a sum without them would be too low.
     private var activeIncome: WealthIncome {
         let period = WealthIncome.period(stichtag: activeSnapshot?.date)
-        return WealthIncome.make(securityTransactions, accountIds: Set(liveFullSummary.depots.map(\.id)),
+        let accounts = (activeSnapshot?.listedAccounts ?? model.allAccounts).filter(activeOwner.keeps)
+        let ids = Set(WealthSummary(accounts: accounts, tangibleIds: tangibleAccountIds).depots.map(\.id))
+        let archived = archivedSnapshotDepotIds
+        guard archivedTransactions.covers(ids, archived: archived) else { return WealthIncome() }
+        return WealthIncome.make(archivedTransactions.feed(securityTransactions, archived: archived), accountIds: ids,
                                  since: period.since, to: period.to)
     }
     /// Nothing behind `summary` (the shown tab of `owner`, with its shown positions) has a value on
@@ -447,26 +453,19 @@ struct WealthView: View {
     @State private var distributionState = DistributionsState()
 
     @State private var ownerFilter = WealthOwnerFilter.all
-    /// Every live counted account: what is loaded, and what the owner choices are built from.
-    private var allSummary: WealthSummary {
-        WealthSummary(accounts: model.allAccounts, tangibleIds: tangibleAccountIds)
-    }
+    /// Built from the counted accounts of the shown day: on a Stichtag also from those archived since.
     private var ownerOptions: [WealthOwnerFilter] {
-        WealthOwnerFilter.options(for: WealthBucket.allCases.flatMap { allSummary.accounts($0) }
-                                  + (showsDistributions ? foreignDepots : []))
+        let accounts = activeSnapshot?.listedAccounts ?? model.allAccounts
+        let counted = WealthSummary(accounts: accounts, tangibleIds: tangibleAccountIds)
+        return WealthOwnerFilter.options(for: WealthBucket.allCases.flatMap { counted.accounts($0) }
+                                         + (showsDistributions ? foreignDepots(in: accounts) : []))
     }
     /// An owner that no longer exists (renamed, account archived) shows everybody.
     private var activeOwner: WealthOwnerFilter { ownerOptions.contains(ownerFilter) ? ownerFilter : .all }
-    /// Live accounts of the selected owner (used by `activeIncome`).
-    private var liveFullSummary: WealthSummary {
-        let owner = activeOwner
-        let accounts = owner == .all ? model.allAccounts : model.allAccounts.filter(owner.keeps)
-        return WealthSummary(accounts: accounts, tangibleIds: tangibleAccountIds)
-    }
     /// Everything the cards derive from accounts and positions, built once per render.
     private struct Derived {
         let tangibleIds: Set<Int64>
-        /// Every live counted account: what is loaded, and what the owner choices are built from.
+        /// Every live counted account: what is loaded.
         let allSummary: WealthSummary
         let coverageDepotIds: [Int64]
         let ownerOptions: [WealthOwnerFilter]
@@ -494,8 +493,7 @@ struct WealthView: View {
         let tangibleIds = Set(liveAccounts.map(\.id).filter { model.isTangible($0) })
         let allSummary = WealthSummary(accounts: liveAccounts, tangibleIds: tangibleIds)
         let coverageDepotIds = WealthSummary.coverageDepotIds(liveAccounts, tangibleIds: tangibleIds)
-        let ownerOptions = WealthOwnerFilter.options(for: WealthBucket.allCases.flatMap { allSummary.accounts($0) }
-                                                     + (showsDistributions ? foreignDepots : []))
+        let ownerOptions = self.ownerOptions
         let activeOwner = ownerOptions.contains(ownerFilter) ? ownerFilter : .all
         let liveOwnerAccounts = activeOwner == .all ? liveAccounts : liveAccounts.filter(activeOwner.keeps)
         let liveFullSummary = WealthSummary(accounts: liveOwnerAccounts, tangibleIds: tangibleIds)
@@ -619,6 +617,7 @@ struct WealthView: View {
         // sync (last sync time per login) or a new balance date reloads them as well
         // loaded for all owners: switching the owner filters what is already there
         .task(id: positionsKey(d.allSummary) + ":\(model.assetClassificationVersion)") { await loadPositions(d.allSummary.depots + foreignDepots, tangibles: d.allSummary.tangibles) }
+        .task(id: archivedTransactionsKey) { await loadArchivedTransactions() }
         #if os(macOS)
         .capturableSheet(isPresented: $coverageShown) { DepotHistoryCoverageSheet(accountIds: d.coverageDepotIds).environment(model) }
         #endif
@@ -1072,9 +1071,27 @@ struct WealthView: View {
     }
 
     /// Counted depots in another currency: in no total, but the distributions page needs their positions.
-    private var foreignDepots: [Account] {
-        let ids = Set(WealthSummary.coverageDepotIds(model.allAccounts, tangibleIds: tangibleAccountIds))
-        return model.allAccounts.filter { ids.contains($0.id) && $0.inTotal && $0.currency != "EUR" }
+    private var foreignDepots: [Account] { foreignDepots(in: model.allAccounts) }
+    private func foreignDepots(in accounts: [Account]) -> [Account] {
+        let ids = Set(WealthSummary.coverageDepotIds(accounts, tangibleIds: tangibleAccountIds))
+        return accounts.filter { ids.contains($0.id) && $0.inTotal && $0.currency != "EUR" }
+    }
+    /// Depots of the Stichtag archived since: the distributions page needs their transactions.
+    private var archivedSnapshotDepotIds: [Int64] {
+        activeSnapshot?.archivedDepots(live: model.allAccounts, tangibleIds: tangibleAccountIds).map(\.id) ?? []
+    }
+    private var archivedTransactionsKey: String {
+        let ids = archivedSnapshotDepotIds
+        return ids.isEmpty ? "" : ids.map(String.init).joined(separator: ",") + "|\(model.vaultRevision)|" + syncStamp
+    }
+    private func loadArchivedTransactions() async {
+        let ids = archivedSnapshotDepotIds
+        guard !ids.isEmpty else { return }
+        let loaded = try? await model.vaultOffMain { vault in
+            Dictionary(uniqueKeysWithValues: ids.compactMap { id in (try? vault.listSecurityTransactions(accountId: id)).map { (id, $0) } })
+        }
+        guard !Task.isCancelled else { return }
+        archivedTransactions.byDepot = (loaded ?? nil) ?? [:]
     }
 
     /// The depots of the page, in any currency (amounts stay apart), as of the Stichtag if one is shown.
@@ -1087,10 +1104,14 @@ struct WealthView: View {
 
     private func distributionsPage(_ d: Derived) -> DistributionsView {
         let depots = distributionDepots(d)
-        let complete = DistributionYield.positionsCover(depots.map { ($0.id, $0.balanceCents) }, positions: effectiveClassified,
-                                                        transactions: securityTransactions, stichtag: activeSnapshot?.date,
-                                                        incomplete: Set((activeSnapshot?.partiallyItemizedDepots ?? []).map(\.id)))
-        return DistributionsView(depots: depots, stamp: DistributionData.revision(of: securityTransactions),
+        let archived = archivedSnapshotDepotIds
+        let transactions = archivedTransactions.feed(securityTransactions, archived: archived)
+        // no yield before the transactions of the archived depots are known
+        let complete = archivedTransactions.covers(Set(depots.map(\.id)), archived: archived)
+            && DistributionYield.positionsCover(depots.map { ($0.id, $0.balanceCents) }, positions: effectiveClassified,
+                                                transactions: transactions, stichtag: activeSnapshot?.date,
+                                                incomplete: Set((activeSnapshot?.partiallyItemizedDepots ?? []).map(\.id)))
+        return DistributionsView(depots: depots, stamp: DistributionData.revision(of: transactions),
                                  until: activeSnapshot?.date,
                                  assets: complete ? depots.flatMap { effectiveClassified[$0.id] ?? [] } : [],
                                  state: distributionState, listsSilent: true, wide: wide, valueInBand: true, yearPick: $distributionYear)

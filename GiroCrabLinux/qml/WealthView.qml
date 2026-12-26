@@ -39,6 +39,10 @@ Rectangle {
     property var classified: ({})
     /// Securities activities of all depots (the tiles and the income card filter them to the shown depots).
     property var securityTransactions: []
+    /// Depot id → transactions, for the depots of the Stichtag archived since. Loaded apart from
+    /// today's data: a failed read leaves that untouched, and what is missing here is unknown.
+    property var archivedTransactions: ({})
+    property int archivedTransactionsGeneration: 0
     /// Yesterday's value of one piece per automatically priced Sachwert (item id): the day change.
     property var tangiblePreviousUnit: ({})
     property var positionsSort: ({ key: "value", ascending: false })
@@ -79,12 +83,14 @@ Rectangle {
     }
     /// Distributions and costs of the selected owner's depots (the activities are loaded for all
     /// owners): the twelve months up to the Stichtag, else up to today. Never open-ended: an
-    /// activity dated after today is no income of the last twelve months.
-    readonly property var activeIncome: {
-        const own = Object.create(null)
-        for (const a of liveFullSummary.securities) own[a.id] = true
+    /// activity dated after today is no income of the last twelve months. Empty while the transactions
+    /// of a depot archived since are not known: a sum without them would be too low.
+    readonly property var activeIncome: { void AppModel.tangibleAccountIDs
+        const accounts = activeSnapshot ? activeSnapshot.accounts.concat(activeSnapshot.missingAccounts) : AppModel.allAccounts
+        const ids = makeSummary(accounts.filter(a => ownerKeeps(activeOwner, a))).securities.map(a => a.id)
         const to = activeSnapshot ? activeSnapshot.date : Fmt.iso(new Date())
-        return makeIncome(securityTransactions.filter(t => own[t.account_id] === true), oneYearBefore(to), to)
+        const known = transactionsKnown(ids, archivedSnapshotDepotIds, archivedTransactions)
+        return makeIncome(known ? transactionsOf(ids, shownTransactions) : [], oneYearBefore(to), to)
     }
     readonly property bool incomeEmpty: activeIncome.dividends === 0 && activeIncome.fees === 0 && activeIncome.taxes === 0
     readonly property bool textInputFocused: {
@@ -213,14 +219,17 @@ Rectangle {
     }
     function accountsOf(option) { return option === "all" ? AppModel.allAccounts : AppModel.allAccounts.filter(a => ownerKeeps(option, a)) }
     function effectiveAccountsOf(option) { return option === "all" ? effectiveAccounts : effectiveAccounts.filter(a => ownerKeeps(option, a)) }
-    /// Every live counted account: what is loaded, and what the owner choices are built from.
+    /// Every live counted account: what is loaded.
     readonly property var allSummary: { void AppModel.tangibleAccountIDs; return makeSummary(AppModel.allAccounts) }
     /// The choices worth offering: nothing while all accounts belong to at most one person.
-    readonly property var ownerOptions: {
-        const s = allSummary
+    /// Built from the counted accounts of the shown day: on a Stichtag also from those archived since.
+    readonly property var ownerOptions: { void AppModel.tangibleAccountIDs
+        return makeOwnerOptions(activeSnapshot ? activeSnapshot.accounts.concat(activeSnapshot.missingAccounts) : AppModel.allAccounts, showsDistributions) }
+    function makeOwnerOptions(accounts, withForeignDepots) {
+        const s = makeSummary(accounts)
         const names = {}
         // the distributions page also counts the depots in another currency
-        const foreign = showsDistributions ? AppModel.allAccounts.filter(a => foreignDepotIds.indexOf(a.id) >= 0) : []
+        const foreign = withForeignDepots ? accounts.filter(isForeignDepot) : []
         for (const a of [].concat(s.cash, s.securities, s.tangibles, s.liabilities, foreign)) names[ownerName(a)] = true
         const owners = Object.keys(names).filter(n => n !== "").sort((x, y) => x.toLowerCase().localeCompare(y.toLowerCase()))
         if (owners.length <= 1) return []
@@ -244,20 +253,65 @@ Rectangle {
     onShowsDistributionsChanged: if (showsDistributions) flick.contentY = 0
     /// Counted open depots in another currency (makeSummary leaves them out).
     readonly property var foreignDepotIds: { void AppModel.tangibleAccountIDs
-        return AppModel.allAccounts.filter(a => a.kind === "Brokerage" && !AppModel.isTangible(a.id) && a.archived_unix === null
-                                                && a.in_total && a.currency !== "EUR").map(a => a.id) }
+        return AppModel.allAccounts.filter(isForeignDepot).map(a => a.id) }
+    function isForeignDepot(a) {
+        return a.kind === "Brokerage" && !AppModel.isTangible(a.id) && a.archived_unix === null && a.in_total && a.currency !== "EUR"
+    }
+    /// Depots of the Stichtag archived since: the distributions page needs their transactions.
+    readonly property var archivedSnapshotDepotIds: { void AppModel.tangibleAccountIDs; return archivedDepotIds(activeSnapshot, AppModel.allAccounts) }
+    function archivedDepotIds(snapshot, liveAccounts) {
+        if (!snapshot) return []
+        const archived = Object.create(null)
+        for (const a of liveAccounts) if (a.archived_unix !== null) archived[a.id] = true
+        return snapshot.accounts.concat(snapshot.missingAccounts)
+            .filter(a => a.kind === "Brokerage" && !AppModel.isTangible(a.id) && archived[a.id]).map(a => a.id)
+    }
+    readonly property string archivedTransactionsKey: archivedSnapshotDepotIds.length === 0 ? ""
+                                                      : archivedSnapshotDepotIds.join(",") + "|" + AppModel.vaultGeneration + "|" + syncStamp
+    onArchivedTransactionsKeyChanged: Qt.callLater(loadArchivedTransactions)
+    function loadArchivedTransactions() {
+        const ids = archivedSnapshotDepotIds, gen = ++archivedTransactionsGeneration
+        if (!ids.length) return
+        // a depot whose read fails stays out: unknown
+        Promise.all(ids.map(id => AppModel.corePromise("list_security_transactions", { account_id: id }).then(v => v, () => null))).then(r => {
+            if (gen !== archivedTransactionsGeneration) return
+            const map = {}
+            ids.forEach((id, i) => { if (r[i]) map[id] = r[i] })
+            archivedTransactions = map
+        })
+    }
+    /// Today's transactions followed by those of the depots archived since. Today's can still hold rows
+    /// of a depot archived a moment ago: they are left out, so nothing counts twice.
+    readonly property var shownTransactions: withArchived(securityTransactions, archivedSnapshotDepotIds, archivedTransactions)
+    function withArchived(transactions, archivedIds, byDepot) {
+        if (!archivedIds.length) return transactions
+        return transactions.filter(t => archivedIds.indexOf(t.account_id) < 0).concat(...archivedIds.map(id => byDepot[id] || []))
+    }
+    /// Whether the transactions of every archived depot among `ids` are known.
+    function transactionsKnown(ids, archivedIds, byDepot) {
+        return archivedIds.every(id => ids.indexOf(id) < 0 || !!byDepot[id])
+    }
+    function transactionsOf(ids, transactions) {
+        const own = Object.create(null)
+        for (const id of ids) own[id] = true
+        return transactions.filter(t => own[t.account_id] === true)
+    }
     onForeignDepotIdsChanged: Qt.callLater(loadPositions)
     /// The depots of the page, in any currency (amounts stay apart), as of the Stichtag if one is shown.
     readonly property var distributionDepots: { void AppModel.tangibleAccountIDs
         const accounts = activeSnapshot ? activeSnapshot.accounts.concat(activeSnapshot.missingAccounts) : AppModel.allAccounts.filter(a => a.archived_unix === null)
         return accounts.filter(a => a.kind === "Brokerage" && !AppModel.isTangible(a.id) && a.in_total && ownerKeeps(activeOwner, a)) }
     readonly property string distributionsUntil: activeSnapshot ? activeSnapshot.date : ""
-    /// Nothing booked after the Stichtag counts, also not in the lists.
-    readonly property var distributionTransactions: distributionsUntil === "" ? securityTransactions
-                                                     : securityTransactions.filter(t => t.booking_date <= distributionsUntil)
+    /// Of the depots of the page only. Nothing booked after the Stichtag counts, also not in the lists.
+    readonly property var distributionTransactions: {
+        const own = transactionsOf(distributionDepots.map(a => a.id), shownTransactions)
+        return distributionsUntil === "" ? own : own.filter(t => t.booking_date <= distributionsUntil)
+    }
     /// The positions for the yields: only when they stand for every depot of the page.
     readonly property var distributionAssets: {
         const depots = distributionDepots
+        // no yield before the transactions of the archived depots are known
+        if (!transactionsKnown(depots.map(d => d.id), archivedSnapshotDepotIds, archivedTransactions)) return []
         const incomplete = {}
         for (const d of activeSnapshot ? activeSnapshot.partiallyItemizedDepots : []) incomplete[d.id] = true
         if (!DistributionMetrics.positionsCover(depots, effectiveClassified, distributionTransactions, distributionsUntil, incomplete)) return []
@@ -454,7 +508,7 @@ Rectangle {
         // (the opening balance and its date decide from which day on a computed balance is known)
         return accounts.map(a => [a.id, a.balance_cents, a.transaction_count, a.balance_date,
                                   DepotMetrics.has(a.opening_balance_cents) ? a.opening_balance_cents : "-", a.opening_balance_date || "",
-                                  a.in_total, a.archived_unix || 0,
+                                  a.in_total, a.in_history, a.archived_unix || 0,
                                   a.kind, a.user_group_uuid || "", a.owner || "", a.name].join(":")).join(",")
     }
     /// Stichtag snapshot reload key (#2782): includes account balances/counts so local edits refresh immediately.
@@ -544,9 +598,13 @@ Rectangle {
         const unknownQuantityKeys = Object.create(null), unknownPriceKeys = Object.create(null)
         const unvaluedTangibleItemIds = Object.create(null)
         const note = (map, id, key) => { (map[id] = map[id] || Object.create(null))[key] = true }
-        for (const live of liveAccounts) {
-            const s = byId[live.id]
+        for (const account of liveAccounts) {
+            const s = byId[account.id]
             if (!s) continue
+            // The core lists an archived account only on days it still counted (#3835): on the
+            // Stichtag it is an account like any other for the totals, lists and notices.
+            const live = account.archived_unix !== null && account.in_history
+                       ? Object.assign({}, account, { archived_unix: null, in_total: true }) : account
             if (!s.has_data) { missingAccounts.push(live); continue }
             const copy = Object.assign({}, live, { balance_cents: s.balance_cents, balance_date: s.valuation_date })
             accounts.push(copy)
@@ -1021,6 +1079,7 @@ Rectangle {
                 Layout.fillWidth: true
                 depots: wv.distributionDepots.map(a => ({ id: a.id, name: a.name, currency: a.currency || "EUR" }))
                 transactions: wv.distributionTransactions
+                unreadIds: wv.archivedSnapshotDepotIds.filter(id => !wv.archivedTransactions[id])
                 assets: wv.distributionAssets
                 until: wv.distributionsUntil
                 wide: wv.wide
