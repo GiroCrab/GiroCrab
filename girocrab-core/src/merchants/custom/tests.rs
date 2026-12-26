@@ -736,5 +736,8 @@ fn a_copy_of_a_place_named_insurer_still_finds_it() {
     let id = book(&v, "Zurich Versicherung AG", "", "", "2026-01-02", -100);
     let hotel = book(&v, "BEISPIELHOTEL ZURICH TOWER", "", "", "2026-01-03", -100);
     assert_eq!(booking(&v, id).merchant.name, "Police");
+    let life = "Zurich Lebensversicherung AG";
+    let life = book(&v, life, "", "", "2026-01-04", -100);
+    assert_eq!(booking(&v, life).merchant.name, "Police");
     assert_ne!(booking(&v, hotel).merchant.name, "Police");
 }
