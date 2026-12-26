@@ -1997,7 +1997,7 @@ extension AppModel {
         }
         switch shownSelection {
         case .account(let id):
-            return allAccounts.first { $0.id == id }.compactMap { account in
+            return allAccounts.first { $0.id == id }.flatMap { account in
                 if account.balanceUnknown { return nil }
                 if account.kind == .loan, isOffline(id), account.balanceCents <= 0 {
                     return (String(localized: "Restschuld"), -max(account.balanceCents, -Int64.max))
