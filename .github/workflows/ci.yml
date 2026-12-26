@@ -355,6 +355,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-print-source.mjs
       - name: Test the TAN method of a FinTS login in the Linux app (#2047)
         run: node --test GiroCrabLinux/scripts/test-tan-choice.mjs
+      - name: Test the ING Post-Box routing of the Linux app (#1465)
+        run: node --test GiroCrabLinux/scripts/test-ing-postbox.mjs
       - name: Test retries while the Linux app waits for bank approval (#3309)
         run: node --test GiroCrabLinux/scripts/test-sync-poll.mjs
       - name: Test cost price and previous day in the Linux depot table (#3096)

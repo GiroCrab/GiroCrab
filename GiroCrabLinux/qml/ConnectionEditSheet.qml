@@ -70,6 +70,8 @@ Sheet {
         || (kind === "FinTsGeneric" && ["20041111", "20041133", "20041144", "20041155"].indexOf(connection.bank_code) >= 0)
     /// Consorsbank via FinTS: documents from the Online-Archiv as well (#1024).
     readonly property bool isConsorsbankFinTS: kind === "FinTsGeneric" && connection.bank_code === "76030080"
+    /// ING via FinTS: documents from the Post-Box of the online banking as well (#1465).
+    readonly property bool isIngFinTS: AppModel.isIngFinTS(connection)
     readonly property bool usesPin: ["VolksbankKasselGoettingen", "Direkt1822", "FinTsGeneric", "Comdirect", "TradeRepublic", "Trading212", "Bunq", "Ibkr", "Easybank", "AlteLeipziger", "VolkswagenBank", "Uberspace", "Ffb", "FordMoney", "OpelDirektbank", "Bhw", "Kontist", "Monefit", "GoAndGrow", "AyvensBank", "BwBankCard", "LbsSued", "Bitpanda"].indexOf(kind) >= 0
     /// ConnectionsUI.swift › ConnectionEditSheet: these portals take a password, not a PIN
     readonly property bool usesPassword: ["Easybank", "AlteLeipziger", "Uberspace", "FordMoney", "OpelDirektbank", "Bhw", "Kontist", "Monefit", "GoAndGrow", "AyvensBank"].indexOf(kind) >= 0
@@ -142,7 +144,7 @@ Sheet {
         pin = ""
         status = AppModel.connectionStatus(connection.id)
         storePin = status ? status.has_pin : false
-        postbox = (isComdirect || isConsorsbankFinTS) && kind === "FinTsGeneric" ? AppModel.comdirectPostbox(connection.id) : false
+        postbox = (isComdirect || isConsorsbankFinTS || isIngFinTS) && kind === "FinTsGeneric" ? AppModel.comdirectPostbox(connection.id) : false
         documentsSupported = AppModel.documentsFetchSupported(connection.id)
         documentsFetch = AppModel.documentsFetchEnabled(connection.id)
         initialDocumentsFetch = documentsFetch
@@ -618,6 +620,37 @@ Sheet {
                     Button {
                         visible: sheet.postbox
                         text: qsTr("Online-Archiv jetzt abrufen")
+                        icon.name: SF.icon("tray.and.arrow.down")
+                        enabled: AppModel.syncingConnectionID === null && !sheet.documentsBlocked
+                        onClicked: sheet.saveThen(c => AppModel.fetchComdirectPostbox(c), true)
+                    }
+                }
+                // ING via FinTS: documents from the Post-Box of the online banking as well (#1465)
+                SettingsFormSection {
+                    visible: sheet.isIngFinTS
+                    title: qsTr("Post-Box")
+                    footer: qsTr("Kontoauszüge, Abrechnungen und Steuerdokumente aus der Post-Box der ING, höchstens einmal pro Woche beim Abruf. Die ING bietet sie nicht per FinTS an. GiroCrab meldet sich dafür mit Zugangsnummer und PIN dieses Zugangs im Online-Banking an, die Anmeldung bestätigen Sie in der ING App. Die Schnittstelle ist inoffiziell. Gespeicherte Dokumente werden nicht erneut geladen, denn jeder Abruf markiert ein Dokument bei der Bank als gelesen.")
+                    CheckBox {
+                        text: qsTr("Post-Box abrufen")
+                        checked: sheet.postbox
+                        enabled: !sheet.documentsBlocked
+                        onToggled: {
+                            AppModel.setComdirectPostbox(sheet.connection.id, checked)
+                            sheet.postbox = AppModel.comdirectPostbox(sheet.connection.id)
+                            checked = Qt.binding(() => sheet.postbox)
+                        }
+                    }
+                    RowLayout {
+                        visible: sheet.documentsBlocked
+                        Layout.fillWidth: true
+                        spacing: 4
+                        SFIcon { symbol: "info.circle"; size: 11; color: Theme.secondary; Layout.alignment: Qt.AlignTop }
+                        Text { text: qsTr("Wird nicht abgerufen, solange „Dokumente abrufen“ oben ausgeschaltet ist.")
+                               font.pixelSize: Theme.caption; color: Theme.secondary; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                    }
+                    Button {
+                        visible: sheet.postbox
+                        text: qsTr("Post-Box jetzt abrufen")
                         icon.name: SF.icon("tray.and.arrow.down")
                         enabled: AppModel.syncingConnectionID === null && !sheet.documentsBlocked
                         onClicked: sheet.saveThen(c => AppModel.fetchComdirectPostbox(c), true)

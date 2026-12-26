@@ -4151,12 +4151,15 @@ QtObject {
             })
             return
         }
+        // ING offers no statements via FinTS: with the Post-Box switched on, fetch from there (#1465)
+        if (isIngFinTS(c) && comdirectPostbox(c.id)) { fetchComdirectPostbox(c); return }
         statementsAccountID = a.id
         statementsCountBefore = accountDocuments(a.id).length
         requestSync(c)
     }
     function autoStatements(a) { return run(() => core("auto_statements_enabled", { account_id: a.id })) || false }
     function setAutoStatements(a, on) { run(() => core("set_auto_statements", { account_id: a.id, enabled: on })) }
+    function isIngFinTS(c) { return !!c && c.connector === "FinTsGeneric" && c.bank_code === "50010517" }
     /// comdirect via FinTS: also fetch the Postbox through comdirect's API (#838).
     function comdirectPostbox(id) { return run(() => core("comdirect_postbox_enabled", { connection_id: id })) || false }
     function setComdirectPostbox(id, on) { run(() => core("set_comdirect_postbox", { connection_id: id, enabled: on })) }
@@ -4221,9 +4224,16 @@ QtObject {
         postboxConnectionID = c.id
         requestSync(c)
     }
-    /// Toast suffix of a sync with the comdirect Postbox (#838) or the Consorsbank Online-Archiv (#1024).
+    /// Toast suffix of a sync with the comdirect Postbox (#838), the Consorsbank Online-Archiv
+    /// (#1024) or the ING Post-Box (#1465).
     function postboxNote(s, c) {
         const n = s.postbox_documents
+        if (isIngFinTS(c)) {
+            if (n === null || n === undefined)
+                return qsTr("Post-Box nicht abgerufen. Bitte PIN und Freigabe in der ING App prüfen.")
+            return n === 0 ? qsTr("keine neuen Dokumente aus der Post-Box")
+                : qsTr("%1 neue Dokumente aus der Post-Box").arg(n)
+        }
         if (c && c.connector === "FinTsGeneric" && c.bank_code === "76030080") {
             if (n === null || n === undefined)
                 return qsTr("Online-Archiv nicht abgerufen. Bitte PIN und Freigabe in der Consorsbank App prüfen.")
