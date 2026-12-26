@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// Parts of the Mac sidebar the user can hide. The accounts always stay.
-/// iPhone and iPad offer no switch, so everything shows there.
+/// Parts of the sidebar the user can hide, per device. The accounts always stay.
 enum SidebarPart: String, CaseIterable, Identifiable {
     // in the order of the sidebar
     case newBookings
@@ -48,6 +47,17 @@ extension AppModel {
     }
 }
 
+/// The check marks, the same on Mac, iPhone and iPad.
+struct SidebarPartToggles: View {
+    let model: AppModel
+
+    var body: some View {
+        ForEach(SidebarPart.allCases) { part in
+            Toggle(part.title, isOn: model.sidebarPartBinding(part))
+        }
+    }
+}
+
 #if os(macOS)
 /// Menu of the sidebar itself: button in the footer, Darstellung › Seitenleiste anpassen, right-click on free area, headings,
 /// footer and on rows without a menu of their own.
@@ -59,9 +69,7 @@ struct SidebarOptionsMenu: View {
     var body: some View {
         // not a `Section`: that adds a separator of its own, also as the first entry of the menu
         Text("In der Seitenleiste anzeigen")
-        ForEach(SidebarPart.allCases) { part in
-            Toggle(part.title, isOn: model.sidebarPartBinding(part))
-        }
+        SidebarPartToggles(model: model)
         Divider()
         Picker("Konten anzeigen", selection: Binding(get: { model.accountView }, set: { model.accountView = $0 })) {
             ForEach(AccountSidebarMode.allCases) { Text($0.title).tag($0) }
@@ -93,6 +101,73 @@ struct SidebarOptionsButton: View {
         .fixedSize()
         .help("Seitenleiste anpassen")
         .accessibilityLabel("Seitenleiste anpassen")
+    }
+}
+#else
+extension SidebarPart {
+    /// The pages behind the part's rows; the other parts hold no page of their own.
+    var pages: [SidebarItem] {
+        switch self {
+        case .newBookings: [.newBookings]
+        case .wealth: [.wealth]
+        case .payments: [.planned, .directDebits, .subscriptions]
+        case .documents: [.documents]
+        case .accountTools, .categories: []
+        }
+    }
+}
+
+/// Footer button as on the Mac. A menu of its own: a submenu of ⋯ closes after every check mark.
+struct SidebarOptionsButton: View {
+    @Environment(\.sidebarPicked) private var sidebarPicked
+    @Bindable var model: AppModel
+
+    var body: some View {
+        Menu {
+            Section("In der Seitenleiste anzeigen") {
+                SidebarPartToggles(model: model)
+                    .menuActionDismissBehavior(.disabled) // several check marks in one go
+            }
+            Section {
+                Picker("Konten anzeigen", selection: $model.accountView) {
+                    ForEach(AccountSidebarMode.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.menu) // a submenu, not three more rows
+                if model.hasArchivedAccounts {
+                    Toggle("Archivierte Konten anzeigen", isOn: $model.showArchivedAccounts)
+                        .menuActionDismissBehavior(.disabled)
+                }
+            }
+            // no ⌘K here, and in portrait no tab for „Neue Umsätze“
+            let pages = SidebarPart.allCases.filter { !model.showsInSidebar($0) }.flatMap(\.pages)
+            if !pages.isEmpty {
+                Menu("Ausgeblendete Seite öffnen") { // a submenu: the names already stand above
+                    ForEach(pages, id: \.self) { page in
+                        Button(Self.title(page)) {
+                            model.interactiveSidebarSelection = page
+                            sidebarPicked?()
+                        }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "switch.2").appFont(.body).frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .menuOrder(.fixed)
+        .padding(.vertical, -8) // the tap area fills the footer's own padding
+        .accessibilityLabel("Seitenleiste anpassen")
+        .accessibilityIdentifier("sidebar.options")
+    }
+
+    private static func title(_ page: SidebarItem) -> LocalizedStringKey {
+        switch page {
+        case .newBookings: "Neue Umsätze"
+        case .wealth: "Vermögen"
+        case .planned: "Geplant"
+        case .directDebits: "Lastschriften"
+        case .subscriptions: "Abos & Verträge"
+        default: "Belege & Postbox"
+        }
     }
 }
 #endif

@@ -258,7 +258,8 @@ Seitenleiste: Zeilen mindestens `34 * scale` hoch; Salden rechts in `subheadline
 `monospacedDigit`, Name kürzt sich. Gruppen- und Bereichssummen in derselben Spalte.
 Konten stehen in jeder Gruppierung („Gruppen“, „Banken“, „Kontoart“) eine Stufe (`DisclosureChevron.indentStep`,
 12 pt) rechts vom Symbol ihres Ordners, wie Untergruppen unter ihrer Gruppe; die Ordnerzeilen selbst bleiben links.
-Mac: Die Fußzeile trägt rechts „Seitenleiste anpassen“ (`switch.2`) und „+“ in gleicher Größe und Farbe. Das Zahnrad
+Mac: Die Fußzeile trägt rechts „Seitenleiste anpassen“ (`switch.2`) und „+“ in gleicher Größe und Farbe,
+iPhone und iPad nur „Seitenleiste anpassen“ (Tippfläche 44 × 44 pt). Das Zahnrad
 steht für App- und Kontoeinstellungen, die Regler (`slider.horizontal.3`) für das Bearbeiten von Kategorien und Gruppen.
 
 ### Sensible Inhalte
