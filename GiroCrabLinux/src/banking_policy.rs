@@ -83,11 +83,17 @@ struct Stored {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pq_signature: Option<String>,
     verified_online: bool,
+    /// When a policy was last verified online (Unix seconds); missing in a cache
+    /// written before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checked: Option<u64>,
 }
 
 struct State {
     document: Option<Document>,
     verified_online: bool,
+    /// When a policy was last verified online, kept with the stored policy.
+    last_verified: Option<SystemTime>,
     last_check: Option<SystemTime>,
     last_failure: Option<String>,
     gate: Option<Gate>,
@@ -97,6 +103,7 @@ struct State {
 static STATE: Mutex<State> = Mutex::new(State {
     document: None,
     verified_online: false,
+    last_verified: None,
     last_check: None,
     last_failure: None,
     gate: None,
@@ -276,13 +283,22 @@ fn load_stored() -> Option<Stored> {
     serde_json::from_slice(&std::fs::read(store_path()).ok()?).ok()
 }
 
-fn save_stored(json: &[u8], sig: &[u8], pq_sig: Option<&[u8]>, online: bool) {
+fn save_stored(
+    json: &[u8],
+    sig: &[u8],
+    pq_sig: Option<&[u8]>,
+    online: bool,
+    checked: Option<SystemTime>,
+) {
     let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
     let s = Stored {
         json: b64(json),
         signature: b64(sig),
         pq_signature: pq_sig.map(b64),
         verified_online: online,
+        checked: checked
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs()),
     };
     let p = store_path();
     if let Some(dir) = p.parent() {
@@ -310,14 +326,58 @@ fn load_local(st: &mut State) {
     });
     // An old cache may have passed Ed25519 verification before PQ activation.
     let was_online = doc.is_some() && stored.as_ref().is_some_and(|s| s.verified_online);
+    // Stored before the time was kept: the period starts now.
+    let stored_checked = stored.as_ref().and_then(|s| s.checked);
+    let checked = was_online.then(|| {
+        stored_checked
+            .map(|secs| UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap_or_else(SystemTime::now)
+    });
     if let Some(b) = verified(BUNDLED_JSON, BUNDLED_SIG, BUNDLED_PQ_SIG)
         && doc.as_ref().is_none_or(|d| b.sequence > d.sequence)
     {
-        save_stored(BUNDLED_JSON, BUNDLED_SIG, BUNDLED_PQ_SIG, was_online);
+        save_stored(
+            BUNDLED_JSON,
+            BUNDLED_SIG,
+            BUNDLED_PQ_SIG,
+            was_online,
+            checked,
+        );
         doc = Some(b);
+    } else if was_online
+        && stored_checked.is_none()
+        && let Some(s) = stored.as_ref()
+    {
+        let pq_sig = s.pq_signature.as_deref().map(decode);
+        save_stored(
+            &decode(&s.json),
+            &decode(&s.signature),
+            pq_sig.as_deref(),
+            true,
+            checked,
+        );
     }
     st.document = doc;
     st.verified_online = was_online;
+    st.last_verified = checked;
+}
+
+/// An online check counts as long as the bundled policy of a build does
+/// (`BUNDLED_GRACE`): after that the device is where one is that never reached GitHub.
+fn check_is_current(verified_online: bool, checked: Option<SystemTime>, now: SystemTime) -> bool {
+    verified_online
+        && checked.is_some_and(|t| now.duration_since(t).unwrap_or_default() < BUNDLED_GRACE)
+}
+
+fn online_check_is_current(st: &State) -> bool {
+    check_is_current(st.verified_online, st.last_verified, SystemTime::now())
+}
+
+/// Whether the stored policy decides although no online check counts: while the build is
+/// recent, or when it blocks everything anyway. A policy that blocks some banks only says
+/// nothing current about the others, so otherwise every bank contact stops.
+fn counts_unchecked(gate: Option<&Gate>, build_is_recent: bool) -> bool {
+    build_is_recent || gate.is_some_and(|g| g.all)
 }
 
 fn relies_on_bundled() -> bool {
@@ -345,15 +405,14 @@ fn apply(st: &mut State) {
     use girocrab_core::banking_gate::{clear_banking_block, set_banking_block};
     let new_gate = if !enabled() {
         None
-    } else if !st.verified_online {
+    } else if !online_check_is_current(st) {
+        // never verified online, or longer ago than `BUNDLED_GRACE`
         let bundled_gate = st.document.as_ref().and_then(evaluate);
-        if bundled_gate.is_some() {
+        if counts_unchecked(bundled_gate.as_ref(), relies_on_bundled()) {
             bundled_gate
-        } else if relies_on_bundled() {
-            None
         } else if st.last_failure.is_none() {
             // Not tried yet: no banner, but the core stays closed until the first check.
-            st.gate = None;
+            st.gate = bundled_gate;
             set_banking_block(true, vec![], unchecked());
             return;
         } else {
@@ -437,6 +496,7 @@ pub fn display_name(id: &str) -> String {
         "goandgrow" => "Go & Grow",
         "ayvens" => "Ayvens Bank",
         "bwbank" => "BW-Bank Kreditkarte",
+        "lbssued" => "LBS Süd",
         "bitpanda" => "Bitpanda",
         "ethereum" => "Ethereum-Adressen",
         other => other,
@@ -579,10 +639,12 @@ pub fn refresh(force: bool) -> Value {
                         )
                     }
                     Ok(doc) => {
-                        save_stored(&json, &signature, pq_signature.as_deref(), true);
+                        let now = SystemTime::now();
+                        save_stored(&json, &signature, pq_signature.as_deref(), true, Some(now));
                         st.document = Some(doc);
                         st.verified_online = true;
-                        st.last_check = Some(SystemTime::now());
+                        st.last_verified = Some(now);
+                        st.last_check = Some(now);
                         st.last_failure = None;
                     }
                 }
@@ -612,7 +674,7 @@ fn state_json(st: &State) -> Value {
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as f64),
         "sequence": st.document.as_ref().map(|d| d.sequence),
-        "relies_on_bundled": !st.verified_online && relies_on_bundled(),
+        "relies_on_bundled": !online_check_is_current(st) && relies_on_bundled(),
         "bundled_valid_until_ms": (build_time() + BUNDLED_GRACE)
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as f64)
@@ -653,6 +715,53 @@ mod tests {
                 .unwrap();
         assert!(cache.verified_online);
         assert!(cache.pq_signature.is_none());
+        assert!(cache.checked.is_none());
+    }
+
+    /// An online check counts for 90 days; a cache without the time of its check is
+    /// read as before.
+    #[test]
+    fn online_check_counts_for_the_grace_period() {
+        let checked = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let just_inside = checked + BUNDLED_GRACE - Duration::from_secs(1);
+        assert!(check_is_current(true, Some(checked), just_inside));
+        assert!(!check_is_current(
+            true,
+            Some(checked),
+            checked + BUNDLED_GRACE
+        ));
+        // a clock set back does not end the period early
+        assert!(check_is_current(
+            true,
+            Some(checked),
+            checked - Duration::from_secs(60)
+        ));
+        assert!(!check_is_current(true, None, checked));
+        assert!(!check_is_current(false, Some(checked), checked));
+        let cache: Stored = serde_json::from_str(
+            r#"{"json":"e30=","signature":"c2ln","verified_online":true,"checked":1800000000}"#,
+        )
+        .unwrap();
+        assert_eq!(cache.checked, Some(1_800_000_000));
+    }
+
+    #[test]
+    fn an_expired_check_stops_the_banks_the_policy_leaves_open_too() {
+        let doc = |connectors: Value| -> Document {
+            serde_json::from_value(json!({
+                "schema": 1, "sequence": 2,
+                "rules": [{ "distribution": ["linux"], "minimumVersion": "99.0", "connectors": connectors }]
+            }))
+            .unwrap()
+        };
+        let some = evaluate(&doc(json!(["fints"]))).unwrap();
+        assert!(!some.all);
+        assert!(counts_unchecked(Some(&some), true));
+        assert!(!counts_unchecked(Some(&some), false));
+        let all = evaluate(&doc(json!([]))).unwrap();
+        assert!(counts_unchecked(Some(&all), false));
+        assert!(counts_unchecked(None, true));
+        assert!(!counts_unchecked(None, false));
     }
 
     #[test]

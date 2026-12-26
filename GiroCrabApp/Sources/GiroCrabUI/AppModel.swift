@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 import Observation
@@ -21,12 +22,20 @@ public final class AppModel {
     /// A swapped-in vault (unlock, demo ↔ own) shows its own sidebar badges: the counts are read again.
     /// Any vault swap cancels a running Advanzia workflow.
     private(set) var vault: Vault? {
+        willSet {
+            if vault !== newValue { visaPortalWriteGate.close() }
+        }
         didSet {
+            if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
             vaultRevision &+= 1
+            cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
             selectionKpiTask?.cancel()
             selectionKpiTask = nil
             selectionShares = [:]
             if vault !== oldValue { dropVaultUndoSteps() }
+            // a load of daily prices keeps its vault open: locked or swapped, it ends (a restore ends it in the core)
+            // and its flag goes with it, also when the lock screen has replaced the views
+            if vault !== oldValue { oldValue?.cancelPriceLoad(); cryptoStore.priceLoad = nil }
             // a window's booking belongs to the vault it was read from: ids repeat across vaults (#2710)
             refundPickerBookingID = nil; refundGroupIDs = nil; splitBookingID = nil; customRecurringBookingID = nil
             heldBookings = [:]; goneBookingIDs = []
@@ -54,6 +63,7 @@ public final class AppModel {
     }
     /// Counts vault swaps (unlock, lock, demo ↔ own): views that cache vault data reload when it changes.
     private(set) var vaultRevision = 0
+    @ObservationIgnored var visaPortalWriteGate = VisaPortalWriteGate()
     /// Securities depot view: inventory or activities (toolbar on macOS, header on iOS).
     var depotTab: DepotTab = .positions { didSet { if oldValue != depotTab { noteNavigation() } } }
     /// Manual loans (GitHub #36), see ManualLoansUI.swift.
@@ -128,11 +138,14 @@ public final class AppModel {
     var categoryTree: [CategoryNode] = []
     var bookings: [Booking] = [] {
         didSet {
+            advanziaHoldRevision &+= 1
             rebuildBookingIndex(); loadListSuggestions(); refreshAccountMarkerVisibility()
             // Edits to splits, categories or refunds can change shares without changing selection.
             if isMultiSelection { refreshSelectionShares() }
         }
     }
+    /// Recheck delayed Advanzia matches even when the inspector keeps the same booking selected.
+    var advanziaHoldRevision = 0
     /// Booking rows show which account they belong to (more than one account in the list).
     /// Stored and set with the list instead of computed from `sidebarSelection`: every row reads
     /// it, so a computed value made all visible rows re-run at the click, with the old bookings.
@@ -242,8 +255,8 @@ public final class AppModel {
             if oldValue != sidebarSelection {
                 noteNavigation()
                 refreshSelectedAccountEligibility()
-                oldValue.flatMap { sidebarRowSelections[$0] }?.isSelected = false
-                sidebarSelection.flatMap { sidebarRowSelections[$0] }?.isSelected = true
+                for row in oldValue?.rows ?? [] { sidebarRowSelections[row]?.isSelected = false }
+                for row in sidebarSelection?.rows ?? [] { sidebarRowSelections[row]?.isSelected = true }
                 requestStreamTop()
                 dropMultiSelection()
                 // the next list belongs to this switch: `publish` keeps only what it still shows (#1808)
@@ -463,7 +476,7 @@ public final class AppModel {
     @ObservationIgnored var pendingSubscriptionReload: Set<Int64>?
     @ObservationIgnored var reloadsAllSubscriptionAccounts = false
     var showDuplicatesSheet = false
-    /// Pairs offered in "Mögliche Doppel …" (bank booking vs. imported MoneyMoney row).
+    /// Pairs offered in "Mögliche Duplikate …" (bank booking vs. imported MoneyMoney row).
     var possibleDuplicates: [PossibleDuplicate] = []
     /// Vault the shown pairs were loaded from (actions refuse any other).
     var duplicatesPin: VaultPin?
@@ -823,14 +836,15 @@ public final class AppModel {
     var creditorID = ""
     var suggestedCreditorID = ""
     var collectionLines: [CollectionLine] = []
-    var showCollectionSheet = false
+    var showCollectionSheet = false { didSet { if showCollectionSheet != oldValue { cancelOrderStart() } } }
     /// Returned collections (Rücklastschriften) not yet marked as seen, and the bookings of the selected mandate (#143).
     var openMandateReturns: [MandateBooking] = []
     var mandateBookings: [MandateBooking] = []
     /// Direct debit submission via FinTS (#143): the running job and whether the active session is one.
     var debitRun: DebitRun?
     var activeTransferIsDebit = false
-    var collectionFiles: [DebitFile] = []
+    /// Replacing the built files ends a submit click that still waits (`cancelOrderStart`): they are what it approved.
+    var collectionFiles: [DebitFile] = [] { didSet { cancelOrderStart() } }
     var mandateExport = CSVFileDocument(data: Data())
     var showMandateExport = false
     /// Sidebar categories whose sub-categories are shown, kept across launches (#633).
@@ -1009,10 +1023,12 @@ public final class AppModel {
     /// write this vault's per-connection state (`historyIncomplete`, #1660).
     @ObservationIgnored var syncVaultRevision = 0
     /// Any assignment other than `showToast` marks the text as unchecked again.
-    var toast: String? { didSet { toastHiding = nil } }
+    var toast: String? { didSet { toastHiding = nil; toastIsNotice = false } }
     /// Names inside `toast` to mask while personal data is hidden; nil = not checked,
     /// the whole toast is hidden then (`ToastText`, #1998).
     var toastHiding: [String]?
+    /// The toast says that something was left unchanged: no success checkmark.
+    var toastIsNotice = false
     /// Text of the error alert. Clearing it also clears title and retry.
     var errorMessage: String? {
         didSet {
@@ -1068,13 +1084,22 @@ public final class AppModel {
     /// starts: the TAN card never follows later edits of `transferDraft`. Nil for batch, standing order, debit.
     var activeTransferComparison: TanComparison?
     // A transfer link waits while a form is open, also on its result step (`pendingPaymentLink`).
-    var showTransferSheet = false { didSet { if !showTransferSheet { resumePaymentLink() } } }
+    // Only a change of an order sheet's flag ends a waiting click: a late answer of an earlier order sets an
+    // open sheet's flag again. A new form in an open sheet therefore ends the click itself.
+    var showTransferSheet = false {
+        didSet { if showTransferSheet != oldValue { cancelOrderStart() }; if !showTransferSheet { resumePaymentLink() } }
+    }
     /// Batch transfer (#240): sheet, the rows being edited, and whether the running session is one.
-    var showBatchSheet = false { didSet { if !showBatchSheet { resumePaymentLink() } } }
+    var showBatchSheet = false {
+        didSet { if showBatchSheet != oldValue { cancelOrderStart() }; if !showBatchSheet { resumePaymentLink() } }
+    }
     var batchDraft = BatchDraft()
     var activeTransferIsBatch = false
+    @ObservationIgnored var activeBatchRows = Set<BatchRow.ID>()
     /// Standing orders (#496): sheet, the order being edited, the bank's orders, and whether the running session is one.
-    var showStandingSheet = false { didSet { if !showStandingSheet { resumePaymentLink() } } }
+    var showStandingSheet = false {
+        didSet { if showStandingSheet != oldValue { cancelOrderStart() }; if !showStandingSheet { resumePaymentLink() } }
+    }
     var standingDraft = StandingDraft()
     /// Changes whenever the sheet opens or closes: a result that arrives later (invoice import) checks it.
     var standingDraftToken = UUID()
@@ -1150,6 +1175,7 @@ public final class AppModel {
     /// Bumped by every toggle of `netRefundsInStats`: only the newest write publishes its result.
     var netRefundsWriteGeneration = 0
     var transferBusy = false
+    @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     var syncQueue: [BankConnection] = []
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.
@@ -1540,9 +1566,19 @@ public final class AppModel {
             #endif
         case "rules":
             openRuleEditor()
+        case "duplicates":
+            openDuplicates()
         case "rule-edit":
             // a rule opened in the editor (#179 pattern field)
             openRuleEditor(draft: rules.first)
+        case let s where s.hasPrefix("rule-edit:"):
+            // the rule whose name contains the text; none: no window, so a typo gives no picture of the rule list
+            let q = s.dropFirst("rule-edit:".count)
+            guard let rule = rules.first(where: { $0.name.lowercased().contains(q) }) else {
+                FileHandle.standardError.write(Data("demo-sheet: no rule matches \"\(q)\"\n".utf8))
+                return
+            }
+            openRuleEditor(draft: rule)
         case "rule-tags":
             // a rule that only adds tags (#580)
             reloadRules()
@@ -1630,6 +1666,8 @@ public final class AppModel {
             let mayHoldRealData = await Task.detached(priority: .userInitiated) { () -> Bool in
                 // Core texts follow the language the app bundle resolved (German without a bundle).
                 GiroCrabCore.setLanguage(code: AppLanguage.coreCode)
+                // Opening the app log removes its expired entries.
+                _ = AppLog.shared
                 // Decrypted QuickLook copies a crash or force quit may have left behind.
                 Self.removeQuickLookFiles()
                 return Self.vaultMayHoldRealData
@@ -1703,9 +1741,51 @@ public final class AppModel {
         }
         // Throw-away demo key (the demo vault holds only fictitious data).
         let key = Data((0..<32).map { UInt8(($0 * 7 + 3) & 0xFF) })
+        return try openSeededDemoVault(at: url, key: key, language: AppLanguage.coreCode)
+    }
+
+    /// A new demo vault at `url`. Unit tests open hundreds of them: there each one is a copy of a
+    /// template that the first test of the run seeds. A copy is as separate as a vault of its own.
+    /// In unit tests there must be no file at `url` yet.
+    nonisolated static func openSeededDemoVault(at url: URL, key: Data, language: String = AppLanguage.coreCode) throws -> Vault {
+        if runningUnitTests {
+            // the template's name promises this language, whatever the core spoke before
+            GiroCrabCore.setLanguage(code: language)
+            try FileManager.default.copyItem(at: demoVaultTemplate(key: key, language: language), to: url)
+            return try Vault.open(path: url.path, key: key)
+        }
         let v = try Vault.open(path: url.path, key: key)
         _ = try v.seedDemoData()
         return v
+    }
+
+    /// Shared by the processes of one `swift test --parallel` run, which have the same parent. The
+    /// demo counts its dates from today and has its texts in the core's language; a copy opens only
+    /// with the template's key. Under Xcode the parent outlives a run and can serve several
+    /// checkouts: the name also carries the build time of the test binary, so no other build's demo
+    /// data or schema is reused. It ends in the parent's process id: `sweptStaleTestVaults` removes
+    /// the file once that process is gone.
+    nonisolated private static func demoVaultTemplate(key: Data, language: String) throws -> URL {
+        let day = Date().formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
+        guard let binary = Bundle(for: AppModel.self).executableURL,
+              let built = try FileManager.default.attributesOfItem(atPath: binary.path)[.modificationDate] as? Date
+        else { throw CocoaError(.fileReadUnknown) }
+        let build = Int(built.timeIntervalSince1970 * 1000)
+        let keyTag = SHA256.hash(data: key).prefix(4).map { String(format: "%02x", $0) }.joined()
+        let template = tempVaultURL("GiroCrab-Demo-Template-\(keyTag)-\(language)-\(day)-\(build)", unitTests: true, pid: getppid())
+        if FileManager.default.fileExists(atPath: template.path) { return template }
+        let draft = tempVaultURL("GiroCrab-Demo-Draft-\(UUID().uuidString)", unitTests: true)
+        try autoreleasepool {
+            let v = try Vault.open(path: draft.path, key: key)
+            _ = try v.seedDemoData()
+            try v.checkpoint() // closing would not report a full disk: no incomplete template
+        } // closed: everything is in the one file
+        // The first process wins and its template is never replaced: all copies have the same uuids.
+        if renamex_np(draft.path, template.path, UInt32(RENAME_EXCL)) != 0 {
+            guard errno == EEXIST else { throw CocoaError(.fileWriteUnknown) }
+            try FileManager.default.removeItem(at: draft)
+        }
+        return template
     }
 
     /// `--demo-logos`: a demo vault starts with a logo provider set.
@@ -1773,8 +1853,12 @@ public final class AppModel {
                 == URL(fileURLWithPath: prepared).resolvingSymlinksInPath() {
                 v = current
             } else {
-                v = try Vault.open(path: prepared ?? url.path, key: key)
-                if prepared == nil { _ = try v.seedDemoData() }
+                v = if let prepared {
+                    try Vault.open(path: prepared, key: key)
+                } else {
+                    try Self.openSeededDemoVault(at: url, key: key,
+                                                 language: options.simulateSystemLanguage ?? AppLanguage.coreCode)
+                }
             }
             demoIsEmptyVaultFallback = false
             resetSubscriptionState()
@@ -2326,6 +2410,7 @@ public final class AppModel {
         writeSuggestionEvalIfAsked()
         // portal sessions of logins deleted while locked or not yet removed (#3001)
         Task { await removeDeletedPortalStores() }
+        Task { await WebLoginSheet.clearEarlierWebDataOnce() }
     }
 
     func useVault(_ v: Vault, demo: Bool) {
@@ -2360,6 +2445,7 @@ public final class AppModel {
         if !demo { writeSuggestionEvalIfAsked() }
         // portal sessions of logins deleted while locked or not yet removed (#3001)
         if !demo { Task { await removeDeletedPortalStores() } }
+        if !demo { Task { await WebLoginSheet.clearEarlierWebDataOnce() } }
     }
 
     /// (developer) `--eval-suggestions <file>`: the accuracy report of the own vault (#664).
@@ -2436,6 +2522,13 @@ public final class AppModel {
 
     /// Cancels every task, drops the vault and clears what it loaded (shared by `lock()` and the app reset).
     func releaseVaultState() {
+        // Complete any already started Visa write before dropping the vault,
+        // and reject writes queued by the sheet after this transition.
+        visaPortalWriteGate.close()
+        #if os(macOS)
+        // Before the main view and its toolbar go away (see `ToolbarSearch.endEditing`).
+        ToolbarSearch.endEditing()
+        #endif
         newCategoryRequest = nil
         splitCategoryRequest = nil
         scheduledBankSyncPaused = false

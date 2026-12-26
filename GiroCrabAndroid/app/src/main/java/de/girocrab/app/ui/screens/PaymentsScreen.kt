@@ -1,8 +1,12 @@
 package de.girocrab.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,7 +21,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Delete
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -61,22 +67,35 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import de.girocrab.app.ui.theme.LocalGiroColors
+import de.girocrab.app.ui.theme.amountTextStyle
+import de.girocrab.app.ui.theme.tabular
 import de.girocrab.app.model.Account
 import de.girocrab.app.security.CoreRecurringSeries
+import de.girocrab.app.security.DebitFile
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.Booking
+import de.girocrab.app.model.ConnectorKind
 import de.girocrab.app.model.CorePaymentDetails
 import de.girocrab.app.model.KnownRecipient
 import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.CorePaymentParser
 import de.girocrab.app.model.DirectDebitMandate
+import de.girocrab.app.model.RecurrenceInterval
+import de.girocrab.app.security.CollectionItem
 import de.girocrab.app.model.StandingOrder
 import de.girocrab.app.model.noNextRunNote
 import de.girocrab.app.model.StandingOrderRun
+import de.girocrab.app.security.TransferTemplate
+import de.girocrab.app.model.TransferDoneKind
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -246,9 +265,23 @@ fun formatIban(raw: String) = raw.filter { !it.isWhitespace() }.uppercase(Locale
  * decimal separator. A single kind is a thousands separator only when it repeats in groups of three,
  * or appears once with exactly three digits after 1–3 digits without a leading zero ("1.250").
  */
-fun parseCents(text: String): Long? {
-    val t = text.trim().removePrefix("+")
+fun parseCents(text: String): Long? = parseSignedCents(text)?.takeIf { it > 0 }
+
+/**
+ * Wie [parseCents], akzeptiert aber 0 und negative Beträge — Startsaldo und Saldokorrektur können
+ * beides sein. Leerzeichen werden wie dort getrimmt; ein leeres Feld bleibt `null`.
+ */
+fun parseBalanceCents(text: String): Long? = parseSignedCents(text)
+
+private fun parseSignedCents(text: String): Long? {
+    var t = text.trim()
+    val negative = t.startsWith('-')
+    if (t.startsWith('-') || t.startsWith('+')) t = t.substring(1)
     if (t.startsWith('+') || t.startsWith('-')) return null
+    // Amounts are plain digits with optional `,`/`.` grouping or decimal marks. Scientific
+    // notation such as `1e2147483647` is not an amount and makes BigDecimal overflow while the
+    // edit sheet renders, so reject it before parsing.
+    if (t.isEmpty() || t.any { it !in '0'..'9' && it != '.' && it != ',' }) return null
     val lastDot = t.lastIndexOf('.')
     val lastComma = t.lastIndexOf(',')
     val normalized = when {
@@ -274,8 +307,14 @@ fun parseCents(text: String): Long? {
         else -> t
     }
     val v = normalized.toBigDecimalOrNull() ?: return null
-    val c = v.movePointRight(2).setScale(0, java.math.RoundingMode.HALF_UP).toLong()
-    return c.takeIf { it > 0 }
+    val c = try {
+        val scaled = v.movePointRight(2).setScale(0, java.math.RoundingMode.HALF_UP)
+        if (negative) scaled.negate().longValueExact() else scaled.longValueExact()
+    } catch (e: ArithmeticException) {
+        // Mehr als ~19 Stellen oder außerhalb des Long-Bereichs: Eingabefehler, kein Absturz.
+        return null
+    }
+    return c
 }
 
 /** True if [s] has no [sep] or is "1–3 digits" followed by groups of exactly three digits. */
@@ -400,15 +439,6 @@ fun sequenceTypeFor(m: DirectDebitMandate, oneOff: Set<String>): SequenceType = 
     }
 }
 
-/** What the core's `collect` accepts: active, and not a one-off mandate that has already been collected. */
-private fun DirectDebitMandate.einziehbar(): Boolean = active && !(oneOff && lastCollected != null)
-
-/**
- * Collectable through the creditor account [accountId]: the core collects a mandate only from the
- * account it belongs to, so a mandate of another account must not end up under this IBAN.
- */
-fun DirectDebitMandate.collectableFrom(accountId: String?): Boolean = this.accountId == accountId && einziehbar()
-
 /**
  * Minimal pain.008.001.02 skeleton for a collection. Kept as a tested helper for the future
  * core-backed submit path; it is deliberately **not** wired to any UI action — a local XML file
@@ -450,9 +480,46 @@ data class SepaTransferDraft(
     val purpose: String,
     val instant: Boolean,
     val executionDate: LocalDate?,
+    // Carried only so reopening a retained draft does not lose the template's BIC; the transfer
+    // request itself stays IBAN-only (see startTransfer).
+    val bic: String = "",
 )
 
-private val dateFmt = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.GERMANY)
+/**
+ * What the user entered in the standing-order form (`begin_standing_order`). `unit` is `M` or `W`,
+ * `execDay` is the core's day of month (1–31) or weekday (1 = Monday … 7).
+ */
+data class StandingOrderDraft(
+    val accountId: String,
+    val recipient: String,
+    val iban: String,
+    val bic: String,
+    val amountCents: Long,
+    val purpose: String,
+    val firstDate: LocalDate,
+    val lastDate: LocalDate?,
+    val unit: String,
+    val interval: Int,
+    val execDay: Int,
+)
+
+/**
+ * FinTS accounts a standing order can be placed on. The core refuses every other connector, so the
+ * form does not offer them; archived accounts and accounts without an IBAN cannot send either.
+ */
+fun standingOrderAccounts(state: AppUiState): List<Account> =
+    state.data.accounts.filter {
+        !it.archived && it.iban != null && it.connector == ConnectorKind.FinTS
+    }
+
+/**
+ * The execution day for a first date and rhythm. Derived so the core's `first_date_fits` check
+ * always holds: day of month for `M`, weekday (Monday = 1) for `W`.
+ */
+fun execDayFor(firstDate: LocalDate, unit: String): Int =
+    if (unit == "W") firstDate.dayOfWeek.value else firstDate.dayOfMonth
+
+internal val dateFmt = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(Locale.GERMANY)
 
 // ---------------------------------------------------------------------------
 // Screen
@@ -476,28 +543,75 @@ fun PaymentsScreen(
     onConfirmTransferPayee: () -> Unit = {},
     onCancelTransfer: () -> Unit = {},
     onDismissTransfer: () -> Unit = {},
+    onClearError: () -> Unit = {},
+    onLoadTransferTemplates: () -> Unit = {},
+    onSaveTransferTemplate: (TransferTemplate) -> Unit = {},
+    onDeleteTransferTemplate: (Long) -> Unit = {},
+    onSubmitStandingOrder: (StandingOrderDraft, String) -> Unit = { _, _ -> },
+    onSubmitBatchTransfer: (BatchTransferDraft, String) -> Unit = { _, _ -> },
+    onBatchDraftChange: (BatchTransferDraft) -> Unit = {},
+    onCloseBatch: () -> Unit = {},
+    onOpenCollection: () -> Unit = {},
+    onCloseCollection: () -> Unit = {},
+    onSelectCollectionAccount: (String) -> Unit = {},
+    onSaveCreditorId: (String) -> Unit = {},
+    onEditCollectionLines: (List<CollectionLineDraft>) -> Unit = {},
+    onChangeCollectionDue: (LocalDate) -> Unit = {},
+    onBuildCollection: (Long, List<CollectionItem>, String) -> Unit = { _, _, _ -> },
+    onSubmitCollection: (Boolean, String) -> Unit = { _, _ -> },
+    onMarkCollected: (String) -> Unit = {},
+    onClearCollectionFiles: () -> Unit = {},
+    onExportCollectionFile: (DebitFile) -> Unit = {},
+    onAcknowledgeCollectionUnknown: () -> Unit = {},
     onScanQr: (((String) -> Unit) -> Unit)? = null,
     onPasteClipboard: () -> String? = { null },
     onIgnoreRecurring: (String) -> Unit = {},
     onResetRecurring: (String) -> Unit = {},
+    onSetRecurringInterval: (CoreRecurringSeries, RecurrenceInterval) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     today: LocalDate = LocalDate.now(),
 ) {
     var target by rememberSaveable { mutableStateOf<String?>(null) }
     if (target != null) BackHandler { target = null }
     var showTransfer by rememberSaveable { mutableStateOf(false) }
+    var showStandingOrder by rememberSaveable { mutableStateOf(false) }
+    val canStanding = state.vaultState == VaultState.Own && !state.privacyMode &&
+        standingOrderAccounts(state).isNotEmpty() && !state.transferBusy &&
+        state.transferChallenge == null && state.transferPayee == null && state.transferUnknown == null
+    var showBatch by rememberSaveable { mutableStateOf(false) }
+    // A batch submission only closes the sheet once the ViewModel accepts it and sets
+    // transferBusy; a synchronous refusal must keep the sheet open to show its error.
+    var batchAwaitingStart by remember { mutableStateOf(false) }
+    LaunchedEffect(state.transferBusy, batchAwaitingStart) {
+        if (batchAwaitingStart && state.transferBusy) {
+            batchAwaitingStart = false
+            showBatch = false
+        }
+    }
     var prefill by remember { mutableStateOf<EpcPayload?>(null) }
     // The draft outlives the sheet (#2311 review): a refused start or a declined instant transfer
-    // closes it, and the user has to retype a 27-character IBAN otherwise. Cleared on success.
+    // closes it, and the user has to retype a 27-character IBAN otherwise. Cleared only when this
+    // payment ends (or both when an unknown/unbooked warning is dismissed); see below.
     var retained by remember { mutableStateOf<SepaTransferDraft?>(null) }
+    // Same for the standing-order form: a core refusal or an expired TAN closes the sheet before
+    // the outcome is known, so recipient, IBAN, amount, rhythm and dates come back on reopen.
+    // The banking PIN is deliberately not kept here — it belongs only to the open sheet, as for
+    // transfers.
+    var retainedStanding by remember { mutableStateOf<StandingOrderDraft?>(null) }
+    // The batch draft lives in ViewModel memory only (state.batchDraft) and is never written to
+    // saved state, so recipient names, IBANs, amounts and purposes cannot outlive the process
+    // outside the encrypted vault. Process death therefore clears the batch draft intentionally.
     var pasteProblem by remember { mutableStateOf<String?>(null) }
     // Zählt erfolgreiche Einfüge-Vorgänge: ein zweiter identischer Einfüge-Inhalt ändert
     // `prefill` nicht, muss die Formularfelder aber trotzdem neu befüllen.
     var pasteRevision by remember { mutableStateOf(0) }
     val masked = state.privacyMode
 
-    LaunchedEffect(state.transferDone) {
-        if (state.transferDone != null) retained = null
+    LaunchedEffect(state.transferDoneSeq, state.transferDone, state.transferDoneKind, state.transferDoneIsStanding) {
+        // Only the draft whose own run finished is cleared: a completed single transfer (including
+        // the demo's local-only completion) must not discard a retained batch or debit draft.
+        if (state.transferDoneIsStanding) retainedStanding = null
+        if (state.transferDoneKind == TransferDoneKind.SingleSuccess) retained = null
     }
 
     Scaffold(
@@ -508,6 +622,12 @@ fun PaymentsScreen(
                     onClick = { prefill = null; showTransfer = true },
                     icon = { Icon(Icons.Default.Add, null) },
                     text = { Text("Überweisung") },
+                )
+            } else if (target == TARGET_STANDING_ORDERS && canStanding) {
+                ExtendedFloatingActionButton(
+                    onClick = { showStandingOrder = true },
+                    icon = { Icon(Icons.Default.Add, null) },
+                    text = { Text("Dauerauftrag") },
                 )
             }
         },
@@ -544,6 +664,7 @@ fun PaymentsScreen(
                 }
                 TransferHome(
                     onNew = { prefill = null; showTransfer = true },
+                    onBatch = { showBatch = true },
                     onQuickFill = {
                         if (onScanQr != null) {
                             onScanQr { raw -> parsePaymentInput(raw)?.let { prefill = it; showTransfer = true } }
@@ -576,9 +697,9 @@ fun PaymentsScreen(
                 }
                 when (target) {
                     TARGET_PLANNED -> PlannedTab(state, today, masked)
-                    TARGET_DIRECT_DEBITS -> DirectDebitsTab(state, today, masked)
+                    TARGET_DIRECT_DEBITS -> DirectDebitsTab(state, today, masked, onOpenCollection)
                     TARGET_STANDING_ORDERS -> StandingOrdersTab(state, today, masked)
-                    else -> SubscriptionsTab(state, masked, onIgnoreRecurring, onResetRecurring)
+                    else -> SubscriptionsTab(state, masked, onIgnoreRecurring, onResetRecurring, onSetRecurringInterval)
                 }
             }
         }
@@ -593,6 +714,11 @@ fun PaymentsScreen(
             today = today,
             onDismiss = { showTransfer = false },
             onSubmit = { draft, pin -> retained = draft; onSubmitTransfer(draft, pin); showTransfer = false },
+            templates = state.transferTemplates,
+            onLoadTemplates = onLoadTransferTemplates,
+            onSaveTemplate = onSaveTransferTemplate,
+            onDeleteTemplate = onDeleteTransferTemplate,
+            onClearError = onClearError,
             onScanQr = onScanQr?.let { scan -> { scan { raw -> parsePaymentInput(raw)?.let { prefill = it } } } },
             onPaste = {
                 val parsed = onPasteClipboard()?.let { raw -> parsePaymentInput(raw) }
@@ -606,6 +732,37 @@ fun PaymentsScreen(
         )
     }
 
+    if (showStandingOrder) {
+        StandingOrderSheet(
+            state = state,
+            today = today,
+            initial = retainedStanding,
+            onDismiss = { showStandingOrder = false },
+            onSubmit = { draft, pin ->
+                retainedStanding = draft
+                onSubmitStandingOrder(draft, pin)
+                showStandingOrder = false
+            },
+            onLoadTemplates = onLoadTransferTemplates,
+            onSaveTemplate = onSaveTransferTemplate,
+            onDeleteTemplate = onDeleteTransferTemplate,
+            onClearError = onClearError,
+        )
+    }
+
+    if (showBatch) {
+        BatchTransferSheet(
+            state = state,
+            today = today,
+            onDismiss = { onCloseBatch(); showBatch = false; batchAwaitingStart = false },
+            onDraftChange = onBatchDraftChange,
+            onSubmit = { draft, pin ->
+                batchAwaitingStart = true
+                onSubmitBatchTransfer(draft, pin)
+            },
+        )
+    }
+
     // The core's state machine drives the sheet: TAN/code, push approval, name check, and the two
     // endings that must not be mistaken for success (instant declined, outcome unknown).
     TransferRunDialogs(
@@ -613,8 +770,34 @@ fun PaymentsScreen(
         onSubmitCode = onSubmitTransferCode,
         onConfirmPayee = onConfirmTransferPayee,
         onCancel = onCancelTransfer,
-        onDismiss = onDismissTransfer,
+        onDismiss = {
+            // An unknown outcome or an unbooked order may already be at the bank. Once the user
+            // dismisses that warning, no retained draft may remain to resend it with one tap.
+            if (state.transferUnknown != null || state.transferSentNotBooked != null) {
+                retained = null
+                retainedStanding = null
+            }
+            onDismissTransfer()
+        },
     )
+
+    if (state.collectionOpen) {
+        CollectionSheet(
+            state = state,
+            today = today,
+            onDismiss = onCloseCollection,
+            onSelectAccount = onSelectCollectionAccount,
+            onSaveCreditorId = onSaveCreditorId,
+            onEditLines = onEditCollectionLines,
+            onDueChange = onChangeCollectionDue,
+            onBuild = onBuildCollection,
+            onSubmit = onSubmitCollection,
+            onMarkCollected = onMarkCollected,
+            onClearFiles = onClearCollectionFiles,
+            onExportFile = onExportCollectionFile,
+            onAcknowledgeUnknown = onAcknowledgeCollectionUnknown,
+        )
+    }
 
     pasteProblem?.let { message ->
         AlertDialog(
@@ -678,7 +861,7 @@ private fun PlannedTab(state: AppUiState, today: LocalDate, masked: Boolean) {
         }
         item {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AccountDropdown(accounts, accountFilter, allowAll = true, onSelect = { accountFilter = it })
+                AccountDropdown(accounts, accountFilter, allowAll = true, onSelect = { accountFilter = it }, enabled = !masked, masked = masked)
                 Spacer(Modifier.weight(1f))
                 Text("Verträge", style = MaterialTheme.typography.labelLarge)
                 Switch(checked = withContracts, onCheckedChange = { withContracts = it })
@@ -687,10 +870,18 @@ private fun PlannedTab(state: AppUiState, today: LocalDate, masked: Boolean) {
         item {
             val out = planned.filter { it.amountCents < 0 }.sumOf { it.amountCents }
             val inc = planned.filter { it.amountCents > 0 }.sumOf { it.amountCents }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TotalCell("Ausgehend", out, masked, Modifier.weight(1f))
-                TotalCell("Eingehend", inc, masked, Modifier.weight(1f))
-                TotalCell("Saldo", out + inc, masked, Modifier.weight(1f))
+            if (LocalDensity.current.fontScale >= 1.3f) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TotalCell("Ausgehend", out, masked, Modifier.fillMaxWidth())
+                    TotalCell("Eingehend", inc, masked, Modifier.fillMaxWidth())
+                    TotalCell("Saldo", out + inc, masked, Modifier.fillMaxWidth())
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TotalCell("Ausgehend", out, masked, Modifier.weight(1f))
+                    TotalCell("Eingehend", inc, masked, Modifier.weight(1f))
+                    TotalCell("Saldo", out + inc, masked, Modifier.weight(1f))
+                }
             }
         }
         if (planned.isEmpty()) {
@@ -703,33 +894,78 @@ private fun PlannedTab(state: AppUiState, today: LocalDate, masked: Boolean) {
         }
         byMonth.forEach { (month, list) ->
             item(key = "h-$month") {
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(
-                        month.format(DateTimeFormatter.ofPattern("LLLL yyyy", Locale.GERMANY)),
-                        style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(formatMoney(list.sumOf { it.amountCents }, masked = masked), style = MaterialTheme.typography.labelLarge)
+                val monthLabel = month.format(DateTimeFormatter.ofPattern("LLLL yyyy", Locale.GERMANY))
+                val monthSum = formatMoney(list.sumOf { it.amountCents }, masked = masked)
+                if (LocalDensity.current.fontScale >= 1.3f) {
+                    Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(monthLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(monthSum, style = amountTextStyle(MaterialTheme.typography.labelLarge))
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            monthLabel,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            monthSum,
+                            style = amountTextStyle(MaterialTheme.typography.labelLarge),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             items(list, key = { it.id }) { p ->
                 val accName = accounts.firstOrNull { it.id == p.accountId }?.name.orEmpty()
-                Card(Modifier.fillMaxWidth()) {
+                Card(
+                    Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                ) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(if (masked) "••••••" else p.counterparty, fontWeight = FontWeight.Medium, maxLines = 1)
+                            Text(
+                                if (masked) "••••••" else p.counterparty,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             // Purpose and account name are data like the counterparty: while the app is
                             // masked the line disappears entirely, as in the standing-order card.
                             if (!masked) {
                                 Text(
                                     listOf(p.purpose, accName).filter { it.isNotBlank() }.joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Text(p.kindText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                            Text(p.kindText, style = MaterialTheme.typography.labelSmall, color = LocalGiroColors.current.tertiary)
                         }
+                        Spacer(Modifier.width(8.dp))
                         Column(horizontalAlignment = Alignment.End) {
-                            Text(formatMoney(p.amountCents, masked = masked), fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            Text(p.date.format(dateFmt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                formatMoney(p.amountCents, masked = masked),
+                                style = amountTextStyle(MaterialTheme.typography.bodyMedium),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                p.date.format(dateFmt),
+                                style = MaterialTheme.typography.bodySmall.tabular(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
@@ -742,7 +978,10 @@ private fun PlannedTab(state: AppUiState, today: LocalDate, masked: Boolean) {
 private fun TotalCell(label: String, cents: Long, masked: Boolean, modifier: Modifier = Modifier) {
     Column(modifier) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(formatMoney(cents, masked = masked), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(
+            formatMoney(cents, masked = masked),
+            style = amountTextStyle(MaterialTheme.typography.titleSmall),
+        )
     }
 }
 
@@ -753,15 +992,51 @@ private fun StandingOrdersTab(state: AppUiState, today: LocalDate, masked: Boole
     val nextRuns = nextStandingOrderRuns(state.data.standingOrderRuns, today)
     fun nextOf(o: StandingOrder): LocalDate? = nextRuns[o.id]
     val orders = state.data.standingOrders.sortedBy { nextOf(it) ?: LocalDate.MAX }
+    val canNew = state.vaultState == VaultState.Own && !state.privacyMode &&
+        standingOrderAccounts(state).isNotEmpty()
+    val busy = state.transferBusy || state.transferChallenge != null ||
+        state.transferPayee != null || state.transferUnknown != null
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!canNew || busy) {
+            item {
+                Text(
+                    when {
+                        state.vaultState != VaultState.Own -> "Daueraufträge lassen sich nur im eigenen Tresor anlegen."
+                        state.privacyMode -> "Zum Anlegen eines Dauerauftrags den Datenschutzmodus ausschalten."
+                        !canNew -> "Für Daueraufträge ist ein aktives FinTS-Konto nötig."
+                        else -> "Ein laufender Zahlungsauftrag muss erst abgeschlossen werden."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         if (orders.isEmpty()) item { Text("Keine Daueraufträge vorhanden.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         items(orders, key = { it.id }) { o ->
             val acc = state.data.accounts.firstOrNull { it.id == o.accountId }
-            Card(Modifier.fillMaxWidth()) {
+            Card(
+                Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(if (masked) "••••••" else o.recipient, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)
-                        Text(formatMoney(-abs(o.amountCents), masked = masked), fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (masked) "••••••" else o.recipient,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            formatMoney(-abs(o.amountCents), masked = masked),
+                            style = amountTextStyle(MaterialTheme.typography.bodyMedium),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     Text(if (masked) "••••" else formatIban(o.iban), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (o.purpose.isNotBlank() && !masked) Text(o.purpose, style = MaterialTheme.typography.bodySmall)
@@ -776,7 +1051,8 @@ private fun StandingOrdersTab(state: AppUiState, today: LocalDate, masked: Boole
                             " · nächste Ausführung ${next?.format(dateFmt) ?: note}" +
                             // The account name is data like the recipient: hidden while the app is masked.
                             acc?.takeUnless { masked }?.let { " · ${it.name}" }.orEmpty(),
-                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LocalGiroColors.current.tertiary,
                     )
                 }
             }
@@ -785,40 +1061,59 @@ private fun StandingOrdersTab(state: AppUiState, today: LocalDate, masked: Boole
 }
 
 @Composable
-private fun DirectDebitsTab(state: AppUiState, today: LocalDate, masked: Boolean) {
+private fun DirectDebitsTab(state: AppUiState, today: LocalDate, masked: Boolean, onOpenCollection: () -> Unit) {
     val mandates = state.data.mandates
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Text("SEPA-Mandate", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Die Mandate kommen aus dem Tresor. Einzüge lassen sich in dieser Version noch nicht " +
-                    "aus der App auslösen — es gibt hier keinen wirkungslosen XML-Export.",
+                "Die Mandate kommen aus dem Tresor. Einzüge werden als pain.008-Dateien erzeugt und " +
+                    "Datei für Datei mit eigener TAN bei der Bank eingereicht; alternativ markierst du " +
+                    "sie nach einer Einreichung im Online-Banking hier als eingezogen.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(Modifier.padding(top = 6.dp))
+            Button(
+                onClick = onOpenCollection,
+                enabled = !state.transferBusy && !state.collectionBusy && state.debitProgress == null,
+            ) { Text("Einzug vorbereiten") }
         }
         if (mandates.isEmpty()) item { Text("Keine Lastschriftmandate vorhanden.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         items(mandates, key = { it.id }) { m ->
             // Der Kern nennt die nächste Sequenz; eine lokale Umschaltung gäbe nur vor, etwas zu ändern.
             val seq = sequenceTypeFor(m, emptySet())
-            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors()) {
+            Card(
+                Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (masked) "••••••" else m.debtorName, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)
+                        Text(
+                            if (masked) "••••••" else m.debtorName,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Text(seq.code, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
-                    Text(if (masked) "••••" else formatIban(m.debtorIban), style = MaterialTheme.typography.bodySmall)
+                    Text(if (masked) "••••" else formatIban(m.debtorIban), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(
                         "Schema ${m.scheme.label} · Mandatsreferenz ${if (masked) "••••" else m.reference}",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     if (m.defaultAmountCents > 0) {
-                        Text("Vorgabe ${formatMoney(m.defaultAmountCents, masked = masked)}", style = MaterialTheme.typography.bodySmall)
+                        Text("Vorgabe ${formatMoney(m.defaultAmountCents, masked = masked)}", style = MaterialTheme.typography.bodySmall.tabular())
                     }
                     Text(
                         "Unterschrieben ${m.signedDate.format(dateFmt)} · zuletzt eingezogen ${m.lastCollected?.format(dateFmt) ?: "nie"}",
-                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LocalGiroColors.current.tertiary,
                     )
                     Text(seq.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 }
@@ -833,15 +1128,26 @@ private fun DirectDebitsTab(state: AppUiState, today: LocalDate, masked: Boolean
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun AccountDropdown(accounts: List<Account>, selectedId: String?, allowAll: Boolean, onSelect: (String?) -> Unit) {
+private fun AccountDropdown(
+    accounts: List<Account>,
+    selectedId: String?,
+    allowAll: Boolean,
+    onSelect: (String?) -> Unit,
+    enabled: Boolean = true,
+    masked: Boolean = false,
+) {
     var open by remember { mutableStateOf(false) }
-    val label = accounts.firstOrNull { it.id == selectedId }?.name ?: if (allowAll) "Alle Konten" else "Konto wählen"
+    val label = if (masked) "••••••" else accounts.firstOrNull { it.id == selectedId }?.name ?: if (allowAll) "Alle Konten" else "Konto wählen"
     Column {
-        OutlinedButton(onClick = { open = true }) { Text(label, maxLines = 1) }
+        OutlinedButton(onClick = { open = true }, enabled = enabled) { Text(label, maxLines = 1) }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            if (allowAll) DropdownMenuItem(text = { Text("Alle Konten") }, onClick = { onSelect(null); open = false })
+            if (allowAll) DropdownMenuItem(text = { Text("Alle Konten") }, onClick = { onSelect(null); open = false }, enabled = !masked)
             accounts.forEach { a ->
-                DropdownMenuItem(text = { Text("${a.name} · ${a.bankName}") }, onClick = { onSelect(a.id); open = false })
+                DropdownMenuItem(
+                    text = { Text(if (masked) "••••••" else "${a.name} · ${a.bankName}") },
+                    onClick = { onSelect(a.id); open = false },
+                    enabled = !masked,
+                )
             }
         }
     }
@@ -850,6 +1156,192 @@ private fun AccountDropdown(accounts: List<Account>, selectedId: String?, allowA
 // ---------------------------------------------------------------------------
 // SEPA transfer sheet
 // ---------------------------------------------------------------------------
+
+/**
+ * „Vorlagen“ in the transfer and standing-order forms (iOS `TransferTemplatesMenu`): apply a
+ * saved recipient, save the current draft under a name, delete one after confirmation. Privacy
+ * mode masks the list and keeps every action read-only; the core remains the validator.
+ */
+@Composable
+private fun TransferTemplatesControl(
+    templates: List<TransferTemplate>,
+    draftRecipient: String,
+    draftIban: String,
+    draftBic: String,
+    draftAmountText: String,
+    draftPurpose: String,
+    masked: Boolean,
+    errorMessage: String? = null,
+    onClearError: () -> Unit = {},
+    onApply: (TransferTemplate) -> Unit,
+    onSave: (TransferTemplate) -> Unit,
+    onDelete: (Long) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    var naming by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<TransferTemplate?>(null) }
+    var name by remember { mutableStateOf("") }
+    val canSaveDraft = !masked && draftRecipient.isNotBlank() && draftIban.isNotBlank()
+
+    OutlinedButton(onClick = { open = true }) {
+        Text("Vorlagen")
+    }
+
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text("Vorlagen") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    errorMessage?.let { message ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                message,
+                                Modifier.weight(1f),
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            TextButton(onClick = onClearError) { Text("OK") }
+                        }
+                    }
+                    if (masked) {
+                        Text(
+                            "Datenschutzmodus: Vorlagen sind schreibgeschützt und maskiert.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (templates.isEmpty()) {
+                        Text("Noch keine Vorlagen gespeichert.", style = MaterialTheme.typography.bodyMedium)
+                    } else {
+                        LazyColumn(
+                            Modifier.weight(1f, fill = false),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(templates, key = { it.id }) { t ->
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = !masked) {
+                                            onApply(t)
+                                            open = false
+                                        },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            if (masked) "••••••" else "${t.name} · ${t.recipientName}",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            maxLines = 1,
+                                        )
+                                        Text(
+                                            if (masked) {
+                                                "•••• •••• ${t.recipientIban.filter { !it.isWhitespace() }.takeLast(4)}"
+                                            } else {
+                                                formatIban(t.recipientIban)
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    IconButton(onClick = { deleting = t }, enabled = !masked) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Vorlage löschen")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = canSaveDraft,
+                    onClick = {
+                        name = draftRecipient.trim()
+                        naming = true
+                    },
+                ) { Text("Als Vorlage speichern …") }
+            },
+            dismissButton = {
+                TextButton(onClick = { open = false }) { Text("Schließen") }
+            },
+        )
+    }
+
+    if (naming) {
+        AlertDialog(
+            onDismissRequest = { naming = false },
+            title = { Text("Vorlage speichern") },
+            text = {
+                OutlinedTextField(
+                    value = if (masked) "••••••" else name,
+                    onValueChange = { if (!masked) name = it },
+                    label = { Text("Name der Vorlage") },
+                    singleLine = true,
+                    readOnly = masked,
+                    visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !masked && name.isNotBlank(),
+                    onClick = {
+                        onSave(
+                            TransferTemplate(
+                                id = 0,
+                                name = name.trim(),
+                                recipientName = draftRecipient.trim(),
+                                recipientIban = draftIban.filter { !it.isWhitespace() },
+                                recipientBic = draftBic.trim(),
+                                defaultAmountCents = parseCents(draftAmountText)?.takeIf { it > 0 },
+                                defaultPurpose = draftPurpose.trim(),
+                            ),
+                        )
+                        naming = false
+                    },
+                ) { Text("Speichern") }
+            },
+            dismissButton = {
+                TextButton(onClick = { naming = false }) { Text("Abbrechen") }
+            },
+        )
+    }
+
+    deleting?.let { t ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Vorlage löschen?") },
+            text = { Text(if (masked) "Vorlage „••••••“ löschen?" else "Vorlage „${t.name}“ löschen?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleting = null
+                    onDelete(t.id)
+                }) { Text("Löschen") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleting = null }) { Text("Abbrechen") }
+            },
+        )
+    }
+}
+
+/** Whether the single-transfer sheet may submit; privacy mode always refuses. */
+internal fun canSendTransfer(
+    masked: Boolean,
+    accountValid: Boolean,
+    recipient: String,
+    ibanOk: Boolean,
+    cents: Long?,
+    instant: Boolean,
+    date: LocalDate?,
+): Boolean = !masked && accountValid && recipient.isNotBlank() && ibanOk && cents != null && !(instant && date != null)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -861,9 +1353,15 @@ private fun TransferSheet(
     today: LocalDate,
     onDismiss: () -> Unit,
     onSubmit: (SepaTransferDraft, String) -> Unit,
+    templates: List<TransferTemplate>,
+    onLoadTemplates: () -> Unit,
+    onSaveTemplate: (TransferTemplate) -> Unit,
+    onDeleteTemplate: (Long) -> Unit,
+    onClearError: () -> Unit,
     onScanQr: (() -> Unit)?,
     onPaste: () -> Unit,
 ) {
+    LaunchedEffect(Unit) { onLoadTemplates() }
     val payable = state.data.accounts.filter { it.iban != null && it.kind in setOf(AccountKind.Giro, AccountKind.CreditCard, AccountKind.Savings) }
     // Die Empfänger des Kerns kommen asynchron nach `data` (#2401, #2536 review): hinge die Liste
     // nur an `state.data`, bliebe sie beim Öffnen des Formulars leer, wenn der Tresor noch liest.
@@ -880,6 +1378,11 @@ private fun TransferSheet(
         mutableStateOf(cents?.let { "%d,%02d".format(it / 100, it % 100) }.orEmpty())
     }
     var purpose by remember(prefill, initial, revision) { mutableStateOf(prefill?.purpose ?: initial?.purpose.orEmpty()) }
+    // A template may carry a BIC; the transfer request itself stays IBAN-only (see startTransfer),
+    // but keeping it here means saving the same recipient again does not drop the template's BIC.
+    var bic by remember(prefill, initial, revision) {
+        mutableStateOf(if (prefill != null) "" else initial?.bic.orEmpty())
+    }
     var instant by remember(initial) { mutableStateOf(initial?.instant == true) }
     var date by remember(initial) { mutableStateOf(initial?.executionDate) }
     var pickDate by remember { mutableStateOf(false) }
@@ -893,8 +1396,17 @@ private fun TransferSheet(
     val suggestions = remember(recipient, known) {
         if (recipient.length < 2) emptyList() else known.filter { it.name.contains(recipient, ignoreCase = true) && it.name != recipient }.take(4)
     }
+    val masked = state.privacyMode
     val balance = payable.firstOrNull { it.id == accountId }?.balanceCents
-    val canSend = accountId != null && recipient.isNotBlank() && ibanOk && cents != null && !(instant && date != null)
+    val canSend = canSendTransfer(
+        masked = masked,
+        accountValid = accountId != null && payable.any { it.id == accountId },
+        recipient = recipient,
+        ibanOk = ibanOk,
+        cents = cents,
+        instant = instant,
+        date = date,
+    )
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         // Die Banking-PIN gehört in den Tresor, nicht in einen Passwortmanager: Bitwarden
@@ -905,68 +1417,148 @@ private fun TransferSheet(
             if (state.demoActive) DemoHintBanner()
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("SEPA-Überweisung", style = MaterialTheme.typography.titleLarge)
-                OutlinedButton(onClick = { onScanQr?.invoke() ?: onPaste() }) {
+                OutlinedButton(onClick = { onScanQr?.invoke() ?: onPaste() }, enabled = !masked) {
                     Icon(Icons.Default.QrCodeScanner, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("GiroCode / Rechnung einfügen")
                 }
             }
+            if (masked) {
+                Text(
+                    "Datenschutzmodus: Die Felder sind schreibgeschützt. Zum Senden den Datenschutzmodus ausschalten.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            state.error?.let { message ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        message,
+                        Modifier.weight(1f),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton(onClick = onClearError) { Text("OK") }
+                }
+            }
+            TransferTemplatesControl(
+                templates = templates,
+                draftRecipient = recipient,
+                draftIban = iban,
+                draftBic = bic,
+                draftAmountText = amount,
+                draftPurpose = purpose,
+                masked = masked,
+                errorMessage = state.error,
+                onClearError = onClearError,
+                onApply = { t ->
+                    recipient = t.recipientName
+                    iban = formatIban(t.recipientIban)
+                    bic = t.recipientBic
+                    amount = t.defaultAmountCents?.let { "%d,%02d".format(it / 100, it % 100) }.orEmpty()
+                    purpose = t.defaultPurpose
+                },
+                onSave = onSaveTemplate,
+                onDelete = onDeleteTemplate,
+            )
             Text("Von Konto", style = MaterialTheme.typography.labelMedium)
-            AccountDropdown(payable, accountId, allowAll = false, onSelect = { accountId = it })
-            if (balance != null) Text("Saldo ${formatMoney(balance, masked = state.privacyMode)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            AccountDropdown(payable, accountId, allowAll = false, onSelect = { accountId = it }, enabled = !masked, masked = masked)
+            if (balance != null) Text("Saldo ${formatMoney(balance, masked = masked)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
             Column {
                 OutlinedTextField(
-                    recipient, { recipient = it; suggestOpen = true }, label = { Text("Empfänger") }, singleLine = true,
+                    value = if (masked) "••••••" else recipient,
+                    onValueChange = { if (!masked) { recipient = it; suggestOpen = true } },
+                    label = { Text("Empfänger") }, singleLine = true,
+                    readOnly = masked,
+                    visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (suggestOpen) suggestions.forEach { k ->
+                if (suggestOpen && !masked) suggestions.forEach { k ->
                     Text(
-                        recipientSuggestionLabel(k, masked = state.privacyMode),
-                        Modifier.fillMaxWidth().clickable { recipient = k.name; iban = formatIban(k.iban); suggestOpen = false }.padding(8.dp),
+                        recipientSuggestionLabel(k, masked = masked),
+                        Modifier.fillMaxWidth().clickable {
+                            recipient = k.name
+                            iban = formatIban(k.iban)
+                            bic = "" // the suggestion carries no BIC; never keep a template's
+                            suggestOpen = false
+                        }.padding(8.dp),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
             }
             OutlinedTextField(
-                iban, { iban = formatIban(it) }, label = { Text("IBAN") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                isError = iban.isNotBlank() && !ibanOk,
-                supportingText = {
-                    when {
-                        iban.isBlank() -> {}
-                        ibanOk -> Text("✓ IBAN-Prüfsumme gültig")
-                        else -> Text("✗ IBAN-Prüfsumme ungültig – bitte Tippfehler prüfen")
+                value = if (masked) "••••••" else iban,
+                onValueChange = { raw ->
+                    if (!masked) {
+                        val next = formatIban(raw)
+                        // The BIC has no field here and is only filled by applying a template. As soon as
+                        // the IBAN points somewhere else, that hidden BIC is stale — drop it rather than
+                        // saving a new template that pairs the new IBAN with the old bank's BIC.
+                        if (next.filter { !it.isWhitespace() } != iban.filter { !it.isWhitespace() }) bic = ""
+                        iban = next
                     }
                 },
+                label = { Text("IBAN") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                readOnly = masked,
+                isError = !masked && iban.isNotBlank() && !ibanOk,
+                supportingText = {
+                    if (!masked) {
+                        when {
+                            iban.isBlank() -> {}
+                            ibanOk -> Text("✓ IBAN-Prüfsumme gültig")
+                            else -> Text("✗ IBAN-Prüfsumme ungültig – bitte Tippfehler prüfen")
+                        }
+                    }
+                },
+                visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
             )
-            RecipientNotice(check)
+            if (!masked) RecipientNotice(check)
             OutlinedTextField(
-                amount, { amount = it }, label = { Text("Betrag (EUR)") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                value = if (masked) "••••••" else amount,
+                onValueChange = { if (!masked) amount = it },
+                label = { Text("Betrag (EUR)") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                isError = amount.isNotBlank() && cents == null,
+                readOnly = masked,
+                isError = !masked && amount.isNotBlank() && cents == null,
+                visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
             )
-            OutlinedTextField(purpose, { purpose = it.take(140) }, label = { Text("Verwendungszweck") }, modifier = Modifier.fillMaxWidth(), supportingText = { Text("${purpose.length}/140") })
+            OutlinedTextField(
+                value = if (masked) "••••••" else purpose,
+                onValueChange = { if (!masked) purpose = it.take(140) },
+                label = { Text("Verwendungszweck") }, modifier = Modifier.fillMaxWidth(),
+                readOnly = masked,
+                supportingText = { if (!masked) Text("${purpose.length}/140") },
+                visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
+            )
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Echtzeitüberweisung", style = MaterialTheme.typography.bodyLarge)
                     Text("Gutschrift in Sekunden, nur sofortige Ausführung", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Switch(instant, { instant = it; if (it) date = null })
+                Switch(instant, { if (!masked) { instant = it; if (it) date = null } }, enabled = !masked)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { pickDate = true }, enabled = !instant) { Text(date?.format(dateFmt) ?: "Ausführung: sofort") }
-                if (date != null) TextButton(onClick = { date = null }) { Text("Zurücksetzen") }
+                OutlinedButton(onClick = { pickDate = true }, enabled = !masked && !instant) {
+                    Text(if (masked) "••••••" else (date?.format(dateFmt) ?: "Ausführung: sofort"))
+                }
+                if (!masked && date != null) TextButton(onClick = { date = null }) { Text("Zurücksetzen") }
             }
 
             // Without a bank there is no PIN to ask for; the demo books locally, as it always did.
             if (!state.demoActive) {
                 OutlinedTextField(
-                    pin,
-                    { pin = it },
+                    value = if (masked) "••••••" else pin,
+                    onValueChange = { if (!masked) pin = it },
                     label = { Text("Banking-PIN") },
                     singleLine = true,
-                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    readOnly = masked,
+                    visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Password),
                     supportingText = { Text("Leer lassen, wenn die PIN im Tresor gespeichert ist") },
                     modifier = Modifier.fillMaxWidth(),
@@ -979,7 +1571,7 @@ private fun TransferSheet(
                     enabled = canSend,
                     onClick = {
                         onSubmit(
-                            SepaTransferDraft(accountId!!, recipient.trim(), iban.filter { !it.isWhitespace() }, cents!!, purpose.trim(), instant, date),
+                            SepaTransferDraft(accountId!!, recipient.trim(), iban.filter { !it.isWhitespace() }, cents!!, purpose.trim(), instant, date, bic.trim()),
                             pin,
                         )
                     },
@@ -1002,6 +1594,313 @@ private fun TransferSheet(
                 }) { Text("OK") }
             },
             dismissButton = { TextButton(onClick = { pickDate = false }) { Text("Abbrechen") } },
+            text = { DatePicker(state = st, showModeToggle = false) },
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Standing order form (create; the same TAN rail as a transfer)
+// ---------------------------------------------------------------------------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun StandingOrderSheet(
+    state: AppUiState,
+    today: LocalDate,
+    initial: StandingOrderDraft?,
+    onDismiss: () -> Unit,
+    onSubmit: (StandingOrderDraft, String) -> Unit,
+    onLoadTemplates: () -> Unit,
+    onSaveTemplate: (TransferTemplate) -> Unit,
+    onDeleteTemplate: (Long) -> Unit,
+    onClearError: () -> Unit,
+) {
+    LaunchedEffect(Unit) { onLoadTemplates() }
+    val accounts = standingOrderAccounts(state)
+    val masked = state.privacyMode
+    var accountId by remember(initial) { mutableStateOf(initial?.accountId ?: accounts.firstOrNull()?.id) }
+    LaunchedEffect(accounts) { if (accountId == null) accountId = accounts.firstOrNull()?.id }
+    var recipient by remember(initial) { mutableStateOf(initial?.recipient.orEmpty()) }
+    var iban by remember(initial) { mutableStateOf(initial?.iban?.let(::formatIban).orEmpty()) }
+    var bic by remember(initial) { mutableStateOf(initial?.bic.orEmpty()) }
+    var amount by remember(initial) {
+        val initialCents = initial?.amountCents
+        mutableStateOf(initialCents?.let { "%d,%02d".format(it / 100, it % 100) }.orEmpty())
+    }
+    var purpose by remember(initial) { mutableStateOf(initial?.purpose.orEmpty()) }
+    var unit by remember(initial) { mutableStateOf(initial?.unit ?: "M") }
+    var intervalText by remember(initial) { mutableStateOf(initial?.interval?.toString() ?: "1") }
+    var firstDate by remember(initial) { mutableStateOf(initial?.firstDate ?: today.plusDays(1)) }
+    var hasEnd by remember(initial) { mutableStateOf(initial?.lastDate != null) }
+    var lastDate by remember(initial) { mutableStateOf(initial?.lastDate ?: today.plusYears(1)) }
+    var pickFirst by remember { mutableStateOf(false) }
+    var pickLast by remember { mutableStateOf(false) }
+    var pin by remember { mutableStateOf("") }
+
+    val cents = parseCents(amount)
+    val ibanOk = isValidIban(iban)
+    val interval = intervalText.toIntOrNull()
+    val intervalOk = interval != null && interval in 1..99
+    val nameOk = recipient.trim().length in 1..70
+    val firstOk = firstDate > today
+    val lastOk = !hasEnd || !lastDate.isBefore(firstDate)
+    val purposeOk = purpose.length <= 140
+    val canSend = !masked && accounts.any { it.id == accountId } && nameOk && ibanOk && cents != null && cents > 0 &&
+        intervalOk && firstOk && lastOk && purposeOk && !state.saving
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        excludeWindowFromAutofill()
+        Column(
+            Modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Neuer Dauerauftrag", style = MaterialTheme.typography.titleLarge)
+            if (masked) {
+                Text(
+                    "Datenschutzmodus: Die Felder sind schreibgeschützt. Zum Anlegen den Datenschutzmodus ausschalten.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            state.error?.let { message ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        message,
+                        Modifier.weight(1f),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton(onClick = onClearError) { Text("OK") }
+                }
+            }
+            TransferTemplatesControl(
+                templates = state.transferTemplates,
+                draftRecipient = recipient,
+                draftIban = iban,
+                draftBic = bic,
+                draftAmountText = amount,
+                draftPurpose = purpose,
+                masked = masked,
+                errorMessage = state.error,
+                onClearError = onClearError,
+                onApply = { t ->
+                    recipient = t.recipientName
+                    iban = formatIban(t.recipientIban)
+                    bic = t.recipientBic
+                    amount = t.defaultAmountCents?.let { "%d,%02d".format(it / 100, it % 100) }.orEmpty()
+                    purpose = t.defaultPurpose
+                },
+                onSave = onSaveTemplate,
+                onDelete = onDeleteTemplate,
+            )
+
+            Text("Von Konto", style = MaterialTheme.typography.labelMedium)
+            AccountDropdown(accounts, accountId, allowAll = false, onSelect = { accountId = it }, enabled = !masked, masked = masked)
+
+            OutlinedTextField(
+                value = if (masked) "••••••" else recipient,
+                onValueChange = { if (!masked) recipient = it.take(70) },
+                label = { Text("Empfänger") },
+                singleLine = true,
+                readOnly = masked,
+                isError = !masked && recipient.isNotBlank() && !nameOk,
+                visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = if (masked) "•••• •••• ${iban.filter { !it.isWhitespace() }.takeLast(4)}" else iban,
+                onValueChange = { raw ->
+                    if (!masked) {
+                        val next = formatIban(raw)
+                        if (next.filter { !it.isWhitespace() } != iban.filter { !it.isWhitespace() }) bic = ""
+                        iban = next
+                    }
+                },
+                label = { Text("IBAN") },
+                singleLine = true,
+                readOnly = masked,
+                isError = !masked && iban.isNotBlank() && !ibanOk,
+                supportingText = {
+                    if (!masked && iban.isNotBlank()) {
+                        Text(if (ibanOk) "✓ IBAN-Prüfsumme gültig" else "✗ IBAN-Prüfsumme ungültig – bitte Tippfehler prüfen")
+                    }
+                },
+                visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = if (masked) "••••••" else bic,
+                onValueChange = { if (!masked) bic = it.take(11).uppercase(Locale.ROOT) },
+                label = { Text("BIC (optional)") },
+                singleLine = true,
+                readOnly = masked,
+                visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = if (masked) "••••••" else amount,
+                onValueChange = { if (!masked) amount = it },
+                label = { Text("Betrag (EUR)") },
+                singleLine = true,
+                readOnly = masked,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                isError = !masked && amount.isNotBlank() && cents == null,
+                visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = if (masked) "••••••" else purpose,
+                onValueChange = { if (!masked) purpose = it.take(140) },
+                label = { Text("Verwendungszweck") },
+                readOnly = masked,
+                supportingText = { if (!masked) Text("${purpose.length}/140") },
+                visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Text("Rhythmus", style = MaterialTheme.typography.labelMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = unit == "M",
+                    onClick = { if (!masked) unit = "M" },
+                    enabled = !masked,
+                    label = { Text("Monatlich") },
+                )
+                FilterChip(
+                    selected = unit == "W",
+                    onClick = { if (!masked) unit = "W" },
+                    enabled = !masked,
+                    label = { Text("Wöchentlich") },
+                )
+            }
+            OutlinedTextField(
+                value = if (masked) "••" else intervalText,
+                onValueChange = { if (!masked) intervalText = it.filter { c -> c.isDigit() }.take(2) },
+                label = { Text(if (unit == "W") "Alle … Wochen" else "Alle … Monate") },
+                singleLine = true,
+                readOnly = masked,
+                isError = !masked && intervalText.isNotBlank() && !intervalOk,
+                supportingText = { if (!masked && intervalText.isNotBlank() && !intervalOk) Text("Der Rhythmus muss zwischen 1 und 99 liegen.") },
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Number),
+                visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Text("Erster Termin", style = MaterialTheme.typography.labelMedium)
+            OutlinedButton(onClick = { pickFirst = true }, enabled = !masked) {
+                Text(if (masked) "••••••" else firstDate.format(dateFmt))
+            }
+            if (!masked && !firstOk) {
+                Text(
+                    "Der erste Termin muss in der Zukunft liegen.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Befristet", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Switch(checked = hasEnd, onCheckedChange = { if (!masked) hasEnd = it }, enabled = !masked)
+            }
+            if (hasEnd) {
+                OutlinedButton(onClick = { pickLast = true }, enabled = !masked) {
+                    Text(if (masked) "••••••" else lastDate.format(dateFmt))
+                }
+                if (!masked && !lastOk) {
+                    Text(
+                        "Der letzte Termin darf nicht vor dem ersten liegen.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = pin,
+                onValueChange = { if (!masked) pin = it },
+                label = { Text("Banking-PIN") },
+                singleLine = true,
+                readOnly = masked,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Password),
+                supportingText = { Text("Leer lassen, wenn die PIN im Tresor gespeichert ist") },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 24.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onDismiss) { Text("Abbrechen") }
+                Button(
+                    enabled = canSend,
+                    onClick = {
+                        val acc = accountId ?: return@Button
+                        val centsNow = cents ?: return@Button
+                        val intervalNow = interval ?: return@Button
+                        onSubmit(
+                            StandingOrderDraft(
+                                accountId = acc,
+                                recipient = recipient.trim(),
+                                iban = iban.filter { !it.isWhitespace() },
+                                bic = bic.trim(),
+                                amountCents = centsNow,
+                                purpose = purpose.trim(),
+                                firstDate = firstDate,
+                                lastDate = if (hasEnd) lastDate else null,
+                                unit = unit,
+                                interval = intervalNow,
+                                execDay = execDayFor(firstDate, unit),
+                            ),
+                            pin,
+                        )
+                    },
+                ) { Text("Weiter zur Freigabe") }
+            }
+        }
+    }
+
+    if (pickFirst) {
+        val st = rememberDatePickerState(
+            initialSelectedDateMillis = firstDate.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli(),
+        )
+        AlertDialog(
+            onDismissRequest = { pickFirst = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    st.selectedDateMillis?.let { ms ->
+                        firstDate = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
+                    }
+                    pickFirst = false
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { pickFirst = false }) { Text("Abbrechen") } },
+            text = { DatePicker(state = st, showModeToggle = false) },
+        )
+    }
+    if (pickLast) {
+        val st = rememberDatePickerState(
+            initialSelectedDateMillis = lastDate.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli(),
+        )
+        AlertDialog(
+            onDismissRequest = { pickLast = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    st.selectedDateMillis?.let { ms ->
+                        lastDate = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
+                    }
+                    pickLast = false
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { pickLast = false }) { Text("Abbrechen") } },
             text = { DatePicker(state = st, showModeToggle = false) },
         )
     }
@@ -1169,8 +2068,9 @@ private fun TransferRunDialogs(
             onDismissRequest = onDismiss,
             title = { Text("Status unklar") },
             text = {
+                val what = if (state.transferIsStanding) "Der Dauerauftrag" else "Die Überweisung"
                 Text(
-                    unknown.reason + "\n\nDie Überweisung kann ausgeführt worden sein. Bitte das Konto prüfen und " +
+                    unknown.reason + "\n\n$what kann ausgeführt worden sein. Bitte das Konto prüfen und " +
                         "nicht erneut senden." +
                         if (unknown.endToEndId.isNotBlank()) "\n\nEnde-zu-Ende-Kennung: ${unknown.endToEndId}" else "",
                 )
@@ -1274,7 +2174,7 @@ private fun RecipientNotice(check: RecipientCheck?) {
 }
 
 @Composable
-private fun TransferHome(onNew: () -> Unit, onQuickFill: () -> Unit) {
+private fun TransferHome(onNew: () -> Unit, onBatch: () -> Unit, onQuickFill: () -> Unit) {
     Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("SEPA-Überweisung", style = MaterialTheme.typography.titleMedium)
         Text(
@@ -1287,15 +2187,18 @@ private fun TransferHome(onNew: () -> Unit, onQuickFill: () -> Unit) {
             Text("GiroCode / Rechnung einfügen")
         }
         Button(onClick = onNew, modifier = Modifier.fillMaxWidth()) { Text("Neue Überweisung") }
+        OutlinedButton(onClick = onBatch, modifier = Modifier.fillMaxWidth()) { Text("Sammelüberweisung") }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SubscriptionsTab(
     state: AppUiState,
     masked: Boolean,
     onIgnore: (String) -> Unit,
     onReset: (String) -> Unit,
+    onSetInterval: (CoreRecurringSeries, RecurrenceInterval) -> Unit,
 ) {
     val series = state.recurring.sortedBy { it.nextDue }
     LazyColumn(
@@ -1325,11 +2228,29 @@ private fun SubscriptionsTab(
             val account = state.data.accounts.firstOrNull { it.id == r.accountId.toString() }
             val accountName = account?.name.orEmpty()
             val currency = account?.currency ?: "EUR"
-            Card(Modifier.fillMaxWidth()) {
+            Card(
+                Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            ) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(if (masked) "••••••" else r.name, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)
-                        Text(formatMoney(r.amountCents, currency, masked), fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (masked) "••••••" else r.name,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            formatMoney(r.amountCents, currency, masked),
+                            style = amountTextStyle(MaterialTheme.typography.bodyMedium),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     Text(
                         listOfNotNull(
@@ -1343,12 +2264,50 @@ private fun SubscriptionsTab(
                     Text(
                         "Zuletzt ${r.lastDate.takeIf { it.isNotBlank() } ?: "–"} · nächste ${r.nextDue.takeIf { it.isNotBlank() } ?: "–"} · ${r.occurrences} Buchungen",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
+                        color = LocalGiroColors.current.tertiary,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { onIgnore(r.seriesKey) }) { Text("Nicht wiederkehrend") }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        // iOS `seriesActions`: fixed interval choices; the series' latest booking
+                        // carries the manual mark (`mark_booking_recurring`).
+                        var intervalMenu by remember(r.seriesKey) { mutableStateOf(false) }
+                        Box {
+                            TextButton(
+                                onClick = { intervalMenu = true },
+                                enabled = !state.recurringPending,
+                            ) { Text("Turnus ändern") }
+                            DropdownMenu(
+                                expanded = intervalMenu,
+                                onDismissRequest = { intervalMenu = false },
+                            ) {
+                                RecurrenceInterval.fixed.forEach { interval ->
+                                    val selected = r.interval == interval.coreName
+                                    DropdownMenuItem(
+                                        text = { Text(interval.label) },
+                                        enabled = !state.recurringPending,
+                                        leadingIcon = if (selected) {
+                                            { Icon(Icons.Default.Check, contentDescription = "Aktuell") }
+                                        } else null,
+                                        onClick = {
+                                            intervalMenu = false
+                                            if (!state.recurringPending) onSetInterval(r, interval)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        TextButton(
+                            onClick = { onIgnore(r.seriesKey) },
+                            enabled = !state.recurringPending,
+                        ) { Text("Nicht wiederkehrend") }
                         if (r.source == "MANUAL") {
-                            TextButton(onClick = { onReset(r.seriesKey) }) { Text("Automatisch erkennen") }
+                            TextButton(
+                                onClick = { onReset(r.seriesKey) },
+                                enabled = !state.recurringPending,
+                            ) { Text("Automatisch erkennen") }
                         }
                     }
                 }

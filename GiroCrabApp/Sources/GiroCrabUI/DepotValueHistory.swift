@@ -250,10 +250,10 @@ enum DepotValueHistory {
     static func axisDigits(_ ticks: [Double]) -> Int {
         guard ticks.count > 1 else { return 0 }
         let step = abs(ticks[1] - ticks[0])
-        for digits in 0...3 {
+        for digits in 0...9 {
             let scaled = step * pow(10, Double(digits))
-            if abs(scaled - scaled.rounded()) < 1e-6 { return digits }
+            if scaled > 0.5, abs(scaled - scaled.rounded()) < 1e-6 { return digits }
         }
-        return 3
+        return 9
     }
 }

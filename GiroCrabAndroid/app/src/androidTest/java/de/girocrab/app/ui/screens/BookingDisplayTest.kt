@@ -72,6 +72,24 @@ class BookingDisplayTest {
     }
 
     @Test
+    fun aLongEcReferenceMerchantNameIsNotATitle() {
+        // Der Kern leitet aus einer reinen Referenz auch laengere EC-Namen ab; Prefix genuegt.
+        val b = booking(merchantName = "EC 60161381 4711", bookingText = "")
+        assertTrue("lange EC-Referenz bleibt Referenz", bookingListTitle(b).isEmpty())
+        assertEquals("Buchung", bookingDetailTitle(b))
+        assertEquals("?", bookingInitial(b))
+    }
+
+    @Test
+    fun aRealMerchantStartingWithEcAndDigitKeepsItsName() {
+        // Ein eigener Händlername „EC 123 Bistro“ ist keine abgeleitete Referenz.
+        val b = booking(merchantName = "EC 123 Bistro", bookingText = "")
+        assertEquals("EC 123 Bistro", bookingListTitle(b))
+        assertEquals("EC 123 Bistro", bookingDetailTitle(b))
+        assertEquals("E", bookingInitial(b))
+    }
+
+    @Test
     fun thePurposeLinePrefersTheCleanedText() {
         val b = booking(
             purpose = "EREF+123 MREF+M1 SVWZ+Beitrag November 2026",

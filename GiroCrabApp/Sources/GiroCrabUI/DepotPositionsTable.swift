@@ -34,10 +34,10 @@ struct DepotPositionsTable<RowMenu: View>: View {
     /// Which depot(s) hold a position, where the table spans several (Vermögen).
     private var depotLabelOf: ((DepotPosition) -> String?)?
 
-    /// Positions with a value history (#578) get a chart button and a menu item that call `open`.
+    /// Positions with a price history get a chart button and a menu item that call `open`.
     private var history: (available: (DepotPosition) -> Bool, open: (DepotPosition) -> Void)?
 
-    func valueHistory(available: @escaping (DepotPosition) -> Bool, open: @escaping (DepotPosition) -> Void) -> Self {
+    func priceHistory(available: @escaping (DepotPosition) -> Bool, open: @escaping (DepotPosition) -> Void) -> Self {
         var copy = self
         copy.history = (available, open)
         return copy
@@ -120,7 +120,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
             LazyVStack(spacing: 0) {
                 ForEach(Array(positions.enumerated()), id: \.element.id) { i, p in
                     Group { wide ? AnyView(wideRow(p)) : AnyView(narrowRow(p)) }
-                        .background(selectedID == p.id ? Theme.selection : Color.clear)
+                        .modifier(PositionSelection(selected: selectedID == p.id))
                         // alternating row tints of the colour style, like the booking list
                         .background(i % 2 == 1 ? Theme.rowAlternate : Theme.row)
                         .modifier(RowTaps(position: p, onSelect: onSelect, onOpen: onOpen))
@@ -220,7 +220,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
     private func nameBlock(_ p: DepotPosition) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(p.displayName).sensitive(p.isOwnItem ? .personal : .labels)
-                .appFont(.body, weight: .semibold).foregroundStyle(Theme.text).lineLimit(1)
+                .appFont(.body, weight: .semibold).foregroundStyle(PositionInk.text).lineLimit(1)
             HStack(spacing: 3) {
                 if !p.identifier.isEmpty { Text(p.identifier).sensitive() }
                 if !p.holding.isin.isEmpty { IsinCopyButton(isin: p.holding.isin) }
@@ -230,7 +230,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
                     .help(p.asset.classification.sourceDescription)
                 if let depot = depotLabelOf?(p) { Text("·"); Text(depot).sensitive() }
             }
-            .appFont(.callout).foregroundStyle(Theme.secondary).lineLimit(1)
+            .appFont(.callout).foregroundStyle(PositionInk.secondary).lineLimit(1)
         }
     }
 
@@ -271,11 +271,11 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 if let pct = g.percent { Text(DepotFormat.percent(pct, signed: true)).sensitive(.amounts) }
             }
             .appFont(.callout, monospacedDigit: true)
-            .foregroundStyle(DepotFormat.tint(g.cents))
+            .foregroundStyle(PositionInk.gain(g.cents))
             // hand-kept positions have no bank: the core computed their gain
             .help(g.reported && ownPositionEdit == nil ? String(localized: "Unrealisierte GuV laut Bank") : String(localized: "Aus dem Einstandskurs berechnet"))
         } else {
-            Text("–").appFont(.callout).foregroundStyle(Theme.tertiary)
+            Text("–").appFont(.callout).foregroundStyle(PositionInk.tertiary)
                 .help("Kein Einstandskurs geliefert")
         }
     }
@@ -286,33 +286,33 @@ struct DepotPositionsTable<RowMenu: View>: View {
             nameBlock(p).frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .trailing, spacing: 1) {
                 if p.hidesQuantity {
-                    Text("–").foregroundStyle(Theme.tertiary)
+                    Text("–").foregroundStyle(PositionInk.tertiary)
                 } else {
-                    Text(quantityText(p)).sensitive(.amounts)
-                    Text(unitText(p)).appFont(.caption2).foregroundStyle(Theme.tertiary)
+                    Text(quantityText(p)).sensitive(.amounts).foregroundStyle(PositionInk.figure)
+                    Text(unitText(p)).appFont(.caption2).foregroundStyle(PositionInk.tertiary)
                 }
             }
             .frame(width: qtyW, alignment: .trailing)
             VStack(alignment: .trailing, spacing: 1) {
-                Text(priceText(p)).sensitive(.amounts)
+                Text(priceText(p)).sensitive(.amounts).foregroundStyle(PositionInk.figure)
                 if let cost = costText(p) {
-                    Text("EK \(cost)").sensitive(.amounts).appFont(.caption2, monospacedDigit: true).foregroundStyle(Theme.tertiary)
+                    Text("EK \(cost)").sensitive(.amounts).appFont(.caption2, monospacedDigit: true).foregroundStyle(PositionInk.tertiary)
                         .help("Einstandskurs")
                 }
             }
             .frame(width: priceW, alignment: .trailing)
             VStack(alignment: .trailing, spacing: 1) {
                 Text(valueText(p)).sensitive(.amounts)
-                    .appFont(.body, weight: .medium).foregroundStyle(p.hidesValue ? Theme.tertiary : Theme.text)
+                    .appFont(.body, weight: .medium).foregroundStyle(p.hidesValue ? PositionInk.tertiary : .text)
                     .help(p.hidesValue ? String(localized: "Keine historischen Daten") : "")
                 if let day = p.day {
                     Text(DepotFormat.percent(day.percent, signed: true)).sensitive(.amounts)
-                        .appFont(.caption2, monospacedDigit: true).foregroundStyle(DepotFormat.tint(day.cents))
+                        .appFont(.caption2, monospacedDigit: true).foregroundStyle(PositionInk.gain(day.cents))
                         .help(redaction.masking(dayText(day), .amounts))
                 }
             }
             .frame(width: valueW, alignment: .trailing)
-            Text(shareText(p)).sensitive(.amounts).foregroundStyle(Theme.secondary).frame(width: shareW, alignment: .trailing)
+            Text(shareText(p)).sensitive(.amounts).foregroundStyle(PositionInk.secondary).frame(width: shareW, alignment: .trailing)
             gainBlock(p, alignment: .trailing).frame(width: gainW, alignment: .trailing)
             rowButtons(p).frame(width: editW)
         }
@@ -355,28 +355,28 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 PositionLogoIcon(position: p)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(p.displayName).sensitive(p.isOwnItem ? .personal : .labels)
-                        .appFont(.body, weight: .semibold).foregroundStyle(Theme.text).lineLimit(open ? 3 : 1)
+                        .appFont(.body, weight: .semibold).foregroundStyle(PositionInk.text).lineLimit(open ? 3 : 1)
                     // quantity and price are figures: protected like amounts, not just like names
                     Text(narrowSubline(p)).sensitive(.amounts)
-                        .appFont(.callout, monospacedDigit: true).foregroundStyle(Theme.secondary).lineLimit(open ? 3 : 1)
+                        .appFont(.callout, monospacedDigit: true).foregroundStyle(PositionInk.secondary).lineLimit(open ? 3 : 1)
                     if let depot = depotLabelOf?(p) {
                         Text(depot).sensitive()
-                            .appFont(.caption).foregroundStyle(Theme.tertiary).lineLimit(open ? 3 : 1)
+                            .appFont(.caption).foregroundStyle(PositionInk.tertiary).lineLimit(open ? 3 : 1)
                     }
                 }
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(valueText(p)).sensitive(.amounts)
-                        .appFont(.body, weight: .medium, monospacedDigit: true).foregroundStyle(p.hidesValue ? Theme.tertiary : Theme.text)
+                        .appFont(.body, weight: .medium, monospacedDigit: true).foregroundStyle(p.hidesValue ? PositionInk.tertiary : .text)
                     if p.hidesValue {
-                        Text("Keine historischen Daten").appFont(.caption).foregroundStyle(Theme.warning)
+                        Text("Keine historischen Daten").appFont(.caption).foregroundStyle(PositionInk.warning)
                     } else {
                         ViewThatFits(in: .horizontal) {
                             Text([gain, share].compactMap { $0 }.joined(separator: " · ")).sensitive(.amounts)
-                                .foregroundStyle(p.gain.map { DepotFormat.tint($0.cents) } ?? Theme.secondary)
+                                .foregroundStyle(p.gain.map { PositionInk.gain($0.cents) } ?? .secondary)
                             VStack(alignment: .trailing, spacing: 1) {
-                                if let gain { Text(gain).foregroundStyle(DepotFormat.tint(p.gain?.cents ?? 0)) }
-                                Text(share).foregroundStyle(Theme.secondary)
+                                if let gain { Text(gain).foregroundStyle(PositionInk.gain(p.gain?.cents ?? 0)) }
+                                Text(share).foregroundStyle(PositionInk.secondary)
                             }
                             .sensitive()
                         }
@@ -416,7 +416,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
         Button(action: action) {
             Image(systemName: "chevron.right").appFont(.caption, weight: .semibold)
                 .rotationEffect(.degrees(open ? 90 : 0))
-                .foregroundStyle(Theme.secondary)
+                .foregroundStyle(PositionInk.secondary)
                 #if os(iOS)
                 .frame(width: 44, height: 44)
                 #else
@@ -430,9 +430,9 @@ struct DepotPositionsTable<RowMenu: View>: View {
 
     /// Everything the wide table shows in columns, as labelled lines.
     private func details(_ p: DepotPosition) -> some View {
-        func line(_ title: LocalizedStringKey, _ value: String, tint: Color = Theme.text) -> some View {
+        func line(_ title: LocalizedStringKey, _ value: String, tint: PositionInk = .text) -> some View {
             HStack(alignment: .firstTextBaseline) {
-                Text(title).foregroundStyle(Theme.secondary)
+                Text(title).foregroundStyle(PositionInk.secondary)
                 Spacer(minLength: 12)
                 Text(value).sensitive(.amounts).foregroundStyle(tint).multilineTextAlignment(.trailing)
             }
@@ -445,11 +445,11 @@ struct DepotPositionsTable<RowMenu: View>: View {
                 line("Marktwert (Handelswährung)", Money.format(cents, currency: native))
             }
             if let cost = costText(p) { line("Einstandskurs", cost) }
-            if let day = p.day { line("Veränderung zum Vortag", dayText(day), tint: DepotFormat.tint(day.cents)) }
+            if let day = p.day { line("Veränderung zum Vortag", dayText(day), tint: .gain(day.cents)) }
             line("Anteil", shareText(p))
             if let g = p.gain {
                 line("GuV", [Money.signed(g.cents, currency: currency), g.percent.map { DepotFormat.percent($0, signed: true) }]
-                        .compactMap { $0 }.joined(separator: " · "), tint: DepotFormat.tint(g.cents))
+                        .compactMap { $0 }.joined(separator: " · "), tint: .gain(g.cents))
             }
             IdentifierDetailLine(isin: p.holding.isin, wkn: p.holding.wkn)
             if let ticker = model.ticker(for: p.holding.isin) {
@@ -498,7 +498,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
         .padding(.leading, 2)
     }
 
-    /// The chart button (only with a value history) beside the pencil.
+    /// The chart button (only with a price history) beside the pencil.
     private func rowButtons(_ p: DepotPosition) -> some View {
         HStack(spacing: 0) {
             IsinSearchButton(isin: p.holding.isin) {
@@ -514,8 +514,8 @@ struct DepotPositionsTable<RowMenu: View>: View {
                     Image(systemName: "chart.xyaxis.line").appFont(.caption).foregroundStyle(Theme.secondary).padding(4).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Wertverlauf anzeigen")
-                .accessibilityLabel("Wertverlauf anzeigen")
+                .help("Kursverlauf anzeigen")
+                .accessibilityLabel("Kursverlauf anzeigen")
             }
             editButton(p)
         }
@@ -553,7 +553,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
             Button {
                 onClassify(editRequest(p))
             } label: {
-                Image(systemName: "pencil").appFont(.caption).foregroundStyle(Theme.secondary).padding(4).contentShape(Rectangle())
+                Image(systemName: "pencil").appFont(.caption).foregroundStyle(PositionInk.secondary).padding(4).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("Stammdaten bearbeiten")
@@ -578,7 +578,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
             Button("Einstandskurs bearbeiten …", systemImage: "eurosign") { purchasePriceEdit(p) }
         }
         if let history, history.available(p) {
-            Button("Wertverlauf anzeigen", systemImage: "chart.xyaxis.line") { history.open(p) }
+            Button("Kursverlauf anzeigen", systemImage: "chart.xyaxis.line") { history.open(p) }
         }
         rowMenu(p)
         IsinCopyMenuItem(isin: p.holding.isin)
@@ -587,6 +587,7 @@ struct DepotPositionsTable<RowMenu: View>: View {
             Button("Aktivitäten anzeigen", systemImage: "list.bullet") { activities(p) }
         }
         IsinSearchButton(isin: p.holding.isin) { Label("ISIN bei DuckDuckGo suchen", systemImage: "magnifyingglass") }
+        SecurityPageMenuItem(position: p)
         // figures leave the app only while privacy mode is off and the vault is open (`exportAllowed`)
         Button("Position kopieren", systemImage: "doc.on.doc") { model.copyHoldings(p.clipboardLine) }
             .disabled(!model.exportAllowed)

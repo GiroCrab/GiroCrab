@@ -38,9 +38,9 @@
           "counterparty": "LO. TEV GEBIBUVIF, NOWEPIK  GEBIBUVIF",
           "purpose": "Ruratevok End-to-End-Ref.: nicht angegeben",
           "purpose_code": "",
-          "category": "",
+          "category": "Umbuchungen",
           "flow": "Transfer",
-          "transfer_reason": "OwnAccount",
+          "transfer_reason": "NeutralCategory",
           "is_salary": false,
           "is_pending": false
         },
@@ -53,9 +53,9 @@
           "counterparty": "LO. TEV GEBIBUVIF",
           "purpose": "Ruratevok End-to-End-Ref.: nicht angegeben",
           "purpose_code": "",
-          "category": "",
+          "category": "Umbuchungen",
           "flow": "Transfer",
-          "transfer_reason": "OwnAccount",
+          "transfer_reason": "NeutralCategory",
           "is_salary": false,
           "is_pending": false
         }

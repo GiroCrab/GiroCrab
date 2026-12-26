@@ -55,6 +55,124 @@ final class PortalFillLoginTests: XCTestCase {
     /// A password the user typed before the autofill ran (empty: none).
     private var presetPassword = ""
 
+    func testVisaPagerPausesForSMSDialogAndResumesAfterItCloses() async throws {
+        try await withBrowser(html: """
+        <script>window.moreClicks = 0; window.authClicks = 0;</script>
+        <button onclick="window.moreClicks++">Mehr anzeigen</button>
+        <button>Umsätze anzeigen</button>
+        <div id="sms" role="dialog" aria-modal="true">
+          <input type="text" autocomplete="one-time-code">
+          <button onclick="window.authClicks++">Weiter</button>
+          <button disabled onclick="window.authClicks++">Bestätigen</button>
+        </div>
+        """, path: "/transactions") { browser in
+            let paused = await browser.pager(clickMore: true)
+            XCTAssertTrue(paused.readable)
+            XCTAssertTrue(paused.more)
+            XCTAssertTrue(paused.interaction.active)
+            XCTAssertTrue(paused.interaction.modal)
+            XCTAssertTrue(paused.interaction.codeField)
+            XCTAssertTrue(paused.interaction.nextVisible)
+            XCTAssertTrue(paused.interaction.nextEnabled)
+            XCTAssertTrue(paused.interaction.confirmVisible)
+            XCTAssertFalse(paused.interaction.confirmEnabled)
+            XCTAssertTrue(paused.labels.isEmpty)
+            let before = try await browser.webView.evaluateJavaScript("window.moreClicks") as? Int
+            XCTAssertEqual(before, 0)
+            _ = try await browser.webView.evaluateJavaScript("document.getElementById('sms').hidden = true")
+            let probe = await browser.pager(clickMore: false)
+            XCTAssertTrue(probe.readable)
+            XCTAssertFalse(probe.interaction.active)
+            XCTAssertTrue(probe.interaction.nextPresent)
+            XCTAssertFalse(probe.interaction.nextVisible)
+            let unchanged = try await browser.webView.evaluateJavaScript("window.moreClicks") as? Int
+            XCTAssertEqual(unchanged, 0)
+            let resumed = await browser.pager(clickMore: true)
+            XCTAssertTrue(resumed.more)
+            XCTAssertFalse(resumed.interaction.active)
+            let after = try await browser.webView.evaluateJavaScript("window.moreClicks") as? Int
+            let auth = try await browser.webView.evaluateJavaScript("window.authClicks") as? Int
+            XCTAssertEqual(after, 1)
+            XCTAssertEqual(auth, 0)
+        }
+    }
+
+    /// The portal can expose a disabled confirmation without an accessible dialog
+    /// role or a visible "Weiter" control. It still must not page in the background.
+    func testVisaPagerPausesForDisabledConfirmationWithoutDialogRole() async throws {
+        try await withBrowser(html: """
+        <script>window.moreClicks = 0;</script>
+        <button onclick="window.moreClicks++">Mehr anzeigen</button>
+        <div><input type="tel"><input type="submit" value="Bestätigen" disabled></div>
+        """, path: "/transactions") { browser in
+            let paused = await browser.pager(clickMore: true)
+            XCTAssertTrue(paused.readable)
+            XCTAssertTrue(paused.interaction.active)
+            XCTAssertFalse(paused.interaction.modal)
+            XCTAssertTrue(paused.interaction.numericField)
+            XCTAssertFalse(paused.interaction.nextPresent)
+            XCTAssertTrue(paused.interaction.confirmPresent)
+            XCTAssertTrue(paused.interaction.confirmVisible)
+            XCTAssertFalse(paused.interaction.confirmEnabled)
+            let clicks = try await browser.webView.evaluateJavaScript("window.moreClicks") as? Int
+            XCTAssertEqual(clicks, 0)
+        }
+    }
+
+    func testVisaPagerPausesForCodeFieldBeforeConfirmationAppears() async throws {
+        try await withBrowser(html: """
+        <script>window.moreClicks = 0;</script>
+        <button onclick="window.moreClicks++">Mehr anzeigen</button>
+        <input autocomplete="one-time-code"><button aria-disabled="true">Weiter</button>
+        """, path: "/transactions") { browser in
+            let paused = await browser.pager(clickMore: true)
+            XCTAssertTrue(paused.readable)
+            XCTAssertTrue(paused.interaction.active)
+            XCTAssertTrue(paused.interaction.codeField)
+            XCTAssertTrue(paused.interaction.nextVisible)
+            XCTAssertFalse(paused.interaction.nextEnabled)
+            XCTAssertFalse(paused.interaction.confirmPresent)
+            let clicks = try await browser.webView.evaluateJavaScript("window.moreClicks") as? Int
+            XCTAssertEqual(clicks, 0)
+        }
+    }
+
+    func testVisaPagerRecognizesDisabledPagingAndWaitsForTraffic() async throws {
+        try await withBrowser(html: """
+        <script>window.moreClicks = 0; window.__gcVisaPending = 1;</script>
+        <button id="more" onclick="window.moreClicks++">Mehr anzeigen</button>
+        <button disabled>Umsätze anzeigen</button>
+        """, path: "/transactions") { browser in
+            let pending = await browser.pager(clickMore: true)
+            XCTAssertTrue(pending.trafficPending)
+            XCTAssertTrue(pending.older)
+            XCTAssertFalse(pending.olderEnabled)
+            XCTAssertTrue(pending.more)
+            XCTAssertTrue(pending.moreEnabled)
+            let before = try await browser.webView.evaluateJavaScript("window.moreClicks") as? Int
+            XCTAssertEqual(before, 0)
+            _ = try await browser.webView.evaluateJavaScript(
+                "window.__gcVisaPending = 0; document.getElementById('more').disabled = true")
+            let disabled = await browser.pager(clickMore: true)
+            XCTAssertFalse(disabled.trafficPending)
+            XCTAssertTrue(disabled.more)
+            XCTAssertFalse(disabled.moreEnabled)
+            XCTAssertTrue(disabled.older)
+            XCTAssertFalse(disabled.olderEnabled)
+            let after = try await browser.webView.evaluateJavaScript("window.moreClicks") as? Int
+            XCTAssertEqual(after, 0)
+            // Reactivation resumes ordinary paging; the authentication button
+            // remains visible but is never clicked automatically.
+            _ = try await browser.webView.evaluateJavaScript("document.getElementById('more').disabled = false")
+            let resumed = await browser.pager(clickMore: true)
+            XCTAssertTrue(resumed.moreEnabled)
+            XCTAssertTrue(resumed.older)
+            XCTAssertFalse(resumed.olderEnabled)
+            let resumedClicks = try await browser.webView.evaluateJavaScript("window.moreClicks") as? Int
+            XCTAssertEqual(resumedClicks, 1)
+        }
+    }
+
     func testEmptyUserFieldIsFilledTogetherWithPassword() async throws {
         let (ok, user, pw) = try await fill(existingUser: "")
         XCTAssertTrue(ok)

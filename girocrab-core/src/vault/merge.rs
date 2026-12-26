@@ -48,6 +48,9 @@ impl Vault {
         // user groups and account fields (newest edit wins)
         st.groups_updated = crate::user_groups::merge_attached(&tx, &acc_map, &acc_inserted)?;
 
+        // before anything keys on a booking's external id (#3705)
+        crate::sync_merge::align_reversal_ids(&tx, &acc_map)?;
+
         // categories and rules (newest edit wins, deletions stay deleted)
         let cat_map = crate::sync_merge::merge_categories(&tx, &mut st)?;
         let rule_map = crate::sync_merge::merge_rules(&tx, &cat_map, &acc_map, legacy, &mut st)?;
@@ -62,6 +65,7 @@ impl Vault {
         // bookings, splits and tag sets (newest edit per field wins, deletions stay)
         let booking_map =
             crate::sync_merge::merge_bookings(&tx, &acc_map, &cat_map, &rule_map, &mut st)?;
+        crate::connectors::advanzia::matches::merge_attached(&tx, &booking_map)?;
         // refund links only write `refund_links`: the change delta is their count
         let before = tx.total_changes();
         crate::refunds::merge_attached(&tx, &booking_map)?;
@@ -600,6 +604,65 @@ mod merge_tests {
         let q = "SELECT count(*) FROM transactions";
         assert_eq!(count(&s, q), count(&a, q));
         assert_eq!(count(&s, "PRAGMA user_version"), SCHEMA_VERSION);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Tables, indexes and every row arrive, and the vault is not left inside a transaction.
+    #[test]
+    fn write_snapshot_copies_schema_and_all_rows() {
+        let dir = temp_dir("snap-all");
+        let a = Vault::open(path_in(&dir, "a.db"), vec![7u8; 32]).unwrap();
+        a.seed_demo_data().unwrap();
+        let snap = path_in(&dir, "snap.girocrab");
+        a.write_snapshot(snap.clone()).unwrap();
+        let content = |db: &Connection| -> Vec<(String, Option<String>, i64)> {
+            let objects: Vec<(String, String, Option<String>)> = db
+                .prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            let rows = |kind: &str, name: &str| match kind {
+                "table" => db
+                    .query_row(&format!("SELECT count(*) FROM \"{name}\""), [], |r| {
+                        r.get(0)
+                    })
+                    .unwrap(),
+                _ => 0,
+            };
+            objects
+                .into_iter()
+                .map(|(kind, name, sql)| (name.clone(), sql, rows(&kind, &name)))
+                .collect()
+        };
+        // read without `Vault::open`, which would add missing parts of the schema
+        let copy = Connection::open(&snap).unwrap();
+        Vault::apply_key(&copy, &[7u8; 32]).unwrap();
+        let db = a.db().unwrap();
+        assert!(db.is_autocommit());
+        assert_eq!(content(&copy), content(&db));
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The export fails halfway: the vault stays usable and the next copy works.
+    #[test]
+    fn a_failed_export_leaves_no_transaction_behind() {
+        let dir = temp_dir("snap-fail");
+        let a = Vault::open(path_in(&dir, "a.db"), vec![7u8; 32]).unwrap();
+        {
+            let db = a.db().unwrap();
+            // the export cannot create a table that is already there
+            db.execute_batch(
+                "ATTACH DATABASE ':memory:' AS snap KEY ''; CREATE TABLE snap.accounts(x);",
+            )
+            .unwrap();
+            assert!(Vault::export_at_once(&db, "SELECT sqlcipher_export('snap')").is_err());
+            assert!(db.is_autocommit());
+            db.execute_batch("DETACH DATABASE snap").unwrap();
+        }
+        a.write_snapshot(path_in(&dir, "snap.girocrab")).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

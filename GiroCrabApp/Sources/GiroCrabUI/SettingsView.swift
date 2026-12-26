@@ -141,7 +141,6 @@ struct AppearanceSettings: View {
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
     @AppStorage(ViewLayout.runningBalanceKey) private var showRunningBalance = false
     @AppStorage(ViewLayout.lastFetchKey) private var showLastFetch = false
-    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var showVisaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
     @AppStorage(NegativeAmountStyle.defaultsKey) private var negativeAmountStyle: NegativeAmountStyle = .neutral
     @AppStorage(AppTextSize.defaultsKey) private var textSize: AppTextSize = .standard
     @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
@@ -216,9 +215,6 @@ struct AppearanceSettings: View {
                     Toggle("Saldo in der Buchungsliste anzeigen", isOn: $showRunningBalance)
                 }
                 Toggle("Letzten Abruf anzeigen", isOn: $showLastFetch)
-                SettingsInfoRow("Amazon Visa: Verbraucht statt Kontostand anzeigen", help: Text("Zeigt in der Seitenleiste, im Kontokopf, in aktuellen Summen und im heutigen Saldoverlauf den verbrauchten Betrag einschließlich Vormerkungen. Gebuchte Salden, frühere Saldenverläufe und Auswertungen bleiben unverändert.")) {
-                    Toggle("Amazon Visa: Verbraucht statt Kontostand anzeigen", isOn: $showVisaUsedCredit)
-                }
             } header: { Text("Übersicht").appSectionHeader() }
             BalanceChartSettingsSection()
             LogoSettingsSection()
@@ -677,6 +673,11 @@ struct SecuritySettings: View {
     @State private var confirmReset = false
     @Binding var showKeySheet: Bool
 
+    /// What stays on the device. Names the one exception for PINs, off by default.
+    static var privacyNote: String {
+        String(localized: "GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. Nur wenn Sie den Abgleich oben einschalten, liegt der verschlüsselte Tresor in dem Ordner, den Sie dafür wählen (iCloud Drive oder ein eigener Ordner). TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht. PINs ebenso, außer Sie schalten beim Zugang „PIN im Tresor speichern“ ein: Dann liegt die PIN verschlüsselt im Tresor.")
+    }
+
     var body: some View {
         Form {
             Section {
@@ -711,7 +712,7 @@ struct SecuritySettings: View {
             SyncFolderSection(showKeySheet: $showKeySheet)
             BankingPolicySection()
             Section {
-                Text("GiroCrab verbindet sich direkt von diesem Gerät mit Ihren Banken. Es gibt keinen GiroCrab-Server und kein Tracking. Nur wenn Sie den Abgleich oben einschalten, liegt der verschlüsselte Tresor in dem Ordner, den Sie dafür wählen (iCloud Drive oder ein eigener Ordner). PINs und TANs liegen nur für einen Abruf im Speicher und werden danach gelöscht.")
+                Text(Self.privacyNote)
                     .appFont(.callout).foregroundStyle(.secondary)
             } header: { Text("Datenschutz").appSectionHeader() }
             if model.hasOwnVault && !model.isDemo {
@@ -735,6 +736,8 @@ struct SecuritySettings: View {
         }
         .vaultBackupPresenter()
         .task(id: model.isDemo) { vaultPath = model.vaultFilePath ?? "–" }
+        // the choice is stored with the key and known only after the first unlock
+        .onChange(of: model.isUnlocked) { requireBiometrics = VaultKeyManager.shared.requireBiometrics }
         .confirmationDialog("GiroCrab zurücksetzen?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Alles löschen", role: .destructive) { Task { await model.resetApp() } }
             Button("Abbrechen", role: .cancel) {}

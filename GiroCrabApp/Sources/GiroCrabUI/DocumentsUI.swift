@@ -102,6 +102,11 @@ struct DocumentPreview: View {
         Group {
             if doc.mimeType == "application/pdf" {
                 PDFPreview(data: data)
+                    #if os(iOS)
+                    // A new view per document: a view that had text selected keeps a PDFKit thread
+                    // busy for good once its document is replaced and the iPad is turned.
+                    .id(doc.id)
+                    #endif
             } else if let img = AppModel.image(from: data) {
                 img.resizable().scaledToFit()
             } else {
@@ -126,12 +131,24 @@ func docSymbol(_ doc: DocumentInfo) -> String {
 
 // MARK: - Inspector card
 
+/// The first attachment can be visible in the preview without being selected.
+struct InspectorDocumentSelection {
+    var selectedID: Int64?
+
+    mutating func toggle(_ id: Int64) {
+        selectedID = selectedID == id ? nil : id
+    }
+
+    func previewID(first: Int64?) -> Int64? { selectedID ?? first }
+}
+
 /// "Belege & Abrechnungen": attached PDFs with inline preview, drop zone,
 /// QuickLook and export for the tax return.
 struct DocumentsCard: View {
     @Environment(AppModel.self) private var model
     let booking: Booking
-    @State private var selected: Int64?
+    @State private var selection = InspectorDocumentSelection()
+    @Environment(\.listSelectionPalette) private var palette
     @State private var targeted = false
     @State private var exporting = false
     /// iOS: the file picker behind "Beleg hinzufügen …" (an iPhone has no drag & drop from Files, #2668).
@@ -156,19 +173,29 @@ struct DocumentsCard: View {
             }
             ForEach(Array(docs.enumerated()), id: \.element.id) { index, d in
                 if index > 0 { InspectorRowDivider() }
+                let selected = selection.selectedID == d.id
+                #if os(macOS)
+                let ink = selected ? palette : nil
+                #else
+                let ink: ListSelectionPalette? = nil
+                #endif
                 HStack(spacing: 8) {
-                    Image(systemName: docSymbol(d)).foregroundStyle(Theme.accent).frame(width: 18)
+                    Image(systemName: docSymbol(d)).foregroundStyle(ink?.primary ?? Theme.accent).frame(width: 18)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(d.title).appFont(.callout).lineLimit(1).sensitive()
                         if let link = model.linkURL(d) {
                             // the host tells where the receipt lives; it can name a person or a firm
                             Text("\(DateText.medium(d.docDate)) · \(link.host() ?? link.absoluteString)")
-                                .appFont(.caption2).foregroundStyle(Theme.secondary).lineLimit(1).sensitive()
+                                .appFont(.caption2).foregroundStyle(ink?.secondary ?? Theme.secondary).lineLimit(1).sensitive()
                         } else {
                             Text("\(DateText.medium(d.docDate)) · \(ByteCountFormatter.string(fromByteCount: Int64(d.sizeBytes), countStyle: .file))")
-                                .appFont(.caption2).foregroundStyle(Theme.secondary)
+                                .appFont(.caption2).foregroundStyle(ink?.secondary ?? Theme.secondary)
                         }
                     }
+                    #if os(macOS)
+                    .foregroundStyle(ink?.primary ?? Color.primary)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    #endif
                     Spacer()
                     if model.linkURL(d) != nil {
                         Button { model.openLink(d) } label: { Image(systemName: "arrow.up.forward.square") }
@@ -200,12 +227,21 @@ struct DocumentsCard: View {
                         .help("Aktionen")
                 }
                 .padding(6)
-                .background(RoundedRectangle(cornerRadius: 7).fill(selected == d.id ? Theme.selection : Color.clear))
+                #if os(macOS)
+                .tint(ink?.primary)
+                .background {
+                    if let ink {
+                        ListSelectionFill(palette: ink).clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                }
+                #else
+                .background(RoundedRectangle(cornerRadius: 7).fill(selected ? Theme.selection : Color.clear))
+                #endif
                 .contentShape(Rectangle())
-                .onTapGesture { selected = (selected == d.id ? nil : d.id) }
+                .onTapGesture { selection.toggle(d.id) }
             }
-            if let id = selected ?? docs.first?.id, let d = docs.first(where: { $0.id == id }), model.linkURL(d) == nil,
-               let data = model.documentData(d) {
+            if let id = selection.previewID(first: docs.first?.id), let d = docs.first(where: { $0.id == id }),
+               model.linkURL(d) == nil, let data = model.documentData(d) {
                 DocumentPreview(doc: d, data: data)
                     .frame(height: 300)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -275,7 +311,7 @@ struct DocumentsCard: View {
             Text("„\(d.title)“ wird unwiderruflich gelöscht.")
         }
         .capturableSheet(isPresented: $addingLink) { DocumentLinkSheet(booking: booking) }
-        .onChange(of: booking.id) { _, _ in selected = nil }
+        .onChange(of: booking.id) { _, _ in selection = InspectorDocumentSelection() }
     }
 }
 

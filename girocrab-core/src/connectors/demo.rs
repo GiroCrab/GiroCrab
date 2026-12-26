@@ -157,7 +157,7 @@ impl BankConnector for DemoConnector {
                 expires_in_seconds: Some(900),
                 poll_interval_seconds: 0,
             },
-            ConnectorKind::PayPal | ConnectorKind::Bunq | ConnectorKind::Ibkr | ConnectorKind::AlteLeipziger | ConnectorKind::Uberspace | ConnectorKind::BitcoinCore | ConnectorKind::Ffb | ConnectorKind::Finpension | ConnectorKind::Monefit | ConnectorKind::Bitcoin | ConnectorKind::GoAndGrow | ConnectorKind::BwBankCard | ConnectorKind::Trading212 | ConnectorKind::Bitpanda | ConnectorKind::Ethereum => return Ok(Phase::Ready),
+            ConnectorKind::PayPal | ConnectorKind::Bunq | ConnectorKind::Ibkr | ConnectorKind::AlteLeipziger | ConnectorKind::Uberspace | ConnectorKind::BitcoinCore | ConnectorKind::Ffb | ConnectorKind::Finpension | ConnectorKind::Monefit | ConnectorKind::Bitcoin | ConnectorKind::GoAndGrow | ConnectorKind::BwBankCard | ConnectorKind::LbsSued | ConnectorKind::Trading212 | ConnectorKind::Bitpanda | ConnectorKind::Ethereum => return Ok(Phase::Ready),
         };
         self.challenge = Some(c.clone());
         Ok(Phase::Challenge(c))
@@ -278,6 +278,26 @@ impl BankConnector for DemoConnector {
         &mut self,
         ctx: &ConnectContext,
         job: &super::StandingOrderJob,
+    ) -> CoreResult<Phase> {
+        let summary = TransferJob {
+            source_iban: job.source_iban.clone(),
+            source_owner: job.source_owner.clone(),
+            recipient_name: job.recipient_name.clone(),
+            recipient_iban: job.recipient_iban.clone(),
+            recipient_bic: job.recipient_bic.clone(),
+            amount_cents: job.amount_cents,
+            purpose: job.purpose.clone(),
+            instant: false,
+            execution_date: None,
+            end_to_end_id: String::new(),
+        };
+        self.send_transfer(ctx, &summary).await
+    }
+
+    async fn send_scheduled_transfer(
+        &mut self,
+        ctx: &ConnectContext,
+        job: &super::ScheduledTransferJob,
     ) -> CoreResult<Phase> {
         let summary = TransferJob {
             source_iban: job.source_iban.clone(),

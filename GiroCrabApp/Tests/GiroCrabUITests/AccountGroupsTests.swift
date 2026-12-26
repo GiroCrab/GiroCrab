@@ -1,4 +1,3 @@
-// test: serial-defaults (shares UserDefaults.standard across xctest processes)
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -582,8 +581,9 @@ final class AccountGroupsTests: XCTestCase {
         let next = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         XCTAssertEqual(next.accountView, .byKind)
         XCTAssertEqual(next.accountViewChoice, .byKind)
-        // the demo vault is recreated with new uuids, so compare the persisted set
-        XCTAssertEqual(AppDefaults.store.stringArray(forKey: "sidebar.collapsedUserGroups"), [g.uuid])
+        // the demo vaults of a run are copies with the same uuids: the group is there, still collapsed
+        XCTAssertTrue(next.userGroups.contains { $0.uuid == g.uuid })
+        XCTAssertEqual(next.collapsedUserGroups, [g.uuid])
 
         model.toggleCollapsed(g)
         XCTAssertFalse(model.collapsedUserGroups.contains(g.uuid))

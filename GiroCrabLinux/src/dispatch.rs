@@ -346,7 +346,7 @@ fn reset_trade_republic_history(v: &Vault, a: &Value) -> R {
     ok(())
 }
 
-/// Konten › „Mögliche Doppel …“ (AppModel+Duplicates.swift, #1497): `vault_identity`
+/// Konten › „Mögliche Duplikate …“ (AppModel+Duplicates.swift, #1497): `vault_identity`
 /// (`refund_vault_identity` when the pairs were loaded) binds the booking ids to that vault
 /// like `duplicatesVault()` on the Mac: ids from another vault never reach a merge.
 fn merge_possible_duplicate(v: &Vault, a: &Value) -> R {
@@ -360,7 +360,7 @@ fn merge_possible_duplicate(v: &Vault, a: &Value) -> R {
     })
 }
 
-/// „Kein Doppel“: the pair is no longer offered; bound to its vault like the merge.
+/// „Kein Duplikat“: the pair is no longer offered; bound to its vault like the merge.
 fn dismiss_possible_duplicate(v: &Vault, a: &Value) -> R {
     let identity: String = arg(a, "vault_identity")?;
     let (bank, imported): (i64, i64) = (arg(a, "bank_booking_id")?, arg(a, "imported_booking_id")?);
@@ -708,6 +708,8 @@ fn call(method: &str, a: &Value) -> R {
     match method {
         "refund_vault_identity" => ok(pin_refund_target(&vault()?)),
         "core_version" => ok(girocrab_core::core_version()),
+        // Sensitive.qml (#3760): how private a kind of data is
+        "privacy_level" => ok(girocrab_core::privacy::privacy_level(arg(a, "data")?)),
         // --- Settings › Allgemein › Sprache (LanguagePreference.swift) ---
         // HelpView.swift › HelpCatalog, read by build.rs: topics (de/en) and shortcut labels.
         "help_content" => {
@@ -1012,7 +1014,7 @@ fn call(method: &str, a: &Value) -> R {
         "import_postbox_file" => import_postbox_file(a),
         // Trade Republic: the next syncs read the history again
         "reset_trade_republic_history" => reset_trade_republic_history(&*vault()?, a),
-        // Konten › „Mögliche Doppel …“ (#1497, #2576)
+        // Konten › „Mögliche Duplikate …“ (#1497, #2576)
         "merge_possible_duplicate" => merge_possible_duplicate(&*vault()?, a),
         "dismiss_possible_duplicate" => dismiss_possible_duplicate(&*vault()?, a),
         // automatic interest of offline savings accounts (#1785)
@@ -2342,7 +2344,7 @@ macro_rules! vault_methods {
 vault_methods! {
     // vault.rs / demo.rs
     is_empty() account_count() has_account_history() checkpoint()
-    // Konten › „Mögliche Doppel …“ (#1497): read only, merge/dismiss are pinned below
+    // Konten › „Mögliche Duplikate …“ (#1497): read only, merge/dismiss are pinned below
     possible_duplicates()
     // accounts
     list_bank_connections() list_accounts() list_account_groups()
@@ -3830,6 +3832,14 @@ mod tests {
         assert_eq!(p["pixels"], json!(32));
         assert!(p["url"].as_str().unwrap().starts_with("data:image/x-icon;"));
         assert_eq!(logo_payload(b"\xff\xd8\xff")["pixels"], json!(0));
+    }
+
+    /// The names AppModel.redactTagNames sends and compares (#3760).
+    #[test]
+    fn privacy_level_by_name() {
+        let level = |data: &str| call_ok("privacy_level", json!({ "data": data }));
+        assert_eq!(level("TagName"), json!("Personal"));
+        assert_eq!(level("CategoryName"), json!("Label"));
     }
 
     /// AppModel.loadOffMain: a batch answers in call order, stops at the first error and
@@ -6913,7 +6923,7 @@ mod tests {
         assert!(reset(&tr)["err"].is_string(), "a stale reset is refused");
     }
 
-    /// Konten › „Mögliche Doppel …“ (#1497, #2576): a booking entered twice is offered as a
+    /// Konten › „Mögliche Duplikate …“ (#1497, #2576): a booking entered twice is offered as a
     /// pair; dismiss and merge act only on the vault the pairs were loaded from.
     #[test]
     fn possible_duplicates_calls() {

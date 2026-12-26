@@ -70,6 +70,28 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Belege & Postbox"].waitForExistence(timeout: 10))
     }
 
+    /// Die Rückfrage vor dem Ersetzen einer Aufteilung gehört zum Detailblatt: Als Rückfrage des
+    /// Hauptfensters schloss sie es (#1662).
+    func testSplitQuestionKeepsTheDetailSheet() throws {
+        try XCTSkipIf(isPad, "Das Detail steht auf dem iPad als Spalte neben der Liste")
+        let app = launchApp(extraArguments: ["--select", "musterbank", "--pick", "split"])
+        let done = app.buttons["Fertig"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 10), "Detailblatt öffnet sich nicht")
+        app.swipeUp()
+        app.staticTexts["Kategorie"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Aufgeteilt in 2 Teile"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Alle Kategorien"].firstMatch.tap()
+        app.buttons["Umbuchungen"].firstMatch.tap()
+        for (answer, split) in [("Abbrechen", "Aufteilung bearbeiten …"), ("Aufteilung entfernen", "Aufteilen …")] {
+            app.buttons["Tagesgeld"].firstMatch.tap()
+            let question = app.alerts["Aufteilung entfernen?"]
+            XCTAssertTrue(question.waitForExistence(timeout: 5), "keine Rückfrage")
+            question.buttons[answer].tap()
+            XCTAssertTrue(app.buttons[split].firstMatch.waitForExistence(timeout: 5), "nach „\(answer)“ fehlt „\(split)“")
+            XCTAssertTrue(done.exists, "„\(answer)“ schließt das Detailblatt")
+        }
+    }
+
     func testSidebarOpens() {
         let app = launchApp(view: "alle")
         showSidebar(in: app)
@@ -187,6 +209,45 @@ final class NavigationTests: XCTestCase {
         attachNavigationScreenshot("navigation-landscape-hidden")
         toggle.tap()
         XCTAssertTrue(app.staticTexts["Neue Umsätze"].firstMatch.waitForExistence(timeout: 10), "Seitenleiste kommt nicht zurück")
+    }
+
+    /// The booking list's tag filter (#3876): the header button opens the choice, a ticked tag filters.
+    func testTagFilterOpensAndFilters() {
+        let app = launchApp(view: "alle")
+        let button = app.buttons["Tags"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        let title = app.staticTexts["Nach Tags filtern"]
+        // a demo booking on the first screen that does not carry the tag „Auto“
+        let untagged = app.descendants(matching: .any)["bookings.list"].descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'EDEKA'")).firstMatch
+        XCTAssertTrue(untagged.waitForExistence(timeout: 10))
+        func close() {
+            let outside = app.otherElements["PopoverDismissRegion"].firstMatch // iPad
+            if outside.exists {
+                outside.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+            } else {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+            }
+            XCTAssertTrue(title.waitForNonExistence(timeout: 5), "a tap outside closes the choice")
+        }
+        button.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        let tag = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Auto'")).firstMatch
+        XCTAssertTrue(tag.waitForExistence(timeout: 5))
+        tag.tap()
+        XCTAssertTrue(tag.isSelected)
+        close()
+        let active = app.buttons["Tags: 1"].firstMatch
+        XCTAssertTrue(active.waitForExistence(timeout: 5))
+        XCTAssertTrue(untagged.waitForNonExistence(timeout: 5), "the list hides bookings without the tag")
+        active.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        let reset = app.buttons["Zurücksetzen"].firstMatch
+        XCTAssertTrue(reset.isHittable, "reset stays in view below the list")
+        reset.tap()
+        XCTAssertFalse(tag.isSelected)
+        close()
+        XCTAssertTrue(untagged.waitForExistence(timeout: 5), "reset brings the bookings back")
     }
 
     /// Alle / Alltag / Sparpläne ist auf iPhone und iPad eine System-Segmentleiste und schaltet die Ansicht um.

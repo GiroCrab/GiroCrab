@@ -28,6 +28,7 @@ use crate::iban::{normalize_iban, validate_iban};
 use crate::merchants::{FlowKind, MerchantResolver, MerchantRules};
 use crate::models::*;
 use crate::money::parse_cents;
+use crate::sync_log::SyncLogOutcome;
 use crate::text::parse_bool_loose;
 use crate::vault::{Vault, enrich};
 
@@ -3046,11 +3047,12 @@ pub(crate) fn drop_untouched_duplicate(
 
 /// Removes tax bookings that an earlier sync stored beside their MoneyMoney row
 /// because the texts differ ([`TAX_LINES`]). They can be older than the sync
-/// window, so the fetched bookings alone would not reach them.
-pub(crate) fn merge_synced_tax_twins(conn: &Connection, account_id: i64) -> CoreResult<()> {
+/// window, so the fetched bookings alone would not reach them. Returns the
+/// MoneyMoney rows that stay.
+pub(crate) fn merge_synced_tax_twins(conn: &Connection, account_id: i64) -> CoreResult<Vec<i64>> {
     let rows = conn
         .prepare_cached(
-            "SELECT id, booking_date, amount_cents, counterparty_iban, counterparty, purpose
+            "SELECT id, booking_date, amount_cents, counterparty_iban, counterparty, purpose, external_id
                FROM transactions
               WHERE account_id = ?1 AND deleted_ms IS NULL AND external_id NOT LIKE 'mm-%'
                 AND purpose IN ('Kap.ertr.st1', 'SoliZuschl.1')",
@@ -3063,13 +3065,22 @@ pub(crate) fn merge_synced_tax_twins(conn: &Connection, account_id: i64) -> Core
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
                 r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    for (id, date, cents, iban, name, purpose) in rows {
-        merge_synced_twin(conn, id, &date, cents, &iban, &name, &purpose)?;
+    let mut kept = Vec::new();
+    for (id, date, cents, iban, name, purpose, external_id) in rows {
+        if merge_synced_twin(conn, id, &date, cents, &iban, &name, &purpose)? {
+            // the row that stays goes on under the bank's id
+            kept.push(conn.query_row(
+                "SELECT id FROM transactions WHERE account_id = ?1 AND external_id = ?2",
+                params![account_id, external_id],
+                |r| r.get(0),
+            )?);
+        }
     }
-    Ok(())
+    Ok(kept)
 }
 
 fn sample(r: &MmRow, i: i64, account_id: i64, merchants: &MerchantRules) -> Booking {
@@ -3200,6 +3211,47 @@ impl Vault {
 
     /// Imports a MoneyMoney export. Idempotent (see module docs).
     pub fn import_moneymoney_data(
+        &self,
+        data: Vec<u8>,
+        file_name: String,
+        target_account_id: Option<i64>,
+        preserve_categories: bool,
+        preserve_notes: bool,
+    ) -> Result<MoneyMoneyImportResult, CoreError> {
+        let result = self.import_export_file(
+            data,
+            file_name,
+            target_account_id,
+            preserve_categories,
+            preserve_notes,
+        );
+        let (outcome, message, imported) = match &result {
+            Ok(r) => (
+                SyncLogOutcome::Ok,
+                trf(
+                    "Datei-Import: {0} neue Buchungen, {1} bereits vorhanden, {2} ergänzt",
+                    &[&r.imported, &r.duplicates, &r.enriched],
+                ),
+                r.imported,
+            ),
+            // Such an error can quote names from the file (accounts, categories). The vault
+            // does not know them, so a public bug report could not redact them.
+            Err(CoreError::InvalidInput { .. }) => (
+                SyncLogOutcome::Error,
+                tr("Die Datei wurde nicht übernommen. Den Grund nennt die Meldung beim Import.")
+                    .into(),
+                0,
+            ),
+            Err(e) => (SyncLogOutcome::Error, e.to_string(), 0),
+        };
+        // best effort: the log must not turn a finished import into an error
+        let _ = self.log_import(tr("Datei-Import"), outcome, &message, imported);
+        result
+    }
+}
+
+impl Vault {
+    fn import_export_file(
         &self,
         data: Vec<u8>,
         file_name: String,

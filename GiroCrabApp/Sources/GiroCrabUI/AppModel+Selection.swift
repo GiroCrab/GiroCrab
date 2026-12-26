@@ -105,6 +105,7 @@ extension AppModel {
     func selectFromSidebar(_ selection: SidebarItem?) {
         let previous = sidebarSelection
         interactiveSidebarSelection = selection
+        // only from one single account to another: picking several just to see their total marks nothing
         if autoReviewDelay == .onAccountSwitch, previous != selection,
            case .account(let id)? = previous, case .account? = selection {
             markAllChecked(accountIDs: [id], quietWhenEmpty: true)
@@ -136,7 +137,7 @@ extension AppModel {
     /// `sidebarSelection`, so a click re-runs only the rows whose state changes.
     func sidebarRowSelection(for item: SidebarItem) -> SidebarRowSelection {
         if let flag = sidebarRowSelections[item] { return flag }
-        let flag = SidebarRowSelection(isSelected: untrackedSidebarSelection == item)
+        let flag = SidebarRowSelection(isSelected: untrackedSidebarSelection?.rows.contains(item) ?? false)
         sidebarRowSelections[item] = flag
         return flag
     }
@@ -785,6 +786,7 @@ extension AppModel {
         case .group(let gid): return groups.first(where: { $0.id == gid })?.accounts.map(\.id) ?? []
         case .bank(let key): return bankGroup(for: key)?.accounts.map(\.id) ?? []
         case .userGroup(let uuid): return userGroupAccountIDs(uuid)
+        case .accounts(let ids): return ids.filter { account(for: $0) != nil }
         default: return []
         }
     }

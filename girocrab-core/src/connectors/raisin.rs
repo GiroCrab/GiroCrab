@@ -11,7 +11,6 @@ use crate::{
     error::{CoreError, CoreResult},
     i18n::{tr, trf},
     models::{AccountKind, ConnectorKind, Holding},
-    sync_log::{SyncLogOutcome, SyncLogSource},
     vault::Vault,
 };
 
@@ -390,7 +389,7 @@ impl Vault {
         connection_id: i64,
         snapshot_json: String,
     ) -> CoreResult<SyncSummary> {
-        let result = (|| {
+        self.logged_import(connection_id, |run| {
             if self.portal_connection(connection_id)?.0 != ConnectorKind::Raisin {
                 return Err(invalid());
             }
@@ -404,35 +403,11 @@ impl Vault {
                 stmt.query_map([connection_id], |row| row.get(0))?
                     .collect::<Result<HashSet<String>, _>>()?
             };
-            super::store_fetch(
-                &self,
+            run.store(
                 ConnectorKind::Raisin,
-                connection_id,
                 snapshot(&snapshot_json, &existing_liquidity)?,
             )
-        })();
-        let (outcome, message, imported) = match &result {
-            Ok(summary) if summary.warnings.is_empty() => (
-                SyncLogOutcome::Ok,
-                String::new(),
-                summary.transactions_imported,
-            ),
-            Ok(summary) => (
-                SyncLogOutcome::Partial,
-                summary.warnings.join(" / "),
-                summary.transactions_imported,
-            ),
-            Err(error) => (SyncLogOutcome::Error, error.to_string(), 0),
-        };
-        let _ = self.log_sync(
-            Some(connection_id),
-            SyncLogSource::Manual,
-            outcome,
-            message,
-            imported,
-        );
-        let _ = self.checkpoint();
-        result
+        })
     }
 }
 
@@ -466,6 +441,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::sync_log::SyncLogOutcome;
 
     fn snapshot(json: &str) -> CoreResult<FetchResult> {
         super::snapshot(json, &HashSet::new())
