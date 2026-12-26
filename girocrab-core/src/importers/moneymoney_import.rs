@@ -32,6 +32,8 @@ use crate::sync_log::SyncLogOutcome;
 use crate::text::parse_bool_loose;
 use crate::vault::{Vault, enrich};
 
+pub(crate) mod twin_plan;
+
 const ARCHIVE_GROUP: &str = "Importierte Konten";
 
 /// One normalised MoneyMoney booking.
@@ -2467,6 +2469,37 @@ fn find_twin(
     purpose: &str,
     e2e: &str,
 ) -> CoreResult<TwinSearch> {
+    let hits = twin_hits(
+        conn, account_id, exclude_id, date, cents, currency, iban, name, purpose,
+    )?;
+    let found = pick_twin(&hits, &fold(purpose), e2e);
+    // A twin on another day is a guess. When the bank has another booking of this amount
+    // closer to that day (daily interest: 1,23 € on the 14th, 16th and 17th, the imported
+    // row on the 14th), the row is that booking's twin: taking it here would move a
+    // booking to the wrong day.
+    if let TwinSearch::Found(id) = found
+        && let Some(twin) = hits.iter().find(|t| t.id == id && t.days > 0)
+        && bank_booking_closer(
+            conn, account_id, exclude_id, &twin.date, twin.days, cents, currency,
+        )?
+    {
+        return Ok(TwinSearch::NoCandidate);
+    }
+    Ok(found)
+}
+
+/// The rows [`find_twin`] chooses from: amount, date and counterparty fit.
+fn twin_hits(
+    conn: &Connection,
+    account_id: i64,
+    exclude_id: Option<i64>,
+    date: &str,
+    cents: i64,
+    currency: &str,
+    iban: &str,
+    name: &str,
+    purpose: &str,
+) -> CoreResult<Vec<Twin>> {
     let mut stmt = conn.prepare_cached(TWIN_CANDIDATES_SQL)?;
     let rows = stmt.query_map(
         params![account_id, cents, exclude_id.unwrap_or(-1), date, currency],
@@ -2481,6 +2514,7 @@ fn find_twin(
                 note: r.get(6)?,
                 days: r.get::<_, f64>(7)?.round() as i64,
                 e2e: r.get(8)?,
+                value_date: r.get(9)?,
             })
         },
     )?;
@@ -2513,20 +2547,7 @@ fn find_twin(
             hits.push(t);
         }
     }
-    let found = pick_twin(&hits, &n_purpose, e2e);
-    // A twin on another day is a guess. When the bank has another booking of this amount
-    // closer to that day (daily interest: 1,23 € on the 14th, 16th and 17th, the imported
-    // row on the 14th), the row is that booking's twin: taking it here would move a
-    // booking to the wrong day.
-    if let TwinSearch::Found(id) = found
-        && let Some(twin) = hits.iter().find(|t| t.id == id && t.days > 0)
-        && bank_booking_closer(
-            conn, account_id, exclude_id, &twin.date, twin.days, cents, currency,
-        )?
-    {
-        return Ok(TwinSearch::NoCandidate);
-    }
-    Ok(found)
+    Ok(hits)
 }
 
 /// Another live bank booking (no imported row, adopted or not, and no hold) of amount
@@ -2572,7 +2593,7 @@ fn bank_booking_closer(
 const TWIN_CANDIDATES_SQL: &str =
     "SELECT id, counterparty, counterparty_iban, purpose, booking_date,
         IFNULL(category_id, 0), trim(IFNULL(note, '')),
-        abs(julianday(booking_date) - julianday(?4)), end_to_end_id
+        abs(julianday(booking_date) - julianday(?4)), end_to_end_id, value_date
    FROM transactions
   WHERE account_id = ?1 AND external_id LIKE 'mm-%' AND amount_cents = ?2
     AND external_id NOT LIKE 'mm-switch-pending-hold-%'
@@ -2595,6 +2616,7 @@ struct Twin {
     days: i64,
     /// end-to-end reference ("" = none)
     e2e: String,
+    value_date: String,
 }
 
 /// The candidate to adopt: the only one, else the unique closest in date, else the
@@ -2880,6 +2902,21 @@ pub(crate) fn merge_synced_twin_or_original(
     Ok(result)
 }
 
+/// A new bank booking takes over the imported row `id` that [`twin_plan`] found for it.
+pub(crate) fn adopt_planned(
+    conn: &Connection,
+    id: i64,
+    t: &crate::connectors::RemoteTransaction,
+) -> CoreResult<()> {
+    take_over(
+        conn,
+        id,
+        &t.external_id,
+        &t.counterparty_iban,
+        &t.booking_text,
+    )
+}
+
 /// Gives the MoneyMoney row the bank's external id and fills missing bank metadata;
 /// the MoneyMoney counterparty name (cleaner) is kept.
 fn take_over(
@@ -2969,8 +3006,36 @@ fn merge_synced_twin_outcome(
         TwinSearch::NoCandidate => return Ok(TwinOutcome::NoCandidate),
         TwinSearch::Ambiguous => return Ok(TwinOutcome::Ambiguous),
     };
+    let bank = (external_id, bank_iban, bank_text);
+    Ok(if merge_into(conn, bank_id, bank, mm_id)? {
+        TwinOutcome::Done
+    } else {
+        TwinOutcome::NoCandidate
+    })
+}
+
+/// [`merge_synced_twin`] into the imported row `mm_id` that [`twin_plan`] found.
+pub(crate) fn merge_planned(conn: &Connection, bank_id: i64, mm_id: i64) -> CoreResult<bool> {
+    let bank: Option<(String, String, String)> = conn
+        .prepare_cached(UNTOUCHED_BANK_ROW_SQL)?
+        .query_row([bank_id], |r| Ok((r.get(1)?, r.get(2)?, r.get(3)?)))
+        .optional()?;
+    match bank {
+        Some(bank) => merge_into(conn, bank_id, bank, mm_id),
+        None => Ok(false),
+    }
+}
+
+/// Removes the untouched bank row `bank_id` (its external id, IBAN and booking text) in favour
+/// of the imported row `mm_id`; false when a loan link keeps it.
+fn merge_into(
+    conn: &Connection,
+    bank_id: i64,
+    (external_id, bank_iban, bank_text): (String, String, String),
+    mm_id: i64,
+) -> CoreResult<bool> {
     if !loan_link_kept(conn, bank_id, mm_id)? {
-        return Ok(TwinOutcome::NoCandidate);
+        return Ok(false);
     }
     // The twin continues under the bank's external id; the deleted copy
     // keeps the twin's old MoneyMoney id as a tombstone, so another device
@@ -2995,7 +3060,7 @@ fn merge_synced_twin_outcome(
     crate::document_links::hand_over(conn, bank_id, mm_id)?;
     crate::tags::hand_over_tags(conn, bank_id, mm_id)?;
     crate::sync_merge::soft_delete_booking(conn, bank_id)?;
-    Ok(TwinOutcome::Done)
+    Ok(true)
 }
 
 /// A loan link of the bank row `dup` survives its removal only when `keep` is linked to
@@ -4588,6 +4653,7 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
             note: String::new(),
             days: 0,
             e2e: String::new(),
+            value_date: String::new(),
         };
         let bakery = [twin(1, "Brötchen"), twin(2, "Kuchen")];
         assert!(matches!(pick_twin(&[], "", ""), TwinSearch::NoCandidate));
