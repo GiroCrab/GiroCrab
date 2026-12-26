@@ -67,6 +67,29 @@ final class SyncPollRetryTests: XCTestCase {
         XCTAssertNil(model.activeChallenge)
     }
 
+    /// The web login for the documents asks during the fetch (#3718): leaving it out keeps the
+    /// bookings, so the button must name what is left out.
+    func testDocumentApprovalDuringTheFetchCanBeLeftOutByName() throws {
+        let session = FakePollSession()
+        session.fetching = true
+        var approval = challenge
+        approval.title = "Postbox: In der comdirect photoTAN-App freigeben"
+        approval.message = "Öffnen Sie die photoTAN-App und geben Sie die Session-TAN frei.\n\nUmsätze und Salden sind schon abgerufen. Wenn Sie diese Freigabe auslassen, fehlen nur die Dokumente. Abbrechen verwirft den ganzen Abruf."
+        let model = try start(session, with: approval)
+        defer { model.cancelSync() }
+        XCTAssertEqual(model.activeChallenge?.canSkipOrder, true)
+        XCTAssertNil(model.activeChallenge?.pollDeadline, "the core ends the wait and keeps the bookings")
+        try snapshot(model, "documents-approval")
+        let connection = try XCTUnwrap(model.connections.first)
+        model.handle(.stillWaiting(challenge: Challenge(
+            kind: .progress, title: "Postbox wird geladen", message: "Freigabe erhalten. 20 von 45 Dokumenten geladen.",
+            methodName: "", redirectUrl: nil, image: nil, expiresInSeconds: nil, pollIntervalSeconds: 1)), connection: connection)
+        try snapshot(model, "documents-progress")
+        XCTAssertEqual(TwoFactorSheet.skipLabel(.decoupledPush), "Freigabe auslassen")
+        XCTAssertEqual(TwoFactorSheet.skipLabel(.progress), "Dokumente auslassen")
+        XCTAssertEqual(TwoFactorSheet.skipLabel(.code), "TAN auslassen")
+    }
+
     func testRetryRespectsBankSlowDownButStopsAtDeadline() throws {
         let model = try start(FakePollSession())
         defer { model.cancelSync() }
