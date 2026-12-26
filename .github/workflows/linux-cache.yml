@@ -1,0 +1,146 @@
+name: Linux-Cache
+
+# Fills the caches that the jobs `debian` (amd64) and `flatpak` (x86_64) of ci.yml read. PRs only
+# see caches of `main`, and there both jobs hardly ever get to the end: the next merge cancels
+# them (no Flatpak build of `main` finished from 22 to 26 December 2026). So this workflow does it
+# on its own and is never cancelled. While it runs, GitHub keeps only the newest waiting push.
+on:
+  push:
+    branches: [main]
+    # New dependencies or compiler: most of the old cache is useless.
+    paths:
+      - .cargo/config.toml
+      - rust-toolchain.toml
+      - GiroCrabLinux/Cargo.toml
+      - GiroCrabLinux/Cargo.lock
+      - GiroCrabLinux/packaging/flatpak/**
+      - .github/workflows/linux-cache.yml
+  # Follows the QML files, whose generated C++ takes most of the time, and replaces caches that
+  # GitHub evicted.
+  schedule:
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-cache
+  cancel-in-progress: false
+
+# Same values as in ci.yml: they are part of the Rust cache key.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  # Job name, `env`, container, packages and the Rust cache must match the job `debian` of ci.yml:
+  # the key contains the first two, and the cache only fits the same paths.
+  debian:
+    # Caches of other branches would be invisible to PRs.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 60
+    env:
+      GIROCRAB_NO_KEYCHAIN: '1'
+      # see `qt-minimum`
+      CCACHE_DIR: /tmp/ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 300M
+    steps:
+      - name: Build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates ccache curl git build-essential pkg-config \
+            dpkg-dev perl libdbus-1-dev qt6-base-dev qt6-declarative-dev qt6-declarative-private-dev \
+            qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+            qml6-module-qtquick-shapes qml6-module-qtquick-dialogs qml6-module-qt-labs-qmlmodels \
+            qml6-module-qtcore qml6-module-org-kde-kirigami qml6-module-qttest qt6-declarative-dev-tools
+          # apt sets up ccache before the compilers: without this there is no c++ in /usr/lib/ccache
+          update-ccache-symlinks
+          test -e /usr/lib/ccache/c++
+          echo /usr/lib/ccache >> "$GITHUB_PATH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain
+        env:
+          version: 1.29.4
+          sha256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSfo /tmp/rustup-init \
+            "https://static.rust-lang.org/rustup/archive/$version/x86_64-unknown-linux-gnu/rustup-init"
+          echo "$sha256  /tmp/rustup-init" | sha256sum -c -
+          chmod +x /tmp/rustup-init
+          /tmp/rustup-init -y --profile minimal --default-toolchain none
+          "$HOME/.cargo/bin/rustup" toolchain install  # version: rust-toolchain.toml
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        id: rust-cache
+        with:
+          workspaces: GiroCrabLinux
+          key: debian-ccache-amd64
+          cache-directories: /tmp/ccache
+      # Saved only if there is none for these dependencies yet.
+      - name: Build the app and its tests
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        working-directory: GiroCrabLinux
+        run: cargo test --no-run
+
+  # Always built from scratch, so the cache does not grow from run to run.
+  flatpak:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:kde-6.11
+      options: --privileged
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The image ships the KDE runtimes preinstalled; updating them renames directories of
+      # the image's lower overlayfs layer, which fails with "Invalid cross-device link"
+      # (seen on the x86_64 runners). A full copy lives in the writable layer.
+      - name: Flatpak-Installation in die beschreibbare Schicht kopieren
+        run: |
+          cp -a /var/lib/flatpak /var/lib/flatpak.rw
+          rm -rf /var/lib/flatpak
+          mv /var/lib/flatpak.rw /var/lib/flatpak
+      - name: Flatpak bauen
+        uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
+        with:
+          manifest-path: GiroCrabLinux/packaging/flatpak/de.girocrab.GiroCrab.yml
+          arch: x86_64
+          cache: true
+          restore-cache: false
+          # the action appends the architecture
+          cache-key: flatpak-builder-x86_64-${{ github.run_id }}
+          build-bundle: false
+          upload-artifact: false
+
+  # Over 500 MB each, and the cache of the repository is always full: keep only the newest.
+  # A job of its own, so the build above gets no token that may delete anything.
+  drop-old:
+    needs: flatpak
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # gh cache delete
+    steps:
+      # The run id in the key only grows. Keys without one are older than this workflow.
+      - name: Delete older Flatpak builds of main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh cache list --ref refs/heads/main --key flatpak-builder-x86_64- --limit 100 --json id,key --jq '
+              map(. + {run: ([.key | capture("x86_64-(?<run>[0-9]+)-x86_64$").run | tonumber] | first // 0)})
+              | sort_by(.run) | .[:-1][] | "\(.id) \(.key)"' > old
+          failed=0
+          while read -r id key; do
+            echo "Deleting $key"
+            gh cache delete "$id" || failed=1
+          done < old
+          exit "$failed"

@@ -111,9 +111,11 @@ jobs:
           }
           flag() { # flag <name> <condition>
             local files=$files
-            # macOS runners are scarce: a change to another job in ci.yml does not start `swift`
+            # The scarce (macOS) and the slowest jobs: a change to another job in ci.yml does not start them.
             case "$1" in
               swift|macos_local_api) ci_touched swift || files=$(grep -vE "$ci" <<<"$files" || true) ;;
+              flatpak)
+                ci_touched flatpak || ci_touched flatpak-cargo-sources || files=$(grep -vE "$ci" <<<"$files" || true) ;;
             esac
             if [ "$all" = true ] || eval "$2"; then echo "$1=true"; else echo "$1=false"; fi
           }
@@ -677,6 +679,9 @@ jobs:
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
             qml6-module-qtquick-shapes qml6-module-qtquick-dialogs qml6-module-qt-labs-qmlmodels \
             qml6-module-qtcore qml6-module-org-kde-kirigami qml6-module-qttest qt6-declarative-dev-tools
+          # apt sets up ccache before the compilers: without this there is no c++ in /usr/lib/ccache
+          update-ccache-symlinks
+          test -e /usr/lib/ccache/c++
           echo /usr/lib/ccache >> "$GITHUB_PATH"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -689,7 +694,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: GiroCrabLinux
-          key: debian-${{ matrix.arch }}
+          key: debian-ccache-${{ matrix.arch }}
           cache-directories: /tmp/ccache
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # On x86_64 `qt-minimum` runs it on the same sources with the same compiler; no Rust code
@@ -785,8 +790,10 @@ jobs:
           arch: ${{ matrix.arch }}
           cache: true
           cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
-          # Over 500 MB that no other PR can read; it would evict caches of main.
-          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          # x86_64: linux-cache.yml fills it; without that key the action takes the newest one
+          # with the prefix `flatpak-builder-<arch>`. PRs never save: over 500 MB that no other
+          # PR can read.
+          save-cache: ${{ github.ref == 'refs/heads/main' && matrix.arch != 'x86_64' }}
           upload-artifact: true
       - name: Flatpak bauen (zweiter Versuch)
         if: steps.build.outcome == 'failure'
@@ -797,5 +804,5 @@ jobs:
           arch: ${{ matrix.arch }}
           cache: true
           cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
-          save-cache: ${{ github.ref == 'refs/heads/main' }}
+          save-cache: ${{ github.ref == 'refs/heads/main' && matrix.arch != 'x86_64' }}
           upload-artifact: true
