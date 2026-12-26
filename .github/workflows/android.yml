@@ -91,7 +91,7 @@ jobs:
 
       # After the cache, which also holds ~/.cargo/bin: then there is nothing left to compile.
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        run: GiroCrabAndroid/scripts/install-cargo-ndk.sh
 
       - name: Install Android NDK
         run: |
@@ -178,7 +178,7 @@ jobs:
             . -> target/host
 
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        run: GiroCrabAndroid/scripts/install-cargo-ndk.sh
 
       - name: Install Android NDK
         run: |

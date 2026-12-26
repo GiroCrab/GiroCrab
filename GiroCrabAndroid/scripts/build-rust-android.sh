@@ -13,7 +13,7 @@
 # fails with "No UniFFI metadata found". The metadata is source-derived, so the
 # debug host build produces exactly the bindings that belong to the release .so.
 #
-# Requires: rustup targets (added automatically), `cargo install cargo-ndk`, and
+# Requires: rustup targets (added automatically), `GiroCrabAndroid/scripts/install-cargo-ndk.sh`, and
 # an NDK at ANDROID_NDK_HOME / ANDROID_NDK_ROOT / $ANDROID_SDK_ROOT/ndk/<newest>.
 #
 # Usage:
@@ -114,7 +114,10 @@ if [[ -z "$NDK" || ! -d "$NDK" ]]; then
 fi
 export ANDROID_NDK_HOME="$NDK"
 
-command -v cargo-ndk >/dev/null || { echo "cargo-ndk missing: cargo install cargo-ndk" >&2; exit 1; }
+command -v cargo-ndk >/dev/null || {
+  printf 'cargo-ndk missing: %q\n' "$ROOT/GiroCrabAndroid/scripts/install-cargo-ndk.sh" >&2
+  exit 1
+}
 echo "==> NDK: $NDK"
 
 # --- Rust targets ------------------------------------------------------------
