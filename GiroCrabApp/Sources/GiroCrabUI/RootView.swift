@@ -514,6 +514,7 @@ struct LockView: View {
 
 struct MainSplitView: View {
     @Environment(AppModel.self) private var model
+    @State private var cancelNoticeShown = false
     @Environment(\.surfaceStyle) private var surfaceStyle
     @AppStorage(EnableBankingKeySync.noticeSuppressedKey) private var enableBankingNoticeSuppressed = false
     @Environment(\.textScale) private var textScale
@@ -1228,7 +1229,15 @@ struct MainSplitView: View {
         #else
         .modifier(SplitCategoryQuestion())
         #endif
-        .alert("Stornierung nicht bestätigt", isPresented: Binding(get: { model.transferCancelNotice != nil }, set: { if !$0 { model.transferCancelNotice = nil } })) {
+        // iOS drops an alert asked for while another one closes or right after unlocking: asked for a little later.
+        // Only its buttons clear the notice, so one that still goes missing is told by the next approval (`startOrder`).
+        .task(id: model.transferCancelNotice?.id) {
+            cancelNoticeShown = false
+            guard model.transferCancelNotice != nil else { return }
+            try? await Task.sleep(for: .milliseconds(600))
+            cancelNoticeShown = !Task.isCancelled
+        }
+        .alert("Stornierung nicht bestätigt", isPresented: $cancelNoticeShown) {
             Button("Status erneut prüfen") { model.recheckTransferCancel() }
             Button("Schließen", role: .cancel) { model.transferCancelNotice = nil }
         } message: {

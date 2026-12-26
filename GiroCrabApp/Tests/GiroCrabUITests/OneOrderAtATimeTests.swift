@@ -289,7 +289,6 @@ final class OneOrderAtATimeTests: XCTestCase {
         try await answer(session, .unknown)
         session.cancelled.close()
         model.recheckTransferCancel()
-        model.transferCancelNotice = nil  // the button closes the alert
         try await checkBlocked("checking")
         session.cancelled.open(.cancellationPending(reason: "noch offen"))
         try await settle()
