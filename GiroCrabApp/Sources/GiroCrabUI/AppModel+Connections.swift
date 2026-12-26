@@ -701,6 +701,15 @@ extension AppModel {
         ((try? vault?.getSetting(key: key)) ?? nil) ?? ""
     }
 
+    /// Browser store of a login, read while the vault is open before asynchronous
+    /// cleanup starts ("Sitzung löschen" must not lose the identifier to a lock).
+    func portalStoreID(_ connectionID: Int64) -> UUID? {
+        guard let stored = (try? vault?.getSetting(key: Self.portalStoreKey(connectionID))) ?? nil else {
+            return nil
+        }
+        return UUID(uuidString: stored)
+    }
+
     /// Cookies from the in-app browser login -> vault -> sync without 2FA.
     func applyBrowserSession(_ connection: BankConnection, cookies: String) {
         guard let vault else { return }

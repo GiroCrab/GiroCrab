@@ -392,30 +392,60 @@ extension AppModel {
     /// The login's own data store, made on first use. The session the portal kept in the
     /// shared store before is dropped then: it may belong to another login. Locked vault:
     /// a store that keeps nothing, never the shared one.
+    ///
+    /// A deleted login never gets a store. Claiming and confirming run in the core
+    /// against the vault pinned at the start, so liveness and mapping stay one
+    /// connection incarnation; a vault swap meanwhile returns the nonpersistent
+    /// fallback without leaving a late store unqueued.
     func portalDataStore(_ c: BankConnection) async -> WKWebsiteDataStore {
-        let key = Self.portalStoreKey(c.id)
-        let found = try? await vaultOffMain { v -> (String, Bool) in
-            if let s = try v.getSetting(key: key), UUID(uuidString: s) != nil { return (s, false) }
-            let s = UUID().uuidString
-            try v.setSetting(key: key, value: s)
-            return (s, true)
+        guard let pin = pinVault() else { return .nonPersistent() }
+        let candidate = UUID().uuidString
+        let claimed: String?
+        do {
+            claimed = try await pin.run { v in
+                try v.claimPortalStore(connectionId: c.id, candidate: candidate)
+            }
+        } catch {
+            claimed = nil
         }
-        guard let found, let id = UUID(uuidString: found.0) else { return .nonPersistent() }
-        if found.1 { await clearPortalSession(c.connector) }
-        return WKWebsiteDataStore(forIdentifier: id)
+        guard isCurrent(pin), let storeID = claimed, let id = UUID(uuidString: storeID) else {
+            if isCurrent(pin) { await removeDeletedPortalStores() }
+            return .nonPersistent()
+        }
+        if storeID == candidate {
+            await clearPortalSession(c.connector)
+            guard isCurrent(pin) else { return .nonPersistent() }
+        }
+        var store: WKWebsiteDataStore? = WKWebsiteDataStore(forIdentifier: id)
+        let confirmed: Bool
+        do {
+            confirmed = try await pin.run { v in
+                try v.confirmPortalStore(connectionId: c.id, storeId: id.uuidString)
+            }
+        } catch {
+            confirmed = false
+        }
+        if confirmed, isCurrent(pin), let store { return store }
+        store = nil
+        if !confirmed, isCurrent(pin) { await removeDeletedPortalStores() }
+        return .nonPersistent()
     }
 
-    /// "Web-Sitzung löschen" of one login: its own store, and the portal's leftovers in
-    /// the shared one. The store is looked up first: a vault locked meanwhile must not
-    /// leave the session in place.
-    func forgetPortalSession(_ c: BankConnection) async {
+    /// "Web-Sitzung löschen" of one login: its own store, and the login's leftovers in
+    /// the shared one. `storeID` is read while the vault is open (see `portalStoreID`);
+    /// without it the pinned vault still supplies it if the vault locks meanwhile.
+    func forgetPortalSession(_ c: BankConnection, storeID: UUID? = nil) async {
         let key = Self.portalStoreKey(c.id)
-        let stored = try? await vaultOffMain { try $0.getSetting(key: key) }
+        var store = storeID
+        if store == nil, let pin = pinVault() {
+            let stored = try? await pin.run { try $0.getSetting(key: key) }
+            store = (stored ?? nil).flatMap(UUID.init(uuidString:))
+        }
         await clearPortalSession(c.connector)
-        guard let s = stored ?? nil, let id = UUID(uuidString: s) else { return }
-        let store = WKWebsiteDataStore(forIdentifier: id)
+        guard let store else { return }
+        let data = WKWebsiteDataStore(forIdentifier: store)
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
-        await store.removeData(ofTypes: types, for: await store.dataRecords(ofTypes: types))
+        await data.removeData(ofTypes: types, for: await data.dataRecords(ofTypes: types))
     }
 
     /// Setting the core lists the stores of deleted logins in, whichever path deleted
@@ -444,17 +474,25 @@ extension AppModel {
     /// still uses, and identifiers listed meanwhile, stay for the next time (after a
     /// deletion and when a vault opens).
     private func removeListedPortalStores() async {
+        // Read without holding the vault open across WebKit calls: the vault's file lock
+        // must be free if the user locks and immediately unlocks while a store is removed.
+        // `vaultRevision` binds the list and its acknowledgement to the same vault session.
+        let revision = vaultRevision
         let key = Self.removedPortalStoresKey
         guard let listed = try? await vaultOffMain({ try $0.getSetting(key: key) }), let listed else { return }
         var done: [String] = []
         for id in listed.split(whereSeparator: \.isNewline).map(String.init) {
+            // A vault switch (lock/unlock, demo, restore) ends this pass: a store that the
+            // restored vault now maps again must not be removed on the old list's orders.
+            guard vaultRevision == revision else { return }
             if let uuid = UUID(uuidString: id), !(await removePortalDataStore(uuid)) { continue }
             done.append(id)
         }
-        guard !done.isEmpty else { return }
-        _ = try? await vaultOffMain { [done] v in
-            let now = (try v.getSetting(key: key) ?? "").split(whereSeparator: \.isNewline).map(String.init)
-            try v.setSetting(key: key, value: now.filter { !done.contains($0) }.joined(separator: "\n"))
+        guard !done.isEmpty, vaultRevision == revision, let pin = pinVault() else { return }
+        // Acknowledge on the vault that supplied the list; if it was switched meanwhile the
+        // completed IDs stay listed and a later pass (already-removed stores return true) cleans them.
+        _ = try? await pin.run { [done] v in
+            try v.forgetPortalStoreRemovals(storeIds: done)
         }
     }
 }
