@@ -2070,12 +2070,16 @@ private struct SelectionScroller: View {
         // A far jump (End, Home) aims with estimated heights of rows not yet laid out and can stop
         // short of its target. After a window resize the stack also keeps the old heights of the rows
         // above and takes an unbuilt target for visible (#3490). So aim again, explicitly, until the
-        // expanded row reports that it is in view, unless the selection moved on.
+        // expanded row reports that it is in view, unless the selection moved on or the user scrolls.
+        #if os(macOS)
+        let userScroll = UserScrollWatch()
+        #endif
         Task { @MainActor in
             for delay in [150, 100, 100, 100, 100] {
                 try? await Task.sleep(for: .milliseconds(delay))
                 guard model.selectedBookingID == id else { return }
                 #if os(macOS)
+                if userScroll.hasScrolled { return } // aiming on would pull the list back
                 if density == .compact, liveVisible == id { return }
                 let retryAnchor = density == .compact ? UnitPoint.top
                     : anchor
@@ -2087,6 +2091,23 @@ private struct SelectionScroller: View {
         }
     }
 }
+
+#if os(macOS)
+/// Notes whether the user scrolls (trackpad, wheel, scroll bar) while it exists; `scrollTo` does not count.
+/// Not `onScrollPhaseChange`: it leaves out a short scroll right after a `scrollTo`.
+@MainActor
+private final class UserScrollWatch: NSObject {
+    private(set) var hasScrolled = false
+
+    override init() {
+        super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(didScroll),
+                                               name: NSScrollView.didLiveScrollNotification, object: nil)
+    }
+
+    @objc private func didScroll() { hasScrolled = true }
+}
+#endif
 
 /// Where the stream scrolls a newly selected booking to (#993).
 enum SelectionScrollAnchor {
