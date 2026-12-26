@@ -111,8 +111,7 @@ final class BookingListScrollTests: XCTestCase {
     private func offset() throws -> CGFloat { try list().contentView.bounds.minY }
 
     func testCompactArrowKeysLeaveVisibleNeighboursInPlace() async throws {
-        // taller than the other cases: the filter row wraps here and takes its height from the list
-        window.setContentSize(NSSize(width: 1440, height: 890))
+        window.setContentSize(NSSize(width: 1440, height: 850))
         try await openStream(density: .compact)
         try await show(.newBookings)
         let ids = model.visibleBookings.prefix(3).map(\.id)
@@ -120,6 +119,8 @@ final class BookingListScrollTests: XCTestCase {
         model.moveSelection(-.max)
         try await scrollSettles()
         let start = try offset()
+        print("PROBE arrows screen", NSScreen.main?.visibleFrame.size ?? .zero, "window", window.frame.size,
+              "list", try list().contentView.bounds.size, "scroller", NSScroller.preferredScrollerStyle.rawValue)
         for (delta, index) in [(1, 1), (1, 2), (-1, 1)] {
             model.moveSelection(delta)
             try await scrollSettles()
@@ -136,7 +137,7 @@ final class BookingListScrollTests: XCTestCase {
     }
 
     func testCompactSelectionReturnsToExpandedBookingAfterResize() async throws {
-        window.setContentSize(NSSize(width: 1240, height: 930))
+        window.setContentSize(NSSize(width: 1240, height: 850))
         try await openStream(arguments: ["--view", "neu", "--pick", "REWE"], density: .compact, textSize: .larger)
         let picked = try XCTUnwrap(model.selectedBookingID)
         model.moveSelection(0)
@@ -147,10 +148,12 @@ final class BookingListScrollTests: XCTestCase {
         let next = try XCTUnwrap(model.selectedBookingID)
         XCTAssertNotEqual(next, picked)
         XCTAssertTrue(visibleIDs.contains(next))
-        window.setContentSize(NSSize(width: 1440, height: 930))
+        window.setContentSize(NSSize(width: 1440, height: 850))
         try await scrollSettles()
         model.moveSelection(-1)
         try await scrollSettles()
+        print("PROBE resize screen", NSScreen.main?.visibleFrame.size ?? .zero, "window", window.frame.size,
+              "list", try list().contentView.bounds.size, "offset", try offset(), "visible", visibleIDs.count)
         XCTAssertEqual(model.selectedBookingID, picked)
         XCTAssertTrue(visibleIDs.contains(picked))
     }
