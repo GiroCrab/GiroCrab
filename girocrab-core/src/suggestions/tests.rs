@@ -664,7 +664,7 @@ fn split_preview_prefers_rule_and_same_merchant_without_writing() {
     );
 }
 
-/// The rules leave bookings of an archived account alone, so the preview names none of them.
+/// The rules leave bookings of an archived account alone, so the preview takes no category from a rule there.
 #[test]
 fn split_preview_has_no_rule_category_on_an_archived_account() {
     let f = vault();
