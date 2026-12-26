@@ -2305,6 +2305,17 @@
         }
       }
     },
+    "%lld neue Dokumente aus der Post-Box" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld new documents from the Post-Box"
+          }
+        }
+      }
+    },
     "%lld neue Kontoauszüge" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27540,6 +27551,17 @@
         }
       }
     },
+    "Kontoauszüge, Abrechnungen und Steuerdokumente aus der Post-Box der ING, höchstens einmal pro Woche beim Abruf. Die ING bietet sie nicht per FinTS an. GiroCrab meldet sich dafür mit Zugangsnummer und PIN dieses Zugangs im Online-Banking an, die Anmeldung bestätigen Sie in der ING App. Die Schnittstelle ist inoffiziell. Gespeicherte Dokumente werden nicht erneut geladen, denn jeder Abruf markiert ein Dokument bei der Bank als gelesen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Statements, settlements and tax documents from the ING Post-Box, at most once a week when fetching. ING does not offer them via FinTS. For this GiroCrab signs in to the online banking with this login's access number and PIN; you confirm the login in the ING app. The interface is unofficial. Stored documents are not downloaded again, because every download marks a document read at the bank."
+          }
+        }
+      }
+    },
     "Kontoauszüge, Abrechnungen, Depotauszüge und Steuerdokumente aus dem Online-Archiv der Consorsbank, höchstens einmal pro Woche beim Abruf. GiroCrab meldet sich dafür mit Kontonummer und PIN dieses Zugangs im Online-Banking an, die Anmeldung geben Sie in der Consorsbank App frei. Die Schnittstelle ist inoffiziell. Gespeicherte Dokumente werden nicht erneut geladen, denn jeder Abruf markiert ein Dokument bei der Bank als gelesen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35165,6 +35187,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mail"
+          }
+        }
+      }
+    },
+    "Post-Box" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Post-Box"
+          }
+        }
+      }
+    },
+    "Post-Box abrufen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch Post-Box"
+          }
+        }
+      }
+    },
+    "Post-Box jetzt abrufen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch Post-Box now"
+          }
+        }
+      }
+    },
+    "Post-Box nicht abgerufen. Bitte PIN und Freigabe in der ING App prüfen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Post-Box not fetched. Please check the PIN and the approval in the ING app."
           }
         }
       }
@@ -46674,6 +46740,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "no new documents from the online archive"
+          }
+        }
+      }
+    },
+    "keine neuen Dokumente aus der Post-Box" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "no new documents from the Post-Box"
           }
         }
       }

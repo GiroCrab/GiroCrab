@@ -1336,6 +1336,37 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Anmeldung zum Online-Archiv wurde in der Consorsbank App nicht freigegeben." => {
             "The login to the online archive was not approved in the Consorsbank app."
         }
+        "Post-Box" => "Post-Box",
+        "Die Liste der Dokumente konnte nicht gelesen werden." => {
+            "The list of documents could not be read."
+        }
+        "Die Liste der Dokumente konnte nicht vollständig gelesen werden." => {
+            "The list of documents could not be read completely."
+        }
+        "{0} von {1} Dokumenten nicht geladen. Nach {2} Fehlversuchen lässt GiroCrab ein Dokument aus, dann bitte im Online-Banking laden." => {
+            "{0} of {1} documents not downloaded. After {2} failed tries GiroCrab leaves a document out; please download it in online banking then."
+        }
+        "Dokument aus der Post-Box" => "Document from the Post-Box",
+        "In der ING App freigeben" => "Approve in the ING app",
+        "Öffnen Sie die ING App und bestätigen Sie die Anmeldung. GiroCrab lädt danach die Dokumente aus der Post-Box." => {
+            "Open the ING app and confirm the login. GiroCrab then downloads the documents from the Post-Box."
+        }
+        "Die ING hat die Anmeldung zur Post-Box abgelehnt. Bitte Zugangsnummer und PIN prüfen." => {
+            "ING rejected the login to the Post-Box. Please check the access number and PIN."
+        }
+        "Die ING verlangt eine Freigabe, die GiroCrab für die Post-Box nicht unterstützt. Bitte die Freigabe mit der ING App einrichten." => {
+            "ING asks for an approval GiroCrab does not support for the Post-Box. Please set up approval with the ING app."
+        }
+        "Die ING zeigt nach der Anmeldung einen Hinweis, den GiroCrab nicht bestätigen darf. Bitte einmal im Browser im Online-Banking anmelden und danach erneut abrufen." => {
+            "After the login ING shows a notice GiroCrab must not confirm. Please sign in to the online banking once in the browser, then fetch again."
+        }
+        "Die Freigabe in der ING App ist abgelaufen." => "The approval in the ING app has expired.",
+        "Die Anmeldung zur Post-Box wurde in der ING App nicht freigegeben." => {
+            "The login to the Post-Box was not approved in the ING app."
+        }
+        "ING: Die Seite der Post-Box wurde nicht erkannt." => {
+            "ING: the Post-Box page was not recognised."
+        }
         "Freigabe erhalten. {0} von {1} Dokumenten geladen, danach folgt der Abruf der Konten." => {
             "Approved. {0} of {1} documents loaded, then the accounts are fetched."
         }

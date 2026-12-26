@@ -54,6 +54,7 @@ pub mod fordmoney;
 pub mod goandgrow;
 pub mod hanseatic;
 pub mod ibkr;
+pub(crate) mod ing_postbox;
 pub mod kontist;
 pub mod lbs_sued;
 pub mod monefit;

@@ -65,6 +65,7 @@ Die Tabellen unten werden aus dem Konnektor-Katalog erzeugt (`scripts/sync_docs.
 | [Go & Grow](goandgrow-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
 | Hanseatic Bank | Direkt-API (inoffiziell) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht |
 | ING | FinTS 3.0 | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht [#313](https://github.com/GiroCrab/GiroCrab/issues/313) |
+| [ING (Post-Box, inoffiziell)](ing-postbox.md) | Direkt-API (inoffiziell) | – | – | – | – | – | – | ✓ | 🧪 Test gesucht [#1465](https://github.com/GiroCrab/GiroCrab/issues/1465) |
 | ING Business | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht [#721](https://github.com/GiroCrab/GiroCrab/issues/721) |
 | Interactive Brokers (IBKR) | Offizielle API | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Test gesucht |
 | [Kontist](kontist-connector.md) | Offizielle API | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
@@ -135,6 +136,7 @@ Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-
 | [Go & Grow](goandgrow-connector.md) | Direct API (unofficial) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
 | Hanseatic Bank | Direct API (unofficial) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted |
 | ING | FinTS 3.0 | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted [#313](https://github.com/GiroCrab/GiroCrab/issues/313) |
+| [ING (Post-Box, unofficial)](ing-postbox.md) | Direct API (unofficial) | – | – | – | – | – | – | ✓ | 🧪 Testing wanted [#1465](https://github.com/GiroCrab/GiroCrab/issues/1465) |
 | ING Business | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted [#721](https://github.com/GiroCrab/GiroCrab/issues/721) |
 | Interactive Brokers (IBKR) | Official API | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Testing wanted |
 | [Kontist](kontist-connector.md) | Official API | ✓ | ✓ | – | – | – | – | – | ✅ Verified |

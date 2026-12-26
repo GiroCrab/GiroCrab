@@ -335,6 +335,10 @@ struct ConnectionEditSheet: View {
     private var isConsorsbankFinTS: Bool {
         connection.connector == .finTsGeneric && connection.bankCode == "76030080"
     }
+    /// ING via FinTS: documents from the Post-Box of the online banking as well (#1465).
+    private var isIngFinTS: Bool {
+        connection.connector == .finTsGeneric && connection.bankCode == "50010517"
+    }
     private var isComdirect: Bool {
         connection.connector == .comdirect
             || (connection.connector == .finTsGeneric && ["20041111", "20041133", "20041144", "20041155"].contains(connection.bankCode))
@@ -634,6 +638,45 @@ struct ConnectionEditSheet: View {
                         Text("Online-Archiv").appSectionHeader()
                     } footer: {
                         Text("Kontoauszüge, Abrechnungen, Depotauszüge und Steuerdokumente aus dem Online-Archiv der Consorsbank, höchstens einmal pro Woche beim Abruf. GiroCrab meldet sich dafür mit Kontonummer und PIN dieses Zugangs im Online-Banking an, die Anmeldung geben Sie in der Consorsbank App frei. Die Schnittstelle ist inoffiziell. Gespeicherte Dokumente werden nicht erneut geladen, denn jeder Abruf markiert ein Dokument bei der Bank als gelesen.")
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                            .leadingFooter()
+                    }
+                }
+                if isIngFinTS {
+                    Section {
+                        Toggle("Post-Box abrufen", isOn: Binding(
+                            get: { postbox },
+                            set: { on in
+                                model.setComdirectPostbox(connection.id, on)
+                                postbox = model.comdirectPostboxEnabled(connection.id)
+                            }))
+                            .disabled(documentsBlocked)
+                        if documentsBlocked {
+                            Label("Wird nicht abgerufen, solange „Dokumente abrufen“ oben ausgeschaltet ist.", systemImage: "info.circle")
+                                .appFont(.caption).foregroundStyle(Theme.secondary)
+                        }
+                        if postbox {
+                            Button {
+                                guard save() else { return }
+                                // a changed account selection first, as for the normal fetch
+                                let id = connection.id
+                                let draft = selection
+                                // the sheet stays open until it is saved: a failed save keeps the edits
+                                Task { @MainActor in
+                                    if await draft.saveIfChanged(model: model, connectionId: id) {
+                                        dismiss()
+                                        model.fetchComdirectPostbox(model.connections.first { $0.id == id } ?? connection)
+                                    } else if let message = draft.error {
+                                        model.showError(String(localized: "Kontenauswahl nicht gespeichert"), message)
+                                    }
+                                }
+                            } label: { Label("Post-Box jetzt abrufen", systemImage: "tray.and.arrow.down") }
+                                .disabled(model.syncingConnectionID != nil || documentsBlocked)
+                        }
+                    } header: {
+                        Text("Post-Box").appSectionHeader()
+                    } footer: {
+                        Text("Kontoauszüge, Abrechnungen und Steuerdokumente aus der Post-Box der ING, höchstens einmal pro Woche beim Abruf. Die ING bietet sie nicht per FinTS an. GiroCrab meldet sich dafür mit Zugangsnummer und PIN dieses Zugangs im Online-Banking an, die Anmeldung bestätigen Sie in der ING App. Die Schnittstelle ist inoffiziell. Gespeicherte Dokumente werden nicht erneut geladen, denn jeder Abruf markiert ein Dokument bei der Bank als gelesen.")
                             .appFont(.caption).foregroundStyle(Theme.secondary)
                             .leadingFooter()
                     }
@@ -1029,7 +1072,7 @@ struct ConnectionEditSheet: View {
         login = connection.loginName
         status = model.connectionStatus(connection.id)
         storePin = status?.hasPin ?? false
-        if isComdirect || isConsorsbankFinTS, connection.connector == .finTsGeneric { postbox = model.comdirectPostboxEnabled(connection.id) }
+        if isComdirect || isConsorsbankFinTS || isIngFinTS, connection.connector == .finTsGeneric { postbox = model.comdirectPostboxEnabled(connection.id) }
         documentsSupported = model.documentsFetchSupported(connection.id)
         documentsFetch = model.documentsFetchEnabled(connection.id)
         initialDocumentsFetch = documentsFetch

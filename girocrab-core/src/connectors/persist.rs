@@ -1523,6 +1523,10 @@ pub(crate) fn store_fetch_with_portal_context(
         let documents_enabled = documents_fetch_on(&db, connection_id)?;
         if !documents_enabled {
             data.documents.clear();
+            // what is not stored is not done either: the PostBox stays due
+            data.postbox_fetched = false;
+            data.postbox_partial = false;
+            data.postbox_failed.clear();
         }
         if let Some(rules) =
             super::document_matching::rules_for_connection(&db, connection_id, kind)?
@@ -2855,7 +2859,8 @@ pub(crate) fn store_fetch_with_portal_context(
                 (Ok(Some(_)), _)
                     if d.source_url.starts_with("comdirect:postbox:")
                         || d.source_url
-                            .starts_with(super::consorsbank_archive::SOURCE_PREFIX) =>
+                            .starts_with(super::consorsbank_archive::SOURCE_PREFIX)
+                        || d.source_url.starts_with(super::ing_postbox::SOURCE_PREFIX) =>
                 {
                     postbox_added += 1
                 }
@@ -2877,8 +2882,18 @@ pub(crate) fn store_fetch_with_portal_context(
                 _ => {}
             }
         }
-        let postbox_documents = data.postbox_fetched.then_some(postbox_added);
-        if data.postbox_fetched {
+        // listed, even when single documents did not come (those are in the warnings)
+        let postbox_listed =
+            data.postbox_fetched || data.postbox_partial || !data.postbox_failed.is_empty();
+        let postbox_documents = postbox_listed.then_some(postbox_added);
+        if postbox_listed
+            && Vault::postbox_done(
+                &tx,
+                connection_id,
+                &data.postbox_failed,
+                data.postbox_partial,
+            )?
+        {
             tx.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -3169,6 +3184,16 @@ pub(crate) fn postbox_last_key(connection_id: i64) -> String {
     format!("comdirect.postbox.last.{connection_id}")
 }
 
+/// Vault setting key: JSON `{source_url: tries}` of PostBox documents that did not download.
+fn postbox_failed_key(connection_id: i64) -> String {
+    format!("comdirect.postbox.failed.{connection_id}")
+}
+
+/// So many fetches wait for a PostBox document that does not download. After that the
+/// PostBox counts as fetched without it: otherwise it stayed due forever, and every
+/// fetch asked for another approval.
+pub(super) const POSTBOX_TRIES: u32 = 3;
+
 /// Days between two PostBox fetches during regular syncs: each needs its own
 /// approval in the photoTAN app.
 const POSTBOX_DAYS: i64 = 7;
@@ -3277,7 +3302,8 @@ impl Vault {
     /// Turns the PostBox fetch through comdirect's REST API on or off for a
     /// comdirect FinTS login (#838). Needs the API's client id and secret.
     /// For a Consorsbank FinTS login it switches the Online-Archiv (#1024),
-    /// which logs in with the login's own account number and PIN.
+    /// which logs in with the login's own account number and PIN, and for an ING
+    /// FinTS login the Post-Box of the online banking (#1465, access number and PIN).
     pub fn set_comdirect_postbox(
         &self,
         connection_id: i64,
@@ -3286,8 +3312,12 @@ impl Vault {
         let db = self.db()?;
         if !enabled {
             db.execute(
-                "DELETE FROM settings WHERE key IN (?1, ?2)",
-                params![postbox_key(connection_id), postbox_last_key(connection_id)],
+                "DELETE FROM settings WHERE key IN (?1, ?2, ?3)",
+                params![
+                    postbox_key(connection_id),
+                    postbox_last_key(connection_id),
+                    postbox_failed_key(connection_id)
+                ],
             )?;
             return Ok(());
         }
@@ -3301,7 +3331,7 @@ impl Vault {
             .ok_or_else(|| CoreError::NotFound {
                 what: trf("Bankzugang {0}", &[&connection_id]),
             })?;
-        if is_consorsbank_fints(&key) {
+        if is_consorsbank_fints(&key) || is_ing_fints(&key) {
             db.execute(
                 "INSERT INTO settings(key, value) VALUES (?1, '1')
                  ON CONFLICT(key) DO UPDATE SET value = '1'",
@@ -3839,9 +3869,16 @@ impl Vault {
         }
         if !demo && is_comdirect_fints(&key_str) {
             if let Some(since) = self.postbox_since(connection_id, &ctx, postbox, true)? {
-                connector = Box::new(super::comdirect_postbox::FintsWithPostbox::new(
-                    connector, since,
-                ));
+                let known = self.comdirect_known_documents()?;
+                let stored_bytes = self.comdirect_unassigned_bytes()?;
+                connector = Box::new(
+                    super::comdirect_postbox::FintsWithPostbox::with_comdirect_known(
+                        connector,
+                        since,
+                        known,
+                        stored_bytes,
+                    ),
+                );
             }
         } else if !demo
             && is_consorsbank_fints(&key_str)
@@ -3851,6 +3888,16 @@ impl Vault {
             connector = Box::new(super::comdirect_postbox::FintsWithPostbox::with_source(
                 connector,
                 Box::new(super::consorsbank_archive::ConsorsbankArchive::new(known)),
+                since,
+            ));
+        } else if !demo
+            && is_ing_fints(&key_str)
+            && let Some(since) = self.postbox_since(connection_id, &ctx, postbox, false)?
+        {
+            let known = self.ing_known_documents()?;
+            connector = Box::new(super::comdirect_postbox::FintsWithPostbox::with_source(
+                connector,
+                Box::new(super::ing_postbox::IngPostbox::new(known)),
                 since,
             ));
         }
@@ -3915,6 +3962,11 @@ fn is_consorsbank_fints(key: &str) -> bool {
     ConnectorKind::fints_blz(key) == Some("76030080")
 }
 
+/// Is `key` an ING login via FinTS (Post-Box of the online banking, #1465)?
+fn is_ing_fints(key: &str) -> bool {
+    ConnectorKind::fints_blz(key) == Some(super::ing_postbox::ING_BLZ)
+}
+
 impl Vault {
     /// Stable ids (`_id<n>` of the bank's file name) of the Consorsbank
     /// archive documents already stored for this login: fetched before, or
@@ -3968,6 +4020,105 @@ impl Vault {
             }
         }
         Ok(out)
+    }
+
+    /// Counts another try for each document in `failed` and tells whether the PostBox is
+    /// done, i.e. no document is worth waiting for: a copy is stored already, or it
+    /// failed [`POSTBOX_TRIES`] times. A `partial` listing is never done, and the tries of
+    /// documents it may have left out are kept.
+    fn postbox_done(
+        db: &rusqlite::Connection,
+        connection_id: i64,
+        failed: &[String],
+        partial: bool,
+    ) -> CoreResult<bool> {
+        let key = postbox_failed_key(connection_id);
+        let before: HashMap<String, u32> = Vault::setting_inner(db, &key)?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let mut tries: HashMap<&str, u32> = HashMap::new();
+        let left_out = before.keys().filter(|url| partial && !failed.contains(url));
+        for url in failed.iter().chain(left_out) {
+            let stored: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM booking_documents WHERE source_url != '' AND source_url = ?1)",
+                [url],
+                |r| r.get(0),
+            )?;
+            if !stored {
+                let now = u32::from(failed.contains(url));
+                tries.insert(
+                    url,
+                    before.get(url).copied().unwrap_or(0).saturating_add(now),
+                );
+            }
+        }
+        if tries.is_empty() {
+            db.execute("DELETE FROM settings WHERE key = ?1", [&key])?;
+            return Ok(!partial);
+        }
+        db.execute(
+            "INSERT INTO settings(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, serde_json::json!(tries).to_string()],
+        )?;
+        Ok(!partial && tries.values().all(|n| *n >= POSTBOX_TRIES))
+    }
+
+    /// Keys of the ING Post-Box documents already stored (from `source_url`,
+    /// #1465). They are not downloaded again, which would mark them read.
+    /// A joint account's document is the same in every owner's login, so the
+    /// keys of all logins count.
+    pub(crate) fn ing_known_documents(&self) -> CoreResult<std::collections::HashSet<String>> {
+        let db = self.db()?;
+        let prefix = super::ing_postbox::SOURCE_PREFIX;
+        // `;` follows `:`: the range is every source_url with the prefix
+        let end = format!("{};", prefix.trim_end_matches(':'));
+        let mut st = db.prepare(
+            "SELECT source_url FROM booking_documents
+              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
+        )?;
+        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
+        let mut known = std::collections::HashSet::new();
+        for source in rows {
+            if let Some(key) = source?.strip_prefix(prefix) {
+                known.insert(key.to_string());
+            }
+        }
+        Ok(known)
+    }
+
+    /// `source_url` of the comdirect PostBox documents already stored.
+    /// A failed download that keeps the time window open must not download them
+    /// again; their stubs still let a stored copy receive its account.
+    pub(crate) fn comdirect_known_documents(
+        &self,
+    ) -> CoreResult<std::collections::HashSet<String>> {
+        let db = self.db()?;
+        let prefix = "comdirect:postbox:";
+        let end = format!("{};", prefix.trim_end_matches(':'));
+        let mut st = db.prepare(
+            "SELECT source_url FROM booking_documents
+              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2",
+        )?;
+        let rows = st.query_map(params![prefix, end], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
+    }
+
+    /// Stored PDF bytes of comdirect PostBox documents without an account or
+    /// booking: used to identify their account without downloading them again.
+    pub(crate) fn comdirect_unassigned_bytes(&self) -> CoreResult<HashMap<String, Vec<u8>>> {
+        let db = self.db()?;
+        let prefix = "comdirect:postbox:";
+        let end = format!("{};", prefix.trim_end_matches(':'));
+        let mut st = db.prepare(
+            "SELECT source_url, pdf_bytes FROM booking_documents
+              WHERE source_url != '' AND source_url >= ?1 AND source_url < ?2
+                AND account_id IS NULL AND booking_id IS NULL",
+        )?;
+        let rows = st.query_map(params![prefix, end], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
     }
 
     pub(crate) fn consorsbank_known_documents(

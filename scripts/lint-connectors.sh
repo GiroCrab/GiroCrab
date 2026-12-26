@@ -11,6 +11,7 @@ allowlist = {
     "types", "error", "http", "amazon_documents", "broker_documents", "document_matching", "document_resort",
     "comdirect_postbox", "dpop", "paypal_nvp",  # Submodule von paypal.rs (payPalSignatureKeys)
     "consorsbank_archive",  # Dokumentquelle neben FinTS (#1024), kein eigener Konnektor
+    "ing_postbox",  # Post-Box-Quelle neben FinTS (#1465), kein eigener Konnektor
     "norisbank_postbox",  # Postfach-Downloads neben FinTS (#2379), kein eigener Konnektor
     "capabilities_export",  # Export von Bank-Faehigkeiten fuer GitHub-Issues, kein eigener Konnektor
     "sparkasse_postfach",  # e-Postfach-Fallback neben FinTS (#2633), kein eigener Konnektor
@@ -67,6 +68,7 @@ STORES = re.compile(r"RemoteDocument\s*\{|insert_doc\(|store_statement_pdf\(")
 # module -> the BANK_MATRIX row that stands for what they store.
 DOCUMENT_SOURCE = {
     "consorsbank_archive": "Consorsbank (Online-Archiv, inoffiziell)",  # its row has kind: None
+    "ing_postbox": "ING (Post-Box, inoffiziell)",  # Post-Box next to an ING FinTS login (#1465)
     "norisbank_postbox": "norisbank (Postfach, inoffiziell)",  # Postfach next to a norisbank FinTS login (#2379)
     "sparkasse_postfach": "FinTS-Bank (BLZ + URL)",  # e-Postfach-Fallback next to a Sparkasse FinTS login (#2633)
 }
