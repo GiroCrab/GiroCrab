@@ -135,7 +135,7 @@ impl Vault {
     }
 }
 
-/// Bookings and sum per tag of the `(booking id, part uuid, share)` entries `kept` (those of
+/// Bookings and sums (main currency, others apart) per tag of the entries `kept` (those of
 /// one booking next to each other), plus the untagged row; one pass over the live tags' links.
 fn totals_of(db: &rusqlite::Connection, kept: Vec<KeptEntry>) -> Result<Vec<TagTotal>, CoreError> {
     // booking -> (part uuid, tag) of its live tags
@@ -212,6 +212,8 @@ fn totals_of(db: &rusqlite::Connection, kept: Vec<KeptEntry>) -> Result<Vec<TagT
             .remove(&tag)
             .into_iter()
             .flatten()
+            // like the other "Zusätzlich" lines: nothing left, nothing to name
+            .filter(|(_, cents)| *cents != 0)
             .map(|(currency, cents)| CurrencyAmount { currency, cents })
             .collect()
     };

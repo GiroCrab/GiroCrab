@@ -1079,4 +1079,15 @@ fn tag_totals_keeps_count_and_skips_other_currencies_in_sum() {
         ),
         vec![(Some(trip), 3, -10_00), (Some(only_usd), 1, 0)]
     );
+    // nothing left in the other currency: the tag names none
+    let even = v
+        .create_tag("Ausgeglichen".into(), String::new())
+        .unwrap()
+        .id;
+    for cents in [-5_00, 5_00] {
+        v.set_booking_tags(book(usd, cents), vec![even]).unwrap();
+    }
+    let rows = v.tag_totals(BookingFilter::default()).unwrap();
+    let row = rows.iter().find(|r| r.tag_id == Some(even)).unwrap();
+    assert_eq!((row.booking_count, row.other_currencies.len()), (2, 0));
 }
