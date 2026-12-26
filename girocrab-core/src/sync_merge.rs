@@ -516,7 +516,13 @@ pub(crate) fn soft_delete_connection(conn: &Connection, id: i64) -> CoreResult<(
         "UPDATE bank_connections SET deleted_ms = ?1 WHERE id = ?2 AND deleted_ms IS NULL",
         params![now, id],
     )?;
-    // the bank session and tokens go with the connection
+    drop_connection_state(conn, id)
+}
+
+/// The bank session and tokens go with a deleted connection. What the app keeps
+/// outside the vault under a name from that state is listed for removal first.
+pub(crate) fn drop_connection_state(conn: &Connection, id: i64) -> CoreResult<()> {
+    crate::connectors::advanzia::list_profile_for_removal(conn, id)?;
     conn.execute(
         "UPDATE bank_connections SET state_json = '{}' WHERE id = ?1 AND state_json <> '{}'",
         [id],

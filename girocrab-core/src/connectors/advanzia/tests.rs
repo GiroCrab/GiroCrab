@@ -536,6 +536,85 @@ fn bank_picker_finds_the_supported_portal_without_claiming_all_mastercards() {
     );
 }
 
+/// The app keeps a browser data store and, if asked, the password under the profile
+/// of a login. A deleted login lists it for removal, as other portal logins do.
+#[test]
+fn deleted_login_lists_its_profile_for_removal() {
+    let (v, id, _dir) = setup();
+    let profile = v.advanzia_profile(id).unwrap().profile_id;
+    let listed = |v: &Vault| {
+        v.get_setting(crate::vault::accounts::PORTAL_STORES_REMOVED.into())
+            .unwrap()
+            .unwrap_or_default()
+    };
+    assert!(!listed(&v).contains(&profile));
+    v.delete_bank_connection(id).unwrap();
+    assert!(listed(&v).lines().any(|l| l == profile));
+}
+
+/// Restoring a login brings its profile back into use: the app must no longer remove
+/// what belongs to it, while entries of other logins stay.
+#[test]
+fn a_restored_login_keeps_its_profile() {
+    let (v, id, dir) = setup();
+    let key = || crate::vault::accounts::PORTAL_STORES_REMOVED.to_string();
+    let profile = v.advanzia_profile(id).unwrap().profile_id;
+    let backup = dir.path().join("a.bak").to_string_lossy().to_string();
+    v.write_backup(backup.clone(), "password-123".into())
+        .unwrap();
+    v.set_setting(key(), "of-another-login".into()).unwrap();
+    v.delete_bank_connection(id).unwrap();
+    assert!(v.get_setting(key()).unwrap().unwrap().contains(&profile));
+
+    v.restore_backup(backup, "password-123".into()).unwrap();
+    assert_eq!(v.advanzia_profile(id).unwrap().profile_id, profile);
+    assert_eq!(
+        v.get_setting(key()).unwrap().as_deref(),
+        Some("of-another-login")
+    );
+}
+
+/// The same when the login comes back with a merge: a device that restored a backup without
+/// it may still have its profile on the list.
+#[test]
+fn a_login_a_merge_brings_back_keeps_its_profile() {
+    let (peer, id, _peer_dir) = setup();
+    let profile = peer.advanzia_profile(id).unwrap().profile_id;
+    let dir = crate::test_support::TempDir::new("advanzia-merge-back");
+    let path = dir.join("v.db").to_string_lossy().to_string();
+    let v = Vault::open(path, vec![9; 32]).unwrap();
+    let key = || crate::vault::accounts::PORTAL_STORES_REMOVED.to_string();
+    v.set_setting(key(), format!("of-another-login\n{profile}"))
+        .unwrap();
+    v.merge_other_vault(peer.file_path(), vec![7; 32]).unwrap();
+    let back = v.list_bank_connections().unwrap()[0].id;
+    assert_eq!(v.advanzia_profile(back).unwrap().profile_id, profile);
+    assert_eq!(
+        v.get_setting(key()).unwrap().as_deref(),
+        Some("of-another-login")
+    );
+}
+
+/// A password written while its login disappeared is listed for removal again, also
+/// when the first clean-up is already through. A live login's is not.
+#[test]
+fn a_password_written_for_a_deleted_login_is_listed_again() {
+    let (v, id, _dir) = setup();
+    let key = || crate::vault::accounts::PORTAL_STORES_REMOVED.to_string();
+    let profile = v.advanzia_profile(id).unwrap().profile_id;
+    assert!(!v.advanzia_password_written(profile.clone()).unwrap());
+    assert_eq!(v.get_setting(key()).unwrap(), None);
+
+    v.delete_bank_connection(id).unwrap();
+    v.forget_portal_store_removals(vec![profile.clone()])
+        .unwrap();
+    assert!(v.advanzia_password_written(profile.clone()).unwrap());
+    assert_eq!(
+        v.get_setting(key()).unwrap().as_deref(),
+        Some(profile.as_str())
+    );
+}
+
 fn matching_card_body(entries: &[(&str, &str, &str)]) -> String {
     let transactions: Vec<_> = entries
         .iter()

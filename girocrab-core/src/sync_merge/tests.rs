@@ -7936,6 +7936,25 @@ fn deleting_a_login_hands_its_portal_store_to_the_app() {
     );
 }
 
+/// What the app still has to remove belongs to this device: a restore neither drops the
+/// list nor brings in the one of the backup.
+#[test]
+fn a_restore_keeps_the_stores_this_device_still_has_to_remove() {
+    let dir = temp_dir("portalrestore");
+    let key = || "web.portal_store.removed".to_string();
+    let v = open(&dir, "a.db");
+    v.set_setting(key(), "store-of-the-backup".into()).unwrap();
+    let backup = dir.join("a.bak").to_string_lossy().to_string();
+    v.write_backup(backup.clone(), "password-123".into())
+        .unwrap();
+    v.set_setting(key(), "store-of-this-device".into()).unwrap();
+    v.restore_backup(backup, "password-123".into()).unwrap();
+    assert_eq!(
+        v.get_setting(key()).unwrap().as_deref(),
+        Some("store-of-this-device")
+    );
+}
+
 /// Queueing and forgetting app-removed stores are single core calls on the same
 /// list the purge writes, so neither path overwrites an entry of the other.
 #[test]

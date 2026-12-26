@@ -95,6 +95,8 @@ impl Vault {
         crate::merchants::custom::merge_attached(&tx)?;
         // one device's category or loan link next to the other's split (#1662)
         crate::planning::enforce_split_rules(&tx)?;
+        // a login the merge brought back keeps its browser data and password
+        Self::keep_stores_in_use(&tx)?;
         let refund_changes: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM main.refund_links WHERE changed_ms > 0",

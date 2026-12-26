@@ -103,10 +103,7 @@ pub(crate) fn merge_connections(conn: &Connection) -> CoreResult<HashMap<i64, i6
                 )?;
             }
             if life.1.is_some() {
-                conn.execute(
-                    "UPDATE bank_connections SET state_json = '{}' WHERE id = ?1 AND state_json <> '{}'",
-                    [id],
-                )?;
+                super::drop_connection_state(conn, id)?;
                 crate::vault::Vault::purge_connection_secrets(conn, id)?;
             } else if merged_login != local_login {
                 crate::vault::connections::clear_session_inner(conn, id)?;

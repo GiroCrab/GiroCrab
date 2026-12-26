@@ -73,6 +73,10 @@ final class AdvanziaConnectionSettingsState {
                 if !store || oldID != profileID { try AdvanziaLocalSecrets.delete(oldID, using: keychain) }
                 if !store, oldID != profileID { try AdvanziaLocalSecrets.delete(profileID, using: keychain) }
             }.value
+            if store, !(await model.keepsAdvanziaPassword(profile: profileID, pin: pin, keychain: keychain)) {
+                await model.advanziaSettingsDidSave(pin: pin)
+                return nil
+            }
             password = ""
             hasSavedPassword = store
             await model.advanziaSettingsDidSave(pin: pin)

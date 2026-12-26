@@ -26,9 +26,11 @@ pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
 /// drops what an older backup still holds, so a backup file can
 /// never repoint a bank endpoint that later receives a PIN, nor bring back a local
 /// API key that was revoked or replaced after the backup was written.
+// Also the browser data of deleted logins the app still has to remove on this device.
 const DEVICE_SETTINGS_WHERE: &str = "key LIKE 'fints.url.%' OR key LIKE 'fints.tan_medium.%' \
      OR key LIKE 'fints.customer_id.%' \
-     OR key LIKE 'pin.%' OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope'";
+     OR key LIKE 'pin.%' OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope' \
+     OR key = 'web.portal_store.removed'";
 
 #[cfg(test)]
 #[test]
@@ -388,7 +390,7 @@ impl Vault {
         Self::migrate(&mut main)?;
         Self::restored_life_wins(&main)?;
         Self::repair(&main);
-        Ok(())
+        Self::keep_stores_in_use(&main)
     }
 
     /// A restore says "this state counts" (#1090): the backup's live bank
