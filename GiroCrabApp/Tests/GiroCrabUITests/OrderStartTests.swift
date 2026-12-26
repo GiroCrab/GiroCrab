@@ -223,6 +223,25 @@ final class OrderStartTests: XCTestCase {
         XCTAssertTrue(sessions.isEmpty)
     }
 
+    /// The same for a collection, whose due date passed in the open form: its files are not left there to be saved.
+    func testAPublishedBlockDoesNotKeepFilesForAPassedDueDate() async throws {
+        let json = Data(#"{"schema":1,"sequence":2,"rules":[{"distribution":["developer-id"],"minimumVersion":"0.7.2"}]}"#.utf8)
+        fetcher.result = .success((json, try key.signature(for: json)))
+        let due = try await prepareCollection()
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await releaseDownload()
+        XCTAssertNotNil(model.mandateError)
+        XCTAssertFalse(model.collectionFiles.isEmpty, "control: the day has not passed")
+
+        model.collectionDue = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: Date()))
+        model.submitCollection(dueDate: model.collectionDue, b2bConfirmed: true, pin: "")
+        try await waitUntil("the form without the files") { model.collectionFiles.isEmpty }
+        XCTAssertNotNil(model.mandateError)
+        XCTAssertNil(model.debitRun)
+        XCTAssertEqual(DateText.iso(model.collectionDue), DateText.iso(Date()))
+        XCTAssertTrue(sessions.isEmpty)
+    }
+
     /// The form's own checks refuse the click (here: no amount): an error, and the button works again.
     func testAStartTheFormRefusesIsNotBusyAnyMore() async throws {
         model.transferDraft.amountText = ""
@@ -375,7 +394,7 @@ final class OrderStartTests: XCTestCase {
 
             try await waitUntil("the form (\(end))") { model.showCollectionSheet }
             XCTAssertNotNil(model.mandateError, end)
-            let left = end == "unclear" ? [] : Array(files.dropFirst())
+            let left = ["unclear", "not started"].contains(end) ? [] : Array(files.dropFirst())
             XCTAssertEqual(model.collectionFiles.map(\.fileName), left.map(\.fileName), end)
             let ticked = Set(model.collectionLines.filter(\.included).map(\.mandate.id))
             XCTAssertEqual(ticked, Set(files.dropFirst(end == "unclear" ? 2 : 1).flatMap(\.mandateIds)), end)

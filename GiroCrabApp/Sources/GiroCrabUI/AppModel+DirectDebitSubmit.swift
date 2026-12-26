@@ -30,11 +30,7 @@ extension AppModel {
                            batchBooking: true, b2bConfirmed: b2bConfirmed, pin: pin)
         startOrder { [self] in
             mandateError = nil
-            if let gate = bankingGate(forAccount: acc) {
-                mandateError = gate.message
-                debitRun = nil
-                return
-            }
+            if let gate = bankingGate(forAccount: acc) { return failDebitRun(message: gate.message) }
             debitRun = run
             startNextDebitGroup()
         }
@@ -67,7 +63,9 @@ extension AppModel {
             activeTransfer = session
             sendOrder(session, connection: connection)
         } catch {
-            failDebitRun(error)  // a later file: the form was closed, it comes back with what is left
+            // Refused by the core (a mandate changed meanwhile): the files must not be saved or marked either.
+            collectionFiles = []
+            failDebitRun(error)
         }
     }
 
