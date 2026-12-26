@@ -724,6 +724,9 @@ enum BugReport {
             String(localized: "<!-- Beschreibe kurz das Problem: Was hast du getan, was hast du erwartet, was ist stattdessen passiert? Bitte keine echten IBANs, Namen oder Buchungsdaten. -->"),
             "",
         ]
+        // Optional public routing field, entered in the GitHub preview. Never infer a bank
+        // from the diagnostic inventory of all connections.
+        parts += ["### Bank / Konnektor", "", "<!-- Optional: exact bank name | adapter ID, or public route ID. Lookup / Verzeichnis: https://github.com/GiroCrab/GiroCrab/blob/main/docs/bank-community.md#route-lookup. No account data. / Keine Kontodaten. -->", ""]
         if withScreenshot {
             parts += ["### " + String(localized: "Screenshot"), "", pasteHint, ""]
         }

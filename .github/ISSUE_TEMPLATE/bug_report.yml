@@ -63,7 +63,7 @@ body:
     id: bank
     attributes:
       label: Bank / Konnektor
-      description: "Name der Bank oder des Konnektors (falls relevant), z. B. DKB über FinTS"
+      description: "Optional: exakter Bankname und Adapter-ID oder öffentliche Route ID (z. B. fints:12030000). [Vollständiges Verzeichnis](https://github.com/GiroCrab/GiroCrab/blob/main/docs/bank-community.md#route-lookup). Keine Kontodaten."
   - type: textarea
     id: what-happened
     attributes:

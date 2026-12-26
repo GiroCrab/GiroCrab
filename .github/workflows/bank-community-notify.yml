@@ -1,0 +1,63 @@
+name: Bank Community Notifications
+on:
+  schedule:
+    - cron: '37 7 * * 1'
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Operation
+        type: choice
+        options: [test, remind, confirmations]
+        default: test
+      issue_number:
+        description: Bug issue number (test only)
+        type: number
+      release_tag:
+        description: Published GiroCrab release tag (test only)
+        type: string
+      apply:
+        description: Send notifications (false = dry-run)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+# Serializes retries, manual requests and reminders; do not cancel pending runs.
+concurrency:
+  group: bank-community-notifications
+  queue: max
+
+jobs:
+  notify:
+    if: >-
+      github.repository == 'GiroCrab/GiroCrab' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'workflow_dispatch' || vars.BANK_COMMUNITY_NOTIFY_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BANK_COMMUNITY_NOTIFY_ENABLED: ${{ vars.BANK_COMMUNITY_NOTIFY_ENABLED }}
+      BANK_COMMUNITY_ACTIVITY_ISSUE: ${{ vars.BANK_COMMUNITY_ACTIVITY_ISSUE }}
+      OPERATION: ${{ inputs.operation || 'remind' }}
+      ISSUE_NUMBER: ${{ inputs.issue_number }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      APPLY: ${{ inputs.apply || github.event_name == 'schedule' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Notify or inspect confirmations
+        run: |
+          set -euo pipefail
+          args=("$OPERATION")
+          if [[ "$OPERATION" == test ]]; then
+            args+=(--issue-number "$ISSUE_NUMBER" --release-tag "$RELEASE_TAG")
+          fi
+          if [[ "$APPLY" == true ]]; then
+            args+=(--apply)
+          fi
+          python3 scripts/bank_notify.py "${args[@]}" >> "$GITHUB_STEP_SUMMARY"

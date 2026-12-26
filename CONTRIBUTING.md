@@ -8,6 +8,10 @@ bank exports (MT940/CAMT/CSV) or real people's names. Use invented data (e.g. th
 
 > **Feature freeze (v0.9):** GiroCrab is currently in a feature freeze. Please focus pull requests on **bugfixes, stabilization, and tests** rather than new features. Feature ideas can still be discussed in issues for a later release.
 
+## Bank Community / Bankpatenschaften
+
+Help with [bank connector maintenance and testing](docs/bank-community.md). Participation is voluntary; testers do not need programming experience. See [coverage and route IDs](docs/bank-coverage.md). No credentials or real banking data in public issues.
+
 ## Setup
 
 ```bash

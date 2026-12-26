@@ -1,0 +1,189 @@
+"""Pure tests; no GitHub credentials, HTTP calls or real bank/customer data."""
+import copy
+import datetime as dt
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bank_community as bc
+import issue_community as ic
+
+
+class BankCommunity(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.routes, cls.base = bc.load()
+        cls.as_of = bc.date(cls.base['coverage_as_of'])
+
+    def data(self):
+        data = copy.deepcopy(self.base)
+        data['participants'] = {}
+        return data
+
+    def test_catalogue_shared_adapter_and_multi_route(self):
+        self.assertEqual(self.routes['fints:12030000']['adapter'], 'fints')
+        self.assertEqual(self.routes['matrix:ING']['adapter'], 'fints')
+        self.assertEqual(self.routes['matrix:ING Business']['adapter'], 'enablebanking')
+        self.assertNotEqual(self.routes['matrix:ING (Post-Box, inoffiziell)']['adapter'], 'fints')
+        self.assertEqual(self.routes['traderepublic']['bank'], 'Trade Republic')
+        self.assertGreater(len(self.routes), 2400)
+
+    def test_empty_registry_has_no_personal_data(self):
+        export = bc.coverage(self.routes, self.data())
+        self.assertGreater(len(export['connections']), 50)
+        self.assertLess(len(export['connections']), 100)
+        self.assertNotIn('participants', export)
+        self.assertNotIn('platforms', json.dumps(export))
+
+    def test_coverage_counts_unique_roles_and_shared_maintainer(self):
+        data = self.data()
+        data['participants'] = {'example-dev': {'status': 'active', 'assignments': [
+            {'role': 'maintainer', 'adapter': 'fints', 'last_confirmed': self.as_of.isoformat()},
+            {'role': 'tester', 'connection': 'fints:12030000', 'platforms': ['macos', 'ios'], 'last_confirmed': self.as_of.isoformat()}]}}
+        rows = {r['id']: r for r in bc.coverage(self.routes, data)['connections']}
+        self.assertEqual(rows['fints:12030000']['active_testers'], 1)
+        self.assertEqual(rows['matrix:ING']['active_maintainers'], 1)
+        self.assertEqual(rows['matrix:ING']['active_testers'], 0)
+        self.assertNotIn('example-dev', json.dumps(rows))
+        self.assertIsNone(rows['fints']['active_testers'])
+
+    def test_activity_boundaries(self):
+        for age, expected in [(0, 'active'), (90, 'active'), (91, 'unconfirmed'), (180, 'unconfirmed'), (181, 'inactive')]:
+            assignment = {'last_confirmed': (self.as_of - dt.timedelta(days=age)).isoformat()}
+            self.assertEqual(bc.participation_status({'status': 'active'}, assignment, self.as_of), expected)
+            self.assertEqual(bc.participation_status({'status': 'paused'}, assignment, self.as_of), 'paused')
+
+    def test_route_requires_explicit_field_without_logs(self):
+        self.assertEqual(bc.explicit_route('### Bank / Konnektor\n\nfints:12030000', self.routes)['id'], 'fints:12030000')
+        self.assertEqual(bc.explicit_route('### Bank / Connector\n\nTrade Republic | traderepublic', self.routes)['id'], 'traderepublic')
+        for body in ['Trade Republic', '### Bank / Konnektor\n\n_No response_', '```\n### Bank / Konnektor\n\nfints:12030000\n```',
+                     '### Bank / Konnektor\n\nunknown', '### Bank / Konnektor\n\nfints:12030000\n### Bank / Konnektor\n\nmatrix:ING',
+                     '### Bank / Konnektor\n\n<!-- optional -->\n\n### Diagnose\nTrade Republic']:
+            self.assertIsNone(bc.explicit_route(body, self.routes), body)
+
+    def test_hidden_route_and_visible_route_after_comment(self):
+        for body in [
+            '<!--\n### Bank / Konnektor\nfints:12030000\n-->',
+            '<!-- unclosed\n### Bank / Konnektor\nfints:12030000',
+            '### Bank / Konnektor\n<!--\nfints:12030000\n-->',
+            '<!--\n```\n-->\n### Diagnose\nfints:12030000',
+        ]:
+            self.assertIsNone(bc.explicit_route(body, self.routes), body)
+        for body in [
+            '<!--\n### Bank / Konnektor\nmatrix:ING\n-->\n### Bank / Konnektor\nfints:12030000',
+            '### Bank / Konnektor\n<!--\nignored\n-->\nfints:12030000',
+            '```text\n<!-- unclosed literal\n```\n### Bank / Konnektor\nfints:12030000',
+        ]:
+            self.assertEqual(bc.explicit_route(body, self.routes)['id'], 'fints:12030000', body)
+
+    def test_directory_route_lookup(self):
+        self.assertEqual(bc.explicit_route('### Bank / Konnektor\nfints:12030000', self.routes)['id'], 'fints:12030000')
+        self.assertEqual(bc.explicit_route('### Bank / Konnektor\nDKB (Deutsche Kreditbank) | fints', self.routes)['id'], 'fints:12030000')
+        route = next(r for r in self.routes.values() if r['id'].startswith('enablebanking:'))
+        self.assertEqual(bc.explicit_route('### Bank / Konnektor\n' + route['id'], self.routes), route)
+
+    def test_outreach_history_uses_comment_creation_not_issue_creation(self):
+        now = dt.datetime(2026, 12, 26, 12, tzinfo=dt.timezone.utc)
+        old_issue = {'number': 4, 'created_at': '2025-01-01T00:00:00Z'}
+        def comment(date, login=ic.BOT):
+            return {'user': {'login': login}, 'body': ic.INVITE, 'created_at': date}
+        for comments, expected in [
+            ([comment('2026-12-25T00:00:00Z')], True),
+            ([comment('2026-11-26T12:00:00Z')], True),
+            ([comment('2026-11-26T11:59:59Z')], False),
+            ([comment('2026-12-25T00:00:00Z', 'example-user')], False),
+        ]:
+            with mock.patch.object(ic, 'pages', side_effect=[[old_issue], comments, []]) as pages:
+                self.assertEqual(ic.outreach_history('owner/repo', 'example-user', 5, now), (expected, False))
+                query = pages.call_args_list[0].args[0]
+                self.assertIn('since=2026-11-26T12%3A00%3A00Z', query)
+                self.assertIn('creator=example-user', query)
+
+    def test_open_applications_exclude_pull_requests(self):
+        now = dt.datetime(2026, 12, 26, tzinfo=dt.timezone.utc)
+        application = {'number': 6, 'title': '[Bank Community] Example'}
+        with mock.patch.object(ic, 'pages', side_effect=[[], [application]]):
+            self.assertEqual(ic.outreach_history('owner/repo', 'example-user', 5, now), (False, True))
+        with mock.patch.object(ic, 'pages', side_effect=[[], [{**application, 'pull_request': { 'url': 'example'}}]]):
+            self.assertEqual(ic.outreach_history('owner/repo', 'example-user', 5, now), (False, False))
+
+    def test_routing_retry_after_welcome_does_not_duplicate_comment(self):
+        issue = {'number': 5, 'title': '[BUG] Example', 'body': '### Bank / Konnektor\nfints:12030000',
+                 'user': {'login': 'example-user', 'type': 'User'}, 'author_association': 'CONTRIBUTOR'}
+        welcome = {'user': {'login': ic.BOT}, 'body': ic.MARKER}
+        with tempfile.TemporaryDirectory() as directory:
+            event = Path(directory) / 'event.json'
+            event.write_text(json.dumps({'issue': issue}))
+            env = {'GITHUB_EVENT_PATH': str(event), 'GH_REPO': 'owner/repo', 'BANK_COMMUNITY_ENABLED': 'true'}
+            with mock.patch.dict(ic.os.environ, env), mock.patch.object(ic.bc, 'load', return_value=(self.routes, self.data())):
+                with mock.patch.object(ic, 'pages', return_value=[]), mock.patch.object(ic, 'outreach_history', return_value=(False, False)), mock.patch.object(ic, 'gh', side_effect=[subprocess.CalledProcessError(1, 'gh'), '']) as gh:
+                    with self.assertRaises(SystemExit):
+                        ic.main()
+                    self.assertEqual(gh.call_args_list[0].args, ('issue', 'edit', '5', '--add-label', 'bank-related'))
+                    self.assertEqual(gh.call_args_list[1].args[:4], ('issue', 'comment', '5', '--body'))
+                with mock.patch.object(ic, 'pages', return_value=[welcome]), mock.patch.object(ic, 'gh', return_value='') as gh, mock.patch.object(ic, 'outreach_history') as history:
+                    ic.main()
+                    gh.assert_called_once_with('issue', 'edit', '5', '--add-label', 'bank-related')
+                    history.assert_not_called()
+
+    def test_author_queue_preserves_pending_runs(self):
+        workflow = (bc.ROOT / '.github/workflows/issue-ai-invite.yml').read_text()
+        self.assertIn('group: issue-welcome-${{ github.event.issue.user.id }}', workflow)
+        self.assertIn('queue: max', workflow)
+
+    def test_invites_only_nonparticipants_when_needed(self):
+        data = self.data()
+        route = self.routes['traderepublic']
+        self.assertIn(ic.INVITE, bc.invitation(data, route, 'example-new', self.as_of))
+        self.assertEqual('', bc.invitation(data, route, 'example-new', self.as_of, recent=True))
+        self.assertEqual('', bc.invitation(data, route, 'example-new', self.as_of, pending=True))
+        self.assertEqual('', bc.invitation(data, None, 'example-new', self.as_of))
+        for status in ('active', 'paused'):
+            data['participants'] = {'Example-New': {'status': status, 'assignments': []}}
+            self.assertEqual('', bc.invitation(data, route, 'example-new', self.as_of))
+
+    def test_site_export_escapes_bank_names_and_no_names(self):
+        export = bc.coverage(self.routes, self.data())
+        export['connections'][0]['bank'] = '<script>alert(1)</script>'
+        page = '<!-- sync:bank-community:start -->old<!-- sync:bank-community:end -->'
+        result = bc.render_site(export, page)
+        self.assertIn('&lt;script&gt;', result)
+        self.assertNotIn('<script>', result)
+        self.assertEqual(result, bc.render_site(export, result))
+
+    def test_welcome_preserves_ai_policy_and_deduplicates(self):
+        self.assertTrue(ic.eligible_ai({'author_association': 'NONE'}, 'example-user', True, True))
+        self.assertFalse(ic.eligible_ai({'author_association': 'CONTRIBUTOR'}, 'example-user', True, True))
+        self.assertFalse(ic.eligible_ai({'author_association': 'NONE'}, 'example-user', False, True))
+        self.assertTrue(ic.previous_ai_invite([{'user': {'login': ic.BOT}, 'body': ic.MARKER}]))
+        self.assertFalse(ic.previous_ai_invite([{'user': {'login': 'example-user'}, 'body': ic.MARKER}]))
+        body = ic.comment_payload({}, ic.render_ai('example-user', 42), '\n\nBank invite')
+        self.assertIn('Interaktive Mitbau-Anleitung', body)
+        self.assertIn('Bank invite', body)
+        self.assertEqual(body.count(ic.MARKER), 1)
+        self.assertEqual('', ic.comment_payload({}, '', ''))
+
+    def test_gh_paginated_comments_are_parsed_as_data(self):
+        with mock.patch.object(ic, 'gh', return_value='[{"id": 1}]\n[{"id": 2}]\n'):
+            self.assertEqual(ic.pages('unused'), [{'id': 1}, {'id': 2}])
+
+    def test_invite_missing_coverage_only(self):
+        data = self.data()
+        for i in range(3):
+            data['participants'][f'example-{i}'] = {'status': 'active', 'assignments': [
+                {'role': 'maintainer', 'adapter': 'traderepublic', 'last_confirmed': self.as_of.isoformat()},
+                {'role': 'tester', 'connection': 'traderepublic', 'platforms': ['macos'], 'last_confirmed': self.as_of.isoformat()}]}
+        self.assertEqual(bc.invitation(data, self.routes['traderepublic'], 'new-user', self.as_of), '')
+
+    def test_strict_json_rejects_duplicate_keys(self):
+        with self.assertRaises(ValueError):
+            json.loads('{"a":1,"a":2}', object_pairs_hook=bc.strict_object)
+
+
+if __name__ == '__main__':
+    unittest.main()

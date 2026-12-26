@@ -1,0 +1,48 @@
+name: Bankpatenschaft / Bank Community
+description: Freiwillig einen Adapter pflegen oder Bankfunktionen testen / Volunteer to maintain or test a bank connection
+title: "[Bank Community] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Dieses Issue ist öffentlich, ebenso die Git-Historie. Deine Anmeldung wird überprüft; sie ist keine automatische Ernennung.
+        This issue is public, as is Git history. A maintainer reviews sign-ups. Never post credentials or account data.
+  - type: input
+    id: bank
+    attributes:
+      label: Bank / Konnektor
+      description: "Exakter Bankname und Adapter-ID oder öffentliche Route ID (z. B. fints:12030000). [Verzeichnis / Full lookup](https://github.com/GiroCrab/GiroCrab/blob/main/docs/bank-community.md#route-lookup). Keine Kontodaten."
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Rolle / Role
+      options:
+        - Bank Tester
+        - Bank Maintainer
+        - Beide / Both
+    validations:
+      required: true
+  - type: checkboxes
+    id: platforms
+    attributes:
+      label: Plattformen / Platforms
+      options:
+        - label: macOS
+        - label: iOS / iPadOS
+        - label: Linux
+        - label: Windows
+        - label: Android
+  - type: checkboxes
+    id: consent
+    attributes:
+      label: Freiwillige Teilnahme / Voluntary participation
+      options:
+        - label: Ich stimme der öffentlichen Nennung meines GitHub-Namens mit der Patenschaft sowie gezielten Testanfragen und gelegentlichen Aktivitätsbestätigungen auf GitHub zu. / I agree to public listing of my GitHub login with this role, targeted test requests and occasional activity confirmations on GitHub.
+          required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Hinweise / Notes (optional)
+      description: "Keine privaten oder finanziellen Angaben. / No private or financial data."
