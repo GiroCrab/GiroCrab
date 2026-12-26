@@ -284,6 +284,181 @@ fn key(connection_id: i64) -> String {
     format!("sync.history.{connection_id}")
 }
 
+/// A Visa portal session must not acknowledge a later, identical request.
+/// Keep the range value compatible with existing vaults and other sync routes.
+fn instance_key(connection_id: i64) -> String {
+    format!("sync.history.instance.{connection_id}")
+}
+
+pub(crate) fn pending_instance(db: &Connection, connection_id: i64) -> CoreResult<Option<String>> {
+    Vault::setting_inner(db, &instance_key(connection_id))
+}
+
+/// Absolute lower bound of a partially stored Visa history, with an import
+/// instance to prevent a concurrent sheet from acknowledging newer work.
+fn visa_retry_key(connection_id: i64) -> String {
+    format!("sync.history.visa_retry.{connection_id}")
+}
+
+pub(crate) fn visa_retry_snapshot(
+    db: &Connection,
+    connection_id: i64,
+) -> CoreResult<Option<String>> {
+    Vault::setting_inner(db, &visa_retry_key(connection_id))
+}
+
+// A legacy login without a proven listing has no date boundary yet. Its
+// retry is distinct from an explicitly requested maximum.
+fn visa_cutoff(since: &str) -> &str {
+    if since == "max" || (since.len() == 10 && crate::dates::parse_iso(since).is_some()) {
+        since
+    } else {
+        "unverified"
+    }
+}
+
+pub(crate) fn visa_retry_bound(value: &str) -> &str {
+    visa_cutoff(value.split_once('|').map_or("", |(cutoff, _)| cutoff))
+}
+
+// Only an acknowledged portal listing may advance this checkpoint. The
+// account's creation stamp prevents a replacement from inheriting it.
+fn visa_verified_key(connection_id: i64) -> String {
+    format!("sync.history.visa_verified.{connection_id}")
+}
+
+pub(crate) fn visa_verified_on(
+    db: &Connection,
+    connection_id: i64,
+    account: (i64, i64),
+) -> CoreResult<Option<jiff::civil::Date>> {
+    let prefix = format!("{}|{}|", account.0, account.1);
+    Ok(Vault::setting_inner(db, &visa_verified_key(connection_id))?
+        .as_deref()
+        .and_then(|value| value.strip_prefix(&prefix))
+        .and_then(crate::dates::parse_iso)
+        .filter(|date| *date <= crate::dates::today()))
+}
+
+pub(crate) fn record_visa_verified(
+    db: &Connection,
+    connection_id: i64,
+    account: (i64, i64),
+    started_on: &str,
+) -> CoreResult<()> {
+    let date = crate::dates::parse_iso(started_on)
+        .filter(|date| *date <= crate::dates::today())
+        .ok_or_else(|| CoreError::InvalidInput {
+            message: "Invalid Visa listing date".into(),
+        })?;
+    let date = crate::dates::iso(date);
+    let value = format!("{}|{}|{date}", account.0, account.1);
+    Vault::set_setting_inner(db, &visa_verified_key(connection_id), &value)
+}
+
+fn visa_choice_matches(
+    db: &Connection,
+    connection_id: i64,
+    instance: Option<&str>,
+) -> CoreResult<bool> {
+    let connector: Option<String> = db
+        .query_row(
+            "SELECT connector FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+            [connection_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if connector.as_deref().and_then(ConnectorKind::from_str) != Some(ConnectorKind::AmazonVisa) {
+        return Ok(false);
+    }
+    Ok(pending_instance(db, connection_id)?.as_deref() == instance)
+}
+
+fn visa_request_matches(
+    db: &Connection,
+    connection_id: i64,
+    request: Option<&str>,
+    instance: Option<&str>,
+) -> CoreResult<bool> {
+    let choice_matches = visa_choice_matches(db, connection_id, instance)?;
+    Ok(choice_matches && pending(db, connection_id)?.as_deref() == request)
+}
+
+/// Remember the earlier of the requested and outstanding bounds before
+/// importing anything. Only a capture covering that bound may retire it.
+/// A newer, different sheet's partial import must not be retired by an
+/// older snapshot, even when both use the same cutoff.
+pub(crate) fn remember_visa_cutoff(
+    db: &Connection,
+    connection_id: i64,
+    since: Option<&str>,
+    starting_marker: Option<&str>,
+    session: &str,
+    choice: (Option<&str>, Option<&str>),
+) -> CoreResult<Option<String>> {
+    let current = pending(db, connection_id)?;
+    let compatible = current.is_none() || current.as_deref() == choice.0;
+    if !compatible || !visa_choice_matches(db, connection_id, choice.1)? {
+        // A newly saved range (including cancellation) supersedes this sheet.
+        return Ok(None);
+    }
+    let Some(bound) = since else {
+        return Ok(None);
+    };
+    let requested = visa_cutoff(bound);
+    let prior = visa_retry_snapshot(db, connection_id)?;
+    let own = prior.is_none()
+        || prior.as_deref() == starting_marker
+        || prior
+            .as_deref()
+            .and_then(|value| value.split_once('|'))
+            .is_some_and(|(_, owner)| owner == session);
+    let cutoff = match prior.as_deref().map(visa_retry_bound) {
+        Some("max") => "max",
+        Some(_) if requested == "max" => "max",
+        Some("unverified") => "unverified",
+        Some(_) if requested == "unverified" => "unverified",
+        Some(prior) => prior.min(requested),
+        None => requested,
+    };
+    let owner = if own {
+        session.to_owned()
+    } else {
+        uuid::Uuid::new_v4().to_string()
+    };
+    let receipt = format!("{cutoff}|{owner}");
+    Vault::set_setting_inner(db, &visa_retry_key(connection_id), &receipt)?;
+    Ok((own && cutoff == requested).then_some(receipt))
+}
+
+pub(crate) fn finish_visa_cutoff(
+    db: &Connection,
+    connection_id: i64,
+    receipt: &str,
+    request: Option<&str>,
+    instance: Option<&str>,
+) -> CoreResult<bool> {
+    if visa_retry_snapshot(db, connection_id)?.as_deref() != Some(receipt)
+        || !visa_choice_matches(db, connection_id, instance)?
+    {
+        return Ok(false);
+    }
+    if let Some(current) = pending(db, connection_id)? {
+        return if Some(current.as_str()) == request {
+            finish_visa(db, connection_id, &current, instance)
+        } else {
+            Ok(false)
+        };
+    }
+    // The same choice may already have completed while this sheet was open.
+    // Its generation still agrees; no later selection can be retired here.
+    db.execute(
+        "DELETE FROM settings WHERE key = ?1 AND value = ?2",
+        params![visa_retry_key(connection_id), receipt],
+    )?;
+    Ok(true)
+}
+
 /// The days the first fetch of an account without bookings reaches back
 /// (`sync.days_back`); `user_full_sync`: a full sync the user started.
 pub(crate) fn first_fetch_days(
@@ -311,6 +486,24 @@ pub(crate) fn request_default(db: &Connection, connection_id: i64) -> CoreResult
     request_first_fetch(db, connection_id, None)
 }
 
+/// A deliberate next-fetch selection supersedes its earlier retry obligation.
+/// An empty range is the explicit choice to continue from the newest booking.
+/// Keep the generation even in that case, to reject a stale sheet's writes.
+fn replace_visa_request(db: &Connection, connection_id: i64, range: &str) -> CoreResult<()> {
+    db.execute(
+        "INSERT INTO settings(key, value, is_secret) VALUES (?1, ?2, 0), (?3, ?4, 0), (?5, '', 0)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, is_secret = excluded.is_secret",
+        params![
+            key(connection_id),
+            range,
+            instance_key(connection_id),
+            uuid::Uuid::new_v4().to_string(),
+            visa_retry_key(connection_id)
+        ],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn request_first_fetch(
     db: &Connection,
     connection_id: i64,
@@ -320,7 +513,18 @@ pub(crate) fn request_first_fetch(
         Some(range) => range,
         None => HistoryRange::parse(&Vault::setting_inner(db, DAYS_BACK_KEY)?.unwrap_or_default()),
     };
-    Vault::set_setting_inner(db, &key(connection_id), &range.setting_value())
+    let connector: Option<String> = db
+        .query_row(
+            "SELECT connector FROM bank_connections WHERE id = ?1",
+            [connection_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if connector.as_deref().and_then(ConnectorKind::from_str) == Some(ConnectorKind::AmazonVisa) {
+        replace_visa_request(db, connection_id, &range.setting_value())
+    } else {
+        Vault::set_setting_inner(db, &key(connection_id), &range.setting_value())
+    }
 }
 
 /// The full fetch with `value` by a sync of `kind` is stored: later syncs go on
@@ -350,6 +554,27 @@ pub(crate) fn finish(
     Ok(())
 }
 
+/// The Visa portal holds a snapshot of both the range and its instance.
+/// Legacy requests have no instance until the next save; any new save replaces it.
+pub(crate) fn finish_visa(
+    db: &Connection,
+    connection_id: i64,
+    value: &str,
+    instance: Option<&str>,
+) -> CoreResult<bool> {
+    if !visa_request_matches(db, connection_id, Some(value), instance)? {
+        return Ok(false);
+    }
+    // Keep the selection generation after completion as well. A sheet that
+    // started before a completed fetch can still pin its own partial cutoff,
+    // but it cannot revive a deliberately replaced or cancelled choice.
+    db.execute(
+        "DELETE FROM settings WHERE key IN (?1, ?2)",
+        params![key(connection_id), visa_retry_key(connection_id)],
+    )?;
+    Ok(true)
+}
+
 /// The connector state a full fetch starts from: a connector that remembers
 /// an account's whole history as fetched (Enable Banking: `history_done`, the
 /// first sync asks for the longest history the consent allows) asks again.
@@ -374,7 +599,15 @@ pub(crate) fn state_for_full_fetch(state: SecretJson) -> CoreResult<SecretJson> 
 
 /// Forgets the pending full fetch of a deleted login.
 pub(crate) fn clear(db: &Connection, connection_id: i64) -> CoreResult<()> {
-    db.execute("DELETE FROM settings WHERE key = ?1", [key(connection_id)])?;
+    db.execute(
+        "DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4)",
+        params![
+            key(connection_id),
+            instance_key(connection_id),
+            visa_retry_key(connection_id),
+            visa_verified_key(connection_id)
+        ],
+    )?;
     Ok(())
 }
 
@@ -402,14 +635,24 @@ impl Vault {
                 what: trf("Bankverbindung {0}", &[&connection_id]),
             });
         }
-        Vault::set_setting_inner(&db, &key(connection_id), &range.setting_value())
+        request_first_fetch(&db, connection_id, Some(range))
     }
 
     /// No full fetch for this login: its next sync goes on from each
     /// account's newest booking.
     pub fn cancel_full_history(&self, connection_id: i64) -> Result<(), CoreError> {
         let db = self.db()?;
-        clear(&db, connection_id)
+        let connector: Option<String> = db
+            .query_row(
+                "SELECT connector FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+                [connection_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match connector.as_deref().and_then(ConnectorKind::from_str) {
+            Some(ConnectorKind::AmazonVisa) => replace_visa_request(&db, connection_id, ""),
+            _ => clear(&db, connection_id),
+        }
     }
 
     /// The period the next full sync of this login reaches back, while that

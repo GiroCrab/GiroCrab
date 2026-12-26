@@ -11,6 +11,8 @@ enum SidebarItem: Hashable {
     /// User-defined group ("Nach Gruppe"); empty uuid = "Ohne Gruppe".
     case userGroup(String)
     case account(Int64)
+    /// Two or more accounts picked together with ⌘/⇧ click (macOS, #3884); ids sorted.
+    case accounts([Int64])
     case category(Int64)
     case uncategorized
     /// "Belege & Postbox"
@@ -26,6 +28,26 @@ enum SidebarItem: Hashable {
     /// "Vermögen": cash and assets (depots) minus liabilities
     case wealth
 
+    /// The sidebar rows this selection highlights.
+    var rows: [SidebarItem] {
+        if case .accounts(let ids) = self { return ids.map(SidebarItem.account) }
+        return [self]
+    }
+
+    var isAccount: Bool { if case .account = self { true } else { false } }
+
+    /// The selection after a click in a list that allows several rows: only accounts
+    /// combine, any other row replaces them. `nil` = nothing to change.
+    static func combining(_ rows: Set<SidebarItem>, previous: SidebarItem?) -> SidebarItem? {
+        if rows.count <= 1 { return rows.first }
+        let added = rows.subtracting(previous?.rows ?? [])
+        // a single click on another row replaces; a ⇧ range that crosses a header keeps its accounts
+        if added.count == 1, let other = added.first, !other.isAccount { return other }
+        let ids = rows.compactMap { if case .account(let id) = $0 { id } else { nil } }.sorted()
+        if ids.count > 1 { return .accounts(ids) }
+        return ids.first.map(SidebarItem.account) ?? added.first
+    }
+
     /// Whether this selection is an overall money context (#337): its KPI sums
     /// follow the effective total set (account switch, group, archiving). The
     /// booking list never narrows — a total context is not a proof context. A
@@ -33,7 +55,7 @@ enum SidebarItem: Hashable {
     var usesTotalsContext: Bool {
         switch self {
         case .allAccounts, .group, .bank, .userGroup: true
-        case .account, .category, .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth:
+        case .account, .accounts, .category, .uncategorized, .documents, .newBookings, .planned, .directDebits, .subscriptions, .wealth:
             false
         }
     }
@@ -711,11 +733,27 @@ struct TransferUnknownNotice: Identifiable {
 /// may still be approvable. The session stays alive so the status can be re-checked.
 struct UnconfirmedTransferCancel: Identifiable {
     let id = UUID()
-    let session: TransferSession
+    /// Nil after a lock: it keeps the vault file open, and unlocking would fail.
+    var session: TransferSession?
     var outcome: CancelOutcome
     var busy = false
+    /// EndToEnd ID of an unclear single or batch transfer, which the core stored as a booking „Status unklar“.
+    var reference: String?
 
-    var message: String {
+    /// Locked, or another vault (demo): what belongs to the vault goes, the text stays.
+    mutating func leaveVault() { session = nil; reference = nil }
+
+    var message: String { text(reference: reference) }
+
+    /// For the form of the next order, which any of the four kinds shows: no reference, no button to check again.
+    var formMessage: String {
+        var notice = self
+        notice.session = nil
+        return String(format: String(localized: "Dieser Auftrag wurde noch nicht gesendet. Lesen Sie zuerst, was mit dem vorigen, abgebrochenen Auftrag ist:\n\n%@\n\nUm diesen Auftrag zu senden, geben Sie ihn erneut frei."),
+                      notice.text(reference: nil))
+    }
+
+    func text(reference shown: String?) -> String {
         let head: String
         let reason: String
         switch outcome {
@@ -731,8 +769,12 @@ struct UnconfirmedTransferCancel: Identifiable {
             head = String(localized: "Die Überweisung konnte nicht storniert werden.")
             reason = r
         }
-        let advice = String(localized: "Sie kann möglicherweise noch in der bunq-App freigegeben werden. Prüfen Sie den Status erneut oder lehnen Sie sie dort ab.")
-        return "\(head)\n\n\(reason)\n\n\(advice)"
+        let advice = session != nil
+            ? String(localized: "Sie kann möglicherweise noch in der bunq-App freigegeben werden. Prüfen Sie den Status erneut oder lehnen Sie sie dort ab.")
+            : String(localized: "Prüfen Sie in der App oder im Online-Banking Ihrer Bank, was aus ihr geworden ist, bevor Sie sie erneut senden.")
+        let booking = reference.map { _ in String(localized: "In GiroCrab ist sie als „Status unklar“ vorgemerkt.") }
+        return [head, reason, advice, booking, shown.map { String(localized: "Referenz (EndToEnd-ID): \($0)") }]
+            .compactMap { $0 }.joined(separator: "\n\n")
     }
 }
 

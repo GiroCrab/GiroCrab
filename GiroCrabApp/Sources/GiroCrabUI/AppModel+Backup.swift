@@ -40,9 +40,11 @@ extension AppModel {
                 try await Self.offMain { () throws -> String? in
                     let scoped = url.startAccessingSecurityScopedResource()
                     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    try FileManager.default.copyItem(at: url, to: copy)
-                    try UsedCreditDisplay.withVaultReplacement(defaults: AppDefaults.store) {
-                        try v.restoreBackup(backupPath: copy.path, password: password)
+                    try AppLog.recordingRestoreFailure {
+                        try FileManager.default.copyItem(at: url, to: copy)
+                        try UsedCreditDisplay.withVaultReplacement(defaults: AppDefaults.store) {
+                            try v.restoreBackup(backupPath: copy.path, password: password)
+                        }
                     }
                     return AppLog.clearShared()
                 }

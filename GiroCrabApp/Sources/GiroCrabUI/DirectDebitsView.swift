@@ -69,7 +69,9 @@ struct DirectDebitsView: View {
             creditorLoaded = true
         }
         .capturableSheet(item: $model.mandateDraft) { MandateEditorSheet(initial: $0) }
-        .capturableSheet(isPresented: $model.showCollectionSheet) { CollectionSheet() }
+        .capturableSheet(isPresented: $model.showCollectionSheet) {
+            CollectionSheet().interactiveDismissDisabled(model.transferBusy)
+        }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.commaSeparatedText, .plainText, .text, .xml]) { result in
             if case .success(let url) = result { model.importMandateFile(url) }
         }
@@ -118,7 +120,7 @@ struct DirectDebitsView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, ViewLayout.controlInset)
     }
 
     private var emptyMandates: some View {
@@ -263,7 +265,7 @@ struct DirectDebitsView: View {
     private var collectButton: some View {
         Button("Einzug vorbereiten …", systemImage: "arrow.down.doc") { model.openCollection() }
             .buttonStyle(.borderedProminent)
-            .disabled(!model.mandates.contains(where: \.active) || model.creditorID.isEmpty)
+            .disabled(!model.mandates.contains(where: \.active) || model.creditorID.isEmpty || model.orderEnding)
             .help(model.creditorID.isEmpty ? "Zuerst die Gläubiger-ID eintragen." : "")
     }
 
@@ -280,7 +282,7 @@ struct DirectDebitsView: View {
                             .id(m.id)
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, ViewLayout.listInset)
                 .padding(.bottom, 18)
             }
             .focusable()
@@ -309,7 +311,7 @@ struct DirectDebitsView: View {
                 Text("Mandate").appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.text)
                 Spacer()
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, ViewLayout.listHeadingPadding)
             .padding(.vertical, 10)
             Rectangle().fill(Theme.border).frame(height: 1)
         }
@@ -368,7 +370,7 @@ private struct MandateRow: View {
                     row.icon("doc.text")
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(m.debtorName).appFont(.body, weight: .medium).lineLimit(1).sensitive()
+                    Text(m.debtorName).appFont(.body, weight: ViewLayout.rowTitleWeight).lineLimit(1).sensitive()
                     Text("\(m.reference) · \(m.scheme.title) · \(m.typeText)")
                         .appFont(.callout).foregroundStyle(RowText.secondary).lineLimit(1).sensitive()
                         .help(m.typeHelp)
@@ -384,14 +386,14 @@ private struct MandateRow: View {
                 VStack(alignment: .trailing, spacing: 2) {
                     if m.defaultAmountCents > 0 {
                         Text(Money.format(m.defaultAmountCents))
-                            .appFont(.body, weight: .medium, monospacedDigit: true).fixedSize().sensitive(.amounts)
+                            .appFont(.body, weight: ViewLayout.rowTitleWeight, monospacedDigit: true).fixedSize().sensitive(.amounts)
                     }
                     Text(m.lastCollected.map { String(localized: "zuletzt \(DateText.medium($0))") } ?? String(localized: "noch nie eingezogen"))
                         .appFont(.caption).foregroundStyle(RowText.secondary)
                 }
             }
             .frame(minHeight: 44, alignment: .top)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, ViewLayout.listRowPadding)
             .padding(.vertical, 5)
             .modifier(row)
             .contentShape(Rectangle())

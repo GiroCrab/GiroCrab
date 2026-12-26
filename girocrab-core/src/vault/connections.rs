@@ -353,6 +353,13 @@ pub(crate) fn fold_duplicate_connection(conn: &Connection, keep: i64, id: i64) -
         "DELETE FROM settings WHERE key = ?1 OR substr(key, 1, length(?1) + 1) = ?1 || '.'",
         [pin_key(id)],
     )?;
+    // the same for the customer ID
+    let customer = crate::connectors::fints::customer_id_key;
+    conn.execute(
+        "UPDATE settings SET key = ?1 WHERE key = ?2 AND NOT EXISTS (SELECT 1 FROM settings WHERE key = ?1)",
+        params![customer(keep), customer(id)],
+    )?;
+    conn.execute("DELETE FROM settings WHERE key = ?1", [customer(id)])?;
     // and its own Enable Banking application (#824)
     super::enable_banking_apps::merge_into(conn, keep, id)?;
     // and its own PayPal credentials (#1846)
@@ -3429,5 +3436,131 @@ mod tests {
             .query_row("SELECT count(*) FROM folded_bookings", [], |r| r.get(0))
             .unwrap();
         assert_eq!(left, 0);
+    }
+}
+
+#[cfg(test)]
+mod customer_id_tests {
+    use super::*;
+
+    fn add(vault: &Vault, login: &str) -> i64 {
+        vault
+            .add_fints_connection(
+                "33020000".into(),
+                "https://fints.example.com/fints".into(),
+                "akf".into(),
+                login.into(),
+                String::new(),
+            )
+            .unwrap()
+    }
+
+    fn open() -> (crate::test_support::TempDir, std::sync::Arc<Vault>) {
+        let dir = crate::test_support::TempDir::new("customer-id");
+        let path = dir.path().join("vault.db").to_string_lossy().into();
+        let vault = Vault::open(path, vec![7; 32]).unwrap();
+        (dir, vault)
+    }
+
+    fn key(id: i64) -> String {
+        format!("fints.customer_id.{id}")
+    }
+
+    #[test]
+    fn customer_id_is_removed_with_the_login() {
+        let (_dir, vault) = open();
+        let id = add(&vault, "anna");
+        vault.set_setting(key(id), "KUNDE42".into()).unwrap();
+        vault.delete_bank_connection(id).unwrap();
+        assert_eq!(vault.get_setting(key(id)).unwrap(), None);
+    }
+
+    #[test]
+    fn customer_id_follows_a_merged_login() {
+        let (_dir, vault) = open();
+        let older = add(&vault, "anna");
+        let newer = add(&vault, "berta");
+        vault.set_setting(key(newer), "KUNDE42".into()).unwrap();
+        vault
+            .update_bank_connection(newer, "akf".into(), "anna".into())
+            .unwrap();
+        assert_eq!(
+            vault.get_setting(key(older)).unwrap().as_deref(),
+            Some("KUNDE42")
+        );
+        assert_eq!(vault.get_setting(key(newer)).unwrap(), None);
+    }
+
+    #[test]
+    fn customer_id_is_masked_in_the_sync_log() {
+        let (_dir, vault) = open();
+        let id = add(&vault, "anna");
+        vault.set_setting(key(id), "KUNDE42".into()).unwrap();
+        vault
+            .log_sync(
+                Some(id),
+                crate::sync_log::SyncLogSource::Manual,
+                crate::sync_log::SyncLogOutcome::Error,
+                "Kunde KUNDE42 unbekannt".into(),
+                0,
+            )
+            .unwrap();
+        let log = vault.list_sync_log(Default::default()).unwrap();
+        assert!(!log[0].message.contains("KUNDE42"), "{}", log[0].message);
+    }
+
+    fn logged(vault: &Vault, id: i64, message: &str) -> String {
+        vault
+            .log_sync(
+                Some(id),
+                crate::sync_log::SyncLogSource::Manual,
+                crate::sync_log::SyncLogOutcome::Error,
+                message.into(),
+                0,
+            )
+            .unwrap();
+        vault.list_sync_log(Default::default()).unwrap()[0]
+            .message
+            .clone()
+    }
+
+    #[test]
+    fn customer_id_of_a_running_fetch_stays_masked_after_a_change() {
+        let (_dir, vault) = open();
+        let id = add(&vault, "anna");
+        vault.set_setting(key(id), "KUNDE42".into()).unwrap();
+        vault
+            .set_setting("fints.product_id".into(), "TEST".into())
+            .unwrap();
+        let _session = vault.clone().begin_sync(id, "12345".into(), false).unwrap();
+        vault.set_setting(key(id), "NEU77".into()).unwrap();
+        let message = logged(&vault, id, "Kunde KUNDE42 oder NEU77 unbekannt");
+        assert_eq!(message, "Kunde ••• oder ••• unbekannt");
+    }
+
+    #[test]
+    fn a_login_with_many_digits_is_masked_whole() {
+        let (_dir, vault) = open();
+        let id = add(&vault, "anna123456");
+        let message = logged(&vault, id, "Login anna123456 unbekannt");
+        assert_eq!(message, "Login ••• unbekannt");
+    }
+
+    #[test]
+    fn overlapping_login_and_customer_id_are_both_masked() {
+        let (_dir, vault) = open();
+        let id = add(&vault, "anna.berg");
+        vault.set_setting(key(id), "berg-kd".into()).unwrap();
+        let message = logged(&vault, id, "Zugang anna.berg-kd gesperrt");
+        assert_eq!(message, "Zugang ••• gesperrt");
+    }
+
+    #[test]
+    fn a_very_short_customer_id_is_masked_as_a_whole_word() {
+        let (_dir, vault) = open();
+        let id = add(&vault, "anna");
+        vault.set_setting(key(id), "7".into()).unwrap();
+        let message = logged(&vault, id, "Kunde 7 unbekannt, Code 9700");
+        assert_eq!(message, "Kunde ••• unbekannt, Code 9700");
     }
 }

@@ -695,9 +695,17 @@ extension AppModel {
             : String(localized: "\(name): keine neuen Kontoauszüge")
     }
 
-    /// Toast suffix of a sync with the comdirect Postbox (#838) or the
-    /// Consorsbank Online-Archiv (#1024).
+    /// Toast suffix of a sync with the comdirect Postbox (#838), the
+    /// Consorsbank Online-Archiv (#1024) or the ING Post-Box (#1465).
     static func postboxNote(_ s: SyncSummary, _ c: BankConnection) -> String {
+        if c.connector == .finTsGeneric, c.bankCode == "50010517" {
+            guard let n = s.postboxDocuments else {
+                return String(localized: "Post-Box nicht abgerufen. Bitte PIN und Freigabe in der ING App prüfen.")
+            }
+            return n == 0
+                ? String(localized: "keine neuen Dokumente aus der Post-Box")
+                : String(localized: "\(n) neue Dokumente aus der Post-Box")
+        }
         if c.connector == .finTsGeneric, c.bankCode == "76030080" {
             guard let n = s.postboxDocuments else {
                 return String(localized: "Online-Archiv nicht abgerufen. Bitte PIN und Freigabe in der Consorsbank App prüfen.")
@@ -1124,38 +1132,13 @@ extension AppModel {
     func cancelSync() {
         pollTask?.cancel()
         if let t = activeTransfer {
-            activeTransfer = nil
-            activeChallenge = nil
-            transferBusy = false
-            transferError = nil
-            // A collection run or a batch: its own sheet comes back (lines and rows are still there),
-            // and the flag must not make the next single transfer end as a batch or a collection.
-            if activeTransferIsDebit {
-                activeTransferIsDebit = false
-                debitRun?.pin = ""
-                debitRun = nil
-                mandateError = String(localized: "Einzug abgebrochen – die TAN wurde nicht bestätigt. Bereits freigegebene Dateien bitte unter „Geplant“ prüfen, bevor Sie erneut einreichen.")
-                showCollectionSheet = true
-                mandatesVersion += 1
-                cancelTransferSession(t, confirmedMessage: nil)
-                return
-            }
-            if activeTransferIsBatch {
-                activeTransferIsBatch = false
-                batchDraft.pin = ""
-                transferError = String(localized: "Sammelüberweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde.")
-                showBatchSheet = true
-                cancelTransferSession(t, confirmedMessage: nil)
-                return
-            }
-            if activeTransferIsStanding {
-                // not a transfer: the standing-order sheet comes back, not the transfer form
-                cancelStandingOrderRun()
-                cancelTransferSession(t, confirmedMessage: nil)
-                return
-            }
-            // The bank has to confirm: a bunq draft stays approvable until it is rejected.
-            cancelTransferSession(t, confirmedMessage: String(localized: "Überweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde."))
+            endOrder(t, message: activeTransferIsDebit
+                ? String(localized: "Einzug abgebrochen – die TAN wurde nicht bestätigt. Bereits freigegebene Dateien bitte unter „Geplant“ prüfen, bevor Sie erneut einreichen.")
+                : activeTransferIsBatch
+                ? String(localized: "Sammelüberweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde.")
+                : activeTransferIsStanding
+                ? String(localized: "Dauerauftrag abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde.")
+                : String(localized: "Überweisung abgebrochen – es wurde nichts gesendet, solange die TAN nicht bestätigt wurde."))
             return
         }
         let s = activeSession

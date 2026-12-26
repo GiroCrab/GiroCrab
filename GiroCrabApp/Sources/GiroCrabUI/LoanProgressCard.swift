@@ -103,6 +103,83 @@ struct LoanProgressCard: View {
     }
 }
 
+/// Combined repayment of several loans, one entry per currency (#569). Only loans with a known
+/// original amount count, so share, debt and amount describe the same loans.
+struct LoanTotal: Equatable {
+    var currency: String
+    var count = 0
+    var originalCents: Int64 = 0
+    var outstandingCents: Int64 = 0
+    /// Loans left out because their original amount is not entered.
+    var missingCount = 0
+
+    var repaid: Double? {
+        originalCents > 0 ? max(0, min(1, 1 - Double(outstandingCents) / Double(originalCents))) : nil
+    }
+
+    static func totals(of accounts: [Account], isOffline: (Int64) -> Bool) -> [LoanTotal] {
+        var byCurrency: [String: LoanTotal] = [:]
+        for account in accounts where account.kind == .loan {
+            var total = byCurrency[account.currency] ?? LoanTotal(currency: account.currency)
+            if let original = account.initialBalanceCents.map({ abs($0) }), original > 0 {
+                total.count += 1
+                total.originalCents += original
+                // same reading of the balance as the single loan's card
+                total.outstandingCents += isOffline(account.id)
+                    ? max(0, -account.balanceCents)
+                    : abs(account.balanceCents)
+            } else {
+                total.missingCount += 1
+            }
+            byCurrency[account.currency] = total
+        }
+        return byCurrency.values.sorted { $0.currency < $1.currency }
+    }
+}
+
+/// Head of a selection with two or more loans, e.g. a user group for one property
+/// (`docs/KOPFBAND_UI.md`).
+struct LoanTotalCard: View {
+    let totals: [LoanTotal]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(totals, id: \.currency) { total in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Gesamttilgung").appFont(.headline).fixedSize()
+                        // tells the rows apart even without any original amount
+                        if totals.count > 1 {
+                            Text(total.currency).appFont(.headline).fixedSize()
+                        }
+                        if let repaid = total.repaid {
+                            Text("\(repaid.formatted(.percent.precision(.fractionLength(0)))) getilgt")
+                                .sensitive(.amounts)
+                                .appFont(.callout, weight: .semibold).foregroundStyle(Theme.loan)
+                                .fixedSize()
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    if let repaid = total.repaid {
+                        ProgressView(value: repaid).progressViewStyle(.linear).tint(Theme.loan)
+                            .sensitive(.amounts)
+                            .accessibilityLabel("Gesamttilgung")
+                            .accessibilityValue("\(repaid.formatted(.percent.precision(.fractionLength(0)))) getilgt")
+                        Text("Restschuld \(Money.format(total.outstandingCents, currency: total.currency)) von \(Money.format(total.originalCents, currency: total.currency))")
+                            .sensitive(.amounts)
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                    }
+                    if total.missingCount > 0 {
+                        Text("Nicht eingerechnet, ursprünglicher Kreditbetrag fehlt: \(total.missingCount)")
+                            .sensitive(.amounts) // how many loans: a quantity
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct CardIf: ViewModifier {
     let enabled: Bool
     func body(content: Content) -> some View {

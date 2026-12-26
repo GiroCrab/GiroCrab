@@ -65,27 +65,27 @@ final class RecipientSuggestions {
     }
 }
 
-/// The recipient name field with its suggestions: arrow keys move, Return picks, Esc closes.
+/// The recipient name field with its suggestions: arrow keys move, Return picks (else adds the second line), Esc closes.
 /// The list itself floats over the form (`recipientSuggestionList`), so a row cannot clip it.
 struct RecipientNameField: View {
     @Environment(AppModel.self) private var model
     @Binding var name: String
+    /// What was typed, with its line break; `name` stays one line.
+    @Binding var typed: String
     let suggestions: RecipientSuggestions
     /// Takes the row into the draft (name and IBAN) and goes on.
     let pick: (KnownRecipient) -> Void
     @FocusState private var focused: Bool
 
     var body: some View {
-        TextField("Empfänger", text: $name)
-            .transferField()
+        LinesEditor(label: "Empfänger", lines: 2, text: $name, typed: $typed, maxLines: 2, takeReturn: {
+            guard let h = suggestions.highlighted, suggestions.items.indices.contains(h) else { return false }
+            pick(suggestions.items[h])
+            return true
+        })
             .focused($focused)
             .onKeyPress(.downArrow) { suggestions.move(1) }
             .onKeyPress(.upArrow) { suggestions.move(-1) }
-            .onKeyPress(.return) {
-                guard let h = suggestions.highlighted, suggestions.items.indices.contains(h) else { return .ignored }
-                pick(suggestions.items[h])
-                return .handled
-            }
             .onKeyPress(.escape) {
                 guard !suggestions.items.isEmpty else { return .ignored }
                 suggestions.items = []

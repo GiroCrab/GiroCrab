@@ -15,6 +15,7 @@ import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.ConnectionStatus
 import de.girocrab.app.model.CoreCategoryBudgetProgress
 import de.girocrab.app.model.CoreKpiShare
+import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.TanMethod
 import de.girocrab.app.model.UserGroup
 import de.girocrab.app.model.VaultSnapshot
@@ -38,6 +39,7 @@ import uniffi.girocrab_core.PlannedPayment as CorePlannedPayment
 import uniffi.girocrab_core.BankConnection as CoreBankConnection
 import uniffi.girocrab_core.ConnectionStatus as CoreConnectionStatus
 import uniffi.girocrab_core.Booking as CoreBooking
+import uniffi.girocrab_core.BookingCursor as CoreCursor
 import uniffi.girocrab_core.BookingFilter as CoreFilter
 import uniffi.girocrab_core.KnownRecipient as CoreKnownRecipient
 import uniffi.girocrab_core.ConnectorKind as CoreConnector
@@ -92,6 +94,7 @@ import uniffi.girocrab_core.MerchantStats as CoreMerchantStats
 import uniffi.girocrab_core.MergeStats as CoreMergeStatsRecord
 import uniffi.girocrab_core.DocumentInfo as CoreDocumentInfo
 import uniffi.girocrab_core.DocumentFilter as CoreDocumentFilter
+import uniffi.girocrab_core.DepotValuePoint as CoreDepotValuePoint
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -331,6 +334,14 @@ interface OwnVault : AutoCloseable {
     fun merchantHistory(merchantKey: String, accountId: Long): MerchantHistory = MerchantHistory()
 
     /**
+     * #3927: echter Wertverlauf der Depots (`Vault::depot_value_history_aggregate`).
+     * [accountIds] leer = alle im Gesamtstand gezählten Depots; [days] = 0 für die ganze Historie.
+     * Der Kern liefert die Tage fertig inklusive Abdeckungswechsel; kein Fake-Verlauf.
+     */
+    fun depotValueHistory(accountIds: List<Long>, days: Int): List<DepotValuePoint> =
+        throw UnsupportedOperationException("depotValueHistory läuft hier nicht über den Kern")
+
+    /**
      * 4.8b: Setzt (`domain`) oder entfernt (`null`) die manuelle Logo-Domain eines Händlers
      * (`Vault::set_merchant_domain`). Gibt die gespeicherte, normalisierte Domain zurück oder
      * `null`, wenn die Zuordnung entfernt wurde. Der echte Handle wirft, wenn der Kern nicht
@@ -510,9 +521,20 @@ interface OwnVault : AutoCloseable {
     /**
      * Creates a local account — needed to prove an import really brought data along (#1428, 2.6)
      * and the entry point for manual accounts later. [kind] is one of `CHECKING`, `SAVINGS`,
-     * `CREDIT_CARD`, `PAYMENT_SERVICE`, `BROKERAGE`, `CASH`, `LOAN`.
+     * `TIME_DEPOSIT`, `CREDIT_CARD`, `PAYMENT_SERVICE`, `CASH`.
      */
     fun createOfflineAccount(name: String, kind: String, currency: String, openingCents: Long): Long
+
+    /**
+     * Creates an offline loan (`Vault::create_offline_loan`); both amounts are positive magnitudes
+     * (`originalCents > 0`, `remainingCents >= 0`).
+     */
+    fun createOfflineLoan(
+        name: String,
+        currency: String,
+        originalCents: Long,
+        remainingCents: Long,
+    ): Long = throw UnsupportedOperationException("createOfflineLoan läuft hier nicht über den Kern")
 
     /** Stammdatenbearbeitung (4.2): die Setter des Kerns, nur im eigenen Tresor. */
     fun renameAccount(accountId: Long, name: String): Unit =
@@ -1204,6 +1226,17 @@ class NativeVaultOpener {
                 ?: throw IllegalStateException("createOfflineAccount did not return an id")
         }
 
+        override fun createOfflineLoan(
+            name: String,
+            currency: String,
+            originalCents: Long,
+            remainingCents: Long,
+        ): Long {
+            val raw = callWith("createOfflineLoan", name, currency, originalCents, remainingCents)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("createOfflineLoan did not return an id")
+        }
+
         override fun renameAccount(accountId: Long, name: String) {
             callWith("renameAccount", accountId, name)
         }
@@ -1269,14 +1302,22 @@ class NativeVaultOpener {
             val accounts = callNoArgs("listAccounts") as? List<CoreAccount>
                 ?: throw IllegalStateException("listAccounts did not return a list")
             // Every page, not just the first: the analytics screen sums whatever arrived, so a
-            // truncated page made its totals too small without saying so (#1429, 3.3).
-            val coverage = BookingsPaging.readAll<CoreBooking> { offset, limit ->
+            // truncated page made its totals too small without saying so (#1429, 3.3). Keyset
+            // cursors keep each query bounded and remove the old page cap.
+            val coverage = BookingsPaging.readAll<CoreBooking> { cursor ->
                 val page = callWith(
                     "listTransactions",
-                    VaultSnapshotMapper.firstPageFilter(offset, limit.toUInt()),
+                    VaultSnapshotMapper.pageFilter(
+                        cursor?.let { CoreCursor(it.bookingDate, it.id) },
+                        BookingsPaging.PAGE_SIZE.toUInt(),
+                    ),
                 ) as? CorePage
                     ?: throw IllegalStateException("listTransactions did not return a page")
-                BookingsPaging.Page(page.transactions, page.totalCount.toInt())
+                BookingsPaging.Page(
+                    page.transactions,
+                    page.totalCount.toInt(),
+                    page.nextCursor?.let { BookingsPaging.Cursor(it.bookingDate, it.id) },
+                )
             }
             // The core wants both bounds explicitly; `null` means "no limit", not "today".
             val noDate: String? = null
@@ -1878,6 +1919,26 @@ class NativeVaultOpener {
 
         override fun setMerchantDomain(merchantKey: String, domain: String?): String? =
             callWith("setMerchantDomain", merchantKey, domain) as? String
+
+        @Suppress("UNCHECKED_CAST")
+        override fun depotValueHistory(accountIds: List<Long>, days: Int): List<DepotValuePoint> {
+            // Der Kern rechnet `days.max(1)`: 0 würde nur heute liefern. "Max" ist deshalb eine
+            // bewusst begrenzte, aber für echte Tresore vollständige Spanne (100 Jahre); kein
+            // beliebig großes Tagesfenster, das eine endlose Tagesreihe allocate könnte.
+            val boundedDays = if (days <= 0) 36_500 else days
+            val raw = callWith("depotValueHistoryAggregate", accountIds, boundedDays) as? List<CoreDepotValuePoint>
+                ?: throw IllegalStateException("depotValueHistoryAggregate lieferte keine Historie")
+            return raw.map {
+                DepotValuePoint(
+                    date = it.date,
+                    valueCents = it.valueCents,
+                    // `covered_depots` / `total_depots` sind im Kern `u32` → JVM `UInt`.
+                    coveredDepots = it.coveredDepots.toInt(),
+                    totalDepots = it.totalDepots.toInt(),
+                    coverageChanged = it.coverageChanged,
+                )
+            }
+        }
 
         override suspend fun fetchLogo(domain: String): ByteArray? =
             callSuspendWith("fetchLogo", domain) as? ByteArray

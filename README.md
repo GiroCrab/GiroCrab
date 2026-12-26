@@ -11,12 +11,12 @@
 <p align="center">FinTS 3.0 · PSD2 · SEPA · Datenimport — 100&nbsp;% lokal verschlüsselt, kostenlos, Daten bleiben auf deinem Gerät.</p>
 
 <p align="center">
-  <a href="https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-macOS-arm64.dmg"><img src="docs/assets/download-macos.svg" alt="Für macOS laden – v0.9.4 · Apple Silicon (.dmg)" width="260" height="56"></a>
+  <a href="https://github.com/GiroCrab/GiroCrab/releases/latest/download/GiroCrab-macOS-arm64.dmg"><img src="docs/assets/download-macos.svg" alt="Für macOS laden – v0.9.5 · Apple Silicon (.dmg)" width="260" height="56"></a>
   &nbsp;
   <a href="https://testflight.apple.com/join/KBmvKVpT"><img src="docs/assets/download-ios.svg" alt="iOS &amp; iPadOS App – kostenlos via Apple TestFlight" width="260" height="56"></a>
 </p>
 
-<p align="center"><sub>✓ Offiziell von Apple notarisiert · ✓ Automatische Updates · ✓ Version v0.9.4</sub></p>
+<p align="center"><sub>✓ Offiziell von Apple notarisiert · ✓ Automatische Updates · ✓ Version v0.9.5</sub></p>
 
 <p align="center">
   <a href="https://github.com/GiroCrab/GiroCrab/releases/latest/download/girocrab-windows-x86_64-setup.exe"><img src="docs/assets/download-windows-alpha.svg" alt="Für Windows laden (Alpha – Frühe Vorschau)" width="260" height="56"></a>
@@ -56,20 +56,20 @@ frühe Alpha-Versionen.
 [Installation](#installation) · [Funktionen](#funktionen) · [Bank verbinden](#bank-verbinden) · [Unterstützte Banken](#unterstützte-banken--schnittstellen) · [Datenschutz](#datenschutz-und-sicherheit) · [Selbst bauen](#selbst-bauen) · [Rechtliches](#rechtlicher-hinweis--haftungsausschluss-zag--psd2) · [Screenshots](#-screenshots)
 
 <!-- Nur die aktuelle Version. Ältere Abschnitte (DE + EN) beim Release nach docs/release-notes.md verschieben. -->
-### ✨ Neu in v0.9.4
+### ✨ Neu in v0.9.5
 
-- 🔐 **Android & Release (#3213, #3227, #3197, #3174):** Die Alpha-APK enthält wieder die eingebaute FinTS-Produktregistrierung. Der Android-Job des Release-Workflows prüft sie an der dort gebauten Debug-APK und bricht ab, wenn sie fehlt; die ausgelieferte, lokal signierte Alpha-APK durchläuft diese Prüfung nicht. Die APK trägt die Version aus dem letzten `v*`-Tag (Obtainium erkennt Updates) und ist mit einem festen Signaturschlüssel signiert, sodass Updates über die installierte Version funktionieren.
-- 🏦 **Banken & Abruf (#2379, #3154, #3199, #3170):** norisbank-Postfach im Browserfenster mit Downloads in den Tresor (Linux), comdirect zeigt den Empfänger von Lastschriften über die REST-API, PIN oder Secret eines Zugangs werden nur gespeichert, wenn der Tresor es annimmt, HTML-Tags aus den Hinweisen der Empfängerprüfung entfernt.
-- 💸 **Überweisungen (#3171, #3172, #3173, #3169):** Erklärung zum TAN-Abgleich von Betrag und IBAN-Ende unter macOS, Linux und Windows; die Anzeige beim Übermitteln einer Überweisung kehrt ins Hauptfenster zurück; AutoFill überschreibt den Verwendungszweck nicht mehr mit dem Benutzernamen.
-- 🐧 **Linux (#2986, #3116, #1784, #2502, #3053, #1124):** Kontoinformationen der Kopfleiste ein- und ausblenden, das ausgewählte Konto aus Kopfleiste, Menü und Palette abrufen, Trading 212 wie am Mac einrichten, Buchungen löschen (auch mehrere) und eine neue Kategorie direkt im Kategorisieren-Dialog anlegen.
-- 🖥️ **macOS & Windows (#3164, #3157, #3163, #3147, #2773):** Kompakte Buchungszeilen bleiben bei Mehrfachauswahl eingeklappt, Mehrfachauswahl beim Drucken von Umsätzen, Salden in der Seitenleiste umbrechen erst bei Platzmangel; Windows zeigt Aufteilungen und gefilterte Teilbeträge, schützt Aufteilungen beim Kategorisieren und lädt die Summen der gesamten Ansicht aus dem Kern; Tags je Teil einer Splitbuchung.
-- 📥 **Import, Kern & Portal (#3166, #3167, #3168, #3098, #3088, #3210, #3220, #3090):** Datenbank-Import mit PDF-Bilanz im Ergebnis, Vorschlägen für Kategorie-Konflikte und Fortschritt der PDF-Prüfung; Startsaldo mit Datum im Druck- und PDF-Bericht; Steuer auf die Vorabpauschale wird als Investition erkannt; SQLite-Seitencache je offenem Tresor auf 16 MiB und Betrag/Währung im Datumsindex beschleunigen große Tresore; der Datenspeicher gelöschter Logins wird nicht mehr parallel entfernt.
+- 📈 **Vermögen & Kurse (#3728, #3790, #3773, #3849):** Gesamtverlauf des Vermögens je Anlageklasse mit getrennten Fremdwährungen, Kursverlauf je Position mit Käufen und Verkäufen (auch für Kryptowährungen) und Tageskurse, die sich importieren und korrigieren lassen.
+- 🏦 **Banken & Abruf (#1465, #3397, #3857, #3550, #3507):** Kontoauszüge und Dokumente aus der ING-Post-Box, Scalable-Wealth-Portfolios, LBS Süd (Bausparverträge und Darlehen), ETH-Guthaben öffentlicher Adressen sowie Terminüberweisungen der Bank beim Kontoabruf.
+- 🧮 **Darlehen, Regeln & Tags (#3376, #3510, #2773, #3886):** Raten, Zinsen, Tilgung und Sondertilgungen für Bank- und Offline-Darlehen, Gesamttilgung für mehrere Darlehen, Regeln für Umbuchungen an der Gegenbuchung, Tags je Teil einer Splitbuchung und Summen über mehrere ausgewählte Konten.
+- 🖥️ **macOS & iOS (#590, #3933, #3876, #2171, #2957):** Belege verlinken statt im Tresor speichern, Bereiche der Seitenleiste ausblenden, Tag-Filter auf iPhone und iPad, App-Protokoll in „Problem melden“ und ein schnellerer Abruf.
+- 🐧 **Linux, Windows & Android:** Vermögensverläufe auf Linux und Windows; Windows mit Schlüsseldatei-Einrichtung (RAH-10) und lokaler Analyse; Android mit Tresorverwaltung, Überweisungsvorlagen und Daueraufträgen, Datei-Import, Tags und Kategorien.
+- 🔒 **Sicherheit & Korrekturen (#3784, #3804, #3830, #3941):** Keine unüberschriebenen Hex-Zwischenkopien des Tresorschlüssels im Speicher, Privatmodus sperrt das Kopieren von Geheimnissen, eine vorhandene Sicherung bleibt nach Möglichkeit erhalten, bis die neue vollständig ist, dazu zahlreiche Korrekturen bei Import und FinTS.
 
 Ältere Versionen: [docs/release-notes.md](docs/release-notes.md#-deutsch)
 
 ### Installation
 
-Aktuelle Version: **v0.9.4**
+Aktuelle Version: **v0.9.5**
 
 | Gerät | Voraussetzung | Installation |
 |---|---|---|
@@ -139,7 +139,7 @@ GiroCrab übernimmt Umsätze, Kategorien und Notizen aus unterstützten Exportda
 
 **FinTS 3.0:** 1822direkt, [Consorsbank](docs/consorsbank-connector.md), FinTS-Banken (BLZ + URL), [flatex (flatexDEGIRO Bank)](docs/flatex-connector.md), ING, [Miles & More Kreditkarte (Deutsche Bank)](docs/miles-and-more-connector.md), [norisbank](docs/norisbank-postfach.md), Volksbank Kassel Göttingen
 
-**Direkt-API (inoffiziell):** [Alte Leipziger (Bausparen)](docs/alte-leipziger-connector.md), [Ayvens Bank](docs/ayvens-bank-connector.md), BHW Bausparkasse, [BW-Bank Kreditkarte (Kartenservice online)](docs/bwbank-connector.md), [Consorsbank (Online-Archiv, inoffiziell)](docs/consorsbank-connector.md), [easybank (ehem. Barclays)](docs/easybank-connector.md), FFB (FIL Fondsbank), Finpension, [FNZ Bank](docs/fnz-connector.md), Ford Money, [Go & Grow](docs/goandgrow-connector.md), Hanseatic Bank, [Monefit SmartSaver](docs/monefit-connector.md), Opel Direktbank, [Scalable Capital](docs/scalable-capital-connector.md), [Trade Republic](docs/trade-republic-connector.md), [Uberspace](docs/uberspace-connector.md), [Volkswagen Bank](docs/volkswagen-bank-connector.md)
+**Direkt-API (inoffiziell):** [Alte Leipziger (Bausparen)](docs/alte-leipziger-connector.md), [Ayvens Bank](docs/ayvens-bank-connector.md), BHW Bausparkasse, [BW-Bank Kreditkarte (Kartenservice online)](docs/bwbank-connector.md), [Consorsbank (Online-Archiv, inoffiziell)](docs/consorsbank-connector.md), [easybank (ehem. Barclays)](docs/easybank-connector.md), FFB (FIL Fondsbank), Finpension, [FNZ Bank](docs/fnz-connector.md), Ford Money, [Go & Grow](docs/goandgrow-connector.md), Hanseatic Bank, [ING (Post-Box, inoffiziell)](docs/ing-postbox.md), [Monefit SmartSaver](docs/monefit-connector.md), Opel Direktbank, [Scalable Capital](docs/scalable-capital-connector.md), [Trade Republic](docs/trade-republic-connector.md), [Uberspace](docs/uberspace-connector.md), [Volkswagen Bank](docs/volkswagen-bank-connector.md)
 
 **Offizielle API:** [Bitcoin Core](docs/bitcoin-core-connector.md), Bitcoin-Wallet (xpub/ypub/zpub), [Bitpanda](docs/bitpanda-connector.md), bunq, comdirect, [Ethereum-Adressen](docs/ethereum-connector.md), Interactive Brokers (IBKR), [Kontist](docs/kontist-connector.md), PayPal, Trading 212
 
@@ -217,20 +217,20 @@ Windows and Android.
 
 [Installation](#installation-1) · [Features](#features) · [Connect a bank](#connect-a-bank) · [Supported banks](#supported-banks--interfaces) · [Privacy](#privacy-and-security) · [Build it yourself](#build-it-yourself) · [Legal](#legal-notice--disclaimer-psd2--zag) · [Screenshots](#-screenshots)
 
-### ✨ What's new in v0.9.4
+### ✨ What's new in v0.9.5
 
-- 🔐 **Android & release (#3213, #3227, #3197, #3174):** The alpha APK again carries the built-in FinTS product registration. The release workflow's Android job verifies it on the debug APK it builds and aborts if it is missing; the shipped, locally signed alpha APK does not go through that check. The APK takes its version from the last `v*` tag (Obtainium detects updates) and is signed with a fixed key so updates over the installed version work.
-- 🏦 **Banks & fetching (#2379, #3154, #3199, #3170):** norisbank mailbox in a browser window with downloads into the vault (Linux), comdirect shows the payee of direct debits via the REST API, a login's PIN or secret is only stored if the vault accepts it, HTML tags removed from recipient-check hints.
-- 💸 **Transfers (#3171, #3172, #3173, #3169):** Explanation of the TAN comparison of amount and IBAN ending on macOS, Linux and Windows; the display returns to the main window when a transfer is submitted; AutoFill no longer overwrites the reference with the username.
-- 🐧 **Linux (#2986, #3116, #1784, #2502, #3053, #1124):** Show and hide header account information, fetch the selected account from header, menu and palette, set up Trading 212 as on the Mac, delete transactions (several at once) and create a new category right in the categorise dialog.
-- 🖥️ **macOS & Windows (#3164, #3157, #3163, #3147, #2773):** Compact booking rows stay collapsed during multi-select, multi-select when printing transactions, sidebar balances wrap only when space runs short; Windows shows splits and filtered partial amounts, protects splits while categorising and loads whole-view totals from the core; tags per part of a split transaction.
-- 📥 **Import, core & portal (#3166, #3167, #3168, #3098, #3088, #3210, #3220, #3090):** Database import with PDF balance in the result, category conflict suggestions and PDF check progress; opening balance with date in print and PDF report; tax on the advance lump sum recognised as an investment; a 16 MiB SQLite page cache per open vault and amount/currency in the date index speed up large vaults; the data store of deleted logins is no longer removed in parallel.
+- 📈 **Wealth & prices (#3728, #3790, #3773, #3849):** Total wealth history per asset class with foreign currencies kept separate, price history per position with buys and sells (cryptocurrencies too) and daily prices that can be imported and corrected.
+- 🏦 **Banks & fetching (#1465, #3397, #3857, #3550, #3507):** Statements and documents from the ING post box, Scalable wealth portfolios, LBS Süd (building savings contracts and loans), ETH balances of public addresses and the bank's scheduled transfers during account fetches.
+- 🧮 **Loans, rules & tags (#3376, #3510, #2773, #3886):** Instalments, interest, repayment and extra repayments for bank and offline loans, total repayment across several loans, rules that recognise transfers by their counter booking, tags per part of a split and totals across several selected accounts.
+- 🖥️ **macOS & iOS (#590, #3933, #3876, #2171, #2957):** Link receipts instead of storing them in the vault, hide sidebar sections, tag filter on iPhone and iPad, app log in “Report a problem” and a faster fetch.
+- 🐧 **Linux, Windows & Android:** Wealth history on Linux and Windows; Windows with key file setup (RAH-10) and local analysis; Android with vault management, transfer templates and standing orders, file import, tags and categories.
+- 🔒 **Security & fixes (#3784, #3804, #3830, #3941):** No unwiped intermediate hex copies of the vault key left in memory, privacy mode blocks copying secrets, an existing backup is kept, where possible, until the new one is complete, plus many import and FinTS fixes.
 
 Older versions: [docs/release-notes.md](docs/release-notes.md#-english)
 
 ### Installation
 
-Current version: **v0.9.4**
+Current version: **v0.9.5**
 
 | Device | Requires | How to install |
 |---|---|---|
@@ -298,7 +298,7 @@ which is only read. A preview shows what was recognised before anything is impor
 
 **FinTS 3.0:** 1822direkt, [Consorsbank](docs/consorsbank-connector.md), FinTS banks (bank code + URL), [flatex (flatexDEGIRO Bank)](docs/flatex-connector.md), ING, [Miles & More Kreditkarte (Deutsche Bank)](docs/miles-and-more-connector.md), [norisbank](docs/norisbank-postfach.md), Volksbank Kassel Göttingen
 
-**Direct API (unofficial):** [Alte Leipziger (Bausparen)](docs/alte-leipziger-connector.md), [Ayvens Bank](docs/ayvens-bank-connector.md), BHW Bausparkasse, [BW-Bank Kreditkarte (Kartenservice online)](docs/bwbank-connector.md), [Consorsbank (Online-Archiv, unofficial)](docs/consorsbank-connector.md), [easybank (ehem. Barclays)](docs/easybank-connector.md), FFB (FIL Fondsbank), Finpension, [FNZ Bank](docs/fnz-connector.md), Ford Money, [Go & Grow](docs/goandgrow-connector.md), Hanseatic Bank, [Monefit SmartSaver](docs/monefit-connector.md), Opel Direktbank, [Scalable Capital](docs/scalable-capital-connector.md), [Trade Republic](docs/trade-republic-connector.md), [Uberspace](docs/uberspace-connector.md), [Volkswagen Bank](docs/volkswagen-bank-connector.md)
+**Direct API (unofficial):** [Alte Leipziger (Bausparen)](docs/alte-leipziger-connector.md), [Ayvens Bank](docs/ayvens-bank-connector.md), BHW Bausparkasse, [BW-Bank Kreditkarte (Kartenservice online)](docs/bwbank-connector.md), [Consorsbank (Online-Archiv, unofficial)](docs/consorsbank-connector.md), [easybank (ehem. Barclays)](docs/easybank-connector.md), FFB (FIL Fondsbank), Finpension, [FNZ Bank](docs/fnz-connector.md), Ford Money, [Go & Grow](docs/goandgrow-connector.md), Hanseatic Bank, [ING (Post-Box, unofficial)](docs/ing-postbox.md), [Monefit SmartSaver](docs/monefit-connector.md), Opel Direktbank, [Scalable Capital](docs/scalable-capital-connector.md), [Trade Republic](docs/trade-republic-connector.md), [Uberspace](docs/uberspace-connector.md), [Volkswagen Bank](docs/volkswagen-bank-connector.md)
 
 **Official API:** [Bitcoin Core](docs/bitcoin-core-connector.md), Bitcoin-Wallet (xpub/ypub/zpub), [Bitpanda](docs/bitpanda-connector.md), bunq, comdirect, [Ethereum-Adressen](docs/ethereum-connector.md), Interactive Brokers (IBKR), [Kontist](docs/kontist-connector.md), PayPal, Trading 212
 

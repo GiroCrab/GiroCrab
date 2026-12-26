@@ -434,4 +434,161 @@ final class BookingPagingTests: XCTestCase {
         try await awaitCount(above: firstPage)
         XCTAssertEqual(model.selectedBookingID, row, "the newer key presses win over the pending Ende")
     }
+
+    // MARK: Click on a day in the balance chart
+
+    /// A day further back than the loaded page: its bookings load in the background, then the jump
+    /// goes to it, or to the nearest earlier day with bookings.
+    func testJumpToAnUnloadedDayLoadsItInTheBackgroundFirst() async throws {
+        let all = try allMatching()
+        let day = all[all.count * 2 / 3].bookingDate
+        loadFirstPage(of: 20)
+        let firstPage = model.bookings.count
+        model.jumpToDay(try XCTUnwrap(DateText.date(day)))
+        XCTAssertTrue(model.isLoadingMoreBookings)
+        XCTAssertEqual(model.bookings.count, firstPage, "nothing loads on the main thread")
+        XCTAssertNil(model.scrollToDay)
+        try await awaitCount(above: firstPage)
+        XCTAssertEqual(model.scrollToDay?.day, day)
+        XCTAssertEqual(model.bookings.map(\.id), Array(all.prefix(model.bookings.count)).map(\.id))
+        let older = model.bookings.filter { $0.bookingDate < day }.count
+        XCTAssertGreaterThanOrEqual(older, min(50, all.filter { $0.bookingDate < day }.count), "older rows below the day")
+    }
+
+    func testJumpToALoadedDayNeedsNoLoad() throws {
+        loadFirstPage(of: 200)
+        let day = model.dayGroups[3].date
+        model.jumpToDay(try XCTUnwrap(DateText.date(day)))
+        XCTAssertFalse(model.isLoadingMoreBookings)
+        XCTAssertEqual(model.scrollToDay?.day, day)
+    }
+
+    /// Whatever the user does while the day loads wins over the pending jump.
+    func testASelectionOrANewerJumpCancelsThePendingJump() async throws {
+        let all = try allMatching()
+        let far = try XCTUnwrap(DateText.date(all[all.count * 2 / 3].bookingDate))
+        loadFirstPage(of: 60)
+        var loaded = model.bookings.count
+        model.jumpToDay(far)
+        model.moveSelection(1)
+        try await awaitCount(above: loaded)
+        XCTAssertNil(model.scrollToDay)
+
+        loadFirstPage(of: 100)
+        loaded = model.bookings.count
+        let near = model.dayGroups[1].date
+        model.jumpToDay(far)
+        model.jumpToDay(try XCTUnwrap(DateText.date(near)))
+        XCTAssertEqual(model.scrollToDay?.day, near)
+        try await awaitCount(above: loaded)
+        XCTAssertEqual(model.scrollToDay?.day, near)
+    }
+
+    private func awaitJump() async throws {
+        for _ in 0..<300 where model.scrollToDay == nil { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    /// The same list loads again while the day loads (sync, edit) or is loading at the click: the day
+    /// is still wanted and follows on the new list.
+    func testAPendingJumpSurvivesAReloadOfTheSameList() async throws {
+        let all = try allMatching()
+        let day = all[all.count * 2 / 3].bookingDate
+        let date = try XCTUnwrap(DateText.date(day))
+        let reloads: [(String, () -> Void)] = [
+            ("synchronous", { self.model.reloadBookings() }),
+            ("background", { self.model.reloadScopeBookings() }),
+            ("after a sync", { self.model.startSelectionLoad(keepingShown: true) }),
+        ]
+        for (name, reload) in reloads {
+            for clickFirst in [true, false] {
+                loadFirstPage(of: 20)
+                model.scrollToDay = nil
+                if clickFirst { model.jumpToDay(date); reload() } else { reload(); model.jumpToDay(date) }
+                XCTAssertNil(model.scrollToDay, "\(name): the day is not loaded yet")
+                try await awaitJump()
+                XCTAssertEqual(model.scrollToDay?.day, day, "\(name), click first: \(clickFirst)")
+                for _ in 0..<300 where model.isReloadingList || model.isLoadingMoreBookings { try await Task.sleep(for: .milliseconds(10)) }
+                XCTAssertTrue(model.dayGroups.contains { $0.date == day }, "\(name), click first: \(clickFirst): the list still holds the day")
+            }
+        }
+    }
+
+    /// Any other list, another vault or a newer ⌘A: nothing jumps in it.
+    func testAnotherListCancelsThePendingJump() async throws {
+        let all = try allMatching()
+        let far = try XCTUnwrap(DateText.date(all[all.count * 2 / 3].bookingDate))
+        let account = try XCTUnwrap(model.allAccounts.first { !$0.isArchived }).id
+        let merchant = try XCTUnwrap(all.first { !$0.merchant.key.isEmpty })
+        let changes: [(String, () -> Void)] = [
+            ("search", { self.model.searchText = "e" }),
+            ("account", { self.model.sidebarSelection = .account(account) }),
+            ("tags", { self.model.tagFilter = BookingTagFilter(untagged: true) }),
+            ("account filter", { self.model.toggleCategoryAccount(account) }),
+            ("merchant", { self.model.focusMerchant(of: merchant) }),
+            ("vault", { self.model.useVault(StubVault(copying: self.model.vault!), demo: true) }),
+            ("select all", { self.model.selectAllBookings(); self.model.startSelectionLoad(keepingShown: true) }),
+        ]
+        for (name, change) in changes {
+            model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+            loadFirstPage(of: 20)
+            model.selectedBookingID = nil // a cleared selection would cancel the jump by itself
+            model.scrollToDay = nil
+            model.jumpToDay(far)
+            change()
+            try await Task.sleep(for: .milliseconds(100))
+            for _ in 0..<300 where model.isReloadingList || model.isLoadingMoreBookings { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertNil(model.scrollToDay, name)
+        }
+    }
+
+    /// Another list is loading already at the click: the day is meant for that one and follows in it.
+    func testAJumpWhileAnotherListLoadsGoesToTheDayInTheNewList() async throws {
+        let all = try allMatching()
+        let far = all[all.count * 2 / 3].bookingDate
+        loadFirstPage(of: 20)
+        model.scope = .everyday
+        XCTAssertTrue(model.isReloadingList, "the new list is not there yet")
+        model.jumpToDay(try XCTUnwrap(DateText.date(far)))
+        XCTAssertNil(model.scrollToDay)
+        try await awaitJump()
+        let everyday = try allMatching()
+        XCTAssertLessThan(everyday.count, all.count)
+        let day = try XCTUnwrap(everyday.first { $0.bookingDate <= far }).bookingDate
+        XCTAssertEqual(model.scrollToDay?.day, day)
+        XCTAssertEqual(model.bookings.map(\.id), Array(everyday.prefix(model.bookings.count)).map(\.id))
+    }
+
+    /// No new list comes (locked, or the load fails): the wish ends there and does not run on the
+    /// next list, which can come much later.
+    func testALockOrAFailedLoadEndsThePendingJump() async throws {
+        let all = try allMatching()
+        let far = try XCTUnwrap(DateText.date(all[all.count * 2 / 3].bookingDate))
+        let vault = StubVault(copying: try XCTUnwrap(model.vault))
+        model.useVault(vault, demo: true)
+        let ends: [(String, () -> Void)] = [
+            ("failed selection load", { self.model.failSelectionLoad(StubVault.Failure()) }),
+            ("failed reload", { vault.fails = true; self.model.reloadBookings(); vault.fails = false }),
+            ("lock", { self.model.releaseVaultState() }),
+        ]
+        for (name, end) in ends {
+            loadFirstPage(of: 20)
+            model.jumpToDay(far)
+            XCTAssertNotNil(model.pendingDayJump, name)
+            end()
+            XCTAssertNil(model.pendingDayJump, name)
+        }
+    }
+}
+
+/// A second object for the same vault whose booking list can fail.
+private final class StubVault: Vault, @unchecked Sendable {
+    struct Failure: Error {}
+    var fails = false
+
+    convenience init(copying vault: Vault) { self.init(unsafeFromHandle: vault.uniffiCloneHandle()) }
+
+    override func listTransactions(filter: BookingFilter) throws -> BookingPage {
+        if fails { throw Failure() }
+        return try super.listTransactions(filter: filter)
+    }
 }

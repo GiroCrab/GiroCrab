@@ -270,14 +270,15 @@ struct AirPlusWebSheet: View {
         task = Task {
             guard let pin = model.pinVault() else { running = false; return }
             let connectionId = connection.id
+            // The core logs the import itself. Only collection failures belong here.
+            var collecting = true
             do {
                 progress = String(localized: "Umsätze abrufen …")
                 let snapshot = try await collect()
+                collecting = false
                 let summary = try await pin.run { try $0.importAirplusSnapshot(connectionId: connectionId, snapshotJson: snapshot) }
                 guard model.isCurrent(pin) else { running = false; return }
                 let done = String(localized: "AirPlus: \(summary.accountsUpdated) Konten aktualisiert, \(summary.transactionsImported) neue Buchungen.")
-                model.logSync(connectionID: connectionId, source: .manual, outcome: .ok, message: done,
-                              imported: Int(summary.transactionsImported))
                 model.toast = done
                 // "Schließen" does not stop a running import: the sheet is gone then, and
                 // closing again would dismiss a login window opened since.
@@ -286,11 +287,16 @@ struct AirPlusWebSheet: View {
             } catch {
                 let message = Self.message(error)
                 notice = message
-                if model.isCurrent(pin) {
+                if collecting, model.isCurrent(pin) {
                     model.logSync(connectionID: connectionId, source: .manual, outcome: .error, message: message)
                 }
             }
-            await pin.checkpoint()
+            if collecting {
+                await pin.checkpoint()
+            } else if model.isCurrent(pin) {
+                // logged_import already checkpointed the vault. Refresh an open log window.
+                model.syncLogVersion &+= 1
+            }
             running = false
             model.reloadAll()
             // accounts another login already delivers wait for a choice (#346)

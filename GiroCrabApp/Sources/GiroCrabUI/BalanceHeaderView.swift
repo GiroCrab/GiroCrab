@@ -104,6 +104,7 @@ struct StreamHeaderCard: View {
     var part: Part
     @Environment(AppModel.self) var model
     @Environment(\.textScale) private var textScale
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.chartAreaHeight) private var chartAreaHeight
     @Environment(\.chartAreaFits) var chartAreaFits
     @Environment(\.reportRedaction) var redaction
@@ -172,7 +173,14 @@ struct StreamHeaderCard: View {
                 ? CompactAccountLine.text(subtitle: "", note: model.accountNote(for: account.id)) : ""),
         ].filter { !$0.text.isEmpty }
 
-        return BookingHeaderDetailsLayout(spacing: 8) {
+        #if os(iOS)
+        // not a narrow iPad window: the line stays single there
+        let maxLines = sizeClass == .compact && UIDevice.current.userInterfaceIdiom == .phone ? Int.max : 1
+        #else
+        let maxLines = 1
+        #endif
+        // dividerInset: the divider (a hairline, one pixel wide) and the HStack gap after it
+        return BookingHeaderDetailsLayout(spacing: 8, maxLines: maxLines, dividerInset: 8 + 1 / displayScale) {
             ForEach(details, id: \.id) { detail in
                 HStack(spacing: 8) {
                     if detail.id != details.first?.id { accountInfoDivider }
@@ -216,7 +224,8 @@ struct StreamHeaderCard: View {
     }
 
     private var headerSeparator: some View {
-        Divider().frame(height: 20 * textScale).accessibilityHidden(true)
+        // in a stack of its own: a bare divider in a `Layout` lies flat
+        HStack(spacing: 0) { Divider() }.frame(height: 20 * textScale).accessibilityHidden(true)
     }
     private func accountInfoText(_ text: String) -> some View {
         Text(text)
@@ -368,6 +377,11 @@ struct StreamHeaderCard: View {
     }
     #else
     var kpis: some View {
+        // the tiles pad their text: pulled out by that much, the first title sits on the column's edge
+        kpiLayouts.padding(.horizontal, -KPI.sidePadding)
+    }
+
+    private var kpiLayouts: some View {
         ViewThatFits(in: .horizontal) {
             // Text ×1.3: straight to 2×2, four columns would cut titles and amounts.
             if textScale < 1.25 {
@@ -468,23 +482,37 @@ struct StreamHeaderCard: View {
     @ViewBuilder
     private var filterRow: some View {
         @Bindable var model = model
-        // Never let the fixed-size filter controls widen the header card: they scroll when the
-        // row is too narrow, the count stays at its end. Always the scroll view, no `ViewThatFits`:
-        // the split view measures the column at width 0 on every frame of a sidebar animation or
-        // window resize, and `ViewThatFits` then built a scrolling copy of the controls (menus,
-        // pop-up buttons) and dropped it again in the layout right after (#1131).
+        // Never let the fixed-size filter controls widen the header card: on the Mac they wrap
+        // into further rows, on iPhone and iPad they scroll. The count stays at the end.
+        // No `ViewThatFits`: the split view measures the column at width 0 on every frame of a
+        // sidebar animation or window resize, and it then built a second copy of the controls
+        // (menus, pop-up buttons) and dropped it again in the layout right after (#1131).
         HStack(spacing: 12) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                filterControls.fixedSize(horizontal: true, vertical: false)
-            }
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             #if os(macOS)
-            .coordinateSpace(.named(HeaderHoverHint.space))
-            .overlay(alignment: .topLeading) {
-                if let hoveredHeaderButton {
-                    headerHoverHint(hoveredHeaderButton)
+            // A second line costs the list its height: a low window, where the chart is already
+            // squeezed, keeps one line and scrolls it.
+            Group {
+                if chartAreaHeight >= ChartArea.fullHeight {
+                    TagFlow(spacing: 8, minLineWidth: 240 * textScale) { filterControls }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) { filterControls }.fixedSize(horizontal: true, vertical: false)
+                    }
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 }
             }
+                .coordinateSpace(.named(HeaderHoverHint.space))
+                .overlay(alignment: .topLeading) {
+                    if let hoveredHeaderButton {
+                        headerHoverHint(hoveredHeaderButton)
+                    }
+                }
+            #else
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) { filterControls }.fixedSize(horizontal: true, vertical: false)
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             #endif
             bookingCount
         }
@@ -494,14 +522,13 @@ struct StreamHeaderCard: View {
         .capturablePopover(isPresented: $model.showCustomPeriod, arrowEdge: .bottom) {
             CustomPeriodForm()
         }
-        #if os(macOS)
         // anchored on the tag button, so its arrow points there and not at the row's middle
+        // (iPhone: a sheet)
         .capturablePopover(isPresented: $model.showTagFilter,
                            attachmentAnchor: tagButtonFrame.isEmpty ? .rect(.bounds) : .rect(.rect(tagButtonFrame)),
                            arrowEdge: .bottom) {
             TagFilterPopover()
         }
-        #endif
     }
 
     #if os(macOS)
@@ -554,12 +581,14 @@ struct StreamHeaderCard: View {
                 ForEach(model.accountFilterCandidates, id: \.id) { categoryAccountToggle($0) }
             }
         } label: {
-            Label(model.categoryAccountFilterTitle,
+            // with exactly one account chosen the title is its name
+            Label(model.categoryAccountIDs.count == 1 ? redaction.masking(model.categoryAccountFilterTitle) : model.categoryAccountFilterTitle,
                   systemImage: model.categoryAccountIDs.isEmpty ? "building.columns" : "building.columns.fill")
-                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                .lineLimit(1)
         }
         .menuStyle(.borderlessButton)
-        .fixedSize()
+        // not fixed sideways: a long account name is cut with „…“ in a narrow filter row
+        .fixedSize(horizontal: false, vertical: true)
         .filterPill(active: !model.categoryAccountIDs.isEmpty)
         .help("Nur Buchungen ausgewählter Konten anzeigen")
     }
@@ -570,7 +599,7 @@ struct StreamHeaderCard: View {
             get: { model.categoryAccountIDs.contains(a.id) },
             set: { _ in model.toggleCategoryAccount(a.id) }
         )) {
-            Text(verbatim: a.bankName.isEmpty || a.name.localizedCaseInsensitiveContains(a.bankName) ? a.name : "\(a.name) · \(a.bankName)")
+            Text(verbatim: redaction.masking(a.bankName.isEmpty || a.name.localizedCaseInsensitiveContains(a.bankName) ? a.name : "\(a.name) · \(a.bankName)"))
         }
     }
 
@@ -703,7 +732,8 @@ struct StreamHeaderCard: View {
                 }
                 // system size like the filter pills beside it (same height as the pills with an icon)
                 .font(.app(.body).weight(active ? .semibold : .medium))
-                .lineLimit(1).fixedSize()
+                // a long category name is cut with „…“ in a narrow filter row
+                .lineLimit(1)
             }
             .buttonStyle(.plain)
             .filterPill(active: active, amber: true)
@@ -728,19 +758,19 @@ struct StreamHeaderCard: View {
         .help("Nur ungeprüfte Buchungen zeigen")
     }
 
+    /// The controls without a container: `filterRow` lays them out.
+    @ViewBuilder
     private var filterControls: some View {
-        HStack(spacing: 12) {
-            #if os(macOS)
-            ForEach(BookingHeaderLayoutStore.shared.layout.visibleRows, id: \.self) { row in
-                switch row {
-                case .item(let item): filterControl(item)
-                case .separator: headerSeparator
-                }
+        #if os(macOS)
+        ForEach(BookingHeaderLayoutStore.shared.layout.visibleRows, id: \.self) { row in
+            switch row {
+            case .item(let item): filterControl(item)
+            case .separator: headerSeparator
             }
-            #else
-            ForEach(BookingHeaderLayout.Item.allCases, id: \.self) { filterControl($0) }
-            #endif
         }
+        #else
+        ForEach(BookingHeaderLayout.Item.allCases, id: \.self) { filterControl($0) }
+        #endif
     }
 
     @ViewBuilder
@@ -750,12 +780,10 @@ struct StreamHeaderCard: View {
         case .period: periodMenu
         case .filters: bookingFilterMenu
         case .tags:
-            #if os(macOS)
             if model.showsTagFilter {
                 TagFilterButton { tagButtonFrame = $0 }
                     .filterPill(active: model.tagFilter.isActive)
             }
-            #endif
         case .accounts:
             if model.showsAccountFilter && model.accountFilterCandidates.count > 1 { categoryAccountMenu }
         case .amount: amountFilterPill
@@ -923,35 +951,64 @@ struct StreamHeaderCard: View {
 }
 
 /// Keep complete account details that fit, starting at the left. A divider belongs to the detail after it.
+/// With more than one line (compact width, #3939) the details wrap instead of dropping out.
 struct BookingHeaderDetailsLayout: Layout {
     let spacing: CGFloat
+    var maxLines = 1
+    /// Width of the divider and its gap in front of a detail; pushed past the clipping edge at a line start.
+    var dividerInset: CGFloat = 0
 
-    func visibleCount(widths: [CGFloat], availableWidth: CGFloat) -> Int {
-        var usedWidth: CGFloat = 0
+    struct Slot: Equatable {
+        var line: Int
+        var x: CGFloat
+        var width: CGFloat
+    }
+
+    /// One slot per visible detail, in order; details after the last slot are hidden.
+    func slots(widths: [CGFloat], availableWidth: CGFloat) -> [Slot] {
+        var slots: [Slot] = []
+        var line = 0
+        var end: CGFloat = 0
         for (index, width) in widths.enumerated() {
-            usedWidth += (index == 0 ? 0 : spacing) + width
-            if usedWidth > availableWidth { return index }
+            var x = slots.isEmpty ? 0 : end + spacing
+            var used = width
+            if x + width > availableWidth {
+                guard maxLines > 1 else { break }
+                if !slots.isEmpty { line += 1 }
+                guard line < maxLines else { break }
+                x = index == 0 ? 0 : -dividerInset
+                // wider than a whole line: truncate it rather than lose it and what follows
+                used = min(width, availableWidth - x)
+            }
+            slots.append(Slot(line: line, x: x, width: used))
+            end = x + used
         }
-        return widths.count
+        return slots
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        let count = visibleCount(widths: sizes.map(\.width), availableWidth: proposal.width ?? .infinity)
-        let visible = sizes.prefix(count)
-        let width = visible.reduce(0) { $0 + $1.width } + CGFloat(max(0, count - 1)) * spacing
-        return CGSize(width: width, height: visible.map(\.height).max() ?? 0)
+        let slots = slots(widths: sizes.map(\.width), availableWidth: proposal.width ?? .infinity)
+        let width = slots.map { $0.x + $0.width }.max() ?? 0
+        let lineHeight = sizes.prefix(slots.count).map(\.height).max() ?? 0
+        let lines = CGFloat(slots.last.map { $0.line + 1 } ?? 0)
+        return CGSize(width: width, height: lines * lineHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let widths = subviews.map { $0.sizeThatFits(.unspecified).width }
         // The layout is clipped. Park the hidden details beyond the clipping edge.
-        let count = visibleCount(widths: widths, availableWidth: bounds.width)
-        var x = bounds.minX
+        let slots = slots(widths: widths, availableWidth: bounds.width)
+        let lineHeight = bounds.height / CGFloat(slots.last.map { $0.line + 1 } ?? 1)
         for (index, subview) in subviews.enumerated() {
-            let origin = index < count ? x : bounds.maxX + 1
-            subview.place(at: CGPoint(x: origin, y: bounds.midY), anchor: .leading, proposal: .unspecified)
-            x += widths[index] + spacing
+            guard index < slots.count else {
+                subview.place(at: CGPoint(x: bounds.maxX + 1, y: bounds.midY), anchor: .leading, proposal: .unspecified)
+                continue
+            }
+            let slot = slots[index]
+            subview.place(at: CGPoint(x: bounds.minX + slot.x, y: bounds.minY + (CGFloat(slot.line) + 0.5) * lineHeight),
+                          anchor: .leading,
+                          proposal: slot.width < widths[index] ? ProposedViewSize(width: slot.width, height: nil) : .unspecified)
         }
     }
 }
@@ -1078,6 +1135,7 @@ enum FreeCash {
 }
 
 struct KPI: View {
+    static let sidePadding: CGFloat = 8
     let title: LocalizedStringKey
     let subtitle: LocalizedStringKey
     let value: String
@@ -1124,7 +1182,7 @@ struct KPI: View {
                 .sensitive(subtitleIsSensitive ? [.personal, .amounts] : [])
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, Self.sidePadding)
         .padding(.vertical, 4)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)

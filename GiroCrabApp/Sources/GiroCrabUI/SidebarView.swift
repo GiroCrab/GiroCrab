@@ -174,10 +174,11 @@ struct SidebarView: View {
             // Pages across all accounts that are opened daily or as a starting point stay above the
             // account tree: with many accounts they must not end up below the visible part.
             // „Neue Umsätze“ (#352)
+            if model.showsInSidebar(.newBookings) {
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "tray.full")
-                Text("Neue Umsätze").fontWeight(.medium).appDefaultFont()
+                Text("Neue Umsätze").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
                 #if os(macOS)
                 if model.newCount > 0 {
@@ -195,15 +196,19 @@ struct SidebarView: View {
                 Button("Alle Buchungen als gelesen markieren", systemImage: "checkmark.circle") { model.markAllChecked(accountIDs: model.allAccounts.map(\.id)) }
                     .disabled(model.newCount == 0)
             }
+            }
             // „Vermögen“ (#348): the counterpart of „Alle Konten“
+            if model.showsInSidebar(.wealth) {
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "chart.pie")
-                Text("Vermögen").fontWeight(.medium).appDefaultFont()
+                Text("Vermögen").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
             }
+            .sidebarOptionsMenu(model)
             .sidebarItem(.wealth)
             .listRowInsets(Self.rowInsets)
+            }
             if !model.allAccounts.isEmpty {
                 AccountsSectionHeader(open: !accountsCollapsed) {
                     let recursive = SidebarInput.isOptionPressed
@@ -240,44 +245,50 @@ struct SidebarView: View {
             }
             }
             // payments and documents are used less often: below the accounts, each under its heading
+            if model.showsInSidebar(.payments) {
             SidebarCaption("Zahlungen", open: !paymentsCollapsed, toggle: toggler($paymentsCollapsed))
             if !paymentsCollapsed {
             // „Geplant“ (#240): ordered at the bank, not booked yet
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "calendar.badge.clock")
-                Text("Geplant").fontWeight(.medium).appDefaultFont()
+                Text("Geplant").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
             }
             .modifier(SidebarBadge(count: model.plannedCount))
+            .sidebarOptionsMenu(model)
             .sidebarItem(.planned)
             .listRowInsets(Self.rowInsets)
             // „Lastschriften“ (#143): mandates and collections
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "arrow.down.left.arrow.up.right.square")
-                Text("Lastschriften").fontWeight(.medium).appDefaultFont()
+                Text("Lastschriften").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
             }
             .modifier(SidebarBadge(count: model.mandateCount))
+            .sidebarOptionsMenu(model)
             .sidebarItem(.directDebits)
             .listRowInsets(Self.rowInsets)
             // „Abos“ (#1787): marked recurring expenses
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "repeat.circle")
-                Text("Abos & Verträge").fontWeight(.medium).appDefaultFont()
+                Text("Abos & Verträge").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
             }
+            .sidebarOptionsMenu(model)
             .sidebarItem(.subscriptions)
             .listRowInsets(Self.rowInsets)
             }
+            }
+            if model.showsInSidebar(.documents) {
             SidebarCaption("Dokumente", open: !documentsCollapsed, toggle: toggler($documentsCollapsed))
             if !documentsCollapsed {
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "doc.on.doc")
-                Text("Belege & Postbox").fontWeight(.medium).appDefaultFont()
+                Text("Belege & Postbox").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
             }
             .modifier(SidebarBadge(count: model.unseenDocumentCount))
@@ -288,6 +299,7 @@ struct SidebarView: View {
             .sidebarItem(.documents)
             .listRowInsets(Self.rowInsets)
             }
+            }
             // The MoneyMoney import is an action, not a place: it lives in
             // Ablage › Vorhandene Daten importieren …, the command palette and
             // the welcome card (HIG: sidebar rows are navigation destinations).
@@ -295,7 +307,7 @@ struct SidebarView: View {
 
             let pending = model.connections.filter { c in !model.allAccounts.contains { $0.connectionId == c.id } }
             if !pending.isEmpty {
-                Section("Neue Bankzugänge") {
+                Section {
                 ForEach(pending) { c in
                     HStack(spacing: 9) {
                         SymbolTile(symbol: c.sfSymbol, tint: c.tint, size: 24)
@@ -315,9 +327,12 @@ struct SidebarView: View {
                         Button("Bankzugang entfernen …", systemImage: "trash", role: .destructive) { dialog = .removeConnection(c.id) }
                     }
                 }
+                } header: {
+                    Text("Neue Bankzugänge").sidebarOptionsMenu(model)
                 }
             }
 
+            if model.showsInSidebar(.categories) {
             // a plain row styled like the group headers (not a List section
             // header, whose small caption style can't match them)
             CategoriesHeader()
@@ -378,6 +393,7 @@ struct SidebarView: View {
                     )
                 }
             }
+            }
         }
         .scrollContentBackground(.hidden)
         .refreshable { await model.refreshCurrentView() }
@@ -410,6 +426,7 @@ struct SidebarView: View {
                 }
                 Spacer(minLength: 0)
                 #if os(macOS)
+                SidebarOptionsButton(model: model)
                 Menu {
                     creationActions
                 } label: {
@@ -421,6 +438,8 @@ struct SidebarView: View {
                 .help("Hinzufügen …")
                 .accessibilityLabel("Hinzufügen")
                 .disabled(!model.isUnlocked)
+                #else
+                SidebarOptionsButton(model: model)
                 #endif
             }
             .appFont(.caption)
@@ -428,6 +447,7 @@ struct SidebarView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
+            .sidebarOptionsMenu(model)
             #if os(macOS)
             .background(Theme.sidebar)
             .overlay(alignment: .top) { Divider() }
@@ -515,7 +535,7 @@ struct SidebarView: View {
             ForEach(open ? listed : []) { account in
                 accountRow(account)
                     // one step in from the section header's icon, as under „Gruppen“ and „Banken“
-                    .padding(.leading, DisclosureChevron.accountInset)
+                    .padding(.leading, accountInset)
             }
             }
         }
@@ -555,7 +575,7 @@ struct SidebarView: View {
                 ForEach(open ? listed : []) { account in
                     accountRow(account)
                         // one step in from the bank header's icon, as under „Gruppen“ and „Kontoart“
-                        .padding(.leading, DisclosureChevron.accountInset)
+                        .padding(.leading, accountInset)
                 }
             }
         }
@@ -630,7 +650,7 @@ struct SidebarView: View {
                         handleDrop(items, into: group, row: i, edge: edge)
                     }, intoKey: "g:" + group.uuid))
                         // one step in from the group header's icon, like a subgroup
-                        .padding(.leading, DisclosureChevron.accountInset + indent)
+                        .padding(.leading, accountInset + indent)
                         .draggable(GroupDrag.account(account.id))
                 }
             }
@@ -638,7 +658,17 @@ struct SidebarView: View {
     }
 
     /// Leading offset of the „no accounts“ hint of an empty group: on the accounts' indent, like the rows it stands for.
-    private var emptyHintInset: CGFloat { DisclosureChevron.accountInset + 4 }
+    private var emptyHintInset: CGFloat { accountInset + 4 }
+
+    /// Compact Mac rows carry no symbol: they start on the icon axis of their header, so that the list
+    /// has two leading edges instead of three. Rows with a symbol sit one step in.
+    private var accountInset: CGFloat {
+        #if os(macOS)
+        density == .compact ? DisclosureChevron.iconInset : DisclosureChevron.accountInset
+        #else
+        DisclosureChevron.accountInset
+        #endif
+    }
 
     /// The account a confirmation dialog is about: its row stays highlighted (#668).
     private var dialogAccountID: Int64? {
@@ -938,7 +968,7 @@ private struct SidebarBadge: ViewModifier {
 #if os(macOS)
 /// Keep List's selection, keyboard navigation and accessibility. Only suppress the
 /// system highlight that AppKit paints above the row background, in this table alone.
-private struct SidebarHighlightOverride: NSViewRepresentable {
+struct SidebarHighlightOverride: NSViewRepresentable {
     final class Probe: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -1037,7 +1067,8 @@ private struct SidebarSelectionList<Content: View>: View {
             }
         }
         let widest = max(accountWidths.max() ?? 0, overallWidths.max() ?? 0, groupWidths.max() ?? 0,
-                         sectionWidths.max() ?? 0, model.categoriesCollapsed ? 0 : categoryWidth(model.categoryTree))
+                         sectionWidths.max() ?? 0,
+                         model.categoriesCollapsed || !model.showsInSidebar(.categories) ? 0 : categoryWidth(model.categoryTree))
         return SidebarValueColumns(sidebarWidth: sidebarWidth, valueWidth: ceil(widest), textScale: textScale)
     }
     #endif
@@ -1055,7 +1086,13 @@ private struct SidebarSelectionList<Content: View>: View {
 
     var body: some View {
         #if os(macOS)
-        let list = List(selection: Binding(get: { model.sidebarSelection }, set: { model.selectFromSidebar($0) })) {
+        // a set, so ⌘ and ⇧ click pick several accounts (#3884)
+        let list = List(selection: Binding(
+            get: { Set(model.sidebarSelection?.rows ?? []) },
+            set: { rows in
+                guard let item = SidebarItem.combining(rows, previous: model.sidebarSelection) else { return }
+                model.selectFromSidebar(item)
+            })) {
             // The first row starts at the height of the middle column's heading (#1544), e.g. „Belege & Postbox“:
             // just below the toolbar, which also keeps the traffic lights / sidebar toggle clear.
             // The list's own top margin does that; an extra row (the earlier 28 pt one) could not be
@@ -1063,6 +1100,10 @@ private struct SidebarSelectionList<Content: View>: View {
             // safe-area padding: the padding moved the scroll view itself 14 pt down, so the line
             // AppKit shows once the list is scrolled sat below the toolbar line, with a band above it.
             content.listRowSeparator(.hidden)
+        }
+        // free area only: a menu returned for rows here would replace the rows' own ones
+        .contextMenu(forSelectionType: SidebarItem.self) { items in
+            if items.isEmpty { SidebarOptionsMenu(model: model) }
         }
         .contentMargins(.top, 14, for: .scrollContent)
         .contentMargins(.top, 14, for: .scrollIndicators)
@@ -1434,7 +1475,16 @@ struct AccountRow: View {
         let base = density == .compact ? DisclosureChevron.gap : 9
         return base + SidebarIconColumn.titleInset(textScale: textScale)
     }
-    private var detailIndent: CGFloat { signetSize * textScale + signetGap }
+    private var detailIndent: CGFloat { namesOnly ? 0 : signetSize * textScale + signetGap }
+    /// Compact Mac rows start with the name (Golden Gate, #1866). While bank logos are on, the slot
+    /// stays, so that names with and without a logo share one axis.
+    private var namesOnly: Bool {
+        #if os(macOS)
+        density == .compact && !(model.accountLogos && model.accountView != .byBank)
+        #else
+        false
+        #endif
+    }
 
     var body: some View {
         let line2 = secondLine
@@ -1445,8 +1495,8 @@ struct AccountRow: View {
         let dimContent = density.usesTighterAccountSpacing
         let contentOpacity = dimContent ? dimming : 1
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: accountRowAlignment, spacing: signetGap) {
-                accountIcon.opacity(contentOpacity)
+            HStack(alignment: accountRowAlignment, spacing: namesOnly ? 0 : signetGap) {
+                if !namesOnly { accountIcon.opacity(contentOpacity) }
                 #if os(macOS)
                 SidebarValueRow(hasAmount: !account.isArchived, hasCount: account.newCount > 0) {
                     HStack(alignment: .center, spacing: 4) {
@@ -1515,6 +1565,9 @@ struct AccountRow: View {
         Group {
             if let domain = model.sidebarLogoDomain(account) {
                 InstitutionLogoIcon(domain: domain, size: signetSize) { accountSymbol }
+            } else if density == .compact {
+                // no logo for this bank: the empty slot keeps the name beside the others
+                Color.clear.frame(height: 1).accessibilityHidden(true)
             } else {
                 accountSymbol
             }
@@ -1543,7 +1596,11 @@ struct AccountRow: View {
 
     private var accountName: some View {
         Text(account.name)
+            #if os(macOS)
+            .appFont(density == .compact ? .callout : .body, weight: density == .compact ? .regular : .medium)
+            #else
             .appFont(density == .compact ? .callout : .body, weight: .medium)
+            #endif
             #if os(macOS)
             .lineLimit(density.nameLineLimit)
             .fixedSize(horizontal: false, vertical: true)
@@ -1697,7 +1754,16 @@ struct AccountRow: View {
             .sensitive(.amounts)
             .appFont(style, monospacedDigit: true)
             .fixedSize() // the name / subtitle truncates, never the balance (#343)
-            .foregroundStyle(onSelection ? AnyShapeStyle(SidebarInk.primary) : AnyShapeStyle(balanceColor))
+            .foregroundStyle(onSelection ? AnyShapeStyle(SidebarInk.primary) : quietAmount ? AnyShapeStyle(SidebarInk.secondary) : AnyShapeStyle(balanceColor))
+    }
+
+    /// Compact Mac rows: ordinary balances step back behind the names; negative and loan ones keep their colour.
+    private var quietAmount: Bool {
+        #if os(macOS)
+        density == .compact && balanceColor == Theme.text
+        #else
+        false
+        #endif
     }
 
     /// The initials chip, unless the subtitle the row shows already names the owner
@@ -2044,6 +2110,7 @@ private struct CategoryIconColorPopover: ViewModifier {
 /// (`UserGroupHeader`), the „+“ for a new main category on the right.
 /// Heading of a group of sidebar pages, in the style of the „Konten“ heading. Not selectable.
 private struct SidebarCaption: View {
+    @Environment(AppModel.self) private var model
     let title: LocalizedStringKey
     let open: Bool
     let toggle: () -> Void
@@ -2068,6 +2135,7 @@ private struct SidebarCaption: View {
         .padding(.top, 10)
         .contentShape(Rectangle())
         .onTapGesture(perform: toggle)
+        .sidebarOptionsMenu(model)
         .listRowInsets(SidebarView.captionInsets)
         .selectionDisabled()
     }
@@ -2115,6 +2183,7 @@ private struct CategoriesHeader: View {
         .padding(.top, 10)
         .contentShape(Rectangle())
         .onTapGesture(perform: toggle)
+        .sidebarOptionsMenu(model)
         .listRowInsets(SidebarView.captionInsets)
         .selectionDisabled()
     }
