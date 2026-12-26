@@ -421,7 +421,7 @@ fn a_part_keeps_its_tags_when_an_import_derives_its_identity() {
 }
 
 #[test]
-fn a_merge_keeps_the_tags_of_parts_the_other_device_replaced() {
+fn a_merge_does_not_transfer_tags_to_unrelated_replacement_parts() {
     let dir = TempDir::new("part-tags-merge-parts");
     let a = open(&dir, "a.db");
     let b = open(&dir, "b.db");
@@ -458,8 +458,8 @@ fn a_merge_keeps_the_tags_of_parts_the_other_device_replaced() {
             .map(|p| p.uuid)
             .collect();
         assert_eq!(parts, parts_b);
-        // B's parts win; A's tag stays on the booking, on every part
-        assert_eq!(part_names(v, id), [["Urlaub"], ["Urlaub"]]);
+        // Both devices split independently. Neither winning part carried A's tag.
+        assert!(part_names(v, id).iter().all(Vec::is_empty));
     }
 }
 
@@ -578,3 +578,5 @@ fn a_tag_edit_wins_over_a_stamp_from_a_clock_ahead() {
         .unwrap();
     assert!(tags_ms() > ahead);
 }
+
+mod reconciliation;

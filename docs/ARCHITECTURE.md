@@ -86,7 +86,8 @@ and `migrate` runs the missing ones in a single transaction.
 | 79 | distinguish the initial Advanzia category revision from later sync copies, and identify inherited notes for collision rollback (#3355) |
 | 80 | track inherited Advanzia categories and explicit clears on holds independently of rule results (#3355) |
 | 81 | No table change: marks vaults that can hold counter-booking rules (#3510), so builds that would read one as a keyword rule refuse to open or merge them |
-| 82+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 82 | `transaction_splits.tags_ms`: edit stamp of one part's tags (#2773); NULL = the booking's `tags_ms` |
+| 83+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 
