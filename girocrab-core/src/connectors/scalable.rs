@@ -1607,8 +1607,7 @@ fn wants_wealth(portfolio: &Value, stored: bool) -> bool {
 
 /// Takes one `WealthOverview` answer. A failed one is kept in `result` and its portfolio is still
 /// listed. Returns whether to ask for the next portfolio: not after an error that every further
-/// query would run into as well (rate limit, session, connection). An early stop leaves
-/// portfolios unlisted, so `depots_incomplete` keeps persist from adopting an imported depot.
+/// query would run into as well (rate limit, session, connection).
 fn take_wealth(
     out: &mut FetchResult,
     id: &str,
@@ -1631,7 +1630,22 @@ fn take_wealth(
         }
     };
     push_wealth(out, id, portfolio, &overview);
-    if !go_on {
+    go_on
+}
+
+/// One step of the Wealth listing. `remaining` is how many wanted portfolios
+/// follow this one: an early stop marks the depots incomplete only when
+/// portfolios remain unlisted, never when the failed one was the last.
+fn take_wealth_step(
+    out: &mut FetchResult,
+    id: &str,
+    portfolio: &Value,
+    overview: CoreResult<Value>,
+    result: &mut CoreResult<()>,
+    remaining: usize,
+) -> bool {
+    let go_on = take_wealth(out, id, portfolio, overview, result);
+    if !go_on && remaining > 0 {
         out.depots_incomplete = true;
     }
     go_on
@@ -2816,12 +2830,27 @@ impl ScalableConnector {
             .cloned()
             .unwrap_or_default();
         log(&format!("wealth: {} portfolio(s)", portfolios.len()));
+        let wanted = portfolios
+            .iter()
+            .filter(|p| {
+                let id = str_of(&p["id"]);
+                !id.is_empty()
+                    && wants_wealth(
+                        p,
+                        ctx.since_by_account
+                            .contains_key(&format!("sc:wealth:{id}")),
+                    )
+            })
+            .count();
         let mut result = Ok(());
-        for portfolio in portfolios {
+        let mut remaining = wanted;
+        for portfolio in &portfolios {
             if ctx.cancelled.is_set() {
                 log("fetch cancelled before Wealth portfolio");
-                // the listing stopped in the middle, so unlisted Wealth depots exist
-                out.depots_incomplete = true;
+                // only unlisted Wealth portfolios make the depots incomplete
+                if remaining > 0 {
+                    out.depots_incomplete = true;
+                }
                 break;
             }
             let id = str_of(&portfolio["id"]);
@@ -2829,10 +2858,11 @@ impl ScalableConnector {
             let stored = ctx
                 .since_by_account
                 .contains_key(&format!("sc:wealth:{id}"));
-            if id.is_empty() || !wants_wealth(&portfolio, stored) {
+            if id.is_empty() || !wants_wealth(portfolio, stored) {
                 log("wealth: skipping a portfolio");
                 continue;
             }
+            remaining -= 1;
             let overview = self
                 .graphql(
                     "WealthOverview",
@@ -2841,7 +2871,7 @@ impl ScalableConnector {
                 )
                 .await;
             // the caller reports the error
-            if !take_wealth(out, &id, &portfolio, overview, &mut result) {
+            if !take_wealth_step(out, &id, portfolio, overview, &mut result, remaining) {
                 log("wealth: stopping after an error that affects every query");
                 break;
             }
@@ -3314,8 +3344,12 @@ mod tests {
             let value =
                 json!({"portfolioOverview": {"realTimeValuation": {"valuation": "100.00"}}});
             let (mut out, mut result) = (FetchResult::default(), Ok(()));
-            for (id, overview) in [("w1", Err(error)), ("w2", Ok(value))] {
-                if !take_wealth(&mut out, id, &json!({}), overview, &mut result) {
+            for (i, (id, overview)) in [("w1", Err(error)), ("w2", Ok(value))]
+                .into_iter()
+                .enumerate()
+            {
+                // 1: one more wanted portfolio follows; 0: this is the last one
+                if !take_wealth_step(&mut out, id, &json!({}), overview, &mut result, 1 - i) {
                     break;
                 }
             }
@@ -3328,6 +3362,18 @@ mod tests {
             // depot must not be adopted for the only fetched brokerage
             assert_eq!(out.depots_incomplete, listed == 1, "{case}");
         }
+        // a fatal error on the last portfolio is still a complete listing
+        let (mut out, mut result) = (FetchResult::default(), Ok(()));
+        assert!(!take_wealth_step(
+            &mut out,
+            "w1",
+            &json!({}),
+            Err(rate_limit_error()),
+            &mut result,
+            0
+        ));
+        assert_eq!(out.accounts.len(), 1);
+        assert!(!out.depots_incomplete);
     }
 
     /// Without a session every query fails before it is sent.

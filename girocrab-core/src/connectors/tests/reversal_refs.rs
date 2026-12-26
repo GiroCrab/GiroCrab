@@ -82,6 +82,16 @@ fn amounts(v: &Vault) -> Vec<i64> {
     rows.map(Result::unwrap).collect()
 }
 
+fn delete_amount(v: &Vault, cents: i64) {
+    v.db()
+        .unwrap()
+        .execute(
+            "UPDATE transactions SET deleted_ms = 1 WHERE amount_cents = ?1",
+            [cents],
+        )
+        .unwrap();
+}
+
 #[test]
 fn a_refund_and_its_purchase_stay_two_bookings_in_any_order() {
     let (v, conn, _dir) = setup();
@@ -295,4 +305,184 @@ fn suffixes_stored_for_one_direction_are_not_reused_by_the_other() {
             format!("ref-i{REVERSAL_OUT}"),
         ])
     );
+}
+
+/// A later fetch that lists the same-direction bookings in another order (plus a
+/// new one) must match each booking by content, not by direction alone: the two
+/// stored bookings keep their ids and notes, while the new one gets a fresh id.
+#[test]
+fn a_reordered_fetch_keeps_each_booking_at_its_stored_id() {
+    let (v, conn, _dir) = setup();
+    fetch(&v, conn, vec![booking("ref-j", 100), booking("ref-j", 200)]);
+    set_note(&v, 100, "hundert");
+    set_note(&v, 200, "zweihundert");
+    let stored = rows(&v);
+    assert_eq!(stored.len(), 2);
+
+    let reordered = vec![
+        booking("ref-j", 300),
+        booking("ref-j", 200),
+        booking("ref-j", 100),
+    ];
+    fetch(&v, conn, reordered.clone());
+    let got = rows(&v);
+    assert_eq!(got.len(), 3);
+    assert_eq!(
+        got.iter()
+            .filter(|r| r.0 == 100 || r.0 == 200)
+            .cloned()
+            .collect::<Vec<_>>(),
+        stored,
+        "100 and 200 keep their own ids and notes"
+    );
+    let new_id = &got.iter().find(|r| r.0 == 300).unwrap().1;
+    assert!(
+        !stored.iter().any(|r| &r.1 == new_id),
+        "300 gets a fresh id"
+    );
+
+    fetch(&v, conn, reordered);
+    assert_eq!(rows(&v), got, "the reordered fetch is stable");
+}
+
+/// A partial window names only some of the stored bookings, so matching by
+/// direction alone would hand the listed one the id of an unlisted booking.
+#[test]
+fn a_partial_window_keeps_the_matching_id_of_each_listed_booking() {
+    let (v, conn, _dir) = setup();
+    fetch(
+        &v,
+        conn,
+        vec![
+            booking("ref-k", 100),
+            booking("ref-k", 200),
+            booking("ref-k", -300),
+        ],
+    );
+    set_note(&v, 100, "hundert");
+    set_note(&v, 200, "zweihundert");
+    let stored = rows(&v);
+    assert_eq!(stored.len(), 3);
+
+    for window in [
+        vec![booking("ref-k", 200)],
+        vec![booking("ref-k", -300), booking("ref-k", 200)],
+        vec![booking("ref-k", 100)],
+    ] {
+        fetch(&v, conn, window);
+        assert_eq!(rows(&v), stored, "no row changes, splits or disappears");
+    }
+}
+
+/// Three bookings under one reference, seen in different orders on two devices:
+/// A's plain id is a credit while B's plain id is the debit, and B's second
+/// credit takes `R+in1` because `R+in` is taken. Both merges must align all
+/// three by content, keeping each device's notes on the right booking.
+#[test]
+fn three_booking_references_merge_across_devices_without_misattribution() {
+    for a_merges_first in [true, false] {
+        let (a, conn_a, _da) = setup();
+        let (b, conn_b, _db) = setup();
+        fetch(
+            &a,
+            conn_a,
+            vec![
+                booking("ref-m", 100),
+                booking("ref-m", 200),
+                booking("ref-m", -300),
+            ],
+        );
+        fetch(
+            &b,
+            conn_b,
+            vec![
+                booking("ref-m", -300),
+                booking("ref-m", 100),
+                booking("ref-m", 200),
+            ],
+        );
+        set_note(&a, 100, "hundert");
+        set_note(&b, 200, "zweihundert");
+        set_note(&b, -300, "minus dreihundert");
+
+        let (first, second) = if a_merges_first { (&a, &b) } else { (&b, &a) };
+        for (into, from) in [(first, second), (second, first)] {
+            into.merge_other_vault(from.file_path(), vec![6u8; 32])
+                .unwrap();
+        }
+
+        for v in [&a, &b] {
+            let got = rows(v);
+            let notes: Vec<_> = got.iter().map(|r| (r.0, r.2.as_str())).collect();
+            assert_eq!(
+                notes,
+                [
+                    (-300, "minus dreihundert"),
+                    (100, "hundert"),
+                    (200, "zweihundert")
+                ],
+                "{a_merges_first}"
+            );
+        }
+        assert_eq!(rows(&a), rows(&b));
+        // a later fetch finds all three again without changing their ids
+        let before = rows(&a);
+        fetch(
+            &a,
+            conn_a,
+            vec![
+                booking("ref-m", 100),
+                booking("ref-m", 200),
+                booking("ref-m", -300),
+            ],
+        );
+        assert_eq!(rows(&a), before);
+        assert_eq!(rows(&a), rows(&b));
+    }
+}
+
+/// A deletion of the debit on one device must not delete the credit that held
+/// the plain reference on the other device.
+#[test]
+fn three_booking_references_merge_a_deletion_onto_its_own_booking() {
+    let (a, conn_a, _da) = setup();
+    let (b, conn_b, _db) = setup();
+    fetch(
+        &a,
+        conn_a,
+        vec![
+            booking("ref-n", 100),
+            booking("ref-n", 200),
+            booking("ref-n", -300),
+        ],
+    );
+    fetch(
+        &b,
+        conn_b,
+        vec![
+            booking("ref-n", -300),
+            booking("ref-n", 100),
+            booking("ref-n", 200),
+        ],
+    );
+    set_note(&a, 100, "hundert");
+    delete_amount(&b, -300);
+    b.merge_other_vault(a.file_path(), vec![6u8; 32]).unwrap();
+    a.merge_other_vault(b.file_path(), vec![6u8; 32]).unwrap();
+
+    for v in [&a, &b] {
+        let live: Vec<(i64, String)> = v
+            .db()
+            .unwrap()
+            .prepare("SELECT amount_cents, external_id FROM transactions WHERE deleted_ms IS NULL ORDER BY amount_cents")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(live.len(), 2);
+        assert_eq!(live.iter().map(|r| r.0).collect::<Vec<_>>(), [100, 200]);
+        assert_eq!(rows(v).iter().find(|r| r.0 == 100).unwrap().2, "hundert");
+    }
+    assert_eq!(rows(&a), rows(&b));
 }

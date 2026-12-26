@@ -118,6 +118,68 @@ fn a_purpose_ending_in_on_only_matches_at_a_word_boundary() {
     assert_eq!((rows[0].direction, rows[0].value_cents), (D::Buy, 2_000));
 }
 
+/// The old word-boundary rule stored a trade from "1,5 Amazon" (it ends in
+/// "oN"). Reconciliation must withdraw that obsolete depot row without
+/// deleting the cash booking it came from.
+#[test]
+fn a_purpose_rejected_by_the_new_rule_withdraws_its_obsolete_activity() {
+    use rusqlite::params;
+    let b = bank();
+    b.store(
+        vec![
+            tx("2026-01-05", -1_500, "1,5 Amazon"),
+            tx("2026-01-06", -2_000, &format!("2 {WORLD}")),
+        ],
+        &[("IE00B0000001", "Muster World", 2.0)],
+    );
+    let (cash, depot) = {
+        let db = b.v.db().unwrap();
+        let cash: i64 = db
+            .query_row(
+                "SELECT id FROM transactions WHERE amount_cents = -1500",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let depot: i64 = db
+            .query_row(
+                "SELECT id FROM accounts WHERE external_ref = 'depot:1:10'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        // the derived row an older version wrote for that booking
+        db.execute(
+            "INSERT INTO security_transactions(account_id, external_id, booking_date, isin, name,
+                    direction, quantity, price_cents, currency, value_cents, booking_text,
+                    cash_transaction_id)
+             VALUES (?1, 'umsatz:2026-01-05:buy:1.5:-1500:1:Amazon', '2026-01-05', '', 'Amazon',
+                    'buy', 1.5, 1000, 'EUR', 1500, 'Kauf', ?2)",
+            params![depot, cash],
+        )
+        .unwrap();
+        (cash, depot)
+    };
+    assert_eq!(b.rows().len(), 2);
+
+    derive(&b.v.db().unwrap(), b.conn).unwrap();
+    let rows = b.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].value_cents, 2_000);
+    let cash_left: i64 =
+        b.v.db()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM transactions WHERE id = ?1 AND deleted_ms IS NULL",
+                [cash],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(cash_left, 1, "the cash booking stays");
+    derive(&b.v.db().unwrap(), b.conn).unwrap();
+    assert_eq!(b.rows().len(), 1, "withdrawing is idempotent");
+}
+
 #[test]
 fn every_kind_of_booking_becomes_one_activity_of_its_own_portfolio() {
     let b = bank();

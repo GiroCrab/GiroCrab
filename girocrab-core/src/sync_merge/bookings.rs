@@ -629,8 +629,17 @@ pub(crate) fn merge_bookings(
                 .then(|| o.external_id.rsplit_once(':').map(|(p, _)| format!("{p}:")))
                 .flatten()
         };
+        // A generated reversal id names one booking of its direction on both
+        // devices: if the directions disagree, this is not the same booking
+        // (align_reversal_ids resolves the misalignment before we get here).
         let existing = match by_key.get(&(acc, o.external_id.clone())) {
-            Some(&id) => Some((id, false)),
+            Some(&id)
+                if !o.external_id.contains('\u{1f}')
+                    || (local_amounts[&id].0 < 0) == (o.amount.0 < 0) =>
+            {
+                Some((id, false))
+            }
+            Some(_) => None,
             None if crate::offline::loan_payments::is_payment_key(&o.external_id) => None,
             None => match refund_prefix().and_then(|p| refund_keys.get(&(acc, p))) {
                 // the amount-free identity of the same cumulative refund
