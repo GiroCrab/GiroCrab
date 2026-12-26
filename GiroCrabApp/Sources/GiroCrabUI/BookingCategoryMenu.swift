@@ -202,13 +202,15 @@ struct BookingCategoryPicker: View {
                     if search.escape() { dismiss() }
                     return .handled
                 }
-                .onSubmit {
+                // Return and Enter. Not `.onSubmit`: it does not fire while the field is empty (↓ in the tree).
+                .onKeyPress(keys: [.return, "\u{3}"]) { _ in
                     switch target {
                     case nil: break
                     case BookingCategorySearch.uncategorized: choose(nil)
                     case BookingCategorySearch.suggestion: choose(suggestion?.id)
                     case let id: choose(id)
                     }
+                    return .handled
                 }
                 .padding(8)
             Divider()
