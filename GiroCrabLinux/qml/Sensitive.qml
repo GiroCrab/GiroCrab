@@ -17,6 +17,8 @@ Rectangle {
     property bool amounts: false
     /// `.sensitive(.tagNames)`
     property bool tagName: false
+    /// A category's name; like `tagName` its level comes from the core (#3760).
+    property bool categoryName: false
     /// `.sensitive([])`: false when there is nothing personal (bank name, empty field).
     property bool when: true
 
@@ -29,7 +31,7 @@ Rectangle {
         : Math.max(6, overflows || parent.height <= 0 ? parent.paintedHeight : Math.min(parent.height, parent.paintedHeight))
 
     visible: when && parent !== null
-             && (AppModel.effectiveRedaction & (tagName ? AppModel.redactTagNames : labels ? AppModel.redactLabels : amounts ? AppModel.redactAmounts : AppModel.redactPersonal)) !== 0
+             && (AppModel.effectiveRedaction & (tagName ? AppModel.redactTagNames : categoryName ? AppModel.redactCategoryNames : labels ? AppModel.redactLabels : amounts ? AppModel.redactAmounts : AppModel.redactPersonal)) !== 0
     z: 100000
     radius: 3
     color: Theme.redactionFill

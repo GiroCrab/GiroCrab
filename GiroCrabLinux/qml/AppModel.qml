@@ -488,6 +488,7 @@ QtObject {
         if (appWasReset) toast = qsTr("GiroCrab wurde zurückgesetzt")
         withFreshBankingPolicy(null)
         vaultInfo = core("vault_info")
+        InspectorDetail.migrate(vaultMayHoldRealData(), launchValue("--demo-inspector-detail"))
         if (optionDemoSeed) {
             openDemo()
             if (demoSheet === "account-selection" || demoSettings === "banks:select") {
@@ -5943,6 +5944,7 @@ QtObject {
     readonly property int redactAmounts: 4
     /// Tag names: the core decides how private they are (privacy.rs, #3760).
     readonly property int redactTagNames: coreOrNull("privacy_level", { data: "TagName" }) === "Label" ? redactLabels : redactPersonal
+    readonly property int redactCategoryNames: coreOrNull("privacy_level", { data: "CategoryName" }) === "Label" ? redactLabels : redactPersonal
     property int reportRedaction: 0
     /// (developer) `--redact` / `--redact=labels`: main window drawn as in the screenshot;
     /// `--privacy[=all]` (LaunchOptions.swift): as in privacy mode (amounts, with `=all` personal data too).

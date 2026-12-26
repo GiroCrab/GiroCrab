@@ -23,6 +23,17 @@ Rectangle {
     /// `--demo-inspector-edit` (LaunchOptions.swift) opens the edit mode, for screenshots.
     property bool editingLayout: Qt.application.arguments.indexOf("--demo-inspector-edit") >= 0
 
+    // „Anpassen“ belongs to Erweitert: it ends when the level changes, here or in the settings (#3484)
+    Connections { target: InspectorDetail; function onLevelChanged() { inspector.editingLayout = false } }
+    /// Scrolls `item` into view (a note that takes the focus stands last in „Einfach“).
+    function reveal(item) {
+        const flick = scroll.contentItem
+        const top = item.mapToItem(flick.contentItem, 0, 0).y
+        const max = Math.max(0, flick.contentHeight - flick.height)
+        if (top < flick.contentY) flick.contentY = Math.max(0, top - 16)
+        else if (top + item.height > flick.contentY + flick.height) flick.contentY = Math.min(max, top + item.height + 16 - flick.height)
+    }
+
     // InspectorSectionCard: one card per section, for the selected booking. In the edit mode
     // (`placeholderWhenEmpty`) a card that would not show for this booking stands in as a placeholder.
     property Component receiptCard: Component { ReceiptCard { booking: inspector.cardBooking } }
@@ -157,7 +168,7 @@ Rectangle {
                 Layout.fillWidth: true; Layout.leftMargin: 16; Layout.rightMargin: 16
                 // edit mode: room on top for the ⊖ / ⊕ buttons on the cards' corners
                 Layout.topMargin: inspector.editingLayout ? 8 : 0
-                sourceComponent: inspector.editingLayout ? layoutEditor : sectionCards
+                sourceComponent: inspector.editingLayout ? layoutEditor : InspectorDetail.simple ? simpleInspector : sectionCards
             }
             // PlannedInspector / MandateInspector
             Loader {
@@ -188,6 +199,10 @@ Rectangle {
         }
     }
     Component {
+        id: simpleInspector
+        SimpleInspector { booking: inspector.cardBooking; cardComponent: section => inspector.cardComponent(section, false) }
+    }
+    Component {
         id: layoutEditor
         InspectorLayoutEditor {
             booking: inspector.b
@@ -206,6 +221,16 @@ Rectangle {
             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
             anchors.leftMargin: 16; anchors.rightMargin: 16; anchors.topMargin: 8
             spacing: 12
+            // without text: off = Einfach, on = Erweitert (same setting as Einstellungen › Allgemein)
+            Switch {
+                id: detailSwitch
+                checked: !InspectorDetail.simple
+                onToggled: { InspectorDetail.setLevel(checked ? "advanced" : "simple"); checked = Qt.binding(() => !InspectorDetail.simple) }
+                scale: 0.8; transformOrigin: Item.Left
+                Layout.preferredWidth: implicitWidth * scale; Layout.preferredHeight: 26   // as high as „Anpassen“: the cards keep their place
+                Accessible.name: qsTr("Detailgrad") + ": " + InspectorDetail.title
+                ToolTip.visible: hovered; ToolTip.delay: 600; ToolTip.text: qsTr("Detailgrad: Einfach / Erweitert")
+            }
             Text {
                 visible: inspector.editingLayout
                 text: qsTr("Ziehen zum Verschieben")
@@ -221,6 +246,7 @@ Rectangle {
                 onClicked: InspectorLayout.reset()
             }
             IconButton {
+                visible: !InspectorDetail.simple
                 text: inspector.editingLayout ? qsTr("Fertig") : qsTr("Anpassen")
                 symbol: inspector.editingLayout ? "" : "slider.horizontal.3"; symbolSize: 12
                 font.pixelSize: Theme.caption; font.weight: inspector.editingLayout ? Font.DemiBold : Font.Normal
@@ -263,34 +289,7 @@ Rectangle {
             width: parent.width; spacing: 12
             RowLayout {
                 Item { Layout.fillWidth: true }
-                IconButton {
-                    text: qsTr("Text bearbeiten …"); symbol: "pencil"; symbolSize: 12
-                    display: AbstractButton.TextBesideIcon; font.pixelSize: Theme.caption
-                    ToolTip.text: qsTr("Gegenpartei und Verwendungszweck korrigieren"); ToolTip.visible: hovered
-                    onClicked: { nameField.text = rc.booking.counterparty; purposeField.text = rc.booking.purpose; editPopup.open() }
-                    Popup {
-                        id: editPopup
-                        // ReportDialogs.swift › capturablePopover (#384): drawn into the bug report picture
-                        onOpened: ReportDialogs.track(editPopup)
-                        onClosed: ReportDialogs.untrack(editPopup)
-                        Component.onDestruction: ReportDialogs.untrack(editPopup)
-                        y: parent.height; x: parent.width - width
-                        width: 340; padding: 14
-                        ColumnLayout {
-                            anchors.fill: parent; spacing: 8
-                            Text { text: qsTr("Gegenpartei"); font.pixelSize: Theme.caption; color: Theme.secondary }
-                            TextField { id: nameField; Layout.fillWidth: true }
-                            Text { text: qsTr("Verwendungszweck"); font.pixelSize: Theme.caption; color: Theme.secondary }
-                            TextArea { id: purposeField; Layout.fillWidth: true; Layout.preferredHeight: 90; wrapMode: TextEdit.Wrap }
-                            RowLayout {
-                                Item { Layout.fillWidth: true }
-                                Button { text: qsTr("Abbrechen"); onClicked: editPopup.close() }
-                                Button { text: qsTr("Speichern"); highlighted: true
-                                         onClicked: { AppModel.updateText(rc.booking, nameField.text, purposeField.text); editPopup.close() } }
-                            }
-                        }
-                    }
-                }
+                BookingTextEditButton { booking: rc.booking }
             }
             RowLayout {
                 spacing: 12
@@ -364,27 +363,7 @@ Rectangle {
             }
             // Amazon order: one item per line instead of the ";" purpose run;
             // an item with a stored ASIN opens its product page (#354)
-            ColumnLayout {
-                visible: rc.amazonRef !== null && rc.amazonRef.itemList.length > 0
-                Layout.fillWidth: true; spacing: 2
-                Repeater {
-                    model: visible ? rc.amazonRef.itemList : []
-                    TextEdit {
-                        id: amazonItem
-                        required property int index
-                        required property string modelData
-                        readonly property string url: AmazonOrderRef.productURL(rc.amazonRef, index)
-                        text: modelData; readOnly: true; selectByMouse: url === ""
-                        wrapMode: Text.Wrap; font.pixelSize: Theme.callout + 1; Layout.fillWidth: true
-                        color: url !== "" ? Theme.accent : Theme.text
-                        HoverHandler { id: itemHover; enabled: amazonItem.url !== ""; cursorShape: Qt.PointingHandCursor }
-                        TapHandler { enabled: amazonItem.url !== ""; onTapped: Qt.openUrlExternally(amazonItem.url) }
-                        ToolTip.visible: itemHover.hovered; ToolTip.delay: 500
-                        ToolTip.text: qsTr("Produkt auf %1 öffnen").arg(rc.amazonRef.domain)
-                        Sensitive {}
-                    }
-                }
-            }
+            AmazonItemList { ref: rc.amazonRef; Layout.fillWidth: true }
             TextEdit {
                 visible: !(rc.amazonRef !== null && rc.amazonRef.itemList.length > 0) && rc.booking.clean_purpose !== ""
                 text: rc.booking.clean_purpose; readOnly: true; selectByMouse: true
@@ -509,7 +488,7 @@ Rectangle {
         function claimFocus() {
             if (!shown || AppModel.pendingNoteFocus !== shown.id) return
             AppModel.pendingNoteFocus = null
-            Qt.callLater(() => { note.forceActiveFocus(); note.cursorPosition = note.length })
+            Qt.callLater(() => { note.forceActiveFocus(); note.cursorPosition = note.length; inspector.reveal(nc) })
         }
         Connections { target: AppModel; function onPendingNoteFocusChanged() { nc.claimFocus() } }
         Component.onCompleted: if (shown === null && booking) { shown = booking; note.text = booking.note; claimFocus() }
