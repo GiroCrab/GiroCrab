@@ -1270,6 +1270,14 @@ pub struct WealthHistoryPoint {
     pub coverage_changed: bool,
 }
 
+/// The wealth history of one currency other than EUR (`Vault::wealth_history_other_currencies`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CurrencyWealthHistory {
+    pub currency: String,
+    pub points: Vec<WealthHistoryPoint>,
+}
+
 /// An amount in one currency: what a category holds in currencies other than EUR (#1049).
 #[derive(Debug, Clone, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
