@@ -2,7 +2,7 @@ import Foundation
 
 /// One visited view of the main window: the sidebar entry and, where the view has tabs, the tab.
 /// Filters and scroll position are not part of it.
-struct ViewLocation: Equatable {
+struct ViewLocation {
     var item: SidebarItem
     /// Tab of a securities depot, nil for every other view.
     var depotTab: DepotTab?
@@ -10,6 +10,15 @@ struct ViewLocation: Equatable {
     var wealthScope: WealthScope?
     /// „Vermögen › Wertpapiere“ shows the distributions.
     var wealthDistributions = false
+    /// Year and month a jump out of the distributions left behind, picked again on the way back. Not part of
+    /// what makes a view the same one.
+    var distributionPick: DistributionPick?
+}
+
+extension ViewLocation: Equatable {
+    static func == (a: ViewLocation, b: ViewLocation) -> Bool {
+        a.item == b.item && a.depotTab == b.depotTab && a.wealthScope == b.wealthScope && a.wealthDistributions == b.wealthDistributions
+    }
 }
 
 /// Back/forward history of the main window (‹ ›), kept in memory only. Design page: `docs/SYMBOLLEISTE_UI.md`.
@@ -34,6 +43,9 @@ struct NavigationHistory: Equatable {
         current = location
         forwardStack = []
     }
+
+    /// Remembers what is picked in the distributions shown now, before a jump leaves them.
+    mutating func keep(_ pick: DistributionPick) { current?.distributionPick = pick }
 
     func canMove(back: Bool, where exists: (ViewLocation) -> Bool) -> Bool {
         (back ? backStack : forwardStack).contains { $0 != current && exists($0) }
