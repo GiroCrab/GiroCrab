@@ -855,6 +855,8 @@ public final class AppModel {
     var activeTransferIsDebit = false
     /// Replacing the built files ends a submit click that still waits (`cancelOrderStart`): they are what it approved.
     var collectionFiles: [DebitFile] = [] { didSet { cancelOrderStart() } }
+    /// Due date of the collection being prepared. Not state of its sheet: that closes for the TAN and comes back after a cancel.
+    var collectionDue = Date()
     var mandateExport = CSVFileDocument(data: Data())
     var showMandateExport = false
     /// Sidebar categories whose sub-categories are shown, kept across launches (#633).

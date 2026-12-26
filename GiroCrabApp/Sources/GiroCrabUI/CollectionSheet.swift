@@ -17,7 +17,6 @@ struct CollectionSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.textScale) private var textScale
-    @State private var due = Calendar.current.date(byAdding: .day, value: 5, to: Date()) ?? Date()
     @State private var exporting: DebitFile?
     @State private var b2bConfirmed = false
     @State private var pin = ""
@@ -32,8 +31,8 @@ struct CollectionSheet: View {
             HStack {
                 Text("Einzug vorbereiten").appFont(.title2, weight: .semibold)
                 Spacer()
-                DatePicker("Fälligkeit", selection: $due, in: Date()..., displayedComponents: .date)
-                    .onChange(of: due) { _, _ in model.collectionFiles = [] }
+                DatePicker("Fälligkeit", selection: $model.collectionDue, in: Date()..., displayedComponents: .date)
+                    .onChange(of: model.collectionDue) { _, _ in model.collectionFiles = [] }
             }
             .padding(20)
             Divider()
@@ -134,15 +133,15 @@ struct CollectionSheet: View {
             Spacer()
             Button("Schließen", role: .cancel) { model.showCollectionSheet = false; dismiss() }.keyboardShortcut(.cancelAction)
             if model.collectionFiles.isEmpty {
-                Button("Dateien erzeugen") { model.buildCollection(dueDate: due) }
+                Button("Dateien erzeugen") { model.buildCollection(dueDate: model.collectionDue) }
                     .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
                     .disabled(included.isEmpty || invalid > 0)
             } else {
-                Button("Als eingezogen markieren") { model.markCollected(model.collectionFiles, dueDate: due) }
+                Button("Als eingezogen markieren") { model.markCollected(model.collectionFiles, dueDate: model.collectionDue) }
                     .disabled(model.transferBusy)  // not while a submit click waits: both would mark the same mandates
                 if model.canSubmitDebits {
                     Button("Bei der Bank einreichen") {
-                        model.submitCollection(dueDate: due, b2bConfirmed: b2bConfirmed, pin: pin)
+                        model.submitCollection(dueDate: model.collectionDue, b2bConfirmed: b2bConfirmed, pin: pin)
                         pin = ""
                     }
                     .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)

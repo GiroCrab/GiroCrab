@@ -1,5 +1,6 @@
 import CryptoKit
 import Observation
+import SwiftUI
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -382,6 +383,37 @@ final class OrderStartTests: XCTestCase {
             }
             model.showCollectionSheet = false
         }
+    }
+
+    /// The sheet closes for the TAN. After a cancel it is a new view over the same files: it must show, and submit with,
+    /// the due date these files were built for.
+    func testACancelledCollectionKeepsItsDueDate() async throws {
+        fetcher.release()
+        await model.bankingPolicy.refresh()  // the policy is applied: the core lets orders through
+        _ = try await prepareCollection()
+        let due = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 12, to: Date()))
+        model.collectionDue = due
+        model.collectionFiles = []  // as the sheet does for a new date
+        model.buildCollection(dueDate: model.collectionDue)
+        try await waitUntil("the files for the new date") { !model.collectionFiles.isEmpty }
+        model.submitCollection(dueDate: model.collectionDue, b2bConfirmed: true, pin: "")
+        try await waitUntil("the order") { model.activeTransfer != nil }
+        XCTAssertFalse(model.showCollectionSheet, "control")
+
+        model.cancelSync()
+        try await waitUntil("the form") { model.showCollectionSheet }
+        let host = NSHostingView(rootView: CollectionSheet().environment(model))
+        host.frame = NSRect(x: 0, y: 0, width: 820, height: 560)
+        host.layoutSubtreeIfNeeded()
+        func picker(_ view: NSView) -> NSDatePicker? {
+            view as? NSDatePicker ?? view.subviews.lazy.compactMap(picker).first
+        }
+        let shown = try XCTUnwrap(picker(host)).dateValue
+        XCTAssertEqual(DateText.iso(shown), DateText.iso(due))
+        XCTAssertTrue(model.collectionFiles.allSatisfy { $0.fileName.contains(DateText.iso(due)) }, "control")
+        model.showCollectionSheet = false
+        model.openCollection()
+        XCTAssertNotEqual(DateText.iso(model.collectionDue), DateText.iso(due), "a new collection starts with the default date")
     }
 
     // MARK: what ends a waiting click

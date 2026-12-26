@@ -213,6 +213,7 @@ extension AppModel {
                            purpose: $0.defaultPurpose)
         }
         collectionFiles = []
+        collectionDue = Calendar.current.date(byAdding: .day, value: 5, to: Date()) ?? Date()
         mandateError = nil
         showCollectionSheet = true
     }
