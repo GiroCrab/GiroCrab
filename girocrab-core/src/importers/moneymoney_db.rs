@@ -237,6 +237,11 @@ impl MoneyMoneyDbConnectionOption {
         }
     }
 
+    // Also reject explicit stale choices: the importer's username is not a DAB label.
+    fn is_dab(&self) -> bool {
+        self.connector == ConnectorKind::Dab || self.key == ConnectorKind::Dab.as_str()
+    }
+
     fn enable_banking(bank: Psd2Bank) -> Self {
         Self {
             via: MoneyMoneyDbConnectionVia::EnableBanking,
@@ -1105,10 +1110,10 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
         _ => {}
     }
     // no FinTS access: GiroCrab's own logins, as the bank search routes them
-    // DAB shares a bank code with Consorsbank. Keep existing FinTS logins.
+    // DAB labels identify a local access, not an authenticated bank principal.
+    // Do not set up a DAB login from an imported username. Preserve FinTS.
     if let Some(kind) = bank_directory::own_login_for_blz(&code)
-        && (kind != ConnectorKind::Dab
-            || crate::connectors::fints_directory::lookup(&code).is_none())
+        && kind != ConnectorKind::Dab
     {
         return Some(kind);
     }
@@ -1117,7 +1122,9 @@ fn connector_for_inner(bankcode: &str, name: &str) -> Option<ConnectorKind> {
     }
     // Brands MoneyMoney files under a pseudo bank code (Trade Republic:
     // 10012345) or none: the brand names of the bank search
-    if let Some(kind) = bank_directory::own_login_for_name(name) {
+    if let Some(kind) = bank_directory::own_login_for_name(name)
+        && kind != ConnectorKind::Dab
+    {
         return Some(kind);
     }
     // cards GiroCrab connects through PSD2 (not in the bank search's list)
@@ -1141,10 +1148,8 @@ fn dab_shared_code_preserves_fints() {
         connector_key_for("70120400", "DAB"),
         Some((ConnectorKind::FinTsGeneric, "fints:70120400".into()))
     );
-    assert_eq!(
-        connector_for_inner("", "Smartbroker"),
-        crate::connectors::dab::AVAILABLE.then_some(ConnectorKind::Dab)
-    );
+    assert_eq!(connector_for_inner("", "Smartbroker"), None);
+    assert_eq!(connector_for_inner("", "DAB BNP Paribas"), None);
 }
 
 /// A German easybank card account: MoneyMoney's login may carry no bank code
@@ -3077,7 +3082,7 @@ fn import_logins(
 ) -> CoreResult<Vec<i64>> {
     let offered = connection_options(src, b, &psd2_catalog());
     let mut out = Vec::new();
-    for o in offered.iter().chain(chosen) {
+    for o in offered.iter().chain(chosen).filter(|o| !o.is_dab()) {
         let login = match (o.via, &o.psd2_bank) {
             (MoneyMoneyDbConnectionVia::EnableBanking, Some(bank)) => {
                 psd2_login(conn, &psd2_key(&bank.aspsp, &bank.country))?
@@ -5073,7 +5078,9 @@ impl ImportCtx<'_> {
                 None if logins[&b.id] => None,
                 None => default,
             };
-            let Some(chosen) = chosen else { continue };
+            let Some(chosen) = chosen.filter(|choice| !choice.is_dab()) else {
+                continue;
+            };
             if chosen.via == MoneyMoneyDbConnectionVia::EnableBanking {
                 let Some(bank) = chosen.psd2_bank.as_ref() else {
                     continue;

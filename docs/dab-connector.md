@@ -12,6 +12,10 @@
 
 In dieser Version lässt sich noch kein DAB-Zugang hinzufügen oder interaktiv abrufen. Die Browser-Oberfläche für macOS folgt mit Teil 2. Der Import von Verrechnungskonten prüft je Konto die Währung, die Salden und das Enddatum. Buchungsdaten dürfen nicht nach dem Enddatum liegen; der Beginn des Zeitraums wird nicht geprüft. Bei leeren Zeiträumen müssen Anfangs- und Endsaldo übereinstimmen. Fremdwährungskonten bleiben getrennt. Depotbestände brauchen eindeutige WKN und eine bestätigte Gesamtsumme in EUR. Ein bestätigter leerer Bestand ist bei einer Gesamtsumme von null zulässig. Bei EUR-Anleihen ist die Menge der Nominalwert. Maßgeblich ist der von der Bank gemeldete Bestandswert. Überweisungen werden nicht unterstützt.
 
+Beim Datenbankimport werden DAB-Zugänge nicht automatisch anhand importierter Benutzernamen eingerichtet oder zugeordnet. Nach der Freigabe lässt sich ein DAB-Zugang manuell anlegen; der Abruf kann eindeutig passende importierte Konten übernehmen. Der bestehende FinTS-Zugang bleibt davon unberührt.
+
 ## English
 
 This version does not yet support adding a DAB connection or fetching interactively. The macOS browser UI follows in Part 2. Cash imports check currency, balances and closing date per account. Booking dates must not exceed the closing date; the start of the period is not checked. Empty periods require equal opening and closing balances. Currency subaccounts remain separate. Holdings require unique WKN identifiers and a reconciled total in EUR. A confirmed empty portfolio is accepted when the total is zero. EUR bonds use face value as quantity and the bank's reported market value. Transfers are unavailable.
+
+Database imports do not automatically set up or associate DAB connections using imported usernames. Once DAB is enabled, set up its connection manually; a fetch can adopt unambiguously matching imported accounts. The existing FinTS access is unaffected.

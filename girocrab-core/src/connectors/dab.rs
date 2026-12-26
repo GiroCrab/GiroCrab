@@ -823,6 +823,38 @@ mod tests {
     }
 
     #[test]
+    fn dab_delete_discards_old_queue_but_recreated_login_can_replay() {
+        let dir = crate::test_support::TempDir::new("dab_delete_pending");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let old_token = v.dab_sync_incarnation_inner(id).unwrap();
+        let mut data = snapshot(&cash_capture("1234567890", "10,00")).unwrap();
+        data.confirm_new_accounts = true;
+        super::super::store_dab_fetch(&v, id, old_token, data).unwrap();
+        assert_eq!(v.pending_account_fetches.lock().unwrap()[&id].len(), 1);
+        v.delete_bank_connection(id).unwrap();
+        assert!(!v.pending_account_fetches.lock().unwrap().contains_key(&id));
+        crate::sync_merge::revive_connection(&v.db().unwrap(), id).unwrap();
+        let new_token = v.dab_sync_incarnation_inner(id).unwrap();
+        assert_ne!(old_token, new_token);
+        let mut data = snapshot(&cash_capture("2345678901", "20,00")).unwrap();
+        data.confirm_new_accounts = true;
+        super::super::store_dab_fetch(&v, id, new_token, data).unwrap();
+        assert_eq!(
+            v.pending_account_fetches.lock().unwrap()[&id][0].incarnation,
+            Some(new_token)
+        );
+        v.clone()
+            .set_connection_account_choices(id, vec!["cash:2345678901".into()])
+            .unwrap();
+        let accounts = v.list_accounts().unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].account_number, "2345678901");
+        assert_eq!(accounts[0].balance_cents, 2000);
+        assert!(!v.pending_account_fetches.lock().unwrap().contains_key(&id));
+    }
+
+    #[test]
     fn dab_replay_rejects_recreated_login() {
         let dir = crate::test_support::TempDir::new("dab_replay_incarnation");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
