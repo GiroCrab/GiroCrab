@@ -2090,7 +2090,7 @@ dependencies = [
 
 [[package]]
 name = "girocrab-windows"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "base64",
  "clipboard-win",
