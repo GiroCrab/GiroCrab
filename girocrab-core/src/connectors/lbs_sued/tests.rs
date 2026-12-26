@@ -196,6 +196,18 @@ fn bookings_of_another_contract_or_with_gaps_are_refused() {
 }
 
 #[test]
+fn weekday_prefixed_or_truncated_dates_are_refused_instead_of_skipped() {
+    let loan = &parse_contracts(&clean(OVERVIEW)).unwrap()[0];
+    for bad_date in ["Di 17.11.2026", "17.11.", "17/11"] {
+        let page = LOAN.replace("17.11.2026", bad_date);
+        assert!(
+            parse_bookings(&page, loan, "2019-01-01").is_err(),
+            "{bad_date} must not be silently skipped"
+        );
+    }
+}
+
+#[test]
 fn form_values_are_sent_in_the_portal_charset() {
     assert_eq!(
         form_body(&[("a", "ä &="), ("b", "€")]).as_str(),
@@ -375,9 +387,142 @@ async fn a_cancelled_login_does_not_send_the_pin() {
 #[test]
 fn a_booking_with_an_unreadable_date_is_an_error() {
     let loan = &parse_contracts(&clean(OVERVIEW)).unwrap()[0];
-    for date in ["31.02.2026", "2026/11/02"] {
+    for date in ["31.02.2026", "2026/11/02", "32.13.2026"] {
         let page = LOAN.replace("<td>02.11.2026</td>", &format!("<td>{date}</td>"));
         assert_ne!(page, LOAN);
-        assert!(parse_bookings(&page, loan, "2019-01-01").is_err(), "{date}");
+        let err = parse_bookings(&page, loan, "2019-01-01").unwrap_err();
+        assert!(
+            matches!(err, CoreError::InvalidInput { .. }),
+            "{date}: {err:?}"
+        );
     }
+}
+
+#[test]
+fn non_booking_rows_with_numbers_are_skipped() {
+    let loan = &parse_contracts(&clean(OVERVIEW)).unwrap()[0];
+    let page = LOAN.replace(
+        "</table>",
+        "<tr><td>Summe 2026</td><td></td><td>300,85 EUR</td></tr>\
+         <tr><td>Buchungsdatum 2026</td><td>Wertstellung</td><td>Betrag</td><td>Text</td></tr>\
+         </table>",
+    );
+    assert_ne!(page, LOAN);
+    assert_eq!(parse_bookings(&page, loan, "2019-01-01").unwrap().len(), 3);
+}
+
+#[test]
+fn an_unknown_balance_stays_unknown_on_a_new_account_and_clears_when_reported() {
+    use crate::connectors::store_fetch;
+    use crate::models::ConnectorKind;
+
+    let dir = crate::test_support::TempDir::new("lbs-unknown-balance");
+    let v = crate::vault::Vault::open(
+        dir.join("v.db").to_string_lossy().to_string(),
+        vec![7u8; 32],
+    )
+    .unwrap();
+    let conn = v
+        .add_bank_connection(ConnectorKind::LbsSued, String::new(), "muster".into())
+        .unwrap();
+    let contracts = parse_contracts(&clean(OVERVIEW)).unwrap();
+    let reported = &contracts[0];
+    let unknown = &contracts[1];
+    assert!(unknown.balance_cents.is_none());
+
+    let account_of = |r: &str| -> crate::models::Account {
+        let db = v.db().unwrap();
+        let id: i64 = db
+            .query_row(
+                "SELECT id FROM accounts WHERE external_ref = ?1 AND deleted_ms IS NULL",
+                [r],
+                |r| r.get(0),
+            )
+            .unwrap();
+        drop(db);
+        v.list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == id)
+            .unwrap()
+    };
+
+    // First fetch: the terminated contract has no balance at all, not a dated zero.
+    store_fetch(
+        &v,
+        ConnectorKind::LbsSued,
+        conn,
+        FetchResult {
+            accounts: vec![
+                reported.account("2026-12-24"),
+                unknown.account("2026-12-24"),
+            ],
+            balances_reported: vec![reported.account_ref()],
+            balances_unknown: vec![unknown.account_ref()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let of = |r: &str| account_of(r);
+    assert!(!of(&reported.account_ref()).balance_unknown);
+    assert_eq!(of(&reported.account_ref()).balance_cents, -12_345_67);
+    assert_eq!(of(&reported.account_ref()).balance_date, "2026-12-24");
+    let missing = of(&unknown.account_ref());
+    assert!(missing.balance_unknown);
+    assert_eq!(missing.balance_cents, 0);
+    assert_eq!(missing.balance_date, "");
+    let db = v.db().unwrap();
+    let observations: i64 = db
+        .query_row(
+            "SELECT count(*) FROM bank_balance_observations b JOIN accounts a ON a.id = b.account_id
+             WHERE a.external_ref = ?1",
+            [unknown.account_ref()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(observations, 0);
+    drop(db);
+
+    // A later balance replaces the unknown state, including a real reported zero.
+    let mut with_balance = unknown.clone();
+    with_balance.balance_cents = Some(42_00);
+    store_fetch(
+        &v,
+        ConnectorKind::LbsSued,
+        conn,
+        FetchResult {
+            accounts: vec![
+                reported.account("2026-12-24"),
+                with_balance.account("2026-12-24"),
+            ],
+            balances_reported: vec![reported.account_ref(), unknown.account_ref()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let known = account_of(&unknown.account_ref());
+    assert!(!known.balance_unknown);
+    assert_eq!(known.balance_cents, 42_00);
+    assert_eq!(known.balance_date, "2026-12-24");
+
+    // A later fetch without a balance preserves the existing one and its date.
+    store_fetch(
+        &v,
+        ConnectorKind::LbsSued,
+        conn,
+        FetchResult {
+            accounts: vec![
+                reported.account("2026-12-24"),
+                unknown.account("2026-12-24"),
+            ],
+            balances_reported: vec![reported.account_ref()],
+            balances_unknown: vec![unknown.account_ref()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let preserved = account_of(&unknown.account_ref());
+    assert!(!preserved.balance_unknown);
+    assert_eq!(preserved.balance_cents, 42_00);
+    assert_eq!(preserved.balance_date, "2026-12-24");
 }

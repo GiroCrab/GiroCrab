@@ -876,7 +876,11 @@ pub fn apply_header(win: &MainWindow) {
             u.accounts.iter().find(|a| a.id == id).map(|a| {
                 (
                     a.name.clone(),
-                    eur_text(a.balance_cents, &a.currency, privacy),
+                    if a.balance_unknown {
+                        "—".into()
+                    } else {
+                        eur_text(a.balance_cents, &a.currency, privacy)
+                    },
                 )
             })
         })

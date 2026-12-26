@@ -573,7 +573,7 @@ private fun AccountRow(
         if (!isArchived) {
             val negative = account.balanceCents < 0
             Text(
-                formatMoney(account.balanceCents, account.currency, masked),
+                if (account.balanceUnknown) "—" else formatMoney(account.balanceCents, account.currency, masked),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 color = if (negative) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,

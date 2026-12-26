@@ -770,7 +770,7 @@ impl Vault {
                         ) THEN a.available_credit_cents END
                     ELSE a.available_credit_cents END,
                     IFNULL(a.iban, '') = '' OR a.iban_ms > 0, {in_history}, a.symbol_ms > 0,
-                    {REPORTED_CARD_ZERO}
+                    {REPORTED_CARD_ZERO}, a.balance_unknown
              FROM accounts a LEFT JOIN bank_connections c ON c.id = a.connection_id
              LEFT JOIN user_groups g ON g.uuid = a.user_group_uuid AND g.deleted_ms IS NULL
              LEFT JOIN opening_balances o ON o.account_id = a.id
@@ -845,6 +845,7 @@ impl Vault {
                 note: r.get(31)?,
                 bank_label: r.get(33)?,
                 last_fetch_unix: r.get(34)?,
+                balance_unknown: r.get(41)?,
             };
             Ok((account, r.get::<_, bool>(40)?))
         })?;
@@ -857,6 +858,7 @@ impl Vault {
                 && let Some(open) = crate::connectors::card_open_balance(db, a.id)?
             {
                 a.balance_cents = open;
+                a.balance_unknown = false;
             }
             accounts.push(a);
         }
