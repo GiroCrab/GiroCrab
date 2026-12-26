@@ -367,6 +367,8 @@ data class AppUiState(
     val depotHistory: List<DepotValuePoint> = emptyList(),
     /** Gewähltes Zeitfenster in Tagen; `null` = Depotkarte nicht sichtbar, kein Kern-Abruf. */
     val depotHistoryDays: Int? = null,
+    /** Scope, für den die angezeigte Depot-Historie geladen wurde; Wechsel leert sie sofort. */
+    val depotHistoryScopeKey: String? = null,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /** Why that apply left matching bookings alone ("3 gesplittet, …", #2376); null = nothing or not asked. */
@@ -1076,6 +1078,7 @@ class AppViewModel(
                     merchantHistory = null,
                     depotHistory = emptyList(),
                     depotHistoryDays = null,
+                    depotHistoryScopeKey = null,
                     merchantLogo = null,
                     splitShownCents = null,
                     categorySuggestions = emptyMap(),
@@ -3825,12 +3828,12 @@ class AppViewModel(
             s
         }
         if (current == null) {
-            _state.update { it.copy(depotHistory = emptyList()) }
+            _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = null) }
             return
         }
         val days = state.depotHistoryDays
         if (days == null) {
-            _state.update { it.copy(depotHistory = emptyList()) }
+            _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = null) }
             return
         }
         val scopeIds = state.scopedAccountIds
@@ -3839,9 +3842,17 @@ class AppViewModel(
             is Scope.Group -> scopeIds.mapNotNull(String::toLongOrNull)
             is Scope.OneAccount -> listOfNotNull(scope.accountId.toLongOrNull())
         }
-        if (accountIds.size != scopeIds.size || (state.scope !is Scope.All && accountIds.isEmpty())) {
-            _state.update { it.copy(depotHistory = emptyList()) }
+        if (state.scope != Scope.All && (accountIds.size != scopeIds.size || accountIds.isEmpty())) {
+            _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = null) }
             return
+        }
+        val scopeKey = when (val sc = state.scope) {
+            Scope.All -> "all"
+            is Scope.Group -> "group:${sc.groupId}"
+            is Scope.OneAccount -> "account:${sc.accountId}"
+        }
+        if (state.depotHistoryScopeKey != scopeKey) {
+            _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = scopeKey) }
         }
         val owner = current ?: return
         viewModelScope.launch(ioDispatcher) {
@@ -3853,8 +3864,8 @@ class AppViewModel(
                     return@synchronized
                 }
                 outcome.fold(
-                    onSuccess = { rows -> _state.update { it.copy(depotHistory = rows) } },
-                    onFailure = { e -> _state.update { it.copy(depotHistory = emptyList(), error = errorText("Depotverlauf", e)) } },
+                    onSuccess = { rows -> _state.update { it.copy(depotHistory = rows, depotHistoryScopeKey = scopeKey) } },
+                    onFailure = { e -> _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = null, error = errorText("Depotverlauf", e)) } },
                 )
             }
         }

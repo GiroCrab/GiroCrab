@@ -739,9 +739,10 @@ fun DepotValueHistoryCard(
     masked: Boolean,
     range: Int,
     onRange: (Int) -> Unit,
+    currency: String = "EUR",
     modifier: Modifier = Modifier,
 ) {
-    val shown = remember(history, range) { depotHistoryWindow(history, range) }
+    val shown = remember(history, range) { depotHistoryWindow(history, DepotRanges[range].second) }
     val latest = (shown.lastOrNull() ?: history.lastOrNull())?.valueCents
     val segment = remember(shown) { finalCoverageSegment(shown) }
     val change = if (segment.size >= 2) segment.last().valueCents - segment.first().valueCents else null
@@ -752,9 +753,10 @@ fun DepotValueHistoryCard(
             elevation = CardDefaults.cardElevation(1.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    DepotMetric("Letzter Stand", latest?.let { formatMoney(it, masked = masked) } ?: "—",
+                    DepotMetric("Letzter Stand", latest?.let { formatMoney(it, currency, masked) } ?: "—",
                         MaterialTheme.colorScheme.onSurface)
-                    DepotMetric("Veränderung", if (masked || change == null) "••••" else formatMoney(change), changeColor)
+                    DepotMetric("Veränderung",
+                        if (masked || change == null) "••••" else formatMoney(change, currency), changeColor)
                 }
                 if (!masked) {
                     if (shown.size >= 2) DepotValueChart(shown)

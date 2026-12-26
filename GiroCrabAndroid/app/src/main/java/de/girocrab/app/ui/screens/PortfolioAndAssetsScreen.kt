@@ -116,7 +116,7 @@ private fun DepotTab(
     val m = state.privacyMode
     var range by rememberSaveable { mutableStateOf(2) }
     val days = DepotRanges[range].second
-    LaunchedEffect(days) { onDepotHistoryDays(days) }
+    LaunchedEffect(days, state.vaultSession) { onDepotHistoryDays(days) }
     DisposableEffect(Unit) { onDispose { onDepotHistoryDays(null) } }
     val wealth = remember(state.data) { wealthBreakdown(state) }
     val holdings = state.data.holdings.filter { it.accountId in state.scopedAccountIds }
@@ -143,7 +143,9 @@ private fun DepotTab(
         }
         item { WealthOverview(wealth, m) }
         item {
-            DepotValueHistoryCard(state.depotHistory, m, range, { range = it })
+            val currency = (state.data.accounts.firstOrNull { it.id == state.selectedAccountId }?.currency
+                ?: "EUR").ifBlank { "EUR" }
+            DepotValueHistoryCard(state.depotHistory, m, range, { range = it }, currency = currency)
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

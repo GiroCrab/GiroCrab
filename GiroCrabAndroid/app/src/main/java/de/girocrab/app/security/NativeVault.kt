@@ -1913,7 +1913,11 @@ class NativeVaultOpener {
 
         @Suppress("UNCHECKED_CAST")
         override fun depotValueHistory(accountIds: List<Long>, days: Int): List<DepotValuePoint> {
-            val raw = callWith("depotValueHistoryAggregate", accountIds, days) as? List<CoreDepotValuePoint>
+            // Der Kern rechnet `days.max(1)`: 0 würde nur heute liefern. "Max" ist deshalb eine
+            // bewusst begrenzte, aber für echte Tresore vollständige Spanne (100 Jahre); kein
+            // beliebig großes Tagesfenster, das eine endlose Tagesreihe allocate könnte.
+            val boundedDays = if (days <= 0) 36_500 else days
+            val raw = callWith("depotValueHistoryAggregate", accountIds, boundedDays) as? List<CoreDepotValuePoint>
                 ?: throw IllegalStateException("depotValueHistoryAggregate lieferte keine Historie")
             return raw.map {
                 DepotValuePoint(
