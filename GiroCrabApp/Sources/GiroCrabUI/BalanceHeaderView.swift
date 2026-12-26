@@ -174,7 +174,8 @@ struct StreamHeaderCard: View {
         ].filter { !$0.text.isEmpty }
 
         #if os(iOS)
-        let maxLines = sizeClass == .compact ? Int.max : 1
+        // not a narrow iPad window: the line stays single there
+        let maxLines = sizeClass == .compact && UIDevice.current.userInterfaceIdiom == .phone ? Int.max : 1
         #else
         let maxLines = 1
         #endif

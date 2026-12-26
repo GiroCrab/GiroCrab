@@ -29,7 +29,7 @@ Diagramme, Filter, Umschalter, Knöpfe und Kennzahlenreihen gehören nicht ins B
 
 Beträge verschiedener Währungen werden nicht summiert (#569). Weitere Währungen stehen in der Zeile unter dem Band.
 
-Die Zusatzzeile eines Kontos bleibt auf Mac und iPad einzeilig; was nicht passt, entfällt von rechts. Bei kompakter Breite (iPhone) bricht sie auf so viele Zeilen um wie nötig, auch bei sehr großer Schrift (#3939).
+Die Zusatzzeile eines Kontos bleibt auf Mac und iPad (auch in schmalen Fenstern) einzeilig; was nicht passt, entfällt von rechts. Auf dem iPhone bricht sie bei kompakter Breite auf so viele Zeilen um wie nötig, auch bei sehr großer Schrift (#3939).
 
 ## Darunter
 
