@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -23,6 +24,8 @@ struct Fx {
     paypal_transfers: i64,
     coffee: i64,
     rule: i64,
+    /// The bookings added since the last `run`.
+    new: Cell<HashSet<i64>>,
 }
 
 fn fx() -> Fx {
@@ -80,6 +83,7 @@ fn fx() -> Fx {
         paypal_transfers,
         coffee,
         rule,
+        new: Cell::default(),
     }
 }
 
@@ -102,7 +106,11 @@ impl Fx {
             params![account, format!("2026-03-{day:02}"), cents, text, iban],
         )
         .unwrap();
-        db.last_insert_rowid()
+        let id = db.last_insert_rowid();
+        let mut new = self.new.take();
+        new.insert(id);
+        self.new.set(new);
+        id
     }
 
     fn set_manual(&self, id: i64, cat: i64) {
@@ -150,9 +158,11 @@ impl Fx {
             .unwrap()
     }
 
-    /// As after a fetch. A second run and a full one must leave the result alone.
+    /// As after a fetch that brought the bookings added since the last run (#2957). A second run
+    /// and a full one must leave the result alone.
     fn run(&self) {
-        self.v.apply_rules(true).unwrap();
+        let new = self.new.take();
+        Vault::apply_rules_to_new(&self.v.db().unwrap(), &new).unwrap();
         assert_eq!(self.v.apply_rules(true).unwrap(), 0, "second run");
         assert_eq!(self.v.apply_rules(false).unwrap(), 0, "full run");
     }
@@ -696,6 +706,10 @@ fn a_later_second_candidate_releases_the_pair() {
     f.run();
     assert_eq!([f.cat(out), f.cat(back), f.cat(third)], [None; 3]);
     assert_eq!(f.cat(named), Some(f.transfers));
+    // newer than the copy on another device, so a merge does not bring the category back
+    let ms = "SELECT category_ms FROM transactions WHERE id = ?1";
+    let db = f.v.db().unwrap();
+    assert_eq!(db.query_row(ms, [out], |r| r.get(0)), Ok(1));
 }
 
 /// The counter booking is gone (its account was removed): a fetch keeps the assignment.

@@ -201,7 +201,8 @@ const TOOLS: &[Tool] = &[
             GiroCrab, only on text fields the user shares, and only while account numbers \
             are shared too. The rule runs after all \
             existing rules, except a transfer rule (counter_booking) at the end of the list, \
-            and on every later bank sync. With apply uncategorized it also \
+            and on later bank syncs on new bookings; on stored ones only in exceptions, for \
+            example when the bank completes them later. With apply uncategorized it also \
             categorises (and tags) the matching bookings that have no category yet and \
             reports how many changed (changed_transactions); categories already set stay. \
             Check the pattern with list_transactions first and create a rule only when the \

@@ -230,7 +230,9 @@ nur Tags), `field` (`any` = Empfänger, Verwendungszweck und Buchungstext, `coun
 - Die Regel ist eingeschaltet und greift nach allen vorhandenen Regeln, also nie vor einer des Nutzers.
   Ausnahme: Steht am Ende der Liste eine Umbuchungsregel wie die Startregel „Umbuchungen erkennen“,
   kommt die neue Regel davor.
-  Die neue Regel gilt auch für künftig abgerufene Buchungen.
+  Die neue Regel gilt auch für künftig abgerufene Buchungen. Vorhandene Buchungen ändert ein Abruf
+  nur in Ausnahmen, etwa wenn die Bank den Empfänger nachliefert oder die Gegenbuchung einer Umbuchung
+  eintrifft; für alle anderen gibt es `apply`.
 - `apply`: `none` (Standard) oder `uncategorized`: Die Regel ordnet dann sofort die passenden Buchungen
   ohne Kategorie zu und vergibt ihre Tags, wie „Regeln jetzt anwenden“; gesetzte Kategorien bleiben.
   `changed_transactions` nennt, wie viele Buchungen sich geändert haben.
