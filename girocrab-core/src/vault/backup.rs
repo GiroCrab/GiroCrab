@@ -97,17 +97,35 @@ fn drop_device_settings(path: &str, password: &str) -> CoreResult<()> {
     copy.close().map_err(|(_, e)| e.into())
 }
 
-/// Copies `from` to `dest` (replacing it), readable by the owner only.
+/// Copies `from` to `dest`, readable by the owner only. An earlier `dest` is replaced once the
+/// copy is complete: a full disk or an unplugged drive must not cost the backup that was there.
 fn copy_private(from: &str, dest: &str) -> CoreResult<()> {
-    let failed = |e: std::io::Error| CoreError::Database {
+    let create = |path: &str| crate::fsutil::create_private(std::path::Path::new(path));
+    let tmp = format!("{dest}.{}.tmp", uuid::Uuid::new_v4());
+    let res = std::fs::File::open(from).and_then(|mut source| {
+        let (mut file, beside) = match create(&tmp) {
+            Ok(file) => (file, true),
+            // the chosen file may be writable in a folder that takes no new one
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => (create(dest)?, false),
+            Err(e) => return Err(e),
+        };
+        std::io::copy(&mut source, &mut file)?;
+        file.sync_all()?;
+        drop(file); // Windows renames no open file
+        if beside {
+            std::fs::rename(&tmp, dest)?;
+        }
+        Ok(())
+    });
+    let _ = std::fs::remove_file(&tmp);
+    res.map_err(|e| CoreError::Database {
         message: format!("{dest}: {e}"),
-    };
-    remove_with_sidecars(dest);
-    crate::fsutil::create_private(std::path::Path::new(dest)).map_err(failed)?;
-    std::fs::copy(from, dest).map(drop).map_err(|e| {
-        let _ = std::fs::remove_file(dest);
-        failed(e)
-    })
+    })?;
+    // left over from whatever had the earlier file open
+    for suffix in SIDECARS {
+        let _ = std::fs::remove_file(format!("{dest}{suffix}"));
+    }
+    Ok(())
 }
 
 /// The settings in [`DEVICE_SETTINGS_WHERE`] that belong to one login.
@@ -173,8 +191,11 @@ fn login_id_there(id: i64, here: &[(i64, String)], there: &[(i64, String)]) -> O
     }
 }
 
+/// What SQLite may keep next to a database file.
+const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
+
 fn remove_with_sidecars(path: &str) {
-    for suffix in ["", "-wal", "-shm", "-journal"] {
+    for suffix in ["", SIDECARS[0], SIDECARS[1], SIDECARS[2]] {
         let _ = std::fs::remove_file(format!("{path}{suffix}"));
     }
 }
