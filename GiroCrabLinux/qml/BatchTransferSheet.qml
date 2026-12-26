@@ -364,6 +364,7 @@ Sheet {
         }
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
 
+        OrderStartWaitingLine {}
         // MARK: buttons
         RowLayout {
             id: buttonRow
@@ -372,7 +373,7 @@ Sheet {
             spacing: 8
             Button { text: qsTr("Abbrechen"); onClicked: Payments.cancelBatchSheet() }
             Item { Layout.fillWidth: true }
-            Button { visible: sheet.reviewing; text: qsTr("Zurück"); onClicked: { sheet.reviewing = false; AppModel.transferError = "" } }
+            Button { visible: sheet.reviewing; text: qsTr("Zurück"); onClicked: { AppModel.cancelOrderStart(); sheet.reviewing = false; AppModel.transferError = "" } }
             Button {
                 visible: sheet.reviewing
                 text: qsTr("Jetzt mit TAN freigeben"); highlighted: true

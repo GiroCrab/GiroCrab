@@ -190,7 +190,7 @@ Sheet {
     }
     function setExecutionMode(mode) { AppModel.setDraft({ instant: mode === "instant", scheduled: mode === "scheduled" }) }
     function goToReview() { AppModel.transferError = ""; confirming = true }
-    function goBack() { confirming = false; giroCodeChosen = false }
+    function goBack() { AppModel.cancelOrderStart(); confirming = false; giroCodeChosen = false }
     /// Nothing typed or prefilled yet (template, link, booking and Umbuchung count as filled).
     function draftIsEmpty() {
         return !ownTransfer && [draft.name, draft.iban, draft.amountText, draft.purpose].every(f => f.trim() === "")
@@ -763,6 +763,7 @@ Sheet {
 
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
 
+        OrderStartWaitingLine {}
         // MARK: buttons
         RowLayout {
             id: buttonRow

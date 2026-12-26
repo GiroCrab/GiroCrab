@@ -22,6 +22,7 @@ Sheet {
     padding: 0
     closePolicy: AppModel.transferBusy ? Popup.NoAutoClose : Popup.CloseOnEscape
     onAboutToShow: { b2bConfirmed = false; pin = "" }
+    onB2bConfirmedChanged: AppModel.cancelOrderStart()   // part of what a waiting click approved
     onClosed: { pin = ""; if (DirectDebits.showCollectionSheet) DirectDebits.showCollectionSheet = false }
 
     function today() { const d = new Date(); d.setHours(0, 0, 0, 0); return d }
@@ -203,6 +204,7 @@ Sheet {
         }
         Rectangle { Layout.fillWidth: true; Layout.topMargin: 8; height: 1; color: Theme.border }
 
+        OrderStartWaitingLine {}
         RowLayout {
             id: buttons
             Layout.fillWidth: true
@@ -236,7 +238,7 @@ Sheet {
     Shortcut {
         sequences: ["Return", "Enter"]
         enabled: sheet.visible
-        onActivated: { if (!sheet.hasFiles) sheet.build(); else if (DirectDebits.canSubmit) sheet.submit() }
+        onActivated: { if (!sheet.hasFiles) sheet.build(); else if (DirectDebits.canSubmit && !AppModel.transferBusy) sheet.submit() }
     }
 
     // .fileExporter(document: XMLFileDocument(…), contentType: .xml, defaultFilename: exporting?.fileName)
