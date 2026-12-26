@@ -359,6 +359,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-activity-sort.mjs
       - name: Test the depot CSV export of the Linux app (#3096)
         run: node --test GiroCrabLinux/scripts/test-depot-csv.mjs
+      - name: Test the privacy note about stored PINs in the Linux app (#3782)
+        run: node --test GiroCrabLinux/scripts/test-privacy-note.mjs
       - name: Balance chart with fewer points than before
         run: node --test GiroCrabLinux/scripts/test-balance-chart-count.mjs
       - name: Scripts in the bank windows of the Linux app (#3856)
