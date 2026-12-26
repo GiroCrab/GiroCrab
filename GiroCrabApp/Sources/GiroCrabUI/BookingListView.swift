@@ -117,23 +117,27 @@ struct BookingStreamView: View {
                             }) { item in
                                 // No `.id(day/booking)` here: identity is the position (`StreamItem`),
                                 // an explicit id would rebuild every row of a new list.
-                                switch item {
-                                case .header(let day, let n):
-                                    // Mac: one continuous table, the grey day band separates the days
-                                    DayHeader(day: day, balance: model.listBalances.days[day.date])
-                                        #if os(macOS)
-                                        // The analyses meet the table at its separator, without a second gap (#932).
-                                        .padding(.top, Self.dayGap)
-                                        #else
-                                        .padding(.top, n == 0 ? ViewLayout.cardGap : Self.dayGap)
-                                        #endif
-                                        .trackScrollDay(day.date)
-                                case .row(let b, let isLast, let n):
-                                    DayCardRow(booking: b, isLast: isLast, balance: model.listBalances.bookings[b.id],
-                                               striped: n % 2 == 1, hasDatedDayHeader: density.showsDatedDayHeaders,
-                                               hasRunningBalanceColumn: hasRunningBalanceColumn)
-                                        .trackScrollDay(b.bookingDate)
-                                        .onAppear { model.bookingRowAppeared(n) }
+                                // The stack makes each element exactly one view. `scrollTo` walks every element above its
+                                // target, and with a bare `switch` it runs this closure about twice as often (measured).
+                                VStack(alignment: .leading, spacing: 0) {
+                                    switch item {
+                                    case .header(let day, let n):
+                                        // Mac: one continuous table, the grey day band separates the days
+                                        DayHeader(day: day, balance: model.listBalances.days[day.date])
+                                            #if os(macOS)
+                                            // The analyses meet the table at its separator, without a second gap (#932).
+                                            .padding(.top, Self.dayGap)
+                                            #else
+                                            .padding(.top, n == 0 ? ViewLayout.cardGap : Self.dayGap)
+                                            #endif
+                                            .trackScrollDay(day.date)
+                                    case .row(let b, let isLast, let n):
+                                        DayCardRow(booking: b, isLast: isLast, balance: model.listBalances.bookings[b.id],
+                                                   striped: n % 2 == 1, hasDatedDayHeader: density.showsDatedDayHeaders,
+                                                   hasRunningBalanceColumn: hasRunningBalanceColumn)
+                                            .trackScrollDay(b.bookingDate)
+                                            .onAppear { model.bookingRowAppeared(n) }
+                                    }
                                 }
                             }
                         }
