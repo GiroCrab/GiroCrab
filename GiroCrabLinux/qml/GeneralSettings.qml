@@ -109,6 +109,19 @@ ScrollView {
             Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
                    text: qsTr("Vergrößert die Schrift in der ganzen App. Auch im Menü Darstellung mit %1 / %2 / %3.")
                              .arg(Fmt.keys("Strg+Plus")).arg(Fmt.keys("Strg+Minus")).arg(Fmt.keys("Strg+0")) }
+            // InspectorDetail.swift (#3484)
+            SettingsFormRow {
+                label: qsTr("Detailgrad")
+                AppComboBox {
+                    Layout.preferredWidth: 200 * Theme.textScale
+                    model: InspectorDetail.levels
+                    textRole: "title"; valueRole: "id"
+                    currentIndex: InspectorDetail.levels.findIndex(l => l.id === InspectorDetail.level)
+                    onActivated: InspectorDetail.setLevel(currentValue)
+                }
+            }
+            Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
+                   text: qsTr("Einfach zeigt im Inspektor Kopf, Aktionen und eine Zeile je Angabe. Erweitert zeigt alle Abschnitte und lässt sich mit „Anpassen“ ordnen. Der Schalter im Kopf des Inspektors ändert dieselbe Einstellung.") }
             // SettingsView.swift › Toggle("Privatmodus") + Picker("Im Privatmodus ausblenden") (#719)
             CheckBox {
                 text: qsTr("Privatmodus")

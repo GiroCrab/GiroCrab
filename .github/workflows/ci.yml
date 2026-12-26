@@ -303,6 +303,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-tag-rows.mjs
       - name: Test the crypto holdings of the Linux app (#1836)
         run: node --test GiroCrabLinux/scripts/test-crypto.mjs
+      - name: Test the level of detail of the Linux inspector (#3484)
+        run: node --test GiroCrabLinux/scripts/test-inspector-detail.mjs
       - name: Test the category editor of the Linux app (#2596)
         run: node --test GiroCrabLinux/scripts/test-category-manager.mjs
       - name: Test the bank logos in the sidebar of the Linux app (#2614)
