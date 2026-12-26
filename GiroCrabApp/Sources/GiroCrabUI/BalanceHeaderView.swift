@@ -104,6 +104,7 @@ struct StreamHeaderCard: View {
     var part: Part
     @Environment(AppModel.self) var model
     @Environment(\.textScale) private var textScale
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.chartAreaHeight) private var chartAreaHeight
     @Environment(\.chartAreaFits) var chartAreaFits
     @Environment(\.reportRedaction) var redaction
@@ -177,8 +178,8 @@ struct StreamHeaderCard: View {
         #else
         let maxLines = 1
         #endif
-        // dividerInset: the divider (1 pt) and the HStack gap after it
-        return BookingHeaderDetailsLayout(spacing: 8, maxLines: maxLines, dividerInset: 9) {
+        // dividerInset: the divider (a hairline, one pixel wide) and the HStack gap after it
+        return BookingHeaderDetailsLayout(spacing: 8, maxLines: maxLines, dividerInset: 8 + 1 / displayScale) {
             ForEach(details, id: \.id) { detail in
                 HStack(spacing: 8) {
                     if detail.id != details.first?.id { accountInfoDivider }
