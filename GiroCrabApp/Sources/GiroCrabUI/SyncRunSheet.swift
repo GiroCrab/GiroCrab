@@ -293,7 +293,14 @@ struct WebLoginContent: View {
 struct ModelErrorAlert: ViewModifier {
     @Environment(AppModel.self) private var model
     let enabled: Bool
-    private struct Message: Equatable { let title: String, text: String }
+    /// An error with its own buttons: a later one does not change what the open alert offers.
+    private struct Message: Equatable {
+        let number: Int, title: String, text: String
+        let retry: (@MainActor () -> Void)?
+        let alternatives: [(title: String, action: @MainActor () -> Void)]
+        let closeTitle: String?
+        static func == (a: Self, b: Self) -> Bool { a.number == b.number }
+    }
     /// The error on screen; the model holds the latest. Closing it must not take a later one along ("Erneut versuchen"
     /// that fails at once): that one follows. An open alert is never swapped: AppKit can crash when code closes one.
     @State private var shown: Message?
@@ -301,26 +308,26 @@ struct ModelErrorAlert: ViewModifier {
 
     private var waiting: Message? {
         guard enabled, let text = model.errorMessage else { return nil }
-        return Message(title: model.errorTitle ?? String(localized: "Etwas ist schiefgelaufen"), text: text)
+        return Message(number: model.errorNumber, title: model.errorTitle ?? String(localized: "Etwas ist schiefgelaufen"), text: text,
+                       retry: model.errorRetry, alternatives: model.errorAlternatives, closeTitle: model.errorCloseTitle)
     }
 
     private func close() { shown = nil; closed = .now }
 
-    private func act(on message: Message, _ action: () -> Void) { if message == waiting { action() } }
+    private func act(on message: Message, _ action: () -> Void) {
+        if message == waiting { model.errorOnClose = nil; model.errorMessage = nil }
+        action()
+    }
 
     func body(content: Content) -> some View {
         content.alert(shown?.title ?? "", isPresented: Binding(get: { shown != nil }, set: { if !$0 { close() } }), presenting: shown) { message in
-            if let retry = model.errorRetry {
-                Button("Erneut versuchen") { act(on: message) { model.errorOnClose = nil; model.errorMessage = nil; retry() } }
+            if let retry = message.retry {
+                Button("Erneut versuchen") { act(on: message, retry) }
             }
-            ForEach(Array(model.errorAlternatives.enumerated()), id: \.offset) { _, alt in
-                Button(alt.title) { act(on: message) { model.errorOnClose = nil; model.errorMessage = nil; alt.action() } }
+            ForEach(Array(message.alternatives.enumerated()), id: \.offset) { _, alt in
+                Button(alt.title) { act(on: message, alt.action) }
             }
-            if let close = model.errorCloseTitle {
-                Button(close, role: .cancel) { act(on: message) { model.errorMessage = nil } }
-            } else {
-                Button("OK", role: .cancel) { act(on: message) { model.errorMessage = nil } }
-            }
+            Button(message.closeTitle ?? String(localized: "OK"), role: .cancel) { if message == waiting { model.errorMessage = nil } }
         } message: { message in
             Text(message.text)
         }

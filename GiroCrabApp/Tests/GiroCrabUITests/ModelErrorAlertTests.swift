@@ -30,8 +30,9 @@ final class ModelErrorAlertTests: XCTestCase {
         (window.attachedSheet?.contentView).map { all($0).compactMap { ($0 as? NSTextField)?.stringValue }.joined(separator: " ") } ?? ""
     }
 
+    private var buttons: [NSButton] { (window.attachedSheet?.contentView).map { all($0).compactMap { $0 as? NSButton } } ?? [] }
+
     private func press(_ title: String) throws {
-        let buttons = (window.attachedSheet?.contentView).map { all($0).compactMap { $0 as? NSButton } } ?? []
         try XCTUnwrap(buttons.first { $0.title == title }, title).performClick(nil)
     }
 
@@ -73,6 +74,41 @@ final class ModelErrorAlertTests: XCTestCase {
         try press("OK")
         try await waitFor("dritter")
         XCTAssertTrue(text.contains("Übertragung"), text)
+        try press("OK")
+        try await waitUntilClosed()
+    }
+
+    /// The open alert keeps its own buttons when another error arrives; that one follows without them.
+    func testAnErrorKeepsItsOwnButtons() async throws {
+        var ran: [String] = []
+        for button in ["Erneut versuchen", "Andere Registrierung"] {
+            model.showError("Abruf", "erster", retry: { ran.append("Erneut versuchen") })
+            model.errorAlternatives = [("Andere Registrierung", { ran.append("Andere Registrierung") })]
+            try await waitFor("erster")
+            model.errorMessage = "zweiter"
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertTrue(text.contains("erster"), text)
+            try press(button)
+            try await waitFor("zweiter")
+            XCTAssertEqual(ran.last, button)
+            XCTAssertFalse(text.contains("Abruf"), text)
+            XCTAssertEqual(buttons.map(\.title), ["OK"])
+            try press("OK")
+            try await waitUntilClosed()
+        }
+        XCTAssertEqual(ran.count, 2)
+    }
+
+    /// The same text again while the first one is open: it is shown twice.
+    func testTheSameErrorTwiceShowsTwice() async throws {
+        model.showError("Abruf", "gleich")
+        try await waitFor("gleich")
+        let first = window.attachedSheet
+        model.showError("Abruf", "gleich")
+        try await Task.sleep(for: .milliseconds(300))
+        try press("OK")
+        for _ in 0..<1000 where window.attachedSheet == nil || window.attachedSheet === first { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(text.contains("gleich"), text)
         try press("OK")
         try await waitUntilClosed()
     }
