@@ -331,17 +331,18 @@ impl Vault {
         // The export copies the backup's whole schema; only data may come along.
         drop_triggers_and_views(&tmp, "main")?;
         // Device-owned settings stay as they are on this device.
-        // Read together with the logins they belong to: an edit in between must not
-        // hand a stored PIN to another login.
+        // Read together with the logins they belong to, and held until the copy: an
+        // edit in between must neither hand a stored PIN to another login nor be
+        // overwritten by the value read here.
+        let mut main = self.db()?;
         let (device, here): (Vec<(String, String, i64)>, _) = {
-            let live = self.db()?;
-            let mut stmt = live.prepare(&format!(
+            let mut stmt = main.prepare(&format!(
                 "SELECT key, value, is_secret FROM settings WHERE {DEVICE_SETTINGS_WHERE}"
             ))?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             let rows: Vec<_> = rows.collect::<Result<_, _>>()?;
             drop(stmt);
-            (rows, login_ids(&live)?)
+            (rows, login_ids(&main)?)
         };
         tmp.execute(
             &format!("DELETE FROM main.settings WHERE {DEVICE_SETTINGS_WHERE}"),
@@ -368,7 +369,6 @@ impl Vault {
         tmp.execute_batch(&format!("PRAGMA main.user_version = {version}"))?;
         tmp.execute_batch("DETACH DATABASE bak")?;
 
-        let mut main = self.db()?;
         // with the connection held: a price load of the old state writes nothing into the restored one
         self.cancel_price_load();
         let copied = Backup::new(&tmp, &mut main)?.run_to_completion(256, Duration::ZERO, None);

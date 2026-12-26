@@ -226,13 +226,47 @@ pub(crate) fn scrub(message: &str, login: &str) -> String {
     scrub_all(message, &[login])
 }
 
-/// Replaces every identifier. All of them are searched in the original text and
-/// overlapping matches are covered together, so masking one (or a digit rule)
-/// cannot leave a part of another behind. `ids[0]` is the login name, the
+/// A part of a message to replace: start, end and what stands there instead.
+type Span = (usize, usize, &'static str);
+
+/// Where the values sit that follow `Bearer`, a cookie header, a secret-like key
+/// or `PIN`. Group 1 of each rule is replaced.
+fn secret_spans(text: &str) -> Vec<Span> {
+    static RULES: LazyLock<[(Regex, &str); 4]> = LazyLock::new(|| {
+        [
+            (
+                r"(?i)\b(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{8,})",
+                "•••",
+            ),
+            // A cookie header holds several `name=value` pairs: drop the rest of the line.
+            (r"(?i)\b(?:set-cookie|cookie)(\s*:[^\r\n]*)", ": •••"),
+            // Longer keys match as a suffix ("accessToken", "JSESSIONID"); `pin` and
+            // `tan` only as whole words, or "Bestand: 12" would lose its value.
+            (
+                r#"(?i)"?\b(?:pin|tan|[a-z_]*(?:passwort|password|kennwort|token|secret|api[-_ ]?key|authorization|session_?id|cookie))\b"?(\s*[:=]\s*(?:"[^"]*"|'[^']*'|\S+))"#,
+                ": •••",
+            ),
+            // "PIN 12345": only a value with a digit, so "TAN eingeben" stays readable.
+            (r"(?i)\b(?:pin|tan)\s+([a-z]*\d[a-z0-9]*)\b", "•••"),
+        ]
+        .map(|(rule, with)| (Regex::new(rule).unwrap(), with))
+    });
+    let mut spans = Vec::new();
+    for (rule, with) in RULES.iter() {
+        let values = rule.captures_iter(text).filter_map(|c| c.get(1));
+        spans.extend(values.map(|m| (m.start(), m.end(), *with)));
+    }
+    spans
+}
+
+/// Replaces every identifier and secret value. All of them are searched in the
+/// original text and overlapping matches are covered together, so masking one
+/// (or a digit rule) cannot leave a part of another behind, and an identifier
+/// like "token" cannot hide the label that marks a secret. `ids[0]` is the login name, the
 /// rest are customer IDs.
-fn mask_identifiers(text: &str, ids: &[&str]) -> String {
+fn mask_originals(text: &str, ids: &[&str]) -> String {
     let word = |c: char| c.is_alphanumeric() || c == '_';
-    let mut found: Vec<(usize, usize)> = Vec::new();
+    let mut found = secret_spans(text);
     for (i, id) in ids.iter().map(|id| id.trim()).enumerate() {
         let length = id.chars().count();
         // A short identifier ("jay", "m1") counts only as a whole word.
@@ -251,7 +285,7 @@ fn mask_identifiers(text: &str, ids: &[&str]) -> String {
             if text[at..].starts_with(id)
                 && !(short && (text[..at].ends_with(word) || text[end..].starts_with(word)))
             {
-                found.push((at, end));
+                found.push((at, end, "•••"));
             }
         }
     }
@@ -259,12 +293,12 @@ fn mask_identifiers(text: &str, ids: &[&str]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
     let mut matches = found.into_iter().peekable();
-    while let Some((start, mut end)) = matches.next() {
-        while let Some((_, next)) = matches.next_if(|(s, _)| *s < end) {
+    while let Some((start, mut end, with)) = matches.next() {
+        while let Some((_, next, _)) = matches.next_if(|(s, ..)| *s < end) {
             end = end.max(next);
         }
         out.push_str(&text[last..start]);
-        out.push_str("•••");
+        out.push_str(with);
         last = end;
     }
     out.push_str(&text[last..]);
@@ -273,25 +307,7 @@ fn mask_identifiers(text: &str, ids: &[&str]) -> String {
 
 /// [`scrub`] for a login with more than one identifier.
 fn scrub_all(message: &str, ids: &[&str]) -> String {
-    let mut s = mask_identifiers(message.trim(), ids);
-    // before the key rule, or `Authorization: Bearer <token>` would leave the token behind
-    static BEARER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}").unwrap());
-    s = BEARER.replace_all(&s, "$1 •••").into_owned();
-    // A cookie header holds several `name=value` pairs: drop the rest of the line.
-    static COOKIE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(set-cookie|cookie)\s*:[^\r\n]*").unwrap());
-    s = COOKIE.replace_all(&s, "$1: •••").into_owned();
-    // Longer keys match as a suffix ("accessToken", "JSESSIONID"); `pin` and
-    // `tan` only as whole words, or "Bestand: 12" would lose its value.
-    static SECRET: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)("?\b(?:pin|tan|[a-z_]*(?:passwort|password|kennwort|token|secret|api[-_ ]?key|authorization|session_?id|cookie))\b"?)\s*[:=]\s*("[^"]*"|'[^']*'|\S+)"#).unwrap()
-    });
-    s = SECRET.replace_all(&s, "$1: •••").into_owned();
-    // "PIN 12345": only a value with a digit, so "TAN eingeben" stays readable.
-    static SPACED_PIN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(pin|tan)\s+[a-z]*\d[a-z0-9]*\b").unwrap());
-    s = SPACED_PIN.replace_all(&s, "$1 •••").into_owned();
+    let mut s = mask_originals(message.trim(), ids);
     s = replace_ibans(&s, |compact| {
         let n = compact.chars().count();
         format!(

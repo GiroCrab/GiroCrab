@@ -331,3 +331,16 @@ fn short_logins_are_removed_as_whole_words_only() {
     // one character is too short to hide without ruining every message
     assert_eq!(scrub("a b", "a"), "a b");
 }
+
+#[test]
+fn an_identifier_named_like_a_secret_label_does_not_uncover_the_value() {
+    for (id, message) in [
+        ("token", r#"{"token":"s3cr3t-value"}"#),
+        ("Bearer", "Bearer s3cr3t-value"),
+        ("PIN", "PIN s3cr3t abgelehnt"),
+        ("Cookie", "Cookie: sid=s3cr3t-value"),
+    ] {
+        let s = scrub(message, id);
+        assert!(!s.contains("s3cr3t") && !s.contains(id), "{s}");
+    }
+}
