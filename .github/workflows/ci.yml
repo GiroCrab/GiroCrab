@@ -332,6 +332,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-depot-csv.mjs
       - name: Balance chart with fewer points than before
         run: node --test GiroCrabLinux/scripts/test-balance-chart-count.mjs
+      - name: Scripts in the bank windows of the Linux app (#3856)
+        run: node --test GiroCrabLinux/scripts/test-web-login-scripts.mjs
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
       - name: Free functions are exported to UniFFI only from ffi.rs
