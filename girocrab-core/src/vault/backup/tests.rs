@@ -815,17 +815,35 @@ fn a_new_backup_replaces_the_earlier_one_and_leaves_nothing_else() {
 #[cfg(unix)]
 #[test]
 fn a_file_in_a_folder_without_write_access_is_overwritten() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let dir = crate::test_support::TempDir::new("backup-readonly");
     let folder = dir.join("ordner");
     std::fs::create_dir(&folder).unwrap();
     let (from, dest) = (dir.join("new"), folder.join("Sicherung.girocrab"));
     std::fs::write(&from, b"new").unwrap();
     std::fs::write(&dest, b"earlier").unwrap();
-    let mode = |m| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(m)).unwrap();
-    mode(0o500);
+    let mode = |path: &Path, m| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(&dest, 0o644);
+    let before = std::fs::metadata(&dest).unwrap().ino();
+    mode(&folder, 0o500);
+    let refused = std::fs::write(folder.join("probe"), b"").is_err();
     let res = super::copy_private(&from.display().to_string(), &dest.display().to_string());
-    mode(0o700);
+    mode(&folder, 0o700);
     res.unwrap();
+    let after = std::fs::metadata(&dest).unwrap();
+    // root may write everywhere: the file is replaced then
+    assert_eq!(after.ino() == before, refused);
+    assert_eq!(after.mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+}
+
+#[test]
+fn a_backup_may_have_the_longest_name_the_file_system_takes() {
+    let dir = crate::test_support::TempDir::new("backup-long-name");
+    let (from, dest) = (dir.join("new"), dir.join(&"x".repeat(250)));
+    std::fs::write(&from, b"new").unwrap();
+    super::copy_private(&from.display().to_string(), &dest.display().to_string()).unwrap();
     assert_eq!(std::fs::read(&dest).unwrap(), b"new");
 }

@@ -99,21 +99,28 @@ fn drop_device_settings(path: &str, password: &str) -> CoreResult<()> {
 
 /// Copies `from` to `dest`, readable by the owner only. An earlier `dest` is replaced once the
 /// copy is complete: a full disk or an unplugged drive must not cost the backup that was there.
+/// Only in a folder that takes no new file it is overwritten in place, without that safety.
 fn copy_private(from: &str, dest: &str) -> CoreResult<()> {
-    let create = |path: &str| crate::fsutil::create_private(std::path::Path::new(path));
-    let tmp = format!("{dest}.{}.tmp", uuid::Uuid::new_v4());
+    let target = std::path::Path::new(dest);
+    // a short name of its own: `dest` may be as long as the file system allows
+    let tmp = target.with_file_name(format!("{}.tmp", uuid::Uuid::new_v4()));
     let res = std::fs::File::open(from).and_then(|mut source| {
-        let (mut file, beside) = match create(&tmp) {
+        let (mut file, beside) = match crate::fsutil::create_private(&tmp) {
             Ok(file) => (file, true),
-            // the chosen file may be writable in a folder that takes no new one
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => (create(dest)?, false),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                let file = crate::fsutil::create_private(target)?;
+                // it keeps the mode it had; only the owner may change that
+                #[cfg(unix)]
+                let _ = file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600));
+                (file, false)
+            }
             Err(e) => return Err(e),
         };
         std::io::copy(&mut source, &mut file)?;
         file.sync_all()?;
         drop(file); // Windows renames no open file
         if beside {
-            std::fs::rename(&tmp, dest)?;
+            std::fs::rename(&tmp, target)?;
         }
         Ok(())
     });
