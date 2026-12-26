@@ -5,6 +5,7 @@
 #   signing.sh init      create key + keystore once (refuses to overwrite)
 #   signing.sh info      SHA-256 fingerprint of the key (for the release notes)
 #   signing.sh build     build the signed APK to dist/GiroCrab-Android-alpha.apk (used by notarize.sh --android)
+#                        GIROCRAB_ANDROID_APK=<file> writes it there instead.
 #
 # A fresh `init` (new Mac, lost keychain item) changes the fingerprint: then also update the SHA-256 in the
 # release notes (.github/workflows/release.yml, "Android-Signatur") and tell users (they must reinstall once).
@@ -75,9 +76,10 @@ case "${1:-}" in
     (cd "$ROOT/GiroCrabAndroid" && GIROCRAB_ANDROID_KEYSTORE="$KEYSTORE" GIROCRAB_ANDROID_KEYSTORE_PASSWORD="$pw" \
       GIROCRAB_ANDROID_VERSION_NAME="$(version_name)" GIROCRAB_ANDROID_VERSION_CODE="$(version_code)" \
       ./gradlew assembleDebug --console=plain -q)
-    mkdir -p "$ROOT/dist"
-    cp "$ROOT/GiroCrabAndroid/app/build/outputs/apk/debug/app-debug.apk" "$ROOT/dist/GiroCrab-Android-alpha.apk"
-    certs="$(apksigner verify --print-certs "$ROOT/dist/GiroCrab-Android-alpha.apk")" || { echo "error: APK signature check failed" >&2; exit 1; }
+    apk="${GIROCRAB_ANDROID_APK:-$ROOT/dist/GiroCrab-Android-alpha.apk}"
+    mkdir -p "$(dirname "$apk")"
+    cp "$ROOT/GiroCrabAndroid/app/build/outputs/apk/debug/app-debug.apk" "$apk"
+    certs="$(apksigner verify --print-certs "$apk")" || { echo "error: APK signature check failed" >&2; exit 1; }
     echo "$certs" | grep -i 'SHA-256 digest' || { echo "error: no certificate fingerprint in APK" >&2; exit 1; }
     echo "==> Compare with the fingerprint in the release notes (signing.sh info)."
     ;;
