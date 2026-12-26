@@ -342,6 +342,48 @@ final class OrderStartTests: XCTestCase {
         XCTAssertEqual(model.debitRun?.items.map(\.amountCents), amounts)
     }
 
+    /// A collection of several files, each with its own TAN: the bank accepts the first one, the second one ends in
+    /// any other way. The form comes back without what the bank has or may have, and files built anew do not contain
+    /// it either. One more click must not collect the same debits twice.
+    func testWhatTheBankAcceptedIsNotOfferedAgain() async throws {
+        fetcher.release()
+        await model.bankingPolicy.refresh()  // the policy is applied: the core lets orders through
+        for end in ["cancelled", "failed", "unclear", "not started"] {  // the last one deletes a mandate
+            let due = try await prepareCollection()
+            let files = model.collectionFiles
+            XCTAssertEqual(files.count, 3, "control")
+            let account = try XCTUnwrap(model.effectiveMandateAccount)
+            let connection = try XCTUnwrap(model.connections.first { $0.id == account.connectionId })
+            model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+            try await waitUntil("the first file") { model.activeTransfer != nil }
+            XCTAssertFalse(model.showCollectionSheet, "control")
+            if end == "not started" { try XCTUnwrap(model.vault).deleteMandate(id: files[1].mandateIds[0]) }
+
+            model.finishDebitGroup(connection: connection)  // the bank accepted the first file; the second one starts
+            XCTAssertEqual(model.activeTransfer == nil, end == "not started", "control: \(model.mandateError ?? "")")
+            switch end {
+            case "cancelled": model.cancelSync()
+            case "failed": model.finishTransfer(error: CocoaError(.userCancelled))
+            case "unclear": model.debitOutcomeUnknown(reason: "")
+            default: break
+            }
+
+            try await waitUntil("the form (\(end))") { model.showCollectionSheet }
+            XCTAssertNotNil(model.mandateError, end)
+            let left = end == "unclear" ? [] : Array(files.dropFirst())
+            XCTAssertEqual(model.collectionFiles.map(\.fileName), left.map(\.fileName), end)
+            let ticked = Set(model.collectionLines.filter(\.included).map(\.mandate.id))
+            XCTAssertEqual(ticked, Set(files.dropFirst(end == "unclear" ? 2 : 1).flatMap(\.mandateIds)), end)
+            if end != "not started" {
+                model.collectionFiles = []  // as a new due date does
+                model.buildCollection(dueDate: due)
+                try await waitUntil("the files built anew") { !model.collectionFiles.isEmpty }
+                XCTAssertEqual(Set(model.collectionFiles.flatMap(\.mandateIds)), ticked, end)
+            }
+            model.showCollectionSheet = false
+        }
+    }
+
     // MARK: what ends a waiting click
 
     /// Cancel and Back stay usable during the wait: they end the click, and the next one starts its own order.

@@ -63,8 +63,15 @@ extension AppModel {
             activeTransfer = session
             sendOrder(session, connection: connection)
         } catch {
-            mandateError = describe(error)
-            debitRun = nil
+            failDebitRun(error)  // a later file: the form was closed, it comes back with what is left
+        }
+    }
+
+    /// The bank has these debits, or may have them: files built anew must not contain them unasked.
+    private func untick(_ file: DebitFile) {
+        let ids = Set(file.mandateIds)
+        for i in collectionLines.indices where ids.contains(collectionLines[i].mandate.id) {
+            collectionLines[i].included = false
         }
     }
 
@@ -78,10 +85,10 @@ extension AppModel {
         plannedVersion += 1
         mandatesVersion += 1
         guard var run = debitRun else { return }
-        run.remaining.removeFirst()
+        untick(run.remaining.removeFirst())
+        collectionFiles = run.remaining  // what the form offers when it comes back after a cancel or an error
         if run.remaining.isEmpty {
             debitRun = nil
-            collectionFiles = []
             toast = String(localized: "Lastschriften eingereicht und unter „Geplant“ vorgemerkt")
             reloadAll()
         } else {
@@ -105,6 +112,7 @@ extension AppModel {
         activeTransfer = nil
         transferBusy = false
         activeTransferIsDebit = false
+        if let file = debitRun?.remaining.first { untick(file) }
         debitRun = nil
         collectionFiles = []
         mandatesVersion += 1
