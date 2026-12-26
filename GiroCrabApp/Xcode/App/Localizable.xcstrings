@@ -24227,6 +24227,17 @@
         }
       }
     },
+    "In der Ordnerauswahl: Öffnen Sie den Ordner (meist „%@“ in iCloud Drive) und tippen Sie oben rechts auf „Öffnen“. Die Dateien darin sind ausgegraut, das ist normal." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In the folder picker, open the folder (usually “%@” in iCloud Drive) and tap “Open” at the top right. The files in it are greyed out, which is normal."
+          }
+        }
+      }
+    },
     "In der Seitenleiste anzeigen" : {
       "extractionState" : "manual",
       "localizations" : {
