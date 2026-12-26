@@ -78,6 +78,7 @@ Sheet {
         ownTargetID = null
         detectOwnTransfer()
     }
+    onAboutToHide: AppModel.cancelOrderStart()   // from the Esc on, not only once the dialog is gone
     onClosed: if (Payments.showStandingSheet) Payments.cancelStandingSheet()
 
     /// Fills name and IBAN from the chosen own account (owner, else account name).

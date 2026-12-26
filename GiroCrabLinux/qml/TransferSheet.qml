@@ -119,6 +119,7 @@ Sheet {
         // opened as Umbuchung from the batch sheet's switch
         else if (ownTransfer) setOwnTransfer(ownTargets.length > 0)
     }
+    onAboutToHide: AppModel.cancelOrderStart()   // from the Esc on, not only once the dialog is gone
     onClosed: AppModel.showTransferSheet = false
 
     function close_() { AppModel.showTransferSheet = false }

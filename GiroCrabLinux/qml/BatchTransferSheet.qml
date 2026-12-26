@@ -43,6 +43,7 @@ Sheet {
         demoReviewShown = true
         selection = ({})
     }
+    onAboutToHide: AppModel.cancelOrderStart()   // from the Esc on, not only once the dialog is gone
     onClosed: if (Payments.showBatchSheet) Payments.cancelBatchSheet()
 
     function removeSelected() {

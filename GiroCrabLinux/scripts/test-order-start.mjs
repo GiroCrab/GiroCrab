@@ -138,7 +138,10 @@ test("„Zurück“, Esc and a withdrawn confirmation reach the waiting click in
     // no „Zurück“ here: the confirmation can be taken back
     assert.match(sheets.CollectionSheet, /onB2bConfirmedChanged: AppModel\.cancelOrderStart\(\)/);
     // Esc closes the other dialogs while a click waits (closing ends it, see above), never a running order
-    for (const f in sheets) assert.match(sheets[f], /closePolicy: AppModel\.orderRunning /, f);
+    for (const f in sheets) {
+        assert.match(sheets[f], /closePolicy: AppModel\.orderRunning /, f);
+        assert.match(sheets[f], /onAboutToHide: AppModel\.cancelOrderStart\(\)/, f);
+    }
 });
 
 test("the notice shows as long as a click waits, whatever an earlier check answers", () => {

@@ -23,6 +23,7 @@ Sheet {
     closePolicy: AppModel.orderRunning ? Popup.NoAutoClose : Popup.CloseOnEscape
     onAboutToShow: { b2bConfirmed = false; pin = "" }
     onB2bConfirmedChanged: AppModel.cancelOrderStart()   // part of what a waiting click approved
+    onAboutToHide: AppModel.cancelOrderStart()   // from the Esc on, not only once the dialog is gone
     onClosed: { pin = ""; if (DirectDebits.showCollectionSheet) DirectDebits.showCollectionSheet = false }
 
     function today() { const d = new Date(); d.setHours(0, 0, 0, 0); return d }
