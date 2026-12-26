@@ -176,6 +176,7 @@ function fixture() {
     let publish;
     const s = {
         isUnlocked: true, vaultGeneration: 1, listGeneration: 1, listLimit: 200,
+        printJob: null,
         bookings: [], sidebarSelection: "account:42", period: "month",
         directionFilter: "Income", statusFilter: "checked", scope: "Investments", searchText: "hidden",
         TagFilter: { clear() { s.tagsCleared = true; } },
