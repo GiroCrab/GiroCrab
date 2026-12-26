@@ -331,6 +331,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-depot-plans.mjs
       - name: Test the ISIN search of the Linux depot (#3096)
         run: node --test GiroCrabLinux/scripts/test-isin-search.mjs
+      - name: Test the ticker symbols of the Linux app (#3694)
+        run: node --test GiroCrabLinux/scripts/test-ticker-symbol.mjs
       - name: Test the new category of the Linux categorizer (#3053)
         run: node --test GiroCrabLinux/scripts/test-categorizer-new-category.mjs
       - name: Test the login fields of the Linux bank form (#1784)

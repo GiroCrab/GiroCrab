@@ -352,6 +352,7 @@ Rectangle {
                                          tint: rowBox.p.gain ? DepotMetrics.tint(rowBox.p.gain.cents) : Theme.text }
                             // IdentifierDetailLine: the ISIN, else the WKN
                             DetailLine { visible: rowBox.p.identifier !== ""; title: rowBox.p.holding.isin !== "" ? qsTr("ISIN") : qsTr("WKN"); value: rowBox.p.identifier }
+                            DetailLine { visible: value !== ""; title: qsTr("Tickersymbol"); value: SecuritySymbols.ticker(rowBox.p.holding.isin) }
                         }
                     }
                 }
@@ -423,7 +424,7 @@ Rectangle {
             built.forEach((o, i) => insertItem(i + 3, o))
             entries = built
         }
-        AppMenuItem { text: qsTr("Klassifizierung bearbeiten"); icon.name: SF.icon("pencil")
+        AppMenuItem { text: qsTr("Stammdaten bearbeiten"); icon.name: SF.icon("pencil")
                       visible: !!rowMenu.position && !!rowMenu.position.asset.classification.security_key; height: visible ? implicitHeight : 0
                       onTriggered: table.classify(rowMenu.position) }
         AppMenuItem { text: qsTr("Wertverlauf anzeigen"); icon.name: SF.icon("chart.xyaxis.line")
@@ -442,6 +443,10 @@ Rectangle {
         AppMenuItem { text: qsTr("ISIN kopieren"); icon.name: SF.icon("number"); enabled: AppModel.exportAllowed
                       visible: !!rowMenu.position && rowMenu.position.holding.isin !== ""; height: visible ? implicitHeight : 0
                       onTriggered: AppModel.copyHoldings(rowMenu.position.holding.isin) }
+        // TickerCopyMenuItem (#3694)
+        AppMenuItem { text: qsTr("Tickersymbol kopieren"); icon.name: SF.icon("chart.xyaxis.line"); enabled: AppModel.exportAllowed
+                      visible: !!rowMenu.position && SecuritySymbols.ticker(rowMenu.position.holding.isin) !== ""; height: visible ? implicitHeight : 0
+                      onTriggered: AppModel.copyHoldings(SecuritySymbols.ticker(rowMenu.position.holding.isin)) }
         AppMenuItem { text: qsTr("Aktivitäten anzeigen"); icon.name: SF.icon("list.bullet")
                       visible: table.showsActivities && !!rowMenu.position && rowMenu.position.identifier !== ""; height: visible ? implicitHeight : 0
                       onTriggered: table.activitiesRequested(rowMenu.position) }
@@ -513,6 +518,8 @@ Rectangle {
             spacing: 3
             Text { visible: nb.p.identifier !== ""; text: nb.p.identifier; font.pixelSize: Theme.callout; color: Theme.secondary; Sensitive {} }
             IsinCopyButton { visible: nb.p.holding.isin !== ""; isin: nb.p.holding.isin }
+            Text { readonly property string ticker: SecuritySymbols.ticker(nb.p.holding.isin)
+                   visible: ticker !== ""; text: "· " + ticker; font.pixelSize: Theme.callout; color: Theme.secondary; Sensitive {} }
             Text { visible: nb.p.identifier !== ""; text: "·"; font.pixelSize: Theme.callout; color: Theme.secondary }
             Text { text: AssetClassification.compactTitle(nb.p.asset.classification); font.pixelSize: Theme.callout; color: Theme.secondary
                    Layout.fillWidth: !depotText.visible; elide: Text.ElideRight
@@ -583,12 +590,12 @@ Rectangle {
             symbol: "pencil"; symbolSize: 12
             onClicked: eb.menu ? editMenu.popup(this, 0, height) : table.classify(eb.p)
             ToolTip.visible: hovered; ToolTip.delay: 600
-            ToolTip.text: eb.menu ? qsTr("Position bearbeiten") : qsTr("Klassifizierung bearbeiten")
-            Accessible.name: eb.menu ? qsTr("Position bearbeiten") : qsTr("Klassifizierung bearbeiten")
+            ToolTip.text: eb.menu ? qsTr("Position bearbeiten") : qsTr("Stammdaten bearbeiten")
+            Accessible.name: eb.menu ? qsTr("Position bearbeiten") : qsTr("Stammdaten bearbeiten")
         }
         AppMenu {
             id: editMenu
-            AppMenuItem { text: qsTr("Klassifizierung bearbeiten"); icon.name: SF.icon("pencil")
+            AppMenuItem { text: qsTr("Stammdaten bearbeiten"); icon.name: SF.icon("pencil")
                           visible: eb.classifies; height: visible ? implicitHeight : 0
                           onTriggered: table.classify(eb.p) }
             AppMenuItem { text: qsTr("Einstandskurs bearbeiten …"); icon.name: SF.icon("eurosign")
