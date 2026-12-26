@@ -340,7 +340,7 @@ impl Vault {
         now: i64,
         keep_ms: i64,
         max_bytes: i64,
-    ) -> CoreResult<()> {
+    ) -> CoreResult<i64> {
         let (connection_id, source, outcome, message, imported) = entry;
         let db = self.db()?;
         let (name, login): (String, String) = match connection_id {
@@ -367,7 +367,9 @@ impl Vault {
                 imported
             ],
         )?;
-        prune(&db, now, keep_ms, max_bytes)
+        let id = db.last_insert_rowid();
+        prune(&db, now, keep_ms, max_bytes)?;
+        Ok(id)
     }
 
     /// A data import in the log: no bank login, so `name` fills the column its name fills
@@ -395,6 +397,21 @@ impl Vault {
         )?;
         prune(&db, now, KEEP_MS, MAX_BYTES)
     }
+}
+
+/// A staged portal import already logged its stored bookings as partial.
+/// Upgrade that exact row only when its retry obligation is cleared.
+pub(crate) fn complete_partial_sync(
+    db: &Connection,
+    connection_id: i64,
+    id: i64,
+) -> CoreResult<()> {
+    db.execute(
+        "UPDATE sync_log SET outcome = 'ok'
+         WHERE id = ?1 AND connection_id = ?2 AND outcome = 'partial'",
+        params![id, connection_id],
+    )?;
+    Ok(())
 }
 
 #[uniffi::export]
