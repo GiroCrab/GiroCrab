@@ -1397,7 +1397,8 @@ fn match_days(t: &RemoteTransaction) -> impl Iterator<Item = &str> {
 
 use crate::importers::moneymoney_import::{
     TwinOutcome, adopt_import_or_original, adopt_planned, merge_planned,
-    merge_synced_twin_or_original, twin_plan::plan_twins,
+    merge_synced_twin_or_original,
+    twin_plan::{Fetched, plan_twins},
 };
 use crate::sync_log::{KEEP_MS, MAX_BYTES, SyncLogOutcome, SyncLogSource};
 
@@ -2250,17 +2251,34 @@ pub(crate) fn store_fetch_with_portal_context(
                 &mt940_accounts,
             )?;
             // Equal amounts that compete for imported rows are matched together (#2884).
+            let transfer_reference = |t: &RemoteTransaction| {
+                kind == ConnectorKind::TradeRepublic
+                    && t.account_ref == "tr:cash"
+                    && super::trade_republic::is_transfer_status(&t.booking_text)
+                    && !t.purpose.is_empty()
+                    && t.purpose != t.booking_text
+                    && crate::text::is_clean(&t.purpose)
+            };
             let planned_twins = plan_twins(
                 &tx,
                 data.transactions
                     .iter()
                     .enumerate()
-                    .filter(|(i, t)| {
-                        !switched.contains_key(i)
-                            && !t.external_id.starts_with("pending-")
-                            && !super::advanzia::is_advanzia_hold(&t.external_id)
-                    })
-                    .filter_map(|(i, t)| Some((i, *account_ids.get(&t.account_ref)?, t))),
+                    .filter_map(|(index, booking)| {
+                        let id = &booking.external_id;
+                        let renamed = switched.get(&index);
+                        // holds, and a booking whose camt row stays, take no imported row
+                        let out = id.starts_with("pending-")
+                            || super::advanzia::is_advanzia_hold(id)
+                            || renamed.is_some_and(|(_, old)| old.starts_with(CAMT_ID_PREFIX));
+                        (!out).then_some(Fetched {
+                            index,
+                            account: *account_ids.get(&booking.account_ref)?,
+                            booking,
+                            renamed: renamed.map(|(row, _)| *row),
+                            keeps_edited_text: transfer_reference(booking),
+                        })
+                    }),
             )?;
             let observed_ms = crate::dates::now_ms();
             for (i, t) in data.transactions.iter().enumerate() {
@@ -2295,6 +2313,10 @@ pub(crate) fn store_fetch_with_portal_context(
                 let advanzia_hold = kind == ConnectorKind::Advanzia
                     && is_advanzia_hold
                     && !data.holds_incomplete.contains(&t.account_ref);
+                let plan = match planned_twins.get(&i) {
+                    Some(p) if p.holds(&tx)? => Some(p),
+                    _ => None,
+                };
                 match stored {
                     // Known: an untouched duplicate of an imported row gives way to
                     // it, anything else is refreshed.
@@ -2318,16 +2340,9 @@ pub(crate) fn store_fetch_with_portal_context(
                         if stored.deleted {
                             renewed_ids.insert(stored.id);
                         }
-                        let tr_transfer_reference = kind == ConnectorKind::TradeRepublic
-                            && t.account_ref == "tr:cash"
-                            && super::trade_republic::is_transfer_status(&t.booking_text)
-                            && !t.purpose.is_empty()
-                            && t.purpose != t.booking_text
-                            && crate::text::is_clean(&t.purpose);
+                        let tr_transfer_reference = transfer_reference(t);
                         let mut merged = false;
-                        let plan = planned_twins
-                            .get(&i)
-                            .filter(|p| p.stored == Some(stored.id));
+                        let plan = plan.filter(|p| p.stored == Some(stored.id));
                         let may_merge = !(hold || (tr_transfer_reference && stored.text_ms != 0));
                         if let Some(plan) = plan {
                             if may_merge && let Some(import) = plan.import {
@@ -2369,7 +2384,7 @@ pub(crate) fn store_fetch_with_portal_context(
                     // note), else insert it.
                     None => {
                         let mut adopted = false;
-                        let plan = planned_twins.get(&i).filter(|p| p.stored.is_none());
+                        let plan = plan.filter(|p| p.stored.is_none());
                         // holds are never planned
                         if let Some(plan) = plan {
                             if let Some(import) = plan.import {

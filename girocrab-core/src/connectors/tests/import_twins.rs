@@ -36,9 +36,19 @@ fn payment(paid: u32) -> RemoteTransaction {
 }
 
 fn fetch(v: &Vault, conn: i64, transactions: Vec<RemoteTransaction>) {
+    fetch_as(v, conn, ConnectorKind::EnableBanking, "karte", transactions);
+}
+
+fn fetch_as(
+    v: &Vault,
+    conn: i64,
+    kind: ConnectorKind,
+    account_ref: &str,
+    transactions: Vec<RemoteTransaction>,
+) {
     let data = FetchResult {
         accounts: vec![RemoteAccount {
-            external_ref: "karte".into(),
+            external_ref: account_ref.into(),
             name: "Karte".into(),
             owner: String::new(),
             iban: String::new(),
@@ -51,7 +61,7 @@ fn fetch(v: &Vault, conn: i64, transactions: Vec<RemoteTransaction>) {
         transactions,
         ..Default::default()
     };
-    store_fetch(v, ConnectorKind::EnableBanking, conn, data).unwrap();
+    store_fetch(v, kind, conn, data).unwrap();
 }
 
 /// Imported rows of the payments of `days`, dated by the payment day and noted with it.
@@ -164,4 +174,98 @@ fn rows_of_one_day_that_differ_are_not_guessed() {
     fetch(&v, conn, vec![payment(9), second]);
     let ids: Vec<String> = rows(&v).into_iter().map(|r| r.0).collect();
     assert_eq!(ids, ["mm-9", "mm-9b", "bank-9", "bank-9b"]);
+}
+
+/// A stored row that only gets a new bank id takes part in the plan: it must not take an
+/// imported row that is reserved for another booking (which was lost then).
+#[test]
+fn a_booking_that_changes_its_id_takes_no_reserved_row() {
+    let content = |n: u8| format!("c{n:016x}");
+    for reversed in [false, true] {
+        let (v, conn, _dir) = setup();
+        let mut old = payment(9);
+        old.external_id = "h0000000000000001".into();
+        fetch(&v, conn, vec![old]);
+        import(&v, 9..=10, true);
+        let mut payments: Vec<_> = [(1, 9), (2, 9), (3, 10)]
+            .map(|(n, paid)| RemoteTransaction {
+                external_id: content(n),
+                ..payment(paid)
+            })
+            .into();
+        if reversed {
+            payments.reverse();
+        }
+        for _ in 0..2 {
+            fetch(&v, conn, payments.clone());
+            let rows = rows(&v);
+            let ids: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+            assert_eq!(ids, [content(1), content(2), content(3)], "{reversed}");
+            assert_eq!(rows[2].1, "10", "{reversed}");
+            let notes = [rows[0].1.as_str(), rows[1].1.as_str()];
+            assert!(notes.contains(&"9") && notes.contains(&""), "{notes:?}");
+        }
+    }
+}
+
+/// Two bookings of one day and one imported row with the dates of the stored one, which must
+/// not give way: the row belongs to the other booking.
+fn only_the_new_booking_can_take_the_row(kind: ConnectorKind, account_ref: &str, keep: &str) {
+    let (v, conn, _dir) = setup();
+    let booking = |id: &str, value: &str| RemoteTransaction {
+        account_ref: account_ref.into(),
+        external_id: id.into(),
+        value_date: value.into(),
+        purpose: "Beispiel".into(),
+        booking_text: "Completed".into(),
+        ..payment(9)
+    };
+    let (stored, new) = (booking("bank-a", &day(9)), booking("bank-b", &day(12)));
+    fetch_as(&v, conn, kind, account_ref, vec![stored.clone()]);
+    v.db().unwrap().execute_batch(keep).unwrap();
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, import_fp, booking_date, value_date,
+                    amount_cents, currency, counterparty, purpose, note, checked)
+             VALUES ((SELECT account_id FROM transactions), 'mm-1', 'mm-1', ?1, ?2, -350, 'EUR',
+                     'Beispielladen', 'Beispiel', 'Notiz', 1)",
+            [day(12), day(9)],
+        )
+        .unwrap();
+    for _ in 0..2 {
+        fetch_as(
+            &v,
+            conn,
+            kind,
+            account_ref,
+            vec![new.clone(), stored.clone()],
+        );
+        let expected = [("bank-a", ""), ("bank-b", "Notiz")];
+        assert_eq!(
+            rows(&v),
+            expected.map(|(id, note)| (id.to_string(), note.to_string()))
+        );
+    }
+}
+
+#[test]
+fn a_row_kept_by_its_loan_reserves_no_imported_row() {
+    only_the_new_booking_can_take_the_row(
+        ConnectorKind::EnableBanking,
+        "karte",
+        "INSERT INTO accounts(connection_id, group_id, external_ref, name, kind)
+              SELECT connection_id, group_id, 'darlehen', 'Darlehen', 'loan' FROM accounts LIMIT 1;
+         INSERT INTO loan_links(transaction_id, loan_account_id, source)
+              SELECT (SELECT id FROM transactions), max(id), 'rule' FROM accounts;",
+    );
+}
+
+#[test]
+fn a_transfer_with_an_edited_text_reserves_no_imported_row() {
+    only_the_new_booking_can_take_the_row(
+        ConnectorKind::TradeRepublic,
+        "tr:cash",
+        "UPDATE transactions SET text_ms = 5;",
+    );
 }

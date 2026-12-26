@@ -13,8 +13,8 @@ use std::collections::{BinaryHeap, HashMap, HashSet, hash_map::Entry};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
-    Twin, UNTOUCHED_BANK_ROW_SQL, bank_booking_closer, e2e_ref, names_to_match, same_twin,
-    twin_hits,
+    Twin, UNTOUCHED_BANK_ROW_SQL, bank_booking_closer, e2e_ref, loan_link_kept, names_to_match,
+    same_twin, twin_hits,
 };
 use crate::connectors::RemoteTransaction;
 use crate::error::CoreResult;
@@ -28,20 +28,46 @@ pub(crate) struct PlannedTwin {
     pub(crate) import: Option<i64>,
 }
 
-/// Plans the bookings (`index`, account, booking) of a fetch that compete for imported rows;
+impl PlannedTwin {
+    /// Whether the imported row is still free. It always should be; a row another booking has
+    /// taken over must not get a second bank id.
+    pub(crate) fn holds(&self, conn: &Connection) -> CoreResult<bool> {
+        let Some(import) = self.import else {
+            return Ok(true);
+        };
+        Ok(conn
+            .prepare_cached(
+                "SELECT 1 FROM transactions
+                  WHERE id = ?1 AND external_id LIKE 'mm-%' AND deleted_ms IS NULL",
+            )?
+            .exists([import])?)
+    }
+}
+
+/// A booking of a fetch that may belong to an imported row.
+#[derive(Clone, Copy)]
+pub(crate) struct Fetched<'a> {
+    pub(crate) index: usize,
+    pub(crate) account: i64,
+    pub(crate) booking: &'a RemoteTransaction,
+    /// The stored row that gets this booking's id with this fetch.
+    pub(crate) renamed: Option<i64>,
+    /// A stored row whose text the user edited does not give way to an imported one.
+    pub(crate) keeps_edited_text: bool,
+}
+
+/// Plans the bookings of a fetch that compete for imported rows;
 /// the others are not in the result and are matched one by one as before. No holds.
 pub(crate) fn plan_twins<'a>(
     conn: &Connection,
-    bookings: impl Iterator<Item = (usize, i64, &'a RemoteTransaction)>,
+    bookings: impl Iterator<Item = Fetched<'a>>,
 ) -> CoreResult<HashMap<usize, PlannedTwin>> {
-    let mut groups: HashMap<(i64, i64), Vec<(usize, &RemoteTransaction)>> = HashMap::new();
-    for (i, account, t) in bookings {
-        groups
-            .entry((account, t.amount_cents))
-            .or_default()
-            .push((i, t));
+    let mut groups: HashMap<(i64, i64), Vec<Fetched>> = HashMap::new();
+    for f in bookings {
+        let key = (f.account, f.booking.amount_cents);
+        groups.entry(key).or_default().push(f);
     }
-    groups.retain(|_, g| g.len() > 1 && g.iter().any(|(_, t)| payment_day(t).is_some()));
+    groups.retain(|_, g| g.len() > 1 && g.iter().any(|f| payment_day(f.booking).is_some()));
     let mut has_import: HashMap<i64, bool> = HashMap::new();
     let mut plan = HashMap::new();
     for ((account, _), group) in groups {
@@ -80,12 +106,13 @@ fn has_imported_rows(conn: &Connection, account: i64) -> CoreResult<bool> {
 fn plan_group(
     conn: &Connection,
     account: i64,
-    group: &[(usize, &RemoteTransaction)],
+    group: &[Fetched],
 ) -> CoreResult<Option<Vec<(usize, PlannedTwin)>>> {
     let mut ids = HashSet::new();
     if group
         .iter()
-        .any(|(_, t)| e2e_ref(&t.end_to_end_id).is_some() || !ids.insert(&t.external_id))
+        .map(|f| f.booking)
+        .any(|t| e2e_ref(&t.end_to_end_id).is_some() || !ids.insert(&t.external_id))
     {
         return Ok(None);
     }
@@ -96,22 +123,26 @@ fn plan_group(
     // many equal payments on one day ask the same questions
     let mut known = HashMap::new();
     let mut closer = HashMap::new();
-    for (i, t) in group {
-        let stored: Option<(i64, bool)> = conn
+    for f in group {
+        let t = f.booking;
+        let stored: Option<(i64, bool, bool)> = conn
             .prepare_cached(
                 // includes soft-deleted rows: a deleted booking is no new one
-                "SELECT id, deleted_ms IS NOT NULL FROM transactions
-                  WHERE account_id = ?1 AND external_id = ?2",
+                "SELECT id, deleted_ms IS NOT NULL, text_ms != 0 FROM transactions
+                  WHERE id = coalesce(?3, (SELECT id FROM transactions
+                                            WHERE account_id = ?1 AND external_id = ?2))",
             )?
-            .query_row(params![account, t.external_id], |r| {
-                Ok((r.get(0)?, r.get(1)?))
+            .query_row(params![account, t.external_id, f.renamed], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .optional()?;
         let stored = match stored {
-            Some((_, true)) => return Ok(None),
-            Some((id, false)) => {
+            Some((_, true, _)) => return Ok(None),
+            Some((id, false, edited_text)) => {
                 // edited, or an imported row already taken over: it stays as it is
-                if !conn.prepare_cached(UNTOUCHED_BANK_ROW_SQL)?.exists([id])? {
+                if edited_text && f.keeps_edited_text
+                    || !conn.prepare_cached(UNTOUCHED_BANK_ROW_SQL)?.exists([id])?
+                {
                     continue;
                 }
                 Some(id)
@@ -139,7 +170,7 @@ fn plan_group(
             });
             mine.push((row, cost));
         }
-        seats.push((*i, stored));
+        seats.push((f.index, stored));
         edges.push(mine);
     }
     let matched = assign(&edges, rows.len());
@@ -167,6 +198,13 @@ fn candidates(
     closer: &mut HashMap<(Option<i64>, String, i64, String), bool>,
 ) -> CoreResult<Option<HashMap<i64, i64>>> {
     let mut costs: HashMap<i64, i64> = HashMap::new();
+    // a loan holds on to the stored row unless the imported one is linked to it, too
+    let linked = match stored {
+        Some(id) => conn
+            .prepare_cached("SELECT 1 FROM loan_links WHERE transaction_id = ?1")?
+            .exists([id])?,
+        None => false,
+    };
     let days =
         std::iter::once((t.booking_date.as_str(), 0)).chain(payment_day(t).map(|day| (day, 1)));
     for (day, by_payment_day) in days {
@@ -189,6 +227,12 @@ fn candidates(
                 }
             }
             for hit in &hits {
+                if linked
+                    && let Some(id) = stored
+                    && !loan_link_kept(conn, id, hit.id)?
+                {
+                    continue;
+                }
                 if hit.days > 0 {
                     let key = (stored, hit.date.clone(), hit.days, t.currency.clone());
                     let is_closer = match closer.entry(key) {
