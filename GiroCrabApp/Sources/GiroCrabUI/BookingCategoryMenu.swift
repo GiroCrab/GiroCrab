@@ -102,10 +102,20 @@ struct BookingCategorySearch {
 
     var isActive: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    /// Rows to show: the whole tree, or while searching the assignable categories whose path matches.
-    func visible(_ rows: [BookingCategoryPicker.Row]) -> [BookingCategoryPicker.Row] {
-        guard isActive else { return rows }
-        return rows.filter { !$0.isGroup && SplitCategoryFilter.matches(path: $0.category.path, query: query) }
+    /// The entries in display order: the whole tree, or while searching those whose path matches. A name that
+    /// starts with the text comes first: Return on "energie" means Energie, not Wohnen & Energie › Miete.
+    /// "Ohne Kategorie" follows behind those names, or last when only a later part of it matches.
+    func entries(_ rows: [BookingCategoryPicker.Row], uncategorized: String, hasSuggestion: Bool) -> [Int64] {
+        guard isActive else { return [Self.uncategorized] + (hasSuggestion ? [Self.suggestion] : []) + rows.map(\.id) }
+        let hits = rows.filter { !$0.isGroup && SplitCategoryFilter.matches(path: $0.category.path, query: query) }
+        let named = hits.filter { starts($0.category.name) }.map(\.id), others = hits.filter { !starts($0.category.name) }.map(\.id)
+        if starts(uncategorized) { return named + [Self.uncategorized] + others }
+        return named + others + (SplitCategoryFilter.matches(path: uncategorized, query: query) ? [Self.uncategorized] : [])
+    }
+
+    private func starts(_ name: String) -> Bool {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.range(of: text, options: [.anchored, .caseInsensitive, .diacriticInsensitive]) != nil
     }
 
     /// What Return assigns: the highlighted row or the first hit. Nothing in the untouched tree,
@@ -135,6 +145,7 @@ struct BookingCategorySearch {
 struct BookingCategoryPicker: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
+    @Environment(\.reportRedaction) private var redaction
     @FocusState private var searchFocused: Bool
     @State private var search = BookingCategorySearch()
     let booking: Booking
@@ -166,23 +177,10 @@ struct BookingCategoryPicker: View {
         let suggestion = targets.count == 1 ? suggestedCategory : nil
         let entryCount = rows.count + (suggestion == nil ? 1 : 2)
         let assigned = sharedCategory ? booking.categoryId ?? BookingCategorySearch.uncategorized : nil
-        let visible = search.visible(rows)
-        // Last while searching, so that Return never removes the category when one matches.
-        let showsUncategorized = !search.isActive
-            || SplitCategoryFilter.matches(path: model.uncategorizedLabel, query: search.query)
-        let categories = visible.filter { !$0.isGroup }.map(\.id)
-        let choices = search.isActive
-            ? categories + (showsUncategorized ? [BookingCategorySearch.uncategorized] : [])
-            : [BookingCategorySearch.uncategorized] + (suggestion == nil ? [] : [BookingCategorySearch.suggestion]) + categories
-        let target = search.target(in: choices)
-        let uncategorizedRow = Button {
-            choose(nil)
-        } label: {
-            option(title: model.uncategorizedLabel, symbol: "questionmark.folder", color: Theme.warning,
-                   selected: assigned == BookingCategorySearch.uncategorized,
-                   highlighted: target == BookingCategorySearch.uncategorized)
-        }
-        .id(BookingCategorySearch.uncategorized)
+        let entries = { search.entries($0, uncategorized: model.uncategorizedLabel, hasSuggestion: suggestion != nil) }
+        // The key handlers call it again: a key can arrive before the view has drawn the last character.
+        let choices = { entries(rows.filter { !$0.isGroup }) }
+        let target = search.target(in: choices())
         VStack(spacing: 0) {
             if targets.count > 1 {
                 Text("\(targets.count) Buchungen ausgewählt")
@@ -193,9 +191,9 @@ struct BookingCategoryPicker: View {
                 Divider()
             }
             PillSearchField(placeholder: "Kategorie suchen …", text: $search.query, focused: $searchFocused)
-                .sensitive(.labels)
+                .sensitive(.categoryNames)
                 .onKeyPress(keys: [.downArrow, .upArrow]) { press in
-                    search.move(by: press.key == .downArrow ? 1 : -1, in: choices, assigned: assigned)
+                    search.move(by: press.key == .downArrow ? 1 : -1, in: choices(), assigned: assigned)
                     return .handled
                 }
                 .onKeyPress(.escape) {
@@ -204,7 +202,7 @@ struct BookingCategoryPicker: View {
                 }
                 // Return and Enter. Not `.onSubmit`: it does not fire while the field is empty (↓ in the tree).
                 .onKeyPress(keys: [.return, "\u{3}"]) { _ in
-                    switch target {
+                    switch search.target(in: choices()) {
                     case nil: break
                     case BookingCategorySearch.uncategorized: choose(nil)
                     case BookingCategorySearch.suggestion: choose(suggestion?.id)
@@ -217,34 +215,32 @@ struct BookingCategoryPicker: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        if !search.isActive {
-                            uncategorizedRow
-                            if let category = suggestion {
+                        ForEach(entries(rows), id: \.self) { id in
+                            if id == BookingCategorySearch.uncategorized {
+                                Button {
+                                    choose(nil)
+                                } label: {
+                                    option(title: model.uncategorizedLabel, symbol: "questionmark.folder",
+                                           color: Theme.warning, selected: assigned == id, highlighted: target == id)
+                                }
+                            } else if let row = rows.first(where: { $0.id == id }) {
+                                categoryRow(row, selected: assigned == id, highlighted: target == id)
+                            } else if let category = suggestion {
                                 Button {
                                     choose(category.id)
                                 } label: {
                                     option(title: String(localized: "Vorschlag übernehmen: \(category.name)"),
-                                           symbol: "clock.arrow.circlepath", color: Theme.secondary,
-                                           highlighted: target == BookingCategorySearch.suggestion)
+                                           symbol: "clock.arrow.circlepath", color: Theme.secondary, highlighted: target == id)
                                 }
-                                .id(BookingCategorySearch.suggestion)
                                 Divider()
                             }
                         }
-
-                        ForEach(visible) { row in
-                            categoryRow(row, selected: assigned == row.id, highlighted: target == row.id)
-                        }
-
-                        if search.isActive {
-                            if showsUncategorized { uncategorizedRow }
-                            if choices.isEmpty {
-                                Text("Keine Treffer")
-                                    .appFont(.callout)
-                                    .foregroundStyle(Theme.secondary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 16)
-                            }
+                        if choices().isEmpty {
+                            Text("Keine Treffer")
+                                .appFont(.callout)
+                                .foregroundStyle(Theme.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 16)
                         }
                     }
                     .buttonStyle(.plain)
@@ -261,7 +257,7 @@ struct BookingCategoryPicker: View {
                 }
                 .onChange(of: search.query) {
                     if search.isActive {
-                        if let first = choices.first { proxy.scrollTo(first, anchor: .top) }
+                        if let first = choices().first { proxy.scrollTo(first, anchor: .top) }
                     } else if let id = booking.categoryId {
                         proxy.scrollTo(id, anchor: .center)
                     }
@@ -269,6 +265,14 @@ struct BookingCategoryPicker: View {
             }
         }
         .frame(width: 238 * textScale)
+        // VoiceOver does not see the outline: say its entry after a pause in the keys, unless names are hidden.
+        .task(id: target) {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let target, !redaction.contains(.categoryNames) else { return }
+            let path = target == BookingCategorySearch.uncategorized ? model.uncategorizedLabel
+                : (rows.first { $0.id == target }?.category ?? suggestion)?.path
+            if let path { AccessibilityNotification.Announcement(path).post() }
+        }
     }
 
     @ViewBuilder

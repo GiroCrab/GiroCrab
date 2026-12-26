@@ -116,28 +116,20 @@ final class CategoryAssignTests: XCTestCase {
         XCTAssertEqual(rows.map(\.isGroup), [true, true, false, false])
     }
 
-    /// Tree: Wohnen (header) › Strom, Möbel; Freizeit (no subcategories).
-    private func searchRows() throws -> [BookingCategoryPicker.Row] {
+    func testInlinePickerSearchPutsNamesThatStartWithTheTextFirst() throws {
         let category = try XCTUnwrap(model.categories.first)
-        let entries: [(Int64, String, Int, Bool)] = [(1, "Wohnen", 0, true), (2, "Wohnen › Strom", 1, false), (3, "Wohnen › Möbel", 1, false),
-                (4, "Freizeit", 0, false)]
-        return entries.map { id, path, depth, isGroup in
+        let names = ["Wohnen & Energie", "Miete", "Möbel", "Energie"]
+        let rows = names.enumerated().map { i, name in
             var c = category
-            c.id = id
-            c.path = path
-            return BookingCategoryPicker.Row(category: c, depth: depth, isGroup: isGroup)
+            (c.id, c.name, c.path) = (Int64(i + 1), name, i == 0 ? name : "\(names[0]) › \(name)")
+            return BookingCategoryPicker.Row(category: c, depth: min(i, 1), isGroup: i == 0)
         }
-    }
-
-    func testInlinePickerSearchFindsAssignableCategoriesByPathInTreeOrder() throws {
-        let rows = try searchRows()
-        func hits(_ query: String) -> [Int64] { BookingCategorySearch(query: query).visible(rows).map(\.id) }
-
-        XCTAssertEqual(hits(""), [1, 2, 3, 4])
-        XCTAssertEqual(hits("  "), [1, 2, 3, 4])
-        XCTAssertEqual(hits("wohnen"), [2, 3], "the header itself is not a hit")
-        XCTAssertEqual(hits("MOBEL"), [3])
-        XCTAssertEqual(hits("xyz"), [])
+        let none = BookingCategorySearch.uncategorized
+        for (query, expected) in [("  ", [none, 1, 2, 3, 4]), ("energie", [4, 2, 3]), ("MOBEL", [3]), ("ohne", [none, 2, 3, 4]),
+                                  ("e", [4, 2, 3, none]), ("xyz", [])] {
+            XCTAssertEqual(BookingCategorySearch(query: query).entries(rows, uncategorized: "Ohne Kategorie", hasSuggestion: false),
+                           expected, query)
+        }
     }
 
     func testInlinePickerReturnTakesTheHighlightedOrFirstHit() {
