@@ -51,20 +51,13 @@ extension AppModel {
     /// Opens the depot of `t` on its activities and shows the row there (`DepotDetailView.showRevealed`).
     func revealActivity(_ t: SecurityTransaction) {
         guard depotKind(of: t.accountId) == .securities else { return }
-        activityReveal = RowReveal(id: t.id)
         // one visit: not the depot on its previous tab first
         isNavigatingHistory = true
         if sidebarSelection != .account(t.accountId) { interactiveSidebarSelection = .account(t.accountId) }
         depotTab = .activities
         isNavigatingHistory = false
         noteNavigation()
-    }
-
-    /// `revealBooking` for a view without a booking list: the last list is still loaded behind it, and a
-    /// booking found there would be selected out of sight.
-    func revealBookingFromHoldings(_ id: Int64) {
-        if mainColumn != .bookings { sidebarSelection = .allAccounts }
-        revealBooking(id)
+        arrival = viewLocation.map { ViewArrival(view: $0, activity: RowReveal(id: t.id)) }
     }
 
     /// The selection's list, chart and sums are those of the current selection (no load pending).

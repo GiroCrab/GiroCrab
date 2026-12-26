@@ -31,6 +31,8 @@ struct DistributionsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// The sidebar entry this page belongs to: another page's „Zurück“ is not picked here.
+    let page: SidebarItem
     /// The depots shown (empty: nothing to show).
     let depots: [Account]
     /// Changes when the caller's data does (`DistributionData.revision`): load again.
@@ -128,10 +130,13 @@ struct DistributionsView: View {
             if let m = new.month, new.year.map({ m.hasPrefix("\($0)-") }) ?? (m != old.month) { return }
             pickedMonth = nil
         }
+        .onChange(of: DistributionPick(year: yearPick, month: pickedMonth)) { _, pick in
+            if model.viewLocation?.item == page { model.navigationHistory.repick(pick) }
+        }
         // „Zurück“ after a jump from a payment: the year and month it started from
-        .onChange(of: model.distributionReturn, initial: true) { _, pick in
+        .onChange(of: model.arrival?.view.item == page ? model.arrival?.pick : nil, initial: true) { _, pick in
             guard let pick else { return }
-            model.distributionReturn = nil
+            model.arrival = nil
             yearPick = pick.year
             pickedMonth = pick.month
         }
@@ -821,14 +826,15 @@ struct DistributionsView: View {
             Button("Aktivität im Depot zeigen", systemImage: "list.bullet.rectangle") { leave { model.revealActivity(t) } }
         }
         if let id = t.cashTransactionId {
-            Button("Buchung zeigen", systemImage: "arrow.right.circle") { leave { model.revealBookingFromHoldings(id) } }
+            Button("Buchung zeigen", systemImage: "arrow.right.circle") { leave { model.revealBooking(id) } }
         }
     }
 
     /// A jump away from here: „Zurück“ finds the same year and month again.
     private func leave(_ jump: () -> Void) {
-        model.navigationHistory.keep(DistributionPick(year: yearPick, month: pickedMonth))
+        model.navigationHistory.leavingPick = DistributionPick(year: yearPick, month: pickedMonth)
         jump()
+        model.navigationHistory.leavingPick = nil
     }
 
     private func narrowPayment(_ p: DistributionPayment) -> some View {

@@ -1111,7 +1111,7 @@ struct WealthView: View {
             && DistributionYield.positionsCover(depots.map { ($0.id, $0.balanceCents) }, positions: effectiveClassified,
                                                 transactions: transactions, stichtag: activeSnapshot?.date,
                                                 incomplete: Set((activeSnapshot?.partiallyItemizedDepots ?? []).map(\.id)))
-        return DistributionsView(depots: depots, stamp: DistributionData.revision(of: transactions),
+        return DistributionsView(page: .wealth, depots: depots, stamp: DistributionData.revision(of: transactions),
                                  until: activeSnapshot?.date,
                                  assets: complete ? depots.flatMap { effectiveClassified[$0.id] ?? [] } : [],
                                  state: distributionState, listsSilent: true, wide: wide, valueInBand: true, yearPick: $distributionYear)
