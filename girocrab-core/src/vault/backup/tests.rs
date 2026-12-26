@@ -1678,3 +1678,75 @@ fn restore_rejects_two_folded_logins_with_two_tan_functions() {
         "{err:?}"
     );
 }
+
+#[test]
+fn paypal_credentials_are_device_local_and_never_copied_by_a_backup() {
+    let (src, _) = filled(1);
+    for field in crate::vault::paypal_logins::KEYS {
+        src.set_setting(
+            crate::vault::paypal_logins::own_key(field, 1),
+            "secret".into(),
+        )
+        .unwrap();
+        src.set_setting(field.into(), "global-secret".into())
+            .unwrap();
+    }
+    let backup = temp_path("bak-paypal");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    for field in crate::vault::paypal_logins::KEYS {
+        assert!(
+            !backup_settings(&backup).contains_key(&crate::vault::paypal_logins::own_key(field, 1))
+        );
+        assert!(!backup_settings(&backup).contains_key(field));
+    }
+    // A legacy backup still carrying per-login PayPal secrets must not overwrite
+    // or duplicate this device's own PayPal login credentials.
+    {
+        let c = Connection::open(&backup).unwrap();
+        c.pragma_update(None, "key", PASSWORD).unwrap();
+        c.execute(
+            "INSERT INTO settings(key, value, is_secret) VALUES ('paypal.api_password.conn.1', 'stale', 1)",
+            [],
+        )
+        .unwrap();
+    }
+    let (dst, _) = filled(2);
+    dst.set_setting("paypal.api_password.conn.2".into(), "live".into())
+        .unwrap();
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+    assert_eq!(
+        dst.get_setting("paypal.api_password.conn.2".into())
+            .unwrap()
+            .as_deref(),
+        Some("live")
+    );
+    assert_eq!(
+        dst.get_setting("paypal.api_password.conn.1".into())
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn restore_allows_empty_folded_login_keys() {
+    let (src, _) = filled(1);
+    src.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    add_login(&src, "28040000", "max");
+    add_login(&src, "28040000", "max");
+    let backup = temp_path("bak-empty-folded");
+    src.write_backup(path(&backup), PASSWORD.into()).unwrap();
+    let (dst, _) = filled(2);
+    dst.set_setting("fints.product_id".into(), "TEST".into())
+        .unwrap();
+    for n in 1..=3 {
+        add_login(&dst, &format!("9999999{n}"), "filler");
+    }
+    let here_a = add_login(&dst, "28040000", "max");
+    let here_b = add_login(&dst, "28040000", "max");
+    dst.set_setting(format!("fints.tan_function.{here_a}"), "912".into())
+        .unwrap();
+    dst.set_setting(format!("fints.tan_function.{here_b}"), String::new())
+        .unwrap();
+    dst.restore_backup(path(&backup), PASSWORD.into()).unwrap();
+}

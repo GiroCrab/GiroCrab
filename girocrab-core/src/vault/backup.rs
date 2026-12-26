@@ -34,7 +34,7 @@ pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
 const DEVICE_SETTINGS_WHERE: &str = concat!(
     "key LIKE 'fints.url.%' ESCAPE '!' OR key LIKE 'fints.tan!_medium.%' ESCAPE '!' ",
     "OR key LIKE 'fints.tan!_function.%' ESCAPE '!' OR key LIKE 'fints.customer!_id.%' ESCAPE '!' ",
-    "OR key LIKE 'fints.rah10.%' ESCAPE '!' ",
+    "OR key LIKE 'fints.rah10.%' ESCAPE '!' OR key LIKE 'paypal.%' ESCAPE '!' ",
     "OR key LIKE 'web.secret!_cookies.%' ESCAPE '!' OR key LIKE 'pin.%' ESCAPE '!' ",
     "OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope'"
 );
@@ -160,7 +160,7 @@ fn copy_private(from: &str, dest: &str) -> CoreResult<()> {
 /// The settings in [`DEVICE_SETTINGS_WHERE`] that belong to one login. Every
 /// login-id-keyed prefix is listed here so none is copied verbatim into a
 /// restored vault where the numeric id can belong to another login.
-const LOGIN_SETTING_PREFIXES: [&str; 8] = [
+const LOGIN_SETTING_PREFIXES: [&str; 13] = [
     "pin.conn.",
     "fints.tan_medium.",
     "fints.customer_id.",
@@ -169,6 +169,11 @@ const LOGIN_SETTING_PREFIXES: [&str; 8] = [
     "fints.rah10.counter.",
     "fints.rah10.bank_keys.",
     "web.secret_cookies.",
+    "paypal.client_id.conn.",
+    "paypal.client_secret.conn.",
+    "paypal.api_username.conn.",
+    "paypal.api_password.conn.",
+    "paypal.api_signature.conn.",
 ];
 
 /// `pin.conn.7.login` → (`pin.conn.`, 7, `.login`); `None` for any other key.
@@ -594,10 +599,10 @@ impl Vault {
         }
         let mut inserted_keys: HashSet<String> = HashSet::new();
         for (k, v, secret) in &device {
-            // An empty RAH-10 row on this device must not block a legacy bundle's
-            // private key via ON CONFLICT DO NOTHING while its counter/bank_keys
-            // rows still come along.
-            if v.is_empty() && rah10_key(k).is_some() {
+            // Empty RAH-10 rows must not block a legacy bundle's private key via
+            // ON CONFLICT DO NOTHING, and empty login-keyed rows cannot collide
+            // with a folded look-alike login on restore.
+            if v.is_empty() && (rah10_key(k).is_some() || split_login_key(k).is_some()) {
                 continue;
             }
             let Some(k) = remap_login_key(k, &here, &there).or_else(|| {
