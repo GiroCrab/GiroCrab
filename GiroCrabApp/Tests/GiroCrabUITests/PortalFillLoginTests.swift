@@ -2,6 +2,7 @@
 import XCTest
 import SwiftUI
 import WebKit
+import GiroCrabCore
 @testable import GiroCrabUI
 
 /// Real WebKit, local HTML with a fictional host as base URL, ephemeral storage, no network.
@@ -324,6 +325,124 @@ final class PortalFillLoginTests: XCTestCase {
         XCTAssertEqual(wrongHost, ["", "", "", ""])
         let (_, partial, _) = try await fillSegmentedCode(html: segmentedCode(preset: "9"))
         XCTAssertEqual(partial, ["9", "", "", ""])
+    }
+
+    /// The form of quirion's sign-in page (#3961), invented values: filled, never submitted.
+    private let quirionForm = """
+        <form onsubmit="window.submitted=true; return false">
+        <input id="username" name="username" type="text" autocomplete="username">
+        <input id="password" name="password" type="password" autocomplete="current-password">
+        <button type="submit">Login</button><button type="button">Passwort vergessen</button></form>
+        """
+
+    private func fillQuirion(html: String, onlyHost: String = "portal.example") async throws -> (Bool, [String], Bool) {
+        try await withBrowser(html: html) { browser in
+            let filled = await browser.fillLogin(user: "max@example.com", password: "fiktiv-pw",
+                                                 onlyHost: onlyHost, requireLoginForm: true)
+            let values = try await browser.webView.evaluateJavaScript(
+                "Array.from(document.querySelectorAll('input')).map(i => i.value)") as? [String] ?? []
+            let submitted = try await browser.webView.evaluateJavaScript("window.submitted === true") as? Bool ?? false
+            return (filled, values, submitted)
+        }
+    }
+
+    func testQuirionLoginIsFilledButNotSubmitted() async throws {
+        let (filled, values, submitted) = try await fillQuirion(html: quirionForm)
+        XCTAssertTrue(filled)
+        XCTAssertEqual(values, ["max@example.com", "fiktiv-pw"])
+        XCTAssertFalse(submitted)
+    }
+
+    func testFilledQuirionLoginIsSubmittedOnce() async throws {
+        let html = quirionForm.replacingOccurrences(of: "window.submitted=true", with: "window.count=(window.count||0)+1")
+        try await withBrowser(html: html) { browser in
+            func count() async throws -> Int { try await browser.webView.evaluateJavaScript("window.count || 0") as? Int ?? -1 }
+            func fill() async -> Bool {
+                await browser.fillLogin(user: "max@example.com", password: "fiktiv-pw", onlyHost: "portal.example", requireLoginForm: true)
+            }
+            // typed by the user, not filled in by GiroCrab
+            _ = try await browser.webView.evaluateJavaScript("username.value = 'max@example.com'; password.value = 'getippt'; 1")
+            _ = await fill()
+            var sent = await browser.submitFilledLogin(onlyHost: "portal.example")
+            XCTAssertFalse(sent)
+
+            _ = try await browser.webView.evaluateJavaScript("password.value = ''; 1")
+            _ = await fill()
+            sent = await browser.submitFilledLogin(onlyHost: "banking.quirion.de")
+            XCTAssertFalse(sent, "other host")
+            _ = try await browser.webView.evaluateJavaScript("username.value = 'erika@example.com'; 1")
+            sent = await browser.submitFilledLogin(onlyHost: "portal.example")
+            XCTAssertFalse(sent, "other user")
+            var clicks = try await count()
+            XCTAssertEqual(clicks, 0)
+
+            _ = try await browser.webView.evaluateJavaScript("username.value = 'max@example.com'; 1")
+            sent = await browser.submitFilledLogin(onlyHost: "portal.example")
+            XCTAssertTrue(sent)
+            sent = await browser.submitFilledLogin(onlyHost: "portal.example")
+            XCTAssertFalse(sent, "never twice")
+            clicks = try await count()
+            XCTAssertEqual(clicks, 1)
+        }
+    }
+
+    func testHiddenQuirionFetchShowsItsWindowOnlyWhenStuck() {
+        func needs(_ filled: Bool, _ submitted: Bool, _ polls: Int) -> Bool {
+            QuirionSession.needsUser(loginFilled: filled, loginSubmitted: submitted, idlePolls: polls)
+        }
+        XCTAssertFalse(needs(false, false, 10), "the page is still loading")
+        XCTAssertTrue(needs(false, false, 25))
+        XCTAssertFalse(needs(true, false, 1))
+        XCTAssertTrue(needs(true, false, 5), "the form did not take the login")
+        XCTAssertFalse(needs(true, true, 5), "the portal is signing in")
+        XCTAssertTrue(needs(true, true, 12), "code, approval or rejected password")
+    }
+
+    func testQuirionWindowFollowsTheSession() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        func add(_ kind: ConnectorKind) throws -> BankConnection {
+            let id = try vault.addBankConnection(connector: kind, displayName: "Test", loginName: "demo")
+            return try XCTUnwrap(try vault.listBankConnections().first { $0.id == id })
+        }
+        let airPlus = try add(.airPlus), quirion = try add(.quirion)
+        model.webLoginConnection = airPlus
+        XCTAssertEqual(model.presentedWebLogin?.id, airPlus.id, "other portals open their window at once")
+
+        XCTAssertTrue(model.setConnectionPin(quirion.id, "fiktiv-pw"))
+        try vault.setDocumentsFetch(connectionId: quirion.id, enabled: false)
+        model.connections = try vault.listBankConnections()
+        let session = QuirionSession(connection: quirion, model: model)   // not started: no login, no polling
+        defer { session.stop() }
+        XCTAssertTrue(session.hidden)
+        XCTAssertFalse(session.includeDocuments, "follows „Dokumente abrufen“")
+        model.webLoginConnection = quirion
+        model.quirionSession = session
+        XCTAssertNil(model.presentedWebLogin)
+        session.show()
+        XCTAssertEqual(model.presentedWebLogin?.id, quirion.id)
+
+        XCTAssertTrue(model.setConnectionPin(quirion.id, nil))
+        let unsaved = QuirionSession(connection: quirion, model: model)
+        defer { unsaved.stop() }
+        XCTAssertFalse(unsaved.hidden, "without a stored login the user signs in")
+    }
+
+    func testQuirionLoggedOutPage() {
+        for (url, expected) in [("https://banking.quirion.de/logout/inactivity", true), ("https://banking.quirion.de/logout/", true),
+                                ("https://banking.quirion.de/login/", false), ("https://example.com/logout", false)] {
+            XCTAssertEqual(QuirionScripts.isLoggedOutPage(URL(string: url)), expected, url)
+        }
+    }
+
+    func testQuirionLoginLeavesCodeStepAndOtherHostsAlone() async throws {
+        let (code, codeValues, _) = try await fillQuirion(
+            html: "<form><input name='code' autocomplete='one-time-code'><button type='submit'>Weiter</button></form>")
+        XCTAssertFalse(code)
+        XCTAssertEqual(codeValues, [""])
+        let (other, otherValues, _) = try await fillQuirion(html: quirionForm, onlyHost: "banking.quirion.de")
+        XCTAssertFalse(other)
+        XCTAssertEqual(otherValues, ["", ""])
     }
 
     func testDOMOnlyLoginDoesNotFillPasswordChangeForm() async throws {

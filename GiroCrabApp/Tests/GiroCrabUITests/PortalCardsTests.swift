@@ -550,6 +550,9 @@ final class PortalCardsTests: XCTestCase {
         // Schwäbisch Hall fills in the vault-stored login like the card portals (#1946).
         XCTAssertTrue(AppModel.supportsStoredPortalLogin(.schwaebischHall))
         XCTAssertTrue(AppModel.supportsStoredPortalLogin(.airPlus))
+        XCTAssertTrue(AppModel.supportsStoredPortalLogin(.quirion))
+        // The stored login is filled on this host only (#3961).
+        XCTAssertEqual(ConnectorKind.quirion.portalURL?.host, "banking.quirion.de")
         XCTAssertFalse(AppModel.supportsStoredPortalLogin(.tradeRepublic))
         XCTAssertFalse(AppModel.supportsStoredPortalLogin(.edenred))
     }

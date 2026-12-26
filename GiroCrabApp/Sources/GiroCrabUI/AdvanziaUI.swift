@@ -7,6 +7,8 @@ struct AdvanziaBackgroundModifier: ViewModifier {
     @Environment(AppModel.self) private var model
     func body(content: Content) -> some View {
         content
+            // here, not in RootView: its modifier chain is at the type checker's limit
+            .modifier(QuirionBackgroundModifier())
             .background(alignment: .topLeading) {
                 if let flow = model.advanziaWorkflow, let browser = flow.browser, !flow.showBrowser {
                     AdvanziaWebHost(browser: browser).frame(width: 900, height: 650)

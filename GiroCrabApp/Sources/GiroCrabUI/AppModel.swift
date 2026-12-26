@@ -207,6 +207,8 @@ public final class AppModel {
     /// Bar width of the category chart (#557); `.automatic` follows the global setting (months if that is automatic too).
     var categoryBarUnit: BalanceBarUnit = .automatic
     var advanziaWorkflow: AdvanziaWorkflow?
+    /// The fetch of the quirion login in `webLoginConnection`, with or without its window.
+    var quirionSession: QuirionSession?
     var connections: [BankConnection] = [] {
         didSet {
             refreshDocumentsOff()

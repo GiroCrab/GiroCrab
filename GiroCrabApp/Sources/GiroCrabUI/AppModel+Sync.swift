@@ -143,6 +143,8 @@ extension AppModel {
                 refuseScopedSync()
                 return
             }
+            // already fetched in the background: show its window
+            if webLoginConnection?.id == connection.id { quirionSession?.show(); return }
             // in "Alle Konten abrufen" closing the window goes on with the next login
             if syncRunActive {
                 portalBatchConnectionID = connection.id
@@ -552,6 +554,24 @@ extension AppModel {
     static var skippedByUser: String { String(localized: "Von Ihnen übersprungen") }
     /// Reason for a login the banking policy blocks (security lock).
     static var skippedByLock: String { String(localized: "Wegen Sicherheitssperre übersprungen") }
+
+    /// The browser login whose window is shown: a quirion fetch only once it needs the user.
+    var presentedWebLogin: BankConnection? {
+        get {
+            guard let c = webLoginConnection, c.connector == .quirion else { return webLoginConnection }
+            return quirionSession?.connection.id == c.id && quirionSession?.hidden == false ? c : nil
+        }
+        set { webLoginConnection = newValue }
+    }
+
+    /// Starts or ends the quirion fetch to match `webLoginConnection`.
+    func updateQuirionSession() {
+        let wanted = webLoginConnection.flatMap { $0.connector == .quirion ? $0 : nil }
+        guard quirionSession?.connection.id != wanted?.id else { return }
+        quirionSession?.stop()
+        quirionSession = wanted.map { QuirionSession(connection: $0, model: self) }
+        quirionSession?.start()
+    }
 
     /// "Alle abbrechen": ends the running sync and closes whichever prompt of
     /// the batch is open (PIN, setup, browser login, TAN). The sync window stays
@@ -1376,7 +1396,7 @@ extension AppModel {
     func syncRunPromptText(for id: Int64) -> String {
         if pendingLogin?.connection.id == id { return String(localized: "Anmeldung erforderlich") }
         if setupRequest?.connection.id == id { return String(localized: "Angaben fehlen") }
-        if webLoginConnection?.id == id { return String(localized: "Anmeldung im Browser-Fenster") }
+        if presentedWebLogin?.id == id { return String(localized: "Anmeldung im Browser-Fenster") }
         if let ch = activeChallenge, ch.connection.id == id {
             if ch.retrying { return ActiveChallenge.retryNotice }
             switch ch.challenge.kind {

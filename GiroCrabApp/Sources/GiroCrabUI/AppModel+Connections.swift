@@ -547,7 +547,7 @@ extension AppModel {
 
     /// Whether a portal supports storing its username and password in the vault.
     nonisolated static func supportsStoredPortalLogin(_ connector: ConnectorKind) -> Bool {
-        [.americanExpress, .amazonVisa, .schwaebischHall, .airPlus].contains(connector)
+        [.americanExpress, .amazonVisa, .schwaebischHall, .airPlus, .quirion].contains(connector)
     }
 
     /// Vault setting with the portal user name; the password is the login's PIN

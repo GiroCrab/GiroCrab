@@ -349,7 +349,7 @@ struct ConnectionEditSheet: View {
     /// Logins whose stored secret is a password, not a PIN.
     private var usesPassword: Bool { [.easybank, .alteLeipziger, .uberspace, .fordMoney, .opelDirektbank, .hanseaticBank, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank].contains(connection.connector) }
     private var isTR: Bool { connection.connector == .tradeRepublic }
-    /// Amex, Amazon Visa, Schwäbisch Hall and AirPlus: portal credentials are kept as vault
+    /// Amex, Amazon Visa, Schwäbisch Hall, AirPlus and quirion: portal credentials are kept as vault
     /// secrets and filled into the login form of the portal window.
     private var savesPortalLogin: Bool { AppModel.supportsStoredPortalLogin(connection.connector) }
     @State private var storePortalLogin = false
@@ -538,7 +538,7 @@ struct ConnectionEditSheet: View {
                 // Browser-only portals keep their session cookies in the app's web
                 // store: offer to remove them like for the card portals above. For
                 // Edenred this revokes the remembered sign-in (SSO on edenred.io too).
-                if [.schwaebischHall, .edenred, .airPlus].contains(connection.connector) {
+                if [.schwaebischHall, .edenred, .airPlus, .quirion].contains(connection.connector) {
                     Section {
                         Button {
                             guard save() else { return }
@@ -549,13 +549,15 @@ struct ConnectionEditSheet: View {
                         if savesPortalLogin {
                             Toggle("Anmeldedaten im Tresor speichern", isOn: $storePortalLogin)
                             if storePortalLogin {
-                                TextField(connection.connector == .airPlus ? "E-Mail" : "Benutzername", text: $portalUser)
+                                TextField(connection.connector == .schwaebischHall ? "Benutzername" : "E-Mail", text: $portalUser)
                                     .autocorrectionDisabled()
                                     .textContentType(.username)
                                     .sensitive()
                                 SecureField(status?.hasPin == true ? "Gespeichertes Passwort (leer = unverändert)" : "Passwort", text: $pin)
                                     .textContentType(.password)
-                                Text("GiroCrab trägt beide verschlüsselt gespeichert ins Anmeldeformular ein. „Anmelden“ und den Bestätigungscode bestätigen Sie selbst.")
+                                Text(connection.connector == .quirion
+                                    ? String(localized: "GiroCrab speichert beide verschlüsselt, meldet Sie damit an und startet den Abruf. Einen Bestätigungscode geben Sie selbst ein.")
+                                    : String(localized: "GiroCrab trägt beide verschlüsselt gespeichert ins Anmeldeformular ein. „Anmelden“ und den Bestätigungscode bestätigen Sie selbst."))
                                     .appFont(.caption).foregroundStyle(Theme.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
                             }

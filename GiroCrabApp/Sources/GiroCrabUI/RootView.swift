@@ -1226,7 +1226,7 @@ struct MainSplitView: View {
                 .environment(model)
                 .interactiveDismissDisabled()
         }
-        .capturableSheet(item: outsideSyncRun(\.webLoginConnection), onDismiss: {
+        .capturableSheet(item: outsideSyncRun(\.presentedWebLogin), onDismiss: {
             // "Alle Konten abrufen": the next login once this window is really gone
             let next = model.afterWebLoginDismiss
             model.afterWebLoginDismiss = nil

@@ -10,8 +10,20 @@
 
 Sign in through **Add bank → quirion** (also searchable as Quirin Privatbank,
 BLZ 10110600 or its German IBAN). Login and any approval happen in the embedded
-browser. After login, choose **Depot und Konten abrufen**. PDF archive downloads
+browser. After login, the fetch starts by itself and closes
+the window; **Depot und Konten abrufen** repeats it after an error. PDF archive downloads
 are optional; already stored document IDs are skipped on subsequent syncs.
+
+Optionally, email and password can be saved in the vault (macOS and iOS, connection dialog,
+**Anmeldedaten im Tresor speichern**, off by default). They are filled into empty fields of the
+form on `banking.quirion.de`, which is then submitted once per fetch: a rejected password is not
+sent again. A code or approval stays with the user. Nothing is filled or submitted in privacy mode
+or while a bug report is captured. When the portal reports an expired session
+(`/logout/inactivity`), GiroCrab returns to the login form by itself.
+
+With a stored login the fetch runs without a window. The window opens only when the user is needed:
+a code or approval, a rejected login, an unexpected page or an error. PDFs follow **Dokumente
+abrufen** of the connection.
 
 The connector uses the portal's internal API, not FinTS or Enable Banking.
 It creates separate accounts for each portfolio's securities and liquidity,

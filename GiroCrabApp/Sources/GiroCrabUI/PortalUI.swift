@@ -1375,7 +1375,7 @@ final class PortalBrowser {
         // The username events can replace the password element in a reactive form.
         if (pw && password && (!pw.isConnected || !vis(pw) || !editable(pw))) return false;
         // a password the user already typed stays; only its emptiness is checked
-        if (pw && password && pw.value === '') set(pw, password);
+        if (pw && password && pw.value === '') { set(pw, password); window.__gcFilledUser = user; }
         return pw ? true : (!password && !!u);
         """
         let result = try? await webView.callAsyncJavaScript(js, arguments: ["user": user, "password": password,
@@ -1392,6 +1392,26 @@ final class PortalBrowser {
             return status == "code-filled" || status == "code-skipped"
         }
         return result as? Bool ?? false
+    }
+
+    /// Presses the submit button of a login form `fillLogin` put the stored password into.
+    /// False when it did not, another user name is in the form now, or there is not exactly
+    /// one usable submit button. At most one click per filled form.
+    func submitFilledLogin(onlyHost: String) async -> Bool {
+        guard onPortal else { return false }
+        let js = Self.loginFieldsJS + """
+
+        var filled = window.__gcFilledUser;
+        if (!filled || !pw || !pw.form || !loginUser || loginUser.value !== filled || pw.value === '') return false;
+        var buttons = Array.from(pw.form.querySelectorAll('button[type=submit], input[type=submit], button:not([type])'))
+          .filter(function(b) { return vis(b) && !b.disabled; });
+        if (buttons.length !== 1) return false;
+        delete window.__gcFilledUser;
+        buttons[0].click();
+        return true;
+        """
+        return (try? await webView.callAsyncJavaScript(js, arguments: ["domains": domains.domains, "onlyHost": onlyHost],
+                                                       contentWorld: .defaultClient) as? Bool) ?? false
     }
 
     /// Switches the Amex portal to the card with these last digits; its responses get this label.
