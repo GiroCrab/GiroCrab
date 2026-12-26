@@ -2,6 +2,22 @@ package de.girocrab.app.security
 
 import de.girocrab.app.model.BookingCategorySuggestion
 import de.girocrab.app.model.BookingsPaging
+import de.girocrab.app.model.CoverageGap
+import de.girocrab.app.model.CoverageSpan
+import de.girocrab.app.model.DepotCoverage
+import de.girocrab.app.model.DepotHolding
+import de.girocrab.app.model.DepotValuePoint
+import de.girocrab.app.model.HeldPosition
+import de.girocrab.app.model.InvestmentDashboard
+import de.girocrab.app.model.InvestmentMonthFlow
+import de.girocrab.app.model.PlanExecution
+import de.girocrab.app.model.PlanMerchant
+import de.girocrab.app.model.PositionCoverage
+import de.girocrab.app.model.SavingsPlan
+import de.girocrab.app.model.SecurityDirection
+import de.girocrab.app.model.SecurityTransaction
+import de.girocrab.app.model.SourceCoverage
+import de.girocrab.app.model.ValuePosition
 import de.girocrab.app.model.DocumentFilter
 import de.girocrab.app.model.DocumentInfo
 import de.girocrab.app.model.CategorySuggestionBasis
@@ -56,6 +72,15 @@ import uniffi.girocrab_core.SelectionFlow as CoreSelectionFlow
 import uniffi.girocrab_core.PeriodGranularity as CorePeriodGranularity
 import uniffi.girocrab_core.RecurrenceInterval as CoreRecurrenceInterval
 import uniffi.girocrab_core.Holding as CoreHolding
+import uniffi.girocrab_core.SecurityTransaction as CoreSecurityTransaction
+import uniffi.girocrab_core.SecurityDirection as CoreSecurityDirection
+import uniffi.girocrab_core.DepotValuePoint as CoreDepotValuePoint
+import uniffi.girocrab_core.ValuePosition as CoreValuePosition
+import uniffi.girocrab_core.DepotCoverage as CoreDepotCoverage
+import uniffi.girocrab_core.SourceCoverage as CoreSourceCoverage
+import uniffi.girocrab_core.PositionCoverage as CorePositionCoverage
+import uniffi.girocrab_core.HeldPosition as CoreHeldPosition
+import uniffi.girocrab_core.InvestmentDashboard as CoreInvestmentDashboard
 import uniffi.girocrab_core.Rule as CoreRule
 import uniffi.girocrab_core.RuleSkips as CoreRuleSkips
 import uniffi.girocrab_core.SettingEntry as CoreSettingEntry
@@ -377,6 +402,48 @@ interface OwnVault : AutoCloseable {
 
     /** Konten, die der Verbindungsfilter zählt (`Vault::document_connection_account_ids`). */
     fun documentConnectionAccountIds(connectionId: Long): List<Long> = emptyList()
+
+    // ---- Depot lesen (Block 4.7a) ----
+    //
+    // Lesen ist harmlos: ein Fake ohne Kern liefert leere Listen. Der echte Handle wirft, wenn
+    // der Kern nicht antworten kann — eine stille Leerliste wäre von „keine Positionen" nicht zu
+    // unterscheiden. `days = 0` heißt im Kern „nur heute" (er rundet auf 1 Tag), eine leere
+    // `accountIds`-Liste heißt „alle Depots in der Gesamtsumme" — beides wird unverändert
+    // durchgereicht und nie in der App umgedeutet.
+
+    /** Bestände eines Depots (`Vault::list_holdings`). */
+    fun listHoldings(accountId: Long): List<DepotHolding> = emptyList()
+
+    /** Wertpapier-Aktivitäten eines Depots (`Vault::list_security_transactions`), neueste zuerst. */
+    fun listSecurityTransactions(accountId: Long): List<SecurityTransaction> = emptyList()
+
+    /**
+     * Wertverlauf der Depots (`Vault::depot_value_history`) für die letzten [days] Tage. Eine leere
+     * [accountIds]-Liste ist die Gesamtsumme aller Depots (nur EUR), `days = 0` nur heute.
+     */
+    fun depotValueHistory(accountIds: List<Long>, days: Int): List<DepotValuePoint> = emptyList()
+
+    /**
+     * Dasselbe als Aggregat (`Vault::depot_value_history_aggregate`): immer mit dem Archiv-Schnitt
+     * „vor dem Archivtag" und ohne 0/N-Tag, auch wenn nur ein archiviertes Depot übrig ist.
+     */
+    fun depotValueHistoryAggregate(accountIds: List<Long>, days: Int): List<DepotValuePoint> = emptyList()
+
+    /** Positionen eines Depots mit Wertverlauf (`Vault::depot_value_positions`), verkaufte inklusive. */
+    fun depotValuePositions(accountId: Long): List<ValuePosition> = emptyList()
+
+    /** Tageswerte einer Position (`Vault::position_value_history`); [position] ist `ValuePosition.position`. */
+    fun positionValueHistory(accountId: Long, position: String): List<DepotValuePoint> = emptyList()
+
+    /** Datenlage der Wertverläufe (`Vault::depot_history_coverage`); leer = alle Depots. */
+    fun depotHistoryCoverage(accountIds: List<Long>): List<DepotCoverage> = emptyList()
+
+    /**
+     * Sparpläne eines Depots (`Vault::depot_savings_plans`). [months] Monate, endend
+     * [endOffsetMonths] Monate vor dem laufenden Monat (0 = bis jetzt).
+     */
+    fun depotSavingsPlans(accountId: Long, months: Int, endOffsetMonths: Int): InvestmentDashboard =
+        InvestmentDashboard()
 
     // ---- Dokumente zuordnen und ablegen (Block 4.1b) ----
     //
@@ -1912,6 +1979,224 @@ class NativeVaultOpener {
 
         override suspend fun fetchLogo(domain: String): ByteArray? =
             callSuspendWith("fetchLogo", domain) as? ByteArray
+
+
+        // ---- Depot lesen (Block 4.7a) ----
+
+        override fun listHoldings(accountId: Long): List<DepotHolding> {
+            val rows = callWith("listHoldings", accountId) as? List<*>
+                ?: throw IllegalStateException("listHoldings did not return a list")
+            return rows.map { row ->
+                val h = row as? CoreHolding
+                    ?: throw IllegalStateException("listHoldings returned a non-holding")
+                DepotHolding(
+                    isin = h.isin,
+                    wkn = h.wkn,
+                    name = h.name,
+                    quantity = h.quantity,
+                    currentPriceCents = h.currentPriceCents,
+                    purchasePriceCents = h.purchasePriceCents,
+                    valueCents = h.valueCents,
+                    prevDayPriceCents = h.prevDayPriceCents,
+                    prevDayValueCents = h.prevDayValueCents,
+                    profitLossPurchaseCents = h.profitLossPurchaseCents,
+                    profitLossPurchaseRel = h.profitLossPurchaseRel,
+                    profitLossPrevDayCents = h.profitLossPrevDayCents,
+                    profitLossPrevDayRel = h.profitLossPrevDayRel,
+                    custodyType = h.custodyType,
+                    currency = h.currency,
+                    nativePriceCents = h.nativePriceCents,
+                    nativePurchasePriceCents = h.nativePurchasePriceCents,
+                    nativeValueCents = h.nativeValueCents,
+                )
+            }
+        }
+
+        override fun listSecurityTransactions(accountId: Long): List<SecurityTransaction> {
+            val rows = callWith("listSecurityTransactions", accountId) as? List<*>
+                ?: throw IllegalStateException("listSecurityTransactions did not return a list")
+            return rows.map { row ->
+                val t = row as? CoreSecurityTransaction
+                    ?: throw IllegalStateException("listSecurityTransactions returned a non-transaction")
+                SecurityTransaction(
+                    id = t.id,
+                    accountId = t.accountId,
+                    externalId = t.externalId,
+                    bookingDate = t.bookingDate,
+                    settlementDate = t.settlementDate,
+                    isin = t.isin,
+                    wkn = t.wkn,
+                    name = t.name,
+                    direction = when (t.direction) {
+                        CoreSecurityDirection.BUY -> SecurityDirection.Buy
+                        CoreSecurityDirection.SELL -> SecurityDirection.Sell
+                        CoreSecurityDirection.DIVIDEND -> SecurityDirection.Dividend
+                        CoreSecurityDirection.FEE -> SecurityDirection.Fee
+                        CoreSecurityDirection.TAX -> SecurityDirection.Tax
+                        CoreSecurityDirection.TAX_REFUND -> SecurityDirection.TaxRefund
+                        CoreSecurityDirection.OTHER -> SecurityDirection.Other
+                    },
+                    quantity = t.quantity,
+                    priceCents = t.priceCents,
+                    currency = t.currency,
+                    valueCents = t.valueCents,
+                    feesCents = t.feesCents,
+                    taxesCents = t.taxesCents,
+                    accruedInterestCents = t.accruedInterestCents,
+                    fxRate = t.fxRate,
+                    bookingText = t.bookingText,
+                    cashTransactionId = t.cashTransactionId,
+                )
+            }
+        }
+
+        override fun depotValueHistory(accountIds: List<Long>, days: Int): List<DepotValuePoint> =
+            valuePoints(callWith("depotValueHistory", accountIds, days), "depotValueHistory")
+
+        override fun depotValueHistoryAggregate(accountIds: List<Long>, days: Int): List<DepotValuePoint> =
+            valuePoints(callWith("depotValueHistoryAggregate", accountIds, days), "depotValueHistoryAggregate")
+
+        private fun valuePoints(raw: Any?, method: String): List<DepotValuePoint> {
+            val rows = raw as? List<*>
+                ?: throw IllegalStateException("$method did not return a list")
+            return rows.map { row ->
+                val p = row as? CoreDepotValuePoint
+                    ?: throw IllegalStateException("$method returned a non-point")
+                DepotValuePoint(
+                    date = p.date,
+                    valueCents = p.valueCents,
+                    coveredDepots = p.coveredDepots.toInt(),
+                    totalDepots = p.totalDepots.toInt(),
+                    coverageChanged = p.coverageChanged,
+                )
+            }
+        }
+
+        override fun depotValuePositions(accountId: Long): List<ValuePosition> {
+            val rows = callWith("depotValuePositions", accountId) as? List<*>
+                ?: throw IllegalStateException("depotValuePositions did not return a list")
+            return rows.map { row ->
+                val p = row as? CoreValuePosition
+                    ?: throw IllegalStateException("depotValuePositions returned a non-position")
+                ValuePosition(
+                    position = p.position,
+                    name = p.name,
+                    currency = p.currency,
+                    firstDate = p.firstDate,
+                    lastDate = p.lastDate,
+                    lastValueCents = p.lastValueCents,
+                    held = p.held,
+                )
+            }
+        }
+
+        override fun positionValueHistory(accountId: Long, position: String): List<DepotValuePoint> =
+            valuePoints(callWith("positionValueHistory", accountId, position), "positionValueHistory")
+
+        override fun depotHistoryCoverage(accountIds: List<Long>): List<DepotCoverage> {
+            val rows = callWith("depotHistoryCoverage", accountIds) as? List<*>
+                ?: throw IllegalStateException("depotHistoryCoverage did not return a list")
+            return rows.map { row ->
+                val d = row as? CoreDepotCoverage
+                    ?: throw IllegalStateException("depotHistoryCoverage returned a non-coverage")
+                DepotCoverage(
+                    accountId = d.accountId,
+                    name = d.name,
+                    currency = d.currency,
+                    crypto = d.crypto,
+                    balanceOnly = d.balanceOnly,
+                    today = d.today,
+                    firstDate = d.firstDate,
+                    lastDate = d.lastDate,
+                    stale = d.stale,
+                    spans = d.spans.map(::coverageSpan),
+                    gaps = d.gaps.map(::coverageGap),
+                    sources = d.sources.map { s ->
+                        val sc = s as? CoreSourceCoverage
+                            ?: throw IllegalStateException("depotHistoryCoverage returned a non-source")
+                        SourceCoverage(
+                            source = sc.source,
+                            firstDate = sc.firstDate,
+                            lastDate = sc.lastDate,
+                            days = sc.days.toInt(),
+                            assumedDays = sc.assumedDays.toInt(),
+                            overlapDays = sc.overlapDays.toInt(),
+                            spans = sc.spans.map(::coverageSpan),
+                            gaps = sc.gaps.map(::coverageGap),
+                        )
+                    },
+                    foreignCurrencies = d.foreignCurrencies,
+                    positions = d.positions.map { p ->
+                        val pc = p as? CorePositionCoverage
+                            ?: throw IllegalStateException("depotHistoryCoverage returned a non-position")
+                        PositionCoverage(
+                            position = pc.position,
+                            name = pc.name,
+                            currency = pc.currency,
+                            foreignCurrency = pc.foreignCurrency,
+                            held = pc.held,
+                            sold = pc.sold,
+                            firstDate = pc.firstDate,
+                            lastDate = pc.lastDate,
+                            days = pc.days.toInt(),
+                            stale = pc.stale,
+                            spans = pc.spans.map(::coverageSpan),
+                            gaps = pc.gaps.map(::coverageGap),
+                        )
+                    },
+                    heldWithoutHistory = d.heldWithoutHistory.map { h ->
+                        val hp = h as? CoreHeldPosition
+                            ?: throw IllegalStateException("depotHistoryCoverage returned a non-position")
+                        HeldPosition(isin = hp.isin, name = hp.name)
+                    },
+                )
+            }
+        }
+
+        private fun coverageSpan(raw: uniffi.girocrab_core.CoverageSpan): CoverageSpan =
+            CoverageSpan(from = raw.from, to = raw.to, days = raw.days.toInt())
+
+        private fun coverageGap(raw: uniffi.girocrab_core.CoverageGap): CoverageGap =
+            CoverageGap(from = raw.from, to = raw.to, missingDays = raw.missingDays.toInt())
+
+        override fun depotSavingsPlans(
+            accountId: Long,
+            months: Int,
+            endOffsetMonths: Int,
+        ): InvestmentDashboard {
+            val raw = callWith("depotSavingsPlans", accountId, months, endOffsetMonths) as? CoreInvestmentDashboard
+                ?: throw IllegalStateException("depotSavingsPlans did not return a dashboard")
+            return InvestmentDashboard(
+                months = raw.months,
+                plans = raw.plans.map { plan ->
+                    SavingsPlan(
+                        merchant = PlanMerchant(
+                            key = plan.merchant.key,
+                            name = plan.merchant.name,
+                            isin = plan.merchant.isin,
+                            wkn = plan.merchant.wkn,
+                        ),
+                        monthlyCents = plan.monthlyCents,
+                        dayOfMonth = plan.dayOfMonth.toInt(),
+                        lastDate = plan.lastDate,
+                        active = plan.active,
+                        totalInvestedCents = plan.totalInvestedCents,
+                        executions = plan.executions.map { PlanExecution(month = it.month, amountCents = it.amountCents) },
+                        runDays = plan.runDays.map { it.toInt() },
+                    )
+                },
+                totalMonthlyCents = raw.totalMonthlyCents,
+                monthly = raw.monthly.map {
+                    InvestmentMonthFlow(
+                        month = it.month,
+                        consumptionCents = it.consumptionCents,
+                        investmentCents = it.investmentCents,
+                        incomeCents = it.incomeCents,
+                    )
+                },
+            )
+        }
+
 
         override fun listAllDocuments(filter: DocumentFilter): List<DocumentInfo> {
             val coreFilter = CoreDocumentFilter(

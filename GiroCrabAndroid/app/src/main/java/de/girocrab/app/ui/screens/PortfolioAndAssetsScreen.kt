@@ -1,6 +1,7 @@
 package de.girocrab.app.ui.screens
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -24,7 +26,9 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -41,6 +45,8 @@ import de.girocrab.app.model.Holding
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.ManualLoan
 import de.girocrab.app.model.TangibleAsset
+import de.girocrab.app.model.ValuePosition
+import de.girocrab.app.model.VaultState
 import java.text.NumberFormat
 import java.time.LocalDate
 import java.util.Currency
@@ -82,6 +88,12 @@ fun PortfolioAndAssetsScreen(
     onDeleteAsset: (String) -> Unit,
     /** Wechselt den Depot-Scope; null = alle Konten (CodeRabbit #3458 review). */
     onScope: (String?) -> Unit = {},
+    /** 4.7a: liest die Depotdaten des gewählten Kontos aus dem Kern (nur eigener Tresor). */
+    onLoadDepot: (String?) -> Unit = {},
+    /** 4.7a: öffnet die Positionshistorie einer Position (`ValuePosition` des Kerns). */
+    onOpenPositionHistory: (Long, ValuePosition) -> Unit = { _, _ -> },
+    /** 4.7a: schließt das Positionshistorie-Blatt. */
+    onClosePositionHistory: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
@@ -93,7 +105,13 @@ fun PortfolioAndAssetsScreen(
             }
         }
         when (tab) {
-            0 -> DepotTab(state, onScope)
+            0 -> DepotTab(
+                state = state,
+                onScope = onScope,
+                onLoadDepot = onLoadDepot,
+                onOpenPositionHistory = onOpenPositionHistory,
+                onClosePositionHistory = onClosePositionHistory,
+            )
             1 -> LoansTab(state, onUpsertLoan, onDeleteLoan)
             else -> AssetsTab(state, onUpsertAsset, onDeleteAsset)
         }
@@ -103,8 +121,64 @@ fun PortfolioAndAssetsScreen(
 // ---------------------------------------------------------------- Depot
 
 @Composable
-private fun DepotTab(state: AppUiState, onScope: (String?) -> Unit = {}) {
+private fun DepotTab(
+    state: AppUiState,
+    onScope: (String?) -> Unit = {},
+    onLoadDepot: (String?) -> Unit = {},
+    onOpenPositionHistory: (Long, ValuePosition) -> Unit = { _, _ -> },
+    onClosePositionHistory: () -> Unit = {},
+) {
     val m = state.privacyMode
+    val depotAccounts = state.data.accounts.filter { it.kind == AccountKind.Depot }
+    val selectedDepot = state.selectedAccountId?.let { id -> depotAccounts.firstOrNull { it.id == id } }
+    // 4.7a: beim Öffnen eines Depot-Kontos die Daten zusammenhängend aus dem eigenen Tresor lesen.
+    // Der Scope-Wechsel hat den Read schon angestoßen; dann ist hier nichts mehr zu tun.
+    // `depotEpoch` steigt bei jedem neuen Tresor-Snapshot (Write/Abruf), weil der Kern dann
+    // Bestand, KPIs und Verlauf geändert haben kann. Der Effekt lädt bei jeder Änderung des
+    // ausgewählten Depots, des Tresorzustands oder des Epochs neu — auch wenn dieselbe Account-ID
+    // weiterhin ausgewählt ist.
+    LaunchedEffect(selectedDepot?.id, state.vaultState, state.depotEpoch) {
+        if (selectedDepot != null && state.vaultState == VaultState.Own) {
+            onLoadDepot(selectedDepot.id)
+        }
+    }
+    val read = state.depotRead?.takeIf {
+        selectedDepot != null && it.accountId == selectedDepot.id.toLongOrNull()
+    }
+
+    var detailTab by rememberSaveable(selectedDepot?.id) { mutableIntStateOf(0) }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            TextButton(onClick = { onScope(null) }) { Text("Alle Depots") }
+            depotAccounts.forEach { acc ->
+                val depotLabel = if (m) "••••••••" else acc.name
+                TextButton(onClick = { onScope(acc.id) }) {
+                    Text(if (acc.id == state.selectedAccountId) "✓ $depotLabel" else depotLabel)
+                }
+            }
+        }
+        if (selectedDepot != null && read != null && state.vaultState == VaultState.Own) {
+            DepotDetailContent(
+                state = state,
+                read = read,
+                account = selectedDepot,
+                onOpenPositionHistory = onOpenPositionHistory,
+                onClosePositionHistory = onClosePositionHistory,
+                onRetry = { onLoadDepot(selectedDepot.id) },
+                detailTab = detailTab,
+                onDetailTab = { detailTab = it },
+            )
+        } else {
+            DepotOverview(state, m)
+        }
+    }
+}
+
+@Composable
+private fun DepotOverview(state: AppUiState, m: Boolean) {
     val wealth = remember(state.data) { wealthBreakdown(state) }
     val holdings = state.data.holdings.filter { it.accountId in state.scopedAccountIds }
     val value = holdings.sumOf { it.valueCents }
@@ -118,16 +192,6 @@ private fun DepotTab(state: AppUiState, onScope: (String?) -> Unit = {}) {
         contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TextButton(onClick = { onScope(null) }) { Text("Alle Depots") }
-                state.data.accounts.filter { it.kind == AccountKind.Depot }.forEach { acc ->
-                    TextButton(onClick = { onScope(acc.id) }) {
-                        Text(if (acc.id == state.selectedAccountId) "✓ ${acc.name}" else acc.name)
-                    }
-                }
-            }
-        }
         item { WealthOverview(wealth, m) }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
