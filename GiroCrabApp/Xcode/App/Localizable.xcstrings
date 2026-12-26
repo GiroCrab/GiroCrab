@@ -37600,6 +37600,17 @@
         }
       }
     },
+    "Sicherheitssperre wird geprüft …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking the security lock …"
+          }
+        }
+      }
+    },
     "Sichern" : {
       "extractionState" : "manual",
       "localizations" : {

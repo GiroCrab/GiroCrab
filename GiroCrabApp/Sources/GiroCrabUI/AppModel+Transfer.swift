@@ -118,6 +118,7 @@ extension AppModel {
     /// Pre-selects the sidebar account if it is offered in the form, else the first one.
     func presentTransfer() {
         guard canTransfer else { return }
+        cancelOrderStart()
         let offered = transferFormAccounts
         var selected: Int64?
         if case .account(let id) = sidebarSelection, offered.contains(where: { $0.id == id }) { selected = id }
@@ -205,22 +206,29 @@ extension AppModel {
     /// someone else, so it leaves Umbuchung first (#881); the form would otherwise
     /// show an own account while the order goes to this IBAN. A savings account
     /// may only book to own accounts: from there only amount and purpose are taken.
-    func fillTransferDraft(_ p: ParsedPayment, onlyEmpty: Bool = false) {
+    /// False when the form was left as it is (a running order, a waiting click, a payment with
+    /// nothing applicable to a savings account, or `onlyEmpty` with all fields already filled):
+    /// the caller then does not say that fields were filled.
+    @discardableResult
+    func fillTransferDraft(_ p: ParsedPayment, onlyEmpty: Bool = false) -> Bool {
         // a running order keeps its form: the TAN card shows the sent values anyway, and a late
-        // invoice import must not change what the user sees while approving (#949)
-        guard activeTransfer == nil else { return }
+        // invoice import must not change what the user sees while approving (#949) or while a click waits
+        guard activeTransfer == nil, waitingOrderStart == nil else { return false }
         let savings = allAccounts.first { $0.id == transferDraft.accountID }?.kind == .savings
         if savings {
+            var applied = false
             if let amount = p.amountText, !onlyEmpty || transferDraft.amountText.isEmpty {
                 transferDraft.amountText = amount
+                applied = true
             }
             if let purpose = p.purpose, !onlyEmpty || transferDraft.purpose.isEmpty {
                 transferDraft.purpose = String(purpose.prefix(140))
+                applied = true
             }
-            return
+            return applied
         }
         transferDraft.ownTransfer = false
-        p.apply(to: &transferDraft, onlyEmpty: onlyEmpty)
+        return p.apply(to: &transferDraft, onlyEmpty: onlyEmpty)
     }
 
     /// One per IBAN, newest first, hidden ones left out. Synchronous on purpose (every
@@ -241,40 +249,76 @@ extension AppModel {
         runCore { try vault?.setRecipientHidden(iban: iban, hidden: hidden) }
     }
 
-    func startTransfer() {
+    /// Start of an order: the click waits here for the banking policy, busy and one at a time. `action`
+    /// must hold copies of what was approved, never the model's drafts. `approving` reads what else may change
+    /// under the click: a change of it ends the click.
+    /// The view of an order sheet owes this, which no test sees:
+    /// - Back and whatever else leaves the approving step call `cancelOrderStart()`;
+    /// - approve button and PIN field are `.disabled(model.transferBusy)`, the sheet `.interactiveDismissDisabled`;
+    /// - it shows `OrderStartWaitingLine` while `orderStartWaiting`;
+    /// - its flag is in the condition of the overlay in `RootView`.
+    func startOrder(approving shown: () -> Void = {}, _ action: @escaping @MainActor () -> Void) {
+        guard waitingOrderStart == nil, activeTransfer == nil else { return }
+        let id = UUID()
+        waitingOrderStart = (id, action)
+        transferBusy = true
+        withObservationTracking(shown) { [weak self] in
+            MainActor.assumeIsolated { if self?.waitingOrderStart?.id == id { self?.cancelOrderStart() } }
+        }
         withFreshBankingPolicy { [self] in
-            if let gate = bankingGate(forAccount: transferDraft.accountID) {
-                transferError = gate.message
-                return
-            }
-            startTransferChecked()
+            // Cancelled meanwhile: nothing to start, and a later click is not this one's to end.
+            guard let click = waitingOrderStart, click.id == id else { return }
+            waitingOrderStart = nil
+            transferBusy = false  // `action` sets it again when the order goes out
+            click.action()
         }
     }
 
-    private func startTransferChecked() {
-        guard let vault, let accID = transferDraft.accountID, canSendTransfer(from: accID),
+    /// Ends a click still waiting in `startOrder`, dropping its order and PIN at once. Call it from whatever
+    /// takes away what the click approved.
+    func cancelOrderStart() {
+        guard waitingOrderStart != nil else { return }
+        waitingOrderStart = nil
+        transferBusy = false
+    }
+
+    var orderStartWaiting: Bool { transferBusy && activeTransfer == nil && bankingPolicyChecking }
+
+    func startTransfer() {
+        let draft = transferDraft
+        startOrder { [self] in
+            if let gate = bankingGate(forAccount: draft.accountID) {
+                transferError = gate.message
+                return
+            }
+            startTransferChecked(draft)
+        }
+    }
+
+    private func startTransferChecked(_ draft: TransferDraft) {
+        guard let vault, let accID = draft.accountID, canSendTransfer(from: accID),
               let account = allAccounts.first(where: { $0.id == accID }),
               let connection = connections.first(where: { $0.id == account.connectionId }) else { return }
         do {
-            let cents = try parseAmountToCents(text: transferDraft.amountText)
-            let bic = transferDraft.bic.trimmingCharacters(in: .whitespaces)
+            let cents = try parseAmountToCents(text: draft.amountText)
+            let bic = draft.bic.trimmingCharacters(in: .whitespaces)
             // Instant and scheduled transfers are FinTS-only.
             let offersInstant = account.connector?.offersInstantChoice ?? false
             let request = SepaTransferRequest(
                 accountId: accID,
-                recipientName: transferDraft.name,
-                recipientIban: transferDraft.iban,
+                recipientName: draft.name,
+                recipientIban: draft.iban,
                 recipientBic: bic.isEmpty ? nil : bic,
                 amountCents: cents,
-                purpose: transferDraft.purpose,
-                instant: transferDraft.instant && offersInstant,
-                executionDate: offersInstant ? transferDraft.executionDateISO : nil)
+                purpose: draft.purpose,
+                instant: draft.instant && offersInstant,
+                executionDate: offersInstant ? draft.executionDateISO : nil)
             let stored = connectionStatus(connection.id)?.hasPin ?? false
-            if !isDemo && !stored && transferDraft.pin.isEmpty {
+            if !isDemo && !stored && draft.pin.isEmpty {
                 transferError = String(localized: "Bitte die Banking-PIN eingeben.")
                 return
             }
-            let session = try vault.beginTransfer(request: request, secret: isDemo ? "demo" : transferDraft.pin, demo: isDemo)
+            let session = try vault.beginTransfer(request: request, secret: isDemo ? "demo" : draft.pin, demo: isDemo)
             transferError = nil
             transferInstantDeclined = nil
             transferBusy = true
@@ -314,6 +358,7 @@ extension AppModel {
             activeChallenge?.orderApproval = activeTransfer?.awaitsOrderApproval() == true
             schedulePoll(connection: connection, interval: c.pollIntervalSeconds)
         case .finished(let outcome):
+            cancelOrderStart()  // a late answer of an earlier order: a waiting click may be the same payment
             // Executed but not stored: still finish as sent (no resend), then warn.
             let isDebit = activeTransferIsDebit
             defer { if let error = outcome.recordError { reportUnrecordedOrder(error, debit: isDebit) } }
@@ -343,11 +388,12 @@ extension AppModel {
             pollTask?.cancel()
             activeChallenge = nil
             activeTransfer = nil
-            transferBusy = false
+            transferBusy = waitingOrderStart != nil  // a late decline of an earlier order: the new click stays busy
             transferError = nil
             transferInstantDeclined = reason
             showTransferSheet = true
         case .outcomeUnknown(let reason, let endToEndId):
+            cancelOrderStart()  // as above
             if activeTransferIsDebit {
                 debitOutcomeUnknown(reason: reason)
                 return
@@ -389,6 +435,7 @@ extension AppModel {
     /// holder's name reported by the bank and reopens the form.
     func cancelPayee(useBankName: Bool = false) {
         guard let pending = payeeCheck else { return }
+        cancelOrderStart()  // the form changes, or says nothing was sent: a click still waiting is over
         let transfer = activeTransfer
         payeeCheck = nil
         activeTransfer = nil
@@ -452,7 +499,7 @@ extension AppModel {
         payeeCheck = nil
         activeChallenge = nil
         activeTransfer = nil
-        transferBusy = false
+        transferBusy = waitingOrderStart != nil
         transferDraft.pin = ""
         transferError = describe(error)
         if activeTransferIsDebit {
@@ -468,11 +515,19 @@ extension AppModel {
         }
     }
 
-    /// After a batch was sent: empty form, same account.
+    /// After a batch was sent: empty form, same account. Rows the order did not carry (a late file, ⌘Z) stay.
     func resetBatchDraft() {
-        let account = batchDraft.accountID
+        let sent = batchDraft
+        let unsent = sent.rows.filter { !activeBatchRows.contains($0.id) }
         batchDraft = BatchDraft()
-        batchDraft.accountID = account
+        batchDraft.accountID = sent.accountID
+        if !unsent.isEmpty {  // without the import note: it counted rows that are gone
+            batchDraft.rows = unsent
+            // they were entered for this date and kind of booking
+            batchDraft.scheduled = sent.scheduled
+            batchDraft.executionDate = sent.executionDate
+            batchDraft.singleBookings = sent.singleBookings
+        }
         activeTransferIsBatch = false
     }
 }

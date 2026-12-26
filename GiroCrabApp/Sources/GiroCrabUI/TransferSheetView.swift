@@ -155,43 +155,49 @@ struct TransferSheetView: View {
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 0) {
-            header
-            // Tagesgeld: only Umbuchung, said in the form; no switch.
-            if step == .form && !internalOnly && (model.canBatchTransfer || !ownTargets.isEmpty || ownTransfer) {
-                TransferKindPicker(batch: false, offersOwn: !ownTargets.isEmpty || ownTransfer).padding(.bottom, 10)
-            }
-            if step == .form, let offer = clipboardOffer {
-                ClipboardPaymentBanner(offer: offer, apply: { acceptClipboard($0) }, ignore: { clipboardOffer = nil })
-                    .padding(.horizontal, 20).padding(.bottom, 10)
-            }
-            if step == .form && model.transferDraft.fromLink {
-                linkWarning.padding(.horizontal, 20).padding(.bottom, 10)
-            }
-            Divider()
-            switch step {
-            case .form:
-                form(draft: $model.transferDraft)
-                #if os(macOS)
-                demoHint($model.transferDraft)
-                    .padding(.horizontal, 20).padding(.bottom, 12)
-                #endif
-            case .review: sendConfirmation
-            case .giroCode: giroCodeView
-            }
-            if model.transferError != nil || model.transferInstantDeclined != nil {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let e = model.transferError {
-                        Label(e, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(Theme.negative).appFont(.callout)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let reason = model.transferInstantDeclined {
-                        instantDeclined(reason)
-                    }
+            Group {
+                header
+                // Tagesgeld: only Umbuchung, said in the form; no switch.
+                if step == .form && !internalOnly && (model.canBatchTransfer || !ownTargets.isEmpty || ownTransfer) {
+                    TransferKindPicker(batch: false, offersOwn: !ownTargets.isEmpty || ownTransfer).padding(.bottom, 10)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20).padding(.bottom, 12)
+                if step == .form, let offer = clipboardOffer {
+                    ClipboardPaymentBanner(offer: offer, apply: { acceptClipboard($0) }, ignore: { clipboardOffer = nil })
+                        .padding(.horizontal, 20).padding(.bottom, 10)
+                }
+                if step == .form && model.transferDraft.fromLink {
+                    linkWarning.padding(.horizontal, 20).padding(.bottom, 10)
+                }
+                Divider()
+                switch step {
+                case .form:
+                    form(draft: $model.transferDraft)
+                    #if os(macOS)
+                    demoHint($model.transferDraft)
+                        .padding(.horizontal, 20).padding(.bottom, 12)
+                    #endif
+                case .review: sendConfirmation
+                case .giroCode: giroCodeView
+                }
+                if model.transferError != nil || model.transferInstantDeclined != nil {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let e = model.transferError {
+                            Label(e, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(Theme.negative).appFont(.callout)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let reason = model.transferInstantDeclined {
+                            instantDeclined(reason)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20).padding(.bottom, 12)
+                }
             }
+            // "Als normale Überweisung senden" waits with the form open: nothing on it changes until the
+            // order is built. The buttons below stay live: Cancel and "Weiter" end the click.
+            .disabled(step == .form && model.transferBusy)
+            if model.orderStartWaiting { OrderStartWaitingLine() }
             Divider()
             buttons.padding(14)
         }
@@ -690,7 +696,7 @@ struct TransferSheetView: View {
         case .review:
             // Back and the approval only: HIG, never Cancel, Back and Done
             // together. Esc goes back to the form; it closes from there.
-            Button("Zurück") { step = .form }
+            Button("Zurück") { model.cancelOrderStart(); step = .form }
                 .keyboardShortcut(.cancelAction)
             Spacer()
             Button(isBunq ? "In der bunq-App freigeben" : "Jetzt mit TAN freigeben") { model.startTransfer() }
@@ -716,6 +722,7 @@ struct TransferSheetView: View {
     }
 
     private func leaveForm(to next: Step) {
+        model.cancelOrderStart()  // "Als normale Überweisung senden" still waiting: this step is left
         model.transferError = nil
         model.transferDraft.iban = Self.groupedIBAN(model.transferDraft.iban)  // grouped even if the field never lost the focus
         step = next
@@ -736,7 +743,8 @@ struct TransferSheetView: View {
 
     private func report(_ p: ParsedPayment, onlyEmpty: Bool = false) {
         guard !p.isEmpty else { importNote = String(localized: "Nichts Erkennbares gefunden"); return }
-        model.fillTransferDraft(p, onlyEmpty: onlyEmpty)
+        // nil also clears a "Lese Rechnung …" left behind
+        guard model.fillTransferDraft(p, onlyEmpty: onlyEmpty) else { importNote = nil; return }
         importNote = String(localized: "Felder ausgefüllt – bitte prüfen")
     }
 
@@ -867,6 +875,19 @@ struct RecipientIBANLine: View {
         .foregroundStyle(Theme.secondary)
         .lineLimit(1)
         .sensitive()
+    }
+}
+
+/// Says why an order sheet's approve button is off: the click waits for the banking policy (`startOrder`).
+struct OrderStartWaitingLine: View {
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text("Sicherheitssperre wird geprüft …").appFont(.callout).foregroundStyle(Theme.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20).padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
     }
 }
 
