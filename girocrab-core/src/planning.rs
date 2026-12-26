@@ -256,13 +256,14 @@ impl Vault {
     /// Read draft defaults together so opening the editor never writes tags.
     pub fn split_editor_state(&self, transaction_id: i64) -> Result<SplitEditorState, CoreError> {
         let db = self.db()?;
-        split_booking_amount(&db, transaction_id)?;
+        let amount_cents = split_booking_amount(&db, transaction_id)?;
         let parts = read_transaction_splits(&db, transaction_id)?;
         let tags_by_uuid = crate::tags::part_tags_for_bookings(&db, &[transaction_id])?
             .into_iter()
             .map(|((_, uuid), tags)| (uuid, tags.into_iter().map(|t| t.id).collect()))
             .collect();
         Ok(SplitEditorState {
+            amount_cents,
             parts,
             tags_by_uuid,
             common_tag_ids: crate::tags::common_tags(&db, transaction_id)?,
@@ -649,18 +650,6 @@ pub(crate) fn cashflow_for(
             }
         })
         .collect())
-}
-
-impl Vault {
-    /// Read the exact booking amount and its stored splits for the split editor.
-    pub fn split_editor_data(
-        &self,
-        transaction_id: i64,
-    ) -> Result<(i64, Vec<TransactionSplit>), CoreError> {
-        let db = self.db()?;
-        let amount = split_booking_amount(&db, transaction_id)?;
-        Ok((amount, read_transaction_splits(&db, transaction_id)?))
-    }
 }
 
 fn split_booking_amount(db: &rusqlite::Connection, transaction_id: i64) -> Result<i64, CoreError> {
@@ -1309,11 +1298,11 @@ mod tests {
             )
             .unwrap();
         }
-        let (amount, parts) = v.split_editor_data(id).unwrap();
-        assert_eq!(amount, i64::MIN);
+        let state = v.split_editor_state(id).unwrap();
+        assert_eq!(state.amount_cents, i64::MIN);
         assert!(split_amounts_match(
-            amount,
-            parts.iter().map(|part| part.amount_cents)
+            state.amount_cents,
+            state.parts.iter().map(|part| part.amount_cents)
         ));
         drop(v);
         let _ = std::fs::remove_dir_all(dir);
