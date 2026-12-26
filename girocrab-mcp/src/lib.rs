@@ -327,6 +327,10 @@ fn set_splits_schema() -> Value {
                             "type": ["integer", "null"],
                             "description": "Category from list_categories; omit to inherit the booking's category before splitting, null for uncategorized"
                         },
+                        "tags": {
+                            "type": "array", "items": {"type": "string"},
+                            "description": "Replace this part's tags by existing names (requires allows_edits too). [] clears, omit to retain or inherit."
+                        },
                         "note": {
                             "type": ["string", "null"],
                             "description": "Optional note for this part; omit on a retained uuid to preserve its existing note, pass null to clear"
