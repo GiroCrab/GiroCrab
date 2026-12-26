@@ -442,8 +442,13 @@ fn legal_form_at(text: &str, end: usize) -> bool {
 
 /// True when `needle` occurs in `text` at the start of a word. "Bausparkasse"
 /// must not match the needle "sparkasse"; "telekoms" still matches "telekom"
-/// (the right edge stays open for plurals and genitives).
+/// (the right edge stays open for plurals and genitives). A needle "=zurich" counts
+/// only when it is the whole text: a brand named like a place ("Hotel Zurich Tower"
+/// is not the insurer, #3704).
 fn needle_in(text: &str, needle: &str) -> bool {
+    if let Some(name) = needle.strip_prefix('=') {
+        return text.trim() == name;
+    }
     text.match_indices(needle).any(|(i, _)| {
         needle.starts_with(|c: char| !c.is_alphanumeric())
             || text[..i]
@@ -2463,6 +2468,51 @@ mod tests {
         assert_eq!(key("Stadtsparkasse Muenchen"), "sparkasse");
         assert_eq!(key("Kreissparkasse Koeln"), "sparkasse");
         assert_eq!(key("Sparkasse Hannover"), "sparkasse");
+    }
+
+    #[test]
+    fn a_place_name_alone_is_not_the_insurer() {
+        // #3704: the city in a hotel's name is not the insurer.
+        for (key, cp) in [
+            ("zurich", "BEISPIELHOTEL ZURICH TOWER"),
+            ("zurich", "ZURICH AIRPORT PARKING"),
+            ("nuernberger", "NUERNBERGER BRATWURSTSTUBE"),
+            ("nuernberger", "Nürnberger Christkindlesmarkt"),
+            ("gothaer", "GOTHAER HOF HOTEL"),
+            ("wuerttembergische", "Württembergische Weinstube"),
+        ] {
+            let m = MerchantResolver::resolve(cp, "ZURICH 12,5 CHF, Kurs 0,930000");
+            assert_ne!(m.key, key, "{cp}");
+        }
+    }
+
+    #[test]
+    fn insurers_named_after_a_place_are_still_recognised() {
+        for (key, cp) in [
+            ("zurich", "Zurich"),
+            ("zurich", "ZURICH AG"),
+            ("zurich", "Zürich"),
+            ("zurich", "Zurich Versicherung AG"),
+            ("zurich", "ZURICH VERS.-AG"),
+            ("zurich", "Zurich Insurance Europe AG"),
+            ("zurich", "Zürich Beteiligungs-AG"),
+            ("zurich", "Zurich Deutscher Herold Lebensversicherung AG"),
+            ("zurich", "Zurich Gruppe Deutschland"),
+            ("nuernberger", "NUERNBERGER"),
+            ("nuernberger", "NÜRNBERGER Lebensversicherung AG"),
+            ("nuernberger", "Nuernberger Allgemeine Versicherungs-AG"),
+            ("nuernberger", "NUERNBERGER BEAMTEN LEBENSVERS."),
+            ("nuernberger", "Nürnberger Krankenversicherung AG"),
+            ("gothaer", "Gothaer"),
+            ("gothaer", "Gothaer Allgemeine Versicherung AG"),
+            ("gothaer", "GOTHAER LEBENSVERSICHERUNG"),
+            ("gothaer", "Gothaer Krankenversicherung AG"),
+            ("wuerttembergische", "Württembergische"),
+            ("wuerttembergische", "Württembergische Versicherung AG"),
+            ("wuerttembergische", "WUERTTEMBERGISCHE LEBENSVERS. AG"),
+        ] {
+            assert_eq!(MerchantResolver::resolve(cp, "Beitrag").key, key, "{cp}");
+        }
     }
 
     #[test]
