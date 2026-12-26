@@ -323,6 +323,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-credit-line.mjs
       - name: Test the Postfach downloads of the Linux app (#2379)
         run: node --test GiroCrabLinux/scripts/test-postbox-downloads.mjs
+      - name: Privacy mode of the Linux app also blocks copying secrets (#3804)
+        run: node --test GiroCrabLinux/scripts/test-secret-clipboard.mjs
       - name: Test the statement downloads of the Linux card portals (#1925)
         run: node --test GiroCrabLinux/scripts/test-portal-statements.mjs
       - name: Test the back/forward history of the Linux app (#3102)
