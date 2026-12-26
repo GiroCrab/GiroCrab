@@ -116,7 +116,7 @@ final class CategoryAssignTests: XCTestCase {
         XCTAssertEqual(rows.map(\.isGroup), [true, true, false, false])
     }
 
-    func testInlinePickerSearchPutsNamesThatStartWithTheTextFirst() throws {
+    func testInlinePickerSearchKeepsTheOrderAndPrefersNamesThatStartWithTheText() throws {
         let category = try XCTUnwrap(model.categories.first)
         let names = ["Wohnen & Energie", "Miete", "Möbel", "Energie", "Ohrringe"]
         let rows = names.enumerated().map { i, name in
@@ -125,10 +125,14 @@ final class CategoryAssignTests: XCTestCase {
             return BookingCategoryPicker.Row(category: c, depth: min(i, 1), isGroup: i == 0)
         }
         let none = BookingCategorySearch.uncategorized
-        for (query, expected) in [("oh", [5, none, 2, 3, 4]), ("energie", [4, 2, 3, 5]), ("MOBEL", [3]), ("ohne", [none, 2, 3, 4, 5]),
-                                  ("e", [4, 2, 3, 5, none]), ("xyz", [])] {
-            XCTAssertEqual(BookingCategorySearch(query: query).entries(rows, uncategorized: "Ohne Kategorie", hasSuggestion: false),
-                           expected, query)
+        let cases: [(String, [Int64], Int64?)] = [
+            ("oh", [none, 2, 3, 4, 5], 5), ("energie", [2, 3, 4, 5], 4), ("MOBEL", [3], 3), ("ohne", [none, 2, 3, 4, 5], none),
+            ("e", [none, 2, 3, 4, 5], 4), ("wohnen", [2, 3, 4, 5], 2), ("kat", [none], none), ("xyz", [], nil), (" ", [none, 1, 2, 3, 4, 5], nil),
+        ]
+        for (query, entries, best) in cases {
+            let search = BookingCategorySearch(query: query)
+            XCTAssertEqual(search.entries(rows, uncategorized: "Ohne Kategorie", hasSuggestion: false), entries, query)
+            XCTAssertEqual(search.best(rows, uncategorized: "Ohne Kategorie"), best, query)
         }
     }
 
@@ -139,23 +143,23 @@ final class CategoryAssignTests: XCTestCase {
         XCTAssertFalse(BookingStreamView.isTypingText(in: text), "text selected in a row")
     }
 
-    func testInlinePickerReturnTakesTheHighlightedOrFirstHit() {
+    func testInlinePickerReturnTakesTheHighlightedOrBestHit() {
         let none = BookingCategorySearch.uncategorized
         var search = BookingCategorySearch()
-        XCTAssertNil(search.target(in: [none, 2, 3]), "Return in the untouched tree must not remove the category")
-        search.move(by: 1, in: [none, 2, 3, 4], assigned: 3)
-        XCTAssertEqual(search.target(in: [none, 2, 3, 4, 5]), 4, "the arrows start at the assigned category")
+        XCTAssertNil(search.target(in: [none, 2, 3], best: nil), "Return in the untouched tree must not remove the category")
+        search.move(by: 1, in: [none, 2, 3, 4], best: nil, assigned: 3)
+        XCTAssertEqual(search.target(in: [none, 2, 3, 4, 5], best: nil), 4, "the arrows start at the assigned category")
 
         search.query = "wohnen"
-        XCTAssertEqual(search.target(in: [2, 3]), 2, "typing drops the old highlight")
-        search.move(by: 1, in: [2, 3], assigned: nil)
-        XCTAssertEqual(search.target(in: [2, 3]), 3)
-        search.move(by: 1, in: [2, 3], assigned: nil)
-        XCTAssertEqual(search.target(in: [2, 3]), 3, "the last hit is the end")
-        XCTAssertEqual(search.target(in: [2]), 2, "highlighted category deleted meanwhile")
+        XCTAssertEqual(search.target(in: [2, 3, 4], best: 3), 3, "typing drops the old highlight")
+        search.move(by: 1, in: [2, 3, 4], best: 3, assigned: nil)
+        XCTAssertEqual(search.target(in: [2, 3, 4], best: 3), 4, "the arrows start at the best hit")
+        search.move(by: 1, in: [2, 3, 4], best: 3, assigned: nil)
+        XCTAssertEqual(search.target(in: [2, 3, 4], best: 3), 4, "the last hit is the end")
+        XCTAssertEqual(search.target(in: [2, 3], best: 3), 3, "highlighted category deleted meanwhile")
         search.query = "xyz"
-        search.move(by: 1, in: [], assigned: nil)
-        XCTAssertNil(search.target(in: []))
+        search.move(by: 1, in: [], best: nil, assigned: nil)
+        XCTAssertNil(search.target(in: [], best: nil))
     }
 
     func testInlinePickerEscapeClearsTheTextBeforeItCloses() {

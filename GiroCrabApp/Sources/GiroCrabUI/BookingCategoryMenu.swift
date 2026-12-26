@@ -102,15 +102,25 @@ struct BookingCategorySearch {
 
     var isActive: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    /// The entries in display order: the whole tree, or while searching those whose path matches. A name that
-    /// starts with the text comes first: Return on "energie" means Energie, not Wohnen & Energie › Miete.
-    /// "Ohne Kategorie" follows behind those names, or last when only a later part of it matches.
+    /// The entries in display order: the whole tree, or while searching those whose path matches.
     func entries(_ rows: [BookingCategoryPicker.Row], uncategorized: String, hasSuggestion: Bool) -> [Int64] {
         guard isActive else { return [Self.uncategorized] + (hasSuggestion ? [Self.suggestion] : []) + rows.map(\.id) }
-        let hits = rows.filter { !$0.isGroup && SplitCategoryFilter.matches(path: $0.category.path, query: query) }
-        let named = hits.filter { starts($0.category.name) }.map(\.id), others = hits.filter { !starts($0.category.name) }.map(\.id)
-        if starts(uncategorized) { return named + [Self.uncategorized] + others }
-        return named + others + (SplitCategoryFilter.matches(path: uncategorized, query: query) ? [Self.uncategorized] : [])
+        return (SplitCategoryFilter.matches(path: uncategorized, query: query) ? [Self.uncategorized] : []) + hits(rows).map(\.id)
+    }
+
+    /// The hit that is highlighted without an arrow key: the first name that starts with the text (Return on
+    /// "energie" means Energie, not Wohnen & Energie › Miete), else the first hit. "Ohne Kategorie" stands
+    /// behind those names, or last when only a later part of it matches: Return would remove the category.
+    func best(_ rows: [BookingCategoryPicker.Row], uncategorized: String) -> Int64? {
+        guard isActive else { return nil }
+        let hits = hits(rows)
+        if let named = hits.first(where: { starts($0.category.name) }) { return named.id }
+        if starts(uncategorized) { return Self.uncategorized }
+        return hits.first?.id ?? (SplitCategoryFilter.matches(path: uncategorized, query: query) ? Self.uncategorized : nil)
+    }
+
+    private func hits(_ rows: [BookingCategoryPicker.Row]) -> [BookingCategoryPicker.Row] {
+        rows.filter { !$0.isGroup && SplitCategoryFilter.matches(path: $0.category.path, query: query) }
     }
 
     private func starts(_ name: String) -> Bool {
@@ -118,16 +128,16 @@ struct BookingCategorySearch {
         return name.range(of: text, options: [.anchored, .caseInsensitive, .diacriticInsensitive]) != nil
     }
 
-    /// What Return assigns: the highlighted row or the first hit. Nothing in the untouched tree,
+    /// What Return assigns: the row chosen with the arrows or the best hit. Nothing in the untouched tree,
     /// whose first row would remove the category.
-    func target(in choices: [Int64]) -> Int64? {
+    func target(in choices: [Int64], best: Int64?) -> Int64? {
         if let highlighted, choices.contains(highlighted) { return highlighted }
-        return isActive ? choices.first : nil
+        return best
     }
 
     /// ↑/↓, in the untouched tree starting at the assigned category.
-    mutating func move(by step: Int, in choices: [Int64], assigned: Int64?) {
-        guard let index = (target(in: choices) ?? assigned).flatMap(choices.firstIndex) else {
+    mutating func move(by step: Int, in choices: [Int64], best: Int64?, assigned: Int64?) {
+        guard let index = (target(in: choices, best: best) ?? assigned).flatMap(choices.firstIndex) else {
             highlighted = step < 0 ? choices.last : choices.first
             return
         }
@@ -147,6 +157,7 @@ struct BookingCategoryPicker: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
     @Environment(\.reportRedaction) private var redaction
+    @Environment(\.listSelectionPalette) private var selection
     @FocusState private var searchFocused: Bool
     @State private var search = BookingCategorySearch()
     let booking: Booking
@@ -181,7 +192,8 @@ struct BookingCategoryPicker: View {
         let entries = { search.entries($0, uncategorized: model.uncategorizedLabel, hasSuggestion: suggestion != nil) }
         // The key handlers call it again: a key can arrive before the view has drawn the last character.
         let choices = { entries(rows.filter { !$0.isGroup }) }
-        let target = search.target(in: choices())
+        let best = { search.best(rows, uncategorized: model.uncategorizedLabel) }
+        let target = search.target(in: choices(), best: best())
         VStack(spacing: 0) {
             if targets.count > 1 {
                 Text("\(targets.count) Buchungen ausgewählt")
@@ -194,7 +206,7 @@ struct BookingCategoryPicker: View {
             PillSearchField(placeholder: "Kategorie suchen …", text: $search.query, focused: $searchFocused)
                 .sensitive(.categoryNames)
                 .onKeyPress(keys: [.downArrow, .upArrow]) { press in
-                    search.move(by: press.key == .downArrow ? 1 : -1, in: choices(), assigned: assigned)
+                    search.move(by: press.key == .downArrow ? 1 : -1, in: choices(), best: best(), assigned: assigned)
                     return .handled
                 }
                 .onKeyPress(.escape) {
@@ -203,7 +215,7 @@ struct BookingCategoryPicker: View {
                 }
                 // Return and Enter. Not `.onSubmit`: it does not fire while the field is empty (↓ in the tree).
                 .onKeyPress(keys: [.return, "\u{3}"]) { _ in
-                    switch search.target(in: choices()) {
+                    switch search.target(in: choices(), best: best()) {
                     case nil: break
                     case BookingCategorySearch.uncategorized: choose(nil)
                     case BookingCategorySearch.suggestion: choose(suggestion?.id)
@@ -258,7 +270,7 @@ struct BookingCategoryPicker: View {
                 }
                 .onChange(of: search.query) {
                     if search.isActive {
-                        if let first = choices().first { proxy.scrollTo(first, anchor: .top) }
+                        if let best = best() { proxy.scrollTo(best, anchor: .center) }
                     } else if let id = booking.categoryId {
                         proxy.scrollTo(id, anchor: .center)
                     }
@@ -266,7 +278,7 @@ struct BookingCategoryPicker: View {
             }
         }
         .frame(width: 238 * textScale)
-        // VoiceOver does not see the outline: say its entry after a pause in the keys, unless names are hidden.
+        // VoiceOver does not see the highlight: say its entry after a pause in the keys, unless names are hidden.
         .task(id: target) {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled, let target, !redaction.contains(.categoryNames) else { return }
@@ -294,18 +306,18 @@ struct BookingCategoryPicker: View {
                         highlighted: Bool = false, depth: Int = 0) -> some View {
         HStack(spacing: 7) {
             Image(systemName: symbol)
-                .foregroundStyle(color)
+                .foregroundStyle(highlighted ? selection.primary : color)
                 .frame(width: 16 * textScale)
                 .accessibilityHidden(true)
             Text(title)
-                .foregroundStyle(color)
+                .foregroundStyle(highlighted ? selection.primary : color)
                 .sensitive(.labels)
                 .lineLimit(search.isActive ? 3 : 1)
                 .multilineTextAlignment(.leading)
             Spacer(minLength: 4)
             if selected {
                 Image(systemName: "checkmark")
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(highlighted ? selection.primary : Theme.accent)
                     .accessibilityHidden(true)
             }
         }
@@ -314,15 +326,10 @@ struct BookingCategoryPicker: View {
         .padding(.trailing, 8)
         .padding(.vertical, 4)
         .background {
-            if selected {
+            if highlighted { // the keyboard cursor
+                RoundedRectangle(cornerRadius: 5).fill(selection.fill)
+            } else if selected {
                 RoundedRectangle(cornerRadius: 5).fill(Theme.accent.opacity(0.14))
-            }
-        }
-        .overlay {
-            // the keyboard cursor, as in `CategorizerSheet`
-            if highlighted {
-                RoundedRectangle(cornerRadius: 5)
-                    .strokeBorder(Theme.accent, style: StrokeStyle(lineWidth: 2, dash: [4, 2]))
             }
         }
         .contentShape(Rectangle())
