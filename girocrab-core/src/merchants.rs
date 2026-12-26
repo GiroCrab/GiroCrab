@@ -447,7 +447,7 @@ fn legal_form_at(text: &str, end: usize) -> bool {
 /// is not the insurer, #3704).
 fn needle_in(text: &str, needle: &str) -> bool {
     if let Some(name) = needle.strip_prefix('=') {
-        let text = text.trim();
+        let text = text.trim().trim_end_matches('.');
         return text.strip_suffix(" ag").unwrap_or(text) == name;
     }
     text.match_indices(needle).any(|(i, _)| {
@@ -2498,6 +2498,7 @@ mod tests {
         for (key, cp) in [
             ("zurich", "Zurich"),
             ("zurich", "ZURICH AG"),
+            ("zurich", "Zurich AG."),
             ("zurich", "Zürich"),
             ("zurich", "Zurich Versicherung AG"),
             ("zurich", "ZURICH VERS.-AG"),
