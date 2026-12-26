@@ -98,7 +98,12 @@ extension AppModel {
            let notice = EnableBankingLoginSync.notice(assigned: assigned, conflicts: conflicts) {
             enableBankingLoginNotice = notice
         }
-        guard !uploads.isEmpty else { return }
+        var tidy = false
+        if case .open = mode { tidy = conflicts.isEmpty }
+        guard !uploads.isEmpty else {
+            if tidy { await removeUnusedEnableBankingApps(vault: vault) }
+            return
+        }
         let store = enableBankingLoginStore
         let gate = enableBankingUploadGate
         let pending = uploads
@@ -125,6 +130,37 @@ extension AppModel {
             return saved
         }.value
         markUploadedEnableBankingLogins(saved, vault: vault)
+        // only with everything shared: an application still on its way stays
+        if tidy, saved.count == pending.count { await removeUnusedEnableBankingApps(vault: vault) }
+    }
+
+    /// After the logins were reconciled on opening the vault: removes applications from
+    /// the store that no login uses any more (`EnableBankingLoginSync.unusedApps`).
+    private func removeUnusedEnableBankingApps(vault: Vault) async {
+        guard self.vault === vault, sharesEnableBankingLogins, let logins = try? vault.listEnableBankingLogins() else { return }
+        var here = Set(logins.map(\.applicationId))
+        here.insert(((try? vault.getSetting(key: "enablebanking.application_id")) ?? nil) ?? "")
+        let store = enableBankingLoginStore
+        let gate = enableBankingUploadGate
+        await Task.detached(priority: .utility) {
+            EnableBankingLoginSync.removeUnusedApps(from: store, gate: gate, here: here, now: Date())
+        }.value
+    }
+
+    /// A login was deleted here: its assignment leaves the store, so the application
+    /// it used can go once nothing else refers to it.
+    func forgetEnableBankingLogin(syncKey: String) {
+        guard sharesEnableBankingLogins, !syncKey.isEmpty else { return }
+        let store = enableBankingLoginStore
+        let gate = enableBankingUploadGate
+        // after a sync that may still be uploading this login: it would bring it back
+        let previous = enableBankingLoginTask
+        enableBankingLoginTask = Task {
+            await previous?.value
+            await Task.detached(priority: .utility) {
+                _ = try? gate.run { try store.deleteLogin(syncKey: syncKey) }
+            }.value
+        }
     }
 
     /// The login's application was changed here and on another device: saving

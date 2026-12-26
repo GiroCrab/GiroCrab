@@ -62,7 +62,8 @@ struct KeychainEnableBankingKeyStore: EnableBankingKeyStore {
         SecItemDelete(query as CFDictionary)
         var q = query
         q[kSecValueData as String] = data
-        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        // as the vault key shared the same way (`VaultKeyManager.store`)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
         let status = SecItemAdd(q as CFDictionary, nil)
         enableBankingKeyLog.info("keychain save: status \(status, privacy: .public)")
         guard status == errSecSuccess else {

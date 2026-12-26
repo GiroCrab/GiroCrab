@@ -487,6 +487,7 @@ extension AppModel {
             Task { await WebLoginSheet.clearAllTradeRepublicWebData() }
         }
         let portal = portalSignedOut(byRemoving: id)
+        let enableBankingKey = (try? vault.listEnableBankingLogins())?.first { $0.connectionId == id }?.syncKey
         var deleted = false
         runCore { try vault.deleteBankConnection(connectionId: id); deleted = true }
         // its own portal session (#3001): the core listed the store with the deletion
@@ -494,6 +495,7 @@ extension AppModel {
         // a sign-in still open in the main window would write the session back
         if deleted, webLoginConnection?.id == id { webLoginConnection = nil }
         if deleted, let portal { Task { await clearPortalSession(portal) } }
+        if deleted, let enableBankingKey { forgetEnableBankingLogin(syncKey: enableBankingKey) }
         reloadAll()
     }
 
@@ -501,8 +503,10 @@ extension AppModel {
     /// with a sheet of its own keeps one there, until its last login is removed. None in
     /// the demo: that store is the user's own.
     func portalSignedOut(byRemoving id: Int64) -> ConnectorKind? {
-        guard !isDemo, let kind = connections.first(where: { $0.id == id })?.connector, !kind.portalHosts.isEmpty,
-              !connections.contains(where: { $0.id != id && $0.connector == kind }) else { return nil }
+        // a login `demo` is simulated and never signs in to the portal
+        let real = connections.filter { !Self.isMagicDemoLogin($0.loginName) }
+        guard !isDemo, let kind = real.first(where: { $0.id == id })?.connector, !kind.portalHosts.isEmpty,
+              !real.contains(where: { $0.id != id && $0.connector == kind }) else { return nil }
         return kind
     }
 

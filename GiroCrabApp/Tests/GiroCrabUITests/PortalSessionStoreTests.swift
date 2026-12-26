@@ -135,6 +135,25 @@ final class PortalSessionStoreTests: XCTestCase {
         XCTAssertNil(model.portalSignedOut(byRemoving: second))
     }
 
+    /// A login `demo` next to a real one never signs in to the portal: it neither keeps the
+    /// real login's session nor takes it along.
+    func testASimulatedLoginDoesNotCountForTheSharedSession() throws {
+        clearBankingBlock()  // the policy check cannot reach the network in a test run
+        defer { clearBankingBlock() }
+        let vault = try XCTUnwrap(model.vault)
+        let real = try vault.addBankConnection(connector: .schwaebischHall, displayName: "", loginName: "eins")
+        let simulated = try vault.addBankConnection(connector: .schwaebischHall, displayName: "", loginName: "Demo")
+        model.connections = try vault.listBankConnections()
+        let wasDemo = model.demoActive
+        defer { model.demoActive = wasDemo }
+
+        model.demoActive = false
+        XCTAssertEqual(model.portalSignedOut(byRemoving: real), .schwaebischHall)
+        XCTAssertNil(model.portalSignedOut(byRemoving: simulated))
+        model.connections.removeAll { $0.id == real }
+        XCTAssertNil(model.portalSignedOut(byRemoving: simulated))
+    }
+
     /// A sign-in still open would write the session back after it was removed.
     func testRemovingALoginClosesItsSignIn() throws {
         let a = model.connections[0], b = model.connections[1]

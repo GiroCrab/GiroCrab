@@ -16,6 +16,18 @@ protocol EnableBankingLoginStore {
     func loadLogins() -> [String: String]?
     /// One login's assignment only: never touches what other logins (or devices) wrote.
     func saveLogin(syncKey: String, applicationID: String) throws
+    /// The assignment of a login that was deleted here.
+    func deleteLogin(syncKey: String) throws
+    /// The stored applications (ID → last written); `nil` when the store could not be read.
+    func loadAppEntries() -> [String: Date]?
+    /// An application no login refers to any more (`EnableBankingLoginSync.unusedApps`).
+    func deleteApp(id: String) throws
+}
+
+extension EnableBankingLoginStore {
+    func deleteLogin(syncKey: String) throws {}
+    func loadAppEntries() -> [String: Date]? { nil }
+    func deleteApp(id: String) throws {}
 }
 
 /// The iCloud Keychain: same service as the default application, one item per
@@ -49,7 +61,8 @@ struct KeychainEnableBankingLoginStore: EnableBankingLoginStore {
     private func save(_ data: Data, _ account: String) throws {
         let attributes: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+            // as the vault key shared the same way (`VaultKeyManager.store`)
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlocked,
         ]
         var status = SecItemUpdate(query(account) as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
@@ -98,6 +111,36 @@ struct KeychainEnableBankingLoginStore: EnableBankingLoginStore {
     func saveLogin(syncKey: String, applicationID: String) throws {
         let id = applicationID.trimmingCharacters(in: .whitespacesAndNewlines)
         try save(Data(id.utf8), Self.loginPrefix + syncKey)
+    }
+
+    private func delete(_ account: String) throws {
+        let status = SecItemDelete(query(account) as CFDictionary)
+        enableBankingKeyLog.info("keychain delete (login): status \(status, privacy: .public)")
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+    }
+
+    func deleteLogin(syncKey: String) throws { try delete(Self.loginPrefix + syncKey) }
+
+    func deleteApp(id: String) throws { try delete(Self.appAccount(id)) }
+
+    func loadAppEntries() -> [String: Date]? {
+        var q = query("")
+        q.removeValue(forKey: kSecAttrAccount as String)
+        q[kSecReturnAttributes as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitAll
+        var out: CFTypeRef?
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        if status == errSecItemNotFound { return [:] }
+        guard status == errSecSuccess, let items = out as? [[String: Any]] else { return nil }
+        var apps: [String: Date] = [:]
+        for item in items {
+            guard let account = item[kSecAttrAccount as String] as? String, account.hasPrefix("app."),
+                  let written = item[kSecAttrModificationDate as String] as? Date else { continue }
+            apps[String(account.dropFirst("app.".count))] = written
+        }
+        return apps
     }
 }
 
@@ -186,6 +229,35 @@ enum EnableBankingLoginSync {
         case .adopt, .conflict:
             if forced { return .upload(here.trimmingCharacters(in: .whitespacesAndNewlines)) }
             return adopting ? action : .none
+        }
+    }
+
+    /// How long an application no login refers to stays in the store. Devices write
+    /// the application before the login that uses it, and the keychain delivers the
+    /// two in any order: an entry is only unused once it is old.
+    static let unusedAppGrace: TimeInterval = 30 * 24 * 60 * 60
+
+    /// The stored applications that can go: none of the store's logins and none of
+    /// this device's (`here`, with the default application) uses them, and they were
+    /// last written longer ago than `unusedAppGrace`.
+    static func unusedApps(stored: [String: Date], storeLogins: [String: String], here: Set<String>, now: Date) -> [String] {
+        let used = Set(storeLogins.values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+            .union(here.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+        return stored.filter { id, written in
+            !used.contains(id.trimmingCharacters(in: .whitespacesAndNewlines)) && now.timeIntervalSince(written) >= unusedAppGrace
+        }.keys.sorted()
+    }
+
+    /// Deletes the unused applications. What goes here goes on every device, so the store
+    /// is read again right before each one: another device may have written it meanwhile.
+    static func removeUnusedApps(from store: any EnableBankingLoginStore, gate: EnableBankingUploadGate, here: Set<String>, now: Date) {
+        func unused() -> [String] {
+            guard let stored = store.loadAppEntries(), !stored.isEmpty, let logins = store.loadLogins() else { return [] }
+            return unusedApps(stored: stored, storeLogins: logins, here: here, now: now)
+        }
+        for id in unused() {
+            let open = try? gate.run { if unused().contains(id) { try store.deleteApp(id: id) } }
+            guard open == true else { return }
         }
     }
 

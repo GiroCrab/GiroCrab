@@ -89,6 +89,76 @@ final class EnableBankingLoginSyncTests: XCTestCase {
         XCTAssertEqual(writes, 1)
     }
 
+    /// An application leaves the store only when no login uses it, here or in the
+    /// store, and it has not been written for a while (another device may still be
+    /// about to share the login that uses it).
+    func testUnusedApplicationsLeaveTheStoreAfterTheGrace() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let old = now.addingTimeInterval(-Sync.unusedAppGrace)
+        let recent = now.addingTimeInterval(-Sync.unusedAppGrace + 1)
+        let stored = ["app-old": old, "app-recent": recent, "app-in-store": old, "app-here": old, "app-default": old]
+        let unused = Sync.unusedApps(stored: stored, storeLogins: ["login-1": " app-in-store\n", "login-2": ""],
+                                     here: ["app-here", "", "app-default "], now: now)
+        XCTAssertEqual(unused, ["app-old"])
+        XCTAssertEqual(Sync.unusedApps(stored: [:], storeLogins: [:], here: [], now: now), [])
+    }
+
+    /// Another device takes an old application into use while this one tidies up: the
+    /// key stays, since a deletion here would remove it everywhere.
+    func testAnApplicationTakenIntoUseMeanwhileStays() {
+        final class Shared: EnableBankingLoginStore {
+            var apps: [String: Date] = [:]
+            var logins: [String: String] = [:]
+            var reads = 0
+            func loadApp(id: String) -> EnableBankingApp? { nil }
+            func saveApp(_ app: EnableBankingApp) throws {}
+            func saveLogin(syncKey: String, applicationID: String) throws {}
+            func loadLogins() -> [String: String]? {
+                reads += 1
+                if reads == 2 { logins["login-of-another-device"] = "app-a" }
+                return logins
+            }
+            func loadAppEntries() -> [String: Date]? { apps }
+            func deleteApp(id: String) throws { apps[id] = nil }
+        }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let store = Shared()
+        store.apps = ["app-a": now.addingTimeInterval(-Sync.unusedAppGrace), "app-b": now.addingTimeInterval(-Sync.unusedAppGrace)]
+        Sync.removeUnusedApps(from: store, gate: EnableBankingUploadGate(), here: [], now: now)
+        XCTAssertEqual(store.apps.keys.sorted(), ["app-a"])
+    }
+
+    /// A deleted login is forgotten after an upload that is still running, which would
+    /// otherwise write it back.
+    @MainActor
+    func testADeletedLoginIsForgottenAfterARunningUpload() async throws {
+        final class Shared: EnableBankingLoginStore, @unchecked Sendable {
+            var logins: [String: String] = [:]
+            func loadApp(id: String) -> EnableBankingApp? { nil }
+            func saveApp(_ app: EnableBankingApp) throws {}
+            func loadLogins() -> [String: String]? { logins }
+            func saveLogin(syncKey: String, applicationID: String) throws { logins[syncKey] = applicationID }
+            func deleteLogin(syncKey: String) throws { logins[syncKey] = nil }
+        }
+        let wasOn = VaultKeyManager.shared.syncViaICloudKeychain
+        VaultKeyManager.shared.syncViaICloudKeychain = true
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        model.demoActive = false
+        defer {
+            model.demoActive = true
+            VaultKeyManager.shared.syncViaICloudKeychain = wasOn
+        }
+        let store = Shared()
+        model.enableBankingLoginStore = store
+        model.enableBankingLoginTask = Task {
+            try? await Task.sleep(for: .milliseconds(200))
+            try? store.saveLogin(syncKey: "login-1", applicationID: "app-a")
+        }
+        model.forgetEnableBankingLogin(syncKey: "login-1")
+        await model.enableBankingLoginTask?.value
+        XCTAssertEqual(store.logins, [:])
+    }
+
     /// The demo vault never shares (or takes over) a login's application.
     @MainActor
     func testDemoVaultNeverSharesLogins() async throws {
