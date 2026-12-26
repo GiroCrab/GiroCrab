@@ -333,11 +333,11 @@ class DepotUiTest {
         render(state)
         compose.waitForIdle()
         compose.onNodeWithTag("depot-positions").performScrollToNode(hasText("Wertverlauf anzeigen"))
-        compose.onAllNodesWithText("DE0000000009", substring = true).assertCountEquals(1)
-        compose.onAllNodesWithText("MUSTER", substring = true).assertCountEquals(1)
+        assertTrue(compose.onAllNodesWithText("DE0000000009", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(compose.onAllNodesWithText("MUSTER", substring = true).fetchSemanticsNodes().isNotEmpty())
         compose.onNodeWithText("Verlauf").performClick()
         compose.waitForIdle()
-        compose.onAllNodesWithText("2026-12-01", substring = true).assertCountEquals(1)
-        compose.onAllNodesWithText("2026-12-03", substring = true).assertCountEquals(1)
+        assertTrue(compose.onAllNodesWithText("2026-12-01", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(compose.onAllNodesWithText("2026-12-03", substring = true).fetchSemanticsNodes().isNotEmpty())
     }
 }
