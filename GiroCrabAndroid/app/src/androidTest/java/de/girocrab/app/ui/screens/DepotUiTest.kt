@@ -58,7 +58,7 @@ class DepotUiTest {
     )
 
     private fun holding() = DepotHolding(
-        isin = "DE0000000004",
+        isin = "DE0000000009",
         wkn = "MUSTER",
         name = "Muster ETF",
         quantity = 10.0,
@@ -78,7 +78,7 @@ class DepotUiTest {
         id = id,
         accountId = 7L,
         bookingDate = date,
-        isin = "DE0000000004",
+        isin = "DE0000000009",
         name = "Muster ETF",
         direction = direction,
         quantity = 1.0,
@@ -101,7 +101,7 @@ class DepotUiTest {
         ),
         valuePositions = listOf(
             ValuePosition(
-                position = "DE0000000004",
+                position = "DE0000000009",
                 name = "Muster ETF",
                 currency = "EUR",
                 firstDate = "2026-12-01",
@@ -252,7 +252,7 @@ class DepotUiTest {
 
         assertEquals(1, opened.size)
         assertEquals(7L, opened.single().first)
-        assertEquals("DE0000000004", opened.single().second.position)
+        assertEquals("DE0000000009", opened.single().second.position)
     }
 
     @Test
@@ -265,7 +265,7 @@ class DepotUiTest {
             depotRead = read(),
             positionHistory = PositionHistoryState(
                 accountId = 7L,
-                position = "DE0000000004",
+                position = "DE0000000009",
                 name = "Muster ETF",
                 currency = "EUR",
                 points = listOf(
@@ -302,7 +302,7 @@ class DepotUiTest {
         compose.onNodeWithTag("depot-positions").performScrollToNode(hasText("Wertverlauf anzeigen"))
         assertTrue(compose.onAllNodesWithText("•••••").fetchSemanticsNodes().isNotEmpty())
         compose.onAllNodesWithText("Muster ETF", substring = true).assertCountEquals(0)
-        compose.onAllNodesWithText("DE0000000004", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("DE0000000009", substring = true).assertCountEquals(0)
         compose.onAllNodesWithText("MUSTER", substring = true).assertCountEquals(0)
         compose.onAllNodesWithText("2026-12-01", substring = true).assertCountEquals(0)
 
@@ -333,7 +333,7 @@ class DepotUiTest {
         render(state)
         compose.waitForIdle()
         compose.onNodeWithTag("depot-positions").performScrollToNode(hasText("Wertverlauf anzeigen"))
-        compose.onAllNodesWithText("DE0000000004", substring = true).assertCountEquals(1)
+        compose.onAllNodesWithText("DE0000000009", substring = true).assertCountEquals(1)
         compose.onAllNodesWithText("MUSTER", substring = true).assertCountEquals(1)
         compose.onNodeWithText("Verlauf").performClick()
         compose.waitForIdle()
