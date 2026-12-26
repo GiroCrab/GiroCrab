@@ -250,7 +250,7 @@ impl Vault {
         splits: Vec<TransactionSplitInput>,
     ) -> Result<(), CoreError> {
         let mut db = self.db()?;
-        set_transaction_splits_on(&mut db, transaction_id, &splits)
+        set_transaction_splits_on(&mut db, transaction_id, &splits, Vec::new())
     }
 
     /// Removes the split of a booking and gives it `category_id` (or none), in one step: a
@@ -776,6 +776,7 @@ pub(crate) fn set_transaction_splits_on(
     db: &mut rusqlite::Connection,
     transaction_id: i64,
     splits: &[TransactionSplitInput],
+    tags_by_position: Vec<(usize, Vec<i64>)>,
 ) -> Result<(), CoreError> {
     let amount = split_booking_amount(db, transaction_id)?;
     validate_splits(amount, splits)?;
@@ -791,6 +792,15 @@ pub(crate) fn set_transaction_splits_on(
     }
     let tx = db.transaction()?;
     store_splits(&tx, transaction_id, splits)?;
+    // Resolve the final identities after UUID inheritance and tag normalization.
+    for (position, tags) in tags_by_position {
+        let uuid: String = tx.query_row(
+            "SELECT uuid FROM transaction_splits WHERE transaction_id=?1 AND position=?2",
+            params![transaction_id, position as i64],
+            |r| r.get(0),
+        )?;
+        crate::tags::replace_entry_tags_in(&tx, transaction_id, &uuid, tags)?;
+    }
     if !splits.is_empty() {
         // the parts carry the categories now: the booking keeps no category and no loan
         // link of its own (#1662); only this booking changed, not every split booking

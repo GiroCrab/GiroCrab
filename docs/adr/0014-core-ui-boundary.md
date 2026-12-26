@@ -2,7 +2,7 @@
 
 **Status** · Proposed\
 **Date** · 2026-12-18\
-**Discussion** · [#3404](https://github.com/GiroCrab/GiroCrab/issues/3404), [#2211](https://github.com/GiroCrab/GiroCrab/issues/2211), [#2648](https://github.com/GiroCrab/GiroCrab/issues/2648)
+**Discussion** · [#3404](https://github.com/GiroCrab/GiroCrab/issues/3404), [#2211](https://github.com/GiroCrab/GiroCrab/issues/2211), [#2648](https://github.com/GiroCrab/GiroCrab/issues/2648), [#3756](https://github.com/GiroCrab/GiroCrab/issues/3756)
 
 ## Context
 
@@ -39,19 +39,26 @@ interact with it.
 | When confirmation is required and what the user stands to lose | Core |
 | Whether an edit can be undone and what undo restores | Core |
 | Which data an edit affects, including which views need fresh data for a given filter | Core |
+| Which kinds of data have to be hidden, for example in privacy mode or a bug report picture | Core |
 | Wording, translation and display formatting | Front end |
 | Layout, navigation, selection and accessibility | Front end |
+| How hidden data is covered on screen | Front end |
 | How users enter values, confirm an action or invoke undo | Front end |
 | When to load data and how to keep the interface responsive | Front end |
 | Integration with native platform features | Front end |
 
 A useful question in review is **could two apps implement this differently and
-disagree about the user's money, what an action does or why it is allowed?**
+disagree about the user's money, what an action does, why it is allowed or what
+has to stay private?**
 If so, put the rule in the core.
 
 For example, a phone may offer a numeric keypad and a desktop app may accept a
 pasted amount. The core decides what amount the input represents and whether it is
 valid for the operation. The front end decides where and when to show any error.
+
+Privacy follows the same split. A tag can name a person, so the core classifies
+tag names as personal. A view names the kind of data it shows, and the front end
+chooses how to cover it.
 
 A front end can offer a feature before the others do. Its business rules belong in
 the core from the first implementation. When the core lacks an answer, extend it

@@ -69,7 +69,9 @@ struct DirectDebitsView: View {
             creditorLoaded = true
         }
         .capturableSheet(item: $model.mandateDraft) { MandateEditorSheet(initial: $0) }
-        .capturableSheet(isPresented: $model.showCollectionSheet) { CollectionSheet() }
+        .capturableSheet(isPresented: $model.showCollectionSheet) {
+            CollectionSheet().interactiveDismissDisabled(model.transferBusy)
+        }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.commaSeparatedText, .plainText, .text, .xml]) { result in
             if case .success(let url) = result { model.importMandateFile(url) }
         }

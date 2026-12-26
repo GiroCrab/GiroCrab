@@ -123,11 +123,10 @@ final class DepotHistoryCoverageModel {
     /// The newest request: an older one (a retry, a reload that was overtaken) publishes nothing.
     private var generation = 0
 
-    /// `showsProgress: false` keeps the shown depots while the new data loads (after a backfill).
-    func reload(model: AppModel, accountIds: [Int64], showsProgress: Bool = true) async {
+    func reload(model: AppModel, accountIds: [Int64]) async {
         generation += 1
         let mine = generation
-        if showsProgress { load = .loading }
+        load = .loading
         do {
             let result = try await model.vaultOffMain { try $0.depotHistoryCoverage(accountIds: accountIds) }
             // nil: locked or swapped meanwhile

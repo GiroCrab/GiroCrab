@@ -61,6 +61,7 @@ mod standing;
 mod standing_order;
 pub(crate) use bpd::offered_tan_functions;
 pub(crate) use standing_order::limits_from_state as standing_limits_from_state;
+mod statement_shape;
 mod statements;
 pub mod syntax;
 mod transfer;
@@ -130,6 +131,12 @@ const TAN_MEDIUM_PREFIX: &str = "fints.tan_medium.";
 /// Setting with the name of the TAN device the user entered for a login; empty = none.
 pub(crate) fn tan_medium_key(connection_id: i64) -> String {
     format!("{TAN_MEDIUM_PREFIX}{connection_id}")
+}
+
+/// Setting with the customer ID (Kundenkennung) of a login whose bank issues one besides the
+/// user ID; empty = the login name is sent.
+pub(crate) fn customer_id_key(connection_id: i64) -> String {
+    format!("fints.customer_id.{connection_id}")
 }
 
 /// `state` without the name of the TAN device, `None` if it holds none.
@@ -1260,6 +1267,8 @@ impl BankConnector for FinTsConnector {
                     .as_ref()
                     .map_or_else(|| own.to_string(), |l| l.next_start(own, today));
                 let mut read_all = false;
+                // camt left bookings unreadable and an empty loan answer sent us to MT940
+                let mut camt_unreadable = false;
                 if can_camt {
                     let camt = self.statements_camt(ctx, acc, label, &start).await;
                     let partial = std::mem::take(&mut self.partial_statements);
@@ -1280,11 +1289,15 @@ impl BankConnector for FinTsConnector {
                                 }
                             }
                             done = !empty_loan;
+                            camt_unreadable = !done && unreadable;
                             ok_any = true;
                             read_all =
                                 done && !partial && !unreadable && !self.truncated_statements;
                             if done && partial {
                                 errors.push(statements::partial_warning(label));
+                            }
+                            if done && unreadable {
+                                errors.push(statements::unreadable_warning(label));
                             }
                             if std::mem::take(&mut self.truncated_statements) {
                                 // unread pages may list holds: the stored ones stay
@@ -1308,6 +1321,8 @@ impl BankConnector for FinTsConnector {
                         .await
                     {
                         Ok((t, closing)) => {
+                            let recovered = !t.is_empty();
+                            camt_unreadable &= !recovered;
                             if !t.is_empty() || txs.is_empty() {
                                 txs = t;
                                 result.mt940_accounts.push(label.clone());
@@ -1324,9 +1339,13 @@ impl BankConnector for FinTsConnector {
                             let unreadable = std::mem::take(&mut self.unreadable_statements);
                             read_all = !self.partial_statements
                                 && !unreadable
+                                && !camt_unreadable
                                 && !self.truncated_statements;
                             if std::mem::take(&mut self.partial_statements) {
                                 errors.push(statements::partial_warning(label));
+                            }
+                            if unreadable || camt_unreadable {
+                                errors.push(statements::unreadable_warning(label));
                             }
                             if std::mem::take(&mut self.truncated_statements) {
                                 errors.push(statements::truncated_warning(label));
@@ -1334,7 +1353,10 @@ impl BankConnector for FinTsConnector {
                         }
                         Err(e) => {
                             period_too_long |= tan_beyond_free_period(ctx, &e);
-                            errors.push(trf("{0}: Umsätze (HKKAZ/MT940) – {1}", &[&label, &e]))
+                            errors.push(trf("{0}: Umsätze (HKKAZ/MT940) – {1}", &[&label, &e]));
+                            if camt_unreadable {
+                                errors.push(statements::unreadable_warning(label));
+                            }
                         }
                     }
                 }

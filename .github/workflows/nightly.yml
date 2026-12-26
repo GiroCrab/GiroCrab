@@ -174,7 +174,7 @@ jobs:
         run: rustup toolchain install && rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android  # version: rust-toolchain.toml
 
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        run: GiroCrabAndroid/scripts/install-cargo-ndk.sh
 
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2

@@ -94,7 +94,21 @@ struct PriceSeries {
             .map(DateText.iso)
     }
 
-    /// The prices kept in the vault (imported or typed in), without those worked out from depot fetches.
+    /// A coin: its prices are stored under its ticker (`crypto:BTC`), and the core can load them.
+    static func isCoin(_ key: String?) -> Bool { key?.hasPrefix("crypto:") == true }
+
+    /// Where a price comes from.
+    static func title(source: String) -> String? {
+        switch source {
+        case "bank": String(localized: "Abruf")
+        case "import": String(localized: "Import")
+        case "service": String(localized: "Nachgeladen")
+        case "manual": String(localized: "Von Hand")
+        default: nil
+        }
+    }
+
+    /// The prices kept in the vault (imported, loaded or typed in), without those worked out from depot fetches.
     static func stored(_ prices: [SecurityPricePoint]) -> [SecurityPricePoint] { prices.filter { $0.source != "bank" } }
 
     /// „Importierte Kurse: 509 Tage, 02.01.2025 – 22.12.2026 (EUR)“; nil without imported prices.

@@ -21,7 +21,7 @@ Rust core (`girocrab-core`, UniFFI + serde) + native apps: `GiroCrabApp/` (macOS
 - `girocrab-core/src/merchants.rs` – merchant matching (`MerchantRules`: the bundled table with the user's changes, per vault);
   `merchants/custom.rs` – the user's merchant settings (#1373): master switch, switched-off bundled merchants, own merchants, iCloud merge
 - `girocrab-core/src/institutions.rs` – website domain of the institution behind a connection or account (for logos; docs: `docs/LOGOS_UI.md`): connector, BIC code, local Sparkasse/Volksbank → group brand
-- `girocrab-core/src/security_prices.rs` – daily prices per ISIN (schema step, precedence, merge); `security_prices/csv.rs` (import: preview/commit, CSV), `chart_json.rs` (saved chart answer), `edit.rs` (a price typed in or deleted by the user), `series.rs` (what the price chart shows: stored + bank prices, trade marks); decision: ADR 0015
+- `girocrab-core/src/security_prices.rs` – daily prices per ISIN or coin (schema step, precedence, merge); `security_prices/csv.rs` (import: preview/commit, CSV), `chart_json.rs` (saved chart answer), `edit.rs` (a price typed in or deleted by the user), `coins.rs` (key `crypto:BTC`, which positions are that coin), `load.rs` (missing prices of a coin on request), `series.rs` (what the price chart shows: stored + bank prices, trade marks); decision: ADR 0015
 - `girocrab-core/src/recipients.rs` – known recipients of the transfer form (one per IBAN, cached), hidden IBANs + merge (#978)
 - `girocrab-core/src/documents.rs` – booking documents / PDF text extraction
 - `girocrab-core/src/document_links.rs` – linked receipts (#590): references to documents kept outside the vault (schema step, `impl Vault` API, iCloud merge by uuid), listed together with the stored files of `documents.rs`; `document_links/tests.rs`
@@ -122,7 +122,7 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
   run against a demo vault: `AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))`,
   pattern in `Tests/GiroCrabUITests/SelectionLoadTests.swift`. Run them before pushing. Every demo vault of a test run is
   its own copy of one seeded file (`AppModel.openSeededDemoVault`): build a model per test, don't share one between tests.
-- Tests, die `UserDefaults.standard` nutzen, tragen `// test: serial-defaults` (läuft seriell nach der parallelen Phase, `scripts/swift-test-split.sh`). Eigene Suites immer über `testDefaultsSuite("<Label>")` (`scripts/lint-test-defaults.sh`).
+- Tests, die `UserDefaults.standard` nutzen, tragen `// test: serial-defaults` (läuft seriell nach der parallelen Phase, `scripts/swift-test-split.sh`). In der parallelen Phase teilen sich die Tests einer Klasse einen Prozess; stören sie sich dabei, bekommt die Datei `// test: own-process` (bei `--fresh-vault` nicht nötig, das erkennt das Skript). Eigene Suites immer über `testDefaultsSuite("<Label>")` (`scripts/lint-test-defaults.sh`).
 - **Fix-Proof** (CI job `fix-proof`, `tools/fix_proof.py`, `docs/fix-proof.md`): a `fix:` PR that changes Rust production
   code of the root workspace needs a Rust test that FAILS on the base without the fix and passes with it (Swift and port
   fixes are not checked yet). Before pushing: `python3 -I tools/fix_proof.py check --base upstream/main`.

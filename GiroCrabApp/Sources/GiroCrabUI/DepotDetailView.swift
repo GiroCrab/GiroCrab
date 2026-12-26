@@ -294,13 +294,13 @@ extension DepotDetailView {
             // the period changed while this load ran: its plans are of the period it started with
             if period != model.depotPeriodRange { Task { await reloadPlans() } }
             // (developer) `--demo-sheet datenlage`: the coverage sheet of this depot, once
-            if ["datenlage", "datenlage-nachgeladen"].contains(model.options.demoSheetName), !demoSheetShown {
+            if model.options.demoSheetName == "datenlage", !demoSheetShown {
                 demoSheetShown = true
                 coverageShown = true
             }
             // (developer) `--demo-sheet position-history` (and the sheets it opens): once, the first position
-            if ["position-history", "price-import", "stored-prices"].contains(model.options.demoSheetName), !demoSheetShown,
-               let request = DepotPosition.make(data.assets).lazy.compactMap({ PriceHistoryRequest(position: $0) }).first {
+            if ["position-history", "price-import", "stored-prices", "loaded-prices"].contains(model.options.demoSheetName), !demoSheetShown,
+               let request = DepotPosition.make(data.assets).lazy.compactMap({ PriceHistoryRequest(position: $0, accounts: [id]) }).first {
                 demoSheetShown = true
                 historyRequest = request
             }
@@ -479,7 +479,7 @@ extension DepotDetailView {
         heldPositions(data, wide: wide)
         let sold = data.soldPositions.map { SoldPosition(accountId: account.id, value: $0) }.filter { $0.matches(query) }
         if !sold.isEmpty, compositionFilter == nil {
-            SoldPositionsSection(positions: sold) { historyRequest = PriceHistoryRequest(position: $0.value) }
+            SoldPositionsSection(positions: sold) { historyRequest = PriceHistoryRequest(position: $0.value, account: $0.accountId) }
         }
     }
 
@@ -510,7 +510,8 @@ extension DepotDetailView {
                 let table = DepotPositionsTable(positions: shown, totalCount: positions.count, sort: $sort, wide: wide,
                                     currency: currency, onClassify: { editingClassification = $0 },
                                     copyAll: { model.copyHoldings(positions.map(\.clipboardLine).joined(separator: "\n")) })
-                    .priceHistory(available: { PriceHistoryRequest(position: $0) != nil }, open: { historyRequest = PriceHistoryRequest(position: $0) })
+                    .priceHistory(available: { PriceHistoryRequest(position: $0, accounts: []) != nil },
+                                  open: { historyRequest = PriceHistoryRequest(position: $0, accounts: [account.id]) })
                     .activities(show: { p in
                         query = p.identifier
                         activityFilter = .all

@@ -22,12 +22,20 @@ public final class AppModel {
     /// A swapped-in vault (unlock, demo ↔ own) shows its own sidebar badges: the counts are read again.
     /// Any vault swap cancels a running Advanzia workflow.
     private(set) var vault: Vault? {
+        willSet {
+            if vault !== newValue { visaPortalWriteGate.close() }
+        }
         didSet {
+            if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
             vaultRevision &+= 1
+            cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
             selectionKpiTask?.cancel()
             selectionKpiTask = nil
             selectionShares = [:]
             if vault !== oldValue { dropVaultUndoSteps() }
+            // a load of daily prices keeps its vault open: locked or swapped, it ends (a restore ends it in the core)
+            // and its flag goes with it, also when the lock screen has replaced the views
+            if vault !== oldValue { oldValue?.cancelPriceLoad(); cryptoStore.priceLoad = nil }
             // a window's booking belongs to the vault it was read from: ids repeat across vaults (#2710)
             refundPickerBookingID = nil; refundGroupIDs = nil; splitBookingID = nil; customRecurringBookingID = nil
             heldBookings = [:]; goneBookingIDs = []
@@ -55,6 +63,7 @@ public final class AppModel {
     }
     /// Counts vault swaps (unlock, lock, demo ↔ own): views that cache vault data reload when it changes.
     private(set) var vaultRevision = 0
+    @ObservationIgnored var visaPortalWriteGate = VisaPortalWriteGate()
     /// Securities depot view: inventory or activities (toolbar on macOS, header on iOS).
     var depotTab: DepotTab = .positions { didSet { if oldValue != depotTab { noteNavigation() } } }
     /// Manual loans (GitHub #36), see ManualLoansUI.swift.
@@ -246,8 +255,8 @@ public final class AppModel {
             if oldValue != sidebarSelection {
                 noteNavigation()
                 refreshSelectedAccountEligibility()
-                oldValue.flatMap { sidebarRowSelections[$0] }?.isSelected = false
-                sidebarSelection.flatMap { sidebarRowSelections[$0] }?.isSelected = true
+                for row in oldValue?.rows ?? [] { sidebarRowSelections[row]?.isSelected = false }
+                for row in sidebarSelection?.rows ?? [] { sidebarRowSelections[row]?.isSelected = true }
                 requestStreamTop()
                 dropMultiSelection()
                 // the next list belongs to this switch: `publish` keeps only what it still shows (#1808)
@@ -611,7 +620,7 @@ public final class AppModel {
             if stickyBookingID != selectedBookingID { stickyBookingID = nil }
             pruneHeldBookings()
             // a newer selection (click, arrow keys) supersedes a pending ⌘A (#1696)
-            if selectedBookingID != oldValue { isSelectingAllBookings = false; selectAllAfterReload = false; pendingEndMove = false }
+            if selectedBookingID != oldValue { isSelectingAllBookings = false; selectAllAfterReload = false; pendingEndMove = false; pendingDayJump = nil }
             if let id = lingeringBookingID, id != selectedBookingID {
                 lingeringBookingID = nil
                 bookings.removeAll { $0.id == id }
@@ -661,6 +670,7 @@ public final class AppModel {
             refreshSelectionShares()
             if isSelectingAllBookings { isSelectingAllBookings = false }
             if selectAllAfterReload { selectAllAfterReload = false }
+            pendingDayJump = nil
         }
     }
 
@@ -827,14 +837,15 @@ public final class AppModel {
     var creditorID = ""
     var suggestedCreditorID = ""
     var collectionLines: [CollectionLine] = []
-    var showCollectionSheet = false
+    var showCollectionSheet = false { didSet { if showCollectionSheet != oldValue { cancelOrderStart() } } }
     /// Returned collections (Rücklastschriften) not yet marked as seen, and the bookings of the selected mandate (#143).
     var openMandateReturns: [MandateBooking] = []
     var mandateBookings: [MandateBooking] = []
     /// Direct debit submission via FinTS (#143): the running job and whether the active session is one.
     var debitRun: DebitRun?
     var activeTransferIsDebit = false
-    var collectionFiles: [DebitFile] = []
+    /// Replacing the built files ends a submit click that still waits (`cancelOrderStart`): they are what it approved.
+    var collectionFiles: [DebitFile] = [] { didSet { cancelOrderStart() } }
     var mandateExport = CSVFileDocument(data: Data())
     var showMandateExport = false
     /// Sidebar categories whose sub-categories are shown, kept across launches (#633).
@@ -1074,13 +1085,22 @@ public final class AppModel {
     /// starts: the TAN card never follows later edits of `transferDraft`. Nil for batch, standing order, debit.
     var activeTransferComparison: TanComparison?
     // A transfer link waits while a form is open, also on its result step (`pendingPaymentLink`).
-    var showTransferSheet = false { didSet { if !showTransferSheet { resumePaymentLink() } } }
+    // Only a change of an order sheet's flag ends a waiting click: a late answer of an earlier order sets an
+    // open sheet's flag again. A new form in an open sheet therefore ends the click itself.
+    var showTransferSheet = false {
+        didSet { if showTransferSheet != oldValue { cancelOrderStart() }; if !showTransferSheet { resumePaymentLink() } }
+    }
     /// Batch transfer (#240): sheet, the rows being edited, and whether the running session is one.
-    var showBatchSheet = false { didSet { if !showBatchSheet { resumePaymentLink() } } }
+    var showBatchSheet = false {
+        didSet { if showBatchSheet != oldValue { cancelOrderStart() }; if !showBatchSheet { resumePaymentLink() } }
+    }
     var batchDraft = BatchDraft()
     var activeTransferIsBatch = false
+    @ObservationIgnored var activeBatchRows = Set<BatchRow.ID>()
     /// Standing orders (#496): sheet, the order being edited, the bank's orders, and whether the running session is one.
-    var showStandingSheet = false { didSet { if !showStandingSheet { resumePaymentLink() } } }
+    var showStandingSheet = false {
+        didSet { if showStandingSheet != oldValue { cancelOrderStart() }; if !showStandingSheet { resumePaymentLink() } }
+    }
     var standingDraft = StandingDraft()
     /// Changes whenever the sheet opens or closes: a result that arrives later (invoice import) checks it.
     var standingDraftToken = UUID()
@@ -1156,6 +1176,7 @@ public final class AppModel {
     /// Bumped by every toggle of `netRefundsInStats`: only the newest write publishes its result.
     var netRefundsWriteGeneration = 0
     var transferBusy = false
+    @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     var syncQueue: [BankConnection] = []
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.
@@ -1225,6 +1246,9 @@ public final class AppModel {
     /// final move, also one that comes back to the same row (#2372), and so does ⌘A, which takes
     /// over its load (#2461).
     @ObservationIgnored var pendingEndMove = false
+    /// Day a click in the balance chart waits for while its bookings load (`goToDay`), and the filter of
+    /// the list wanted then: it survives a reload of that list, not another one, a selection or scrolling.
+    @ObservationIgnored var pendingDayJump: (day: String, list: BookingFilter)?
     /// The filter the list on screen was loaded with: further pages continue that list,
     /// even when `listFilter` already describes the next one (#1696).
     @ObservationIgnored var shownListFilter: BookingFilter?
@@ -1989,6 +2013,7 @@ public final class AppModel {
                     await self.performSyncOrAutoAdopt(vault: v)
                 }
             } catch {
+                AppLog.recordUnlockFailure(error)
                 // Cancelled or failed: the action that asked for the own vault never runs in the demo.
                 self.pendingOwnVaultAction = nil
                 if self.ownVault == nil && !Self.vaultMayHoldRealData {
@@ -2397,6 +2422,7 @@ public final class AppModel {
         demoIsEmptyVaultFallback = false
         if vault !== v {
             cancelPsd2Enrollment()
+            pendingDayJump = nil // the other vault's list can have the same filter
             // pairs of the previous vault (demo ↔ own) must not stay on screen
             closeDuplicates()
             // their bookings are the previous vault's: a confirmation must not write them here
@@ -2502,6 +2528,9 @@ public final class AppModel {
 
     /// Cancels every task, drops the vault and clears what it loaded (shared by `lock()` and the app reset).
     func releaseVaultState() {
+        // Complete any already started Visa write before dropping the vault,
+        // and reject writes queued by the sheet after this transition.
+        visaPortalWriteGate.close()
         #if os(macOS)
         // Before the main view and its toolbar go away (see `ToolbarSearch.endEditing`).
         ToolbarSearch.endEditing()
@@ -2522,8 +2551,9 @@ public final class AppModel {
         dashboardTask?.cancel()
         endSelectionLoad()
         dropPendingPage()
-        // a ⌘A waiting at lock time must not run on the first list after unlocking (#1696)
+        // a ⌘A or a jump waiting at lock time must not run on the first list after unlocking (#1696)
         selectAllAfterReload = false
+        pendingDayJump = nil
         shownListFilter = nil
         merchantStatsTask?.cancel()
         merchantStatsCache = [:]

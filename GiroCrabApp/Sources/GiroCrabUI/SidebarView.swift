@@ -938,7 +938,7 @@ private struct SidebarBadge: ViewModifier {
 #if os(macOS)
 /// Keep List's selection, keyboard navigation and accessibility. Only suppress the
 /// system highlight that AppKit paints above the row background, in this table alone.
-private struct SidebarHighlightOverride: NSViewRepresentable {
+struct SidebarHighlightOverride: NSViewRepresentable {
     final class Probe: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -1055,7 +1055,13 @@ private struct SidebarSelectionList<Content: View>: View {
 
     var body: some View {
         #if os(macOS)
-        let list = List(selection: Binding(get: { model.sidebarSelection }, set: { model.selectFromSidebar($0) })) {
+        // a set, so ⌘ and ⇧ click pick several accounts (#3884)
+        let list = List(selection: Binding(
+            get: { Set(model.sidebarSelection?.rows ?? []) },
+            set: { rows in
+                guard let item = SidebarItem.combining(rows, previous: model.sidebarSelection) else { return }
+                model.selectFromSidebar(item)
+            })) {
             // The first row starts at the height of the middle column's heading (#1544), e.g. „Belege & Postbox“:
             // just below the toolbar, which also keeps the traffic lights / sidebar toggle clear.
             // The list's own top margin does that; an extra row (the earlier 28 pt one) could not be

@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 
+use crate::app_log::{AppLog, AppLogSeverity};
 use crate::error::CoreError;
 use crate::vault::{SCHEMA_VERSION, Vault};
 
@@ -29,6 +30,19 @@ fn bookings(v: &Vault) -> i64 {
         .unwrap()
         .query_row("SELECT count(*) FROM transactions", [], |r| r.get(0))
         .unwrap()
+}
+
+/// `hex::encode` returns a plain `String`: of the vault key it would stay readable in
+/// freed memory. Code that writes the key into SQL uses `secret::raw_key_sql`.
+#[test]
+fn the_vault_key_is_never_hex_encoded_into_a_plain_string() {
+    for (file, source) in [
+        ("vault.rs", include_str!("../../vault.rs")),
+        ("merge.rs", include_str!("../merge.rs")),
+        ("backup.rs", include_str!("../backup.rs")),
+    ] {
+        assert!(!source.contains("hex::encode"), "{file}");
+    }
 }
 
 #[test]
@@ -210,6 +224,34 @@ fn pre_fints_reg_backup_is_made_once_and_never_overwritten() {
     drop(v);
     let copy = Vault::open(bak, key).unwrap();
     assert_eq!(bookings(&copy), before, "backup was not overwritten");
+}
+
+/// The vault opens anyway, so the log is the only trace of the missing copy.
+#[test]
+fn a_failed_safety_copy_is_in_the_app_log_beside_the_vault() {
+    let dir = crate::test_support::TempDir::new("prefints-log");
+    let elsewhere = crate::test_support::TempDir::new("prefints-other");
+    let log = AppLog::open(path(dir.path()));
+    let other = AppLog::open(path(elsewhere.path()));
+    let p = dir.join("v.db");
+    let v = Vault::open(path(&p), vec![5u8; 32]).unwrap();
+    v.seed_demo_data().unwrap();
+    forget_marker(&v);
+    drop(v);
+    // a directory in the way of the temporary file
+    let tmp = format!("{}.tmp", Vault::pre_fints_reg_backup_path(&path(&p)));
+    std::fs::create_dir(&tmp).unwrap();
+
+    let v = Vault::open(path(&p), vec![5u8; 32]).unwrap();
+    assert!(bookings(&v) > 0);
+    let entries = log.entries();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].severity, AppLogSeverity::Warning);
+    assert_eq!(
+        entries[0].message,
+        "Sicherheitskopie des Tresors nicht angelegt (Datenbankfehler)"
+    );
+    assert!(other.entries().is_empty());
 }
 
 #[test]

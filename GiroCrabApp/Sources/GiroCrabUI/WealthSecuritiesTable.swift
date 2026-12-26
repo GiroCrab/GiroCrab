@@ -35,6 +35,16 @@ struct WealthSecuritiesTable: View {
         return depots.filter { d in (assets[d.id] ?? []).contains { DepotComposition.key($0.holding) == key } }
     }
 
+    /// The holdings behind the row of `p`, each under the key of its own name.
+    static func members(_ p: DepotPosition, depots: [Account], assets: [Int64: [ClassifiedAsset]]) -> [PriceHistoryRequest.Member] {
+        let key = DepotComposition.key(p.holding)
+        return depots.flatMap { d in
+            (assets[d.id] ?? []).filter { DepotComposition.key($0.holding) == key }.map { asset in
+                .init(account: d.id, position: holdingPositionKey(isin: asset.holding.isin, name: asset.holding.name))
+            }
+        }
+    }
+
     private var sold: [SoldPosition] {
         depots.flatMap { d in
             (histories[d.id] ?? []).filter(\.isSoldSecurity).map { SoldPosition(accountId: d.id, depot: d.name, value: $0) }
@@ -56,7 +66,7 @@ struct WealthSecuritiesTable: View {
                     table(shown)
                 }
                 if !sold.isEmpty {
-                    SoldPositionsSection(positions: sold) { historyRequest = PriceHistoryRequest(position: $0.value) }
+                    SoldPositionsSection(positions: sold) { historyRequest = PriceHistoryRequest(position: $0.value, account: $0.accountId) }
                 }
             }
         }
@@ -109,7 +119,12 @@ struct WealthSecuritiesTable: View {
             let names = Self.holding(p, depots: depots, assets: assets).map(\.name)
             return names.isEmpty ? nil : names.joined(separator: ", ")
         }
-        .priceHistory(available: { PriceHistoryRequest(position: $0) != nil }, open: { historyRequest = PriceHistoryRequest(position: $0) })
+        .priceHistory(available: { PriceHistoryRequest(position: $0, accounts: []) != nil }, open: { p in
+            // on a past day the position may be sold by now: any depot may have held it
+            let holding = Self.holding(p, depots: depots, assets: assets)
+            historyRequest = PriceHistoryRequest(position: p, accounts: (holding.isEmpty ? depots : holding).map(\.id))
+            historyRequest?.members = Self.members(p, depots: holding, assets: assets)
+        })
     }
 
     private func reload() async {

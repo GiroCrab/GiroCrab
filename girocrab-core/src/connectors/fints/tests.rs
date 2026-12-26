@@ -71,7 +71,7 @@ async fn bank_without_fints_says_so_unless_an_address_is_set() {
     ));
 }
 
-fn test_ctx() -> ConnectContext {
+pub(super) fn test_ctx() -> ConnectContext {
     ConnectContext {
         connection_id: 1,
         login_name: "user:1".into(),
@@ -3467,6 +3467,64 @@ async fn a_partial_reply_is_reported_for_its_own_account_only() {
     assert!(mt940[0].starts_with(IBAN_A) && !mt940[0].contains("3997"));
 }
 
+#[tokio::test]
+async fn unreadable_bookings_are_reported_and_the_readable_ones_kept() {
+    // #3707: such a fetch ended with "ok" and no word about the missing bookings
+    let camt = reply_with_binary(
+        "HICAZ:3:1:3+K+F+",
+        "<Document><Ntry><Amt Ccy=\"EUR\">?</Amt><CdtDbtInd>CRDT</CdtDbtInd></Ntry>\
+         <Ntry><Amt Ccy=\"EUR\">5.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><BookgDt><Dt>2026-11-07</Dt></BookgDt></Ntry></Document>",
+    );
+    let mt940 = reply_with_binary(
+        "HIKAZ:3:7:3+",
+        ":20:X\r\n:25:52090000/1\r\n:61:2611071107DR12.50NDDTNONREF\r\n:86:105?00LASTSCHRIFT\r\n\
+         :61:2611071107DR5,00NDDTNONREF\r\n:86:105?00LASTSCHRIFT\r\n-\r\n",
+    );
+    for (tx, version, reply) in [("HKCAZ", 1, camt), ("HKKAZ", 7, mt940)] {
+        let (url, _) = mock_bank(vec![reply, ACCEPT]);
+        let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {tx: [version]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+        let mut c = two_step_connector(&url, state);
+        c.upd = vec![
+            upd_acc("0532013000", "", IBAN_A, "Girokonto", &[tx]),
+            upd_acc("0000202051", "", IBAN_B, "Sparkonto", &[tx]),
+        ];
+        let r = c.fetch(&from_days_ago(30)).await.unwrap();
+        assert_eq!(r.transactions.len(), 1, "{tx}");
+        assert_eq!(r.transactions[0].amount_cents, -500, "{tx}");
+        // for the account concerned only
+        assert_eq!(r.warnings.len(), 1, "{tx}: {:?}", r.warnings);
+        assert!(
+            r.warnings[0].starts_with(IBAN_A) && r.warnings[0].contains("nicht lesbar"),
+            "{tx}: {:?}",
+            r.warnings
+        );
+    }
+}
+
+#[tokio::test]
+async fn unreadable_camt_of_an_empty_loan_is_still_reported_when_mt940_has_nothing() {
+    // an empty loan answer sends us to MT940: the camt warning must not get lost on the way
+    let camt = reply_with_binary(
+        "HICAZ:3:1:3+K+F+",
+        "<Document><Ntry><Amt Ccy=\"EUR\">?</Amt><CdtDbtInd>CRDT</CdtDbtInd></Ntry></Document>",
+    );
+    let mt940 = reply_with_binary("HIKAZ:3:7:3+", ":20:X\r\n:25:52090000/1\r\n-\r\n");
+    let (url, _) = mock_bank(vec![camt, mt940, ACCEPT]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1], "HKKAZ": [7]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+    let mut c = two_step_connector(&url, state);
+    let mut loan = upd_acc("0532013000", "01", IBAN_A, "Darlehen", &["HKCAZ", "HKKAZ"]);
+    loan.kind_code = 40;
+    c.upd = vec![loan];
+    let r = c.fetch(&from_days_ago(30)).await.unwrap();
+    assert!(r.transactions.is_empty());
+    assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+    assert!(
+        r.warnings[0].starts_with(IBAN_A) && r.warnings[0].contains("nicht lesbar"),
+        "{:?}",
+        r.warnings
+    );
+}
+
 #[test]
 fn the_period_hint_survives_the_log_scrubber_in_every_language() {
     // "TAN:" would be taken for a TAN value and blanked in the log row
@@ -5818,4 +5876,15 @@ async fn other_refusals_are_not_sent_again() {
         );
         assert_eq!(seen.lock().unwrap().len(), 2, "{reply}");
     }
+}
+
+#[test]
+fn hkidn_sends_the_entered_customer_id_instead_of_the_login_name() {
+    let client = FinTsConnector::new("33020000");
+    let mut ctx = test_ctx();
+    let key = customer_id_key(ctx.connection_id);
+    ctx.settings
+        .insert(key, SecretString::new(" KUNDE42 ".to_string()));
+    let sent = String::from_utf8(client.hkidn(&ctx, 3)).unwrap();
+    assert!(sent.contains("+KUNDE42+"), "{sent}");
 }
