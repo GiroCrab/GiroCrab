@@ -67,13 +67,16 @@ jobs:
           BEFORE: ${{ github.event.before }}
           MERGE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
-          files=""; all=true
+          files=""; all=true; base=""
           if [ "$EVENT" = "pull_request" ]; then
             files=$(git diff --name-only "origin/$BASE_REF...HEAD") && all=false
+            base=$(git merge-base "origin/$BASE_REF" HEAD || true)
           elif [ "$EVENT" = "merge_group" ] && [ -n "$MERGE_BASE" ]; then
+            base=$MERGE_BASE
             files=$(git diff --name-only "$MERGE_BASE" HEAD 2>/dev/null) && all=false
           elif [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && ! echo "$BEFORE" | grep -qE '^0+$'; then
             # A force-push can leave the old head unavailable: then run everything.
+            base=$BEFORE
             files=$(git diff --name-only "$BEFORE" HEAD 2>/dev/null) && all=false
           fi
           # touched <ERE>: some changed file matches (here-string, not a pipe: with
@@ -85,7 +88,29 @@ jobs:
             c=$(grep -E '^girocrab-core/' <<<"$files" | grep -vE '\.md$' || true)
             [ -n "$c" ]
           }
+          # ci_part <commit> <job>: ci.yml without the other jobs. What all jobs share stays in:
+          # everything above `jobs:` and the job `changes`, which decides what runs.
+          ci_part() {
+            git show "$1:.github/workflows/ci.yml" | awk -v job="$2" '
+              /^jobs:/ { jobs = 1 }
+              jobs && /^  [A-Za-z0-9_-]+:/ { name = $1; sub(/:.*/, "", name); skip = name != job && name != "changes" }
+              !skip'
+          }
+          # ci_touched <job>: ci.yml changed in a part that concerns this job. Also true if that
+          # cannot be told.
+          ci_touched() {
+            local old new
+            touched "$ci" || return 1
+            [ -n "$base" ] || return 0 # `git show :file` would read the index
+            old=$(ci_part "$base" "$1") && new=$(ci_part HEAD "$1") || return 0
+            [ "$old" != "$new" ]
+          }
           flag() { # flag <name> <condition>
+            local files=$files
+            # macOS runners are scarce: a change to another job in ci.yml does not start `swift`
+            case "$1" in
+              swift|macos_local_api) ci_touched swift || files=$(grep -vE "$ci" <<<"$files" || true) ;;
+            esac
             if [ "$all" = true ] || eval "$2"; then echo "$1=true"; else echo "$1=false"; fi
           }
           ci='^\.github/workflows/ci\.yml$'
