@@ -22,6 +22,13 @@ final class PendingRowTests: XCTestCase {
         }
         func hex(_ value: Int) -> String { String(format: "#%06X", value) }
         func count(where matches: (Int) -> Bool) -> Int { counts.filter { matches($0.key) }.values.reduce(0, +) }
+        /// Pixels with a clear colour, amber ones left out.
+        var coloured: Int {
+            count { value in
+                let (r, g, b) = (value >> 16 & 255, value >> 8 & 255, value & 255)
+                return max(r, g, b) - min(r, g, b) > 60 && !(r > g && g > b)
+            }
+        }
         func count(near shade: ThemeShade, _ scheme: ColorScheme) -> Int {
             let target = Int((scheme == .dark ? shade.dark : shade.light).dropFirst(), radix: 16)!
             return count { value in [16, 8, 0].allSatisfy { abs((value >> $0 & 255) - (target >> $0 & 255)) <= 3 } }
@@ -50,6 +57,7 @@ final class PendingRowTests: XCTestCase {
         booking.categoryName = "Kategorie"
         booking.categoryColorHex = "#C026D3"
         booking.amountCents = 12_345
+        booking.documentCount = 1
         booking.tags = [BookingTag(id: 1, name: "Haushalt", colorHex: "#C2410C")]
         model.selectedBookingID = nil
         return booking
@@ -122,6 +130,10 @@ final class PendingRowTests: XCTestCase {
     /// which keeps its full strength. Booked and selected rows are the controls.
     func testPendingRowHasNoStripesAndNoColourButTheWord() throws {
         let pending = try pendingBooking()
+        var refund = pending
+        (refund.bookingText, refund.purpose) = ("Amazon-Erstattung", "USB-Kabel – Bestellung 302-1234567-8901234")
+        var tag = pending.tags[0]
+        tag.colorHex = "#7C3AED"
         var booked = pending
         booked.isPending = false
         for density in BookingDensity.allCases {
@@ -132,19 +144,17 @@ final class PendingRowTests: XCTestCase {
                             try draw(BookingRow(booking: booking, striped: striped).environment(\.bookingDensity, density)
                                 .environment(\.compactBookingWidth, 900).frame(width: 900), scheme, surface)
                         }
-                        /// Pixels with a clear colour, `amber` ones left out.
-                        func coloured(_ pixels: Pixels) -> Int {
-                            pixels.count { value in
-                                let (r, g, b) = (value >> 16 & 255, value >> 8 & 255, value & 255)
-                                return max(r, g, b) - min(r, g, b) > 60 && !(r > g && g > b)
-                            }
-                        }
                         let context = "\(density) \(scheme) \(surface) striped \(striped)"
                         let drawn = try row(pending)
                         XCTAssertEqual(Set(drawn.all[(2 * drawn.width)..<(3 * drawn.width)]).count, 1, "one colour behind the row, \(context)")
-                        XCTAssertEqual(coloured(drawn), 0, context)
+                        XCTAssertEqual(drawn.coloured, 0, context)
                         XCTAssertGreaterThan(drawn.count(near: Theme.warningSpec, scheme), 30, "Vorgemerkt at full strength, \(context)")
-                        XCTAssertGreaterThan(coloured(try row(booked)), 100, "control: booked, \(context)")
+                        XCTAssertGreaterThan(try row(booked).coloured, 100, "control: booked, \(context)")
+                        if !striped, surface == .neutral {
+                            XCTAssertEqual(try row(refund).coloured, 0, "order account, \(context)")
+                            let dot = BookingTagMarkers(tags: [tag]).padding().modifier(PendingRow(booking: pending, ground: .clear))
+                            XCTAssertEqual(try draw(dot, scheme).coloured, 0, "tag markers of the iPhone, \(context)")
+                        }
                         model.selectedBookingID = pending.id
                         let name = try XCTUnwrap(ListSelectionPalette.resolve(AppColorLook(surface: surface, emphasis: .subdued), scheme: scheme,
                                                                               contrast: .standard).primary.hexRGB)
@@ -154,6 +164,26 @@ final class PendingRowTests: XCTestCase {
                     }
                 }
             }
+        }
+    }
+
+    /// Bitmap logos, sharp and small ones.
+    func testLogoOfAPendingRowIsGrey() throws {
+        let pending = try pendingBooking()
+        var booked = pending
+        booked.isPending = false
+        var merchant = pending.merchant
+        (merchant.isPerson, merchant.svgPath, merchant.domain, merchant.domainCandidates, merchant.domainSource)
+            = (false, "", "logo.example", [], "dictionary")
+        model.logoProvider = "duckduckgo" // in memory only; the logo comes from the cache
+        for pixels in [128, 32] {
+            let logo = Image(size: CGSize(width: 32, height: 32)) { $0.fill(Path(CGRect(x: 0, y: 0, width: 32, height: 32)), with: .color(.purple)) }
+            model.logoCache["logo.example"] = (logo, pixels)
+            func coloured(_ booking: Booking) throws -> Int {
+                try draw(MerchantSignet(merchant: merchant).modifier(PendingRow(booking: booking, ground: .white)), .light).coloured
+            }
+            XCTAssertEqual(try coloured(pending), 0, "\(pixels) px")
+            XCTAssertGreaterThan(try coloured(booked), 100, "control: booked, \(pixels) px")
         }
     }
 
@@ -170,6 +200,46 @@ final class PendingRowTests: XCTestCase {
         let hidden = try row("HOHO", hidden: true)
         XCTAssertEqual(hidden.all, try row("OHOH", hidden: true).all)
         XCTAssertGreaterThan(hidden.count(near: Theme.warningSpec, .light), 30, "Vorgemerkt stays")
+    }
+
+    private func inWindow(_ view: some View, _ check: (NSView) throws -> Void) rethrows {
+        let host = NSHostingView(rootView: view.environment(model))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        try check(host)
+    }
+
+    func testVeilLetsClicksThrough() throws {
+        let field = TextField("", text: .constant("Name")).frame(width: 200, height: 40)
+        inWindow(field.modifier(PendingRow(booking: try pendingBooking(), ground: .white))) { host in
+            let hit = host.hitTest(NSPoint(x: 100, y: 20))
+            XCTAssertTrue(hit is NSTextField, "\(String(describing: hit))")
+        }
+    }
+
+    func testVorgemerktIsReadOnce() throws {
+        // What assistive programs set in the running app; without it SwiftUI builds no tree. Not stored anywhere.
+        func assistive(_ on: NSNumber) {
+            NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: on, with: "AXEnhancedUserInterface")
+        }
+        assistive(true)
+        defer { assistive(false) }
+        func words(_ element: NSObject) -> [String] {
+            ["accessibilityLabel", "accessibilityValue"].compactMap { element.value(forKey: $0) as? String }
+                + (element.value(forKey: "accessibilityChildren") as? [NSObject] ?? []).flatMap(words)
+        }
+        for density in BookingDensity.allCases {
+            let row = BookingRow(booking: try pendingBooking()).environment(\.bookingDensity, density)
+                .environment(\.compactBookingWidth, 900).frame(width: 900)
+            inWindow(row) { host in
+                let read = words(host)
+                XCTAssertEqual(read.filter { $0 == "Vorgemerkt" }.count, 1, "\(density): \(read)")
+            }
+        }
     }
 
     func testPendingWordStaysWholeAndOnlyTheClockYields() {
