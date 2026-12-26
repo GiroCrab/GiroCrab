@@ -1541,18 +1541,26 @@ impl Vault {
         aggregate: bool,
         skip_uncovered: bool,
     ) -> Result<Vec<DepotValuePoint>, CoreError> {
-        let single = account_ids.len() == 1;
-        let ids: Vec<i64> = accounts
+        // Only depots take part in a depot history: a non-depot account in the
+        // same group (e.g. a cash account) must not make a lone USD depot look
+        // like a multi-currency selection (#3996).
+        let has_scope = !account_ids.is_empty();
+        let selected: std::collections::HashSet<i64> = account_ids.into_iter().collect();
+        let depots: Vec<_> = accounts
             .iter()
             .filter(|a| {
                 a.kind == AccountKind::Brokerage
-                    && (single || a.currency == currency)
-                    && if account_ids.is_empty() {
-                        a.in_history
+                    && if has_scope {
+                        selected.contains(&a.id)
                     } else {
-                        account_ids.contains(&a.id)
+                        a.in_history
                     }
             })
+            .collect();
+        let single = depots.len() == 1;
+        let ids: Vec<i64> = depots
+            .iter()
+            .filter(|a| single || a.currency == currency)
             .map(|a| a.id)
             .collect();
         let today = crate::dates::today();
