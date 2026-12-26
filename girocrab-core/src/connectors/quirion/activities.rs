@@ -54,7 +54,8 @@ struct Booking {
 fn parse(purpose: &str, party: &str, kind: &str, cents: i64) -> Option<(Entry, bool)> {
     static TRADE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^(\d[\d.]*(?:,\d+)?) ?(\D.*)$").unwrap());
-    static SECURITY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)o\. ?N\.?$|oN$").unwrap());
+    static SECURITY: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)o\. ?N\.?$|\boN$").unwrap());
     let text = purpose.split_whitespace().collect::<Vec<_>>().join(" ");
     let (text, storno) = match text.strip_prefix("Storno ") {
         Some(rest) => (rest, true),
@@ -181,7 +182,8 @@ fn derive_portfolio(conn: &Connection, cash: i64, depot: i64) -> CoreResult<()> 
             }
             continue;
         }
-        // the user changed the text of a booking that already has its row
+        // the user changed the text of a booking that already has its row:
+        // keep that row, no replacement is written
         if row.is_none() && linked.contains(&b.id) {
             continue;
         }
@@ -234,10 +236,17 @@ fn derive_portfolio(conn: &Connection, cash: i64, depot: i64) -> CoreResult<()> 
         written.insert(external_id);
         counted.insert(b.id);
     }
-    // the booking of a row was deleted, or counts as another one of its day since one was
+    // the booking of a row was deleted, now counted under another row of its day,
+    // or is no longer depot activity (a rule now rejects a purpose the old version
+    // derived a row from); a manual text edit stays even if the new text fails
+    // parsing, since the user cannot recover the activity from the bank
+    let activity_ids: HashSet<i64> = bookings.iter().map(|b| b.id).collect();
     let gone = |r: &&Row| {
         !written.contains(&r.external_id)
-            && (r.booking_deleted || r.booking.is_some_and(|b| counted.contains(&b)))
+            && (r.booking_deleted
+                || r.booking.is_some_and(|b| {
+                    counted.contains(&b) || (r.booking_text_ms == 0 && !activity_ids.contains(&b))
+                }))
     };
     for r in stored.iter().filter(gone) {
         withdraw(conn, depot, &r.external_id)?;
@@ -459,6 +468,7 @@ struct Row {
     name: String,
     booking: Option<i64>,
     booking_deleted: bool,
+    booking_text_ms: i64,
 }
 
 impl Row {
@@ -470,7 +480,8 @@ impl Row {
 
 fn stored_rows(conn: &Connection, depot: i64) -> CoreResult<Vec<Row>> {
     let mut q = conn.prepare(
-        "SELECT s.external_id, s.isin, s.name, t.id, IFNULL(t.deleted_ms IS NOT NULL, 0)
+        "SELECT s.external_id, s.isin, s.name, t.id, IFNULL(t.deleted_ms IS NOT NULL, 0),
+                COALESCE(t.text_ms, 0)
            FROM security_transactions s LEFT JOIN transactions t ON t.id = s.cash_transaction_id
           WHERE s.account_id = ?1 AND s.deleted_ms IS NULL AND s.external_id LIKE ?2",
     )?;
@@ -482,6 +493,7 @@ fn stored_rows(conn: &Connection, depot: i64) -> CoreResult<Vec<Row>> {
             name: r.get(2)?,
             booking,
             booking_deleted: booking.is_some() && r.get(4)?,
+            booking_text_ms: r.get(5)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)

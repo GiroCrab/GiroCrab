@@ -100,6 +100,195 @@ impl Bank {
 }
 
 #[test]
+fn a_purpose_ending_in_on_only_matches_at_a_word_boundary() {
+    assert_eq!(parse("1,5 Amazon", "", "Umsatz", -1_500), None);
+    assert_eq!(parse("1,5 MusteroN", "", "Umsatz", -1_500), None);
+    assert!(parse(&format!("1,5 {OLD}"), "", "Umsatz", -1_500).is_some());
+    assert!(parse("1,5 Muster oN", "", "Umsatz", -1_500).is_some());
+    let b = bank();
+    b.store(
+        vec![
+            tx("2026-01-05", -1_500, "1,5 Amazon"),
+            tx("2026-01-06", -2_000, &format!("2 {WORLD}")),
+        ],
+        &[("IE00B0000001", "Muster World", 2.0)],
+    );
+    let rows = b.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].direction, rows[0].value_cents), (D::Buy, 2_000));
+}
+
+/// The old word-boundary rule stored a trade from "1,5 Amazon" (it ends in
+/// "oN"). Reconciliation must withdraw that obsolete depot row without
+/// deleting the cash booking it came from.
+#[test]
+fn a_purpose_rejected_by_the_new_rule_withdraws_its_obsolete_activity() {
+    use rusqlite::params;
+    let b = bank();
+    b.store(
+        vec![
+            tx("2026-01-05", -1_500, "1,5 Amazon"),
+            tx("2026-01-06", -2_000, &format!("2 {WORLD}")),
+        ],
+        &[("IE00B0000001", "Muster World", 2.0)],
+    );
+    let (cash, _depot) = {
+        let db = b.v.db().unwrap();
+        let cash: i64 = db
+            .query_row(
+                "SELECT id FROM transactions WHERE amount_cents = -1500",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let depot: i64 = db
+            .query_row(
+                "SELECT id FROM accounts WHERE external_ref = 'depot:1:10'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        // the derived row an older version wrote for that booking
+        db.execute(
+            "INSERT INTO security_transactions(account_id, external_id, booking_date, isin, name,
+                    direction, quantity, price_cents, currency, value_cents, booking_text,
+                    cash_transaction_id)
+             VALUES (?1, 'umsatz:2026-01-05:buy:1.5:-1500:1:Amazon', '2026-01-05', '', 'Amazon',
+                    'buy', 1.5, 1000, 'EUR', 1500, 'Kauf', ?2)",
+            params![depot, cash],
+        )
+        .unwrap();
+        (cash, depot)
+    };
+    assert_eq!(b.rows().len(), 2);
+
+    derive(&b.v.db().unwrap(), b.conn).unwrap();
+    let rows = b.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].value_cents, 2_000);
+    let cash_left: i64 =
+        b.v.db()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM transactions WHERE id = ?1 AND deleted_ms IS NULL",
+                [cash],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(cash_left, 1, "the cash booking stays");
+    derive(&b.v.db().unwrap(), b.conn).unwrap();
+    assert_eq!(b.rows().len(), 1, "withdrawing is idempotent");
+}
+
+/// A manual rename of the booking text changes the id the rule would derive,
+/// but the activity already linked to that booking must stay live.
+#[test]
+fn editing_a_booking_name_keeps_its_linked_activity() {
+    let b = bank();
+    b.store(
+        vec![tx("2026-01-05", -1_500, &format!("1,5 {WORLD}"))],
+        &[("IE00B0000001", "Muster World", 1.5)],
+    );
+    let rows = b.rows();
+    assert_eq!(rows.len(), 1);
+    let cash = rows[0].cash_transaction_id.unwrap();
+    b.v.update_transaction_text(cash, String::new(), "1,5 Neuer Name oN".into())
+        .unwrap();
+    derive(&b.v.db().unwrap(), b.conn).unwrap();
+    assert_eq!(
+        b.rows(),
+        rows,
+        "the linked activity stays, no second one is written"
+    );
+    derive(&b.v.db().unwrap(), b.conn).unwrap();
+    assert_eq!(b.rows(), rows, "keeping is idempotent");
+}
+
+/// A manual edit that makes a trade purpose unparseable preserves its depot
+/// activity (the user cannot get it back from the bank), while an unedited
+/// purpose rejected by the stricter rule still loses its obsolete row.
+#[test]
+fn a_manual_text_edit_keeps_its_activity_while_an_unedited_rejection_withdraws_it() {
+    use rusqlite::params;
+    let b = bank();
+    b.store(
+        vec![
+            tx("2026-01-05", -1_500, "1,5 Amazon"),
+            tx("2026-01-06", -2_000, &format!("2 {WORLD}")),
+        ],
+        &[("IE00B0000001", "Muster World", 2.0)],
+    );
+    let (cash_amazon, cash_world, _depot, world_id) = {
+        let db = b.v.db().unwrap();
+        let cash_amazon: i64 = db
+            .query_row(
+                "SELECT id FROM transactions WHERE amount_cents = -1500",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let cash_world: i64 = db
+            .query_row(
+                "SELECT id FROM transactions WHERE amount_cents = -2000",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let (depot, world_id): (i64, String) = db
+            .query_row(
+                "SELECT s.account_id, s.external_id FROM security_transactions s
+                   JOIN transactions t ON t.id = s.cash_transaction_id
+                  WHERE t.id = ?1",
+                [cash_world],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        // the derived row an older version wrote for the rejected purpose
+        db.execute(
+            "INSERT INTO security_transactions(account_id, external_id, booking_date, isin, name,
+                    direction, quantity, price_cents, currency, value_cents, booking_text,
+                    cash_transaction_id)
+             VALUES (?1, 'umsatz:2026-01-05:buy:1.5:-1500:1:Amazon', '2026-01-05', '', 'Amazon',
+                    'buy', 1.5, 1000, 'EUR', 1500, 'Kauf', ?2)",
+            params![depot, cash_amazon],
+        )
+        .unwrap();
+        (cash_amazon, cash_world, depot, world_id)
+    };
+    assert_eq!(b.rows().len(), 2);
+
+    b.v.update_transaction_text(cash_world, String::new(), "Mein Fondskauf".into())
+        .unwrap();
+    derive(&b.v.db().unwrap(), b.conn).unwrap();
+    let rows = b.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].external_id, world_id);
+    assert_eq!(rows[0].value_cents, 2_000);
+    derive(&b.v.db().unwrap(), b.conn).unwrap();
+    assert_eq!(b.rows(), rows, "keeping and withdrawing are idempotent");
+    {
+        let db = b.v.db().unwrap();
+        let cash_left: i64 = db
+            .query_row(
+                "SELECT count(*) FROM transactions WHERE id = ?1 AND deleted_ms IS NULL",
+                [cash_amazon],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cash_left, 1, "the cash booking stays");
+
+        // deleting the edited booking still takes its activity along
+        db.execute(
+            "UPDATE transactions SET deleted_ms = 1 WHERE id = ?1",
+            [cash_world],
+        )
+        .unwrap();
+    }
+    derive(&b.v.db().unwrap(), b.conn).unwrap();
+    assert!(b.rows().is_empty());
+}
+
+#[test]
 fn every_kind_of_booking_becomes_one_activity_of_its_own_portfolio() {
     let b = bank();
     let mut correction = tx("2026-06-01", 25, "");

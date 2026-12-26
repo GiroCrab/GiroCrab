@@ -1,7 +1,7 @@
 //! Some banks give a booking and its reversal (purchase and refund) the same
 //! reference (#3705). Stored under one id, one of the two would be dropped.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -19,9 +19,86 @@ fn escape_reference(reference: &str) -> String {
     reference.replace('\u{1f}', "\u{1f}\u{1f}")
 }
 
-/// Gives a booking whose reference already names one of the other direction
-/// (stored, or earlier in this fetch) the id `<reference>` + [`REVERSAL_IN`] or
-/// [`REVERSAL_OUT`].
+/// The content a stored row or fetched booking is matched by: the fields of
+/// [`RemoteTransaction::content_key`] plus the currency.
+fn content_of(
+    date: &str,
+    value_date: &str,
+    cents: i64,
+    currency: &str,
+    counterparty: &str,
+    purpose: &str,
+) -> String {
+    format!(
+        "{date}\u{1f}{value_date}\u{1f}{cents}\u{1f}{counterparty}\u{1f}{purpose}\u{1f}{currency}"
+    )
+}
+
+/// A stored row that shares a bank reference with the fetched bookings.
+struct StoredRow {
+    id: String,
+    debit: bool,
+    content: String,
+}
+
+/// Stored rows of the plain reference and both direction series of `base`, in
+/// slot order (plain, `<base><suffix>`, `<base><suffix>1`, …), stopping at the
+/// first free slot of each series. Includes soft-deleted rows: they keep their id.
+fn stored_rows(
+    tx: &Connection,
+    connection_id: i64,
+    account_ref: &str,
+    base: &str,
+) -> CoreResult<Vec<StoredRow>> {
+    let mut q = tx.prepare_cached(
+        "SELECT t.amount_cents < 0, t.booking_date, t.value_date, t.amount_cents,
+                t.currency, t.counterparty, t.purpose
+           FROM transactions t JOIN accounts a ON a.id = t.account_id
+          WHERE a.connection_id = ?1 AND a.external_ref = ?2 AND t.external_id = ?3",
+    )?;
+    let mut read = |id: &str| -> CoreResult<Option<StoredRow>> {
+        Ok(q.query_row(params![connection_id, account_ref, id], |r| {
+            Ok(StoredRow {
+                id: id.to_string(),
+                debit: r.get(0)?,
+                content: content_of(
+                    &r.get::<_, String>(1)?,
+                    &r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    &r.get::<_, String>(4)?,
+                    &r.get::<_, String>(5)?,
+                    &r.get::<_, String>(6)?,
+                ),
+            })
+        })
+        .optional()?)
+    };
+    let mut out = Vec::new();
+    if let Some(row) = read(base)? {
+        out.push(row);
+    }
+    for suffix in [REVERSAL_IN, REVERSAL_OUT] {
+        let mut n = 0usize;
+        loop {
+            let id = if n == 0 {
+                format!("{base}{suffix}")
+            } else {
+                format!("{base}{suffix}{n}")
+            };
+            match read(&id)? {
+                Some(row) => out.push(row),
+                None => break,
+            }
+            n += 1;
+        }
+    }
+    Ok(out)
+}
+
+/// Gives every booking that shares a bank reference its own id. The plain
+/// reference names the first booking of its direction; the other direction, and
+/// any further booking of the same direction, gets `<reference>` + [`REVERSAL_IN`]
+/// or [`REVERSAL_OUT`], numbered from the second one on (`...in1`, `...in2`, ...).
 /// Stored rows keep their id, whatever the order or window of a later fetch.
 pub(super) fn separate_reversals(
     tx: &Connection,
@@ -33,9 +110,7 @@ pub(super) fn separate_reversals(
         "SELECT t.amount_cents < 0 FROM transactions t JOIN accounts a ON a.id = t.account_id
           WHERE a.connection_id = ?1 AND a.external_ref = ?2 AND t.external_id = ?3",
     )?;
-    // per account and reference: whether the booking under the plain id is a debit
-    let mut claimed: HashMap<(String, String), bool> = HashMap::new();
-    for t in transactions {
+    for t in transactions.iter_mut() {
         if t.external_id.contains('\u{1f}') {
             let raw = std::mem::take(&mut t.external_id);
             let escaped = escape_reference(&raw);
@@ -51,22 +126,80 @@ pub(super) fn separate_reversals(
             let keep_raw = !generated && !exists(&escaped)? && exists(&raw)?;
             t.external_id = if keep_raw { raw } else { escaped };
         }
-        let debit = t.amount_cents < 0;
-        let mut debit_under = |id: &str| -> CoreResult<Option<bool>> {
-            Ok(stored
-                .query_row(params![connection_id, t.account_ref, id], |r| r.get(0))
-                .optional()?)
-        };
-        let suffix = if debit { REVERSAL_OUT } else { REVERSAL_IN };
-        let own = format!("{}{suffix}", t.external_id);
-        let other = debit_under(&own)?.is_some() || {
-            let plain = debit_under(&t.external_id)?;
-            let key = (t.account_ref.clone(), t.external_id.clone());
-            *claimed.entry(key).or_insert(plain.unwrap_or(debit)) != debit
-        };
-        if other {
-            t.external_id = own;
+    }
+
+    // stored rows of both direction series per (account, bank reference)
+    let mut by_base: HashMap<(String, String), Vec<StoredRow>> = HashMap::new();
+    for t in transactions.iter() {
+        let key = (t.account_ref.clone(), t.external_id.clone());
+        if let std::collections::hash_map::Entry::Vacant(e) = by_base.entry(key) {
+            let rows = stored_rows(tx, connection_id, &t.account_ref, &t.external_id)?;
+            e.insert(rows);
         }
+    }
+    // (account, id) already given to a booking in this fetch
+    let mut taken: HashSet<(String, String)> = HashSet::new();
+    let mut matched = vec![false; transactions.len()];
+    // Reserve every id whose stored row holds the same booking (direction and
+    // stable content) before giving out any other id, in both direction series.
+    for (i, t) in transactions.iter_mut().enumerate() {
+        let key = (t.account_ref.clone(), t.external_id.clone());
+        let debit = t.amount_cents < 0;
+        let content = content_of(
+            &t.booking_date,
+            &t.value_date,
+            t.amount_cents,
+            &t.currency,
+            &t.counterparty,
+            &t.purpose,
+        );
+        let row = by_base[&key].iter().find(|r| {
+            r.debit == debit
+                && r.content == content
+                && !taken.contains(&(t.account_ref.clone(), r.id.clone()))
+        });
+        if let Some(row) = row {
+            let id = row.id.clone();
+            t.external_id = id.clone();
+            taken.insert((t.account_ref.clone(), id));
+            matched[i] = true;
+        }
+    }
+    // Unmatched bookings take a still-free stored slot of their direction first,
+    // then a fresh id (plain before direction-specific suffixes).
+    for (i, t) in transactions.iter_mut().enumerate() {
+        if matched[i] {
+            continue;
+        }
+        let debit = t.amount_cents < 0;
+        let base = t.external_id.clone();
+        let suffix = if debit { REVERSAL_OUT } else { REVERSAL_IN };
+        let rows = &by_base[&(t.account_ref.clone(), base.clone())];
+        let taken_by = |id: &str| taken.contains(&(t.account_ref.clone(), id.to_string()));
+        let stored_free = rows
+            .iter()
+            .find(|r| r.debit == debit && !taken_by(&r.id))
+            .map(|r| r.id.clone());
+        let chosen = match stored_free {
+            Some(id) => id,
+            None if !rows.iter().any(|r| r.id == base) && !taken_by(&base) => base,
+            None => {
+                let mut n = 0usize;
+                loop {
+                    let id = if n == 0 {
+                        format!("{base}{suffix}")
+                    } else {
+                        format!("{base}{suffix}{n}")
+                    };
+                    if !rows.iter().any(|r| r.id == id) && !taken_by(&id) {
+                        break id;
+                    }
+                    n += 1;
+                }
+            }
+        };
+        t.external_id = chosen.clone();
+        taken.insert((t.account_ref.clone(), chosen));
     }
     Ok(())
 }
