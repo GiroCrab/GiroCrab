@@ -358,15 +358,19 @@ extension AppModel {
     /// still uses, and identifiers listed meanwhile, stay for the next time (after a
     /// deletion and when a vault opens).
     private func removeListedPortalStores() async {
+        // One pin for reading and acknowledging the list: a vault swap while WebKit
+        // removes a store must not move the acknowledgement into another vault.
+        guard let pin = pinVault() else { return }
         let key = Self.removedPortalStoresKey
-        guard let listed = try? await vaultOffMain({ try $0.getSetting(key: key) }), let listed else { return }
+        let stored = try? await pin.run { try $0.getSetting(key: key) }
+        guard let listed = stored ?? nil else { return }
         var done: [String] = []
         for id in listed.split(whereSeparator: \.isNewline).map(String.init) {
             if let uuid = UUID(uuidString: id), !(await removePortalDataStore(uuid)) { continue }
             done.append(id)
         }
         guard !done.isEmpty else { return }
-        _ = try? await vaultOffMain { [done] v in
+        _ = try? await pin.run { [done] v in
             try v.forgetPortalStoreRemovals(storeIds: done)
         }
     }
