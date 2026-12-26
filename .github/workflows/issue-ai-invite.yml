@@ -12,8 +12,10 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: issue-welcome-${{ github.event.issue.number }}
-  cancel-in-progress: false
+  # Serialize all reports by one author, including reruns. Keep pending reports
+  # queued instead of replacing them when another issue is opened.
+  group: issue-welcome-${{ github.event.issue.user.id }}
+  queue: max
 
 jobs:
   invite:

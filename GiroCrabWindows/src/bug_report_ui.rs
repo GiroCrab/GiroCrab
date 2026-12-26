@@ -200,7 +200,7 @@ pub(crate) fn issue_body(description: &str, diagnostics: &str) -> String {
         "",
         "### Bank / Konnektor",
         "",
-        "<!-- Optional: Bank | adapter ID, or route ID from docs/bank-coverage.md. No account data. / Keine Kontodaten. -->",
+        "<!-- Optional: exact bank name | adapter ID, or public route ID. Lookup / Verzeichnis: https://github.com/GiroCrab/GiroCrab/blob/main/docs/bank-community.md#route-lookup. No account data. / Keine Kontodaten. -->",
         "",
         "### Diagnose (automatisch bereinigt)",
         "",

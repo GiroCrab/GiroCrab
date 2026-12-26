@@ -209,7 +209,26 @@ def explicit_route(body, routes):
         return None
     headings = {'bank / konnektor', 'bank / adapter', 'bank / connector'}
     values, field, fence = [], False, None
+    in_comment = False
     for line in body.splitlines():
+        # HTML comments inside code fences are literal examples, not HTML.
+        # Outside fences, remove complete comments and track multiline spans.
+        if fence is None and (in_comment or not re.match(r'^\s*(`{3,}|~{3,})', line)):
+            visible = ''
+            while line:
+                if in_comment:
+                    end = line.find('-->')
+                    if end == -1:
+                        break
+                    line, in_comment = line[end + 3:], False
+                else:
+                    start = line.find('<!--')
+                    if start == -1:
+                        visible += line
+                        break
+                    visible += line[:start]
+                    line, in_comment = line[start + 4:], True
+            line = visible
         line = line.strip()
         match = re.match(r'^(`{3,}|~{3,})', line)
         if match:
@@ -225,7 +244,7 @@ def explicit_route(body, routes):
         if line.startswith('### '):
             field = line[4:].strip().casefold() in headings
             continue
-        if field and line and not line.startswith('<!--'):
+        if field and line:
             values.append(line)
             field = False
     if len(values) != 1 or len(values[0]) > 200:

@@ -726,7 +726,7 @@ enum BugReport {
         ]
         // Optional public routing field, entered in the GitHub preview. Never infer a bank
         // from the diagnostic inventory of all connections.
-        parts += ["### Bank / Konnektor", "", "<!-- Optional: Bank | adapter ID, or route ID from docs/bank-coverage.md. No account data. / Keine Kontodaten. -->", ""]
+        parts += ["### Bank / Konnektor", "", "<!-- Optional: exact bank name | adapter ID, or public route ID. Lookup / Verzeichnis: https://github.com/GiroCrab/GiroCrab/blob/main/docs/bank-community.md#route-lookup. No account data. / Keine Kontodaten. -->", ""]
         if withScreenshot {
             parts += ["### " + String(localized: "Screenshot"), "", pasteHint, ""]
         }

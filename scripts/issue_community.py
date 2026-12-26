@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from urllib.parse import urlencode
 
 import bank_community as bc
 
@@ -66,6 +67,42 @@ def comment_payload(issue, original, community):
     return (original or 'Danke für deine Fehlermeldung! / Thanks for your issue! 🦀') + community + '\n\n' + MARKER
 
 
+def outreach_history(repo, author, number, now):
+    """Use REST (not the eventually consistent search index) and comment dates.
+
+    A comment updates its issue, even when the issue was created months earlier.
+    Search all recently updated issues by the original reporter, then inspect
+    bot comments. API errors propagate so the caller can suppress outreach.
+    """
+    cutoff = now - dt.timedelta(days=30)
+    query = urlencode({'creator': author, 'state': 'all', 'since': cutoff.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                       'per_page': 100})
+    prior = pages(f'repos/{repo}/issues?{query}')
+    recent = False
+    for issue in prior:
+        if issue.get('pull_request') or issue['number'] == number:
+            continue
+        for comment in pages(f'repos/{repo}/issues/{issue["number"]}/comments?per_page=100'):
+            if not bot_marker([comment], INVITE):
+                continue
+            created = dt.datetime.fromisoformat(comment['created_at'].replace('Z', '+00:00'))
+            if created >= cutoff:
+                recent = True
+                break
+        if recent:
+            break
+    query = urlencode({'creator': author, 'state': 'open', 'per_page': 100})
+    pending = any(not issue.get('pull_request') and issue['title'].startswith(VOLUNTEER_PREFIX)
+                  for issue in pages(f'repos/{repo}/issues?{query}'))
+    return recent, pending
+
+
+def reconcile_route(number, route):
+    # Independent of the welcome marker: an idempotent label on every rerun.
+    if route is not None:
+        gh('issue', 'edit', str(number), '--add-label', 'bank-related')
+
+
 def main():
     event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
     issue = event['issue']
@@ -77,47 +114,38 @@ def main():
         return  # A volunteer application is not a request to implement an issue.
     repo = os.environ['GH_REPO']
     comments = pages(f'repos/{repo}/issues/{number}/comments?per_page=100')
-    if previous_ai_invite(comments):
-        return
+    already_welcomed = previous_ai_invite(comments)
     original = ''
-    if issue.get('author_association') not in EXCLUDED_ASSOC and author.casefold() != 'dr-prinz':
+    if not already_welcomed and issue.get('author_association') not in EXCLUDED_ASSOC and author.casefold() != 'dr-prinz':
         previous = json.loads(gh('issue', 'list', '--author', author, '--state', 'all', '--limit', '2', '--json', 'number'))
         prs = json.loads(gh('pr', 'list', '--author', author, '--state', 'all', '--limit', '1', '--json', 'number'))
         if eligible_ai(issue, author, len(previous) <= 1, not prs):
             original = render_ai(author, number)
     community = ''
+    routing_failed = False
     # Disabled by default: a repository admin enables this after a test run.
     if os.environ.get('BANK_COMMUNITY_ENABLED') == 'true' and issue.get('title', '').startswith('[BUG]'):
         try:
             routes, data = bc.load()
             route = bc.explicit_route(issue.get('body'), routes)
-            # Only a preconfigured label is used; no runtime creation of arbitrary labels.
-            # Native Project auto-add can consume this label. Unverified reports stay in triage.
-            if route is not None:
-                try:
-                    gh('issue', 'edit', str(number), '--add-label', 'bank-related')
-                except subprocess.SubprocessError:
-                    print('Project routing not configured; leaving issue in normal triage.', file=sys.stderr)
-            if bc.invitation(data, route, author, bc.today()):
-                # Avoid unsolicited repeat outreach. If the bounded search cannot
-                # establish absence of other issues, suppress the invite.
-                since = (bc.today() - dt.timedelta(days=30)).isoformat()
-                prior = json.loads(gh('issue', 'list', '--author', author, '--state', 'all', '--limit', '100',
-                                      '--search', f'created:>={since}', '--json', 'number,title,state'))
-                pending = json.loads(gh('issue', 'list', '--author', author, '--state', 'open', '--limit', '100',
-                                        '--search', '"[Bank Community]" in:title', '--json', 'title'))
-                has_pending = len(pending) >= 100 or any(p['title'].startswith(VOLUNTEER_PREFIX) for p in pending)
-                recent = len(prior) >= 100 or any(
-                    bot_marker(pages(f'repos/{repo}/issues/{p["number"]}/comments?per_page=100'), INVITE)
-                    for p in prior if p['number'] != number)
+            try:
+                reconcile_route(number, route)
+            except (OSError, subprocess.SubprocessError):
+                routing_failed = True
+                print('Project routing failed; rerun to retry the label.', file=sys.stderr)
+            if not already_welcomed and bc.invitation(data, route, author, bc.today()):
+                recent, has_pending = outreach_history(repo, author, number, dt.datetime.now(dt.timezone.utc))
                 community = bc.invitation(data, route, author, bc.today(), recent, has_pending)
         except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, SystemExit):
             # Never include the untrusted body, secrets or exception details in logs.
             print('Bank Community unavailable; preserving existing issue response.', file=sys.stderr)
     body = comment_payload(issue, original, community)
-    if body:
-        # Single comment; workflow concurrency prevents simultaneous writes.
+    if body and not already_welcomed:
+        # Author-scoped queue serializes the history check and comment write.
         gh('issue', 'comment', str(number), '--body', body)
+    if routing_failed:
+        # Make recovery visible in Actions without duplicating a welcome.
+        sys.exit('Bank Community routing incomplete; rerun after fixing label access.')
 
 
 if __name__ == '__main__':

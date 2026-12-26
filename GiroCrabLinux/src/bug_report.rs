@@ -404,7 +404,7 @@ pub fn issue_body(diagnostics: &str, with_screenshot: bool) -> String {
     parts.extend([
         "### Bank / Konnektor".into(),
         String::new(),
-        "<!-- Optional: Bank | adapter ID, or route ID from docs/bank-coverage.md. No account data. / Keine Kontodaten. -->".into(),
+        "<!-- Optional: exact bank name | adapter ID, or public route ID. Lookup / Verzeichnis: https://github.com/GiroCrab/GiroCrab/blob/main/docs/bank-community.md#route-lookup. No account data. / Keine Kontodaten. -->".into(),
         String::new(),
     ]);
     if with_screenshot {

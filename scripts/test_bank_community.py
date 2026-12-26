@@ -2,6 +2,8 @@
 import copy
 import datetime as dt
 import json
+import subprocess
+import tempfile
 from pathlib import Path
 import sys
 import unittest
@@ -63,6 +65,76 @@ class BankCommunity(unittest.TestCase):
                      '### Bank / Konnektor\n\nunknown', '### Bank / Konnektor\n\nfints:12030000\n### Bank / Konnektor\n\nmatrix:ING',
                      '### Bank / Konnektor\n\n<!-- optional -->\n\n### Diagnose\nTrade Republic']:
             self.assertIsNone(bc.explicit_route(body, self.routes), body)
+
+    def test_hidden_route_and_visible_route_after_comment(self):
+        for body in [
+            '<!--\n### Bank / Konnektor\nfints:12030000\n-->',
+            '<!-- unclosed\n### Bank / Konnektor\nfints:12030000',
+            '### Bank / Konnektor\n<!--\nfints:12030000\n-->',
+            '<!--\n```\n-->\n### Diagnose\nfints:12030000',
+        ]:
+            self.assertIsNone(bc.explicit_route(body, self.routes), body)
+        for body in [
+            '<!--\n### Bank / Konnektor\nmatrix:ING\n-->\n### Bank / Konnektor\nfints:12030000',
+            '### Bank / Konnektor\n<!--\nignored\n-->\nfints:12030000',
+            '```text\n<!-- unclosed literal\n```\n### Bank / Konnektor\nfints:12030000',
+        ]:
+            self.assertEqual(bc.explicit_route(body, self.routes)['id'], 'fints:12030000', body)
+
+    def test_directory_route_lookup(self):
+        self.assertEqual(bc.explicit_route('### Bank / Konnektor\nfints:12030000', self.routes)['id'], 'fints:12030000')
+        self.assertEqual(bc.explicit_route('### Bank / Konnektor\nDKB (Deutsche Kreditbank) | fints', self.routes)['id'], 'fints:12030000')
+        route = next(r for r in self.routes.values() if r['id'].startswith('enablebanking:'))
+        self.assertEqual(bc.explicit_route('### Bank / Konnektor\n' + route['id'], self.routes), route)
+
+    def test_outreach_history_uses_comment_creation_not_issue_creation(self):
+        now = dt.datetime(2026, 12, 26, 12, tzinfo=dt.timezone.utc)
+        old_issue = {'number': 4, 'created_at': '2025-01-01T00:00:00Z'}
+        def comment(date, login=ic.BOT):
+            return {'user': {'login': login}, 'body': ic.INVITE, 'created_at': date}
+        for comments, expected in [
+            ([comment('2026-12-25T00:00:00Z')], True),
+            ([comment('2026-11-26T12:00:00Z')], True),
+            ([comment('2026-11-26T11:59:59Z')], False),
+            ([comment('2026-12-25T00:00:00Z', 'example-user')], False),
+        ]:
+            with mock.patch.object(ic, 'pages', side_effect=[[old_issue], comments, []]) as pages:
+                self.assertEqual(ic.outreach_history('owner/repo', 'example-user', 5, now), (expected, False))
+                query = pages.call_args_list[0].args[0]
+                self.assertIn('since=2026-11-26T12%3A00%3A00Z', query)
+                self.assertIn('creator=example-user', query)
+
+    def test_open_applications_exclude_pull_requests(self):
+        now = dt.datetime(2026, 12, 26, tzinfo=dt.timezone.utc)
+        application = {'number': 6, 'title': '[Bank Community] Example'}
+        with mock.patch.object(ic, 'pages', side_effect=[[], [application]]):
+            self.assertEqual(ic.outreach_history('owner/repo', 'example-user', 5, now), (False, True))
+        with mock.patch.object(ic, 'pages', side_effect=[[], [{**application, 'pull_request': { 'url': 'example'}}]]):
+            self.assertEqual(ic.outreach_history('owner/repo', 'example-user', 5, now), (False, False))
+
+    def test_routing_retry_after_welcome_does_not_duplicate_comment(self):
+        issue = {'number': 5, 'title': '[BUG] Example', 'body': '### Bank / Konnektor\nfints:12030000',
+                 'user': {'login': 'example-user', 'type': 'User'}, 'author_association': 'CONTRIBUTOR'}
+        welcome = {'user': {'login': ic.BOT}, 'body': ic.MARKER}
+        with tempfile.TemporaryDirectory() as directory:
+            event = Path(directory) / 'event.json'
+            event.write_text(json.dumps({'issue': issue}))
+            env = {'GITHUB_EVENT_PATH': str(event), 'GH_REPO': 'owner/repo', 'BANK_COMMUNITY_ENABLED': 'true'}
+            with mock.patch.dict(ic.os.environ, env), mock.patch.object(ic.bc, 'load', return_value=(self.routes, self.data())):
+                with mock.patch.object(ic, 'pages', return_value=[]), mock.patch.object(ic, 'outreach_history', return_value=(False, False)), mock.patch.object(ic, 'gh', side_effect=[subprocess.CalledProcessError(1, 'gh'), '']) as gh:
+                    with self.assertRaises(SystemExit):
+                        ic.main()
+                    self.assertEqual(gh.call_args_list[0].args, ('issue', 'edit', '5', '--add-label', 'bank-related'))
+                    self.assertEqual(gh.call_args_list[1].args[:4], ('issue', 'comment', '5', '--body'))
+                with mock.patch.object(ic, 'pages', return_value=[welcome]), mock.patch.object(ic, 'gh', return_value='') as gh, mock.patch.object(ic, 'outreach_history') as history:
+                    ic.main()
+                    gh.assert_called_once_with('issue', 'edit', '5', '--add-label', 'bank-related')
+                    history.assert_not_called()
+
+    def test_author_queue_preserves_pending_runs(self):
+        workflow = (bc.ROOT / '.github/workflows/issue-ai-invite.yml').read_text()
+        self.assertIn('group: issue-welcome-${{ github.event.issue.user.id }}', workflow)
+        self.assertIn('queue: max', workflow)
 
     def test_invites_only_nonparticipants_when_needed(self):
         data = self.data()
