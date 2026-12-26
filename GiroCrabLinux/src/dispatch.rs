@@ -2221,9 +2221,10 @@ fn dispatch_vault(v: &Vault, method: &str, a: &Value) -> Option<R> {
 }
 
 fn split_editor_data(v: &Vault, a: &Value) -> R {
-    let (booking_cents, parts) = v
-        .split_editor_data(arg(a, "transaction_id")?)
+    let state = v
+        .split_editor_state(arg(a, "transaction_id")?)
         .map_err(|e| e.to_string())?;
+    let (booking_cents, parts) = (state.amount_cents, state.parts);
     let stored_parts_differ = !parts.is_empty()
         && !girocrab_core::planning::split_amounts_match(
             booking_cents,

@@ -1690,6 +1690,8 @@ pub struct TaggedSplitInput {
 #[derive(Debug, Clone, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SplitEditorState {
+    /// Exact booking amount the parts must add up to.
+    pub amount_cents: i64,
     pub parts: Vec<TransactionSplit>,
     pub tags_by_uuid: std::collections::HashMap<String, Vec<i64>>,
     pub common_tag_ids: Vec<i64>,
