@@ -84,8 +84,15 @@ struct WealthSnapshotViewData {
         var noPrice: [Int64: Set<String>] = [:]
         var unvalued = Set<Int64>()
 
-        for live in liveAccounts {
-            guard let snap = byId[live.id] else { continue }
+        for account in liveAccounts {
+            guard let snap = byId[account.id] else { continue }
+            // The core lists an archived account only on days it still counted (#3835): on the
+            // Stichtag it is an account like any other for the totals, lists and notices.
+            var live = account
+            if live.archivedUnix != nil && live.inHistory {
+                live.archivedUnix = nil
+                live.inTotal = true
+            }
             guard snap.hasData else {
                 missing.append(live)
                 continue
@@ -216,6 +223,7 @@ struct WealthSnapshotViewData {
         let openingBalanceCents: Int64?
         let openingBalanceDate: String
         let inTotal: Bool
+        let inHistory: Bool
         let archivedUnix: Int64?
         let kind: AccountKind
         let userGroupUuid: String?
@@ -231,6 +239,7 @@ struct WealthSnapshotViewData {
             openingBalanceCents = account.openingBalanceCents
             openingBalanceDate = account.openingBalanceDate
             inTotal = account.inTotal
+            inHistory = account.inHistory
             archivedUnix = account.archivedUnix
             kind = account.kind
             userGroupUuid = account.userGroupUuid

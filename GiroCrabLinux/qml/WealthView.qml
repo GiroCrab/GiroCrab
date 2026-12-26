@@ -391,7 +391,7 @@ Rectangle {
         // (the opening balance and its date decide from which day on a computed balance is known)
         return accounts.map(a => [a.id, a.balance_cents, a.transaction_count, a.balance_date,
                                   DepotMetrics.has(a.opening_balance_cents) ? a.opening_balance_cents : "-", a.opening_balance_date || "",
-                                  a.in_total, a.archived_unix || 0,
+                                  a.in_total, a.in_history, a.archived_unix || 0,
                                   a.kind, a.user_group_uuid || "", a.owner || "", a.name].join(":")).join(",")
     }
     /// Stichtag snapshot reload key (#2782): includes account balances/counts so local edits refresh immediately.
@@ -450,9 +450,13 @@ Rectangle {
         const unknownQuantityKeys = Object.create(null), unknownPriceKeys = Object.create(null)
         const unvaluedTangibleItemIds = Object.create(null)
         const note = (map, id, key) => { (map[id] = map[id] || Object.create(null))[key] = true }
-        for (const live of liveAccounts) {
-            const s = byId[live.id]
+        for (const account of liveAccounts) {
+            const s = byId[account.id]
             if (!s) continue
+            // The core lists an archived account only on days it still counted (#3835): on the
+            // Stichtag it is an account like any other for the totals, lists and notices.
+            const live = account.archived_unix !== null && account.in_history
+                       ? Object.assign({}, account, { archived_unix: null, in_total: true }) : account
             if (!s.has_data) { missingAccounts.push(live); continue }
             const copy = Object.assign({}, live, { balance_cents: s.balance_cents, balance_date: s.valuation_date })
             accounts.push(copy)
