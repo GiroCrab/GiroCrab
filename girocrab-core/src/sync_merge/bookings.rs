@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, params};
 
 use crate::error::CoreResult;
+use crate::tags::merge::{PartStamps, entry_tags, merge_part_tags};
 
 /// One split line: (part uuid, category uuid, amount, note).
 type SplitLine = (String, Option<String>, i64, String);
@@ -69,6 +70,8 @@ struct BookingFields {
     /// tag uuids, sorted (#228)
     tags: crate::tags::merge::TagSet,
     tags_ms: i64,
+    /// part uuid -> edit stamp of its tags, where it is not `tags_ms` (#2773)
+    part_tags_ms: PartStamps,
     deleted_ms: Option<i64>,
     advanzia_hold_ms: i64,
     /// step 65 (#2404): > 0 the deletion it brought the booking back from,
@@ -183,6 +186,22 @@ pub(crate) fn fold_booking_edits(conn: &Connection, keep: i64, duplicate: i64) -
 }
 
 impl BookingFields {
+    /// Merges the tags of a booking that is split on either side, for the parts `self` ended
+    /// up with; two bookings without parts keep the whole-set merge of [`Self::merge`].
+    fn merge_split_tags(&mut self, a: &Self, b: &Self) {
+        if a.splits.is_empty() && b.splits.is_empty() {
+            return;
+        }
+        let parts = |f: &Self| f.splits.iter().map(|s| s.0.clone()).collect::<Vec<_>>();
+        let entries = |f: &Self| entry_tags(&parts(f), &f.tags, f.tags_ms, &f.part_tags_ms);
+        (self.tags, self.tags_ms, self.part_tags_ms) = merge_part_tags(
+            &entries(a),
+            &entries(b),
+            &parts(self),
+            a.tags_ms.max(b.tags_ms),
+        );
+    }
+
     fn snapshot_deletion(&self) -> Option<i64> {
         self.advanzia_hold_ms
             .checked_neg()
@@ -250,7 +269,8 @@ impl BookingFields {
         } else {
             self.edits.merge(&o.edits);
         }
-        // the tag set as a whole; equal stamps: the larger set by value
+        // the tag set as a whole; equal stamps: the larger set by value. The caller merges
+        // the tags of a split booking per part, once its parts are settled (`merge_part_tags`)
         take_ranked(
             &mut self.tags,
             &mut self.tags_ms,
@@ -288,21 +308,21 @@ impl BookingFields {
     }
 }
 
-/// transaction id -> its split lines in user order, categories as uuids.
+/// transaction id -> its split lines in user order, categories as uuids, and the own
+/// tag stamps of its parts.
 fn load_splits(
     conn: &Connection,
     schema: &str,
     uuid_of: impl Fn(Option<i64>) -> Option<String>,
-) -> CoreResult<HashMap<i64, Vec<SplitLine>>> {
-    let mut out: HashMap<i64, Vec<SplitLine>> = HashMap::new();
+) -> CoreResult<HashMap<i64, (Vec<SplitLine>, PartStamps)>> {
+    let mut out: HashMap<i64, (Vec<SplitLine>, PartStamps)> = HashMap::new();
     for (t, parts) in crate::planning::parts::load(conn, schema, crate::planning::parts::Of::All)? {
+        let (lines, stamps) = out.entry(t).or_default();
         for p in parts {
-            out.entry(t).or_default().push((
-                p.uuid,
-                uuid_of(p.category_id),
-                p.amount_cents,
-                p.note,
-            ));
+            if let Some(ms) = p.tags_ms {
+                stamps.insert(p.uuid.clone(), ms);
+            }
+            lines.push((p.uuid, uuid_of(p.category_id), p.amount_cents, p.note));
         }
     }
     Ok(out)
@@ -461,6 +481,7 @@ pub(crate) fn merge_bookings(
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
             let id: i64 = r.get(0)?;
+            let (splits, part_tags_ms) = local_splits.remove(&id).unwrap_or_default();
             local_amounts.insert(id, (r.get(17)?, r.get(23)?));
             let acc: i64 = r.get(1)?;
             let ext: String = r.get(2)?;
@@ -499,7 +520,7 @@ pub(crate) fn merge_bookings(
                         text: (r.get(11)?, r.get(12)?),
                         text_ms: r.get(13)?,
                     },
-                    splits: local_splits.remove(&id).unwrap_or_default(),
+                    splits,
                     splits_ms: r.get(14)?,
                     manual_amount: r.get::<_, bool>(20)?.then(|| r.get(17)).transpose()?,
                     manual_dates: r
@@ -509,6 +530,7 @@ pub(crate) fn merge_bookings(
                     dates_ms: r.get(22)?,
                     tags: local_tags.remove(&id).unwrap_or_default(),
                     tags_ms: r.get(19)?,
+                    part_tags_ms,
                     deleted_ms: r.get(15)?,
                     advanzia_hold_ms: r.get(24)?,
                     restored_ms: r.get(25)?,
@@ -561,6 +583,7 @@ pub(crate) fn merge_bookings(
                     dates_ms: r.get(33)?,
                     tags: Vec::new(),
                     tags_ms: r.get(31)?,
+                    part_tags_ms: PartStamps::new(),
                     deleted_ms: r.get(26)?,
                     advanzia_hold_ms: r.get(35)?,
                     restored_ms: r.get(36)?,
@@ -621,7 +644,7 @@ pub(crate) fn merge_bookings(
             o.fields.deleted_ms,
             other_acc_deleted.get(&o.account_id).copied().flatten(),
         );
-        o.fields.splits = other_splits.remove(&o.id).unwrap_or_default();
+        (o.fields.splits, o.fields.part_tags_ms) = other_splits.remove(&o.id).unwrap_or_default();
         o.fields.tags = other_tags.remove(&o.id).unwrap_or_default();
         let refund_prefix = || {
             o.external_id
@@ -761,6 +784,7 @@ pub(crate) fn merge_bookings(
                     m.splits_ms = old.splits_ms;
                     m.manual_amount = old.manual_amount;
                 }
+                m.merge_split_tags(&old, &o.fields);
                 m.deleted_ms = m.deleted_ms.or(acc_deleted);
                 // derived balances count live bookings only (#1471): apply
                 // the booking's live contribution after the merge minus its
@@ -937,6 +961,10 @@ pub(crate) fn merge_bookings(
                 .unwrap();
             // the part's tags follow its new identity (#2773); the tags are written above
             crate::tags::rename_part(conn, id, &old, &fields.splits[position].0)?;
+            if let Some(ms) = fields.part_tags_ms.remove(&old) {
+                let uuid = fields.splits[position].0.clone();
+                fields.part_tags_ms.insert(uuid, ms);
+            }
             if !repaired_ids.contains(&id) {
                 repaired_ids.push(id);
             }
@@ -953,10 +981,9 @@ pub(crate) fn merge_bookings(
         )?;
     }
     for (id, lines) in pending_splits {
-        insert_splits(conn, id, &lines, &cat_id)?;
+        insert_splits(conn, id, &lines, &local[&id].part_tags_ms, &cat_id)?;
     }
-    // one device's tags next to the other's parts: the tags follow the parts that stayed
-    // (#2773; derived, no stamps)
+    // a safety net: `merge_split_tags` left links only on the parts that stayed (#2773)
     crate::tags::normalize_part_tags(conn, None)?;
 
     // nothing points at a deleted category (derived, no stamps)
@@ -988,13 +1015,22 @@ fn insert_splits(
     conn: &Connection,
     id: i64,
     lines: &[SplitLine],
+    part_tags_ms: &PartStamps,
     cat_id: &impl Fn(&Option<String>) -> Option<i64>,
 ) -> CoreResult<()> {
     for (position, (uuid, cat, amount, note)) in lines.iter().enumerate() {
         conn.execute(
-            "INSERT INTO transaction_splits(transaction_id, category_id, amount_cents, note, uuid, position)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, cat_id(cat), amount, note, uuid, position as i64],
+            "INSERT INTO transaction_splits(transaction_id, category_id, amount_cents, note, uuid, position, tags_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id,
+                cat_id(cat),
+                amount,
+                note,
+                uuid,
+                position as i64,
+                part_tags_ms.get(uuid)
+            ],
         )?;
     }
     Ok(())
@@ -1034,6 +1070,14 @@ fn write_booking(
     }
     if m.tags != old.tags {
         tag_ids.write(conn, id, &m.tags)?;
+    }
+    if m.part_tags_ms != old.part_tags_ms && m.splits == old.splits {
+        for (uuid, ..) in &m.splits {
+            conn.execute(
+                "UPDATE transaction_splits SET tags_ms = ?3 WHERE transaction_id = ?1 AND uuid = ?2",
+                params![id, uuid, m.part_tags_ms.get(uuid)],
+            )?;
+        }
     }
     if m.deleted_ms.is_some() && old.deleted_ms.is_none() {
         // what a deletion does besides the stamp (see soft_delete_booking)

@@ -614,6 +614,10 @@ fn merge_into(conn: &Connection, from: i64, to: i64) -> CoreResult<()> {
             if crate::schema::has_column(conn, "main", "transaction_tags", "part_uuid")? {
                 crate::tags::normalize_part_tags(conn, Some(to))?;
             }
+            // step 82 adds the parts' own stamps
+            if crate::schema::has_column(conn, "main", "transaction_splits", "tags_ms")? {
+                crate::tags::parts_follow_booking(conn, to)?;
+            }
         }
         conn.execute(
             &format!(

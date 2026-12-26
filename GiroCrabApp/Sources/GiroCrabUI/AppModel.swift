@@ -33,6 +33,7 @@ public final class AppModel {
             selectionKpiTask = nil
             selectionShares = [:]
             if vault !== oldValue { dropVaultUndoSteps() }
+            if vault !== oldValue { transferCancelNotice?.leaveVault() }  // every way to another vault, also to the demo
             // a load of daily prices keeps its vault open: locked or swapped, it ends (a restore ends it in the core)
             // and its flag goes with it, also when the lock screen has replaced the views
             if vault !== oldValue { oldValue?.cancelPriceLoad(); cryptoStore.priceLoad = nil }
@@ -1089,6 +1090,13 @@ public final class AppModel {
             if activeTransfer == nil { resumePaymentLink() }
         }
     }
+    /// A cancelled order may still go out: its `cancel()` has not returned (`endOrder`). Outlives a lock.
+    var orderEnding = false
+    /// The last order given up during its start whose outcome is unclear, and its EndToEnd ID (`sendOrder`).
+    @ObservationIgnored var unclearOrder: (session: ObjectIdentifier, reference: String)?
+    /// When an unread `transferCancelNotice` was last told in a form (`startOrder`), on the clock `uptime`.
+    @ObservationIgnored var noticeToldAt = -TimeInterval.infinity
+    @ObservationIgnored var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// Recipient IBAN and amount of the single transfer as handed to the bank (#949), frozen when it
     /// starts: the TAN card never follows later edits of `transferDraft`. Nil for batch, standing order, debit.
     var activeTransferComparison: TanComparison?
@@ -1156,7 +1164,9 @@ public final class AppModel {
     /// The order reached the bank but its result is unclear.
     var transferUnknown: TransferUnknownNotice?
     /// The user cancelled, but the bank did not confirm it (re-check or retry).
-    var transferCancelNotice: UnconfirmedTransferCancel?
+    var transferCancelNotice: UnconfirmedTransferCancel? {
+        didSet { if transferCancelNotice == nil { resumePaymentLink() } }
+    }
     /// Split bookings that are to get a category (#1662): RootView asks before their split goes.
     var splitCategoryRequest: SplitCategoryRequest?
     /// The booking whose SplitSheet is open (its id; `splitBooking`, #2710); closing it drops the preset share.
@@ -2283,7 +2293,7 @@ public final class AppModel {
             || splitBookingID != nil || customRecurringBookingID != nil
             || webLoginConnection != nil || activeChallenge != nil || pendingLogin != nil
             || setupRequest != nil || payeeCheck != nil || advanziaWorkflow != nil
-            || newCategoryRequest != nil || splitCategoryRequest != nil || transferBusy || showCategoryManager
+            || newCategoryRequest != nil || splitCategoryRequest != nil || transferBusy || orderEnding || showCategoryManager
     }
 
     private func hasRealVaultData(_ v: Vault) -> Bool {
@@ -2595,9 +2605,9 @@ public final class AppModel {
         pollTask?.cancel()
         pollTask = nil
         let session = activeSession
-        let transfer = activeTransfer
         activeSession = nil
-        activeTransfer = nil
+        if let activeTransfer { endOrder(activeTransfer) }
+        transferCancelNotice?.leaveVault()
         activeChallenge = nil
         payeeCheck = nil
         pendingLogin = nil
@@ -2617,19 +2627,13 @@ public final class AppModel {
         showTransferSheet = false
         showBatchSheet = false
         showStandingSheet = false
-        activeTransferIsBatch = false
-        activeTransferIsDebit = false
-        activeTransferIsStanding = false
         debitRun = nil
         // the whole draft: name, IBAN and amount are personal too (#881)
         transferDraft = TransferDraft()
         batchDraft.pin = ""
         standingDraft = StandingDraft()
         standingOrders = []
-        Task {
-            await session?.cancel()
-            _ = await transfer?.cancel()  // result cannot be shown once locked
-        }
+        Task { await session?.cancel() }
     }
 
     // MARK: - Off-main vault access

@@ -9,7 +9,7 @@
 //! `sync_merge::merge_bookings` ([`TagIds`]).
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rusqlite::{Connection, params};
 
@@ -170,6 +170,87 @@ pub(crate) struct TagIds {
 
 /// Sorted `(part uuid, tag uuid)` pairs of one booking; part `""` = the whole booking (#2773).
 pub(crate) type TagSet = Vec<(String, String)>;
+
+/// Part uuid -> the edit stamp of its tags, for the parts whose stamp is not the booking's.
+pub(crate) type PartStamps = BTreeMap<String, i64>;
+
+/// The tags of one booking by entry (its parts, or `""` for one that is not split), each with
+/// the stamp of its last edit.
+pub(crate) type EntryTags = BTreeMap<String, (i64, BTreeSet<String>)>;
+
+/// The entries of a booking with the parts `parts`.
+pub(crate) fn entry_tags(
+    parts: &[String],
+    tags: &TagSet,
+    tags_ms: i64,
+    part_ms: &PartStamps,
+) -> EntryTags {
+    let whole = [String::new()];
+    let entries = if parts.is_empty() { &whole } else { parts };
+    let mut out: EntryTags = entries
+        .iter()
+        .map(|e| {
+            let ms = part_ms.get(e).copied().unwrap_or(tags_ms);
+            (e.clone(), (ms, BTreeSet::new()))
+        })
+        .collect();
+    for (part, tag) in tags {
+        if let Some((_, set)) = out.get_mut(part) {
+            set.insert(tag.clone());
+        }
+    }
+    out
+}
+
+/// Merges the tags of one booking on two devices for the parts `parts` it has afterwards
+/// (none: not split). A removed part takes its tags with it, even if a peer edited
+/// them later. Only a whole-booking edit can reach every surviving part.
+/// Per part the newest edit wins; equal stamps: the larger set by value.
+/// `newest_ms` is the newer of the two bookings' stamps.
+pub(crate) fn merge_part_tags(
+    a: &EntryTags,
+    b: &EntryTags,
+    parts: &[String],
+    newest_ms: i64,
+) -> (TagSet, i64, PartStamps) {
+    let whole = [String::new()];
+    let entries = if parts.is_empty() { &whole } else { parts };
+    let mut merged = EntryTags::new();
+    for e in entries {
+        let own = a.get(e).max(b.get(e));
+        let of_whole = a.get("").max(b.get(""));
+        let state = match (own, of_whole) {
+            (Some(own), Some(all)) if all > own => all.clone(),
+            (Some(own), _) => own.clone(),
+            (None, Some(all)) => all.clone(),
+            // Neither allocation fit the corrected amount. There is no explicit
+            // deletion on either device, so keep the union on the booking.
+            (None, None) => (
+                a.values().chain(b.values()).map(|g| g.0).max().unwrap_or(0),
+                a.values()
+                    .chain(b.values())
+                    .flat_map(|g| g.1.iter().cloned())
+                    .collect(),
+            ),
+        };
+        merged.insert(e.clone(), state);
+    }
+    // a booking without parts has only the one stamp, which must be that of its tags
+    let tags_ms = match merged.get("") {
+        Some((ms, _)) => *ms,
+        None => newest_ms,
+    };
+    let stamps = merged
+        .iter()
+        .filter(|(e, (ms, _))| !e.is_empty() && *ms != tags_ms)
+        .map(|(e, (ms, _))| (e.clone(), *ms))
+        .collect();
+    let tags = merged
+        .into_iter()
+        .flat_map(|(e, (_, set))| set.into_iter().map(move |tag| (e.clone(), tag)))
+        .collect();
+    (tags, tags_ms, stamps)
+}
 
 impl TagIds {
     pub(crate) fn load(conn: &Connection) -> CoreResult<Self> {

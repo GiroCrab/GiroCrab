@@ -13980,6 +13980,17 @@
         }
       }
     },
+    "Der abgebrochene Auftrag wird noch beendet …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Finishing the cancelled order …"
+          }
+        }
+      }
+    },
     "Der automatische Abruf braucht die gespeicherte PIN. Ohne sie ruft GiroCrab diese Verbindung nur manuell ab." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15940,6 +15951,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "This fetch is no longer active."
+          }
+        }
+      }
+    },
+    "Dieser Auftrag wurde noch nicht gesendet. Lesen Sie zuerst, was mit dem vorigen, abgebrochenen Auftrag ist:\n\n%@\n\nUm diesen Auftrag zu senden, geben Sie ihn erneut frei." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This order has not been sent yet. First read what became of the previous, cancelled order:\n\n%@\n\nTo send this order, approve it again."
           }
         }
       }
@@ -24117,6 +24139,17 @@
         }
       }
     },
+    "In GiroCrab ist sie als „Status unklar“ vorgemerkt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GiroCrab has recorded it as “status unclear”."
+          }
+        }
+      }
+    },
     "In Offline-Konto spiegeln" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24223,6 +24256,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "In the menu bar"
+          }
+        }
+      }
+    },
+    "In der Ordnerauswahl: Öffnen Sie den Ordner (meist „%@“ in iCloud Drive) und tippen Sie oben rechts auf „Öffnen“. Die Dateien darin sind ausgegraut, das ist normal." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In the folder picker, open the folder (usually “%@” in iCloud Drive) and tap “Open” at the top right. The files in it are greyed out, which is normal."
           }
         }
       }
@@ -35811,6 +35855,17 @@
         }
       }
     },
+    "Prüfen Sie in der App oder im Online-Banking Ihrer Bank, was aus ihr geworden ist, bevor Sie sie erneut senden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check in your bank’s app or online banking what became of it before you send it again."
+          }
+        }
+      }
+    },
     "Prüfsumme korrekt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36027,6 +36082,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Reference"
+          }
+        }
+      }
+    },
+    "Referenz (EndToEnd-ID): %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reference (EndToEnd ID): %@"
           }
         }
       }
