@@ -771,3 +771,79 @@ fn restore_keeps_settings_of_look_alike_logins_with_the_one_left() {
     );
     assert_eq!(get(format!("fints.tan_medium.{second}")), None);
 }
+
+/// A failed copy (full disk, drive gone) must not cost the backup that was there.
+#[test]
+fn a_failed_copy_keeps_the_earlier_backup() {
+    let dir = crate::test_support::TempDir::new("backup-kept");
+    let dest = dir.join("Sicherung.girocrab");
+    std::fs::write(&dest, b"earlier").unwrap();
+    // no source, and one that opens but cannot be read
+    let unreadable = crate::test_support::TempDir::new("backup-unreadable");
+    for from in [dir.join("missing"), unreadable.join(".")] {
+        let from = from.display().to_string();
+        assert!(super::copy_private(&from, &dest.display().to_string()).is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"earlier");
+    }
+    assert_eq!(
+        std::fs::read_dir(dest.parent().unwrap()).unwrap().count(),
+        1
+    );
+}
+
+#[test]
+fn a_new_backup_replaces_the_earlier_one_and_leaves_nothing_else() {
+    let dir = crate::test_support::TempDir::new("backup-replaced");
+    let vaults = crate::test_support::TempDir::new("backup-replaced-vault");
+    let path = vaults.join("v.girocrab").display().to_string();
+    let v = Vault::open(path, vec![7; 32]).unwrap();
+    let dest = dir.join("Sicherung.girocrab");
+    std::fs::write(&dest, b"earlier").unwrap();
+    // left over from whatever had the file open
+    std::fs::write(dir.join("Sicherung.girocrab-journal"), b"old").unwrap();
+    let backup = dest.display().to_string();
+    v.write_backup(backup.clone(), "password-123".into())
+        .unwrap();
+    assert_eq!(
+        std::fs::read_dir(dest.parent().unwrap()).unwrap().count(),
+        1
+    );
+    v.restore_backup(backup, "password-123".into()).unwrap();
+}
+
+/// The chosen file may be writable in a folder that takes no new one.
+#[cfg(unix)]
+#[test]
+fn a_file_in_a_folder_without_write_access_is_overwritten() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = crate::test_support::TempDir::new("backup-readonly");
+    let folder = dir.join("ordner");
+    std::fs::create_dir(&folder).unwrap();
+    let (from, dest) = (dir.join("new"), folder.join("Sicherung.girocrab"));
+    std::fs::write(&from, b"new").unwrap();
+    std::fs::write(&dest, b"earlier").unwrap();
+    let mode = |path: &Path, m| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(&dest, 0o644);
+    let before = std::fs::metadata(&dest).unwrap().ino();
+    mode(&folder, 0o500);
+    let refused = std::fs::write(folder.join("probe"), b"").is_err();
+    let res = super::copy_private(&from.display().to_string(), &dest.display().to_string());
+    mode(&folder, 0o700);
+    res.unwrap();
+    let after = std::fs::metadata(&dest).unwrap();
+    // root may write everywhere: the file is replaced then
+    assert_eq!(after.ino() == before, refused);
+    assert_eq!(after.mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+}
+
+#[test]
+fn a_backup_may_have_the_longest_name_the_file_system_takes() {
+    let dir = crate::test_support::TempDir::new("backup-long-name");
+    let (from, dest) = (dir.join("new"), dir.join(&"x".repeat(250)));
+    std::fs::write(&from, b"new").unwrap();
+    super::copy_private(&from.display().to_string(), &dest.display().to_string()).unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+}
