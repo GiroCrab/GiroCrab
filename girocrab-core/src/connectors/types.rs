@@ -633,10 +633,14 @@ pub struct FetchResult {
     /// Bank entries delivered as a cash account and a depot (#2997).
     pub depot_splits: Vec<super::depot_split::DepotSplit>,
     /// Accounts (external refs) whose balance could not be read this time: the
-    /// reported `balance_cents` is a placeholder and the stored balance stays.
+    /// reported `balance_cents` is a placeholder and the stored balance stays,
+    /// with its currency if the account carries an empty one.
     pub balances_unknown: Vec<String>,
     /// Explicit bank-reported balances, including zero; never derive a replacement.
     pub balances_reported: Vec<String>,
+    /// The login may have more depots than `accounts` lists (their list could not be read): a
+    /// single fetched one does not show that the only imported depot is the same.
+    pub depots_incomplete: bool,
     /// Credit line (cents, positive) of accounts (external ref) whose issuer reports one (#1143).
     pub credit_limits: Vec<(String, i64)>,
     /// Amount the bank reports as still available (cents) of accounts (external ref) (#2626).
@@ -652,7 +656,8 @@ pub struct FetchResult {
     /// including the ones that have none.
     pub standing_orders_fetched: Vec<String>,
     /// Scheduled transfers (Terminüberweisungen, HKCSB) the bank reported; they are matched with
-    /// the stored ones of each account in `scheduled_transfers_fetched`.
+    /// the stored ones of each account in `scheduled_transfers_fetched`. Those of an account not
+    /// in it (list incomplete) only add or update stored orders (#3660).
     pub scheduled_transfers: Vec<RemoteScheduledTransfer>,
     /// Accounts (external refs) whose scheduled transfers were fetched completely.
     pub scheduled_transfers_fetched: Vec<String>,

@@ -129,6 +129,15 @@ Cash rows that are still only an order (no `transactionId` yet) use their own
 booked row replaces them instead of duplicating them. Depot events without a
 payment amount must carry `numberSign` `0` (also in migrated history).
 
+**Distributions.** The portal lists a distribution without an amount; the money appears only as
+`Wiederanlage Fondsertrag`, with no cash booking. That row stays a purchase, and
+`fnz/reinvestments.rs` puts one distribution with the reinvested amount beside it
+(`external_id` of the purchase + `:ertrag`), marked `(netto)` because the journal names neither
+gross amount nor tax. If the portal states a distribution of the fund with an amount within 14 days,
+only that one counts. It is derived from the stored rows, at every fetch and once when the vault is
+opened after the update. The amount keeps the currency the portal states, usually that of the fund
+(e.g. USD for a fund kept in USD); it is not converted.
+
 The observed fund inventory supplies **no acquisition price**. Its lifetime
 profit/loss includes realized gains/distributions and is not an unrealized
 per-position gain. The importer therefore leaves acquisition price unknown;

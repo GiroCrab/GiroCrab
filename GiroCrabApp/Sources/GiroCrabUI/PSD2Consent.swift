@@ -190,7 +190,7 @@ extension AppModel {
         guard let initialVault = vault, canStartScheduledBankSync else { return }
         // Preserve the legacy periodic refresh of gold prices.
         if inheritedAutoSyncHours > 0 || hasScheduledBankSync { refreshAssetPrices() }
-        guard let due = connections.first(where: { isScheduledSyncDue($0, now: now) }) else { return }
+        guard let due = connections.first(where: { isScheduledSyncDue($0, now: now, beforePolicyCheck: true) }) else { return }
         withFreshBankingPolicy { [self] in
             // The vault or the settings may have changed while the policy refreshed.
             guard vault === initialVault, canStartScheduledBankSync,
@@ -211,9 +211,12 @@ extension AppModel {
             && afterSettingsDismiss == nil
     }
 
-    private func isScheduledSyncDue(_ connection: BankConnection, now: Date) -> Bool {
+    /// `beforePolicyCheck`: a block for want of an online check does not count yet, since
+    /// the check that follows can lift it.
+    private func isScheduledSyncDue(_ connection: BankConnection, now: Date, beforePolicyCheck: Bool = false) -> Bool {
+        let gate = bankingGate(for: connection)
         guard !connection.allAccountsArchived, supportsSyncSchedule(connection),
-              bankingGate(for: connection) == nil else { return false }
+              gate == nil || (beforePolicyCheck && gate?.reason == .checkUnavailable) else { return false }
         let hours = syncSchedule(connection.id)
         let attempt = AppDefaults.store.double(forKey: AutoSync.attemptKey(connection.id))
         guard AutoSync.decide(hours: hours, isUnlocked: !screenLocked, lastSyncUnix: connection.lastSyncUnix,

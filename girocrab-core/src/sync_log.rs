@@ -331,43 +331,56 @@ fn entry_from_row(r: &rusqlite::Row) -> rusqlite::Result<SyncLogEntry> {
     })
 }
 
+/// A row: connection, source, outcome, message, imported count.
+type Entry<'a> = (Option<i64>, SyncLogSource, SyncLogOutcome, &'a str, u32);
+
+/// Stores one row now, for a caller that holds the connection.
+pub(crate) fn store_now(db: &Connection, entry: Entry) -> CoreResult<()> {
+    store(db, entry, now_ms(), KEEP_MS, MAX_BYTES).map(|_| ())
+}
+
+fn store(db: &Connection, entry: Entry, now: i64, keep_ms: i64, max_bytes: i64) -> CoreResult<i64> {
+    let (connection_id, source, outcome, message, imported) = entry;
+    let (name, login): (String, String) = match connection_id {
+        Some(id) => db
+            .query_row(
+                "SELECT display_name, login_name FROM bank_connections WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or_default(),
+        None => Default::default(),
+    };
+    db.execute(
+        "INSERT INTO sync_log(ts_ms, connection_id, connection_name, source, outcome, message, imported)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            now,
+            connection_id,
+            name,
+            source.as_str(),
+            outcome.as_str(),
+            scrub(message, &login),
+            imported
+        ],
+    )?;
+    let id = db.last_insert_rowid();
+    prune(db, now, keep_ms, max_bytes)?;
+    Ok(id)
+}
+
 impl Vault {
     /// Stores one row. `now`, `keep_ms` and `max_bytes` are parameters so tests can
     /// age the log.
     pub(crate) fn log_sync_at(
         &self,
-        entry: (Option<i64>, SyncLogSource, SyncLogOutcome, &str, u32),
+        entry: Entry,
         now: i64,
         keep_ms: i64,
         max_bytes: i64,
-    ) -> CoreResult<()> {
-        let (connection_id, source, outcome, message, imported) = entry;
-        let db = self.db()?;
-        let (name, login): (String, String) = match connection_id {
-            Some(id) => db
-                .query_row(
-                    "SELECT display_name, login_name FROM bank_connections WHERE id = ?1",
-                    [id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?
-                .unwrap_or_default(),
-            None => Default::default(),
-        };
-        db.execute(
-            "INSERT INTO sync_log(ts_ms, connection_id, connection_name, source, outcome, message, imported)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                now,
-                connection_id,
-                name,
-                source.as_str(),
-                outcome.as_str(),
-                scrub(message, &login),
-                imported
-            ],
-        )?;
-        prune(&db, now, keep_ms, max_bytes)
+    ) -> CoreResult<i64> {
+        store(&*self.db()?, entry, now, keep_ms, max_bytes)
     }
 
     /// A data import in the log: no bank login, so `name` fills the column its name fills
@@ -395,6 +408,21 @@ impl Vault {
         )?;
         prune(&db, now, KEEP_MS, MAX_BYTES)
     }
+}
+
+/// A staged portal import already logged its stored bookings as partial.
+/// Upgrade that exact row only when its retry obligation is cleared.
+pub(crate) fn complete_partial_sync(
+    db: &Connection,
+    connection_id: i64,
+    id: i64,
+) -> CoreResult<()> {
+    db.execute(
+        "UPDATE sync_log SET outcome = 'ok'
+         WHERE id = ?1 AND connection_id = ?2 AND outcome = 'partial'",
+        params![id, connection_id],
+    )?;
+    Ok(())
 }
 
 #[uniffi::export]

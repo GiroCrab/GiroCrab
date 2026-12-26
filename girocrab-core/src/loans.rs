@@ -288,11 +288,11 @@ const SAME_CURRENCY_SQL: &str = "(COALESCE(NULLIF(t.currency, ''), ta.currency) 
 
 /// Bookings of non-loan accounts. `unlinked_only` skips bookings that already
 /// have a link row (except exclusions, which only block their own loan).
-/// `only`: just that booking (a split removed, #1662), else all.
+/// `only`: just these bookings (new ones, a split removed, #1662), else all.
 fn candidates(
     conn: &Connection,
     unlinked_only: bool,
-    only: Option<i64>,
+    only: Option<&HashSet<i64>>,
 ) -> CoreResult<Vec<(RuleRow, Option<i64>, String)>> {
     let sql = format!(
         "SELECT {}, CASE WHEN l.source = 'excluded' THEN l.loan_account_id END,
@@ -307,10 +307,15 @@ fn candidates(
         } else {
             ""
         },
-        only.map(|id| format!("AND t.id = {id}")).unwrap_or_default()
+        if only.is_some() {
+            "AND t.id IN (SELECT value FROM json_each(?1))"
+        } else {
+            ""
+        }
     );
+    let only = only.map(serde_json::to_string).transpose()?;
     let mut st = conn.prepare(&sql)?;
-    let rows = st.query_map([], |r| {
+    let rows = st.query_map(rusqlite::params_from_iter(only), |r| {
         Ok((RuleRow::read(r)?, r.get::<_, Option<i64>>(12)?, r.get(13)?))
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -510,10 +515,19 @@ pub(crate) fn unlink_mismatched_currency_links(conn: &Connection) -> CoreResult<
 /// then refreshes every manual loan's balance. Called after every
 /// import (via `apply_rules_inner`) and after loan edits.
 pub(crate) fn apply_loan_rules(conn: &Connection) -> CoreResult<u32> {
+    link_and_refresh(conn, None)
+}
+
+/// `apply_loan_rules` that links only the bookings in `ids`: a fetch its new ones (#2957).
+pub(crate) fn apply_loan_rules_to(conn: &Connection, ids: &HashSet<i64>) -> CoreResult<u32> {
+    link_and_refresh(conn, Some(ids))
+}
+
+fn link_and_refresh(conn: &Connection, only: Option<&HashSet<i64>>) -> CoreResult<u32> {
     if !has_table(conn, "main", "loan_terms")? {
         return Ok(0);
     }
-    let linked = link_by_rules(conn, None)?;
+    let linked = link_by_rules(conn, only)?;
     for id in manual_loan_ids(conn)? {
         refresh(conn, id)?;
     }
@@ -527,7 +541,7 @@ pub(crate) fn apply_loan_rules_for(conn: &Connection, transaction_id: i64) -> Co
         return Ok(());
     }
     // Since #3376 a rule can link to a bank or offline loan; only manual loans have a plan to refresh.
-    for loan in link_by_rules(conn, Some(transaction_id))? {
+    for loan in link_by_rules(conn, Some(&HashSet::from([transaction_id])))? {
         if is_manual_loan(conn, loan)? {
             refresh(conn, loan)?;
         }
@@ -535,11 +549,11 @@ pub(crate) fn apply_loan_rules_for(conn: &Connection, transaction_id: i64) -> Co
     Ok(())
 }
 
-/// Links the unlinked candidates (`only`: just that booking) to the loan whose search expression
+/// Links the unlinked candidates (`only`: of these bookings) to the loan whose search expression
 /// matches them (#3376: also bank and offline loans); the loans it linked to. A booking several
 /// manual loans match goes to the first (by id), as before. One that also matches a bank or
 /// offline loan stays open for the user to link by hand.
-fn link_by_rules(conn: &Connection, only: Option<i64>) -> CoreResult<Vec<i64>> {
+fn link_by_rules(conn: &Connection, only: Option<&HashSet<i64>>) -> CoreResult<Vec<i64>> {
     let loans = rule_loans(conn)?;
     let mut linked = Vec::new();
     if !loans.is_empty() {

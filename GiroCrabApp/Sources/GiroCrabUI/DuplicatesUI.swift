@@ -15,7 +15,7 @@ struct DuplicatesSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Mögliche Doppel").appFont(.headline)
+                Text("Mögliche Duplikate").appFont(.headline)
                 Spacer()
                 Button("Fertig") { dismiss() }
                     .keyboardShortcut(.defaultAction)
@@ -33,7 +33,7 @@ struct DuplicatesSheet: View {
             List {
                 Section {
                     if model.possibleDuplicates.isEmpty {
-                        Text("Keine möglichen Doppel gefunden.")
+                        Text("Keine möglichen Duplikate gefunden.")
                             .foregroundStyle(Theme.secondary)
                     }
                     ForEach(model.possibleDuplicates, id: \.self) { pair in
@@ -83,7 +83,7 @@ struct DuplicatesSheet: View {
             }
             HStack {
                 Spacer()
-                Button("Kein Doppel") { model.dismissDuplicate(pair) }
+                Button("Kein Duplikat") { model.dismissDuplicate(pair) }
                 Button("Zusammenführen") { model.mergeDuplicate(pair, keepBank: keepBank) }
                     .buttonStyle(.borderedProminent)
             }
@@ -153,7 +153,7 @@ struct DuplicatesSheet: View {
             if !s.tags.isEmpty {
                 HStack(spacing: 4) {
                     Image(systemName: "tag").accessibilityHidden(true)
-                    Text(s.tags.joined(separator: ", ")).lineLimit(1).sensitive(.labels)
+                    Text(s.tags.joined(separator: ", ")).lineLimit(1).sensitive(.tagNames)
                     mark(carried: marks.tagsCarried)
                 }
             }

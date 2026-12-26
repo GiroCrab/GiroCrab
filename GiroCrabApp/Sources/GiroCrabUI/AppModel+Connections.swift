@@ -477,11 +477,24 @@ extension AppModel {
         if connections.first(where: { $0.id == id })?.connector == .tradeRepublic {
             Task { await WebLoginSheet.clearAllTradeRepublicWebData() }
         }
+        let portal = portalSignedOut(byRemoving: id)
         var deleted = false
         runCore { try vault.deleteBankConnection(connectionId: id); deleted = true }
         // its own portal session (#3001): the core listed the store with the deletion
         if deleted { Task { await removeDeletedPortalStores() } }
+        // a sign-in still open in the main window would write the session back
+        if deleted, webLoginConnection?.id == id { webLoginConnection = nil }
+        if deleted, let portal { Task { await clearPortalSession(portal) } }
         reloadAll()
+    }
+
+    /// The portal whose session in the shared browser store goes with login `id`: a portal
+    /// with a sheet of its own keeps one there, until its last login is removed. None in
+    /// the demo: that store is the user's own.
+    func portalSignedOut(byRemoving id: Int64) -> ConnectorKind? {
+        guard !isDemo, let kind = connections.first(where: { $0.id == id })?.connector, !kind.portalHosts.isEmpty,
+              !connections.contains(where: { $0.id != id && $0.connector == kind }) else { return nil }
+        return kind
     }
 
     // MARK: - Connection details
@@ -686,6 +699,15 @@ extension AppModel {
 
     func revealSetting(_ key: String) -> String {
         ((try? vault?.getSetting(key: key)) ?? nil) ?? ""
+    }
+
+    /// Browser store of a login, read while the vault is open before asynchronous
+    /// cleanup starts ("Sitzung löschen" must not lose the identifier to a lock).
+    func portalStoreID(_ connectionID: Int64) -> UUID? {
+        guard let stored = (try? vault?.getSetting(key: Self.portalStoreKey(connectionID))) ?? nil else {
+            return nil
+        }
+        return UUID(uuidString: stored)
     }
 
     /// Cookies from the in-app browser login -> vault -> sync without 2FA.

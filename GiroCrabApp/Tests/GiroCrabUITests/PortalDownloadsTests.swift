@@ -20,4 +20,30 @@ final class PortalDownloadsTests: XCTestCase {
         XCTAssertFalse(taken("data:application/pdf;base64,JVBERi0="))
         XCTAssertFalse(PortalDownloads.fromPortal(nil, domains: norisbank))
     }
+
+    /// Website data of a deleted portal login is found by the record's domain, which
+    /// WebKit shortens to the registrable one.
+    func testPortalRecordsAreFoundByTheirDomain() {
+        let hosts = ["www.schwaebisch-hall.de", "login.schwaebisch-hall.de", "openbankpay.com"]
+        XCTAssertTrue(portalRecord("schwaebisch-hall.de", belongsTo: hosts))
+        XCTAssertTrue(portalRecord("www.schwaebisch-hall.de", belongsTo: hosts))
+        XCTAssertTrue(portalRecord("kunden.openbankpay.com", belongsTo: hosts))
+        XCTAssertFalse(portalRecord("hall.de", belongsTo: hosts))
+        XCTAssertFalse(portalRecord("de", belongsTo: hosts))
+        XCTAssertFalse(portalRecord("example.com", belongsTo: hosts))
+    }
+
+    /// A record whose name merely contains a portal host (e.g. `openbankpay.com.evil.io`)
+    /// is a different site and must never have its data deleted with the portal's session.
+    func testPortalRecordsMatchOnlyOnLabelBoundaries() {
+        let hosts = ["openbankpay.com", "www.schwaebisch-hall.de"]
+        XCTAssertTrue(portalRecord("openbankpay.com", belongsTo: hosts))
+        XCTAssertTrue(portalRecord("KUNDEN.OPENBANKPAY.COM", belongsTo: hosts))
+        XCTAssertTrue(portalRecord("schwaebisch-hall.de", belongsTo: hosts))
+        XCTAssertFalse(portalRecord("openbankpay.com.evil.io", belongsTo: hosts))
+        XCTAssertFalse(portalRecord("notopenbankpay.com", belongsTo: hosts))
+        XCTAssertFalse(portalRecord("evil-openbankpay.com", belongsTo: hosts))
+        XCTAssertFalse(portalRecord("schwaebisch-hall.de.evil.io", belongsTo: hosts))
+        XCTAssertFalse(portalRecord("hall.de", belongsTo: hosts))
+    }
 }

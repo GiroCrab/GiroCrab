@@ -79,6 +79,7 @@ extension AppModel {
     }
 
     private func openStandingSheet(_ draft: StandingDraft) {
+        cancelOrderStart()
         standingDraftToken = UUID()
         standingDraft = draft
         standingLimits = nil
@@ -99,7 +100,9 @@ extension AppModel {
             // The sheet may have moved on to another account meanwhile.
             guard standingDraft.accountID == account, standingDraft.action == action else { return }
             standingLimits = limits ?? nil
+            let shown = standingDraft.request(demo: isDemo)
             standingDraft.conform(to: standingLimits)
+            if showStandingSheet, standingDraft.request(demo: isDemo) != shown { cancelOrderStart() }
         }
     }
 
@@ -111,27 +114,28 @@ extension AppModel {
     }
 
     func startStandingOrder() {
-        withFreshBankingPolicy { [self] in
-            if let gate = bankingGate(forAccount: standingDraft.accountID) {
+        let draft = standingDraft
+        startOrder { [self] in
+            if let gate = bankingGate(forAccount: draft.accountID) {
                 transferError = gate.message
                 return
             }
-            startStandingOrderChecked()
+            startStandingOrderChecked(draft)
         }
     }
 
-    private func startStandingOrderChecked() {
-        guard let vault, let accID = standingDraft.accountID, canSendTransfer(from: accID),
+    private func startStandingOrderChecked(_ draft: StandingDraft) {
+        guard let vault, let accID = draft.accountID, canSendTransfer(from: accID),
               let account = allAccounts.first(where: { $0.id == accID }),
               let connection = connections.first(where: { $0.id == account.connectionId }),
-              let request = standingDraft.request(demo: isDemo) else { return }
+              let request = draft.request(demo: isDemo) else { return }
         let stored = connectionStatus(connection.id)?.hasPin ?? false
-        if !isDemo && !stored && standingDraft.pin.isEmpty {
+        if !isDemo && !stored && draft.pin.isEmpty {
             transferError = String(localized: "Bitte die Banking-PIN eingeben.")
             return
         }
         do {
-            let session = try vault.beginStandingOrder(request: request, secret: isDemo ? "demo" : standingDraft.pin, demo: isDemo)
+            let session = try vault.beginStandingOrder(request: request, secret: isDemo ? "demo" : draft.pin, demo: isDemo)
             transferError = nil
             transferBusy = true
             showStandingSheet = false

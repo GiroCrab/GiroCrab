@@ -102,6 +102,11 @@ struct DocumentPreview: View {
         Group {
             if doc.mimeType == "application/pdf" {
                 PDFPreview(data: data)
+                    #if os(iOS)
+                    // A new view per document: a view that had text selected keeps a PDFKit thread
+                    // busy for good once its document is replaced and the iPad is turned.
+                    .id(doc.id)
+                    #endif
             } else if let img = AppModel.image(from: data) {
                 img.resizable().scaledToFit()
             } else {

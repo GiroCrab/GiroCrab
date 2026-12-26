@@ -70,7 +70,7 @@ pub(crate) fn rules_for_connection(
 }
 
 /// Whether the connection is a FinTS login at comdirect (its connector key carries a comdirect BLZ).
-fn is_comdirect_login(conn: &Connection, connection_id: i64) -> CoreResult<bool> {
+pub(super) fn is_comdirect_login(conn: &Connection, connection_id: i64) -> CoreResult<bool> {
     let key: Option<String> = conn
         .query_row(
             "SELECT connector FROM bank_connections WHERE id = ?1",

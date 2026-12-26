@@ -150,6 +150,7 @@ struct StandingOrderSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20).padding(.vertical, 8)
             }
+            if model.orderStartWaiting { OrderStartWaitingLine() }
             Divider()
             buttons.padding(14)
         }
@@ -333,6 +334,7 @@ struct StandingOrderSheet: View {
             .card()
             if !pinStored {
                 SecureField("Banking-PIN", text: Bindable(model).standingDraft.pin, prompt: Text("wird nicht gespeichert"))
+                    .disabled(model.transferBusy)
                     .frame(maxWidth: 360 * textScale)
             }
             if !isDelete {
@@ -366,7 +368,7 @@ struct StandingOrderSheet: View {
 
     @ViewBuilder private var backButton: some View {
         if (reviewing || isDelete) && !isDelete {
-            Button("Zurück") { reviewing = false; model.transferError = nil }
+            Button("Zurück") { model.cancelOrderStart(); reviewing = false; model.transferError = nil }
         }
     }
 
@@ -375,10 +377,10 @@ struct StandingOrderSheet: View {
             if isDelete {
                 // HIG: a destructive action is never the default button (Return does nothing here)
                 Button("Dauerauftrag löschen", role: .destructive) { model.startStandingOrder() }
-                    .buttonStyle(.borderedProminent).tint(.red)
+                    .buttonStyle(.borderedProminent).tint(.red).disabled(model.transferBusy)
             } else {
                 Button("Jetzt mit TAN freigeben") { model.startStandingOrder() }
-                    .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(model.transferBusy)
             }
         } else {
             Button("Weiter") {

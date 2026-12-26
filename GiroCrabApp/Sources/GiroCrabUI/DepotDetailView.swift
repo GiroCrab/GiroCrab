@@ -10,8 +10,6 @@ struct DepotData {
     let transactions: [SecurityTransaction]
     /// The depot's value history (all of it; the period cuts it for the chart).
     let valuePoints: [DepotValuePoint]
-    /// Held positions with a value history (#578) by `DepotPosition.id`, worked out once per load.
-    let heldHistory: [String: ValuePosition]
     /// Positions no longer held that have a history, the latest sale first.
     let soldPositions: [ValuePosition]
     /// Savings plans recognised in the activities (nil: not loaded).
@@ -30,17 +28,8 @@ struct DepotData {
         self.assets = assets
         self.transactions = transactions
         self.valuePoints = valuePoints
-        let held = Dictionary(valuePositions.filter(\.held).map { ($0.position, $0) }, uniquingKeysWith: { first, _ in first })
-        heldHistory = Dictionary(DepotPosition.make(assets).compactMap { p in
-            holdingPositionKey(isin: p.holding.isin, name: p.holding.name).flatMap { held[$0] }.map { (p.id, $0) }
-        }, uniquingKeysWith: { first, _ in first })
         soldPositions = valuePositions.filter(\.isSoldSecurity).sorted { $0.lastDate > $1.lastDate }
     }
-
-    /// The history of a held position.
-    func valuePosition(_ p: DepotPosition) -> ValuePosition? { heldHistory[p.id] }
-    /// The price history of a held position the depot has reported.
-    func priceHistory(_ p: DepotPosition) -> PriceHistoryRequest? { valuePosition(p).flatMap(PriceHistoryRequest.init) }
 }
 
 enum DepotLoadState {
@@ -305,13 +294,13 @@ extension DepotDetailView {
             // the period changed while this load ran: its plans are of the period it started with
             if period != model.depotPeriodRange { Task { await reloadPlans() } }
             // (developer) `--demo-sheet datenlage`: the coverage sheet of this depot, once
-            if ["datenlage", "datenlage-nachgeladen"].contains(model.options.demoSheetName), !demoSheetShown {
+            if model.options.demoSheetName == "datenlage", !demoSheetShown {
                 demoSheetShown = true
                 coverageShown = true
             }
-            // (developer) `--demo-sheet position-history`: once, the first position that has a history
-            if model.options.demoSheetName == "position-history", !demoSheetShown,
-               let request = DepotPosition.make(data.assets).lazy.compactMap({ data.priceHistory($0) }).first {
+            // (developer) `--demo-sheet position-history` (and the sheets it opens): once, the first position
+            if ["position-history", "price-import", "stored-prices", "loaded-prices"].contains(model.options.demoSheetName), !demoSheetShown,
+               let request = DepotPosition.make(data.assets).lazy.compactMap({ PriceHistoryRequest(position: $0, accounts: [id]) }).first {
                 demoSheetShown = true
                 historyRequest = request
             }
@@ -490,7 +479,7 @@ extension DepotDetailView {
         heldPositions(data, wide: wide)
         let sold = data.soldPositions.map { SoldPosition(accountId: account.id, value: $0) }.filter { $0.matches(query) }
         if !sold.isEmpty, compositionFilter == nil {
-            SoldPositionsSection(positions: sold) { historyRequest = PriceHistoryRequest(position: $0.value) }
+            SoldPositionsSection(positions: sold) { historyRequest = PriceHistoryRequest(position: $0.value, account: $0.accountId) }
         }
     }
 
@@ -521,7 +510,8 @@ extension DepotDetailView {
                 let table = DepotPositionsTable(positions: shown, totalCount: positions.count, sort: $sort, wide: wide,
                                     currency: currency, onClassify: { editingClassification = $0 },
                                     copyAll: { model.copyHoldings(positions.map(\.clipboardLine).joined(separator: "\n")) })
-                    .priceHistory(available: { data.priceHistory($0) != nil }, open: { historyRequest = data.priceHistory($0) })
+                    .priceHistory(available: { PriceHistoryRequest(position: $0, accounts: []) != nil },
+                                  open: { historyRequest = PriceHistoryRequest(position: $0, accounts: [account.id]) })
                     .activities(show: { p in
                         query = p.identifier
                         activityFilter = .all

@@ -41,6 +41,40 @@ impl Vault {
         Ok(Self::resolved_set(conn, list, scope)?.split_last())
     }
 
+    /// The counter-booking rule that stands last in `rules`: new rules go before it (#3510), so a
+    /// rule the user adds wins over the starter rule for transfers.
+    pub(crate) fn trailing_counter_rule(rules: &[Rule]) -> Option<i64> {
+        rules
+            .last()
+            .filter(|r| r.match_kind == MatchKind::CounterBooking)
+            .map(|r| r.id)
+    }
+
+    /// Where a new rule meant for the end of the list goes when it has to stay before `trailing`.
+    /// That one is never changed: a new number would be an edit and win a merge over one made on
+    /// another device, such as switching the rule off. With no number free in between, the new
+    /// rule shares the one of the rule before it; equal numbers run in the order of their ids.
+    fn priority_before(conn: &Connection, trailing: i64, priority: i32) -> CoreResult<i32> {
+        let rules = Self::load_rules(conn)?;
+        // read again: the rule may have been edited since `trailing` was looked up
+        let Some((last, others)) = rules
+            .split_last()
+            .filter(|(r, _)| r.id == trailing && r.priority <= priority)
+            .filter(|(r, _)| r.match_kind == MatchKind::CounterBooking)
+        else {
+            return Ok(priority);
+        };
+        let before = others
+            .last()
+            .map_or(last.priority.saturating_sub(1).min(0), |r| r.priority);
+        // none fits if the two last rules share a number: then the new one goes to the end
+        Ok([10, 1, 0]
+            .into_iter()
+            .map(|step| before.saturating_add(step))
+            .find(|p| *p < last.priority)
+            .unwrap_or(priority))
+    }
+
     pub(crate) fn load_rules(conn: &Connection) -> CoreResult<Vec<Rule>> {
         let mut stmt = conn.prepare(&format!(
             "SELECT r.id, r.name, IFNULL(r.category_id, 0), r.field, r.match_kind, r.pattern, r.case_sensitive,
@@ -130,6 +164,24 @@ impl Vault {
         Ok((changed, tagged))
     }
 
+    /// The rules after a fetch (#2957): they categorise and tag the bookings in `new`, and the
+    /// loans' expressions link only those. A booking stored before changes only when a
+    /// counter-booking rule pairs it or takes its pair back (#3510): the other side of a transfer
+    /// may arrive days later. It is then filed as a full run would. Returns the number of
+    /// bookings whose category changed.
+    pub(crate) fn apply_rules_to_new(conn: &Connection, new: &HashSet<i64>) -> CoreResult<u32> {
+        let set = Self::rule_set(conn, RuleScope::new(true, None))?;
+        let mut ids = new.clone();
+        ids.extend(set.counter_bookings());
+        let changed = Self::categorise_by_rules(conn, &set, true, Some(&ids))?;
+        let to_tag = new.union(&changed).copied().collect();
+        crate::tags::tag_by_rules(conn, &set, false, Some(&to_tag))?;
+        crate::loans::apply_loan_rules_to(conn, new)?;
+        // balance = opening + bookings since, also when bookings only went (#212)
+        crate::opening_balance::refresh_all(conn)?;
+        Ok(changed.len() as u32)
+    }
+
     /// Runs the rules over the uncategorised bookings in `ids`; their tags as on a fetch.
     pub(crate) fn apply_rules_to(conn: &Connection, ids: &HashSet<i64>) -> CoreResult<u32> {
         let set = Self::rule_set(conn, RuleScope::new(true, Some(ids)))?;
@@ -189,9 +241,9 @@ impl Vault {
     }
 
     /// `only`: restricts the run to these bookings. Returns the bookings whose
-    /// category changed. A run over all bookings raises the stamp of a rule result it replaces
-    /// or removes by one: that outranks the copy on the other devices, but no category set
-    /// there by hand (#2957). `refresh_rule_categories` leaves the stamp to its caller.
+    /// category changed. The stamp of a rule result it replaces or removes goes up by one: that
+    /// outranks the copy on the other devices, but no category set there by hand (#2957).
+    /// `refresh_rule_categories` (rule results of given bookings) leaves the stamp to its caller.
     fn categorise_by_rules(
         conn: &Connection,
         set: &RuleSet,
@@ -234,13 +286,15 @@ impl Vault {
             "SELECT {}
              FROM transactions t LEFT JOIN accounts a ON a.id = t.account_id
              WHERE a.archived_unix IS NULL AND a.deleted_ms IS NULL AND t.deleted_ms IS NULL AND {source_sql}{ids_sql}
-               AND NOT EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id = t.id)",
-            RuleRow::COLUMNS
+               AND NOT EXISTS (SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id = t.id)
+               AND {}",
+            RuleRow::COLUMNS,
+            crate::connectors::advanzia::matches::CAN_CATEGORIZE
         ))?;
         let rows: Vec<RuleRow> = stmt
             .query_map(params_from_iter(ids_json), RuleRow::read)?
             .collect::<Result<_, _>>()?;
-        let bump = i64::from(only.is_none());
+        let bump = i64::from(only_uncategorised || only.is_none());
         let mut upd_rule = conn.prepare("UPDATE transactions SET category_id = ?1, rule_id = ?2, category_source = 'rule', category_ms = category_ms + ?4 * (category_source = 'rule') WHERE id = ?3")?;
         let mut upd_none = conn.prepare("UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none', category_ms = category_ms + ?2 WHERE id = ?1")?;
         for row in rows {
@@ -272,6 +326,16 @@ impl Vault {
 
     /// Creates (id == 0) or updates a rule. Validates the pattern first.
     pub fn save_rule(&self, rule: Rule) -> Result<i64, CoreError> {
+        let trailing = Self::trailing_counter_rule(&Self::load_rules(&*self.db()?)?);
+        self.save_rule_before(rule, trailing)
+    }
+
+    /// `save_rule`; a new rule stays before the rule `trailing` if that one is last.
+    pub(crate) fn save_rule_before(
+        &self,
+        rule: Rule,
+        trailing: Option<i64>,
+    ) -> Result<i64, CoreError> {
         let rule = crate::rules::CompiledRule::compile_supported(rule)?.rule;
         if rule.pattern.trim().is_empty() {
             return Err(CoreError::invalid(tr("Das Suchmuster ist leer.")));
@@ -292,13 +356,31 @@ impl Vault {
             MatchKind::Keyword => "keyword",
             MatchKind::Regex => "regex",
             MatchKind::Expression => "expression",
-            // needs the schema step of the starter rule first (`MatchKind::CounterBooking`)
-            MatchKind::CounterBooking => {
-                return Err(CoreError::invalid(tr(
-                    "Diese Regelart lässt sich noch nicht speichern.",
-                )));
-            }
+            MatchKind::CounterBooking => "counter_booking",
         };
+        // Else it would silently match nothing. One whose category lost the role later can still
+        // be switched off, renamed or moved.
+        if rule.match_kind == MatchKind::CounterBooking
+            && rule.enabled
+            && Self::category_roles(&tx)?
+                .get(&rule.category_id)
+                .map(|r| r.0)
+                != Some(CategoryRole::Neutral)
+            && !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM rules WHERE id = ?1 AND category_id IS ?2
+                                AND match_kind = 'counter_booking' AND enabled = 1)",
+                params![rule.id, category],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Err(CoreError::invalid(tr(
+                "Diese Regel braucht eine Kategorie mit der Rolle Neutral.",
+            )));
+        }
+        let mut rule = rule;
+        if let (0, Some(trailing)) = (rule.id, trailing) {
+            rule.priority = Self::priority_before(&tx, trailing, rule.priority)?;
+        }
         let id = if rule.id == 0 {
             tx.execute(
                 "INSERT INTO rules(name, category_id, field, match_kind, pattern, case_sensitive, min_amount_cents, max_amount_cents, account_id, priority, enabled, updated_ms, tag_uuids)
@@ -486,18 +568,26 @@ impl Vault {
                 "SELECT {} FROM transactions t JOIN accounts a ON a.id = t.account_id
                  WHERE {LIVE_BOOKINGS_SQL} AND a.archived_unix IS NULL
                    AND (NOT ?1 OR t.category_id IS NULL)
-                   AND (t.category_id IS NOT ?2 OR t.rule_id IS NOT ?3)
-                   AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)",
-                RuleRow::COLUMNS
+                   AND (?4 OR t.category_id IS NOT ?2 OR t.rule_id IS NOT ?3)
+                   AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
+                   AND {}",
+                RuleRow::COLUMNS,
+                crate::connectors::advanzia::matches::CAN_CATEGORIZE
             ))?;
             let mut matching = Vec::<(i64, i64)>::new();
-            let mut rows = stmt.query(params![only_uncategorized, category_id, rule_id])?;
+            // a counter-booking rule can give another category than its own
+            let any_category = rule.match_kind == MatchKind::CounterBooking;
+            let mut rows = stmt.query(params![
+                only_uncategorized,
+                category_id,
+                rule_id,
+                any_category
+            ])?;
             while let Some(row) = rows.next()? {
                 let input = RuleRow::borrowed_input(row)?;
                 let Some((_, category)) = set.categorise(&input) else {
                     continue;
                 };
-                // a counter-booking rule can give another category than its own
                 let same = row.get::<_, Option<i64>>(10)? == Some(category)
                     && row.get::<_, Option<i64>>(11)? == Some(rule_id);
                 if !same && higher_priority.categorise(&input).is_none() {
@@ -981,6 +1071,41 @@ mod apply_rules_to_tests {
 #[cfg(test)]
 mod apply_rule_tests {
     use super::*;
+
+    /// Applying a counter-booking rule adopts the category another one before it gives the other
+    /// side (#3510), although the booking already has the rule's own.
+    #[test]
+    fn adopts_the_category_another_rule_gives_the_counter_booking() {
+        let dir = crate::test_support::TempDir::new("girocrab-rule-counter");
+        let vault = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![7u8; 32]).unwrap();
+        let db = vault.db().unwrap();
+        db.execute_batch(
+            "INSERT INTO account_groups(name) VALUES ('G');
+             INSERT INTO accounts(group_id, external_ref, name) VALUES (1, 'A1', 'Giro'), (1, 'A2', 'Tagesgeld');
+             INSERT INTO categories(name, role) VALUES ('Umbuchungen', 'neutral'), ('Tagesgeld', 'neutral');
+             INSERT INTO rules(name, category_id, field, match_kind, pattern, priority, account_id)
+             VALUES ('Tagesgeld', 2, 'any', 'counter_booking', 'Umbuchung', 10, 2),
+                    ('Alle', 1, 'any', 'counter_booking', 'Umbuchung', 20, NULL);
+             INSERT INTO transactions(account_id, external_id, booking_date, amount_cents,
+                                      purpose, category_id, category_source, rule_id)
+             VALUES (1, 'out', '2026-01-02', -5000, 'Umbuchung', 1, 'rule', 2),
+                    (2, 'in', '2026-01-02', 5000, '', NULL, 'none', NULL);",
+        )
+        .unwrap();
+        crate::rules::store_rule_accounts(&db, 1, &[2]).unwrap();
+        drop(db);
+        assert_eq!(vault.apply_rule(2, false).unwrap(), 1);
+        let category: i64 = vault
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT category_id FROM transactions WHERE external_id = 'out'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(category, 2);
+    }
 
     /// "Keine Buchungen geändert" while the preview lists hits (#2376): the editor can name why.
     /// Every hit is either changed by `apply_rule` or counted under one reason.
