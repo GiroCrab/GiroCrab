@@ -14,7 +14,7 @@ accounts (kind = 'brokerage')
 
 security_classifications       Nutzerwahl je Wertpapier (security_key), unabhängig vom Konto
 security_symbols               Tickersymbol je ISIN (Schritt 76), unabhängig vom Konto
-security_prices                Tageskurse je ISIN und Quelle (Schritt 77), unabhängig vom Konto
+security_prices                Tageskurse je ISIN oder Kryptowährung und Quelle (Schritt 77), unabhängig vom Konto
 ```
 
 Sachwerte (`kind` mit `assets::is_tangible`) haben ein eigenes Modell: `asset_items`, `asset_quantities`,
@@ -125,10 +125,11 @@ Ticker, nie Namen, Beträge oder Bestände.
 ## Tageskurse eines Wertpapiers (`security_prices`, Schritt 77)
 
 Kurse sind andere Daten als der Wertverlauf unten und füllen dessen Lücken nicht: [ADR 0015](adr/0015-price-series-vs-value-history.md).
-Gespeichert werden nur Kurse aus einem **manuellen** Import je Position; die App ruft dafür nichts ab.
+Gespeichert werden Kurse aus einem **manuellen** Import je Position und von Hand eingetragene. Nur für Kryptowährungen lädt die App
+Tageskurse nach, und nur auf Klick (unten).
 
 - **Tabelle:** `security_prices(key, date, price_micros, currency, source, units_date, imported_ms)`, Schlüssel
-  `(key, date, source)`. `key` ist die ISIN, `price_micros` der Kurs in Millionstel der Währungseinheit, `units_date` der Tag, in
+  `(key, date, source)`. `key` ist die ISIN, bei Kryptowährungen `crypto:<Kürzel>` (vier behalten ihre ISIN, unten); `price_micros` ist der Kurs in Millionstel der Währungseinheit, `units_date` der Tag, in
   dessen Stückelung der Kurs gilt (Chart-Antwort: `meta.regularMarketTime`; CSV: leer). Zehn Jahre Tageskurse eines Wertpapiers
   brauchen etwa 180 kB.
 - **Quellen und Vorrang** je Tag: `manual` > `import` > `service` > `bank`. Der Dateiimport schreibt `import`,
@@ -136,13 +137,14 @@ Gespeichert werden nur Kurse aus einem **manuellen** Import je Position; die App
   Bankkurse stehen am Ende, weil sie nach einem Split nicht umgerechnet werden.
 - **Korrigieren und löschen:** Ein erneuter Import ersetzt den Kurs des Tages in seiner Quelle. Löschen in
   der App betrifft alle gespeicherten Kurse des Tages, auch den von Hand eingetragenen; „Alle importierten Kurse löschen“
-  (`delete_imported_prices`) nur die der Quelle `import`. Ein gelöschter Kurs bleibt als
+  (`delete_imported_prices`) nur die der Quelle `import`, „Alle nachgeladenen Kurse löschen“ (`delete_loaded_prices`) nur die der Quelle `service`. Ein gelöschter Kurs bleibt als
   Zeile mit `price_micros = 0`, damit die Löschung andere Geräte erreicht. Im Abgleich gewinnt der neuere `imported_ms`, bei
   Gleichstand der größere Kurs, dann Währung und `units_date`. Grenzen davon: Geht die Uhr eines Geräts vor, kann dessen älterer
-  Kurs eine spätere Löschung auf einem anderen Gerät überstimmen; und eine Korrektur von Hand, die beim Löschen noch nicht
-  abgeglichen war, bleibt erhalten.
-- **Bestätigter Umfang:** Beim Ersetzen der Reihe und bei „Alle importierten Kurse löschen“ gibt die App mit, was die Rückfrage
-  gezählt hat: die Tage, deren importierter Kurs wegfällt. Sind es inzwischen andere, etwa nach einem Abgleich, schreibt der Core
+  Kurs eine spätere Löschung auf einem anderen Gerät überstimmen; und gelöscht wird je Quelle:
+  Kannte das löschende Gerät für den Tag noch keinen Kurs einer Quelle, etwa eine Korrektur von Hand oder einen nachgeladenen
+  Kurs, bleibt dieser erhalten. Kannte es einen älteren Stand derselben Quelle, gewinnt die Löschung, wenn sie neuer ist.
+- **Bestätigter Umfang:** Beim Ersetzen der Reihe und beim Löschen aller importierten oder aller nachgeladenen Kurse gibt die App mit, was die Rückfrage
+  gezählt hat: die Tage, deren Kurs dieser Quelle wegfällt. Sind es inzwischen andere, etwa nach einem Abgleich, schreibt der Core
   nichts, und die App zeigt den neuen Umfang. Geprüft werden nur diese Tage: Ein inzwischen abgeglichener Kurs eines anderen
   Tages wird beim Übernehmen durch den Kurs der Datei ersetzt.
 - **CSV** (`security_prices/csv.rs`): `Datum;Kurs(;Währung)` oder die Historie eines Kursportals (`Close` zählt, nicht `Adj Close`).
@@ -160,13 +162,45 @@ Gespeichert werden nur Kurse aus einem **manuellen** Import je Position; die App
   enthalten (`faulty` in der Vorschau sagt das vorab). Kurse der Quelle `manual` bleiben.
 - **Symbol:** Die Vorschau nennt das Symbol der Datei zum Vergleich, gespeichert wird es nicht.
 - **Kursreihe** (`security_prices/series.rs`, `Vault::security_price_series`): je Tag und Währung höchstens ein Kurs. Ein
-  gespeicherter Kurs gewinnt. Vor dem ersten und nach dem letzten geladenen Kurs (`import`, `service`) derselben Währung
+  gespeicherter Kurs gewinnt. Vor dem ersten und nach dem letzten importierten Kurs derselben Währung
   ergänzen Bankkurse (`bank`) die Tage, dazwischen nicht: Portale rechnen alte Kurse nach einem Split um, die Bank nicht. Ein
-  Kurs der Quelle `manual` verdrängt den Bankkurs nur an seinem Tag. Bankkurs = Wert ÷ Stückzahl der Position aus
+  Kurs der Quelle `manual` oder `service` (nur Kryptowährungen, ohne Splits) verdrängt den Bankkurs nur an seinem Tag. Bankkurs = Wert ÷ Stückzahl der Position aus
   `depot_observations`, nur Abrufe mit Stückzahl, bei mehreren am Tag der letzte. Bankkurse werden bei jeder Abfrage berechnet
   und nicht in `security_prices` gespeichert. Gelöschte Konten zählen nicht, Tage ohne Kurs fehlen in der Reihe.
 - **Käufe und Verkäufe** (`Vault::security_trade_marks`) gehören nicht zur Reihe: je Tag, Richtung und Währung eine Marke mit dem
   Durchschnittskurs (Bruttowert ÷ Stückzahl) über alle Depots.
+- **Kryptowährungen** (`security_prices/coins.rs`): Der Schlüssel `crypto:BTC` gilt gemeinsam für den eigenen Bestand
+  (`name:btc`), Wallets (`name:bitcoin`) und Krypto in gemischten Depots. `Vault::security_price_key` ermittelt ihn aus Konto und
+  Position. Die Beobachtungen der Depots bleiben unverändert, verbunden wird erst beim Lesen (`Scope`).
+  - *Speicherschlüssel* (`storage_keys`): Für BTC, ETH, SOL und XRP ist je eine ISIN bestätigt. Ihre Kurse stehen in der Tabelle
+    weiter unter dieser ISIN, auch neue, damit ältere App-Versionen sie lesen und Änderungen und Löschungen dort ankommen. Gelesen
+    werden ISIN und Kürzel als eine Reihe; je Tag und Quelle zählt der neuere Stand, auch eine Löschung (`CURRENT`). Jede Änderung
+    ist neuer als beide Stände. Beim Öffnen wird nichts umgeschrieben. Alle anderen stehen unter `crypto:<Kürzel>`.
+  - *Zuordnung* (`positions`): Eine gehaltene Position ist ein Coin, wenn die Quelle sie so meldet und ein Kürzel nennt. Käufe und
+    Verkäufe ohne ISIN zählen nur, wenn Kürzel **und** Name zu dieser Position im selben Depot passen; eine Aktie mit gleichem
+    Kürzel bleibt so draußen. Keinen Schlüssel, also auch keinen Import und kein Nachladen, gibt es bei Mehrdeutigkeit: wenn
+    derselbe Name im Depot auch für eine andere Position steht, oder wenn Quellen dasselbe Kürzel verschieden benannten
+    Positionen geben. Bei sieben verbreiteten Coins entscheidet der übliche Name.
+    Eine Zeile für mehrere Depots („Vermögen“) ist nur ein Coin, wenn alle Depots denselben melden, auch unter verschiedenen Namen.
+  - *Verkauft*: Eine Position ohne ISIN nennt dann kein Kürzel mehr. Bekannt bleibt sie im eigenen Bestand (der Name ist das
+    Kürzel) und in Bitcoin- und Ethereum-Wallets, in gemischten Depots nicht.
+  - *Grenzen*: Verglichen werden die heutigen Bestände. Folgt im selben Depot auf einen verkauften Coin ein anderer mit gleichem
+    Kürzel, übernimmt er dessen Kursreihe. Umsätze einer verkauften Aktie ohne ISIN, die Name und Kürzel mit einem Coin des
+    Depots teilt, erscheinen als dessen Marken. In beiden Fällen nennt keine Quelle ein Merkmal, das sie unterscheidet.
+- **Fehlende Kurse nachladen** (`security_prices/load.rs`, `Vault::load_missing_prices`): holt je Tag ohne gespeicherten Kurs den
+  Euro-Kurs, vom Beginn der Position (mindestens ein Jahr) bis gestern, neueste zuerst, höchstens 1.000 Tage je Klick. Quelle ist
+  dieselbe wie bei „Kurse aktualisieren“; die Anfrage nennt nur Kürzel und Tag. Gespeichert wird mit `service`, Importe und
+  Kurse von Hand gehen vor. Der erste Lauf endet, sobald ein ganzer Block aus 40 abgefragten Tagen ohne Kurs bleibt; ältere Tage gelten
+  als offen, nicht als „ohne Kurs“. Der nächste Klick macht dort weiter, wo der Lauf endete (`continue_before`), ohne diese
+  Abbruchregel, damit Tage ohne Kurs keine älteren verdrängen; gemerkt wird die Stelle nur, solange das Fenster offen ist. Ein Kurs unter einem
+  Millionstel Euro wird nicht gespeichert. Depotwerte entstehen daraus nicht.
+  Der Lauf endet beim Sperren, beim Wechsel des Tresors, bei einer Wiederherstellung und beim Schließen des Fensters
+  (`cancel_price_load`): Danach beginnt keine neue Gruppe von Anfragen; höchstens acht,
+  die schon geprüft oder unterwegs sind, enden ungenutzt, ein Eintrag im Abrufprotokoll entfällt. Fertige Blöcke von 40 Tagen bleiben, auch einer, dessen Speichern schon
+  begonnen hatte. Geprüft wird vor jeder Anfrage und vor dem Schreiben mit gehaltener Verbindung. „Alle nachgeladenen
+  Kurse löschen“ beendet einen laufenden Lauf ebenso; kommt eine Löschung während des Laufs aus dem Abgleich, bevor der Block des
+  Tages gespeichert ist, bleibt der Tag offen, bis der Nutzer erneut nachlädt. War er schon gespeichert, gilt die Regel oben: Eine
+  Löschung wirkt nur auf Quellen, die das andere Gerät kannte. Eine Wiederherstellung ersetzt auch die fertigen Blöcke durch den Stand der Sicherung.
 
 ## Wertverlauf eines Depots (`depot_observations` → `depot_values`, Schritt 28)
 
@@ -299,7 +333,9 @@ Position als Wert haben, als Abschnitte (`spans`) und Lücken (`gaps`), nicht al
 - Sonderfälle: ein bestätigter Wert 0 ist ein Tag (verkauft), eine unbestätigte 0 hinterlässt keinen; `date_assumed`
   zählt als Tag und wird ausgewiesen; ein Depot ohne Beobachtungen ist `balance_only`.
 
-**Krypto-Kurse nachladen** (`Vault::backfill_crypto_history(account_id)`, `crypto/backfill.rs`): Eine Kursquelle für
+**Berechnete Depotwerte** (`Vault::backfill_crypto_history(account_id)`, `crypto/backfill.rs`): Nur noch die Linux-App bietet das
+an; die Mac-App lädt stattdessen Kurse im Kursverlauf nach ([ADR 0015](adr/0015-price-series-vs-value-history.md)). Früher
+berechnete Werte bleiben. Eine Kursquelle für
 Verläufe bleibt ausgeschlossen, außer für Krypto-Depots in Euro: dort holt die Funktion für die Lücken der Datenlage
 (neueste zuerst, höchstens 60 Tage je Lauf) den Tageskurs jedes gehaltenen Kürzels (`/v2/prices/<TICKER>-EUR/spot?date=`,
 dieselbe Quelle wie „Kurse aktualisieren“; die Anfrage nennt nur Kürzel und Tag, nie Mengen) und berechnet den Depotwert
@@ -313,4 +349,5 @@ der Datenlage als „Berechnet“ getrennt gezeigt. Positionsverläufe entstehen
 verkauften Position, einer drei Wochen nicht gemeldeten Position und einer importierten Reihe in USD, das Einzeltitel-Depot
 beginnt erst vor 120 Tagen (Teilsumme in der Summe, eine Position ohne Verlauf), das Krypto-Depot hat wenige Lücken von ein
 bis sieben Tagen und eine ältere importierte Strecke, an deren Überlappung der Abruf gewinnt. Die Abrufe von Welt- und Einzeltitel-Depot nennen auch die Stückzahl, daraus
-entstehen die Bankkurse des Kursverlaufs.
+entstehen die Bankkurse des Kursverlaufs. Für Kryptowährungen lädt die Demo erfundene Kurse nach, passend zu Bestand und Käufen,
+ohne Netzwerk.
