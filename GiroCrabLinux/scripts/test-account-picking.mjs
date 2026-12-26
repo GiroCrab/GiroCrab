@@ -79,3 +79,16 @@ test("one or several accounts are told apart from other selections", () => {
     assert.deepEqual([...p.ids("bank:1")], []);
     assert.equal(p.selection([7, 3, 7]), "accounts:3,7");
 });
+
+test("↑/↓ go on from a picked row, also after the last clicked one was taken away", () => {
+    const p = picking();
+    p.clicked("all", "account:7", keys, false, false);
+    let sel = p.clicked("account:7", "account:3", keys, true, false);
+    sel = p.clicked(sel, "account:12", keys, true, false);
+    assert.equal(p.startRow(sel, keys, p.lead), "account:12", "the row last clicked");
+    sel = p.clicked(sel, "account:12", keys, true, false);
+    assert.equal(sel, "accounts:3,7");
+    assert.equal(p.startRow(sel, keys, p.lead), "account:7", "the first picked row");
+    const view = readFileSync(new URL("../qml/SidebarView.qml", import.meta.url), "utf8");
+    assert.match(view, /AccountPicking\.startRow\(sel, all\.map\(rowKey\), AccountPicking\.lead\)/);
+});

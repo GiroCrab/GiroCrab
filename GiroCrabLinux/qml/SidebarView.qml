@@ -116,8 +116,8 @@ Rectangle {
         // the pages in the header first, then the list rows
         const all = topRows.concat(rows)
         const top = topRows.length
-        // several picked accounts: on from the row last clicked
-        const from = sel.startsWith("accounts:") && AppModel.pickedAccountKeys[AccountPicking.lead] ? AccountPicking.lead : sel
+        // several picked accounts: on from the row last clicked, or the first picked one when that was taken away
+        const from = sel.startsWith("accounts:") ? AccountPicking.startRow(sel, all.map(rowKey), AccountPicking.lead) : sel
         let i = all.findIndex(r => rowKey(r) === from)
         if (i < 0) i = delta > 0 ? -1 : all.length
         for (i += delta; i >= 0 && i < all.length; i += delta) {
