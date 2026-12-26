@@ -938,7 +938,7 @@ private struct SidebarBadge: ViewModifier {
 #if os(macOS)
 /// Keep List's selection, keyboard navigation and accessibility. Only suppress the
 /// system highlight that AppKit paints above the row background, in this table alone.
-private struct SidebarHighlightOverride: NSViewRepresentable {
+struct SidebarHighlightOverride: NSViewRepresentable {
     final class Probe: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
