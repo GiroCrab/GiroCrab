@@ -6,7 +6,7 @@ import QtQuick.Layouts
 // stacked areas per day, liabilities below zero, the net worth (or the assets) as a line. Every amount
 // comes from the core (`wealth_history`); the stack only places the areas. A click on a day selects it
 // (the Stichtag), a click on a legend entry shows that series alone, like a slice of the composition.
-// The host covers nothing: axis values and the readout are `Sensitive { amounts: true }` themselves.
+// The host covers nothing: the plot, its axis values and the readout are `Sensitive { amounts: true }` themselves.
 ColumnLayout {
     id: chart
     /// WealthHistoryPoint, oldest first.
@@ -38,6 +38,14 @@ ColumnLayout {
         for (const p of points) {
             hi = Math.max(hi, sumOnly ? p[lineKey] : Math.max(topOf(p), hasLine ? p[lineKey] : 0))
             lo = Math.min(lo, sumOnly ? p[lineKey] : Math.min(below ? p.liabilities_cents : 0, hasLine ? p[lineKey] : 0))
+            if (sumOnly) continue
+            // every edge of the stack, as the canvas draws it: a negative cash day dips below zero
+            let edge = 0
+            for (const s of shown) {
+                if (s === below) continue
+                edge += p[s.key]
+                hi = Math.max(hi, edge); lo = Math.min(lo, edge)
+            }
         }
         const pad = Math.max((hi - lo) * (sumOnly ? 0.15 : 0.08), 100)
         const top = hi + pad, bottom = sumOnly ? lo - pad : lo < 0 ? lo - pad : 0
@@ -131,6 +139,8 @@ ColumnLayout {
                 }
             }
         }
+        // the plotted values are amounts too (as in the depot chart); axes and readout cover themselves
+        Sensitive { amounts: true }
         Repeater {
             model: chart.count ? chart.domain.ticks : []
             Text {

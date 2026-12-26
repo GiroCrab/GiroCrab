@@ -390,12 +390,19 @@ Rectangle {
         const own = accountsOf(activeOwner)
         return ["cash", "securities", "liabilities"].map(b => historyAccounts(own, b, true)) }
     /// True when the line „Zusätzlich“ stands for every counted account in another currency (else the note stays).
+    /// Its currency must have a value on the shown day with every depot valued: a cash amount does not stand for a depot without values.
     readonly property bool otherCoversAll: {
         const asked = {}
         for (const list of otherCurrencyAccounts) for (const a of list) asked[a.id] = true
-        return !accountsOf(activeOwner).some(a => a.archived_unix === null && a.in_total && a.currency !== "EUR" && !asked[a.id])
+        const day = selectedDate
+        const covered = currency => {
+            const h = otherHistory.find(x => x.currency === currency)
+            const p = h ? h.points.filter(x => day === "" || x.date <= day).pop() : null
+            return !!p && (prefs.includeLiabilities ? p.net_cents : p.gross_cents) !== 0 && p.covered_depots >= p.total_depots
+        }
+        return !accountsOf(activeOwner).some(a => a.archived_unix === null && a.in_total && a.currency !== "EUR" && (!asked[a.id] || !covered(a.currency)))
     }
-    readonly property bool showsGesamtverlauf: !classMode && scope === "all" && cashHistoryAccounts.length + ownerHistorySecurities.length + historyItemIDs.length > 0
+    readonly property bool showsGesamtverlauf: !classMode && scope === "all" && cashHistoryAccounts.length + ownerHistorySecurities.length + historyItemIDs.length + ownerHistoryLiabilities.length > 0
     /// „1.200,00 $ · 300,00 CHF“: each currency's value on the Stichtag (else the last day), as the core sums it.
     readonly property string otherCurrenciesText: {
         const day = selectedDate
@@ -471,9 +478,14 @@ Rectangle {
         }, () => { if (gen === depotHistoryGeneration) depotHistory = [] })
     }
     property int tangibleHistoryGeneration: 0
+    /// The owner and items `tangibleHistory` / `wealthHistory` belong to: another selection drops them at once.
+    property string tangibleHistoryIDs: ""
+    property string wealthHistoryIDs: ""
     function loadTangibleHistory() {
         const gen = ++tangibleHistoryGeneration
         if (scope !== "tangibles") return
+        const request = activeOwner + "|" + historyItemIDs.join(",")
+        if (request !== tangibleHistoryIDs) { tangibleHistory = []; tangibleHistoryIDs = request }
         AppModel.coreAsync("asset_items_history", { item_ids: historyItemIDs, days: historyDays }, pts => {
             if (gen === tangibleHistoryGeneration) tangibleHistory = pts
         }, () => { if (gen === tangibleHistoryGeneration) tangibleHistory = [] })
@@ -483,6 +495,9 @@ Rectangle {
         const gen = ++wealthHistoryGeneration
         if (scope !== "all") return
         const ids = list => list.map(a => a.id)
+        const request = [activeOwner, ids(ownerHistoryCash), ids(ownerHistorySecurities), historyItemIDs, ids(ownerHistoryLiabilities),
+                         ...otherCurrencyAccounts.map(ids)].join("|")
+        if (request !== wealthHistoryIDs) { wealthHistory = []; otherHistory = []; wealthHistoryIDs = request }
         AppModel.coreAsync("wealth_history", { cash_ids: ids(ownerHistoryCash), depot_ids: ids(ownerHistorySecurities), item_ids: historyItemIDs,
                                                liability_ids: ids(ownerHistoryLiabilities), days: historyDays }, pts => {
             if (gen === wealthHistoryGeneration) wealthHistory = pts
@@ -827,15 +842,15 @@ Rectangle {
         }
         }
     }
-    /// The Gesamtverlauf's series, with the colours of the composition. Only a series that is a slice of the ring (or
-    /// the liabilities) is offered, so the legend and the lists below never disagree; one with no value in the period is left out.
+    /// The Gesamtverlauf's series, with the colours of the composition: each one with a value in the period (the
+    /// liabilities only while they are deducted), also when its class is 0 today; `sliceFilter` filters the lists by it then.
     readonly property var historyAvailable: [
         { id: "cash", label: qsTr("Cash"), key: "cash_cents", color: hue(1) },
         { id: "securities", label: qsTr("Wertpapiere"), key: "securities_cents", color: hue(0) },
         { id: "tangibles", label: qsTr("Sachwerte"), key: "tangibles_cents", color: hue(2) },
         { id: "credit", label: qsTr("Kartenguthaben"), key: "card_credit_cents", color: hue(3) },
         { id: "liabilities", label: qsTr("Verbindlichkeiten"), key: "liabilities_cents", color: Theme.negative }
-    ].filter(s => (s.id === "liabilities" ? prefs.includeLiabilities : composition.slices.some(p => p.id === s.id)) && wealthHistory.some(p => p[s.key] !== 0))
+    ].filter(s => (s.id !== "liabilities" || prefs.includeLiabilities) && wealthHistory.some(p => p[s.key] !== 0))
     /// What the Gesamtverlauf draws (pure, `test-wealth-history.mjs`): „Nur Summe“ is the total line alone, with no
     /// series, legend or filter; „Aufgeteilt“ adds the stacked series. The line is the net worth (`net_cents`) with the
     /// liabilities, else the assets (`gross_cents`), named like the summary card.
@@ -858,8 +873,9 @@ Rectangle {
     // MARK: SliceFilter – the selected donut slice of the account view, applied to the lists below it
     readonly property var sliceFilter: {
         const slices = classMode ? [] : composition.slices
-        // the liabilities are no slice, but a series of the Gesamtverlauf with a list of its own
-        const own = scope === "all" && !classMode ? ["liabilities"] : []
+        // the liabilities are no slice, but a series of the Gesamtverlauf with a list of its own; in „Aufgeteilt“
+        // a series filters the lists also when its class has no slice today
+        const own = scope === "all" && !classMode ? ["liabilities"].concat(prefs.historyStyle === "split" ? ["cash", "securities", "tangibles", "credit"] : []) : []
         if (!slices.some(p => p.id === classFilter) && own.indexOf(classFilter) < 0) return { id: null, named: [] }
         return { id: classFilter, named: slices.map(p => p.id).filter(i => i !== "rest") }
     }
@@ -1084,6 +1100,7 @@ Rectangle {
                 title: qsTr("Sachwerte-Verlauf")
                 note: qsTr("Aus den Käufen, Mengen und Bewertungen der Sachwerte.")
                 values: wv.tangibleHistory
+                masksChart: true
             }
 
             ColumnLayout {
@@ -1159,7 +1176,8 @@ Rectangle {
                                                          : qsTr("Die Anlageklassen zeigen das Bruttovermögen. Verbindlichkeiten sind oben derzeit nicht abgezogen."))
                     font.pixelSize: Theme.caption; color: Theme.secondary
                 }
-                ListCard { shown: wv.section("liabilities"); Layout.fillWidth: true
+                // „Kartenguthaben“: the positive card balances are in this list too
+                ListCard { shown: wv.section("liabilities") || (wv.scope === "all" && wv.sliceFilter.id === "credit"); Layout.fillWidth: true
                            title: qsTr("Verbindlichkeiten"); total: wv.debtAccounts.reduce((t, a) => t + a.balance_cents, 0); accounts: wv.debtAccounts; missingAccounts: wv.missingAccountsIn("liabilities"); tint: Theme.negative }
                 Text {
                     visible: wv.scope === "all" && wv.summary.foreign > 0 && !(wv.showsGesamtverlauf && wv.otherCurrenciesText !== "" && wv.otherCoversAll)
@@ -1830,6 +1848,8 @@ Rectangle {
         property string note: qsTr("Aus den Buchungen zurückgerechnet; Depots sind nicht enthalten.")
         property var values: wv.history
         property bool gesamt: false
+        /// The Sachwerte history covers its whole chart in privacy mode (as the Gesamtverlauf and the depot chart).
+        property bool masksChart: false
         ColumnLayout {
             width: parent.width; spacing: 10
             RowLayout {
@@ -1890,6 +1910,7 @@ Rectangle {
                 onSelectRange: (startDay, endDay) => wv.selectSnapshotRange(startDay, endDay)
                 Layout.fillWidth: true
                 Layout.preferredHeight: 160
+                Sensitive { amounts: true; when: hc.masksChart }
             }
         }
     }

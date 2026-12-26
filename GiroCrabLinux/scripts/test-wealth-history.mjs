@@ -43,3 +43,20 @@ test("hidden direct property names the line „ohne Immobilien“", () => {
     assert.equal(plan(true, true, true, available).lineLabel, "Nettovermögen ohne Immobilien");
     assert.equal(plan(false, false, true, available).lineLabel, "Vermögenswerte ohne Immobilien");
 });
+
+// WealthHistoryChart.domain: the plot range holds every stack edge, also a negative cash day.
+test("the split range reaches a negative cash edge", () => {
+    const chart = readFileSync(new URL("../qml/WealthHistoryChart.qml", import.meta.url), "utf8");
+    const at = chart.indexOf("readonly property var domain: {");
+    let open = chart.indexOf("{", at), d = 0, close = open;
+    for (let i = open; i < chart.length; i++) {
+        if (chart[i] === "{") d++;
+        if (chart[i] === "}" && --d === 0) { close = i; break; }
+    }
+    const shown = [{ key: "cash_cents" }, { key: "tangibles_cents" }];
+    const ctx = { points: [{ cash_cents: -10_000, tangibles_cents: 20_000, gross_cents: 10_000, net_cents: 10_000 }],
+                  shown, below: null, hasLine: true, lineKey: "net_cents", topOf: (p) => p.gross_cents };
+    vm.runInNewContext("this.domain = (function(){" + chart.slice(open + 1, close) + "})()", ctx);
+    assert.ok(ctx.domain.lo < -10_000, `lo ${ctx.domain.lo}`);
+    assert.ok(ctx.domain.hi >= 10_000);
+});
