@@ -7195,6 +7195,17 @@
         }
       }
     },
+    "Archivierte Konten anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Archived Accounts"
+          }
+        }
+      }
+    },
     "Archivierte Konten ausblenden" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14328,6 +14339,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Choose the chart type (line, bars, pie) and the bar width right below the chart. Bars show the average balance per month (per day for short periods, per year beyond six years) and make trends and years comparable. Dashed lines mark the turn of the year."
+          }
+        }
+      }
+    },
+    "Dichte" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Density"
           }
         }
       }
@@ -24173,6 +24195,17 @@
         }
       }
     },
+    "In der Seitenleiste anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show in Sidebar"
+          }
+        }
+      }
+    },
     "In der bunq-App freigeben" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -26661,6 +26694,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Click an account to list its bookings with this tag."
+          }
+        }
+      }
+    },
+    "Knöpfe und Suche bei „Konten“" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buttons and Search for “Accounts”"
           }
         }
       }
@@ -37551,6 +37595,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sidebar"
+          }
+        }
+      }
+    },
+    "Seitenleiste anpassen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Customize Sidebar"
           }
         }
       }
