@@ -165,6 +165,18 @@ final class AppLogRecordingTests: XCTestCase {
         XCTAssertEqual(shownInPrivacyMode(model), model.toast)
     }
 
+    /// A record queued before the log was deleted must not end up in the new, empty log (ADR 0007).
+    func testARecordQueuedBeforeTheDeletionIsDropped() throws {
+        let gate = AppLogClearGate()
+        let queued = gate.current
+        var written: [String] = []
+        gate.record(ifGeneration: queued) { written.append("before") }
+        gate.cleared {}
+        gate.record(ifGeneration: queued) { written.append("late") }
+        gate.record(ifGeneration: gate.current) { written.append("after") }
+        XCTAssertEqual(written, ["before", "after"])
+    }
+
     /// The notice names nothing personal: privacy mode must not hide the warning in it.
     @MainActor
     private func shownInPrivacyMode(_ model: AppModel) -> String? {
