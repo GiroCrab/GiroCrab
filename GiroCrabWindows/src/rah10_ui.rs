@@ -127,6 +127,8 @@ impl Selection {
             return None;
         }
         self.pick += 1;
+        // The user has replaced the file: the previous one must not be added any more.
+        self.path = None;
         Some(self.pick)
     }
 
@@ -191,35 +193,40 @@ pub fn is_current(generation: u64, pick: u64) -> bool {
     SELECTION.lock().unwrap().is_current(generation, pick)
 }
 
-/// Checks the picked file and remembers its path. Returns the pick number with the label or
-/// error; `None`: a reset or a newer pick overtook this one.
-pub fn select(path: PathBuf, generation: u64) -> Option<(u64, Result<String, String>)> {
-    let pick = SELECTION.lock().unwrap().begin_pick(generation)?;
+/// A file was chosen: drops the previous one and numbers this pick. `None`: stale dialog.
+pub fn begin_pick(generation: u64) -> Option<u64> {
+    SELECTION.lock().unwrap().begin_pick(generation)
+}
+
+/// Checks the picked file and remembers its path. Returns the label or error;
+/// `None`: a reset or a newer pick overtook this one.
+pub fn select(path: PathBuf, generation: u64, pick: u64) -> Option<Result<String, String>> {
     let checked = read_keyfile(&path).map(|b| b.len() as u64);
     let outcome = SELECTION
         .lock()
         .unwrap()
         .finish_pick(&path, generation, pick, checked)?;
-    Some((
-        pick,
-        outcome.map_err(|e| {
-            log_failure(&path, e.user_text());
-            e.user_text().into()
-        }),
-    ))
+    Some(outcome.map_err(|e| {
+        log_failure(&path, e.user_text());
+        e.user_text().into()
+    }))
+}
+
+/// The chosen file, taken at submit time so a delayed worker cannot see a later choice.
+pub fn selected() -> Option<(u64, PathBuf)> {
+    SELECTION.lock().unwrap().path.clone()
 }
 
 /// Worker thread: reads the chosen file again and hands its content to the core.
-pub fn add(vault: &Vault, password: String) -> Result<String, String> {
+pub fn add(
+    vault: &Vault,
+    password: String,
+    selected: Option<(u64, PathBuf)>,
+) -> Result<String, String> {
     if password.is_empty() {
         return Err(KeyfileError::NoPassword.user_text().into());
     }
-    let (pick, path) = SELECTION
-        .lock()
-        .unwrap()
-        .path
-        .clone()
-        .ok_or_else(|| KeyfileError::NoFile.user_text().to_string())?;
+    let (pick, path) = selected.ok_or_else(|| KeyfileError::NoFile.user_text().to_string())?;
     let bytes = read_keyfile(&path).map_err(|e| {
         log_failure(&path, e.user_text());
         e.user_text().to_string()
@@ -442,6 +449,14 @@ mod tests {
         let n = begin(&mut sel);
         assert_eq!(sel.begin_pick(old), None);
         assert!(sel.is_current(generation, n));
+    }
+
+    #[test]
+    fn choosing_another_file_drops_the_previous_one_while_it_is_checked() {
+        let mut sel = Selection::new();
+        pick(&mut sel, "a.key", 1024);
+        begin(&mut sel);
+        assert_eq!(sel.path, None);
     }
 
     #[test]

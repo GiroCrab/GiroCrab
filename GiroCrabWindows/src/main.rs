@@ -3073,7 +3073,16 @@ fn main() -> Result<(), slint::PlatformError> {
                 let Some(path) = rah10_ui::pick_keyfile() else {
                     return;
                 };
-                let Some((pick, result)) = rah10_ui::select(path, generation) else {
+                let Some(pick) = rah10_ui::begin_pick(generation) else {
+                    return;
+                };
+                // No label while the file is read: "Hinzufügen" stays disabled.
+                let _ = weak.upgrade_in_event_loop(move |win| {
+                    if rah10_ui::is_current(generation, pick) {
+                        win.set_rah10_file_label("".into());
+                    }
+                });
+                let Some(result) = rah10_ui::select(path, generation, pick) else {
                     return;
                 };
                 let _ = weak.upgrade_in_event_loop(move |win| {
@@ -3111,9 +3120,10 @@ fn main() -> Result<(), slint::PlatformError> {
             let password = password.to_string();
             let generation = ADD_GENERATION.load(Ordering::SeqCst);
             let worker_vault = v.clone();
+            let selected = rah10_ui::selected();
             std::thread::spawn(move || {
                 let (result, cause) = run_guarded_traced(ADD_BANK_TIMEOUT, move || {
-                    rah10_ui::add(&worker_vault, password)
+                    rah10_ui::add(&worker_vault, password, selected)
                 });
                 let result = match (result, cause) {
                     (Err(_), Some(cause)) => Err(rah10_ui::guard_error_text(
