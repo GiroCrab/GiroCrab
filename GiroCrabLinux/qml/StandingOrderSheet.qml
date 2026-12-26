@@ -66,7 +66,7 @@ Sheet {
     sheetWidth: 560
     padding: 0
     // Esc closes the recipient list first.
-    closePolicy: AppModel.transferBusy || suggestions.length > 0 ? Popup.NoAutoClose : Popup.CloseOnEscape
+    closePolicy: AppModel.orderRunning || suggestions.length > 0 ? Popup.NoAutoClose : Popup.CloseOnEscape
     onAboutToShow: {
         reviewing = Payments.standingDraft.action === "Delete"
             || (AppModel.demoSheet === "standing-order-confirm" && !demoReviewShown) // screenshots
@@ -223,6 +223,7 @@ Sheet {
             ScrollBar.vertical: ScrollViewBar {}
             Layout.fillWidth: true
             readonly property real chrome: head.implicitHeight + 28 + (kindSwitch.visible ? kindSwitch.implicitHeight + 10 : 0) + messages.implicitHeight + buttonRow.implicitHeight + 32
+                                           + (waiting.visible ? waiting.implicitHeight + 8 : 0)
             readonly property real body: (sheet.reviewing ? review.implicitHeight : form.implicitHeight) + 40
             Layout.preferredHeight: Math.min(sheet.reviewing ? body : Math.max(body, 420), sheet.maxBodyHeight - chrome)
             contentWidth: availableWidth
@@ -473,7 +474,7 @@ Sheet {
         }
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
 
-        OrderStartWaitingLine {}
+        OrderStartWaitingLine { id: waiting }
         // MARK: buttons
         RowLayout {
             id: buttonRow

@@ -20,7 +20,7 @@ Sheet {
     visible: DirectDebits.showCollectionSheet
     sheetWidth: 820
     padding: 0
-    closePolicy: AppModel.transferBusy ? Popup.NoAutoClose : Popup.CloseOnEscape
+    closePolicy: AppModel.orderRunning ? Popup.NoAutoClose : Popup.CloseOnEscape
     onAboutToShow: { b2bConfirmed = false; pin = "" }
     onB2bConfirmedChanged: AppModel.cancelOrderStart()   // part of what a waiting click approved
     onClosed: { pin = ""; if (DirectDebits.showCollectionSheet) DirectDebits.showCollectionSheet = false }
@@ -53,7 +53,9 @@ Sheet {
         }
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
 
-        readonly property real bodyHeight: Math.max(240, Math.min(560 * Theme.textScale, sheet.maxBodyHeight - head.implicitHeight - 40 - buttons.implicitHeight - 28
+        readonly property real waitingHeight: waiting.visible ? waiting.implicitHeight + 8 : 0
+        // the waiting line takes its room from the list, also from its minimum: the buttons stay put
+        readonly property real bodyHeight: Math.max(240 - waitingHeight, Math.min(560 * Theme.textScale, sheet.maxBodyHeight - head.implicitHeight - 40 - buttons.implicitHeight - 28 - waitingHeight
                                                                    - (message.visible ? message.implicitHeight + 8 : 0)))
         // MARK: lines
         ListView {
@@ -204,7 +206,7 @@ Sheet {
         }
         Rectangle { Layout.fillWidth: true; Layout.topMargin: 8; height: 1; color: Theme.border }
 
-        OrderStartWaitingLine {}
+        OrderStartWaitingLine { id: waiting }
         RowLayout {
             id: buttons
             Layout.fillWidth: true

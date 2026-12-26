@@ -90,8 +90,10 @@ for (const [name, d] of Object.entries(dialogs)) {
     test(`${name}: „Zurück“ ends the click, a later one is its own`, () => {
         const w = world();
         d.start(w);
+        const click = w.waitingOrder;
         w.cancelOrderStart();
         assert.equal(w.transferBusy, false);
+        assert.deepEqual([click.approved, click.action], [null, null], "order and PIN are dropped at once");
         d.start(w);
         w.checks.shift()();
         assert.equal(w.begun.length, 0, "the check of the cancelled click");
@@ -124,4 +126,22 @@ test("closing a sheet, a lock, another vault and a late cancellation result end 
     assert.match(debits, /onShowCollectionSheetChanged: if \(!showCollectionSheet\) AppModel\.cancelOrderStart\(\)/);
     for (const s of ["vaultSwitched()", "endTransferForLock()", "settleTransferCancel(session, outcome, confirmedMessage)"])
         assert.match(fn(model, s), /cancelOrderStart\(\)/);
+});
+
+test("„Zurück“, Esc and a withdrawn confirmation reach the waiting click in every dialog", () => {
+    const sheets = Object.fromEntries(["TransferSheet", "BatchTransferSheet", "StandingOrderSheet", "CollectionSheet"].map(f => [f, read(f + ".qml")]));
+    assert.match(fn(sheets.TransferSheet, "goBack()"), /AppModel\.cancelOrderStart\(\)/);
+    assert.match(sheets.TransferSheet, /text: qsTr\("Zurück"\); onClicked: sheet\.goBack\(\)/);
+    assert.match(sheets.TransferSheet, /sequence: "Escape"\n\s*enabled: [^\n]*!AppModel\.orderRunning[^\n]*\n\s*onActivated: sheet\.goBack\(\)/);
+    for (const f of ["BatchTransferSheet", "StandingOrderSheet"])
+        assert.match(sheets[f], /text: qsTr\("Zurück"\); onClicked: \{ AppModel\.cancelOrderStart\(\)/, f);
+    // no „Zurück“ here: the confirmation can be taken back
+    assert.match(sheets.CollectionSheet, /onB2bConfirmedChanged: AppModel\.cancelOrderStart\(\)/);
+    // Esc closes the other dialogs while a click waits (closing ends it, see above), never a running order
+    for (const f in sheets) assert.match(sheets[f], /closePolicy: AppModel\.orderRunning /, f);
+});
+
+test("the notice shows as long as a click waits, whatever an earlier check answers", () => {
+    assert.match(model, /property bool orderStartWaiting: waitingOrder !== null\n/);
+    assert.match(model, /property bool orderRunning: transferBusy && waitingOrder === null\n/);
 });

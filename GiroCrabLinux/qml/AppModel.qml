@@ -5611,7 +5611,9 @@ QtObject {
     /// AppModel+Transfer.swift › startOrder (#3854): a click on „freigeben“ waits here for the banking
     /// policy, busy and one at a time: { approved, action } or null. Dropping it drops order and PIN.
     property var waitingOrder: null
-    readonly property bool orderStartWaiting: waitingOrder !== null && bankingPolicyChecking
+    readonly property bool orderStartWaiting: waitingOrder !== null
+    /// An order is with the bank: the sheets stay open. A click that only waits can still be cancelled.
+    readonly property bool orderRunning: transferBusy && waitingOrder === null
     /// `approved()` describes what the click approves: if it differs once the check is back, nothing is
     /// sent and `changed(message)` says so. `action` gets copies made at the click, never the drafts.
     function startOrder(approved, action, changed) {
@@ -5631,6 +5633,9 @@ QtObject {
     /// Ends a click that still waits: „Zurück“, a closed sheet, a lock or another vault.
     function cancelOrderStart() {
         if (waitingOrder === null) return
+        // the check still on its way holds this click: PIN and order go now, not with its answer
+        waitingOrder.approved = null
+        waitingOrder.action = null
         waitingOrder = null
         transferBusy = false
     }
