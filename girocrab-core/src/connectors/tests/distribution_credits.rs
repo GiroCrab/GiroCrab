@@ -1013,7 +1013,7 @@ fn stored_bookings_count_when_the_vault_opens_and_opening_again_changes_nothing(
     assert_eq!(stamps(&reopen(b).v), first);
 }
 
-/// Version 2 brought rules for another bank only: those of version 1 do not run again.
+/// Version 3 changed the rules of another bank only: those of version 1 do not run again.
 #[test]
 fn an_update_runs_only_the_rules_that_are_new() {
     let b = rest();
@@ -1024,7 +1024,7 @@ fn an_update_runs_only_the_rules_that_are_new() {
     let b = reopen(b);
     assert!(b.of("depot").is_empty());
     let version = b.v.get_setting("activities.version".into()).unwrap();
-    assert_eq!(version.as_deref(), Some("2"));
+    assert_eq!(version.as_deref(), Some("3"));
 }
 
 #[test]
