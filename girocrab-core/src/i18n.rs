@@ -3301,6 +3301,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Zusätzlich: {0}" => "Also: {0}",
         "Einnahmen" => "Income",
         "Ausgaben" => "Expenses",
+        "Ein Buchungs-Cursor darf nicht zusammen mit einem Offset verwendet werden." => {
+            "A booking cursor cannot be combined with an offset."
+        }
         _ => return None,
     })
 }
