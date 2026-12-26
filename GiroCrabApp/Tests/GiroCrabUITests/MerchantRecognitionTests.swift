@@ -231,16 +231,26 @@ final class MerchantRecognitionTests: XCTestCase {
         XCTAssertEqual(position(), resting, accuracy: 65, "after own merchants were added") // one row
     }
 
-    /// A domain typed but not saved stays while its row is scrolled out of view, for own and bundled merchants.
-    /// Another vault has the same bundled merchants and starts without it.
-    func testAnUnsavedDomainSurvivesScrollingAwayButNotAnotherVault() async throws {
+    /// A domain typed but not saved stays while its row is scrolled out of view or another settings tab shows,
+    /// for own and bundled merchants. Another vault has the same bundled merchants and starts without it.
+    func testAnUnsavedDomainSurvivesScrollingAndTabsButNotAnotherVault() async throws {
         model = AppModel(options: LaunchOptions(arguments: ["--fresh-vault"], environment: [:]))
         try await model.saveCustomMerchant(uuid: nil, name: "Eigen", needles: ["eigen"], basedOn: nil)
-        let (window, content, table) = try await openSettings(.standard)
+        model.settingsTab = .merchants
+        let (window, content, _) = try await openSettings(.standard, SettingsView())
         defer { window.orderOut(nil) }
-        func drafts() -> [String] {
-            all(NSTextField.self, in: table).filter(\.isEditable).map(\.stringValue)
+        func list() -> NSTableView? { all(NSTableView.self, in: content).first { $0.numberOfRows > 100 } }
+        func show(_ tab: SettingsTab) async throws {
+            model.settingsTab = tab
+            for _ in 0..<500 where (list() != nil) != (tab == .merchants) { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(list() != nil, tab == .merchants)
+            try await Task.sleep(for: .milliseconds(500)) // the rows and the task of the pane
         }
+        func drafts() -> [String] {
+            list().map { all(NSTextField.self, in: $0) }?.filter(\.isEditable).map(\.stringValue) ?? ["no list"]
+        }
+        try await show(.merchants)
+        let table = try XCTUnwrap(list())
         for (row, text) in [(0, "eigen.example"), (3, "eingebaut.example")] {
             try await editDomain(inRow: row, of: table)
             let field = try XCTUnwrap(all(NSTextField.self, in: table).first { $0.isEditable && $0.stringValue != "eigen.example" })
@@ -262,8 +272,13 @@ final class MerchantRecognitionTests: XCTestCase {
         for _ in 0..<300 where drafts().count < 2 { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(Set(drafts()), ["eigen.example", "eingebaut.example"])
 
+        try await show(.general)
+        try await show(.merchants)
+        XCTAssertEqual(Set(drafts()), ["eigen.example", "eingebaut.example"], "another settings tab")
+
+        try await show(.general)
         model.showDemo()
-        for _ in 0..<500 where !drafts().isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        try await show(.merchants)
         XCTAssertTrue(model.isDemo)
         XCTAssertEqual(drafts(), [], "another vault")
         XCTAssertGreaterThan(all(NSSwitch.self, in: content).count, 2)
@@ -325,13 +340,13 @@ final class MerchantRecognitionTests: XCTestCase {
         NSApp.sendEvent(try XCTUnwrap(next))
     }
 
-    private func openSettings(_ size: AppTextSize) async throws -> (NSWindow, NSView, NSTableView) {
+    private func openSettings(_ size: AppTextSize, _ view: some View = MerchantRecognitionSettings()) async throws -> (NSWindow, NSView, NSTableView) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 640),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
         window.orderFront(nil)
-        let content = NSHostingView(rootView: MerchantRecognitionSettings().appTextSize(size).environment(model))
+        let content = NSHostingView(rootView: view.appTextSize(size).environment(model))
         window.contentView = content
         for _ in 0..<500 where all(NSSwitch.self, in: content).count < 3 { // the master switch and the first rows
             try await Task.sleep(for: .milliseconds(10))

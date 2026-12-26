@@ -79,12 +79,13 @@ struct MerchantRecognitionSettings: View {
         #endif
         // domain rows report failed writes at the top of the pane, like the switches (#2127)
         .environment(\.merchantDomainError, $writeError)
-        // opened, locked, or a vault swap (demo ↔ own): forget the old vault's switches and drafts, read and sort
+        // opened, locked, or a vault swap (demo ↔ own): forget the old vault's switches, read and sort
         .task(id: model.vaultRevision) {
             pending = [:]
-            domainDrafts = MerchantDomainDrafts()
             await reload(sorting: true)
         }
+        // not in the task: it runs again whenever the settings tab comes back
+        .onChange(of: model.vaultRevision) { domainDrafts = MerchantDomainDrafts() }
         // a change here or a merge from another device: read it again, rows stay in place
         .onChange(of: model.merchantSettingsRevision) { Task { await reload(sorting: false) } }
         .onChange(of: search) { sortBuiltin() }
