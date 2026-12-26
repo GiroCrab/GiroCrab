@@ -210,6 +210,12 @@ QtObject {
 
     // MARK: UI state
     property string sidebarSelection: "all"
+    /// The accounts picked together (#3884, AccountPicking.qml) as row keys, for the marked sidebar rows.
+    readonly property var pickedAccountKeys: {
+        const out = {}
+        if (sidebarSelection.startsWith("accounts:")) for (const id of AccountPicking.ids(sidebarSelection)) out["account:" + id] = true
+        return out
+    }
     // any other sidebar choice ends the merchant list (#495) before the list reloads
     onSidebarSelectionChanged: {
         MerchantFocus.sidebarChanged(); listLimit = defaultListLimit
@@ -781,6 +787,8 @@ QtObject {
                 sidebarSelection = "all"
             if (sidebarSelection.startsWith("bank:") && !bankGroup(sidebarSelection.slice(5)))
                 sidebarSelection = "all"
+            if (sidebarSelection.startsWith("accounts:") && !AccountPicking.ids(sidebarSelection).every(id => allAccounts.some(a => a.id === id)))
+                sidebarSelection = "all"
             // a section whose last account left (another kind, #1630): no account ids would
             // filter as "all accounts" while the sidebar still names the section
             if (sidebarSelection.startsWith("group:") && !groups.some(g => "group:" + g.id === sidebarSelection && g.accounts.length > 0))
@@ -1210,6 +1218,9 @@ QtObject {
         } else if (sel.startsWith("userGroup:")) {
             const u = userGroupHistoryAccounts(sel.slice(10))
             ids = historySelectionIDs(u.active, u.eligible, true)
+        } else if (sel.startsWith("accounts:")) {
+            const picked = AccountPicking.ids(sel).map(id => accountsByID[id]).filter(a => a)
+            ids = historySelectionIDs(picked, picked.filter(a => a.in_history), true)
         } else {
             ids = historySelectionIDs(
                 liquidAccounts,
@@ -1244,6 +1255,7 @@ QtObject {
             const g = bankGroup(sel.slice(5))
             ids = g ? g.accounts.filter(activeInHeader).map(a => a.id) : []
         } else if (sel.startsWith("userGroup:")) ids = userGroupHistoryAccounts(sel.slice(10)).active.map(a => a.id)
+        else if (sel.startsWith("accounts:")) ids = AccountPicking.ids(sel)
         else ids = liquidAccounts.map(a => a.id)
         return ids.length ? ids : [-1]
     }
@@ -1481,6 +1493,7 @@ QtObject {
         if (sel.startsWith("group:")) { const g = groups.find(g => "group:" + g.id === sel); return g ? g.accounts.map(a => a.id) : [] }
         if (sel.startsWith("bank:")) { const g = bankGroup(sel.slice(5)); return g ? g.accounts.map(a => a.id) : [] }
         if (sel.startsWith("userGroup:")) return userGroupAccountIDs(sel.slice(10))
+        if (sel.startsWith("accounts:")) return AccountPicking.ids(sel)
         return []
     }
     // MARK: list narrowed to accounts (AppModel+Loading.swift, #406, #357)
@@ -1495,12 +1508,16 @@ QtObject {
     readonly property bool showsAccountFilter: {
         const s = sidebarSelection
         return showsCategoryAccountFilter || s === "all" || s === "newBookings"
-            || s.startsWith("group:") || s.startsWith("bank:") || s.startsWith("userGroup:")
+            || holdsSeveralAccounts(s)
+    }
+    /// A group, bank, user group or several picked accounts: a selection the account filter narrows.
+    function holdsSeveralAccounts(s) {
+        return s.startsWith("group:") || s.startsWith("bank:") || s.startsWith("userGroup:") || s.startsWith("accounts:")
     }
     /// accountFilterCandidates: the accounts the filter chooses from – those of the selected group, otherwise all.
     readonly property var accountFilterCandidates: {
         const s = sidebarSelection
-        if (!(s.startsWith("group:") || s.startsWith("bank:") || s.startsWith("userGroup:"))) return allAccounts
+        if (!holdsSeveralAccounts(s)) return allAccounts
         const ids = selectionAccountIDs()
         return allAccounts.filter(a => ids.indexOf(a.id) >= 0)
     }
@@ -1532,7 +1549,7 @@ QtObject {
     /// [{ id, name, symbol, accounts }]
     readonly property var accountFilterGroups: {
         const s = sidebarSelection
-        if (s.startsWith("group:") || s.startsWith("bank:") || s.startsWith("userGroup:")) return []
+        if (holdsSeveralAccounts(s)) return []
         const offered = accountFilterCandidates
         // the candidates' order (sidebar order) inside every group
         const pick = ids => offered.filter(a => ids.indexOf(a.id) >= 0)
@@ -2005,6 +2022,7 @@ QtObject {
         if (sel.startsWith("group:")) { const g = groups.find(g => "group:" + g.id === sel); return g ? g.name : qsTr("Gruppe") }
         if (sel.startsWith("userGroup:")) { const g = userGroups.find(g => "userGroup:" + g.uuid === sel); return g ? g.name : qsTr("Gruppe") }
         if (sel.startsWith("account:")) { const a = accountsByID[Number(sel.slice(8))]; return a ? a.name : qsTr("Konto") }
+        if (sel.startsWith("accounts:")) return qsTr("%1 Konten").arg(AccountPicking.ids(sel).length)
         if (sel.startsWith("category:")) { const c = categories.find(c => "category:" + c.id === sel); return c ? c.path : qsTr("Kategorie") }
         return ""
     }
@@ -2016,6 +2034,7 @@ QtObject {
         if (sel === "all") return liquidAccounts
         if (sel.startsWith("group:")) { const g = groups.find(g => "group:" + g.id === sel); return g ? g.accounts.filter(activeInHeader) : null }
         if (sel.startsWith("bank:")) { const g = bankGroup(sel.slice(5)); return g ? g.accounts.filter(activeInHeader) : null }
+        if (sel.startsWith("accounts:")) return AccountPicking.ids(sel).map(id => accountsByID[id]).filter(a => a)
         return null
     }
     /// headerTotalSplit (#569, AllAccountsRoot.swift › HeaderTotal.split): the header total in the
@@ -2034,6 +2053,8 @@ QtObject {
             const accounts = headerTotalAccounts
             if (!accounts) return null
             for (const a of accounts) { const c = a.currency ? a.currency.toUpperCase() : "EUR"; sums[c] = (sums[c] || 0) + a.balance_cents }
+            // several picked accounts sum in EUR like the list, even without a EUR account
+            if (sel.startsWith("accounts:")) sums["EUR"] = sums["EUR"] || 0
         }
         const codes = Object.keys(sums)
         const primary = sums["EUR"] !== undefined || codes.length !== 1 ? "EUR" : codes[0]
@@ -2067,13 +2088,16 @@ QtObject {
     readonly property var headerBalanceUnsplit: {
         const sel = sidebarSelection
         // A group's or all accounts' total covers every account: no figure while accounts are filtered (#357).
-        if ((sel === "all" || sel.startsWith("group:") || sel.startsWith("bank:") || sel.startsWith("userGroup:"))
+        if ((sel === "all" || holdsSeveralAccounts(sel))
                 && categoryAccountIDs.length) return null
         if (sel === "all") return { label: qsTr("Verfügbar (Giro, Tagesgeld, Karten)"), cents: liquidBalance }
         if (sel.startsWith("account:")) { const a = accountsByID[Number(sel.slice(8))]; return a ? { label: isTangible(a.id) ? qsTr("Wert heute") : DepotState.depotKind(a.id) === "securities" ? qsTr("Depotwert") : qsTr("Kontostand"), cents: a.balance_cents } : null }
         if (sel.startsWith("group:")) { const g = groups.find(g => "group:" + g.id === sel); return g ? { label: qsTr("Summe"), cents: g.balance_cents } : null }
         if (sel.startsWith("bank:")) { const g = bankGroup(sel.slice(5)); return g ? { label: qsTr("Summe"), cents: g.balance_cents } : null }
         if (sel.startsWith("userGroup:")) { const g = userGroups.find(g => "userGroup:" + g.uuid === sel); return g ? { label: qsTr("Summe"), cents: g.balance_cents } : null }
+        // EUR only; further currencies are listed by headerTotalSplit (#569)
+        if (sel.startsWith("accounts:")) return { label: qsTr("Summe"), cents: headerTotalAccounts
+            .filter(a => !a.currency || a.currency.toUpperCase() === "EUR").reduce((s, a) => s + a.balance_cents, 0) }
         // The category total covers all accounts: no figure while accounts are filtered (#406).
         if (sel.startsWith("category:")) {
             if (categoryAccountIDs.length) return null
@@ -2102,6 +2126,7 @@ QtObject {
         if (sel.startsWith("group:")) { const g = groups.find(g => "group:" + g.id === sel); return g ? g.accounts.length > 1 : false }
         if (sel.startsWith("bank:")) { const g = bankGroup(sel.slice(5)); return g ? g.accounts.length > 1 : false }
         if (sel.startsWith("userGroup:")) return userGroupAccountIDs(sel.slice(10)).length > 1
+        if (sel.startsWith("accounts:")) return true
         if (sel === "newBookings") return false // the card header names the account
         return Object.keys(accountMarkers).length > 1
     }
