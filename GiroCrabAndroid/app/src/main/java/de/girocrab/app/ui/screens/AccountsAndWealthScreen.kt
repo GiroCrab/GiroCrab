@@ -82,6 +82,7 @@ import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.Booking
 import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.Holding
+import de.girocrab.app.model.VaultSnapshot
 import de.girocrab.app.model.ConnectorKind
 import de.girocrab.app.model.Scope
 import de.girocrab.app.model.manualBookingAccounts
@@ -715,6 +716,18 @@ private fun DepotValueChart(points: List<DepotValuePoint>, modifier: Modifier = 
         }
         segment(start, points.size - 1)
     }
+}
+
+/** Währung der an den Kern übergebenen Depot-IDs: eine einzelne Fremdwährung behalten, sonst EUR. */
+fun depotHistoryCurrency(d: VaultSnapshot, scope: Scope): String {
+    val ids = when (scope) {
+        Scope.All -> return "EUR"
+        is Scope.Group -> d.accounts.filter { it.groupId == scope.groupId }
+            .mapNotNull { it.id.toLongOrNull() }.toSet()
+        is Scope.OneAccount -> setOfNotNull(scope.accountId.toLongOrNull())
+    }
+    if (ids.size != 1) return "EUR"
+    return d.accounts.firstOrNull { it.id.toLongOrNull() in ids }?.currency?.takeIf { it.isNotBlank() } ?: "EUR"
 }
 
 /** Letzter zusammenhängender Abschnitt ohne Abdeckungswechsel: nur darin ist die Veränderung eine Performance. */

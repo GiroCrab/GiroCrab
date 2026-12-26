@@ -2,6 +2,7 @@ package de.girocrab.app.model
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.ui.screens.depotHistoryCurrency
 import de.girocrab.app.ui.screens.depotHistoryWindow
 import de.girocrab.app.ui.screens.finalCoverageSegment
 import de.girocrab.app.ui.screens.wealthBreakdown
@@ -372,5 +373,19 @@ class WealthBreakdownTest {
         assertEquals(listOf("2026-12-03", "2026-12-04"), segment.map { it.date })
         assertEquals(5_000L, segment.last().valueCents - segment.first().valueCents)
         assertEquals(emptyList<DepotValuePoint>(), finalCoverageSegment(emptyList()))
+    }
+
+    /** A group with one USD depot must label the core history USD, not EUR. */
+    @Test
+    fun depotHistoryCurrencyFollowsTheSingleScopedAccount() {
+        val eur = Account(id = "1", groupId = "g1", bankName = "Bank", name = "EUR Depot",
+            iban = null, kind = AccountKind.Depot, balanceCents = 0L, currency = "EUR")
+        val usd = Account(id = "2", groupId = "g2", bankName = "Bank", name = "USD Depot",
+            iban = null, kind = AccountKind.Depot, balanceCents = 0L, currency = "USD")
+        val d = VaultSnapshot(accounts = listOf(eur, usd))
+        assertEquals("USD", depotHistoryCurrency(d, Scope.OneAccount("2")))
+        assertEquals("USD", depotHistoryCurrency(d, Scope.Group("g2")))
+        assertEquals("EUR", depotHistoryCurrency(d, Scope.Group("g1")))
+        assertEquals("EUR", depotHistoryCurrency(d, Scope.All))
     }
 }

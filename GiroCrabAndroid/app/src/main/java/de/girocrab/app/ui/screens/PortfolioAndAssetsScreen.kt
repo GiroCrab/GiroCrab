@@ -143,9 +143,10 @@ private fun DepotTab(
         }
         item { WealthOverview(wealth, m) }
         item {
-            val currency = (state.data.accounts.firstOrNull { it.id == state.selectedAccountId }?.currency
-                ?: "EUR").ifBlank { "EUR" }
-            DepotValueHistoryCard(state.depotHistory, m, range, { range = it }, currency = currency)
+            DepotValueHistoryCard(
+                state.depotHistory, m, range, { range = it },
+                currency = state.depotHistoryCurrency,
+            )
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

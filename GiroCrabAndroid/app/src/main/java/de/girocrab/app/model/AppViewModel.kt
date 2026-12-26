@@ -43,6 +43,7 @@ import de.girocrab.app.ui.screens.CollectionLineDraft
 import de.girocrab.app.ui.screens.MAX_FILE_IMPORT_BYTES
 import de.girocrab.app.ui.screens.SepaTransferDraft
 import de.girocrab.app.ui.screens.StandingOrderDraft
+import de.girocrab.app.ui.screens.depotHistoryCurrency
 import de.girocrab.app.ui.screens.formatFileImportNotice
 import de.girocrab.app.ui.screens.isValidIban
 import de.girocrab.app.ui.screens.resolveInitialImportTarget
@@ -369,6 +370,8 @@ data class AppUiState(
     val depotHistoryDays: Int? = null,
     /** Scope, für den die angezeigte Depot-Historie geladen wurde; Wechsel leert sie sofort. */
     val depotHistoryScopeKey: String? = null,
+    /** Währung der geladenen Depot-Historie (EUR bei Aggregaten gemischter Währungen). */
+    val depotHistoryCurrency: String = "EUR",
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /** Why that apply left matching bookings alone ("3 gesplittet, …", #2376); null = nothing or not asked. */
@@ -1079,6 +1082,7 @@ class AppViewModel(
                     depotHistory = emptyList(),
                     depotHistoryDays = null,
                     depotHistoryScopeKey = null,
+                    depotHistoryCurrency = "EUR",
                     merchantLogo = null,
                     splitShownCents = null,
                     categorySuggestions = emptyMap(),
@@ -3799,13 +3803,20 @@ class AppViewModel(
 
     /** Setzt das Zeitfenster der Depotkarte; `null` = Karte nicht sichtbar (kein Kern-Abruf). */
     fun setDepotHistoryDays(days: Int?) {
-        if (_state.value.depotHistoryDays == days) return
-        _state.update { it.copy(depotHistoryDays = days, depotHistory = emptyList()) }
-        if (days != null) loadDepotHistory()
-        else {
-            ++depotHistoryGen
-            _state.update { it.copy(depotHistory = emptyList()) }
+        var changed = false
+        synchronized(recipientLock) {
+            if (_state.value.depotHistoryDays != days) {
+                changed = true
+                ++depotHistoryGen
+                _state.update {
+                    it.copy(
+                        depotHistoryDays = days, depotHistory = emptyList(),
+                        depotHistoryScopeKey = null,
+                    )
+                }
+            }
         }
+        if (changed && days != null) loadDepotHistory()
     }
 
     /**
@@ -3846,13 +3857,19 @@ class AppViewModel(
             _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = null) }
             return
         }
+        val currency = depotHistoryCurrency(state.data, state.scope)
         val scopeKey = when (val sc = state.scope) {
             Scope.All -> "all"
             is Scope.Group -> "group:${sc.groupId}"
             is Scope.OneAccount -> "account:${sc.accountId}"
         }
         if (state.depotHistoryScopeKey != scopeKey) {
-            _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = scopeKey) }
+            _state.update {
+                it.copy(
+                    depotHistory = emptyList(), depotHistoryScopeKey = scopeKey,
+                    depotHistoryCurrency = currency,
+                )
+            }
         }
         val owner = current ?: return
         viewModelScope.launch(ioDispatcher) {
@@ -3864,7 +3881,7 @@ class AppViewModel(
                     return@synchronized
                 }
                 outcome.fold(
-                    onSuccess = { rows -> _state.update { it.copy(depotHistory = rows, depotHistoryScopeKey = scopeKey) } },
+                    onSuccess = { rows -> _state.update { it.copy(depotHistory = rows, depotHistoryScopeKey = scopeKey, depotHistoryCurrency = currency) } },
                     onFailure = { e -> _state.update { it.copy(depotHistory = emptyList(), depotHistoryScopeKey = null, error = errorText("Depotverlauf", e)) } },
                 )
             }
@@ -4493,6 +4510,7 @@ class AppViewModel(
                                             } else st.copy(error = errorText(what, e))
                                         }
                                     }
+                                    loadDepotHistory()
                                 } else {
                                     _state.update { it.copy(error = errorText(what, e)) }
                                 }
