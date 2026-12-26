@@ -44,6 +44,7 @@ Sheet {
         if (fullHistory !== initialFullHistory) return true
         if (syncSchedule !== initialSyncSchedule) return true
         if (isFinTs && tanChoice !== initialTanChoice) return true
+        if (isFinTs && customerID.trim() !== initialCustomerID) return true
         return selection.hasChanges
     }
     /// „… im Tresor speichern“ switched on with nothing stored and nothing typed: nothing to save.
@@ -60,6 +61,9 @@ Sheet {
     property var tanFunctions: []
     property string tanChoice: ""
     property string initialTanChoice: ""
+    /// ConnectionsUI.swift › „Kunden-ID“ (#3859): only for banks that issue one besides the user ID.
+    property string customerID: ""
+    property string initialCustomerID: ""
 
     readonly property string kind: connection ? connection.connector : ""
     readonly property var descriptor: connection ? AppModel.descriptor(kind) : null
@@ -119,7 +123,7 @@ Sheet {
 
     function edit(c) { connection = c; open() }
     onAboutToShow: load()
-    onClosed: { pin = ""; values = ({}); revealed = ({}); capabilitiesCopied = false; capabilitiesCopiedTimer.stop() }
+    onClosed: { pin = ""; customerID = ""; initialCustomerID = ""; values = ({}); revealed = ({}); capabilitiesCopied = false; capabilitiesCopiedTimer.stop() }
     Timer { id: capabilitiesCopiedTimer; interval: 2000; onTriggered: sheet.capabilitiesCopied = false }
 
     function setValue(key, v) { const x = Object.assign({}, values); x[key] = v; values = x }
@@ -153,6 +157,8 @@ Sheet {
         tanFunctions = isFinTs ? AppModel.finTsTanFunctions(connection.id) : []
         tanChoice = isFinTs ? AppModel.finTsTanChoice(connection.id, tanFunctions) : ""
         initialTanChoice = tanChoice
+        customerID = isFinTs ? AppModel.finTsCustomerID(connection.id) : ""
+        initialCustomerID = customerID.trim()
         revealed = ({})
         showAdvanced = false
         const v = {}
@@ -215,6 +221,11 @@ Sheet {
             if (storePin && pin !== "" && !AppModel.setConnectionPin(connection.id, pin)) return false
         }
         if (!saveSettings(keys.concat(advancedKeys, postboxKeys))) return false
+        // an untouched field must not overwrite what the login it was merged into has
+        if (isFinTs && customerID.trim() !== initialCustomerID) {
+            if (!AppModel.setFinTsCustomerID(connection, l, customerID)) return false
+            initialCustomerID = customerID.trim()
+        }
         if (keys.concat(advancedKeys).some(isEBAppKey)) {
             const id = (values["enablebanking.application_id"] || "").trim()
             const pem = (values["enablebanking.private_key_pem"] || "").trim()
@@ -437,6 +448,10 @@ Sheet {
                         text: sheet.pin; onTextEdited: sheet.pin = text
                         placeholderText: sheet.isRah10 ? qsTr("Passwort der Schlüsseldatei (leer = unverändert)") : sheet.kind === "Trading212" ? qsTr("API-Secret") : sheet.kind === "Bhw" ? (sheet.status && sheet.status.has_pin ? qsTr("Gespeicherte Anmeldedaten (leer = unverändert)") : qsTr("Vorname;TT.MM.JJJJ;PLZ")) : sheet.status && sheet.status.has_pin ? qsTr("Gespeicherte PIN (leer = unverändert)") : (sheet.kind === "Ibkr" ? qsTr("Flex-Query-ID") : sheet.kind === "Bitpanda" ? qsTr("API-Schlüssel") : sheet.usesPassword ? qsTr("Passwort") : qsTr("PIN"))
                     }
+                    // a key file brings its own customer ID
+                    SettingsFormRow { visible: sheet.isFinTs && !sheet.isRah10; label: qsTr("Kunden-ID")
+                        TextField { text: sheet.customerID; onTextEdited: sheet.customerID = text; placeholderText: qsTr("Optional"); Accessible.name: qsTr("Kunden-ID")
+                                    Layout.fillWidth: true; Layout.preferredWidth: 300; Sensitive { when: parent.text !== "" } } }
                     // ConnectionsUI.swift › „TAN-Verfahren“ (#2047): the bank's methods are known after
                     // the first sync; a key file login has no TAN.
                     SettingsFormRow {

@@ -346,6 +346,39 @@ fn reset_trade_republic_history(v: &Vault, a: &Value) -> R {
     ok(())
 }
 
+/// Kunden-ID of a FinTS login (#3859), for banks that issue one besides the user ID; empty = the login
+/// name is sent. `login` as just saved: changing it can merge this connection into an older one, which
+/// then gets the ID.
+fn set_fints_customer_id(v: &Vault, a: &Value) -> R {
+    let (id, login): (i64, String) = (arg(a, "connection_id")?, arg(a, "login")?);
+    let (connector, bank_code): (girocrab_core::ConnectorKind, String) =
+        (arg(a, "connector")?, arg(a, "bank_code")?);
+    let customer: String = arg(a, "customer_id")?;
+    let connections = v.list_bank_connections().map_err(|e| e.to_string())?;
+    let target = connections
+        .iter()
+        .find(|c| c.id == id)
+        .or_else(|| {
+            connections.iter().find(|c| {
+                c.connector == connector
+                    && c.bank_code == bank_code
+                    && c.login_name.to_lowercase() == login.trim().to_lowercase()
+            })
+        })
+        .ok_or_else(|| crate::i18n::tr("Der Bankzugang ist nicht mehr vorhanden."))?;
+    let key = crate::bug_report::customer_id_key(target.id);
+    let former = v
+        .get_setting(key.clone())
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    if former != customer.trim() {
+        v.set_setting(key, customer.trim().to_string())
+            .map_err(|e| e.to_string())?;
+        crate::bug_report::remember_customer_id(former);
+    }
+    ok(())
+}
+
 /// Konten › „Mögliche Duplikate …“ (AppModel+Duplicates.swift, #1497): `vault_identity`
 /// (`refund_vault_identity` when the pairs were loaded) binds the booking ids to that vault
 /// like `duplicatesVault()` on the Mac: ids from another vault never reach a merge.
@@ -1014,6 +1047,7 @@ fn call(method: &str, a: &Value) -> R {
         "import_postbox_file" => import_postbox_file(a),
         // Trade Republic: the next syncs read the history again
         "reset_trade_republic_history" => reset_trade_republic_history(&*vault()?, a),
+        "set_fints_customer_id" => set_fints_customer_id(&*vault()?, a),
         // Konten › „Mögliche Duplikate …“ (#1497, #2576)
         "merge_possible_duplicate" => merge_possible_duplicate(&*vault()?, a),
         "dismiss_possible_duplicate" => dismiss_possible_duplicate(&*vault()?, a),
@@ -7019,6 +7053,58 @@ mod tests {
         // confirmed before another vault came to the front: refused there
         call_ok("open_demo", json!({}));
         assert!(reset(&tr)["err"].is_string(), "a stale reset is refused");
+    }
+
+    /// Kunden-ID of a FinTS login (#3859): stored per login, blacked out in the bug report also after
+    /// it was replaced; a login merged into an older one gives the ID to that one.
+    #[test]
+    fn fints_customer_id() {
+        let path = std::env::temp_dir().join(format!(
+            "girocrab-customer-id-{}.girocrab",
+            std::process::id()
+        ));
+        let v = Vault::open(path.display().to_string(), vec![9; 32]).unwrap();
+        let add = |login: &str| {
+            v.add_fints_connection(
+                "33020000".into(),
+                "https://fints.example.com/fints".into(),
+                "Testbank".into(),
+                login.into(),
+                String::new(),
+            )
+            .unwrap()
+        };
+        let (older, newer) = (add("teilnehmer1"), add("teilnehmer2"));
+        let set = |id: i64, login: &str, customer: &str| {
+            super::set_fints_customer_id(
+                &v,
+                &json!({ "connection_id": id, "login": login, "connector": "FinTsGeneric",
+                         "bank_code": "33020000", "customer_id": customer }),
+            )
+        };
+        let stored = |id: i64| {
+            v.get_setting(crate::bug_report::customer_id_key(id))
+                .unwrap()
+                .unwrap_or_default()
+        };
+        let terms = || crate::bug_report::known_terms(&v, &[], &[]).unwrap();
+        set(newer, "teilnehmer2", " KUNDE-ALT-1 ").unwrap();
+        assert_eq!(stored(newer), "KUNDE-ALT-1");
+        assert!(terms().contains(&"KUNDE-ALT-1".to_string()));
+        set(newer, "teilnehmer2", "KUNDE-NEU-2").unwrap();
+        for id in ["KUNDE-ALT-1", "KUNDE-NEU-2"] {
+            assert!(terms().contains(&id.to_string()), "{id}");
+        }
+        // the login that is gone after a merge: found by its new name
+        v.delete_bank_connection(newer).unwrap();
+        set(newer, "Teilnehmer1", "KUNDE-3").unwrap();
+        assert_eq!(stored(older), "KUNDE-3");
+        assert_eq!(stored(newer), "");
+        assert!(set(newer, "niemand", "KUNDE-4").is_err());
+        set(older, "teilnehmer1", "").unwrap();
+        assert_eq!(stored(older), "");
+        drop(v);
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Konten › „Mögliche Duplikate …“ (#1497, #2576): a booking entered twice is offered as a
