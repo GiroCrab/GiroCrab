@@ -4,7 +4,7 @@ import AppKit
 import SwiftUI
 @testable import GiroCrabUI
 
-/// Parts of the Mac sidebar that can be switched off.
+/// Parts of the sidebar that can be switched off.
 @MainActor
 final class SidebarPartsTests: XCTestCase {
     private func makeModel() -> AppModel {

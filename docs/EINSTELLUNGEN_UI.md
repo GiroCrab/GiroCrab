@@ -54,7 +54,9 @@ Der Knopf **Seitenleiste anpassen** neben „+“ in der Fußzeile ist immer zu 
 
 Ein Rechtsklick auf freie Fläche, Überschriften, Fußzeile und Zeilen ohne eigenes Menü („Vermögen“, „Geplant“, „Lastschriften“, „Abos & Verträge“) öffnet dasselbe Menü, ebenso **Darstellung › Seitenleiste anpassen** in der Menüleiste. Die Dichte steht weiter auch unter **Einstellungen › Darstellung › Buchungen › Seitenleiste**.
 
-Ausblenden ändert nur die Seitenleiste: Auswahl und Filter bleiben, ein eingegebener Suchtext wird geleert. Die Seiten bleiben über die Befehlspalette (⌘K) erreichbar. GiroCrab startet immer mit „Alle Konten“. iPhone und iPad haben Knopf und Häkchen nicht.
+Ausblenden ändert nur die Seitenleiste: Auswahl und Filter bleiben, ein eingegebener Suchtext wird geleert. Die Seiten bleiben über die Befehlspalette (⌘K) erreichbar. GiroCrab startet immer mit „Alle Konten“.
+
+Auf iPhone und iPad sitzt **Seitenleiste anpassen** ebenfalls rechts in der Fußzeile. Das Menü enthält dieselben sechs Häkchen, die Kontenansicht und, sobald es archivierte Konten gibt, „Archivierte Konten anzeigen“. Beim Setzen der Häkchen bleibt es offen. Über **Ausgeblendete Seite öffnen** im selben Menü sind die Seiten erreichbar, deren Zeile fehlt, denn dort gibt es keine Befehlspalette. Die Reiter im Hochformat bleiben unverändert. Die Auswahl gilt je Gerät und wird nicht abgeglichen.
 
 ## Bankabruf und Dokumente
 

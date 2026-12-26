@@ -438,6 +438,8 @@ struct SidebarView: View {
                 .help("Hinzufügen …")
                 .accessibilityLabel("Hinzufügen")
                 .disabled(!model.isUnlocked)
+                #else
+                SidebarOptionsButton(model: model)
                 #endif
             }
             .appFont(.caption)

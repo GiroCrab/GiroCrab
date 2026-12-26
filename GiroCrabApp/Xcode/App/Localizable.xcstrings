@@ -7977,6 +7977,17 @@
         }
       }
     },
+    "Ausgeblendete Seite öffnen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Hidden Page"
+          }
+        }
+      }
+    },
     "Ausgeblendete Vormerkung zuordnen?" : {
       "extractionState" : "manual",
       "localizations" : {
