@@ -2474,7 +2474,11 @@ pub(crate) fn store_fetch_with_portal_context(
                             }
                             if !visa && data.adjust_balances {
                                 tx.prepare_cached(
-                                    "UPDATE accounts SET balance_cents = balance_cents + ?1, balance_date = ?2, balance_unknown = 0 WHERE id = ?3",
+                                    // Ein unbekannter Saldo bleibt unbekannt: die Summe der in
+                                    // diesem Abruf importierten Buchungen ist kein gemeldener
+                                    // Kontostand und darf kein Datum erfinden (Kodus-Review).
+                                    "UPDATE accounts SET balance_cents = balance_cents + ?1, balance_date = ?2
+                                     WHERE id = ?3 AND balance_unknown = 0",
                                 )?
                                 .execute(params![t.amount_cents, t.booking_date, acc_id])?;
                             }
@@ -5637,6 +5641,59 @@ mod balance_unknown_tests {
         assert_eq!(
             (preserved.balance_cents, preserved.balance_date.as_str()),
             (0, "2026-12-25")
+        );
+    }
+
+    #[test]
+    fn partial_booking_adjustment_does_not_clear_unknown_balance() {
+        let dir = crate::test_support::TempDir::new("unknown-adjust");
+        let v = crate::vault::Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::Easybank, "Karte".into(), "max".into())
+            .unwrap();
+        store_fetch(
+            &v,
+            ConnectorKind::Easybank,
+            conn,
+            FetchResult {
+                accounts: vec![account("missing", 0, "")],
+                balances_unknown: vec!["missing".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        store_fetch(
+            &v,
+            ConnectorKind::Easybank,
+            conn,
+            FetchResult {
+                accounts: vec![account("missing", 0, "")],
+                balances_unknown: vec!["missing".into()],
+                adjust_balances: true,
+                transactions: vec![RemoteTransaction {
+                    account_ref: "missing".into(),
+                    booking_date: "2026-12-25".into(),
+                    amount_cents: 500,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let missing = v
+            .list_accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == "missing")
+            .unwrap();
+        assert!(missing.balance_unknown);
+        assert_eq!(
+            (missing.balance_cents, missing.balance_date.as_str()),
+            (0, "")
         );
     }
 }

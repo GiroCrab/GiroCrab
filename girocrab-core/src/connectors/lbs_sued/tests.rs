@@ -196,6 +196,18 @@ fn bookings_of_another_contract_or_with_gaps_are_refused() {
 }
 
 #[test]
+fn weekday_prefixed_or_truncated_dates_are_refused_instead_of_skipped() {
+    let loan = &parse_contracts(&clean(OVERVIEW)).unwrap()[0];
+    for bad_date in ["Di 17.11.2026", "17.11.", "17/11"] {
+        let page = LOAN.replace("17.11.2026", bad_date);
+        assert!(
+            parse_bookings(&page, loan, "2019-01-01").is_err(),
+            "{bad_date} must not be silently skipped"
+        );
+    }
+}
+
+#[test]
 fn form_values_are_sent_in_the_portal_charset() {
     assert_eq!(
         form_body(&[("a", "ä &="), ("b", "€")]).as_str(),
