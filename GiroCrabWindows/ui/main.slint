@@ -1525,7 +1525,7 @@ export component MainWindow inherits Window {
                     MenuEntry { text: "Alle Konten abrufen"; hint: "Strg+R"; enabled: !root.busy; clicked => { root.sync(); } }
                     MenuEntry { text: "Neue Überweisung …"; hint: "Strg+N"; enabled: !root.busy; clicked => { root.transfer-start(); } }
                     MenuSep {}
-                    MenuEntry { text: "Vorhandene Daten importieren …"; hint: "Strg+I"; enabled: !root.busy; clicked => { root.import-file(); } }
+                    MenuEntry { text: "Vorhandene Daten importieren …"; hint: "Strg+I"; enabled: !root.busy && !root.privacy; clicked => { root.import-file(); } }
                     MenuEntry { text: "Umsätze exportieren …"; hint: "Strg+E"; enabled: !root.busy; clicked => { SettingsImportState.request(); SettingsImportState.tab = 1; } }
                     MenuEntry { text: "Drucken …"; hint: "Strg+P"; enabled: !root.busy; clicked => { root.print-request(); } }
                     MenuSep {}

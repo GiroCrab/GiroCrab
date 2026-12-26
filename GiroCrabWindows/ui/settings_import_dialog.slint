@@ -48,6 +48,7 @@ export global SettingsImportState {
     in-out property <int> acc: 0;
     callback tab-changed(int);
     // ---- Import
+    out property <string> import-lock-message: "Im Privatmodus sind neue Importe gesperrt.";
     in property <string> file-info;
     in property <bool> file-ready: false;
     callback pick-file();
@@ -301,6 +302,7 @@ component AnalysisPanel inherits VerticalLayout {
 
 export component SettingsImportPanel inherits VerticalLayout {
     in property <bool> privacy;
+    private property <bool> can-start-import: !root.privacy && !SettingsImportState.busy;
     in property <color> ink;
     in property <color> muted;
     in property <color> line;
@@ -334,17 +336,17 @@ export component SettingsImportPanel inherits VerticalLayout {
             spacing: 8px;
             Caption { text: "Zielkonto"; ink: root.muted; }
             ComboBox { horizontal-stretch: 1; model: SettingsImportState.target-names; current-index <=> SettingsImportState.target; }
-            Button { text: "Datei wählen …"; enabled: !SettingsImportState.busy; clicked => { SettingsImportState.pick-file(); } }
-            Button { text: "Importieren"; primary: true; enabled: !SettingsImportState.busy && SettingsImportState.file-ready; clicked => { SettingsImportState.run-import(); } }
+            Button { text: "Datei wählen …"; enabled: root.can-start-import; clicked => { SettingsImportState.pick-file(); } }
+            Button { text: "Importieren"; primary: true; enabled: root.can-start-import && SettingsImportState.file-ready; clicked => { SettingsImportState.run-import(); } }
         }
         Info { text: SettingsImportState.file-info; ink: root.muted; }
         Text { text: "Datenbank"; color: root.ink; font-size: 13px; font-weight: 600; }
         HorizontalLayout {
             spacing: 8px;
             Caption { text: "Passwort"; ink: root.muted; }
-            LineEdit { horizontal-stretch: 1; input-type: password; text <=> SettingsImportState.db-password; placeholder-text: "Passwort der Datenbank"; }
-            Button { text: "Datenbank wählen …"; enabled: !SettingsImportState.busy; clicked => { SettingsImportState.pick-db(); } }
-            Button { text: "Importieren"; primary: true; enabled: !SettingsImportState.busy && SettingsImportState.db-ready; clicked => { SettingsImportState.run-db(); } }
+            LineEdit { horizontal-stretch: 1; enabled: !root.privacy; input-type: password; text <=> SettingsImportState.db-password; placeholder-text: "Passwort der Datenbank"; }
+            Button { text: "Datenbank wählen …"; enabled: root.can-start-import; clicked => { SettingsImportState.pick-db(); } }
+            Button { text: "Importieren"; primary: true; enabled: root.can-start-import && SettingsImportState.db-ready; clicked => { SettingsImportState.run-db(); } }
             Button { text: "Abbrechen"; enabled: SettingsImportState.busy && SettingsImportState.show-progress; clicked => { SettingsImportState.cancel-db(); } }
         }
         Info {
@@ -362,8 +364,8 @@ export component SettingsImportPanel inherits VerticalLayout {
             spacing: 8px;
             Caption { text: "Verbindung"; ink: root.muted; }
             ComboBox { horizontal-stretch: 1; model: SettingsImportState.amazon-names; current-index <=> SettingsImportState.amazon; }
-            Button { text: "Datei wählen …"; enabled: !SettingsImportState.busy; clicked => { SettingsImportState.pick-amazon(); } }
-            Button { text: "Importieren"; primary: true; enabled: !SettingsImportState.busy && SettingsImportState.amazon-ready && SettingsImportState.amazon-names.length > 0; clicked => { SettingsImportState.run-amazon(); } }
+            Button { text: "Datei wählen …"; enabled: root.can-start-import; clicked => { SettingsImportState.pick-amazon(); } }
+            Button { text: "Importieren"; primary: true; enabled: root.can-start-import && SettingsImportState.amazon-ready && SettingsImportState.amazon-names.length > 0; clicked => { SettingsImportState.run-amazon(); } }
         }
         Info { text: SettingsImportState.amazon-info; ink: root.muted; }
     }
@@ -560,5 +562,14 @@ export component SettingsImportPanel inherits VerticalLayout {
             ? SettingsImportState.status : SettingsImportState.db-progress-named;
         color: root.negative; font-size: 12px; wrap: word-wrap;
     }
-    HorizontalLayout { alignment: end; Button { text: "Schließen"; clicked => { AnalysisState.forget(); root.close(); } } }
+    HorizontalLayout {
+        alignment: end;
+        spacing: 12px;
+        if root.privacy && SettingsImportState.tab == 0: Info {
+            text: SettingsImportState.import-lock-message;
+            ink: root.muted;
+            vertical-alignment: center;
+        }
+        Button { text: "Schließen"; clicked => { AnalysisState.forget(); root.close(); } }
+    }
 }

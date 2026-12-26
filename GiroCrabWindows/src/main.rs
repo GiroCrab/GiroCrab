@@ -128,6 +128,11 @@ fn is_current(vault: &Arc<Vault>) -> bool {
     SESSION.load(Ordering::SeqCst) == session_id(vault)
 }
 
+fn replace_session(win: &MainWindow, vault: Option<&Arc<Vault>>) {
+    drop(take_import_prompt(win));
+    SESSION.store(vault.map_or(0, session_id), Ordering::SeqCst);
+}
+
 fn open_vault(demo: bool) -> Result<Arc<Vault>, String> {
     let path = vault_path();
     if demo {
@@ -410,6 +415,7 @@ struct State {
     selected_booking: Option<i64>,
     reveal_limit: u32,
     pending_category: Option<category_edit::Pending>,
+    pending_db_import: Option<(Arc<Vault>, PathBuf)>,
     /// Bookings ticked for a batch action.
     marked: std::collections::HashSet<i64>,
     /// The marked export writes one fixed filename, so only one job may run.
@@ -1322,30 +1328,14 @@ impl DialogBridge {
     }
 
     fn hide(&self) {
-        let _ = self.win.upgrade_in_event_loop(|w| {
-            w.set_tan_open(false);
-            w.set_tan_image(Default::default());
-            w.set_tan_has_image(false);
-            clear_tan_comparison(&w);
-        });
+        let _ = self.win.upgrade_in_event_loop(|w| Self::hide_prompt(&w));
     }
 
-    fn ask_import_password(&self) -> Option<Zeroizing<String>> {
-        self.drain();
-        self.show(
-            "pin",
-            "Passwort der Datenbank".into(),
-            "Das Passwort wird nur für diesen Import im Speicher gehalten.".into(),
-            None,
-        );
-        self.replies
-            .lock()
-            .unwrap()
-            .recv()
-            .ok()
-            .flatten()
-            .filter(|p| !p.is_empty())
-            .map(Zeroizing::new)
+    fn hide_prompt(w: &MainWindow) {
+        w.set_tan_open(false);
+        w.set_tan_image(Default::default());
+        w.set_tan_has_image(false);
+        clear_tan_comparison(w);
     }
 
     fn drain(&self) {
@@ -2333,7 +2323,7 @@ fn import_file(
     vault: &Arc<Vault>,
     path: &std::path::Path,
     target_account: Option<i64>,
-    ui: &DialogBridge,
+    password: Option<Zeroizing<String>>,
 ) -> Result<String, String> {
     let e = |e: girocrab_core::CoreError| e.to_string();
     let kind = daily::import_kind(path)
@@ -2354,9 +2344,7 @@ fn import_file(
             ))
         }
         daily::ImportKind::MoneyMoneyDb => {
-            let pw = ui
-                .ask_import_password()
-                .ok_or("Import abgebrochen.".to_string())?;
+            let pw = password.ok_or("Import abgebrochen.")?;
             let location = path.display().to_string();
             let preview = vault
                 .preview_moneymoney_database(location.clone(), pw.to_string(), None)
@@ -2405,6 +2393,176 @@ fn pick_import_file() -> Option<PathBuf> {
 #[cfg(not(windows))]
 fn pick_import_file() -> Option<PathBuf> {
     std::env::var_os("GIROCRAB_IMPORT_FILE").map(PathBuf::from)
+}
+
+/// The user may toggle privacy while the native file chooser is open.
+/// Only dispatch the actual import after checking again on the UI thread.
+fn checked_import_path(win: &MainWindow, path: Option<PathBuf>) -> Option<PathBuf> {
+    let message = match path {
+        Some(path) if !privacy_on(win) => return Some(path),
+        Some(_) => win
+            .global::<SettingsImportState>()
+            .get_import_lock_message(),
+        None => "Import abgebrochen.".into(),
+    };
+    win.set_busy(false);
+    win.set_sync_status(message);
+    None
+}
+
+// The native picker and a bank worker can outlive a lock. Count bank jobs on the
+// UI thread, outside the per-vault state, until their queued dialogs have drained.
+// The direct import may only borrow the PIN overlay between bank jobs.
+thread_local! {
+    static BANK_JOBS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Keep the overlay reserved through the last queued UI callback, even on unwind.
+struct BankJob(slint::Weak<MainWindow>);
+
+impl BankJob {
+    fn begin(win: &MainWindow) -> Option<Self> {
+        if with_state(|st| st.pending_db_import.is_some()) {
+            return None;
+        }
+        BANK_JOBS.set(BANK_JOBS.get() + 1);
+        Some(Self(win.as_weak()))
+    }
+
+    fn finish_sync(self, win: &MainWindow, vault: &Arc<Vault>, result: Result<String, String>) {
+        drop(self);
+        // A statement import may already be running in the new session.
+        if !is_current(vault) {
+            return;
+        }
+        let selected = Some(win.get_selected() as i64).filter(|s| *s >= 0);
+        views_ui::invalidate_planned_count();
+        show(win, vault, selected);
+        win.set_busy(false);
+        win.set_sync_status(result.unwrap_or_else(|e| e).into());
+    }
+
+    fn release(win: MainWindow) {
+        let remaining = BANK_JOBS.get() - 1;
+        BANK_JOBS.set(remaining);
+        if remaining == 0 && win.get_tan_open() {
+            // No bank worker can still be waiting for this prompt.
+            win.set_tan_text(SharedString::new());
+            DialogBridge::hide_prompt(&win);
+        }
+    }
+}
+
+impl Drop for BankJob {
+    fn drop(&mut self) {
+        if let Some(win) = self.0.upgrade() {
+            Self::release(win);
+        } else {
+            // Slint weak handles can only be upgraded on their owning thread.
+            let _ = self.0.upgrade_in_event_loop(Self::release);
+        }
+    }
+}
+
+/// Only the UI thread owns an import prompt. Retire it on reply or session
+/// change, never from a worker that might finish in a different session.
+fn take_import_prompt(win: &MainWindow) -> Option<(Arc<Vault>, PathBuf)> {
+    let pending = with_state(|st| st.pending_db_import.take())?;
+    win.set_tan_text(SharedString::new());
+    DialogBridge::hide_prompt(win);
+    Some(pending)
+}
+
+fn wire_prompt_replies(win: &MainWindow, tx: Sender<Option<String>>) {
+    let weak = win.as_weak();
+    let reply = move |text: Option<SharedString>| {
+        let Some(win) = weak.upgrade() else { return };
+        let Some((vault, path)) = take_import_prompt(&win) else {
+            let _ = tx.send(text.map(|s| s.to_string()));
+            return;
+        };
+        if !is_current(&vault) {
+            return;
+        }
+        let Some(password) = text.filter(|s| !s.is_empty()) else {
+            win.set_busy(false);
+            win.set_sync_status("Import abgebrochen.".into());
+            return;
+        };
+        if let Some(path) = checked_import_path(&win, Some(path)) {
+            start_file_import(
+                &win,
+                vault,
+                path,
+                None,
+                Some(Zeroizing::new(password.to_string())),
+            );
+        }
+    };
+    let submit = reply.clone();
+    win.on_tan_submit(move |text| submit(Some(text)));
+    win.on_tan_cancel(move || reply(None));
+}
+
+fn import_picked_file(
+    win: &MainWindow,
+    vault: Arc<Vault>,
+    path: Option<PathBuf>,
+    target: Option<i64>,
+) {
+    if !is_current(&vault) {
+        return;
+    }
+    let Some(path) = checked_import_path(win, path) else {
+        return;
+    };
+    if daily::import_kind(&path) == Some(daily::ImportKind::MoneyMoneyDb) {
+        if BANK_JOBS.get() != 0 || win.get_tan_open() {
+            // A previously started bank job still owns the dialog, even if its next
+            // prompt has not yet reached the UI thread.
+            win.set_busy(false);
+            win.set_sync_status(
+                "Bitte den Bankvorgang abwarten und die Datenbank erneut auswählen.".into(),
+            );
+            return;
+        }
+        // Show synchronously with the session check, before starting the worker.
+        with_state(|st| st.pending_db_import = Some((vault, path)));
+        win.set_tan_text(SharedString::new());
+        win.set_tan_mode("pin".into());
+        win.set_tan_title("Passwort der Datenbank".into());
+        win.set_tan_message("Das Passwort wird nur für diesen Import im Speicher gehalten.".into());
+        win.set_tan_has_image(false);
+        clear_tan_comparison(win);
+        win.set_tan_open(true);
+        return;
+    }
+    start_file_import(win, vault, path, target, None);
+}
+
+fn start_file_import(
+    win: &MainWindow,
+    vault: Arc<Vault>,
+    path: PathBuf,
+    target: Option<i64>,
+    password: Option<Zeroizing<String>>,
+) {
+    let weak = win.as_weak();
+    std::thread::spawn(move || {
+        let result = import_file(&vault, &path, target, password);
+        let _ = weak.upgrade_in_event_loop(move |win| {
+            if !is_current(&vault) {
+                return;
+            }
+            win.set_busy(false);
+            if result.is_ok() {
+                views_ui::invalidate_planned_count();
+                let sel = Some(win.get_selected() as i64).filter(|s| *s >= 0);
+                show(&win, &vault, sel);
+            }
+            win.set_sync_status(result.unwrap_or_else(|e| e).into());
+        });
+    });
 }
 
 /// Reads the picked export. The core logs only what it is handed, so a file that cannot be
@@ -2851,15 +3009,7 @@ fn main() -> Result<(), slint::PlatformError> {
         win: win.as_weak(),
         replies: Mutex::new(reply_rx),
     });
-    {
-        let tx = reply_tx.clone();
-        win.on_tan_submit(move |text| {
-            let _ = tx.send(Some(text.to_string()));
-        });
-        win.on_tan_cancel(move || {
-            let _ = reply_tx.send(None);
-        });
-    }
+    wire_prompt_replies(&win, reply_tx);
     win.set_first_run(std::fs::metadata(vault_path()).map_or(true, |m| m.len() == 0));
 
     let open = {
@@ -2894,7 +3044,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         std::fs::metadata(vault_path()).is_ok_and(|m| m.len() > 0),
                     );
                     views_ui::invalidate_planned_count();
-                    SESSION.store(session_id(&v), Ordering::SeqCst);
+                    replace_session(&win, Some(&v));
                     refunds_ui::reset(&win);
                     show(&win, &v, None);
                     *vault.lock().unwrap() = Some(v.clone());
@@ -3307,6 +3457,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             };
             let demo = *demo_active.lock().unwrap();
+            let Some(job) = BankJob::begin(&win) else {
+                return;
+            };
             let bridge = bridge.clone();
             win.set_busy(true);
             win.set_sync_status("Abruf läuft …".into());
@@ -3315,11 +3468,7 @@ fn main() -> Result<(), slint::PlatformError> {
             std::thread::spawn(move || {
                 let result = run_sync(v.clone(), demo, &bridge);
                 let _ = weak.upgrade_in_event_loop(move |win| {
-                    let selected = Some(win.get_selected() as i64).filter(|s| *s >= 0);
-                    views_ui::invalidate_planned_count();
-                    show(&win, &v, selected);
-                    win.set_busy(false);
-                    win.set_sync_status(result.unwrap_or_else(|e| e).into());
+                    job.finish_sync(&win, &v, result);
                 });
             });
         });
@@ -3362,10 +3511,14 @@ fn main() -> Result<(), slint::PlatformError> {
                 analysis_ui::clear_clipboard();
                 analysis_ui::clear(&win);
                 settings_import_ui::clear_import_names(&win);
-            } else if win.global::<SettingsImportState>().get_open()
-                && win.global::<SettingsImportState>().get_tab() == 6
-            {
-                analysis_ui::load(&win);
+            } else {
+                let gs = win.global::<SettingsImportState>();
+                if win.get_sync_status() == gs.get_import_lock_message() {
+                    win.set_sync_status(SharedString::new());
+                }
+                if gs.get_open() && gs.get_tab() == 6 {
+                    analysis_ui::load(&win);
+                }
             }
             let Some(v) = vault.lock().unwrap().clone() else {
                 return;
@@ -3507,7 +3660,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(win) = weak.upgrade() else { return };
             category_edit::cancel(&win);
             win.set_category_busy(false);
-            SESSION.store(0, Ordering::SeqCst);
+            replace_session(&win, None);
             analysis_server::stop();
             analysis_ui::clear_clipboard();
             analysis_ui::clear(&win);
@@ -3631,31 +3784,19 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
     {
-        let (weak, vault, bridge) = (win.as_weak(), vault.clone(), bridge.clone());
+        let weak = win.as_weak();
         win.on_import_file(move || {
-            let (Some(win), Some(v)) = (weak.upgrade(), vault.lock().unwrap().clone()) else {
+            let Some((win, v)) = settings_import_ui::import_context(&weak) else {
                 return;
             };
             let target = Some(win.get_selected() as i64).filter(|s| *s > 0);
             win.set_busy(true);
             win.set_sync_status("Import: Datei wählen …".into());
-            let (weak, bridge) = (win.as_weak(), bridge.clone());
-            // The file dialog and the core import block: worker thread.
+            let weak = win.as_weak();
             std::thread::spawn(move || {
-                let result = match pick_import_file() {
-                    None => Err("Import abgebrochen.".to_string()),
-                    Some(path) => import_file(&v, &path, target, &bridge),
-                };
-                bridge.hide();
+                let path = pick_import_file();
                 let _ = weak.upgrade_in_event_loop(move |win| {
-                    win.set_busy(false);
-                    let ok = result.is_ok();
-                    let sel = Some(win.get_selected() as i64).filter(|s| *s >= 0);
-                    if ok {
-                        views_ui::invalidate_planned_count();
-                        show(&win, &v, sel);
-                    }
-                    win.set_sync_status(result.unwrap_or_else(|e| e).into());
+                    import_picked_file(&win, v, path, target);
                 });
             });
         });
@@ -3813,6 +3954,9 @@ fn main() -> Result<(), slint::PlatformError> {
                     return;
                 }
             };
+            let Some(job) = BankJob::begin(&win) else {
+                return;
+            };
             // Frozen now (#949): later form edits never change what the TAN dialog asks to compare.
             let comparison = tan_comparison_ui::TanComparison::new(
                 &request.recipient_iban,
@@ -3828,6 +3972,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 let result = run_transfer(v.clone(), demo, request, comparison, &bank, &bridge);
                 bridge.hide();
                 let _ = weak.upgrade_in_event_loop(move |win| {
+                    drop(job);
                     let sel = Some(win.get_selected() as i64).filter(|s| *s >= 0);
                     views_ui::invalidate_planned_count();
                     show(&win, &v, sel);
@@ -4191,6 +4336,88 @@ fn wire_export_statements(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_password_prompt_belongs_to_the_current_session() {
+        let win = settings_import_ui::tests::test_window();
+        let (tx, rx) = std::sync::mpsc::channel();
+        wire_prompt_replies(&win, tx);
+        let db = TempDb::new("import-prompt");
+        let vault = Vault::open(db.path_string(), vec![7; 32]).unwrap();
+        let pick = || {
+            import_picked_file(&win, vault.clone(), Some("demo.moneymoney".into()), None);
+        };
+        win.set_unlocked(true);
+        replace_session(&win, Some(&vault));
+        for cancel in [true, false] {
+            win.set_busy(true);
+            pick();
+            assert!(win.get_tan_open());
+            assert_eq!(win.get_tan_mode(), "pin");
+            if cancel {
+                win.invoke_tan_cancel();
+            } else {
+                win.invoke_tan_submit(SharedString::new());
+            }
+            assert!(!win.get_tan_open() && !win.get_busy());
+            assert!(rx.try_recv().is_err());
+        }
+
+        pick();
+        // A bank job must not start while the import owns the overlay.
+        assert!(BankJob::begin(&win).is_none());
+        win.set_tan_text("demo".into());
+        replace_session(&win, None);
+        assert!(!win.get_tan_open() && win.get_tan_text().is_empty());
+        pick();
+        assert!(!win.get_tan_open());
+
+        replace_session(&win, Some(&vault));
+        pick();
+        let next_db = TempDb::new("import-next");
+        let next = Vault::open(next_db.path_string(), vec![8; 32]).unwrap();
+        replace_session(&win, Some(&next));
+        assert!(!win.get_tan_open());
+        // Both workers can still have queued shows or hides after switching vaults.
+        let first = BankJob::begin(&win).unwrap();
+        replace_session(&win, None);
+        replace_session(&win, Some(&vault));
+        let second = BankJob::begin(&win).unwrap();
+        replace_session(&win, Some(&next));
+        let next_pick = || {
+            win.set_busy(true);
+            import_picked_file(&win, next.clone(), Some("next.moneymoney".into()), None);
+        };
+        next_pick();
+        assert!(!win.get_tan_open() && !win.get_busy());
+        drop(first);
+        next_pick();
+        assert!(!win.get_tan_open() && !win.get_busy());
+        win.set_tan_title("Neue Sitzung".into());
+        win.set_tan_open(true);
+        pick();
+        assert!(win.get_tan_open());
+        assert_eq!(win.get_tan_title(), "Neue Sitzung");
+        win.invoke_tan_submit("test".into());
+        assert_eq!(rx.try_recv().unwrap().as_deref(), Some("test"));
+        // Last bank job finishes late. Retire its leftover prompt but keep the
+        // new statement import's busy flag and status, including on sync errors.
+        win.set_tan_text("demo".into());
+        win.set_busy(true);
+        win.set_sync_status("Neuer Import".into());
+        second.finish_sync(&win, &vault, Err("Alter Abruf".into()));
+        assert!(!win.get_tan_open() && win.get_tan_text().is_empty());
+        assert!(win.get_busy());
+        assert_eq!(win.get_sync_status(), "Neuer Import");
+        assert_eq!(BANK_JOBS.get(), 0);
+        win.set_busy(false);
+        next_pick();
+        assert_eq!(win.get_tan_title(), "Passwort der Datenbank");
+        win.invoke_tan_cancel();
+        assert!(!win.get_tan_open() && !win.get_busy());
+        assert!(rx.try_recv().is_err());
+        replace_session(&win, None);
+    }
 
     #[test]
     fn partial_reload_and_target_changes_have_recovery_paths() {
