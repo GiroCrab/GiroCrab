@@ -21,6 +21,8 @@ Sign-up is public and voluntary. A maintainer checks explicit consent before lis
 5. The existing Issue AI Invite workflow remains the only automated welcome comment. Community outreach is disabled unless the repository variable `BANK_COMMUNITY_ENABLED` is exactly `true`. It matches an explicitly provided optional visible `Bank / Konnektor` field, not the list of all connections or logs. Ambiguity is left for triage. Registered (including paused/unconfirmed), invitees whose bot comment was created within the past 30 days and people with pending applications are excluded. Runs are queued per author; retry a failed label write without sending a second welcome. Test requests should be triggered by an authorised maintainer only after a trusted build exists; do not infer bank ownership from issue content.
 6. No write permission or team membership follows from this role. For assignment use the existing self-assignment process and normal maintainer review.
 
+For the optional second-stage Project automation, see [Project setup and test procedure](bank-community-project.md).
+
 ## Route lookup
 
 The [coverage table](bank-coverage.md) contains curated connections and directory entries with registered testers, not the entire catalogue. For other banks use these public directories:
