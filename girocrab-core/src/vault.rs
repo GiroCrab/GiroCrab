@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, params};
 use zeroize::Zeroizing;
 
+use crate::app_log::{AppLogEvent, record_beside};
 use crate::error::{CoreError, CoreResult};
 use crate::secret::raw_key_sql;
 
@@ -468,6 +469,7 @@ impl Vault {
         }
         self.conn.clear_poison();
         eprintln!("vault: recovered the connection after a panic");
+        record_beside(&self.path, AppLogEvent::VaultRecovered);
         Ok(conn)
     }
 
@@ -1139,6 +1141,7 @@ mod poison_tests {
     #[test]
     fn panic_under_the_lock_rolls_back_and_recovers() {
         let dir = crate::test_support::TempDir::new("gc-poison");
+        let log = crate::app_log::AppLog::open(dir.path().to_string_lossy().into());
         let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![5u8; 32]).unwrap();
         let res = catch_unwind(AssertUnwindSafe(|| {
             let db = v.db().unwrap();
@@ -1158,6 +1161,9 @@ mod poison_tests {
             .query_row("SELECT count(*) FROM account_groups", [], |r| r.get(0))
             .unwrap();
         assert_eq!(groups, 0);
+        let entries = log.entries();
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert!(entries[0].message.contains("Absturz im Core"));
         db.execute_batch("ATTACH DATABASE ':memory:' AS other KEY ''")
             .unwrap();
         drop(db);

@@ -2009,6 +2009,7 @@ public final class AppModel {
                     await self.performSyncOrAutoAdopt(vault: v)
                 }
             } catch {
+                AppLog.recordUnlockFailure(error)
                 // Cancelled or failed: the action that asked for the own vault never runs in the demo.
                 self.pendingOwnVaultAction = nil
                 if self.ownVault == nil && !Self.vaultMayHoldRealData {
