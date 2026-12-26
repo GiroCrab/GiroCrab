@@ -1238,7 +1238,9 @@ struct MainSplitView: View {
             cancelNoticeShown = !Task.isCancelled
         }
         .alert("Stornierung nicht bestätigt", isPresented: $cancelNoticeShown) {
-            Button("Status erneut prüfen") { model.recheckTransferCancel() }
+            if model.transferCancelNotice?.session != nil {
+                Button("Status erneut prüfen") { model.recheckTransferCancel() }
+            }
             Button("Schließen", role: .cancel) { model.transferCancelNotice = nil }
         } message: {
             Text(model.transferCancelNotice?.message ?? "")

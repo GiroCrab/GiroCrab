@@ -495,13 +495,18 @@ extension AppModel {
                 if vault != nil, vault === ranIn { reopenOrderForm(message: message, bankName: bankName) }
             } else {
                 dropOrderForm()
-                transferCancelNotice = UnconfirmedTransferCancel(session: session, outcome: outcome)
+                showUnconfirmedCancel(session, outcome, ranIn: ranIn)
             }
             activeTransferIsDebit = false
             activeTransferIsBatch = false
             activeTransferIsStanding = false
             resumePaymentLink()
         }
+    }
+
+    private func showUnconfirmedCancel(_ session: TransferSession, _ outcome: CancelOutcome, ranIn: Vault?) {
+        let sameVault = vault != nil && vault === ranIn
+        transferCancelNotice = UnconfirmedTransferCancel(session: sameVault ? session : nil, outcome: outcome)
     }
 
     /// Nothing was sent: the form of the order comes back as it was approved.
@@ -542,17 +547,18 @@ extension AppModel {
 
     /// "Status erneut prüfen": cancel again; the core re-queries before it resends anything.
     func recheckTransferCancel() {
-        guard let notice = transferCancelNotice, !notice.busy else { return }
+        guard let notice = transferCancelNotice, let session = notice.session, !notice.busy else { return }
+        let ranIn = vault
         transferCancelNotice?.busy = true
         orderEnding = true
         Task {
-            let outcome = await notice.session.cancel()
+            let outcome = await session.cancel()
             orderEnding = false
             if case .cancelled = outcome {
                 transferCancelNotice = nil
                 toast = String(localized: "Überweisung bei bunq storniert (bestätigt).")
             } else {
-                transferCancelNotice = UnconfirmedTransferCancel(session: notice.session, outcome: outcome)
+                showUnconfirmedCancel(session, outcome, ranIn: ranIn)
             }
             resumePaymentLink()
         }

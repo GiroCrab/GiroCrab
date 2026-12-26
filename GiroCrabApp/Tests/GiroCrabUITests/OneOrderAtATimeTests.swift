@@ -252,6 +252,7 @@ final class OneOrderAtATimeTests: XCTestCase {
                         try await answer(session, late)
                     }
                     checkOutcome(order, late, locked: true, what)
+                    XCTAssertNil(model.transferCancelNotice?.session, "it would keep the vault file open: no unlock (\(what))")
                     XCTAssertTrue(model.canTransfer, what)
                     XCTAssertEqual(session.cancels, 1, what)
                 }
@@ -299,6 +300,23 @@ final class OneOrderAtATimeTests: XCTestCase {
         try await settle()
         XCTAssertEqual(told, ["Überweisung bei bunq storniert (bestätigt)."])
         XCTAssertTrue(model.canTransfer)
+    }
+
+    /// Locked while the notice is open, or while its check runs: the text stays, the session goes with the vault.
+    func testALockKeepsTheNoticeButNotItsSession() async throws {
+        for checking in [false, true] {
+            try await reset()
+            let session = try await run(.transfer)
+            model.cancelSync()
+            try await answer(session, .unknown)
+            XCTAssertTrue(model.transferCancelNotice?.session === session, "control")
+            session.cancelled.close()
+            if checking { model.recheckTransferCancel() }
+            model.releaseVaultState()
+            session.cancelled.open(.cancellationPending(reason: "noch offen"))
+            try await settle()
+            XCTAssertTrue(model.transferCancelNotice != nil && model.transferCancelNotice?.session == nil, "checking: \(checking)")
+        }
     }
 
     /// A payment link waits for the end of the cancelled order and is not lost.

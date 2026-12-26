@@ -2599,6 +2599,7 @@ public final class AppModel {
         let session = activeSession
         activeSession = nil
         if let activeTransfer { endOrder(activeTransfer) }
+        transferCancelNotice?.session = nil
         activeChallenge = nil
         payeeCheck = nil
         pendingLogin = nil

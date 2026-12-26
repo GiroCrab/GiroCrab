@@ -733,7 +733,8 @@ struct TransferUnknownNotice: Identifiable {
 /// may still be approvable. The session stays alive so the status can be re-checked.
 struct UnconfirmedTransferCancel: Identifiable {
     let id = UUID()
-    let session: TransferSession
+    /// Nil after a lock: it keeps the vault file open, and unlocking would fail.
+    var session: TransferSession?
     var outcome: CancelOutcome
     var busy = false
 
