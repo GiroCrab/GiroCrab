@@ -182,18 +182,20 @@ impl Vault {
     }
 
     /// Removes the device-local settings of deleted login `connection_id`: stored
-    /// PIN, RAH-10 keys, portal cookies, its Enable Banking application, document
+    /// PIN, RAH-10 keys, TAN choice, portal cookies, its Enable Banking application, document
     /// settings and the account choice. Runs for local deletes and for deletions a merge brings in.
     pub(crate) fn purge_connection_secrets(
         db: &Connection,
         connection_id: i64,
     ) -> Result<(), CoreError> {
         db.execute(
-            "DELETE FROM settings WHERE key IN (?1, ?2, ?3)",
+            "DELETE FROM settings WHERE key IN (?1, ?2, ?3, ?4, ?5)",
             params![
                 format!("fints.rah10.private.{connection_id}"),
                 format!("fints.rah10.counter.{connection_id}"),
-                format!("fints.rah10.bank_keys.{connection_id}")
+                format!("fints.rah10.bank_keys.{connection_id}"),
+                format!("fints.tan_medium.{connection_id}"),
+                format!("fints.tan_function.{connection_id}")
             ],
         )?;
         // portal session cookies the Linux front end keeps per login; dropped here
@@ -1388,6 +1390,29 @@ impl Vault {
         days: u32,
         aggregate: bool,
     ) -> Result<Vec<DepotValuePoint>, CoreError> {
+        Self::depot_value_points_of(
+            db,
+            accounts,
+            currency,
+            account_ids,
+            days,
+            aggregate,
+            aggregate,
+        )
+    }
+
+    /// [`Self::depot_value_history_of`]; `skip_uncovered` leaves out the days on which no depot is
+    /// covered (the aggregate chart). Without it every day from the first covered one to the last
+    /// one with a depot comes back, with its real coverage (the wealth history, #3728).
+    pub(crate) fn depot_value_points_of(
+        db: &rusqlite::Connection,
+        accounts: &[Account],
+        currency: &str,
+        account_ids: Vec<i64>,
+        days: u32,
+        aggregate: bool,
+        skip_uncovered: bool,
+    ) -> Result<Vec<DepotValuePoint>, CoreError> {
         let single = account_ids.len() == 1;
         let ids: Vec<i64> = accounts
             .iter()
@@ -1426,7 +1451,7 @@ impl Vault {
         // the day of the point before, to tell whether the same depots stand behind both sums
         let mut before: Option<usize> = None;
         Ok((first..=last)
-            .filter(|&i| !aggregate || series.covered[i] > 0)
+            .filter(|&i| !skip_uncovered || series.covered[i] > 0)
             .map(|i| {
                 let coverage_changed = before.is_some_and(|b| {
                     series.contributors[b] != series.contributors[i] && !(full(b) && full(i))

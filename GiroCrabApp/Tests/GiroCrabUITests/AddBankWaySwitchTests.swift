@@ -33,7 +33,7 @@ final class AddBankWaySwitchTests: XCTestCase {
     }
 
     func testConnectorsThatSignInWithTheLoginRequireIt() {
-        for kind: ConnectorKind in [.hanseaticBank, .easybank, .ibkr, .kontist, .volkswagenBank, .uberspace, .fordMoney, .opelDirektbank, .bhw, .comdirect] {
+        for kind: ConnectorKind in [.hanseaticBank, .easybank, .ibkr, .kontist, .volkswagenBank, .uberspace, .fordMoney, .opelDirektbank, .bhw, .lbsSued, .comdirect] {
             XCTAssertTrue(KindAddForm.loginRequired(kind), "\(kind)")
         }
         // the field is only a display name there
@@ -58,7 +58,7 @@ final class AddBankWaySwitchTests: XCTestCase {
     func testEveryBankWithItsOwnConnectorHasACatalogEntry() {
         // without one the add form stays empty (Hanseatic in 0.8.7)
         let catalog = Set(bankCatalog().map(\.kind))
-        for kind: ConnectorKind in [.hanseaticBank, .bhw, .kontist, .finpension, .opelDirektbank, .fordMoney] {
+        for kind: ConnectorKind in [.hanseaticBank, .bhw, .lbsSued, .kontist, .finpension, .opelDirektbank, .fordMoney] {
             XCTAssertTrue(catalog.contains(kind), "\(kind)")
         }
     }

@@ -81,6 +81,7 @@ pub(crate) fn fake_db_with(compat3: bool, extra: &str) -> String {
     if compat3 {
         c.execute_batch("PRAGMA cipher_compatibility = 3;").unwrap();
     }
+    Vault::skip_disk_sync_in_tests(&c, "main");
     c.execute_batch(SCHEMA).unwrap();
     c.execute_batch(DATA).unwrap();
     c.execute_batch(extra).unwrap();
@@ -90,6 +91,7 @@ pub(crate) fn fake_db_with(compat3: bool, extra: &str) -> String {
 fn fake_db_unencrypted() -> String {
     let path = temp("plain-src.sqlite");
     let c = Connection::open(&path).unwrap();
+    Vault::skip_disk_sync_in_tests(&c, "main");
     c.execute_batch(SCHEMA).unwrap();
     c.execute_batch(DATA).unwrap();
     path.to_string_lossy().to_string()
@@ -4792,6 +4794,8 @@ fn own_logins_are_recognised_by_bank_code_or_brand_name() {
         ("", "finpension", ConnectorKind::Finpension),
         ("", "Lufthansa AirPlus", ConnectorKind::AirPlus),
         ("", "BW-Bank Kreditkarte", ConnectorKind::BwBankCard),
+        ("", "LBS Baden-Württemberg", ConnectorKind::LbsSued),
+        ("", "LBS Süd", ConnectorKind::LbsSued),
         ("", "Advanzia Bank", ConnectorKind::Advanzia),
         ("", "Opel Bank", ConnectorKind::OpelDirektbank),
         ("", "Volkswagen Bank", ConnectorKind::VolkswagenBank),
@@ -4815,6 +4819,8 @@ fn product_words_and_namesakes_get_no_own_login() {
         ("", "easybank"),
         ("", "Sparkasse Schwäbisch Hall-Crailsheim"),
         ("", "Bitcoin"),
+        // another Landesbausparkasse with its own portal
+        ("", "LBS Hessen-Thüringen"),
     ] {
         assert_eq!(connector_for(code, name), None, "{code} {name}");
     }
