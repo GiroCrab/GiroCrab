@@ -1,0 +1,183 @@
+#if os(macOS)
+import AppKit
+import SwiftUI
+import XCTest
+import GiroCrabCore
+@testable import GiroCrabUI
+
+/// The look of a not yet booked row (`PendingRow`), measured in the drawn pixels.
+@MainActor
+final class PendingRowTests: XCTestCase {
+    private struct Pixels {
+        let width: Int
+        /// 0xRRGGBB, row by row from the top.
+        let all: [Int]
+        var counts: [Int: Int] { Dictionary(all.map { ($0, 1) }, uniquingKeysWith: +) }
+        /// The most frequent colour: what the text stands on.
+        var ground: Int { counts.max { $0.value < $1.value }!.key }
+        /// The strongest contrast that several pixels reach: the inside of the letters.
+        var contrast: Double {
+            let ground = hex(ground)
+            return counts.filter { $0.value >= 4 }.map { ReadableColor.contrast(hex($0.key), ground) }.max() ?? 1
+        }
+        func hex(_ value: Int) -> String { String(format: "#%06X", value) }
+        func count(where matches: (Int) -> Bool) -> Int { counts.filter { matches($0.key) }.values.reduce(0, +) }
+        func count(near shade: ThemeShade, _ scheme: ColorScheme) -> Int {
+            let target = Int((scheme == .dark ? shade.dark : shade.light).dropFirst(), radix: 16)!
+            return count { value in [16, 8, 0].allSatisfy { abs((value >> $0 & 255) - (target >> $0 & 255)) <= 3 } }
+        }
+    }
+
+    private let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+
+    private func draw(_ view: some View, _ scheme: ColorScheme, _ surface: AppSurfaceStyle = .neutral) throws -> Pixels {
+        let renderer = ImageRenderer(content: view.environment(model).environment(\.surfaceStyle, surface)
+            .environment(\.headerStyle, .subdued)            .environment(\.colorScheme, scheme))
+        renderer.scale = 2
+        let image = try XCTUnwrap(renderer.cgImage)
+        var data = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        let context = try XCTUnwrap(CGContext(data: &data, width: image.width, height: image.height, bitsPerComponent: 8,
+                                              bytesPerRow: image.width * 4, space: XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return Pixels(width: image.width, all: stride(from: 0, to: data.count, by: 4).map {
+            Int(data[$0]) << 16 | Int(data[$0 + 1]) << 8 | Int(data[$0 + 2])
+        })
+    }
+
+    private func pendingBooking() throws -> Booking {
+        var booking = try XCTUnwrap(model.bookings.first(where: \.isPending))
+        booking.categoryName = "Kategorie"
+        booking.categoryColorHex = "#C026D3"
+        booking.amountCents = 12_345
+        booking.tags = [BookingTag(id: 1, name: "Haushalt", colorHex: "#C2410C")]
+        model.selectedBookingID = nil
+        return booking
+    }
+
+    /// Every text of the row below the veil, on both row colours of both styles. The account chip in all colours an
+    /// account can have. The same view in a booked row is the control: light colours fail there.
+    func testEveryTextOfAPendingRowReachesAA() throws {
+        let pending = try pendingBooking()
+        var booked = pending
+        booked.isPending = false
+        var merchant = pending.merchant
+        (merchant.isPerson, merchant.known, merchant.svgPath, merchant.sfSymbol, merchant.monogram) = (false, false, "", "", "MM")
+        (merchant.domain, merchant.domainCandidates, merchant.domainSource, merchant.colorHex) = ("", [], "", "#F28C28")
+        var person = merchant
+        person.isPerson = true
+        let badges = accountColorPalette().map { hex in
+            ("chip \(hex)", 4.5, AnyView(AccountChip(label: "MMMM", color: .readable(hex: hex))))
+        }
+        let texts: [(String, Double, AnyView)] = badges + [
+            ("name", 4.5, AnyView(BookingRowText("MMMM", prominent: true, onSingleClick: nil))),
+            ("purpose", 4.5, AnyView(BookingRowText("MMMM", onSingleClick: nil))),
+            ("small text", 4.5, AnyView(Text(verbatim: "MMMM").appFont(.caption).foregroundStyle(RowText.tertiary))),
+            ("amount", 4.5, AnyView(AmountLabel(cents: -12_345, badge: false))),
+            ("credit", 4.5, AnyView(AmountLabel(cents: 12_345, badge: false))),
+            ("credit capsule", 4.5, AnyView(AmountLabel(cents: 12_345).fixedSize())),
+            ("category", 4.5, AnyView(BookingCategoryLabel(booking: pending).fixedSize())),
+            ("category tag", 4.5, AnyView(BookingCategoryLabel(booking: pending, asTag: true).fixedSize())),
+            ("initials", 4.5, AnyView(MerchantSignet(merchant: merchant, size: 60))),
+            ("initials of a person", 4.5, AnyView(MerchantSignet(merchant: person, size: 60))),
+            ("category symbol", 3, AnyView(MerchantSignet(merchant: merchant, categorySymbol: "percent", size: 60))),
+        ]
+        var failsWhenBooked = Set<String>()
+        for surface in AppSurfaceStyle.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                for shade in [Theme.surfaces(surface).row, Theme.surfaces(surface).rowAlternate] {
+                    for (name, minimum, view) in texts {
+                        func contrast(_ booking: Booking) throws -> Double {
+                            try draw(view.background(shade.color).modifier(PendingRow(booking: booking, ground: shade.color)),
+                                     scheme, surface).contrast
+                        }
+                        let ratio = try contrast(pending)
+                        XCTAssertGreaterThanOrEqual(ratio, minimum, "\(name) \(surface) \(scheme) on \(shade)")
+                        if try contrast(booked) < minimum { failsWhenBooked.insert(name) }
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(failsWhenBooked.filter { $0.hasPrefix("chip") }.count, 5, "control: \(failsWhenBooked)")
+    }
+
+    /// The veil's rule for all four appearances, "Kontrast erhöhen" included: the ink on a tile, and the uncovered "Vorgemerkt".
+    func testVeilLeavesInkAndWordReadableInEveryAppearance() {
+        for (index, ink) in Theme.textSpec.variants.enumerated() {
+            let dark = index % 2 == 1, increased = index > 1
+            let veil = PendingRow.veil(dark: dark, highContrast: increased)
+            XCTAssertGreaterThan(veil, 0.25, "the row is clearly dimmed, \(ink.name)")
+            for shade in PendingRow.grounds {
+                let ground = dark ? shade.dark : shade.light
+                func seen(_ hex: String) -> String { ReadableColor.mix(hex, ground, veil) }
+                let tile = seen(ReadableColor.mix(ground, Theme.neutralTintHex, Theme.neutralTintShare))
+                XCTAssertGreaterThanOrEqual(ReadableColor.contrast(seen(ink.hex), tile), increased ? 7 : 4.5, "\(ink.name) \(ground)")
+                XCTAssertGreaterThanOrEqual(ReadableColor.contrast(Theme.warningSpec.variants[index].hex, ground), 4.5,
+                                            "Vorgemerkt \(ink.name) \(ground)")
+            }
+        }
+    }
+
+    /// The whole row in every density: one plain colour behind it, no colour in it but the amber of "Vorgemerkt",
+    /// which keeps its full strength. Booked and selected rows are the controls.
+    func testPendingRowHasNoStripesAndNoColourButTheWord() throws {
+        let pending = try pendingBooking()
+        var booked = pending
+        booked.isPending = false
+        for density in BookingDensity.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                for surface in AppSurfaceStyle.allCases {
+                    for striped in [false, true] {
+                        func row(_ booking: Booking) throws -> Pixels {
+                            try draw(BookingRow(booking: booking, striped: striped).environment(\.bookingDensity, density)
+                                .environment(\.compactBookingWidth, 900).frame(width: 900), scheme, surface)
+                        }
+                        /// Pixels with a clear colour, `amber` ones left out.
+                        func coloured(_ pixels: Pixels) -> Int {
+                            pixels.count { value in
+                                let (r, g, b) = (value >> 16 & 255, value >> 8 & 255, value & 255)
+                                return max(r, g, b) - min(r, g, b) > 60 && !(r > g && g > b)
+                            }
+                        }
+                        let context = "\(density) \(scheme) \(surface) striped \(striped)"
+                        let drawn = try row(pending)
+                        XCTAssertEqual(Set(drawn.all[(2 * drawn.width)..<(3 * drawn.width)]).count, 1, "one colour behind the row, \(context)")
+                        XCTAssertEqual(coloured(drawn), 0, context)
+                        XCTAssertGreaterThan(drawn.count(near: Theme.warningSpec, scheme), 30, "Vorgemerkt at full strength, \(context)")
+                        XCTAssertGreaterThan(coloured(try row(booked)), 100, "control: booked, \(context)")
+                        model.selectedBookingID = pending.id
+                        let name = try XCTUnwrap(ListSelectionPalette.resolve(AppColorLook(surface: surface, emphasis: .subdued), scheme: scheme,
+                                                                              contrast: .standard).primary.hexRGB)
+                        XCTAssertGreaterThan(try row(pending).count(near: ThemeShade(light: name, dark: name), scheme), 100,
+                                             "a selected row has no veil, \(context)")
+                        model.selectedBookingID = nil
+                    }
+                }
+            }
+        }
+    }
+
+    /// Privacy mode: below the veil a hidden text leaves the same pixels, whatever it says.
+    func testVeilShowsNothingOfHiddenTexts() throws {
+        func row(_ text: String, hidden: Bool) throws -> Pixels {
+            var booking = try pendingBooking()
+            // the same letters, so the same width
+            (booking.merchant.name, booking.purpose, booking.cleanPurpose) = (text, text + text, text + text)
+            return try draw(BookingRow(booking: booking).environment(\.reportRedaction, hidden ? .personal : [])
+                .environment(\.compactBookingWidth, 900).frame(width: 900), .light)
+        }
+        XCTAssertNotEqual(try row("HOHO", hidden: false).all, try row("OHOH", hidden: false).all, "control: readable text")
+        let hidden = try row("HOHO", hidden: true)
+        XCTAssertEqual(hidden.all, try row("OHOH", hidden: true).all)
+        XCTAssertGreaterThan(hidden.count(near: Theme.warningSpec, .light), 30, "Vorgemerkt stays")
+    }
+
+    func testPendingWordStaysWholeAndOnlyTheClockYields() {
+        let host = NSHostingController(rootView: PendingLabel())
+        let word = NSHostingController(rootView: Text("Vorgemerkt").appFont(.caption, weight: .medium).fixedSize())
+            .sizeThatFits(in: CGSize(width: 1000, height: 100)).width
+        XCTAssertGreaterThan(host.sizeThatFits(in: CGSize(width: 1000, height: 100)).width, word + 8)
+        XCTAssertEqual(host.sizeThatFits(in: CGSize(width: 10, height: 100)).width, word, accuracy: 0.5)
+    }
+}
+#endif

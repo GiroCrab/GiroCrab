@@ -507,7 +507,7 @@ struct BookingTagMarkers: View {
             HStack(spacing: 4) {
                 ForEach(tags.prefix(2), id: \.id) { t in
                     HStack(spacing: 3) {
-                        Circle().fill(t.colorHex.isEmpty ? Theme.secondary : Color(hex: t.colorHex))
+                        Circle().fill(RowTint(t.colorHex.isEmpty ? Theme.secondary : Color(hex: t.colorHex)))
                             .frame(width: 5, height: 5)
                         // cut with „…“ so a long name can't push the row apart; full name in the tooltip
                         Text(t.name).appFont(.caption2).lineLimit(1).truncationMode(.tail)
@@ -515,13 +515,13 @@ struct BookingTagMarkers: View {
                     }
                     .help(redaction.contains(.tagNames) ? "" : t.name)
                     .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(Capsule().fill(Theme.secondary.opacity(0.12)))
+                    .background(Capsule().fill(RowTint(Theme.secondary.opacity(0.12), pending: PendingRow.tile)))
                 }
                 if tags.count > 2 {
                     TagOverflowBadge(tags: tags)
                 }
             }
-            .foregroundStyle(Theme.secondary)
+            .foregroundStyle(RowText.secondary)
             .fixedSize()
             .sensitive(.tagNames)
             .accessibilityElement(children: .combine)
