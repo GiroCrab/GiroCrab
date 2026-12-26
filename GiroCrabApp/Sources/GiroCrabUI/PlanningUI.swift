@@ -142,13 +142,19 @@ struct CardDisclosureTitle: View {
                 DisclosureChevron(open: !collapsed).foregroundStyle(BandText.secondary)
                     .frame(height: 15) // lower than a sidebar row
                 Text(title).appFont(.subheadline, weight: .semibold)
+                #if os(macOS)
                 Spacer(minLength: 0)
+                #endif
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(collapsed ? Text("„\(Text(title))“ ausklappen") : Text("„\(Text(title))“ einklappen"))
         .accessibilityValue(collapsed ? "Eingeklappt" : "Ausgeklappt")
+        .accessibilityAddTraits(.isHeader)
+        #if !os(macOS)
+        Spacer() // outside the button: inside, it takes the room of the period picker on an iPhone
+        #endif
     }
 }
 
