@@ -118,15 +118,15 @@ final class CategoryAssignTests: XCTestCase {
 
     func testInlinePickerSearchPutsNamesThatStartWithTheTextFirst() throws {
         let category = try XCTUnwrap(model.categories.first)
-        let names = ["Wohnen & Energie", "Miete", "Möbel", "Energie"]
+        let names = ["Wohnen & Energie", "Miete", "Möbel", "Energie", "Ohrringe"]
         let rows = names.enumerated().map { i, name in
             var c = category
             (c.id, c.name, c.path) = (Int64(i + 1), name, i == 0 ? name : "\(names[0]) › \(name)")
             return BookingCategoryPicker.Row(category: c, depth: min(i, 1), isGroup: i == 0)
         }
         let none = BookingCategorySearch.uncategorized
-        for (query, expected) in [("  ", [none, 1, 2, 3, 4]), ("energie", [4, 2, 3]), ("MOBEL", [3]), ("ohne", [none, 2, 3, 4]),
-                                  ("e", [4, 2, 3, none]), ("xyz", [])] {
+        for (query, expected) in [("oh", [5, none, 2, 3, 4]), ("energie", [4, 2, 3, 5]), ("MOBEL", [3]), ("ohne", [none, 2, 3, 4, 5]),
+                                  ("e", [4, 2, 3, 5, none]), ("xyz", [])] {
             XCTAssertEqual(BookingCategorySearch(query: query).entries(rows, uncategorized: "Ohne Kategorie", hasSuggestion: false),
                            expected, query)
         }
@@ -144,7 +144,7 @@ final class CategoryAssignTests: XCTestCase {
         var search = BookingCategorySearch()
         XCTAssertNil(search.target(in: [none, 2, 3]), "Return in the untouched tree must not remove the category")
         search.move(by: 1, in: [none, 2, 3, 4], assigned: 3)
-        XCTAssertEqual(search.target(in: [none, 2, 3, 4]), 4, "the arrows start at the assigned category")
+        XCTAssertEqual(search.target(in: [none, 2, 3, 4, 5]), 4, "the arrows start at the assigned category")
 
         search.query = "wohnen"
         XCTAssertEqual(search.target(in: [2, 3]), 2, "typing drops the old highlight")
@@ -152,6 +152,7 @@ final class CategoryAssignTests: XCTestCase {
         XCTAssertEqual(search.target(in: [2, 3]), 3)
         search.move(by: 1, in: [2, 3], assigned: nil)
         XCTAssertEqual(search.target(in: [2, 3]), 3, "the last hit is the end")
+        XCTAssertEqual(search.target(in: [2]), 2, "highlighted category deleted meanwhile")
         search.query = "xyz"
         search.move(by: 1, in: [], assigned: nil)
         XCTAssertNil(search.target(in: []))

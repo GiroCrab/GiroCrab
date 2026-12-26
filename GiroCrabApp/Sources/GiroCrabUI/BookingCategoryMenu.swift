@@ -121,7 +121,8 @@ struct BookingCategorySearch {
     /// What Return assigns: the highlighted row or the first hit. Nothing in the untouched tree,
     /// whose first row would remove the category.
     func target(in choices: [Int64]) -> Int64? {
-        highlighted ?? (isActive ? choices.first : nil)
+        if let highlighted, choices.contains(highlighted) { return highlighted }
+        return isActive ? choices.first : nil
     }
 
     /// ↑/↓, in the untouched tree starting at the assigned category.
