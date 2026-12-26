@@ -789,6 +789,16 @@ data class DirectDebitMandate(
     val nextSequence: String,
 )
 
+/** One day of the depot value history (`Vault::depot_value_history_aggregate`, #3927). */
+data class DepotValuePoint(
+    val date: String,
+    val valueCents: Long,
+    val coveredDepots: Int,
+    val totalDepots: Int,
+    /** The line breaks here: different depots stand behind the two neighbouring sums. */
+    val coverageChanged: Boolean = false,
+)
+
 data class Holding(
     val id: String,
     val accountId: String,
