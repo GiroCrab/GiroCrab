@@ -379,11 +379,17 @@ struct DistributionsView: View {
         let (bars, named) = DistributionBar.years(data, currentYear: currentYear, chosen: year)
         let hasRest = bars.contains { $0.parts.contains { $0.id == DistributionBar.restKey } }
         let series = named + (hasRest ? [DistributionBar.restKey] : [])
-        let chosen: String? = year.map { String($0) }
         return VStack(alignment: .leading, spacing: 10) {
             legendRow { evenHeight(legend(series, named: named.count, rest: hasRest), monthsLegend) }
-            Chart(bars) { bar in yearMarks(bar, chosen: chosen) }
-            .chartForegroundStyleScale(domain: series, range: Self.colors(named.count, rest: hasRest))
+            yearPlot(bars, series: series, namedCount: named.count, hasRest: hasRest)
+            evenHeight(chartHint(Self.yearsHint(currencyName)), chartHint(Self.monthsHint(currencyName)))
+        }
+    }
+
+    func yearPlot(_ bars: [DistributionBar], series: [String], namedCount: Int, hasRest: Bool) -> some View {
+        let chosen: String? = year.map { String($0) }
+        return Chart(bars) { bar in yearMarks(bar, chosen: chosen) }
+            .chartForegroundStyleScale(domain: series, range: Self.colors(namedCount, rest: hasRest))
             .chartXScale(domain: bars.map(\.id))
             .chartLegend(.hidden)
             .chartYAxis { Self.axis(currency) }
@@ -405,8 +411,6 @@ struct DistributionsView: View {
             .accessibilityLabel("Ausschüttungen je Jahr")
             // bar heights are amounts too
             .sensitive(.amounts)
-            evenHeight(chartHint(Self.yearsHint(currencyName)), chartHint(Self.monthsHint(currencyName)))
-        }
     }
 
     /// The legend above either chart, as tall as the row of year switches.
@@ -826,6 +830,14 @@ struct DistributionsView: View {
     // MARK: year × month table (under the year chart)
 
     private var yearTable: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Netto in \(currencyName). Je kräftiger die Farbe, desto höher der Betrag.")
+                .appFont(.caption).foregroundStyle(Theme.secondary)
+            yearGrid
+        }
+    }
+
+    var yearGrid: some View {
         let byMonth = data.netByMonth
         let years = data.years
         let maxCell = max(byMonth.values.max() ?? 1, 1)
@@ -868,17 +880,12 @@ struct DistributionsView: View {
                 }
             }
         }
-        return VStack(alignment: .leading, spacing: 8) {
-            Text("Netto in \(currencyName). Je kräftiger die Farbe, desto höher der Betrag.")
-                .appFont(.caption).foregroundStyle(Theme.secondary)
-            // the cell colours show the amounts too
-            // with cents the twelve months do not fit every card: then the table scrolls
-            ViewThatFits(in: .horizontal) {
-                grid
-                ScrollView(.horizontal, showsIndicators: false) { grid }
-            }
-            .sensitive(.amounts)
+        // The cell colours show amounts too. Scroll when the twelve columns do not fit.
+        return ViewThatFits(in: .horizontal) {
+            grid
+            ScrollView(.horizontal, showsIndicators: false) { grid }
         }
+        .sensitive(.amounts)
     }
 
     // MARK: month tiles

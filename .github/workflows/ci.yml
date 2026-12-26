@@ -267,6 +267,8 @@ jobs:
         run: scripts/lint-webview-security.sh
       - name: Swift tests with UserDefaults.standard marked serial, unique suite names
         run: scripts/lint-test-defaults.sh
+      - name: Check common picture byte APIs in Swift tests
+        run: scripts/lint-picture-tests.sh
       - name: Bank data fixtures hold no real IBANs, credentials or raw files (#3042)
         run: scripts/lint-bankdata-fixtures.sh
       - name: String catalogs sorted (scripts/xcstrings.py format)

@@ -113,7 +113,9 @@ struct DepotPlansChart: View {
                     summary
                 }
             }
-            if let dashboard, !dashboard.plans.isEmpty { chart(dashboard) }
+            if let dashboard, !dashboard.plans.isEmpty {
+                chart(dashboard).chartArea().accessibilityLabel(Text("Eingezahlt je Monat"))
+            }
         }
     }
 
@@ -148,7 +150,7 @@ struct DepotPlansChart: View {
                 String(localized: "\(f.activePlans) aktive Pläne")].joined(separator: " · ")
     }
 
-    private func chart(_ d: InvestmentDashboard) -> some View {
+    func chart(_ d: InvestmentDashboard) -> some View {
         let bars = d.plans.enumerated().flatMap { i, plan in
             plan.executions.filter { $0.amountCents > 0 }.compactMap { e in
                 DateText.date(e.month + "-01").map { Bar(id: "\(i)-\(e.month)", month: $0, plan: i, euros: Double(e.amountCents) / 100) }
@@ -172,8 +174,6 @@ struct DepotPlansChart: View {
         .chartXScale(domain: domain ?? Date()...Date().addingTimeInterval(31 * 86_400))
         .frame(height: chartAreaHeight)
         .sensitive(.amounts)
-        .chartArea()
-        .accessibilityLabel(Text("Eingezahlt je Monat"))
     }
 }
 
@@ -187,16 +187,7 @@ struct DepotPlanShareCard: View {
         let total = max(active.reduce(Int64(0)) { $0 + $1.element.monthlyCents }, 1)
         VStack(alignment: .leading, spacing: 10) {
             Text("Anteil an der Sparrate").appFont(.subheadline, weight: .semibold)
-            GeometryReader { geo in
-                HStack(spacing: 2) {
-                    ForEach(active, id: \.offset) { i, plan in
-                        planColor(i).frame(width: max(geo.size.width * CGFloat(plan.monthlyCents) / CGFloat(total) - 2, 2))
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-            }
-            .frame(height: 18)
-            .sensitive(.amounts)
+            shareBar(active, total: total)
             ForEach(active, id: \.offset) { i, plan in
                 HStack(spacing: 8) {
                     RoundedRectangle(cornerRadius: 2).fill(planColor(i)).frame(width: 10, height: 10)
@@ -209,5 +200,18 @@ struct DepotPlanShareCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
+    }
+
+    func shareBar(_ active: [(offset: Int, element: SavingsPlan)], total: Int64) -> some View {
+        GeometryReader { geo in
+            HStack(spacing: 2) {
+                ForEach(active, id: \.offset) { i, plan in
+                    planColor(i).frame(width: max(geo.size.width * CGFloat(plan.monthlyCents) / CGFloat(total) - 2, 2))
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        }
+        .frame(height: 18)
+        .sensitive(.amounts)
     }
 }
