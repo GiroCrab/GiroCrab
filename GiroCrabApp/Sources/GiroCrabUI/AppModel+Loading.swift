@@ -1701,7 +1701,11 @@ extension AppModel {
             return nil
         }
         guard let accs = accounts, !accs.isEmpty, accs.allSatisfy({ $0.kind == .order }) else { return nil }
-        return accs.map(\.id)
+        // the "Konten" filter narrows the picked accounts, empty = all of them
+        let chosen = categoryAccountIDs
+        let ids = accs.map(\.id)
+        let narrowed = ids.filter(chosen.contains)
+        return chosen.isEmpty || narrowed.isEmpty ? ids : narrowed
     }
 
     /// The shown selection displays order evidence instead of money KPIs —

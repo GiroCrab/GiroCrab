@@ -19,6 +19,7 @@ final class AccountMultiSelectionTests: XCTestCase {
         XCTAssertEqual(SidebarItem.combining(rows, previous: .account(1)), .accounts([1, 2]))
     }
 
+    #if os(macOS)
     func testPickingSeveralAccountsMarksNothingAsRead() throws {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
         let previous = model.autoReviewDelay
@@ -30,10 +31,13 @@ final class AccountMultiSelectionTests: XCTestCase {
 
         model.selectFromSidebar(.account(ids[0]))
         model.selectFromSidebar(.accounts(ids.sorted()))
+        XCTAssertNil(model.checkedWriteTask)
         model.selectFromSidebar(.account(ids[1]))
+        XCTAssertNil(model.checkedWriteTask)
 
         XCTAssertEqual(model.newCount, unread)
     }
+    #endif
 
     func testDeletedMemberResetsTheSelectionAtOnce() {
         let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
@@ -68,5 +72,19 @@ final class AccountMultiSelectionTests: XCTestCase {
 
         model.sidebarSelection = .account(ids[0])
         XCTAssertFalse(model.sidebarRowSelection(for: .account(ids[1])).isSelected)
+    }
+
+    func testAccountFilterNarrowsOrderSummaries() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let vault = try XCTUnwrap(model.vault)
+        let a = try vault.createOfflineAccount(name: "Order A", kind: .order, currency: "EUR", openingCents: 0)
+        let b = try vault.createOfflineAccount(name: "Order B", kind: .order, currency: "EUR", openingCents: 0)
+        model.offlineStore.accountIDs.formUnion([a, b])
+        model.reloadAccounts()
+        model.sidebarSelection = .accounts([a, b].sorted())
+        XCTAssertEqual(model.orderSelectionAccountIDs?.sorted(), [a, b].sorted())
+
+        model.categoryAccountFilter = [a]
+        XCTAssertEqual(model.orderSelectionAccountIDs, [a])
     }
 }
