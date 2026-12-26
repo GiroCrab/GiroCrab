@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -54,4 +55,34 @@ final class RowActionsMenuTests: XCTestCase {
         b.isPending = true
         XCTAssertNotNil(model.splitBlockReason(for: b), "„Umsatz aufteilen …“ is off")
     }
+
+    #if os(macOS)
+    /// Rows that only pass under the pointer while scrolling must not build the menu; a selected row has
+    /// it at once (keyboard, VoiceOver).
+    func testHoveredRowGetsTheMenuOnlyWhenThePointerRests() async throws {
+        let hovered = try host(isSelected: false)
+        XCTAssertFalse(hasMenu(hovered), "only the dots at first")
+        for _ in 0..<200 where !hasMenu(hovered) { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(hasMenu(hovered))
+
+        XCTAssertTrue(hasMenu(try host(isSelected: true)))
+    }
+
+    private func host(isSelected: Bool) throws -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 40), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.contentView = NSHostingView(rootView: BookingActions(
+            booking: try XCTUnwrap(model.bookings.first), isSelected: isSelected, isHovered: .constant(!isSelected),
+            tint: .gray).environment(model))
+        window.orderFront(nil)
+        window.layoutIfNeeded()
+        addTeardownBlock { @MainActor in window.orderOut(nil) }
+        return window
+    }
+
+    /// A control brings AppKit views of its own (focus ring, key view); the drawn dots bring none.
+    private func hasMenu(_ window: NSWindow) -> Bool { window.contentView?.subviews.isEmpty == false }
+    #endif
 }

@@ -1127,7 +1127,8 @@ struct BookingRow: View {
 
     #if os(macOS)
     private var isSelected: Bool { model.selectedBookingIDs.contains(booking.id) }
-    /// The pointer is over the row: it shows its "•••" actions.
+    /// The pointer is over the row: it shows its "•••" actions. Read only in `BookingActions`: read here,
+    /// the whole row would re-run each time the pointer enters or leaves it, also while scrolling.
     @State private var isHovered = false
 
     /// The standard row stays two lines tall even when selected.
@@ -1196,9 +1197,8 @@ struct BookingRow: View {
                     // A fixed slot keeps the selection and hover from resizing the row.
                     Text(verbatim: "•••").appFont(.caption2, weight: .bold).hidden()
                         .overlay {
-                            if sel || isHovered {
-                                BookingActionsMenu(booking: booking, tint: sel ? palette.primary : Theme.tertiary)
-                            }
+                            BookingActions(booking: booking, isSelected: sel, isHovered: $isHovered,
+                                           tint: sel ? palette.primary : Theme.tertiary)
                         }
                     rowIndicators()
                 }
@@ -2107,6 +2107,55 @@ enum SelectionScrollAnchor {
 }
 
 #if os(macOS)
+/// The "•••" of the selected row and of the row under the pointer.
+struct BookingActions: View {
+    let booking: Booking
+    let isSelected: Bool
+    @Binding var isHovered: Bool
+    let tint: Color
+
+    var body: some View {
+        if isSelected || isHovered {
+            BookingActionsButton(booking: booking, isSelected: isSelected, tint: tint)
+        }
+    }
+}
+
+/// Building the menu takes time, too much for every row that passes under the pointer while the list
+/// scrolls: a hovered row draws the dots and gets the menu once the pointer rests on the row or reaches them.
+private struct BookingActionsButton: View {
+    let booking: Booking
+    let isSelected: Bool
+    let tint: Color
+    @State private var needsMenu = false
+
+    var body: some View {
+        if isSelected || needsMenu {
+            BookingActionsMenu(booking: booking, tint: tint)
+        } else {
+            BookingActionsDots(tint: tint)
+                .fixedSize()
+                .accessibilityHidden(true) // the menu that follows has the label
+                .onHover { if $0 { needsMenu = true } }
+                .task {
+                    // cancelled when the pointer leaves the row
+                    guard (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
+                    needsMenu = true
+                }
+        }
+    }
+}
+
+private struct BookingActionsDots: View {
+    let tint: Color
+
+    var body: some View {
+        Text(verbatim: "•••")
+            .appFont(.caption2, weight: .bold)
+            .foregroundStyle(tint)
+    }
+}
+
 /// "•••" under the amount of a Mac booking row (Golden Gate workbench, #1866): the frequent actions of
 /// the context menu, for that booking (or the multiple selection containing it, like the context menu).
 private struct BookingActionsMenu: View {
@@ -2141,9 +2190,7 @@ private struct BookingActionsMenu: View {
                 .disabled(!redaction.allowsBookingTextCopy || model.counterpartyIBANToCopy(for: booking) == nil)
             }
         } label: {
-            Text(verbatim: "•••")
-                .appFont(.caption2, weight: .bold)
-                .foregroundStyle(tint)
+            BookingActionsDots(tint: tint)
         }
         // not `.borderlessButton`: AppKit draws that label itself and ignores `tint` (#2594)
         .menuStyle(.button)
