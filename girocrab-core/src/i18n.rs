@@ -249,6 +249,20 @@ fn default_name_en(de: &str) -> Option<&'static str> {
 fn english(de: &str) -> Option<&'static str> {
     Some(match de {
         "Tresor-Abgleich: {0} nicht abgeschlossen ({1})" => "Vault sync: {0} not completed ({1})",
+        "Tresor nicht geöffnet ({0})" => "Vault not opened ({0})",
+        "Sicherung nicht wiederhergestellt ({0})" => "Backup not restored ({0})",
+        "Enable-Banking-Schlüssel nicht abgeglichen ({0})" => {
+            "Enable Banking key not synced ({0})"
+        }
+        "Sicherheitskopie des Tresors nicht angelegt ({0})" => {
+            "Safety copy of the vault not made ({0})"
+        }
+        "Verbindung zum Tresor nach einem Absturz im Core wiederhergestellt" => {
+            "Connection to the vault restored after a crash in the core"
+        }
+        "Schlüssel fehlt im Schlüsselspeicher" => "key missing in the key store",
+        "Fehler im Schlüsselspeicher, Code {0}" => "key store error, code {0}",
+        "Geräteanmeldung nicht verfügbar" => "device authentication not available",
         "Öffnen des Ordners" => "opening the folder",
         "Lesen eines anderen Geräts" => "reading another device",
         "Übernehmen eines anderen Geräts" => "merging another device",
@@ -594,8 +608,47 @@ fn english(de: &str) -> Option<&'static str> {
         "EquatePlus: Unvollständige oder nicht unterstützte Bestandsdaten. Es wurden keine Daten übernommen." => {
             "EquatePlus: Incomplete or unsupported inventory data. No data was imported."
         }
-        "EquatePlus: Neue Programmkennungen konnten den bisherigen Depots nicht eindeutig zugeordnet werden. Prüfen und archivieren Sie die alten Depots vor einem erneuten Abruf." => {
-            "EquatePlus: The new program IDs could not be reliably matched to your existing depots. Review and archive the old depots before trying again."
+        "EquatePlus: {0} Die bisherigen Bestände bleiben erhalten." => {
+            "EquatePlus: {0} Existing holdings are kept."
+        }
+        "Die Bestände konnten nicht gespeichert werden." => "The holdings could not be stored.",
+        "Unbekannter Aufbau der Antwort (Feld {0})." => {
+            "Unknown structure of the response (field {0})."
+        }
+        "Die Antwort enthält keine Programme." => "The response contains no plans.",
+        "Ein Programm ist mehrfach enthalten." => "A plan is listed more than once.",
+        "Zahlenwert fehlt oder ist ungültig (Feld {0})." => {
+            "A number is missing or invalid (field {0})."
+        }
+        "Die Währung weicht von der Berichtswährung ab (Feld {0}, Währung {1})." => {
+            "The currency differs from the reporting currency (field {0}, currency {1})."
+        }
+        "Gleichbedeutende Mengenfelder einer Position widersprechen sich (Feld {0})." => {
+            "Quantity fields of a position with the same meaning contradict each other (field {0})."
+        }
+        "Eine Position hat gesperrte und Performance-Bestände, aber keine Gesamtmenge." => {
+            "A position has locked and performance units but no total quantity."
+        }
+        "Die Teilmengen einer Position ergeben nicht ihre Gesamtmenge." => {
+            "The partial quantities of a position do not add up to its total."
+        }
+        "Eine Position hat kein bekanntes Mengenfeld." => "A position has no known quantity field.",
+        "Für eine Position fehlt der Kurs." => "The price of a position is missing.",
+        "Zu- und Abgänge einer Position ergeben einen negativen Bestand." => {
+            "Additions and disposals of a position result in a negative holding."
+        }
+        "Die Gesamtsumme eines Programms (TOTAL) fehlt." => {
+            "The overall total of a plan (TOTAL) is missing."
+        }
+        "Die Stückzahl der Positionen passt nicht zur Programmsumme {0}." => {
+            "The quantity of the positions does not match the plan total {0}."
+        }
+        "Der Wert der Positionen passt nicht zur Programmsumme {0}." => {
+            "The value of the positions does not match the plan total {0}."
+        }
+        "unbekannt" => "unknown",
+        "Neue Programmkennungen konnten den bisherigen Depots nicht eindeutig zugeordnet werden. Prüfen und archivieren Sie die alten Depots vor einem erneuten Abruf." => {
+            "The new program IDs could not be reliably matched to your existing depots. Review and archive the old depots before trying again."
         }
         "Bitte bei EquatePlus im Browserfenster anmelden und die Bestände abrufen." => {
             "Please sign in to EquatePlus in the browser window and fetch your holdings."
@@ -1283,6 +1336,37 @@ fn english(de: &str) -> Option<&'static str> {
         "Die Anmeldung zum Online-Archiv wurde in der Consorsbank App nicht freigegeben." => {
             "The login to the online archive was not approved in the Consorsbank app."
         }
+        "Post-Box" => "Post-Box",
+        "Die Liste der Dokumente konnte nicht gelesen werden." => {
+            "The list of documents could not be read."
+        }
+        "Die Liste der Dokumente konnte nicht vollständig gelesen werden." => {
+            "The list of documents could not be read completely."
+        }
+        "{0} von {1} Dokumenten nicht geladen. Nach {2} Fehlversuchen lässt GiroCrab ein Dokument aus, dann bitte im Online-Banking laden." => {
+            "{0} of {1} documents not downloaded. After {2} failed tries GiroCrab leaves a document out; please download it in online banking then."
+        }
+        "Dokument aus der Post-Box" => "Document from the Post-Box",
+        "In der ING App freigeben" => "Approve in the ING app",
+        "Öffnen Sie die ING App und bestätigen Sie die Anmeldung. GiroCrab lädt danach die Dokumente aus der Post-Box." => {
+            "Open the ING app and confirm the login. GiroCrab then downloads the documents from the Post-Box."
+        }
+        "Die ING hat die Anmeldung zur Post-Box abgelehnt. Bitte Zugangsnummer und PIN prüfen." => {
+            "ING rejected the login to the Post-Box. Please check the access number and PIN."
+        }
+        "Die ING verlangt eine Freigabe, die GiroCrab für die Post-Box nicht unterstützt. Bitte die Freigabe mit der ING App einrichten." => {
+            "ING asks for an approval GiroCrab does not support for the Post-Box. Please set up approval with the ING app."
+        }
+        "Die ING zeigt nach der Anmeldung einen Hinweis, den GiroCrab nicht bestätigen darf. Bitte einmal im Browser im Online-Banking anmelden und danach erneut abrufen." => {
+            "After the login ING shows a notice GiroCrab must not confirm. Please sign in to the online banking once in the browser, then fetch again."
+        }
+        "Die Freigabe in der ING App ist abgelaufen." => "The approval in the ING app has expired.",
+        "Die Anmeldung zur Post-Box wurde in der ING App nicht freigegeben." => {
+            "The login to the Post-Box was not approved in the ING app."
+        }
+        "ING: Die Seite der Post-Box wurde nicht erkannt." => {
+            "ING: the Post-Box page was not recognised."
+        }
         "Freigabe erhalten. {0} von {1} Dokumenten geladen, danach folgt der Abruf der Konten." => {
             "Approved. {0} of {1} documents loaded, then the accounts are fetched."
         }
@@ -1306,6 +1390,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "{0}: Die Bank hat nur einen Teil des angeforderten Zeitraums geliefert (Rückmeldung 3997)." => {
             "{0}: the bank delivered only part of the requested period (return code 3997)."
+        }
+        "{0}: Ein Teil der gelieferten Umsätze war nicht lesbar. Es können Buchungen fehlen." => {
+            "{0}: some of the transactions delivered could not be read. Bookings may be missing."
         }
         "{0}: Die Bank hat den angeforderten Zeitraum abgelehnt. Abgerufen wurden nur die Umsätze ab dem {1}, ältere fehlen." => {
             "{0}: the bank refused the requested period. Only transactions from {1} on were fetched, older ones are missing."
@@ -2611,6 +2698,9 @@ fn english(de: &str) -> Option<&'static str> {
             "Not every position of the depot has a ticker with a daily price; missing prices cannot be reloaded."
         }
         "Crypto-Verlauf: {0}" => "Crypto history: {0}",
+        "Tageskurse lassen sich nur für Kryptowährungen nachladen." => {
+            "Daily prices can only be loaded for cryptocurrencies."
+        }
         "Crypto-Verlauf: Kurse für {0} Tage nachgeladen" => {
             "Crypto history: prices for {0} days reloaded"
         }
@@ -3211,6 +3301,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Zusätzlich: {0}" => "Also: {0}",
         "Einnahmen" => "Income",
         "Ausgaben" => "Expenses",
+        "Ein Buchungs-Cursor darf nicht zusammen mit einem Offset verwendet werden." => {
+            "A booking cursor cannot be combined with an offset."
+        }
         _ => return None,
     })
 }

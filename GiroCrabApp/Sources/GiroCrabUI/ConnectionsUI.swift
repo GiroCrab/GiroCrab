@@ -177,6 +177,9 @@ struct ConnectionEditSheet: View {
     @State private var advanziaSettings = AdvanziaConnectionSettingsState()
     @State private var storePin = false
     @State private var tanMedium = ""
+    @State private var customerID = ""
+    @State private var initialCustomerID = ""
+    private var customerIDKey: String { "fints.customer_id.\(connection.id)" }
     private var isFinTs: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric].contains(connection.connector) }
     private var tanMediumKey: String { "fints.tan_medium.\(connection.id)" }
     /// TAN method chosen for this login, "" = automatic (#2047), and the bank's methods to choose from.
@@ -332,6 +335,10 @@ struct ConnectionEditSheet: View {
     private var isConsorsbankFinTS: Bool {
         connection.connector == .finTsGeneric && connection.bankCode == "76030080"
     }
+    /// ING via FinTS: documents from the Post-Box of the online banking as well (#1465).
+    private var isIngFinTS: Bool {
+        connection.connector == .finTsGeneric && connection.bankCode == "50010517"
+    }
     private var isComdirect: Bool {
         connection.connector == .comdirect
             || (connection.connector == .finTsGeneric && ["20041111", "20041133", "20041144", "20041155"].contains(connection.bankCode))
@@ -397,6 +404,12 @@ struct ConnectionEditSheet: View {
                         // (Deutsche Bank / Postbank BestSign, error 9210).
                         TextField("TAN-Medium", text: $tanMedium, prompt: Text("Optional"))
                             .autocorrectionDisabled()
+                    }
+                    // A key file brings its own customer ID.
+                    if isFinTs, !isRah10 {
+                        TextField("Kunden-ID", text: $customerID, prompt: Text("Optional"))
+                            .autocorrectionDisabled()
+                            .sensitive()
                     }
                     // The bank's methods are known after the first sync (#2047); a key file login has no TAN.
                     if isFinTs, !isRah10 {
@@ -629,6 +642,45 @@ struct ConnectionEditSheet: View {
                             .leadingFooter()
                     }
                 }
+                if isIngFinTS {
+                    Section {
+                        Toggle("Post-Box abrufen", isOn: Binding(
+                            get: { postbox },
+                            set: { on in
+                                model.setComdirectPostbox(connection.id, on)
+                                postbox = model.comdirectPostboxEnabled(connection.id)
+                            }))
+                            .disabled(documentsBlocked)
+                        if documentsBlocked {
+                            Label("Wird nicht abgerufen, solange „Dokumente abrufen“ oben ausgeschaltet ist.", systemImage: "info.circle")
+                                .appFont(.caption).foregroundStyle(Theme.secondary)
+                        }
+                        if postbox {
+                            Button {
+                                guard save() else { return }
+                                // a changed account selection first, as for the normal fetch
+                                let id = connection.id
+                                let draft = selection
+                                // the sheet stays open until it is saved: a failed save keeps the edits
+                                Task { @MainActor in
+                                    if await draft.saveIfChanged(model: model, connectionId: id) {
+                                        dismiss()
+                                        model.fetchComdirectPostbox(model.connections.first { $0.id == id } ?? connection)
+                                    } else if let message = draft.error {
+                                        model.showError(String(localized: "Kontenauswahl nicht gespeichert"), message)
+                                    }
+                                }
+                            } label: { Label("Post-Box jetzt abrufen", systemImage: "tray.and.arrow.down") }
+                                .disabled(model.syncingConnectionID != nil || documentsBlocked)
+                        }
+                    } header: {
+                        Text("Post-Box").appSectionHeader()
+                    } footer: {
+                        Text("Kontoauszüge, Abrechnungen und Steuerdokumente aus der Post-Box der ING, höchstens einmal pro Woche beim Abruf. Die ING bietet sie nicht per FinTS an. GiroCrab meldet sich dafür mit Zugangsnummer und PIN dieses Zugangs im Online-Banking an, die Anmeldung bestätigen Sie in der ING App. Die Schnittstelle ist inoffiziell. Gespeicherte Dokumente werden nicht erneut geladen, denn jeder Abruf markiert ein Dokument bei der Bank als gelesen.")
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                            .leadingFooter()
+                    }
+                }
                 if model.supportsSyncSchedule(connection) {
                     Section {
                         Picker("Abrufintervall", selection: $syncSchedule) {
@@ -786,7 +838,9 @@ struct ConnectionEditSheet: View {
                             titleVisibility: .visible, presenting: confirmClear) { kind in
             Button("Sitzung löschen", role: .destructive) {
                 switch kind {
-                case .portal: Task { await model.forgetPortalSession(connection) }
+                case .portal:
+                    let store = model.portalStoreID(connection.id)
+                    Task { await model.forgetPortalSession(connection, storeID: store) }
                 case .tradeRepublic:
                     model.clearSession(connection.id)
                     Task { await WebLoginSheet.clearAllTradeRepublicWebData() }
@@ -922,6 +976,7 @@ struct ConnectionEditSheet: View {
         if usesPin, storePin != (status?.hasPin ?? false) || !pin.isEmpty { return true }
         if values != initialValues { return true }
         if isFinTs, tanMedium.trimmingCharacters(in: .whitespaces) != initialTanMedium { return true }
+        if isFinTs, customerID.trimmingCharacters(in: .whitespaces) != initialCustomerID { return true }
         if isFinTs, tanChoice.changed { return true }
         if documentsSupported, documentsFetch != initialDocumentsFetch { return true }
         if connection.connector == .sharinbox, rightsFetch != initialRightsFetch { return true }
@@ -1017,7 +1072,7 @@ struct ConnectionEditSheet: View {
         login = connection.loginName
         status = model.connectionStatus(connection.id)
         storePin = status?.hasPin ?? false
-        if isComdirect || isConsorsbankFinTS, connection.connector == .finTsGeneric { postbox = model.comdirectPostboxEnabled(connection.id) }
+        if isComdirect || isConsorsbankFinTS || isIngFinTS, connection.connector == .finTsGeneric { postbox = model.comdirectPostboxEnabled(connection.id) }
         documentsSupported = model.documentsFetchSupported(connection.id)
         documentsFetch = model.documentsFetchEnabled(connection.id)
         initialDocumentsFetch = documentsFetch
@@ -1035,6 +1090,7 @@ struct ConnectionEditSheet: View {
         initialFullHistory = fullHistory
         if isFinTs {
             tanMedium = model.revealSetting(tanMediumKey)
+            customerID = model.revealSetting(customerIDKey)
             tanFunctions = model.finTsTanFunctions(connection.id)
             tanChoice = TanChoiceDraft(model.finTsTanChoice(connection.id, offered: tanFunctions))
         }
@@ -1066,6 +1122,7 @@ struct ConnectionEditSheet: View {
         }
         initialValues = values
         initialTanMedium = tanMedium.trimmingCharacters(in: .whitespaces)
+        initialCustomerID = customerID.trimmingCharacters(in: .whitespaces)
     }
 
     private func saveSettings(_ keys: [String]) {
@@ -1174,11 +1231,27 @@ struct ConnectionEditSheet: View {
         if isFinTs {
             let medium = tanMedium.trimmingCharacters(in: .whitespaces)
             if medium != model.revealSetting(tanMediumKey) { model.saveSetting(tanMediumKey, medium) }
+            let customer = customerID.trimmingCharacters(in: .whitespaces)
+            // Changing the login can merge this connection into an older one.
+            let survivor = model.connections.contains { $0.id == connection.id }
+                ? connection.id
+                : model.connections.first {
+                    $0.connector == connection.connector && $0.bankCode == connection.bankCode
+                        && $0.loginName.caseInsensitiveCompare(l.trimmingCharacters(in: .whitespaces)) == .orderedSame
+                }?.id ?? connection.id
+            let key = "fints.customer_id.\(survivor)"
+            // An untouched field must not overwrite what the surviving login has.
+            let former = model.revealSetting(key)
+            if customer != initialCustomerID, customer != former {
+                if !model.saveSetting(key, customer) { return false }
+                if !former.isEmpty { BugReport.formerCustomerIDs.append(former) }
+            }
         }
         pin = ""
         // the sheet can stay open (Speichern): what was saved is the new "unchanged"
         initialValues = values
         initialTanMedium = tanMedium.trimmingCharacters(in: .whitespaces)
+        initialCustomerID = customerID.trimmingCharacters(in: .whitespaces)
         if connection.connector == .amazonVisa { portalUser = storePortalLogin ? (portalEmail ?? "") : "" }
         initialPortalUser = portalUser.trimmingCharacters(in: .whitespaces)
         initialStorePortalLogin = storePortalLogin

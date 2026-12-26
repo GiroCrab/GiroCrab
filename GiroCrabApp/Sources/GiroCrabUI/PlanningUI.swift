@@ -142,6 +142,9 @@ struct CardChevron: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        #if os(macOS)
+        .padding(.leading, -4)  // the glyph, not its click area, sits on the column's edge
+        #endif
         .help(title)
         .accessibilityLabel(title)
     }

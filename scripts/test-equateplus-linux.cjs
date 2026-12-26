@@ -78,7 +78,7 @@ test('probe, holdings and documents as the Linux flow calls them', async () => {
 test('the guard refuses a page that is not signed in', async () => {
   const {runAsync} = portal();
   await assert.rejects(runAsync(linux.guard + 'return "x";'), /EquatePlus: Bitte erneut anmelden\./);
-  await assert.rejects(runAsync(linux.collect), /EquatePlus: Bitte erneut anmelden\./);
+  assert.equal(await runAsync(linux.collect), 'failure:signed-out');
 });
 
 test('the hook stays out of foreign hosts', async () => {
@@ -86,5 +86,88 @@ test('the hook stays out of foreign hosts', async () => {
     const {runAsync} = portal(host);
     assert.equal(await runAsync('return typeof window.__gcEquatePlus;'), 'undefined');
     await assert.rejects(runAsync(linux.guard + 'return "x";'), /Bitte erneut anmelden/);
+  }
+});
+
+test('a failed fetch names the reason of the core or a fixed cause, never raw text', () => {
+  const {importNotice, portalNotice} = flow();
+  assert.equal(importNotice({kind: 'Bank', code: 'EQUATEPLUS_PRICE_MISSING', message: 'Testgrund'}), 'Testgrund');
+  assert(!importNotice({kind: '', message: 'geheim'}).includes('geheim'));
+  const general = portalNotice(undefined);
+  for (const unknown of ['failure:unknown', 'failure:http-1234', 'SyntaxError: "HTTP 123 anmelden failure:http-123" is not valid JSON'])
+    assert.equal(portalNotice(unknown), general);
+  assert.equal(portalNotice('failure:http-500'), general + ' (HTTP 500)');
+  assert.equal(portalNotice('failure:details'), general + ' (unvollständige Programmdetails)');
+});
+
+// The functions of the QML flow with a stand-in for AppModel; `calls` records what reaches a vault.
+function flow(result, AppModel = {}) {
+  const functions = qml.match(/\n    function (?:importNotice|portalNotice|start|startDocuments|endRun)\([\s\S]*?\n    }/g).join('');
+  const calls = [];
+  Object.assign(AppModel, {vaultGeneration: 1, syncLogVersion: 0, core() {}, reloadAll() {}, checkPendingAccountSelection() {},
+    parseCoreError: e => e, logSync: (...a) => calls.push(['log', ...a]),
+    coreAsync: (method, args, done, failed) => { calls.push([method]); failed({code: 'EQUATEPLUS_STORE', message: 'Testgrund'}); }});
+  const connection = {id: 7};
+  AppModel.webLoginConnection = connection;
+  const context = vm.createContext({AppModel, calls, qsTr: text => text, generation: 0, connection, cancelled: {},
+    guard: '', collect: '', running: false, notice: '', progress: '', run: () => result});
+  vm.runInContext(functions, context);
+  return context;
+}
+const settle = () => new Promise(resolve => setTimeout(resolve, 5));
+
+test('a failed fetch is logged once, and never in another vault', async () => {
+  const failed = flow(Promise.resolve('failure:http-500'));
+  failed.start(); await settle();
+  assert.deepEqual(failed.calls, [['log', 7, 'Error', failed.notice, 0, 'Manual']]);
+  assert(failed.notice.endsWith('(HTTP 500)') && !failed.running);
+  const rejected = flow(Promise.resolve('{}'));
+  rejected.start(); await settle();
+  assert.deepEqual(rejected.calls, [['import_equateplus_snapshot']], 'the core logs its reason itself');
+  assert.equal(rejected.notice, 'Testgrund');
+  for (const result of ['failure:http-500', '{}']) {
+    const AppModel = {};
+    const switched = flow(Promise.resolve(result), AppModel);
+    switched.start(); AppModel.vaultGeneration++; await settle();
+    assert.deepEqual(switched.calls, [], 'neither logged nor imported');
+    assert(switched.notice !== '' && !switched.running);
+  }
+});
+
+test('a vault switch closes the login first, and a later click does nothing', async () => {
+  const model = read('../GiroCrabLinux/qml/AppModel.qml');
+  const functions = model.match(/\n    function (?:openDemo|useVault|endWebLoginForSwitch|cancelWebLogin|skipPrompt|resetSyncBatch)\([^\n]*(?:\}|\{[\s\S]*?\n    \})(?=\n)/g).join('');
+  for (const change of ['openDemo()', 'useVault(false)']) {
+    const AppModel = {}, app = flow(Promise.resolve('failure:http-500'), AppModel), order = [];
+    const context = vm.createContext({order, webLoginConnection: AppModel.webLoginConnection, syncBatchTotal: 2, syncQueue: [{id: 8}],
+      syncNextInQueue: () => order.push('next login'), run: f => f(), reloadAll() {},
+      core: method => order.push(method + (context.webLoginConnection === null ? ' after closing' : ' with open login')),
+      vaultSwitched: () => { AppModel.vaultGeneration++; }});
+    vm.runInContext(functions + '\n' + change, context);
+    assert.deepEqual(order, [change === 'openDemo()' ? 'open_demo after closing' : 'use_own after closing']);
+    assert.equal(context.syncQueue.length, 0, 'the rest of the batch belongs to the old vault');
+    AppModel.webLoginConnection = context.webLoginConnection;
+    app.start(); app.startDocuments(); await settle();
+    assert.deepEqual(app.calls, []);
+    assert(!app.running);
+  }
+});
+
+test('everything handed to the core is bound to the vault the run started in', async () => {
+  for (const [begin, results] of [['start', ['{}']], ['startDocuments', ['[]', 'cGRm']]]) {
+    const AppModel = {}, app = flow(null, AppModel), handed = [];
+    let vault = 'first';
+    // the vault changes right after the start: the core must still get the first one
+    AppModel.core = method => method === 'refund_vault_identity' ? vault : undefined;
+    AppModel.coreAsync = (method, args, done) => { handed.push([method, args.vault_identity]); done({accounts_updated: 1}); };
+    AppModel.corePromise = async (method, args) => {
+      handed.push([method, args.vault_identity]);
+      return method === 'pending_equateplus_documents' ? ['{"url":"/x"}'] : true;
+    };
+    const text = {arg: () => text};
+    Object.assign(app, {run: async () => results.shift(), close() {}, finish() {}, qsTr: () => text});
+    app[begin](); vault = 'second'; await settle();
+    assert.deepEqual(handed, begin === 'start' ? [['import_equateplus_snapshot', 'first']]
+      : [['pending_equateplus_documents', 'first'], ['import_equateplus_document', 'first']]);
   }
 });

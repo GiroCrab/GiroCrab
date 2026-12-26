@@ -86,8 +86,8 @@ extension StreamHeaderCard {
         if case .category = model.shownSelection, !model.categoryOtherCurrencies.isEmpty {
             return (model.categoryOtherCurrencies.map { ($0.currency, $0.cents) }, false)
         }
-        if account == nil, let split = model.displayHeaderTotalSplit(showUsedCredit: usedCreditIDs) { return (split.others.map { ($0.currency, $0.cents) }, false) }
         if model.isOrderSelection { return (model.orderSelectionExtraCurrencies, true) }
+        if account == nil, let split = model.displayHeaderTotalSplit(showUsedCredit: usedCreditIDs) { return (split.others.map { ($0.currency, $0.cents) }, false) }
         return ([], false)
     }
 
@@ -133,6 +133,14 @@ extension StreamHeaderCard {
         if let account, account.kind == .loan {
             LoanProgressCard(account: account, compact: true)
                 .padding(.horizontal, ViewLayout.sectionInset)
+        } else if account == nil {
+            let loans = model.accountIDs(for: model.shownSelection ?? .allAccounts)
+                .compactMap { model.account(for: $0) }
+                .filter { $0.kind == .loan }
+            if loans.count > 1 {
+                LoanTotalCard(totals: LoanTotal.totals(of: loans, isOffline: model.isOffline))
+                    .padding(.horizontal, ViewLayout.sectionInset)
+            }
         }
     }
 

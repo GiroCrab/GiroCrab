@@ -27,6 +27,8 @@ Auf iPhone und iPad steht „Diagramm“ in der Leiste der Hauptspalte. Das iPho
 - Symbole und Namen sind dieselben wie in der Symbolleiste. Der Dialog zeigt keine persönlichen Daten.
 - Prüfen: `--demo-seed --demo-sheet toolbar --screenshot <png>`, auch mit `--text-size larger`.
 
+Darunter im Menü **Darstellung** stehen **Kopfleiste anpassen …** (siehe unten) und das Untermenü **Seitenleiste anpassen** ([Einstellungen](EINSTELLUNGEN_UI.md#seitenleiste-auf-dem-mac)).
+
 Gestaltungsregeln stehen in [DESIGN.md](../DESIGN.md).
 
 ## Kopfleiste der Buchungsliste

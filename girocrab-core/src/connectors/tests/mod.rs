@@ -3910,6 +3910,74 @@ fn amounts_above_the_sepa_limit_are_rejected_before_the_tan() {
 }
 
 #[test]
+fn transfer_line_breaks_become_spaces() {
+    assert_eq!(
+        super::persist::one_line_text("Rechnung 4711\r\nKunde 12\nDanke\n"),
+        "Rechnung 4711 Kunde 12 Danke"
+    );
+    assert_eq!(
+        super::persist::one_line_text(" Müller\r\nGmbH\n"),
+        "Müller GmbH"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn transfer_name_and_purpose_line_breaks_are_stored_one_line() {
+    let (v, path) = demo_vault();
+    let acc = v
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.name == "Musterbank Girokonto" && a.connection_id.is_some())
+        .unwrap();
+    let s = v
+        .clone()
+        .begin_transfer(
+            SepaTransferRequest {
+                account_id: acc.id,
+                recipient_name: "Müller\nGmbH".into(),
+                recipient_iban: "DE89370400440532013000".into(),
+                recipient_bic: None,
+                amount_cents: 1_250,
+                purpose: "Rechnung\r\n42\nDanke".into(),
+                instant: false,
+                execution_date: None,
+            },
+            "pin".into(),
+            true,
+        )
+        .unwrap();
+    let mut step = s.start().await.unwrap();
+    while matches!(
+        step,
+        TransferStep::NeedsChallenge { .. } | TransferStep::StillWaiting { .. }
+    ) {
+        step = s.poll().await.unwrap();
+    }
+    assert!(matches!(step, TransferStep::Finished { .. }), "{step:?}");
+    let page = v
+        .list_transactions(BookingFilter {
+            account_ids: vec![acc.id],
+            category_id: None,
+            include_subcategories: false,
+            uncategorized_only: false,
+            search: Some("Müller GmbH".into()),
+            date_from: None,
+            date_to: None,
+            limit: 10,
+            offset: 0,
+            scope: BookingScope::All,
+            merchant_key: None,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(page.transactions.len(), 1);
+    assert_eq!(page.transactions[0].counterparty, "Müller GmbH");
+    assert_eq!(page.transactions[0].purpose, "Rechnung 42 Danke");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn savings_transfer_only_goes_to_an_own_active_checking_account() {
     let (v, path) = demo_vault();
     let accounts = v.list_accounts().unwrap();
@@ -4289,10 +4357,12 @@ mod fetch_prompt;
 mod history;
 mod hold_takeover;
 mod import_takeover;
+mod import_twins;
 mod payment_method;
 mod postbox;
 pub(crate) mod redirects;
 mod reversal_refs;
+mod rules_on_fetch;
 mod scalable_activities;
 mod scalable_day_change;
 mod scheduled_confirmed;

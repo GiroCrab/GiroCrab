@@ -103,6 +103,7 @@ struct AccountsSectionHeader: View {
                     .paneCaption()
                     .onTapGesture(perform: toggle)
                 Spacer()
+                if model.showsInSidebar(.accountTools) {
                 // grouping as a compact icon menu instead of a wide segmented control
                 Menu {
                     Picker("Konten anzeigen nach", selection: $model.accountView) {
@@ -140,18 +141,21 @@ struct AccountsSectionHeader: View {
                     .help("Gruppen bearbeiten …")
                     .accessibilityLabel("Gruppen bearbeiten")
                 }
+                }
             }
             .buttonStyle(.borderless)
             .foregroundStyle(Theme.secondary)
             // same height in every view (#596): the buttons only exist under „Gruppen“
             .frame(minHeight: 18)
-            if open || model.isSidebarAccountSearching {
+            .sidebarOptionsMenu(model)
+            if model.showsInSidebar(.accountTools), open || model.isSidebarAccountSearching {
                 PillSearchField(placeholder: "Suchen…", text: $model.sidebarAccountSearch)
                     .sensitive() // typed owner names / IBANs (#301)
                     .accessibilityLabel("Konten suchen")
             }
         }
-        .padding(.top, 12)
+        // no gap to rows above when the heading is the first row
+        .padding(.top, model.showsInSidebar(.newBookings) || model.showsInSidebar(.wealth) ? 12 : 4)
     }
 }
 

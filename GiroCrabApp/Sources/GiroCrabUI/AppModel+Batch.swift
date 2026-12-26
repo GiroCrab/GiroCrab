@@ -126,47 +126,43 @@ extension AppModel {
     }
 
     func startBatch() {
-        withFreshBankingPolicy { [self] in
-            if let gate = bankingGate(forAccount: batchDraft.accountID) {
+        let draft = batchDraft.snapshot
+        startOrder(approving: { _ = batchDraft.rows }) { [self] in
+            if let gate = bankingGate(forAccount: draft.accountID) {
                 transferError = gate.message
                 return
             }
-            startBatchChecked()
+            startBatchChecked(draft)
         }
     }
 
-    private func startBatchChecked() {
-        guard let vault, let accID = batchDraft.accountID, canSendTransfer(from: accID),
+    private func startBatchChecked(_ draft: BatchDraft.Snapshot) {
+        guard let vault, let accID = draft.accountID, canSendTransfer(from: accID),
               let account = allAccounts.first(where: { $0.id == accID }),
               let connection = connections.first(where: { $0.id == account.connectionId }) else { return }
         let stored = connectionStatus(connection.id)?.hasPin ?? false
-        if !isDemo && !stored && batchDraft.pin.isEmpty {
+        if !isDemo && !stored && draft.pin.isEmpty {
             transferError = String(localized: "Bitte die Banking-PIN eingeben.")
             return
         }
         do {
-            let payments = try batchDraft.rows.map { r -> BatchPaymentInput in
+            let payments = try draft.rows.map { r -> BatchPaymentInput in
                 let bic = r.bic.trimmingCharacters(in: .whitespaces)
                 return BatchPaymentInput(
                     name: r.name, iban: r.iban, bic: bic.isEmpty ? nil : bic,
                     amountCents: try parseAmountToCents(text: r.amountText), purpose: r.purpose)
             }
             let request = BatchTransferRequest(
-                accountId: accID, payments: payments, batchBooking: !batchDraft.singleBookings,
-                executionDate: batchDraft.executionDateISO)
-            let session = try vault.beginBatchTransfer(request: request, secret: isDemo ? "demo" : batchDraft.pin, demo: isDemo)
+                accountId: accID, payments: payments, batchBooking: !draft.singleBookings,
+                executionDate: draft.executionDateISO)
+            let session = try vault.beginBatchTransfer(request: request, secret: isDemo ? "demo" : draft.pin, demo: isDemo)
             transferError = nil
             transferBusy = true
             showBatchSheet = false
             activeTransferIsBatch = true
+            activeBatchRows = Set(draft.rows.map(\.id))
             activeTransfer = session
-            Task {
-                do {
-                    self.handleTransfer(try await session.start(), connection: connection)
-                } catch {
-                    self.finishTransfer(error: error)
-                }
-            }
+            sendOrder(session, connection: connection)
         } catch {
             transferError = describe(error)
         }

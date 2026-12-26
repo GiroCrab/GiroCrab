@@ -11,9 +11,11 @@ use rusqlite::{Connection, params};
 use zeroize::Zeroizing;
 
 use super::Vault;
+use crate::app_log::{AppLogCause, AppLogEvent, record_beside};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
 use crate::schema::has_table;
+use crate::secret::raw_key_sql;
 
 /// Shortest password `write_backup` accepts (the macOS dialog requires the same).
 pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
@@ -25,6 +27,7 @@ pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
 /// never repoint a bank endpoint that later receives a PIN, nor bring back a local
 /// API key that was revoked or replaced after the backup was written.
 const DEVICE_SETTINGS_WHERE: &str = "key LIKE 'fints.url.%' OR key LIKE 'fints.tan_medium.%' \
+     OR key LIKE 'fints.customer_id.%' \
      OR key LIKE 'pin.%' OR key = 'sync.psd2_auto_hours' OR key = 'local_api.scope'";
 
 #[cfg(test)]
@@ -94,21 +97,46 @@ fn drop_device_settings(path: &str, password: &str) -> CoreResult<()> {
     copy.close().map_err(|(_, e)| e.into())
 }
 
-/// Copies `from` to `dest` (replacing it), readable by the owner only.
+/// Copies `from` to `dest`, readable by the owner only. An earlier `dest` is replaced once the
+/// copy is complete: a full disk or an unplugged drive must not cost the backup that was there.
+/// Only in a folder that takes no new file it is overwritten in place, without that safety.
 fn copy_private(from: &str, dest: &str) -> CoreResult<()> {
-    let failed = |e: std::io::Error| CoreError::Database {
+    let target = std::path::Path::new(dest);
+    // a short name of its own: `dest` may be as long as the file system allows
+    let tmp = target.with_file_name(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let res = std::fs::File::open(from).and_then(|mut source| {
+        let (mut file, beside) = match crate::fsutil::create_private(&tmp) {
+            Ok(file) => (file, true),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                let file = crate::fsutil::create_private(target)?;
+                // it keeps the mode it had; only the owner may change that
+                #[cfg(unix)]
+                let _ = file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600));
+                (file, false)
+            }
+            Err(e) => return Err(e),
+        };
+        std::io::copy(&mut source, &mut file)?;
+        file.sync_all()?;
+        drop(file); // Windows renames no open file
+        if beside {
+            std::fs::rename(&tmp, target)?;
+        }
+        Ok(())
+    });
+    let _ = std::fs::remove_file(&tmp);
+    res.map_err(|e| CoreError::Database {
         message: format!("{dest}: {e}"),
-    };
-    remove_with_sidecars(dest);
-    crate::fsutil::create_private(std::path::Path::new(dest)).map_err(failed)?;
-    std::fs::copy(from, dest).map(drop).map_err(|e| {
-        let _ = std::fs::remove_file(dest);
-        failed(e)
-    })
+    })?;
+    // left over from whatever had the earlier file open
+    for suffix in SIDECARS {
+        let _ = std::fs::remove_file(format!("{dest}{suffix}"));
+    }
+    Ok(())
 }
 
 /// The settings in [`DEVICE_SETTINGS_WHERE`] that belong to one login.
-const LOGIN_SETTING_PREFIXES: [&str; 2] = ["pin.conn.", "fints.tan_medium."];
+const LOGIN_SETTING_PREFIXES: [&str; 3] = ["pin.conn.", "fints.tan_medium.", "fints.customer_id."];
 
 /// `pin.conn.7.login` → (`pin.conn.`, 7, `.login`); `None` for any other key.
 /// The id is `None` where the number is not written the way the app writes it
@@ -170,8 +198,11 @@ fn login_id_there(id: i64, here: &[(i64, String)], there: &[(i64, String)]) -> O
     }
 }
 
+/// What SQLite may keep next to a database file.
+const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
+
 fn remove_with_sidecars(path: &str) {
-    for suffix in ["", "-wal", "-shm", "-journal"] {
+    for suffix in ["", SIDECARS[0], SIDECARS[1], SIDECARS[2]] {
         let _ = std::fs::remove_file(format!("{path}{suffix}"));
     }
 }
@@ -285,21 +316,29 @@ impl Vault {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap_or(0);
-        let hex_key = Zeroizing::new(format!("x'{}'", hex::encode(key)));
+        let hex_key = raw_key_sql("x'", key, "'");
         let copied = conn
             .execute(
                 "ATTACH DATABASE ?1 AS prefints KEY ?2",
                 params![tmp, &*hex_key],
             )
-            .and_then(|_| conn.query_row("SELECT sqlcipher_export('prefints')", [], |_| Ok(())))
+            .and_then(|_| Self::export_at_once(conn, "SELECT sqlcipher_export('prefints')"))
             .and_then(|_| conn.execute_batch(&format!("PRAGMA prefints.user_version = {version}")));
         let _ = conn.execute_batch("DETACH DATABASE prefints");
-        let renamed = copied.is_ok() && std::fs::rename(&tmp, &dest).is_ok();
+        let failure = match copied {
+            Err(_) => Some(AppLogCause::Database),
+            Ok(()) => std::fs::rename(&tmp, &dest)
+                .err()
+                .map(|e| AppLogCause::File {
+                    code: e.raw_os_error(),
+                }),
+        };
         remove_with_sidecars(&tmp);
-        if !renamed {
+        if let Some(cause) = failure {
             eprintln!("vault: pre-FinTS safety backup failed");
+            record_beside(vault_path, AppLogEvent::SafetyBackupFailed { cause });
         }
-        renamed
+        failure.is_none()
     }
 
     /// Copies the backup into `staging` under the device key, then over the
@@ -326,21 +365,22 @@ impl Vault {
                 app_version: super::SCHEMA_VERSION,
             });
         }
-        tmp.query_row("SELECT sqlcipher_export('main', 'bak')", [], |_| Ok(()))?;
+        Self::export_at_once(&tmp, "SELECT sqlcipher_export('main', 'bak')")?;
         // The export copies the backup's whole schema; only data may come along.
         drop_triggers_and_views(&tmp, "main")?;
         // Device-owned settings stay as they are on this device.
-        // Read together with the logins they belong to: an edit in between must not
-        // hand a stored PIN to another login.
+        // Read together with the logins they belong to, and held until the copy: an
+        // edit in between must neither hand a stored PIN to another login nor be
+        // overwritten by the value read here.
+        let mut main = self.db()?;
         let (device, here): (Vec<(String, String, i64)>, _) = {
-            let live = self.db()?;
-            let mut stmt = live.prepare(&format!(
+            let mut stmt = main.prepare(&format!(
                 "SELECT key, value, is_secret FROM settings WHERE {DEVICE_SETTINGS_WHERE}"
             ))?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             let rows: Vec<_> = rows.collect::<Result<_, _>>()?;
             drop(stmt);
-            (rows, login_ids(&live)?)
+            (rows, login_ids(&main)?)
         };
         tmp.execute(
             &format!("DELETE FROM main.settings WHERE {DEVICE_SETTINGS_WHERE}"),
@@ -367,7 +407,8 @@ impl Vault {
         tmp.execute_batch(&format!("PRAGMA main.user_version = {version}"))?;
         tmp.execute_batch("DETACH DATABASE bak")?;
 
-        let mut main = self.db()?;
+        // with the connection held: a price load of the old state writes nothing into the restored one
+        self.cancel_price_load();
         let copied = Backup::new(&tmp, &mut main)?.run_to_completion(256, Duration::ZERO, None);
         // the pages changed without moving the change count, also when the copy broke off
         self.data_replaced();

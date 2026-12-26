@@ -80,7 +80,9 @@ import de.girocrab.app.model.AccountGroup
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.Booking
+import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.Holding
+import de.girocrab.app.model.VaultSnapshot
 import de.girocrab.app.model.ConnectorKind
 import de.girocrab.app.model.Scope
 import de.girocrab.app.model.manualBookingAccounts
@@ -259,6 +261,7 @@ fun AccountsAndWealthScreen(
     onOpenWealth: () -> Unit = {},
     onOpenGroups: () -> Unit = {},
     onImportFile: () -> Unit = {},
+    onNewOfflineAccount: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val masked = state.privacyMode
@@ -340,6 +343,42 @@ fun AccountsAndWealthScreen(
         }
 
         item { SectionTitle("Konten") }
+        // Wie iOS `OfflineAccountsUI.swift`: Offline-Konten gehören in den eigenen Tresor.
+        if (state.vaultState == de.girocrab.app.model.VaultState.Own) {
+            item {
+                val iconTint = if (masked) {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                } else {
+                    MaterialTheme.colorScheme.primary
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !masked, onClick = onNewOfflineAccount)
+                        .padding(horizontal = 4.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = iconTint)
+                    Spacer(Modifier.size(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Neues Offline-Konto",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = if (masked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            if (masked) "Im Datenschutzmodus nicht verfügbar" else "Bargeld oder Konto ohne Bankzugang anlegen",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (!masked) {
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
         // 4.5b: Ohne Offline-Konten gibt es keinen Einstieg — kein Dialog, der am Kern scheitert.
         if (offlineAccounts.isNotEmpty()) {
             item {
@@ -635,45 +674,67 @@ private fun CompositionBar(
 }
 
 
-// ---- Depot value history (#578 / #761 / #829) ----------------------------------------------
+// ---- Echter Depot-Wertverlauf (#3927; Ersatz für die erfundene Einstands-Kurve) --------------
 
-private val DepotGreen = Color(0xFF34C759)
-private val DepotTeal = Color(0xFF30B0C7)
-private val DepotRanges = listOf("1M" to 30, "6M" to 180, "1J" to 365, "Max" to 730)
+internal val DepotRanges = listOf("1M" to 30, "6M" to 180, "1J" to 365, "Max" to 0)
 
-/**
- * Value curve ending at [endCents]. The snapshot holds no price history, so the curve is
- * interpolated from the cost basis (scaled by the range) with a stable wobble per [seed].
- */
-private fun valueCurve(endCents: Long, costCents: Long, days: Int, seed: Int): List<Double> {
-    val n = 32
-    val gain = (endCents - costCents).toDouble() * (days.coerceAtMost(730) / 730.0)
-    val start = endCents - gain
-    val amp = abs(endCents.toDouble()) * 0.015
-    return List(n) { i ->
-        val t = i / (n - 1.0)
-        val wobble = if (i == n - 1) 0.0 else kotlin.math.sin(i * 1.7 + seed) * amp * (1 - t)
-        start + gain * t + wobble
+/** Filtert die vollständige Kern-Historie auf den Zeitraum; `rangeDays <= 0` behält alles. */
+fun depotHistoryWindow(
+    points: List<DepotValuePoint>,
+    rangeDays: Int,
+    today: LocalDate = LocalDate.now(),
+): List<DepotValuePoint> = if (rangeDays <= 0) points
+else points.filter { runCatching { LocalDate.parse(it.date) >= today.minusDays(rangeDays.toLong()) }.getOrDefault(true) }
+
+@Composable
+private fun DepotValueChart(points: List<DepotValuePoint>, modifier: Modifier = Modifier) {
+    if (points.size < 2) return
+    val up = points.last().valueCents >= points.first().valueCents
+    val line = if (up) GiroColors.WealthDepot else MaterialTheme.colorScheme.error
+    Canvas(modifier.fillMaxWidth().height(120.dp)) {
+        val lo = points.minOf { it.valueCents }.toDouble()
+        val hi = points.maxOf { it.valueCents }.toDouble()
+        val span = (hi - lo).takeIf { it > 0 } ?: 1.0
+        fun pt(i: Int) = Offset(
+            size.width * i / (points.size - 1),
+            (size.height * (1 - (points[i].valueCents - lo) / span)).toFloat().coerceIn(4f, size.height - 4f),
+        )
+        fun segment(from: Int, to: Int) {
+            if (to <= from) return
+            val path = Path().apply { moveTo(pt(from).x, pt(from).y); for (i in from + 1..to) lineTo(pt(i).x, pt(i).y) }
+            val fill = Path().apply { addPath(path); lineTo(pt(to).x, size.height); lineTo(pt(from).x, size.height); close() }
+            drawPath(fill, line.copy(alpha = 0.15f))
+            drawPath(path, line, style = Stroke(width = 4f))
+        }
+        // Ein Abdeckungswechsel bedeutet: hinter den beiden Nachbartagen stehen verschiedene Depots.
+        var start = 0
+        for (i in 1 until points.size) {
+            if (points[i].coverageChanged) {
+                segment(start, i - 1)
+                start = i
+            }
+        }
+        segment(start, points.size - 1)
     }
 }
 
-@Composable
-private fun ValueChart(values: List<Double>, modifier: Modifier = Modifier) {
-    if (values.size < 2) return
-    val up = values.last() >= values.first()
-    val line = if (up) DepotGreen else DepotTeal
-    Canvas(modifier.fillMaxWidth().height(120.dp)) {
-        val lo = values.min(); val hi = values.max()
-        val span = (hi - lo).takeIf { it > 0 } ?: 1.0
-        fun pt(i: Int) = Offset(
-            size.width * i / (values.size - 1),
-            (size.height * (1 - (values[i] - lo) / span)).toFloat().coerceIn(4f, size.height - 4f),
-        )
-        val path = Path().apply { moveTo(pt(0).x, pt(0).y); for (i in 1 until values.size) lineTo(pt(i).x, pt(i).y) }
-        val fill = Path().apply { addPath(path); lineTo(size.width, size.height); lineTo(0f, size.height); close() }
-        drawPath(fill, line.copy(alpha = 0.15f))
-        drawPath(path, line, style = Stroke(width = 4f))
+/** Währung der an den Kern übergebenen Depot-IDs: eine einzelne Fremdwährung behalten, sonst EUR. */
+fun depotHistoryCurrency(d: VaultSnapshot, scope: Scope): String {
+    val ids = when (scope) {
+        Scope.All -> return "EUR"
+        is Scope.Group -> d.accounts.filter { it.groupId == scope.groupId }
+            .mapNotNull { it.id.toLongOrNull() }.toSet()
+        is Scope.OneAccount -> setOfNotNull(scope.accountId.toLongOrNull())
     }
+    if (ids.size != 1) return "EUR"
+    return d.accounts.firstOrNull { it.id.toLongOrNull() in ids }?.currency?.takeIf { it.isNotBlank() } ?: "EUR"
+}
+
+/** Letzter zusammenhängender Abschnitt ohne Abdeckungswechsel: nur darin ist die Veränderung eine Performance. */
+fun finalCoverageSegment(points: List<DepotValuePoint>): List<DepotValuePoint> {
+    if (points.isEmpty()) return points
+    val start = points.indexOfLast { it.coverageChanged }.let { if (it < 0) 0 else it }
+    return points.subList(start, points.size)
 }
 
 @Composable
@@ -686,89 +747,36 @@ private fun RangeChips(selected: Int, onSelect: (Int) -> Unit) {
 }
 
 @Composable
-fun DepotSection(holdings: List<Holding>, masked: Boolean, modifier: Modifier = Modifier) {
-    var range by rememberSaveable { mutableStateOf(2) }
-    var showSold by rememberSaveable { mutableStateOf(false) }
-    var expanded by rememberSaveable { mutableStateOf(setOf<String>()) }
-    val open = holdings.filter { it.quantity > 0 }
-    val sold = holdings.filter { it.quantity <= 0 }
-    val value = open.sumOf { it.valueCents }
-    val cost = open.sumOf { it.costBasisCents }
-    val gain = value - cost
-    val pct = if (cost > 0) gain * 100.0 / cost else 0.0
-    val days = DepotRanges[range].second
-    val gainColor = if (gain >= 0) DepotGreen else MaterialTheme.colorScheme.error
-
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+fun DepotValueHistoryCard(
+    history: List<DepotValuePoint>,
+    masked: Boolean,
+    range: Int,
+    onRange: (Int) -> Unit,
+    currency: String = "EUR",
+    modifier: Modifier = Modifier,
+) {
+    val shown = remember(history, range) { depotHistoryWindow(history, DepotRanges[range].second) }
+    val latest = (shown.lastOrNull() ?: history.lastOrNull())?.valueCents
+    val segment = remember(shown) { finalCoverageSegment(shown) }
+    val change = if (segment.size >= 2) segment.last().valueCents - segment.first().valueCents else null
+    val changeColor = if ((change ?: 0L) >= 0) GiroColors.WealthDepot else MaterialTheme.colorScheme.error
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionTitle("Depot-Wertverlauf")
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(1.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    DepotMetric("Gesamtwert", formatMoney(value, masked = masked), MaterialTheme.colorScheme.onSurface)
-                    DepotMetric("Kaufwert", formatMoney(cost, masked = masked), MaterialTheme.colorScheme.onSurface)
-                    DepotMetric("GuV", if (masked) "••••" else
-                        "${formatMoney(gain)} (%+.1f %%)".format(Locale.GERMANY, pct), gainColor)
+                    DepotMetric("Letzter Stand", latest?.let { formatMoney(it, currency, masked) } ?: "—",
+                        MaterialTheme.colorScheme.onSurface)
+                    DepotMetric("Veränderung",
+                        if (masked || change == null) "••••" else formatMoney(change, currency), changeColor)
                 }
-                if (!masked) ValueChart(valueCurve(value, cost, days, 7))
-                RangeChips(range) { range = it }
-            }
-        }
-        open.forEach { h ->
-            val isOpen = h.id in expanded
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(1.dp)) {
-                Column(Modifier.padding(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(h.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${h.isin.ifBlank { h.wkn }} · ${if (masked) "••" else "%.4g".format(Locale.GERMANY, h.quantity)} Stk. · " +
-                                formatMoney(h.priceCents, h.quoteCurrency, masked),
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(formatMoney(h.valueCents, masked = masked), fontWeight = FontWeight.Medium)
-                            val c = if (h.gainCents >= 0) DepotGreen else MaterialTheme.colorScheme.error
-                            Text(if (masked) "••••" else "%+.1f %%".format(Locale.GERMANY, h.gainPct),
-                                style = MaterialTheme.typography.labelSmall, color = c,
-                                modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(c.copy(alpha = 0.12f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp))
-                        }
-                        IconButton(onClick = { expanded = if (isOpen) expanded - h.id else expanded + h.id }) {
-                            Icon(Icons.Default.ShowChart, contentDescription = "Verlauf anzeigen",
-                                tint = if (isOpen) DepotGreen else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    AnimatedVisibility(isOpen && !masked) {
-                        Column(Modifier.padding(top = 8.dp)) {
-                            ValueChart(valueCurve(h.valueCents, h.costBasisCents, days, h.id.hashCode()))
-                            RangeChips(range) { range = it }
-                        }
-                    }
+                if (!masked) {
+                    if (shown.size >= 2) DepotValueChart(shown)
+                    else Text("Keine Daten", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            }
-        }
-        // #829: closed positions.
-        Row(Modifier.fillMaxWidth().clickable { showSold = !showSold }.padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text("Verkaufte Positionen (${sold.size})", style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Icon(if (showSold) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
-        }
-        AnimatedVisibility(showSold) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (sold.isEmpty()) Text("Keine verkauften Positionen", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                sold.forEach { h ->
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                        Column(Modifier.weight(1f)) {
-                            Text(h.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(h.isin.ifBlank { h.wkn }, style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Text(formatMoney(h.costBasisCents, masked = masked), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
+                RangeChips(range, onRange)
             }
         }
     }

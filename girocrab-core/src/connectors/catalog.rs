@@ -675,6 +675,15 @@ pub const BANK_MATRIX: &[MatrixEntry] = &[
         issues: &[313],
     },
     MatrixEntry {
+        name: "ING (Post-Box, inoffiziell)",
+        kind: None,
+        interface: Interface::DirectPortal,
+        official: Some(false),
+        capabilities: &[Capability::Documents],
+        status: Status::TestingWanted,
+        issues: &[1465],
+    },
+    MatrixEntry {
         name: "flatex (flatexDEGIRO Bank)",
         kind: None,
         interface: Interface::Fints,

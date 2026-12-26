@@ -185,6 +185,17 @@
         }
       }
     },
+    "%@ Tageskurse nachgeladen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ daily prices loaded."
+          }
+        }
+      }
+    },
     "%@ abrufen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2294,6 +2305,17 @@
         }
       }
     },
+    "%lld neue Dokumente aus der Post-Box" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld new documents from the Post-Box"
+          }
+        }
+      }
+    },
     "%lld neue Kontoauszüge" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3075,6 +3097,7 @@
       }
     },
     "%u geändert, %u neu" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -3487,6 +3510,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "1 day missing"
+          }
+        }
+      }
+    },
+    "1 Tageskurs nachgeladen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 daily price loaded."
           }
         }
       }
@@ -4801,6 +4835,7 @@
       }
     },
     "Aktivitäten anzeigen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -5240,6 +5275,7 @@
       }
     },
     "Alle Depots" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -5691,6 +5727,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "All in one file"
+          }
+        }
+      }
+    },
+    "Alle nachgeladenen Kurse löschen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete all loaded prices …"
           }
         }
       }
@@ -6819,6 +6866,7 @@
       }
     },
     "Ansichtsfilter" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -7154,6 +7202,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Archived – no longer synced"
+          }
+        }
+      }
+    },
+    "Archivierte Konten anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Archived Accounts"
           }
         }
       }
@@ -7918,6 +7977,17 @@
         }
       }
     },
+    "Ausgeblendete Seite öffnen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Hidden Page"
+          }
+        }
+      }
+    },
     "Ausgeblendete Vormerkung zuordnen?" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8073,6 +8143,7 @@
       }
     },
     "Ausgewähltes Konto abrufen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -8700,6 +8771,7 @@
       }
     },
     "Bank-Fähigkeiten kopieren" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -8710,6 +8782,7 @@
       }
     },
     "Bank-Fähigkeiten kopiert" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -9094,6 +9167,7 @@
       }
     },
     "Beanspruchten Kreditrahmen anzeigen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -10743,6 +10817,7 @@
       }
     },
     "Bisher %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -11655,6 +11730,7 @@
       }
     },
     "Buchungsart-Filter" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -12573,6 +12649,28 @@
         }
       }
     },
+    "Das gilt für alle Bestände dieser Kryptowährung. Importierte und von Hand eingetragene Kurse und Kurse aus dem Depotabruf bleiben. „Fehlende Kurse nachladen“ kann die gelöschten Kurse wieder holen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This applies to all holdings of this cryptocurrency. Imported prices, prices entered by hand and prices from depot fetches stay. “Reload missing prices” can fetch the deleted prices again."
+          }
+        }
+      }
+    },
+    "Das gilt für alle Bestände dieser Kryptowährung. Nachgeladene und von Hand eingetragene Kurse und Kurse aus dem Depotabruf bleiben. Ein neuer Import kann die gelöschten Kurse zurückbringen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This applies to all holdings of this cryptocurrency. Loaded prices, prices entered by hand and prices from depot fetches stay. A new import can bring the deleted prices back."
+          }
+        }
+      }
+    },
     "Das gilt für alle Depots mit diesem Wertpapier. Von Hand eingetragene Kurse und Kurse aus dem Depotabruf bleiben. Ein neuer Import kann die gelöschten Kurse zurückbringen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13200,6 +13298,17 @@
         }
       }
     },
+    "Den nachgeladenen Kurs von 1 Tag löschen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete the loaded price of 1 day?"
+          }
+        }
+      }
+    },
     "Depot" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13267,6 +13376,7 @@
       }
     },
     "Depot „%@“ öffnen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -13694,6 +13804,17 @@
         }
       }
     },
+    "Der Tag hat danach keinen gespeicherten Kurs mehr. Ein neuer Import oder erneutes Nachladen kann ihn zurückbringen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The day then has no stored price any more. A new import or loading missing prices again can bring it back."
+          }
+        }
+      }
+    },
     "Der Tag ist %u Buchungen zugeordnet und wird bei allen entfernt. Die Buchungen bleiben." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13855,6 +13976,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The value holds until the next value entered. Saved immediately."
+          }
+        }
+      }
+    },
+    "Der abgebrochene Auftrag wird noch beendet …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Finishing the cancelled order …"
           }
         }
       }
@@ -14240,6 +14372,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Choose the chart type (line, bars, pie) and the bar width right below the chart. Bars show the average balance per month (per day for short periods, per year beyond six years) and make trends and years comparable. Dashed lines mark the turn of the year."
+          }
+        }
+      }
+    },
+    "Dichte" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Density"
           }
         }
       }
@@ -15493,6 +15636,17 @@
         }
       }
     },
+    "Die nachgeladenen Kurse von %@ Tagen löschen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete the loaded prices of %@ days?"
+          }
+        }
+      }
+    },
     "Die neue Sprache wird nach einem Neustart verwendet." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -15658,13 +15812,13 @@
         }
       }
     },
-    "Diese Position hat keine ISIN. Käufe und Verkäufe werden deshalb nicht angezeigt, und Kurse lassen sich nicht importieren." : {
+    "Diese Position lässt sich keiner Kursreihe eindeutig zuordnen, etwa weil die ISIN fehlt. Käufe und Verkäufe werden deshalb nicht angezeigt, und Kurse lassen sich nicht importieren." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This position has no ISIN. Purchases and sales are therefore not shown, and prices cannot be imported."
+            "value" : "This position cannot be matched to one price series, for example because the ISIN is missing. Purchases and sales are therefore not shown, and prices cannot be imported."
           }
         }
       }
@@ -15797,6 +15951,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "This fetch is no longer active."
+          }
+        }
+      }
+    },
+    "Dieser Auftrag wurde noch nicht gesendet. Lesen Sie zuerst, was mit dem vorigen, abgebrochenen Auftrag ist:\n\n%@\n\nUm diesen Auftrag zu senden, geben Sie ihn erneut frei." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This order has not been sent yet. First read what became of the previous, cancelled order:\n\n%@\n\nTo send this order, approve it again."
           }
         }
       }
@@ -15940,6 +16105,7 @@
       }
     },
     "Dieses Konto wurde bereits importiert. Wählen Sie das vorhandene Konto als Ziel." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -16512,6 +16678,7 @@
       }
     },
     "EK %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -18769,6 +18936,17 @@
         }
       }
     },
+    "Es fehlen keine Tageskurse." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No daily prices are missing."
+          }
+        }
+      }
+    },
     "Es gibt derzeit nichts Neues vom GiroCrab-Projekt." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -18968,6 +19146,7 @@
       }
     },
     "Exportiert, was die Tabelle gerade zeigt (Suche und Filter)" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -19286,6 +19465,7 @@
       }
     },
     "Fester Zwischenraum" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -20408,6 +20588,7 @@
       }
     },
     "Für dieses Konto ist kein Einzelabruf möglich." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -20947,6 +21128,7 @@
       }
     },
     "Gesamtrendite (12 M) %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -20957,6 +21139,7 @@
       }
     },
     "Gesamtrendite (12 M) %@ · auf den Einstand %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -20967,6 +21150,7 @@
       }
     },
     "Gesamtrendite auf den Einstand (12 M) %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -20983,6 +21167,27 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Total"
+          }
+        }
+      }
+    },
+    "Gesamttilgung" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total repayment"
+          }
+        }
+      }
+    },
+    "Gesamtverlauf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total history"
           }
         }
       }
@@ -22007,6 +22212,7 @@
       }
     },
     "Graphit" : {
+      "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -23234,6 +23440,7 @@
       }
     },
     "ISIN bei DuckDuckGo suchen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -23244,6 +23451,7 @@
       }
     },
     "ISIN kopieren" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -23562,6 +23770,7 @@
       }
     },
     "Immobilien ausblenden" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -23930,6 +24139,17 @@
         }
       }
     },
+    "In GiroCrab ist sie als „Status unklar“ vorgemerkt." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GiroCrab has recorded it as “status unclear”."
+          }
+        }
+      }
+    },
     "In Offline-Konto spiegeln" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24036,6 +24256,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "In the menu bar"
+          }
+        }
+      }
+    },
+    "In der Ordnerauswahl: Öffnen Sie den Ordner (meist „%@“ in iCloud Drive) und tippen Sie oben rechts auf „Öffnen“. Die Dateien darin sind ausgegraut, das ist normal." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In the folder picker, open the folder (usually “%@” in iCloud Drive) and tap “Open” at the top right. The files in it are greyed out, which is normal."
+          }
+        }
+      }
+    },
+    "In der Seitenleiste anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show in Sidebar"
           }
         }
       }
@@ -26532,6 +26774,17 @@
         }
       }
     },
+    "Knöpfe und Suche bei „Konten“" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buttons and Search for “Accounts”"
+          }
+        }
+      }
+    },
     "Kommt in Sekunden an und ist nicht rückholbar. Bietet die Bank sie nicht an, wird nichts gesendet; Sie können sie dann als normale Überweisung senden." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27363,6 +27616,17 @@
         }
       }
     },
+    "Kontoauszüge, Abrechnungen und Steuerdokumente aus der Post-Box der ING, höchstens einmal pro Woche beim Abruf. Die ING bietet sie nicht per FinTS an. GiroCrab meldet sich dafür mit Zugangsnummer und PIN dieses Zugangs im Online-Banking an, die Anmeldung bestätigen Sie in der ING App. Die Schnittstelle ist inoffiziell. Gespeicherte Dokumente werden nicht erneut geladen, denn jeder Abruf markiert ein Dokument bei der Bank als gelesen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Statements, settlements and tax documents from the ING Post-Box, at most once a week when fetching. ING does not offer them via FinTS. For this GiroCrab signs in to the online banking with this login's access number and PIN; you confirm the login in the ING app. The interface is unofficial. Stored documents are not downloaded again, because every download marks a document read at the bank."
+          }
+        }
+      }
+    },
     "Kontoauszüge, Abrechnungen, Depotauszüge und Steuerdokumente aus dem Online-Archiv der Consorsbank, höchstens einmal pro Woche beim Abruf. GiroCrab meldet sich dafür mit Kontonummer und PIN dieses Zugangs im Online-Banking an, die Anmeldung geben Sie in der Consorsbank App frei. Die Schnittstelle ist inoffiziell. Gespeicherte Dokumente werden nicht erneut geladen, denn jeder Abruf markiert ein Dokument bei der Bank als gelesen." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -27716,6 +27980,7 @@
       }
     },
     "Kopiert unterstützte Bank-Funktionen (ohne Zugangsdaten/IBANs; vor dem Teilen kurz prüfen)." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -27803,6 +28068,7 @@
       }
     },
     "Kredite & Karten abziehen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -27896,6 +28162,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Crypto"
+          }
+        }
+      }
+    },
+    "Kunden-ID" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Customer ID"
           }
         }
       }
@@ -30676,6 +30952,28 @@
         }
       }
     },
+    "Nachgeladen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loaded"
+          }
+        }
+      }
+    },
+    "Nachgeladene, importierte und von Hand eingetragene Kurse. Ein von Hand eingetragener Kurs gilt auch nach dem nächsten Import oder Nachladen weiter." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loaded and imported prices and prices entered by hand. A price entered by hand stays in effect after the next import or load."
+          }
+        }
+      }
+    },
     "Name" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -30903,6 +31201,7 @@
       }
     },
     "Navigation" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -31984,6 +32283,16 @@
         }
       }
     },
+    "Nicht eingerechnet, ursprünglicher Kreditbetrag fehlt: %lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not included, original loan amount missing: %lld"
+          }
+        }
+      }
+    },
     "Nicht erreichbar: Die Schnittstelle läuft gerade nicht (siehe Status oben)." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32700,6 +33009,17 @@
         }
       }
     },
+    "Noch offene Tage: %@. Ein weiterer Klick fragt sie ab." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Days still open: %@. Another click asks for them."
+          }
+        }
+      }
+    },
     "Noch zu tun: Freigabe über Enable Banking" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -32988,6 +33308,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Conflicts only"
+          }
+        }
+      }
+    },
+    "Nur Summe" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total only"
           }
         }
       }
@@ -34689,6 +35020,7 @@
       }
     },
     "Position des Kartenbetrags" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -34881,6 +35213,7 @@
       }
     },
     "Positionsrendite (12 M) %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -34891,6 +35224,7 @@
       }
     },
     "Positionsrendite auf den Einstand (12 M) %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -34911,6 +35245,7 @@
       }
     },
     "Positionsrendite: Brutto der letzten zwölf Monate." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -34927,6 +35262,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mail"
+          }
+        }
+      }
+    },
+    "Post-Box" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Post-Box"
+          }
+        }
+      }
+    },
+    "Post-Box abrufen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch Post-Box"
+          }
+        }
+      }
+    },
+    "Post-Box jetzt abrufen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch Post-Box now"
+          }
+        }
+      }
+    },
+    "Post-Box nicht abgerufen. Bitte PIN und Freigabe in der ING App prüfen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Post-Box not fetched. Please check the PIN and the approval in the ING app."
           }
         }
       }
@@ -35294,6 +35673,17 @@
         }
       }
     },
+    "Programm ohne eindeutige Kennung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "plan without a unique ID"
+          }
+        }
+      }
+    },
     "Programme auf diesem Mac, die Sie einrichten, können ausgewählte Konten, Buchungen, Kategorien und Summen lesen. Sie können nichts ändern (außer Kategorien und Tags setzen, Aufteilungen ändern und Regeln anlegen, wenn Sie das unten erlauben), keine Zahlungen auslösen und sehen keine Zugangsdaten. Der Zugriff besteht nur, solange GiroCrab läuft und der Tresor entsperrt ist." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -35461,6 +35851,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Check the spelling or try a different search."
+          }
+        }
+      }
+    },
+    "Prüfen Sie in der App oder im Online-Banking Ihrer Bank, was aus ihr geworden ist, bevor Sie sie erneut senden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check in your bank’s app or online banking what became of it before you send it again."
           }
         }
       }
@@ -35642,6 +36043,7 @@
       }
     },
     "Rechts beim Kontostand" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -35680,6 +36082,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Reference"
+          }
+        }
+      }
+    },
+    "Referenz (EndToEnd-ID): %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reference (EndToEnd ID): %@"
           }
         }
       }
@@ -36159,6 +36572,16 @@
         }
       }
     },
+    "Restschuld %@ von %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outstanding %1$@ of %2$@"
+          }
+        }
+      }
+    },
     "Restschuld am Stichtag" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36226,6 +36649,7 @@
       }
     },
     "Rohdaten kopieren" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -36551,6 +36975,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tangible assets by position"
+          }
+        }
+      }
+    },
+    "Sachwerte-Verlauf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tangible Assets history"
           }
         }
       }
@@ -37337,7 +37772,19 @@
         }
       }
     },
+    "Seitenleiste anpassen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Customize Sidebar"
+          }
+        }
+      }
+    },
     "Seitenleiste ausblenden" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -37348,6 +37795,7 @@
       }
     },
     "Seitenleiste einblenden" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -37430,6 +37878,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Security Lock for Bank Connections"
+          }
+        }
+      }
+    },
+    "Sicherheitssperre wird geprüft …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking the security lock …"
           }
         }
       }
@@ -38783,6 +39242,7 @@
       }
     },
     "Suche" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -39630,6 +40090,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Days of the year the payment is due, e.g. “15.03., 15.08.”."
+          }
+        }
+      }
+    },
+    "Tage, für die der Kursdienst keinen Euro-Kurs hat: %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Days for which the price service has no euro price: %@."
           }
         }
       }
@@ -41308,6 +41779,7 @@
       }
     },
     "Unter dem Kontostand" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -41760,6 +42232,7 @@
       }
     },
     "Verfügbar %@ von %@ (berechnet)" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -41781,6 +42254,7 @@
       }
     },
     "Verfügbarer Kartenbetrag" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -42091,6 +42565,7 @@
       }
     },
     "Vermögen – Alles" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -42101,6 +42576,7 @@
       }
     },
     "Vermögen – Ausschüttungen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -42111,6 +42587,7 @@
       }
     },
     "Vermögen – Cash" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -42121,6 +42598,7 @@
       }
     },
     "Vermögen – Sachwerte" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -42131,6 +42609,7 @@
       }
     },
     "Vermögen – Wertpapiere" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -42449,6 +42928,7 @@
       }
     },
     "Veränderung zum Vortag" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -42646,6 +43126,7 @@
       }
     },
     "Vor dem Teilen persönliche Angaben wie Namen und IBAN unkenntlich machen." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -42717,6 +43198,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Collection Defaults"
+          }
+        }
+      }
+    },
+    "Vorgang abgebrochen – es wurde nichts gesendet." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Request cancelled – nothing was sent."
           }
         }
       }
@@ -43124,6 +43616,7 @@
       }
     },
     "Vortag" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -44747,6 +45240,17 @@
         }
       }
     },
+    "Zeigt nur diese Reihe und filtert die Liste" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows only this series and filters the list"
+          }
+        }
+      }
+    },
     "Zeigt unter dem Kontostand, wann das Konto zuletzt abgerufen wurde, mit der ganzen Bankverbindung oder einzeln. Nur in der Ansicht eines einzelnen Kontos und bei ausgeklapptem Kopfbereich. Auch im Menü Ansicht umschaltbar." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45708,6 +46212,7 @@
       }
     },
     "Zusätzlich" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -45718,6 +46223,7 @@
       }
     },
     "Zusätzlich in %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -45728,6 +46234,7 @@
       }
     },
     "Zusätzlich in %@: %@. Nicht umgerechnet, nicht in Summe und Diagramm enthalten." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -45815,6 +46322,7 @@
       }
     },
     "Zwischenraum entfernen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -45825,6 +46333,7 @@
       }
     },
     "Zwischenraum hinzufügen" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -46342,6 +46851,17 @@
         }
       }
     },
+    "keine neuen Dokumente aus der Post-Box" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "no new documents from the Post-Box"
+          }
+        }
+      }
+    },
     "keine neuen Postbox-Dokumente" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -46349,6 +46869,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "no new Postbox documents"
+          }
+        }
+      }
+    },
+    "keine vollständige Programmübersicht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "no complete plan overview"
           }
         }
       }
@@ -46606,6 +47137,7 @@
       }
     },
     "quartalsweise" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -46692,6 +47224,17 @@
         }
       }
     },
+    "ungültige Antwort" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "invalid response"
+          }
+        }
+      }
+    },
     "unlesbar" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -46704,11 +47247,23 @@
       }
     },
     "unregelmäßig" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "irregular"
+          }
+        }
+      }
+    },
+    "unvollständige Programmdetails" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "incomplete plan details"
           }
         }
       }
@@ -48378,6 +48933,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“Maximum” goes back as far as the bank and the connection allow. Many banks require a TAN for more than 90 days. A period can be fetched again later in the connection’s settings."
+          }
+        }
+      }
+    },
+    "„Nachladen“ holt die Tageskurse in Euro von einem Kursdienst im Internet. Gesendet werden nur das Kürzel und die Tage, keine Mengen oder Beträge." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading fetches the daily prices in euros from a price service on the internet. Only the ticker and the days are sent, no quantities or amounts."
           }
         }
       }

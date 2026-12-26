@@ -51,6 +51,26 @@ enum ViewLayout {
     #endif
     static let sectionPadding: CGFloat = 8
     static let sectionSpacing: CGFloat = 4
+    /// Card-less lists under a band (planned, mandates): the text of rows and headings sits on the edges
+    /// of the band title and amount. A row pads its own content by `listRowPadding`.
+    static let listRowPadding: CGFloat = 14
+    /// Row names and their amounts, and the sidebar's navigation entries: the Mac knows two weights only.
+    #if os(macOS)
+    static let rowTitleWeight: Font.Weight = .semibold
+    static let navigationWeight: Font.Weight = .regular
+    #else
+    static let rowTitleWeight: Font.Weight = .medium
+    static let navigationWeight: Font.Weight = .medium
+    #endif
+    #if os(macOS)
+    static let controlInset: CGFloat = sectionInset
+    static let listInset: CGFloat = sectionInset - listRowPadding
+    static let listHeadingPadding: CGFloat = listRowPadding
+    #else
+    static let controlInset: CGFloat = 20
+    static let listInset: CGFloat = 20
+    static let listHeadingPadding: CGFloat = 16
+    #endif
     /// Shared card spacing so the three cards above the list line up (GitHub #603).
     static let cardPadding: CGFloat = 12
     static let cardSpacing: CGFloat = 8
@@ -113,5 +133,16 @@ enum ViewLayout {
     /// A booking row shows its category chip unless the setting is off or its account hides it.
     static func showsCategoryChip(enabled: Bool, hiddenAccounts: Set<Int64>, accountID: Int64) -> Bool {
         enabled && !hiddenAccounts.contains(accountID)
+    }
+}
+
+extension Text {
+    /// Semibold on the Mac, like the names and amounts of booking rows; iOS keeps its plain list style.
+    func macRowTitle() -> Text {
+        #if os(macOS)
+        fontWeight(.semibold)
+        #else
+        self
+        #endif
     }
 }

@@ -374,4 +374,58 @@ final class ConnectionAutoSyncTests: XCTestCase {
         XCTAssertEqual(model.quietSyncConnectionID, id)
         XCTAssertEqual(AppDefaults.store.double(forKey: attemptKey), now.timeIntervalSince1970)
     }
+
+    /// More logins due than the 15-minute ticks of one interval allow (#1997): each one
+    /// gets its turn, whether its fetch succeeds or fails, and none runs before its interval.
+    func testEveryDueLoginGetsItsTurnWhenThereAreMoreThanOneIntervalHolds() throws {
+        for succeeds in [true, false] {
+            let model = AppModel(options: LaunchOptions(arguments: [], environment: [:]))
+            model.bankingPolicy = BankingPolicy(publicKeys: [], store: MemoryBankingPolicyStore(),
+                                                fetcher: nil, bundled: nil, distribution: .developerID,
+                                                bundleVersion: "1")
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let vault = try Vault.open(path: folder.appendingPathComponent("test.girocrab").path,
+                                       key: Data(repeating: 0x54, count: 32))
+            // one login per connector: the demo login routes each to the simulated one
+            let kinds: [ConnectorKind] = [.volkswagenBank, .opelDirektbank, .fordMoney, .hanseaticBank,
+                                          .trading212, .kontist, .bunq, .bhw]
+            let ids = try kinds.map { try vault.addBankConnection(connector: $0, displayName: "", loginName: "demo") }
+            XCTAssertEqual(Set(ids).count, kinds.count)
+            let keys = ids.map(AutoSync.attemptKey)
+            let oldAttempts = keys.map { AppDefaults.store.object(forKey: $0) }
+            defer {
+                model.releaseVaultState()
+                for (key, value) in zip(keys, oldAttempts) { AppDefaults.store.set(value, forKey: key) }
+            }
+            keys.forEach { AppDefaults.store.removeObject(forKey: $0) }
+            model.useVault(vault, demo: true)
+            model.demoActive = false
+            for id in ids {
+                XCTAssertTrue(model.setConnectionPin(id, "12345"))
+                XCTAssertTrue(model.setSyncSchedule(id, 1))
+            }
+
+            var fetched: [Int64: [TimeInterval]] = [:]
+            for tick in 0..<32 {  // eight hours of 15-minute ticks
+                let now = Date(timeIntervalSince1970: 1_800_000_000 + Double(tick) * 900)
+                model.autoSyncTick(now: now)
+                let id = try XCTUnwrap(model.quietSyncConnectionID)
+                fetched[id, default: []].append(now.timeIntervalSince1970)
+                // end the fetch before its task runs: the clock here is simulated
+                model.cancelSync()
+                model.quietSyncConnectionID = nil
+                if succeeds, let i = model.connections.firstIndex(where: { $0.id == id }) {
+                    model.connections[i].lastSyncUnix = Int64(now.timeIntervalSince1970) + 5
+                }
+            }
+
+            for id in ids {
+                let times = fetched[id] ?? []
+                XCTAssertEqual(times.count, 4, "login \(id), succeeds: \(succeeds)")
+                for (a, b) in zip(times, times.dropFirst()) { XCTAssertGreaterThanOrEqual(b - a, 3600) }
+            }
+        }
+    }
 }

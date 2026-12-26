@@ -195,6 +195,21 @@ pub(crate) fn fold(s: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The rows a name search goes through, each with its folded name. Folded once: the
+/// search runs on every keystroke of the bank picker, and folding the whole
+/// directory each time was most of its cost.
+fn name_rows() -> &'static [(&'static Bank, String)] {
+    static ROWS: OnceLock<Vec<(&'static Bank, String)>> = OnceLock::new();
+    ROWS.get_or_init(|| {
+        banks()
+            .iter()
+            .filter(|e| !is_overridden(e.0))
+            .chain(FLATEX.iter())
+            .map(|e| (e, fold(e.1)))
+            .collect()
+    })
+}
+
 /// Banks whose name contains every word of `query` (case/umlaut-insensitive),
 /// or whose BLZ starts with the digits typed. Name matches that start with the
 /// query come first. At most `limit` results.
@@ -222,12 +237,7 @@ pub fn search(query: &str, limit: usize) -> Vec<FinTsBankInfo> {
     let words: Vec<&str> = q.split(' ').collect();
     let mut prefix = vec![];
     let mut rest = vec![];
-    for e in banks()
-        .iter()
-        .filter(|e| !is_overridden(e.0))
-        .chain(FLATEX.iter())
-    {
-        let name = fold(e.1);
+    for &(e, ref name) in name_rows() {
         if words.iter().all(|w| name.contains(w)) {
             if name.starts_with(&q) {
                 prefix.push(e);

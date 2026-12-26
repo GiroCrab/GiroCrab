@@ -365,6 +365,7 @@ fn merge(conn: &Connection, bank_id: i64, imported_id: i64, keep_bank: bool) -> 
     )?;
     // tags of both: the kept booking gets the union (a split one on every part, #2773)
     crate::tags::copy_tags(&tx, bank_id, imported_id)?;
+    crate::tags::parts_follow_booking(&tx, imported_id)?;
     // Tags nobody has touched on either side stay open to rule tags
     // (`tag_by_rules` only tags `tags_ms = 0`): their stamp follows the rules.
     let rule_tags = bank.tags_ms == 0 && mm.tags_ms == 0;

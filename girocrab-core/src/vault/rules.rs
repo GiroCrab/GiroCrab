@@ -164,6 +164,24 @@ impl Vault {
         Ok((changed, tagged))
     }
 
+    /// The rules after a fetch (#2957): they categorise and tag the bookings in `new`, and the
+    /// loans' expressions link only those. A booking stored before changes only when a
+    /// counter-booking rule pairs it or takes its pair back (#3510): the other side of a transfer
+    /// may arrive days later. It is then filed as a full run would. Returns the number of
+    /// bookings whose category changed.
+    pub(crate) fn apply_rules_to_new(conn: &Connection, new: &HashSet<i64>) -> CoreResult<u32> {
+        let set = Self::rule_set(conn, RuleScope::new(true, None))?;
+        let mut ids = new.clone();
+        ids.extend(set.counter_bookings());
+        let changed = Self::categorise_by_rules(conn, &set, true, Some(&ids))?;
+        let to_tag = new.union(&changed).copied().collect();
+        crate::tags::tag_by_rules(conn, &set, false, Some(&to_tag))?;
+        crate::loans::apply_loan_rules_to(conn, new)?;
+        // balance = opening + bookings since, also when bookings only went (#212)
+        crate::opening_balance::refresh_all(conn)?;
+        Ok(changed.len() as u32)
+    }
+
     /// Runs the rules over the uncategorised bookings in `ids`; their tags as on a fetch.
     pub(crate) fn apply_rules_to(conn: &Connection, ids: &HashSet<i64>) -> CoreResult<u32> {
         let set = Self::rule_set(conn, RuleScope::new(true, Some(ids)))?;
@@ -223,9 +241,9 @@ impl Vault {
     }
 
     /// `only`: restricts the run to these bookings. Returns the bookings whose
-    /// category changed. A run over all bookings raises the stamp of a rule result it replaces
-    /// or removes by one: that outranks the copy on the other devices, but no category set
-    /// there by hand (#2957). `refresh_rule_categories` leaves the stamp to its caller.
+    /// category changed. The stamp of a rule result it replaces or removes goes up by one: that
+    /// outranks the copy on the other devices, but no category set there by hand (#2957).
+    /// `refresh_rule_categories` (rule results of given bookings) leaves the stamp to its caller.
     fn categorise_by_rules(
         conn: &Connection,
         set: &RuleSet,
@@ -276,7 +294,7 @@ impl Vault {
         let rows: Vec<RuleRow> = stmt
             .query_map(params_from_iter(ids_json), RuleRow::read)?
             .collect::<Result<_, _>>()?;
-        let bump = i64::from(only.is_none());
+        let bump = i64::from(only_uncategorised || only.is_none());
         let mut upd_rule = conn.prepare("UPDATE transactions SET category_id = ?1, rule_id = ?2, category_source = 'rule', category_ms = category_ms + ?4 * (category_source = 'rule') WHERE id = ?3")?;
         let mut upd_none = conn.prepare("UPDATE transactions SET category_id = NULL, rule_id = NULL, category_source = 'none', category_ms = category_ms + ?2 WHERE id = ?1")?;
         for row in rows {

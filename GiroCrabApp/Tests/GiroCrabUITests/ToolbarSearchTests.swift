@@ -1,4 +1,5 @@
 #if os(macOS)
+import SwiftUI
 import XCTest
 @testable import GiroCrabUI
 
@@ -40,6 +41,30 @@ final class ToolbarSearchTests: XCTestCase {
         ToolbarSearch.requestFocus(center: center)
 
         XCTAssertEqual(fallback.value, 0)
+    }
+
+    /// The toolbar offers the field through `ViewThatFits`: where only the button fits, the field it
+    /// keeps alive must not claim ⌘F.
+    func testFieldThatDoesNotFitLeavesTheRequestToTheFallback() {
+        XCTAssertFalse(fieldTakesRequest(width: 40))
+        XCTAssertTrue(fieldTakesRequest(width: 400))
+    }
+
+    private func fieldTakesRequest(width: CGFloat) -> Bool {
+        let view = ViewThatFits(in: .horizontal) {
+            ToolbarSearchField(text: .constant(""), showsLiteralSearch: false, searchLiterally: {})
+            Image(systemName: "magnifyingglass")
+        }
+        .frame(width: width)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 60),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: view)
+        window.orderBack(nil)
+        defer { window.close() }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        ToolbarSearch.requestFocus()
+        return ToolbarSearch.fieldHandled
     }
 }
 #endif

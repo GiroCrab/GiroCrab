@@ -120,10 +120,11 @@ public final class VaultKeyManager: @unchecked Sendable {
     private static let devKey = Data(repeating: 0x42, count: 32)
 
     /// Whether unlocking asks for Touch ID / Face ID. Only macOS can switch it off;
-    /// iOS always asks. The choice lives in the keychain next to the key
-    /// (`biometricsOffAccount`) and is read with it on every unlock; until the first
-    /// unlock it counts as on. Only the developer bypass, which has no key, keeps it
-    /// in the preferences (`requireBiometricsDefaultsKey`).
+    /// iOS always asks. On macOS the choice lives in the keychain next to the key
+    /// (`biometricsOffAccount`) and is read with it on every unlock (after the
+    /// owner authenticated; it also controls auto-lock); until the first unlock it
+    /// counts as on. Only the developer bypass, which has no key, keeps it in the
+    /// preferences (`requireBiometricsDefaultsKey`).
     public static let requireBiometricsDefaultsKey = "girocrab.requireBiometrics"
     public var requireBiometrics: Bool {
         #if os(macOS)
@@ -183,7 +184,9 @@ public final class VaultKeyManager: @unchecked Sendable {
         biometricsOff = off
     }
 
-    /// Switches the Touch ID prompt on unlock on or off (after authenticating as it is set now).
+    /// Saves the Touch ID choice next to the key (after authenticating as it is set now).
+    /// On macOS the key still stays in the login keychain without a biometric ACL, so
+    /// unlock always authenticates before reading it; the marker controls auto-lock.
     public func setRequireBiometrics(_ enabled: Bool) async throws {
         if Self.keychainBypassed {
             // Dev bypass: no stored key, only the preference changes.
@@ -244,18 +247,14 @@ public final class VaultKeyManager: @unchecked Sendable {
             return Self.devKey
         }
         #if os(macOS)
-        // macOS keeps the key without a biometric flag and asks by itself, so the key
-        // can be read first: the item next to it says whether to ask.
-        if var key = try read(context: context, mirroring: false) {
+        // macOS builds without a keychain entitlement keep the key in the login
+        // keychain without a biometric ACL (`store`), so the owner has to be
+        // authenticated before the key is read at all. The `biometricsOff` marker
+        // lives in that same keychain and cannot authorize a read: it is evaluated
+        // only after authentication, when the key is already in memory.
+        try await authenticate(context: context, reason: reason)
+        if let key = try read(context: context, mirroring: false) {
             biometricsOff = readBiometricsOff(key: key)
-            if !biometricsOff {
-                do {
-                    try await authenticate(context: context, reason: reason)
-                } catch {
-                    key.resetBytes(in: 0..<key.count)
-                    throw error
-                }
-            }
             // Only now, with the owner's consent: the copy for builds without the entitlement
             // (nothing happens where the login keychain has the key already).
             if !syncViaICloudKeychain { mirrorToLoginKeychainIfNeeded(key) }
@@ -264,11 +263,10 @@ public final class VaultKeyManager: @unchecked Sendable {
             lastUnlockCreatedKey = false
             return key
         }
-        #endif
-        try await authenticate(context: context, reason: reason)
-        #if os(macOS)
         // no key found: it is pasted next, without coming through here again
         AppDefaults.store.removeObject(forKey: Self.requireBiometricsDefaultsKey)
+        #else
+        try await authenticate(context: context, reason: reason)
         #endif
         if let key = try read(context: context) {
             lastUnlockCreatedKey = false

@@ -46,11 +46,11 @@ final class PriceImportDraft {
 
     /// The vault the sheet was opened for: an import never reaches another one.
     @ObservationIgnored private(set) var pin: VaultPin?
-    @ObservationIgnored private var isin = ""
+    @ObservationIgnored private var key = ""
     @ObservationIgnored private var request = 0
 
-    func open(_ isin: String, in pin: VaultPin?) {
-        self.isin = isin
+    func open(_ key: String, in pin: VaultPin?) {
+        self.key = key
         self.pin = pin
     }
 
@@ -78,13 +78,13 @@ final class PriceImportDraft {
     /// nil: not imported. Then `error` says why, and the preview is a new one of what is stored now.
     func save() async -> PriceImportResult? {
         guard let source, let pin, let choice, choice.canImport, !busy else { return nil }
-        let isin = isin, data = source.data, picked = currency, confirmed = choice.replaces ? choice.preview.notInFile : nil
+        let key = key, data = source.data, picked = currency, confirmed = choice.replaces ? choice.preview.notInFile : nil
         error = nil
         saving = true
         defer { saving = false }
         do {
             return try await pin.run {
-                try $0.importPriceData(isin: isin, data: data, currency: picked.isEmpty ? nil : picked, replacing: confirmed)
+                try $0.importPriceData(key: key, data: data, currency: picked.isEmpty ? nil : picked, replacing: confirmed)
             }
         } catch {
             await preview(error: Self.text(error), wantsReplace: choice.wantsReplace).value
@@ -102,10 +102,10 @@ final class PriceImportDraft {
             return Task {}
         }
         loading = true
-        let isin = isin, data = source.data, picked = currency
+        let key = key, data = source.data, picked = currency
         return Task {
             do {
-                let preview = try await pin.run { try $0.previewPriceImport(isin: isin, data: data, currency: picked.isEmpty ? nil : picked) }
+                let preview = try await pin.run { try $0.previewPriceImport(key: key, data: data, currency: picked.isEmpty ? nil : picked) }
                 guard mine == request else { return }
                 if preview.needsCurrency { asksCurrency = true }
                 choice = PriceImportChoice(preview: preview, wantsReplace: wantsReplace)
