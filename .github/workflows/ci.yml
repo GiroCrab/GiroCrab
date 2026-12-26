@@ -311,6 +311,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-cashflow-detail.mjs
       - name: Test the header band colours of the Linux app
         run: node --test GiroCrabLinux/scripts/test-header-band.mjs
+      - name: Test the hideable parts of the Linux sidebar (#3933)
+        run: node --test GiroCrabLinux/scripts/test-sidebar-parts.mjs
       - name: Test the header layout of the Linux booking list (#2876)
         run: node --test GiroCrabLinux/scripts/test-header-layout.mjs
       - name: Test the distributions figures of the Linux app (#3070)
