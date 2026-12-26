@@ -1235,7 +1235,8 @@ struct MainSplitView: View {
         .task(id: model.transferCancelNotice?.id) {
             cancelNoticeShown = false
             guard model.transferCancelNotice != nil else { return }
-            try? await Task.sleep(for: .milliseconds(600))
+            // Over a form opened meanwhile, the iPhone would show neither: the notice waits until it is closed.
+            repeat { try? await Task.sleep(for: .milliseconds(600)) } while model.orderFormShown && !Task.isCancelled
             cancelNoticeShown = !Task.isCancelled
         }
         .alert("Stornierung nicht bestätigt", isPresented: $cancelNoticeShown) {

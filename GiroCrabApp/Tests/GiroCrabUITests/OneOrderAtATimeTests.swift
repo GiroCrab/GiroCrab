@@ -30,6 +30,7 @@ final class OneOrderAtATimeTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        if model != nil { try? await drain() }  // also after a test that failed half-way
         ScriptedVault.sessions = []
         clearBankingBlock()
         model = nil
@@ -39,15 +40,21 @@ final class OneOrderAtATimeTests: XCTestCase {
     /// The app at rest: unlocked, no order, no form, no message.
     private func reset() async throws {
         model.releaseVaultState()
-        for session in sessions { session.answer.open(.failure(Refused())); session.cancelled.open(.cancelled) }
-        try await settle()
-        ScriptedVault.sessions = []
+        try await drain()
         model.batchDraft = BatchDraft()
         model.collectionFiles = []
         model.showCollectionSheet = false
         clearMessages()
         try await unlock()
         XCTAssertTrue(model.canTransfer && !Order.allCases.contains { sheet($0) || isFilled($0) }, "control: at rest")
+    }
+
+    /// Answers what still waits: no session outlives its test.
+    private func drain() async throws {
+        for session in sessions { session.answer.open(.failure(Refused())); session.cancelled.open(.cancelled) }
+        try await cancelEnded()
+        try await settle()
+        ScriptedVault.sessions = []
     }
 
     private func clearMessages() {
@@ -65,6 +72,8 @@ final class OneOrderAtATimeTests: XCTestCase {
         for _ in 0..<1000 where !condition() { try await Task.sleep(for: .milliseconds(5)) }
         if !condition() { XCTFail("Timed out waiting for \(what)"); throw CancellationError() }
     }
+
+    private func cancelEnded() async throws { try await waitUntil("the end of the cancel") { !model.orderEnding } }
 
     private func settle() async throws { try await Task.sleep(for: .milliseconds(60)) }
 
@@ -128,7 +137,7 @@ final class OneOrderAtATimeTests: XCTestCase {
         }
         session.answer.open(step)
         if cancelToo { session.cancelled.open(cancel) }
-        if cancelToo { try await waitUntil("the end of the cancel") { !model.orderEnding } }
+        if cancelToo { try await cancelEnded() }
         try await settle()
     }
 
@@ -226,7 +235,7 @@ final class OneOrderAtATimeTests: XCTestCase {
                 let a = try await run(.transfer)
                 model.cancelSync()
                 a.cancelled.open(late == .error ? .cancelled : .cancellationFailed(reason: ""))
-                try await settle()
+                try await cancelEnded()
                 clearMessages()
                 model.showTransferSheet = false
                 let b = try await run(order)
@@ -310,12 +319,11 @@ final class OneOrderAtATimeTests: XCTestCase {
                 model.cancelSync()
                 if startFirst { try await answer(session, .unknown, cancelToo: false) }
                 session.cancelled.open(.cancellationUnknown(reason: "Ausgang unklar"))
-                try await settle()
-                try await waitUntil("the end of the cancel") { !model.orderEnding }
+                try await cancelEnded()
                 if !startFirst { try await answer(session, .unknown, cancelToo: false) }
                 let named = order == .transfer || order == .batch
                 for checked in [false, true] {
-                    if checked { model.recheckTransferCancel(); try await settle() }
+                    if checked { model.recheckTransferCancel(); try await cancelEnded() }
                     let text = model.transferCancelNotice?.message ?? ""
                     XCTAssertTrue(text.contains("Prüfen Sie den Status erneut"), "control (\(what)): \(text)")
                     XCTAssertEqual(text.contains("Referenz (EndToEnd-ID): GC1"), named, "\(what): \(text)")
@@ -357,6 +365,20 @@ final class OneOrderAtATimeTests: XCTestCase {
         }
     }
 
+    /// „Demo ansehen“ opens its vault on a way of its own: the own order's reference and button stay behind too.
+    func testTheNoticeLeavesTheReferenceWhenTheDemoIsShown() async throws {
+        let session = try await run(.transfer)
+        model.cancelSync()
+        try await answer(session, .unknown)
+        XCTAssertTrue(model.transferCancelNotice?.message.contains("GC1") == true, "control")
+        let own = try XCTUnwrap(model.vault)
+        model.demoActive = false
+        model.showDemo()
+        XCTAssertFalse(model.vault === own, "control: another vault")
+        let notice = try XCTUnwrap(model.transferCancelNotice)
+        XCTAssertTrue(notice.session == nil && notice.reference == nil && notice.message.contains("Ausgang unklar"), notice.message)
+    }
+
     /// „Status erneut prüfen“ cancels again: the order is unanswered until that returns.
     func testCheckingAgainBlocksUntilTheAnswer() async throws {
         let session = try await run(.transfer)
@@ -366,12 +388,12 @@ final class OneOrderAtATimeTests: XCTestCase {
         model.recheckTransferCancel()
         try await checkBlocked("checking")
         session.cancelled.open(.cancellationPending(reason: "noch offen"))
-        try await settle()
+        try await cancelEnded()
         XCTAssertTrue(model.transferCancelNotice?.message.contains("noch offen") == true && model.canTransfer, "\(told)")
         session.cancelled.close()
         model.recheckTransferCancel()
         session.cancelled.open(.cancelled)
-        try await settle()
+        try await cancelEnded()
         XCTAssertEqual(told, ["Überweisung bei bunq storniert (bestätigt)."])
         XCTAssertTrue(model.canTransfer)
     }
@@ -388,7 +410,7 @@ final class OneOrderAtATimeTests: XCTestCase {
             if checking { model.recheckTransferCancel() }
             model.releaseVaultState()
             session.cancelled.open(.cancellationPending(reason: "noch offen"))
-            try await settle()
+            try await cancelEnded()
             XCTAssertTrue(model.transferCancelNotice != nil && model.transferCancelNotice?.session == nil, "checking: \(checking)")
         }
     }

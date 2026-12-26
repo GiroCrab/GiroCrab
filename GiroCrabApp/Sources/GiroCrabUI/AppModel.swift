@@ -33,6 +33,7 @@ public final class AppModel {
             selectionKpiTask = nil
             selectionShares = [:]
             if vault !== oldValue { dropVaultUndoSteps() }
+            if vault !== oldValue { transferCancelNotice?.leaveVault() }  // every way to another vault, also to the demo
             // a load of daily prices keeps its vault open: locked or swapped, it ends (a restore ends it in the core)
             // and its flag goes with it, also when the lock screen has replaced the views
             if vault !== oldValue { oldValue?.cancelPriceLoad(); cryptoStore.priceLoad = nil }
@@ -2442,7 +2443,6 @@ public final class AppModel {
             pendingDayJump = nil // the other vault's list can have the same filter
             // pairs of the previous vault (demo ↔ own) must not stay on screen
             closeDuplicates()
-            transferCancelNotice?.leaveVault()
             // their bookings are the previous vault's: a confirmation must not write them here
             newCategoryRequest = nil
             splitCategoryRequest = nil

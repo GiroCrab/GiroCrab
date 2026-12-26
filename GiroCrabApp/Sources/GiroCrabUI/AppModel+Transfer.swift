@@ -104,6 +104,9 @@ extension AppModel {
         (transferAccounts + savingsTransferSources).contains { $0.id == accountID } && bankingGate(forAccount: accountID) == nil
     }
 
+    /// The form of one of the four kinds of order is on screen.
+    var orderFormShown: Bool { showTransferSheet || showBatchSheet || showStandingSheet || showCollectionSheet }
+
     var canTransfer: Bool {
         vault != nil && !transferFormAccounts.isEmpty && syncingConnectionID == nil && activeTransfer == nil && !orderEnding
     }
