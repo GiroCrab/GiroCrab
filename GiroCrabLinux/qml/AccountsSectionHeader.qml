@@ -9,9 +9,15 @@ import QtQuick.Layouts
 Item {
     id: header
     width: parent ? parent.width : 200
-    implicitHeight: AppModel.allAccounts.length ? col.implicitHeight + 22 : 0
+    implicitHeight: AppModel.allAccounts.length ? col.implicitHeight + topGap + 10 : 0
     height: implicitHeight
     visible: AppModel.allAccounts.length > 0
+    /// Buttons, view picker and search field can be switched off (#3933).
+    readonly property bool showsTools: SidebarModel.shows("accountTools")
+    /// No gap to rows above when the heading is the first row.
+    readonly property int topGap: SidebarModel.shows("newBookings") || SidebarModel.shows("wealth") ? 12 : 4
+    /// `point` (in this item) lies on the search field, which has its own right click.
+    function isSearchField(point) { return searchPill.visible && searchPill.contains(header.mapToItem(searchPill, point.x, point.y)) }
     function toggleAccounts(recursive) {
         const shouldCollapse = !SidebarModel.accountsCollapsed
         SidebarModel.accountsCollapsed = shouldCollapse
@@ -23,7 +29,7 @@ Item {
     ColumnLayout {
         id: col
         anchors.left: parent.left; anchors.right: parent.right
-        anchors.leftMargin: 8 + SidebarModel.rowLeading; anchors.rightMargin: 14; anchors.top: parent.top; anchors.topMargin: 12
+        anchors.leftMargin: 8 + SidebarModel.rowLeading; anchors.rightMargin: 14; anchors.top: parent.top; anchors.topMargin: header.topGap
         spacing: 6
         RowLayout {
             spacing: 2
@@ -41,21 +47,22 @@ Item {
             Item { Layout.fillWidth: true }
             IconButton {
                 readonly property string label: AppModel.showArchivedAccounts ? qsTr("Archivierte Konten ausblenden") : qsTr("Archivierte Konten einblenden")
-                visible: AppModel.hasArchivedAccounts
+                visible: header.showsTools && AppModel.hasArchivedAccounts
                 symbol: AppModel.showArchivedAccounts ? "archivebox.fill" : "archivebox"; symbolSize: 14
                 implicitWidth: 26; implicitHeight: 20
                 ToolTip.text: label; Accessible.name: label
                 onClicked: AppModel.showArchivedAccounts = !AppModel.showArchivedAccounts
             }
             // folder symbols: these act on groups, not on accounts
-            IconButton { visible: AppModel.accountView === "byGroup"; symbol: "folder.badge.plus"; symbolSize: 14
+            IconButton { visible: header.showsTools && AppModel.accountView === "byGroup"; symbol: "folder.badge.plus"; symbolSize: 14
                          implicitWidth: 26; implicitHeight: 20; ToolTip.text: qsTr("Neue Gruppe …"); Accessible.name: qsTr("Neue Gruppe")
                          onClicked: AppModel.groupDialog = { kind: "create", movingAccount: null, parent: null } }
-            IconButton { visible: AppModel.accountView === "byGroup"; symbol: "gearshape"; symbolSize: 14
+            IconButton { visible: header.showsTools && AppModel.accountView === "byGroup"; symbol: "gearshape"; symbolSize: 14
                          implicitWidth: 26; implicitHeight: 20; ToolTip.text: qsTr("Gruppen bearbeiten …"); Accessible.name: qsTr("Gruppen bearbeiten")
                          onClicked: AppModel.openGroupManager() }
         }
         Segmented {
+            visible: header.showsTools
             Layout.fillWidth: true
             Accessible.name: qsTr("Konten anzeigen nach")
             options: [{ id: "byGroup", title: qsTr("Gruppen") }, { id: "byBank", title: qsTr("Banken") }, { id: "byKind", title: qsTr("Kontoart") }]
@@ -63,7 +70,8 @@ Item {
             onActivated: id => AppModel.setAccountView(id)
         }
         Rectangle {
-            visible: !SidebarModel.accountsCollapsed || AppModel.isSidebarAccountSearching
+            id: searchPill
+            visible: header.showsTools && (!SidebarModel.accountsCollapsed || AppModel.isSidebarAccountSearching)
             Layout.fillWidth: true
             Layout.topMargin: 6
             implicitHeight: searchRow.implicitHeight + 10
