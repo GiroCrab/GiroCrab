@@ -41,8 +41,6 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: macos-latest
     timeout-minutes: 45
-    outputs:
-      swift-build: ${{ steps.swift-build.outputs.key }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,13 +69,14 @@ jobs:
       - name: Name of the Swift build cache
         id: swift-build
         run: echo "key=swift-build-$RUNNER_ARCH-$(xcodebuild -version | tr -cs '[:alnum:].\n' '-' | paste -sd- -)" >> "$GITHUB_OUTPUT"
-      - name: Set file times from the content
-        run: python3 -I scripts/stamp-swift-sources.py
-      - name: Build SwiftUI app and tests
+      - name: Set file times from the content, build SwiftUI app and tests
         id: build
         continue-on-error: true
         timeout-minutes: 20
-        run: cd GiroCrabApp && swift build --build-tests
+        run: |
+          python3 -I scripts/stamp-swift-sources.py
+          cd GiroCrabApp
+          swift build --build-tests
       - name: Save Swift build
         if: steps.build.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -94,14 +93,18 @@ jobs:
     permissions:
       actions: write # gh cache delete
     steps:
+      # The run id at the end of the key only grows: if an old run is started again, its build
+      # goes, not the newer one.
       - name: Delete older Swift builds of main
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          NEWEST: ${{ needs.fill.outputs.swift-build }}
         run: |
-          caches=$(gh cache list --ref refs/heads/main --key swift-build- --limit 100 --json id,key --jq '.[] | "\(.id) \(.key)"')
-          grep -qF " $NEWEST" <<<"$caches" || { echo "::warning::$NEWEST was not saved, nothing deleted"; exit 0; }
+          gh cache list --ref refs/heads/main --key swift-build- --limit 100 --json id,key --jq '
+              map(. + {run: (.key | split("-") | last | tonumber)}) | sort_by(.run) | .[:-1][] | "\(.id) \(.key)"' > old
+          failed=0
           while read -r id key; do
-            if [ "$key" != "$NEWEST" ]; then echo "Deleting $key"; gh cache delete "$id" || true; fi
-          done <<<"$caches"
+            echo "Deleting $key"
+            gh cache delete "$id" || failed=1
+          done < old
+          exit "$failed"
