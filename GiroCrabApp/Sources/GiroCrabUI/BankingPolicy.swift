@@ -662,24 +662,29 @@ public final class BankingPolicy {
         let wasOnline = storedDoc != nil && stored?.verifiedOnline == true
         // Stored before the time was kept: the period starts now.
         let checked = wasOnline ? stored?.checked ?? now() : nil
+        var saveFailure: String?
         bundledDocument = bundled.flatMap {
             verifiedDocument(json: $0.json, signature: $0.signature, pqSignature: $0.pqSignature)
         }
         if let bundledDoc = bundledDocument, let bundled,
            bundledDoc.sequence > (storedDoc?.sequence ?? 0) || storedDoc == nil {
             storedDoc = bundledDoc
-            try? store.save(StoredBankingPolicy(
-                json: bundled.json, signature: bundled.signature, pqSignature: bundled.pqSignature,
-                verifiedOnline: wasOnline, checked: checked
-            ))
+            do {
+                try store.save(StoredBankingPolicy(
+                    json: bundled.json, signature: bundled.signature, pqSignature: bundled.pqSignature,
+                    verifiedOnline: wasOnline, checked: checked
+                ))
+            } catch { saveFailure = error.localizedDescription }
         } else if var stored, wasOnline, stored.checked == nil {
             stored.checked = checked
-            try? store.save(stored)
+            do { try store.save(stored) } catch { saveFailure = error.localizedDescription }
         }
         document = storedDoc
         verifiedOnline = wasOnline
         lastVerified = checked
         apply()
+        // Only now: `apply()` takes a `lastFailure` for a failed check and shows the block.
+        lastFailure = saveFailure
     }
 
     // MARK: Checking
