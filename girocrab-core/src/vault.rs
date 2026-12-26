@@ -577,6 +577,15 @@ impl Vault {
         crate::schema::migrate(conn)
     }
 
+    /// Runs an `SELECT sqlcipher_export(…)` in one transaction. On its own it commits after every
+    /// table and index (over 150 times) and waits each time until the data is on the disk.
+    /// A failed export is rolled back, so the attached database can be detached.
+    pub(crate) fn export_at_once(conn: &Connection, export: &str) -> rusqlite::Result<()> {
+        let tx = conn.unchecked_transaction()?;
+        tx.query_row(export, [], |_| Ok(()))?;
+        tx.commit()
+    }
+
     /// Writes a consistent copy of this vault to `dest_path` (replacing it),
     /// encrypted with `key` (`x'…'` raw key or a password). Runs under the
     /// connection lock, so concurrent writes never end up half in the copy.
@@ -599,11 +608,9 @@ impl Vault {
         let conn = self.db()?;
         conn.execute("ATTACH DATABASE ?1 AS snap KEY ?2", params![dest_path, key])?;
         Self::skip_disk_sync_in_tests(&conn, "snap");
-        let res = conn
-            .query_row("SELECT sqlcipher_export('snap')", [], |_| Ok(()))
-            .and_then(|_| {
-                conn.execute_batch(&format!("PRAGMA snap.user_version = {SCHEMA_VERSION}"))
-            });
+        let res = Self::export_at_once(&conn, "SELECT sqlcipher_export('snap')").and_then(|()| {
+            conn.execute_batch(&format!("PRAGMA snap.user_version = {SCHEMA_VERSION}"))
+        });
         let _ = conn.execute_batch("DETACH DATABASE snap");
         res?;
         Ok(())
