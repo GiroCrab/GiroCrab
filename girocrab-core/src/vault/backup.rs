@@ -14,6 +14,7 @@ use super::Vault;
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::tr;
 use crate::schema::has_table;
+use crate::secret::raw_key_sql;
 
 /// Shortest password `write_backup` accepts (the macOS dialog requires the same).
 pub(crate) const MIN_BACKUP_PASSWORD_CHARS: usize = 8;
@@ -285,7 +286,7 @@ impl Vault {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap_or(0);
-        let hex_key = Zeroizing::new(format!("x'{}'", hex::encode(key)));
+        let hex_key = raw_key_sql("x'", key, "'");
         let copied = conn
             .execute(
                 "ATTACH DATABASE ?1 AS prefints KEY ?2",

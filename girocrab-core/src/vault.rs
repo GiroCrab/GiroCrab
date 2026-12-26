@@ -21,6 +21,7 @@ use rusqlite::{Connection, params};
 use zeroize::Zeroizing;
 
 use crate::error::{CoreError, CoreResult};
+use crate::secret::raw_key_sql;
 
 pub(crate) mod accounts;
 mod backup;
@@ -485,7 +486,7 @@ impl Vault {
         #[cfg(test)]
         crate::test_support::fast_password_hashing();
         // Raw key syntax: x'..hex..' -> no PBKDF2 on every open, key comes from Keychain.
-        let pragma = Zeroizing::new(format!("PRAGMA key = \"x'{}'\";", hex::encode(key)));
+        let pragma = raw_key_sql("PRAGMA key = \"x'", key, "'\";");
         conn.execute_batch(&pragma)?;
         // Best effort: lock + wipe SQLCipher's in-memory key/page buffers.
         // Not in unit tests: the mlock/munlock on every allocation makes the
@@ -928,7 +929,7 @@ impl Vault {
                 message: "master key must be at least 16 bytes".into(),
             });
         }
-        let pragma = Zeroizing::new(format!("PRAGMA rekey = \"x'{}'\";", hex::encode(&*key)));
+        let pragma = raw_key_sql("PRAGMA rekey = \"x'", &key, "'\";");
         self.db()?.execute_batch(&pragma)?;
         *self.kept_key() = key;
         Ok(())
@@ -938,7 +939,7 @@ impl Vault {
     /// (replacing it), for the sync folder. Runs under the connection lock,
     /// so concurrent writes never end up half in the copy.
     pub fn write_snapshot(&self, dest_path: String) -> Result<(), CoreError> {
-        let raw_key = Zeroizing::new(format!("x'{}'", hex::encode(&**self.kept_key())));
+        let raw_key = raw_key_sql("x'", &self.kept_key(), "'");
         self.export_to(&dest_path, &raw_key)
     }
 

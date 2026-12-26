@@ -7,6 +7,7 @@ use zeroize::Zeroizing;
 
 use super::Vault;
 use crate::error::{CoreError, CoreResult};
+use crate::secret::raw_key_sql;
 
 impl Vault {
     // includes soft-deleted rows: the merge reads and matches every row of
@@ -187,7 +188,7 @@ impl Vault {
         let conn = self.db()?;
         let before = conn.total_changes();
         let links_before = crate::document_links::snapshot(&conn)?;
-        let raw_key = Zeroizing::new(format!("x'{}'", hex::encode(&*key)));
+        let raw_key = raw_key_sql("x'", &key, "'");
         conn.execute(
             "ATTACH DATABASE ?1 AS other KEY ?2",
             params![other_path, &*raw_key],
