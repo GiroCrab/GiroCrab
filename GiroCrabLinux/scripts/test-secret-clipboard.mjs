@@ -8,9 +8,9 @@ import { test } from "node:test";
 const read = f => readFileSync(new URL(`../qml/${f}`, import.meta.url), "utf8");
 const model = read("AppModel.qml"), external = read("ExternalAccessSettings.qml"), backup = read("BackupPasswordSheet.qml");
 const expression = (source, name) => {
-    const m = source.match(new RegExp(`readonly property bool ${name}: (.+)`));
-    assert.ok(m, name);
-    return m[1];
+    const marker = `readonly property bool ${name}: `, at = source.indexOf(marker);
+    assert.ok(at >= 0, name);
+    return source.slice(at + marker.length, source.indexOf("\n", at));
 };
 const copyBody = model.match(/function copyShownSecret\(text\) \{([\s\S]*?)\n    \}/)[1];
 
