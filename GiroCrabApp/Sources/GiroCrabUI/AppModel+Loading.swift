@@ -1030,10 +1030,11 @@ extension AppModel {
     /// inspector after an edit moved it out of the filter). `held`: the held bookings
     /// read in the same load; a read taken since the load started stays (#2710).
     func publish(_ p: BookingPage, filter: BookingFilter, held: HeldRead) {
-        // a waiting day belongs to the list it was clicked in; more rows or balances are still that list
-        var same = filter
-        if let old = shownListFilter { (same.limit, same.offset, same.withBalances) = (old.limit, old.offset, old.withBalances) }
-        if same != shownListFilter { pendingDayJump = nil }
+        // a waiting day belongs to the list wanted at the click; more rows or balances are still that list
+        if var list = pendingDayJump?.list {
+            (list.limit, list.offset, list.withBalances) = (filter.limit, filter.offset, filter.withBalances)
+            if list != filter { pendingDayJump = nil }
+        }
         shownListFilter = filter
         if let found = held.found, held.generation == heldReadGeneration {
             applyHeldBookings(ids: held.ids, found: found)
@@ -1041,7 +1042,7 @@ extension AppModel {
             heldReadGeneration &+= 1
         }
         // taken first: the fallback selection below would otherwise cancel it
-        let (selectAll, day) = (selectAllAfterReload, pendingDayJump)
+        let (selectAll, jump) = (selectAllAfterReload, pendingDayJump)
         selectAllAfterReload = false
         page = p
         if viewSwitchPending {
@@ -1072,7 +1073,7 @@ extension AppModel {
         }
         viewSwitchPending = false
         pruneMultiSelection()
-        if selectAll { selectAllShownBookings() } else if let day { goToDay(day) }
+        if selectAll { selectAllShownBookings() } else if let jump { goToDay(jump.day, in: jump.list) }
     }
 
     /// Running balances (#577) fit only a selection of accounts (one account, a
@@ -1452,12 +1453,12 @@ extension AppModel {
     /// Jump to `date` in the booking stream: that day, or the nearest earlier
     /// day with bookings (the balance of a quiet day comes from there). A day further back than the
     /// loaded pages follows once they are in, unless the user did something else meanwhile.
-    func jumpToDay(_ date: Date) { goToDay(DateText.iso(date)) }
+    func jumpToDay(_ date: Date) { goToDay(DateText.iso(date), in: listFilter) }
 
-    private func goToDay(_ day: String) {
-        pendingDayJump = day
+    private func goToDay(_ day: String, in list: BookingFilter) {
+        pendingDayJump = (day, list)
         let loading = loadBookings(through: day) { [weak self] in
-            guard let self, self.pendingDayJump == day, !self.isReloadingList else { return }
+            guard let self, self.pendingDayJump?.day == day, !self.isReloadingList else { return }
             self.scrollToLoadedDay(day)
         }
         // a new list on its way replaces the fetched bookings again: `publish` goes on from there

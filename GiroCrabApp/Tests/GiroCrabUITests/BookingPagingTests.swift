@@ -541,6 +541,23 @@ final class BookingPagingTests: XCTestCase {
         }
     }
 
+    /// Another list is loading already at the click: the day is meant for that one and follows in it.
+    func testAJumpWhileAnotherListLoadsGoesToTheDayInTheNewList() async throws {
+        let all = try allMatching()
+        let far = all[all.count * 2 / 3].bookingDate
+        loadFirstPage(of: 20)
+        model.scope = .everyday
+        XCTAssertTrue(model.isReloadingList, "the new list is not there yet")
+        model.jumpToDay(try XCTUnwrap(DateText.date(far)))
+        XCTAssertNil(model.scrollToDay)
+        try await awaitJump()
+        let everyday = try allMatching()
+        XCTAssertLessThan(everyday.count, all.count)
+        let day = try XCTUnwrap(everyday.first { $0.bookingDate <= far }).bookingDate
+        XCTAssertEqual(model.scrollToDay?.day, day)
+        XCTAssertEqual(model.bookings.map(\.id), Array(everyday.prefix(model.bookings.count)).map(\.id))
+    }
+
     /// No new list comes (locked, or the load fails): the wish ends there and does not run on the
     /// next list, which can come much later.
     func testALockOrAFailedLoadEndsThePendingJump() async throws {

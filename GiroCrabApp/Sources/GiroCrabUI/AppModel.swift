@@ -1226,9 +1226,9 @@ public final class AppModel {
     /// final move, also one that comes back to the same row (#2372), and so does ⌘A, which takes
     /// over its load (#2461).
     @ObservationIgnored var pendingEndMove = false
-    /// Day a click in the balance chart waits for while its bookings load (`goToDay`), also across a
-    /// reload of the same list. Cleared by a newer selection or list, and when the user scrolls.
-    @ObservationIgnored var pendingDayJump: String?
+    /// Day a click in the balance chart waits for while its bookings load (`goToDay`), and the filter of
+    /// the list wanted then: it survives a reload of that list, not another one, a selection or scrolling.
+    @ObservationIgnored var pendingDayJump: (day: String, list: BookingFilter)?
     /// The filter the list on screen was loaded with: further pages continue that list,
     /// even when `listFilter` already describes the next one (#1696).
     @ObservationIgnored var shownListFilter: BookingFilter?
