@@ -16,6 +16,8 @@ Item {
     /// inside the chevron zone are ignored so rapid chevron clicks do not triple-toggle.
     property real chevronEnd: 0
     signal doubleClicked(bool recursive)
+    /// (x, y) in the row lies on its content, where its own menu opens: not beside it or in `topGap`.
+    function onContent(x, y) { return x >= area.x && x < area.x + area.width && y >= area.y }
     width: ListView.view ? ListView.view.width : 200
     height: rowHeight + topGap
 

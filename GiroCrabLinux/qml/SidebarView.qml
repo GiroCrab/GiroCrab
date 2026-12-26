@@ -116,16 +116,19 @@ Rectangle {
         if (r.type === "nav") return r.key === "newBookings" || r.key === "uncategorized" || r.key === "documents"
         return ["allAccounts", "userGroup", "kindGroup", "account", "connection", "category"].indexOf(r.type) >= 0
     }
-    /// (x, y) in the list's viewport: free area, a heading or a row without a menu of its own.
+    /// (x, y) in the list's viewport: free area, a heading, beside a row's content or a row without a menu of its own.
     function opensOptionsAt(x, y) {
         const inHeader = y - accountsHeader.y
         if (inHeader >= 0 && inHeader < accountsHeader.height) {
             const item = accountsHeader.childAt(x, inHeader)
-            if (item && item.modelData) return !hasOwnMenu(item.modelData)
+            if (item && item.modelData) return !hasOwnMenu(item.modelData) || !item.onContent(x - item.x, inHeader - item.y)
             return !(item && item.isSearchField && item.isSearchField(accountsHeader.mapToItem(item, x, inHeader)))
         }
         const i = list.indexAt(x, y + list.contentY)
-        return i < 0 || i >= rows.length || !hasOwnMenu(rows[i])
+        if (i < 0 || i >= rows.length || !hasOwnMenu(rows[i])) return true
+        // a login's row is no SidebarRow: its menu opens on all of it
+        const row = list.itemAtIndex(i)
+        return !!row && !!row.onContent && !row.onContent(x - row.x, y + list.contentY - row.y)
     }
     /// ↑/↓: the next selectable row, kept in view.
     function moveSelection(delta) {

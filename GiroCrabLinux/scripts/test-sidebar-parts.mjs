@@ -84,3 +84,31 @@ test("every page whose row can be hidden is in the command palette", () => {
         assert.ok(palette.includes(`m.sidebarSelection = "${key}"`), key);
     assert.match(palette, /m\.scope = "All"; m\.sidebarSelection = "uncategorized"/);
 });
+
+test("beside a row's content the sidebar's menu opens, on it the row's own", () => {
+    const row = vm.createContext({ area: { x: 8, y: 10, width: 184, height: 30 } });
+    vm.runInContext(read("SidebarRow.qml").match(/function onContent\(x, y\) \{.*\}/)[0], row);
+    const group = { x: 0, y: 100, onContent: row.onContent }, login = { x: 0, y: 140 };
+    const items = [group, login], ctx = vm.createContext({
+        rows: [{ type: "userGroup" }, { type: "connection" }],
+        accountsHeader: { y: -500, height: 100 },
+        list: { contentY: 0, indexAt: (x, y) => y < 100 || y >= 180 ? -1 : y < 140 ? 0 : 1, itemAtIndex: i => items[i] }
+    });
+    for (const f of ["hasOwnMenu(r)", "opensOptionsAt(x, y)"]) vm.runInContext(`function ${f} {${block(view, `function ${f} {`)}}`, ctx);
+    assert.equal(ctx.opensOptionsAt(100, 120), false, "content");
+    for (const [x, y, where] of [[3, 120, "left margin"], [195, 120, "right margin"], [100, 104, "gap above a group"], [100, 50, "free area"]])
+        assert.equal(ctx.opensOptionsAt(x, y), true, where);
+    assert.equal(ctx.opensOptionsAt(3, 150), false, "a login's menu opens on its whole row");
+});
+
+test("a stored choice is there after a restart", () => {
+    const first = sidebar();
+    first.setShown("wealth", false);
+    // SidebarModel.store.loadSet: the stored list of names as { name: true }
+    const stored = {};
+    for (const p of JSON.parse(first.saved.hiddenParts)) stored[p] = true;
+    assert.match(model, /property var hiddenParts: knownParts\(store\.loadSet\("hiddenParts"\)\)/);
+    const again = sidebar(stored);
+    assert.equal(again.shows("wealth"), false);
+    assert.equal(again.shows("documents"), true);
+});
