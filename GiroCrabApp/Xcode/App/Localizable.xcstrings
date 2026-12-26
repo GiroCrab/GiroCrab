@@ -21105,6 +21105,17 @@
         }
       }
     },
+    "Gesamtverlauf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total history"
+          }
+        }
+      }
+    },
     "Geschenk" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -33150,6 +33161,17 @@
         }
       }
     },
+    "Nur Summe" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Total only"
+          }
+        }
+      }
+    },
     "Nur Symbol" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -36715,6 +36737,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Tangible assets by position"
+          }
+        }
+      }
+    },
+    "Sachwerte-Verlauf" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tangible Assets history"
           }
         }
       }
@@ -44954,6 +44987,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Still showing as of %@ …"
+          }
+        }
+      }
+    },
+    "Zeigt nur diese Reihe und filtert die Liste" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows only this series and filters the list"
           }
         }
       }
