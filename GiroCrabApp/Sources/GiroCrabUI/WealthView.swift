@@ -435,13 +435,12 @@ struct WealthView: View {
     @State private var distributionState = DistributionsState()
 
     @State private var ownerFilter = WealthOwnerFilter.all
-    /// Every live counted account: what is loaded, and what the owner choices are built from.
-    private var allSummary: WealthSummary {
-        WealthSummary(accounts: model.allAccounts, tangibleIds: tangibleAccountIds)
-    }
+    /// Built from the counted accounts of the shown day: on a Stichtag also from those archived since.
     private var ownerOptions: [WealthOwnerFilter] {
-        WealthOwnerFilter.options(for: WealthBucket.allCases.flatMap { allSummary.accounts($0) }
-                                  + (showsDistributions ? foreignDepots : []))
+        let accounts = activeSnapshot?.listedAccounts ?? model.allAccounts
+        let counted = WealthSummary(accounts: accounts, tangibleIds: tangibleAccountIds)
+        return WealthOwnerFilter.options(for: WealthBucket.allCases.flatMap { counted.accounts($0) }
+                                         + (showsDistributions ? foreignDepots(in: accounts) : []))
     }
     /// An owner that no longer exists (renamed, account archived) shows everybody.
     private var activeOwner: WealthOwnerFilter { ownerOptions.contains(ownerFilter) ? ownerFilter : .all }
@@ -454,7 +453,7 @@ struct WealthView: View {
     /// Everything the cards derive from accounts and positions, built once per render.
     private struct Derived {
         let tangibleIds: Set<Int64>
-        /// Every live counted account: what is loaded, and what the owner choices are built from.
+        /// Every live counted account: what is loaded.
         let allSummary: WealthSummary
         let coverageDepotIds: [Int64]
         let ownerOptions: [WealthOwnerFilter]
@@ -478,8 +477,7 @@ struct WealthView: View {
         let tangibleIds = Set(liveAccounts.map(\.id).filter { model.isTangible($0) })
         let allSummary = WealthSummary(accounts: liveAccounts, tangibleIds: tangibleIds)
         let coverageDepotIds = WealthSummary.coverageDepotIds(liveAccounts, tangibleIds: tangibleIds)
-        let ownerOptions = WealthOwnerFilter.options(for: WealthBucket.allCases.flatMap { allSummary.accounts($0) }
-                                                     + (showsDistributions ? foreignDepots : []))
+        let ownerOptions = self.ownerOptions
         let activeOwner = ownerOptions.contains(ownerFilter) ? ownerFilter : .all
         let liveOwnerAccounts = activeOwner == .all ? liveAccounts : liveAccounts.filter(activeOwner.keeps)
         let liveFullSummary = WealthSummary(accounts: liveOwnerAccounts, tangibleIds: tangibleIds)
@@ -589,7 +587,7 @@ struct WealthView: View {
         // positions and transactions can change while the depot total stays the same: a finished
         // sync (last sync time per login) or a new balance date reloads them as well
         // loaded for all owners: switching the owner filters what is already there
-        .task(id: positionsKey(d.allSummary) + ":\(model.assetClassificationVersion)") { await loadPositions(d.allSummary.depots + foreignDepots, tangibles: d.allSummary.tangibles) }
+        .task(id: positionsKey(d.allSummary) + ":\(model.assetClassificationVersion)") { await loadPositions(d.allSummary.depots + foreignDepots, tangibles: d.allSummary.tangibles, archived: archivedSnapshotDepots) }
         #if os(macOS)
         .capturableSheet(isPresented: $coverageShown) { DepotHistoryCoverageSheet(accountIds: d.coverageDepotIds).environment(model) }
         #endif
@@ -1017,9 +1015,14 @@ struct WealthView: View {
     }
 
     /// Counted depots in another currency: in no total, but the distributions page needs their positions.
-    private var foreignDepots: [Account] {
-        let ids = Set(WealthSummary.coverageDepotIds(model.allAccounts, tangibleIds: tangibleAccountIds))
-        return model.allAccounts.filter { ids.contains($0.id) && $0.inTotal && $0.currency != "EUR" }
+    private var foreignDepots: [Account] { foreignDepots(in: model.allAccounts) }
+    private func foreignDepots(in accounts: [Account]) -> [Account] {
+        let ids = Set(WealthSummary.coverageDepotIds(accounts, tangibleIds: tangibleAccountIds))
+        return accounts.filter { ids.contains($0.id) && $0.inTotal && $0.currency != "EUR" }
+    }
+    /// Depots of the Stichtag archived since: the distributions page needs their transactions.
+    private var archivedSnapshotDepots: [Account] {
+        activeSnapshot?.archivedDepots(live: model.allAccounts, tangibleIds: tangibleAccountIds) ?? []
     }
 
     /// The depots of the page, in any currency (amounts stay apart), as of the Stichtag if one is shown.
@@ -1135,7 +1138,7 @@ struct WealthView: View {
 
     private func positionsKey(_ s: WealthSummary) -> String {
         let depots = (s.depots + foreignDepots + s.tangibles).map { "\($0.id):\($0.balanceCents):\($0.balanceDate)" }.joined(separator: ",")
-        return depots + "|" + syncStamp
+        return depots + "|" + archivedSnapshotDepots.map { "\($0.id)" }.joined(separator: ",") + "|" + syncStamp
     }
 
     /// Keep the chart mounted while a Stichtag loads, so the selected point remains highlighted.
@@ -2030,8 +2033,9 @@ struct WealthView: View {
         if !Task.isCancelled, let loaded { history = loaded }
     }
 
-    private func loadPositions(_ depots: [Account], tangibles: [Account]) async {
-        let ids = depots.map(\.id)
+    /// `archived`: only their transactions, the positions of the day come with the snapshot.
+    private func loadPositions(_ depots: [Account], tangibles: [Account], archived: [Account]) async {
+        let ids = (depots + archived).map(\.id)
         // day change of the automatically priced Sachwerte: yesterday's value of one piece
         let yesterday = DateText.iso(Calendar.current.date(byAdding: .day, value: -1, to: Date()) ?? Date())
         let priced = tangibles.flatMap { model.assetItems($0.id) }

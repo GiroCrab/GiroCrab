@@ -146,6 +146,15 @@ struct WealthSnapshotViewData {
         unvaluedTangibleItemIds = unvalued
     }
 
+    /// Every account of the day, with or without data.
+    var listedAccounts: [Account] { accounts + missingAccounts }
+
+    /// Securities depots of the day that are archived in `live` by now: today's loads leave them out.
+    func archivedDepots(live: [Account], tangibleIds: Set<Int64>) -> [Account] {
+        let archived = Set(live.filter(\.isArchived).map(\.id))
+        return listedAccounts.filter { $0.kind == .brokerage && !tangibleIds.contains($0.id) && archived.contains($0.id) }
+    }
+
     /// Whether the holding of this account was observed without a quantity / price.
     func lacksQuantity(_ accountId: Int64, _ holding: Holding) -> Bool {
         unknownQuantityKeys[accountId]?.contains(DepotComposition.key(holding)) ?? false

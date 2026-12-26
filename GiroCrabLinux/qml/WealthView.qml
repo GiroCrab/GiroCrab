@@ -201,14 +201,17 @@ Rectangle {
     }
     function accountsOf(option) { return option === "all" ? AppModel.allAccounts : AppModel.allAccounts.filter(a => ownerKeeps(option, a)) }
     function effectiveAccountsOf(option) { return option === "all" ? effectiveAccounts : effectiveAccounts.filter(a => ownerKeeps(option, a)) }
-    /// Every live counted account: what is loaded, and what the owner choices are built from.
+    /// Every live counted account: what is loaded.
     readonly property var allSummary: { void AppModel.tangibleAccountIDs; return makeSummary(AppModel.allAccounts) }
     /// The choices worth offering: nothing while all accounts belong to at most one person.
-    readonly property var ownerOptions: {
-        const s = allSummary
+    /// Built from the counted accounts of the shown day: on a Stichtag also from those archived since.
+    readonly property var ownerOptions: { void AppModel.tangibleAccountIDs
+        return makeOwnerOptions(activeSnapshot ? activeSnapshot.accounts.concat(activeSnapshot.missingAccounts) : AppModel.allAccounts, showsDistributions) }
+    function makeOwnerOptions(accounts, withForeignDepots) {
+        const s = makeSummary(accounts)
         const names = {}
         // the distributions page also counts the depots in another currency
-        const foreign = showsDistributions ? AppModel.allAccounts.filter(a => foreignDepotIds.indexOf(a.id) >= 0) : []
+        const foreign = withForeignDepots ? accounts.filter(isForeignDepot) : []
         for (const a of [].concat(s.cash, s.securities, s.tangibles, s.liabilities, foreign)) names[ownerName(a)] = true
         const owners = Object.keys(names).filter(n => n !== "").sort((x, y) => x.toLowerCase().localeCompare(y.toLowerCase()))
         if (owners.length <= 1) return []
@@ -232,8 +235,21 @@ Rectangle {
     onShowsDistributionsChanged: if (showsDistributions) flick.contentY = 0
     /// Counted open depots in another currency (makeSummary leaves them out).
     readonly property var foreignDepotIds: { void AppModel.tangibleAccountIDs
-        return AppModel.allAccounts.filter(a => a.kind === "Brokerage" && !AppModel.isTangible(a.id) && a.archived_unix === null
-                                                && a.in_total && a.currency !== "EUR").map(a => a.id) }
+        return AppModel.allAccounts.filter(isForeignDepot).map(a => a.id) }
+    function isForeignDepot(a) {
+        return a.kind === "Brokerage" && !AppModel.isTangible(a.id) && a.archived_unix === null && a.in_total && a.currency !== "EUR"
+    }
+    /// Depots of the Stichtag archived since: the distributions page needs their transactions.
+    readonly property var archivedSnapshotDepotIds: { void AppModel.tangibleAccountIDs; return archivedDepotIds(activeSnapshot, AppModel.allAccounts) }
+    function archivedDepotIds(snapshot, liveAccounts) {
+        if (!snapshot) return []
+        const archived = Object.create(null)
+        for (const a of liveAccounts) if (a.archived_unix !== null) archived[a.id] = true
+        return snapshot.accounts.concat(snapshot.missingAccounts)
+            .filter(a => a.kind === "Brokerage" && !AppModel.isTangible(a.id) && archived[a.id]).map(a => a.id)
+    }
+    readonly property string archivedSnapshotDepotKey: archivedSnapshotDepotIds.join(",")
+    onArchivedSnapshotDepotKeyChanged: Qt.callLater(loadPositions)
     onForeignDepotIdsChanged: Qt.callLater(loadPositions)
     /// The depots of the page, in any currency (amounts stay apart), as of the Stichtag if one is shown.
     readonly property var distributionDepots: { void AppModel.tangibleAccountIDs
@@ -580,6 +596,8 @@ Rectangle {
         // with the depots in another currency: in no total, but the distributions page needs their activities and positions
         const depots = allSummary.securities.map(a => a.id).concat(foreignDepotIds)
         const all = depots.concat(allSummary.tangibles.map(a => a.id))
+        // only their transactions: the positions of the day come with the snapshot
+        const withTransactions = depots.concat(archivedSnapshotDepotIds)
         const gen = ++positionsGeneration
         const y = new Date(); y.setDate(y.getDate() - 1)
         const yesterday = Fmt.iso(y)
@@ -587,7 +605,7 @@ Rectangle {
             .filter(i => !i.sold && i.setup.price_source !== "manual").map(i => i.id)
         Promise.all([
             Promise.all(all.map(id => AppModel.corePromise("classified_assets", { account_id: id }))),
-            Promise.all(depots.map(id => AppModel.corePromise("list_security_transactions", { account_id: id }))),
+            Promise.all(withTransactions.map(id => AppModel.corePromise("list_security_transactions", { account_id: id }))),
             // a missing price leaves the day change unknown, it does not fail the load
             Promise.all(priced.map(id => AppModel.corePromise("asset_unit_value_on", { item_id: id, date: yesterday }).then(v => v, () => null)))
         ]).then(r => {

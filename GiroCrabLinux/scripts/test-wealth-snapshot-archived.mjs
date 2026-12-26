@@ -18,7 +18,8 @@ function extract(name) {
 }
 const ctx = { AppModel: { isTangible: () => false }, DepotMetrics: { has: v => v !== null && v !== undefined } };
 vm.createContext(ctx);
-for (const name of ["buildSnapshotViewData", "makeSummary", "summarize", "bucket", "accountsFingerprint"])
+for (const name of ["buildSnapshotViewData", "makeSummary", "summarize", "bucket", "accountsFingerprint",
+                    "ownerName", "makeOwnerOptions", "isForeignDepot", "archivedDepotIds"])
     vm.runInContext(extract(name), ctx);
 
 const account = (id, kind, archived) => ({ id, kind, currency: "EUR", balance_cents: 1, balance_date: "2025-12-01", owner: "", name: "K" + id,
@@ -47,6 +48,21 @@ test("today's figures stay without archived accounts, the live list is untouched
     assert.deepEqual(Array.from(s.cash, a => a.id), [1]);
     assert.equal(s.liabilities.length, 0);
     assert.equal(live[1].archived_unix, 1750000000);
+});
+
+test("an owner with only archived accounts can be chosen on the Stichtag, not today", () => {
+    const owned = live.map(a => Object.assign({}, a, { owner: a.id === 4 ? "Bob" : "Alice" }));
+    const data = ctx.buildSnapshotViewData(snap, owned);
+    const options = accounts => Array.from(ctx.makeOwnerOptions(accounts, false));
+    assert.deepEqual(options(data.accounts.concat(data.missingAccounts)), ["all", "owner:Alice", "owner:Bob"]);
+    assert.deepEqual(options(owned), []);
+});
+
+test("the transactions of a depot archived since are loaded for the Stichtag", () => {
+    const depots = [account(1, "Brokerage", false), account(2, "Brokerage", true), account(3, "Brokerage", true)];
+    const day = { date: "2025-06-01", accounts: [row(1, 100), row(2, 0, false)] };
+    assert.deepEqual(Array.from(ctx.archivedDepotIds(ctx.buildSnapshotViewData(day, depots), depots)), [2]);
+    assert.deepEqual(Array.from(ctx.archivedDepotIds(null, depots)), []);
 });
 
 test("a changed history switch reloads a pinned snapshot", () => {

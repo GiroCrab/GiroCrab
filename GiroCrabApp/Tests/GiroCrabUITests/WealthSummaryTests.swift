@@ -1041,6 +1041,22 @@ final class WealthSummaryTests: XCTestCase {
         XCTAssertEqual(data.visibleMissingAccounts(owner: .all, scope: .all, tangibleIds: []).map(\.id), [5],
                        "the banner names an archived account without data on the day")
         XCTAssertEqual(data.visibleUnitemizedDepots(owner: .all, scope: .all, tangibleIds: []).map(\.id), [4])
+        // the distributions page loads the transactions of the depot archived since
+        XCTAssertEqual(data.archivedDepots(live: live, tangibleIds: []).map(\.id), [4])
+        XCTAssertTrue(data.archivedDepots(live: live, tangibleIds: [4]).isEmpty)
+        // an owner who only has archived accounts can be chosen on that day, not today
+        var owned = live
+        for i in owned.indices { owned[i].owner = owned[i].id == 5 ? "Bob" : "Alice" }
+        let day = WealthSnapshotViewData(
+            snapshot: WealthSnapshot(date: "2025-06-01", accounts: [row(1, 100_000), row(5, 0, known: false)],
+                                     missingAccountIds: [5], unitemizedDepotIds: [], partiallyItemizedDepotIds: []),
+            liveAccounts: owned)
+        func options(_ accounts: [Account]) -> [WealthOwnerFilter] {
+            let counted = WealthSummary(accounts: accounts)
+            return WealthOwnerFilter.options(for: WealthBucket.allCases.flatMap { counted.accounts($0) })
+        }
+        XCTAssertTrue(options(day.listedAccounts).contains(.owner("Bob")))
+        XCTAssertTrue(options(owned).isEmpty)
         // today's figures stay without them
         XCTAssertEqual(WealthSummary(accounts: live).cash.map(\.id), [1])
         XCTAssertTrue(WealthSummary(accounts: live).liabilities.isEmpty)
