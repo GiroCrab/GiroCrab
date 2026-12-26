@@ -2186,6 +2186,7 @@ private struct BookingActionsMenu: View {
                 model.setChecked(!booking.checked, for: booking)
             }
             CategoryAssignMenu(booking: booking)
+            TagsMenu(model: model, booking: booking)
             Divider()
             Button("Regel für diesen Händler erstellen …", systemImage: "wand.and.stars") { model.openRuleEditor(from: booking) }
             // pending bookings and loan payments linked by hand can't be split (#1662)
