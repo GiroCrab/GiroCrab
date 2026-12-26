@@ -15,6 +15,7 @@ import de.girocrab.app.model.CategoryRoleChoice
 import de.girocrab.app.model.ConnectionStatus
 import de.girocrab.app.model.CoreCategoryBudgetProgress
 import de.girocrab.app.model.CoreKpiShare
+import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.TanMethod
 import de.girocrab.app.model.UserGroup
 import de.girocrab.app.model.VaultSnapshot
@@ -92,6 +93,7 @@ import uniffi.girocrab_core.MerchantStats as CoreMerchantStats
 import uniffi.girocrab_core.MergeStats as CoreMergeStatsRecord
 import uniffi.girocrab_core.DocumentInfo as CoreDocumentInfo
 import uniffi.girocrab_core.DocumentFilter as CoreDocumentFilter
+import uniffi.girocrab_core.DepotValuePoint as CoreDepotValuePoint
 
 /**
  * Handle on an open vault of `girocrab-core`, reached through the UniFFI bindings.
@@ -329,6 +331,14 @@ interface OwnVault : AutoCloseable {
      * die Kern-Konto-Id (`i64`).
      */
     fun merchantHistory(merchantKey: String, accountId: Long): MerchantHistory = MerchantHistory()
+
+    /**
+     * #3927: echter Wertverlauf der Depots (`Vault::depot_value_history_aggregate`).
+     * [accountIds] leer = alle im Gesamtstand gezählten Depots; [days] = 0 für die ganze Historie.
+     * Der Kern liefert die Tage fertig inklusive Abdeckungswechsel; kein Fake-Verlauf.
+     */
+    fun depotValueHistory(accountIds: List<Long>, days: Int): List<DepotValuePoint> =
+        throw UnsupportedOperationException("depotValueHistory läuft hier nicht über den Kern")
 
     /**
      * 4.8b: Setzt (`domain`) oder entfernt (`null`) die manuelle Logo-Domain eines Händlers
@@ -1900,6 +1910,22 @@ class NativeVaultOpener {
 
         override fun setMerchantDomain(merchantKey: String, domain: String?): String? =
             callWith("setMerchantDomain", merchantKey, domain) as? String
+
+        @Suppress("UNCHECKED_CAST")
+        override fun depotValueHistory(accountIds: List<Long>, days: Int): List<DepotValuePoint> {
+            val raw = callWith("depotValueHistoryAggregate", accountIds, days) as? List<CoreDepotValuePoint>
+                ?: throw IllegalStateException("depotValueHistoryAggregate lieferte keine Historie")
+            return raw.map {
+                DepotValuePoint(
+                    date = it.date,
+                    valueCents = it.valueCents,
+                    // `covered_depots` / `total_depots` sind im Kern `u32` → JVM `UInt`.
+                    coveredDepots = it.coveredDepots.toInt(),
+                    totalDepots = it.totalDepots.toInt(),
+                    coverageChanged = it.coverageChanged,
+                )
+            }
+        }
 
         override suspend fun fetchLogo(domain: String): ByteArray? =
             callSuspendWith("fetchLogo", domain) as? ByteArray

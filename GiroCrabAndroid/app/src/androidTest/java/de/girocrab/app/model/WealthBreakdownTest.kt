@@ -2,6 +2,7 @@ package de.girocrab.app.model
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.security.OwnVault
+import de.girocrab.app.ui.screens.depotHistoryWindow
 import de.girocrab.app.ui.screens.wealthBreakdown
 import java.time.LocalDate
 import kotlinx.coroutines.runBlocking
@@ -338,5 +339,22 @@ class WealthBreakdownTest {
         runBlocking { vm.demoLoad?.join() }
         assertEquals("the adopted snapshot stays", 100_000L, vm.netWorthCents("EUR"))
         assertEquals(VaultState.Own, vm.state.value.vaultState)
+    }
+
+    /** #3927: the real core history is windowed by the range chips without losing coverage breaks. */
+    @Test
+    fun depotHistoryWindowKeepsOnlyTheSelectedRangeAndCoverageBreaks() {
+        val today = LocalDate.of(2026, 12, 26)
+        val points = listOf(
+            DepotValuePoint("2025-01-01", 100_000, 1, 1),
+            DepotValuePoint("2026-11-01", 200_000, 1, 2),
+            DepotValuePoint("2026-12-20", 250_000, 2, 2, coverageChanged = true),
+            DepotValuePoint("2026-12-26", 260_000, 2, 2),
+        )
+        val month = depotHistoryWindow(points, 30, today)
+        assertEquals(listOf("2026-12-20", "2026-12-26"), month.map { it.date })
+        assertEquals(true, month.first().coverageChanged)
+        assertEquals(points, depotHistoryWindow(points, 0, today))
+        assertEquals(emptyList<DepotValuePoint>(), depotHistoryWindow(emptyList(), 30, today))
     }
 }

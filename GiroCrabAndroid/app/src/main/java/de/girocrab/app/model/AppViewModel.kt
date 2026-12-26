@@ -363,6 +363,8 @@ data class AppUiState(
     val currentVaultKey: String? = null,
     /** Steigt bei Tresorübernahme und nach jedem Bank-Schreibzugriff; der Screen-Effekt lädt neu. */
     val analyticsEpoch: Int = 0,
+    /** Echter Depot-Wertverlauf aus dem Kern (`depot_value_history_aggregate`, #3927). */
+    val depotHistory: List<DepotValuePoint> = emptyList(),
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /** Why that apply left matching bookings alone ("3 gesplittet, …", #2376); null = nothing or not asked. */
@@ -841,6 +843,8 @@ class AppViewModel(
     @Volatile private var selectionKpiGen = 0
     /** Zählt die Händler-Historie-Reads: eine späte Antwort darf keine neuere Buchung überschreiben. */
     @Volatile private var merchantHistoryGen = 0
+    /** #3927: Zählt die Depotverlauf-Reads; eine späte Antwort gehört nicht in den neuen Tresor. */
+    @Volatile private var depotHistoryGen = 0
     /** 4.1a: Generation der Dokumentliste; ein älterer Filter darf keinen neueren Stand überschreiben. */
     @Volatile private var documentsGen = 0
     /** 4.1a: zuletzt angeforderter Filter, mit dem auch nach einem Write neu gelesen wird. */
@@ -994,6 +998,7 @@ class AppViewModel(
             cancelOfflineAccountCreation()
             // Eine laufende Händler-Historie gehört zur vorherigen Buchung/Tresor.
             ++merchantHistoryGen
+            ++depotHistoryGen
             // 4.8b: dasselbe für das Händler-Logo.
             invalidateMerchantLogoLocked()
             // Ein anderer Tresor heißt: der alte Abruf gehört niemandem mehr (#2660 review). Ohne
@@ -1092,6 +1097,7 @@ class AppViewModel(
         reloadSplitShownCents()
         reloadCategorySuggestions()
         loadKnownRecipients(vault)
+        loadDepotHistory(vault)
         if (vault != null) reloadOfflineAccountIds(vault)
         else _state.update { it.copy(offlineAccountIds = emptySet()) }
     }
@@ -1415,6 +1421,7 @@ class AppViewModel(
             if (!discard) {
                 ++flowTotalsGen
                 ++merchantHistoryGen
+                ++depotHistoryGen
                 ++documentsGen
                 clearPreviewFilesLocked()
                 ++splitShownGen
@@ -1475,6 +1482,7 @@ class AppViewModel(
                     flowTotals = null, flowTotalsLoading = false,
                     merchantHistory = null,
                     merchantLogo = null,
+                    depotHistory = emptyList(),
                     splitShownCents = null,
                     categorySuggestions = demoSuggestions,
                     scope = Scope.All, filter = BookingFilter(), search = "", error = null,
@@ -2749,6 +2757,7 @@ class AppViewModel(
                     pruneSelection()
                     reloadOfflineAccountIds(vault)
                     loadKnownRecipients(vault)
+                    loadDepotHistory(vault)
                     if (_state.value.analyticsCashflow.isNotEmpty() && _state.value.vaultState == VaultState.Own) {
                         reloadAnalytics(_state.value.analyticsMonths)
                     }
@@ -2892,6 +2901,7 @@ class AppViewModel(
             // Die Empfänger gehören zum geschlossenen Tresor (#2401) - nicht in den nächsten zeigen.
             // Dasselbe für wiederkehrende Zahlungen: ein anderer Tresor darf keine Serien erben.
             ++merchantHistoryGen
+            ++depotHistoryGen
             invalidateMerchantLogoLocked()
             // Das Logo gehört zur Sitzung des Tresors, nicht in den nächsten.
             merchantLogoCache.clear()
@@ -3000,6 +3010,7 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
+        loadDepotHistory()
     }
 
     fun selectGroup(groupId: String) {
@@ -3007,6 +3018,7 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
+        loadDepotHistory()
     }
 
     fun selectAccount(accountId: String) {
@@ -3014,6 +3026,7 @@ class AppViewModel(
         refreshSelectionKpi()
         reloadFlowTotals()
         reloadSplitShownCents()
+        loadDepotHistory()
     }
 
     /** Long-Press/erkannter Tap: die Buchung kommt zur Auswahl hinzu oder fällt heraus. */
@@ -3776,6 +3789,34 @@ class AppViewModel(
     }
 
     /**
+     * #3927: echter Depotwertverlauf aus dem Kern (`Vault::depot_value_history_aggregate`).
+     * Ohne ausdrücklichen Konto-Scope zählt der Kern alle Depots des Gesamtstands (inklusive
+     * Archiv-Abschneidung); bei einem einzelnen Depot wird nur dieses abgefragt. Ein Fehler wird
+     * sichtbar, statt eine leere Kurve wie „keine Historie“ auszugeben.
+     */
+    fun loadDepotHistory(vault: OwnVault? = ownVault) {
+        val gen = ++depotHistoryGen
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            _state.update { it.copy(depotHistory = emptyList()) }
+            return
+        }
+        val accountIds = when (val scope = _state.value.scope) {
+            is Scope.OneAccount -> listOfNotNull(scope.accountId.toLongOrNull())
+            else -> emptyList()
+        }
+        viewModelScope.launch(ioDispatcher) {
+            val outcome = runCatching { vault.depotValueHistory(accountIds, 0) }
+            if (cleared || gen != depotHistoryGen || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
+                return@launch
+            }
+            outcome.fold(
+                onSuccess = { rows -> _state.update { it.copy(depotHistory = rows) } },
+                onFailure = { e -> _state.update { it.copy(depotHistory = emptyList(), error = errorText("Depotverlauf", e)) } },
+            )
+        }
+    }
+
+    /**
      * 4.8a: Lädt die Händler-Historie der offenen Buchung aus dem Kern (`merchant_history`).
      * Der Aufruf läuft nur im eigenen Tresor und auf [ioDispatcher]; das Ergebnis wird unter
      * [recipientLock] gegen Handle, Modus und Generation geprüft — eine Antwort eines anderen
@@ -4359,6 +4400,7 @@ class AppViewModel(
                         reloadFlowTotals()
                         reloadSplitShownCents()
                         reloadCategorySuggestions()
+                        loadDepotHistory(vault)
                         WriteOutcome.Written
                     },
                     onFailure = { e ->
@@ -7632,6 +7674,7 @@ class AppViewModel(
                         // Eine laufende Händler-Historie gehört zu den alten Daten; der Effekt lädt
                         // sie über `analyticsEpoch` neu, sobald eine Buchung offen ist.
                         ++merchantHistoryGen
+                        ++depotHistoryGen
                         // Auch dieser volle Snapshot-Reload kann Einstellungen wie die
                         // Online-Logos mitgebracht haben; der Sitzungs-Cache darf die Kernprüfung
                         // nicht umgehen (#1013).
@@ -7660,6 +7703,7 @@ class AppViewModel(
                     if (_state.value.vaultState == VaultState.Own) loadDocuments(documentFilter, silent = true)
                     reloadFlowTotals()
                     reloadSplitShownCents()
+                    loadDepotHistory(vault)
                     WriteOutcome.Written
                 },
                 onFailure = { e ->

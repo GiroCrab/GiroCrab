@@ -37,6 +37,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.AppUiState
+import de.girocrab.app.model.DepotValuePoint
 import de.girocrab.app.model.Holding
 import de.girocrab.app.model.AccountKind
 import de.girocrab.app.model.ManualLoan
@@ -105,6 +106,7 @@ fun PortfolioAndAssetsScreen(
 @Composable
 private fun DepotTab(state: AppUiState, onScope: (String?) -> Unit = {}) {
     val m = state.privacyMode
+    var range by rememberSaveable { mutableStateOf(2) }
     val wealth = remember(state.data) { wealthBreakdown(state) }
     val holdings = state.data.holdings.filter { it.accountId in state.scopedAccountIds }
     val value = holdings.sumOf { it.valueCents }
@@ -129,6 +131,9 @@ private fun DepotTab(state: AppUiState, onScope: (String?) -> Unit = {}) {
             }
         }
         item { WealthOverview(wealth, m) }
+        item {
+            DepotValueHistoryCard(state.depotHistory, m, range, { range = it })
+        }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
