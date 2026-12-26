@@ -119,7 +119,8 @@ extension View {
 
 /// Asks for the backup password: twice when saving, once (with a warning)
 /// when restoring.
-private struct BackupPasswordSheet: View {
+struct BackupPasswordSheet: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let restoring: Bool
     let confirm: (String) -> Void
@@ -128,6 +129,7 @@ private struct BackupPasswordSheet: View {
     /// Shown while both fields still hold the suggested password.
     @State private var suggestion: String?
     @State private var copied = false
+    @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
 
     private var ready: Bool {
         restoring ? !password.isEmpty : VaultBackup.acceptable(password, repeated: repeated)
@@ -153,13 +155,14 @@ private struct BackupPasswordSheet: View {
                 }
                 if let suggestion {
                     HStack {
-                        Text(suggestion).appFont(.body, design: .monospaced).textSelection(.enabled)
-                            .sensitive() // a password in clear text
+                        SecretText(text: suggestion).appFont(.body, design: .monospaced)
                         Spacer()
                         Button(copied ? "Kopiert" : "Kopieren", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                            VaultKeyManager.copyToPasteboard(suggestion)
-                            copied = true
+                            if SecretClipboard.copy(suggestion, privacyEnabled: privacyMode, isUnlocked: model.isUnlocked) {
+                                copied = true
+                            }
                         }
+                        .disabled(SecretClipboard.actionsBlocked(privacyEnabled: privacyMode, isUnlocked: model.isUnlocked))
                     }
                     Text("Sichern Sie das Passwort jetzt in der Passwörter-App oder Ihrem Passwortmanager. Die Zwischenablage wird nach 60 Sekunden geleert.")
                         .appFont(.callout).foregroundStyle(.secondary)
@@ -186,5 +189,7 @@ private struct BackupPasswordSheet: View {
         .frame(minWidth: 360)
         // typed over the suggestion: it no longer applies
         .onChange(of: password) { _, p in if p != suggestion { suggestion = nil } }
+        // locking the vault closes the sheet, and the suggested password with it
+        .onChange(of: model.isUnlocked) { _, open in if !open { dismiss() } }
     }
 }
