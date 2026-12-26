@@ -154,6 +154,8 @@ final class PortalSessionStoreTests: XCTestCase {
     /// A connection deleted before its first store was allocated never gets a persistent
     /// store or a leftover identifier.
     func testDeletedPortalLoginGetsNoPersistentStore() async throws {
+        clearBankingBlock() // the policy check cannot reach the network in a test run
+        defer { clearBankingBlock() }
         let vault = try XCTUnwrap(model.vault)
         let id = try vault.addBankConnection(connector: .americanExpress, displayName: "Amex", loginName: "test@example.com")
         let connection = try XCTUnwrap(vault.listBankConnections().first { $0.id == id })
