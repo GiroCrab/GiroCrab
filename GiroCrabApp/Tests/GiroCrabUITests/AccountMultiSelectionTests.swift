@@ -19,11 +19,20 @@ final class AccountMultiSelectionTests: XCTestCase {
         XCTAssertEqual(SidebarItem.combining(rows, previous: .account(1)), .accounts([1, 2]))
     }
 
-    func testAccountsLeavingTheSelectionAreReviewed() {
-        XCTAssertEqual(SidebarItem.accountsLeft(from: .account(1), to: .account(2)), [1])
-        XCTAssertEqual(SidebarItem.accountsLeft(from: .account(1), to: .accounts([1, 2])), [])
-        XCTAssertEqual(SidebarItem.accountsLeft(from: .accounts([1, 2]), to: .account(2)), [1])
-        XCTAssertEqual(SidebarItem.accountsLeft(from: .accounts([1, 2]), to: .wealth), [])
+    func testPickingSeveralAccountsMarksNothingAsRead() throws {
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let previous = model.autoReviewDelay
+        defer { model.autoReviewDelay = previous }
+        model.autoReviewDelay = .onAccountSwitch
+        let ids = model.allAccounts.filter { $0.newCount > 0 }.prefix(2).map(\.id)
+        XCTAssertEqual(ids.count, 2)
+        let unread = model.newCount
+
+        model.selectFromSidebar(.account(ids[0]))
+        model.selectFromSidebar(.accounts(ids.sorted()))
+        model.selectFromSidebar(.account(ids[1]))
+
+        XCTAssertEqual(model.newCount, unread)
     }
 
     func testDeletedMemberResetsTheSelectionAtOnce() {

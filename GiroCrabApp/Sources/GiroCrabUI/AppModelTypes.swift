@@ -48,19 +48,6 @@ enum SidebarItem: Hashable {
         return ids.first.map(SidebarItem.account) ?? added.first
     }
 
-    /// Accounts selected before and not any more, when the new selection is accounts too.
-    static func accountsLeft(from previous: SidebarItem?, to next: SidebarItem?) -> [Int64] {
-        func ids(_ item: SidebarItem?) -> [Int64] {
-            switch item {
-            case .account(let id)?: [id]
-            case .accounts(let ids)?: ids
-            default: []
-            }
-        }
-        let now = Set(ids(next))
-        return now.isEmpty ? [] : ids(previous).filter { !now.contains($0) }
-    }
-
     /// Whether this selection is an overall money context (#337): its KPI sums
     /// follow the effective total set (account switch, group, archiving). The
     /// booking list never narrows — a total context is not a proof context. A
