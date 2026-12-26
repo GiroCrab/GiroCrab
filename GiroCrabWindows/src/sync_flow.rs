@@ -226,6 +226,8 @@ pub trait Stepper {
     fn start(&self) -> Result<SyncStep, CoreError>;
     fn submit_code(&self, code: String) -> Result<SyncStep, CoreError>;
     fn poll(&self) -> Result<SyncStep, CoreError>;
+    /// Leaves out what the bank asks for during the fetch; the rest is fetched and stored.
+    fn skip(&self) -> Result<SyncStep, CoreError>;
     fn is_fetching(&self) -> bool;
     fn cancel(&self);
 }
@@ -374,8 +376,13 @@ fn run_steps<S: Stepper, U: Ui>(
     };
     let mut step = session.start().map_err(|e| e.to_string())?;
     loop {
-        if now() >= deadline {
+        if now() >= deadline && !matches!(step, SyncStep::Finished { .. }) {
             attempt.warn("step=deadline");
+            // what is fetched already gets stored, only the open question is left out (#3718)
+            if session.is_fetching() {
+                step = session.skip().map_err(|e| e.to_string())?;
+                continue;
+            }
             session.cancel();
             return Err(TIMEOUT.into());
         }
@@ -442,6 +449,10 @@ fn wait_and_poll<S: Stepper, U: Ui>(
             return Err(CANCELLED.into());
         }
         if now() >= expires {
+            if fetching {
+                // the caller leaves the question out
+                return Ok(SyncStep::StillWaiting { challenge });
+            }
             session.cancel();
             return Err(if expires == deadline {
                 TIMEOUT
@@ -621,6 +632,9 @@ mod tests {
                 self.fetching.set(true);
             }
             self.next("poll".into())
+        }
+        fn skip(&self) -> Result<SyncStep, CoreError> {
+            self.next("skip".into())
         }
         fn is_fetching(&self) -> bool {
             self.fetching.get()
@@ -916,6 +930,48 @@ mod tests {
             }
             assert_eq!(*session.log.borrow(), expected);
         }
+    }
+
+    #[test]
+    fn dialog_timeout_during_the_fetch_leaves_out_only_the_open_question() {
+        for kind in [ChallengeKind::DecoupledPush, ChallengeKind::Progress] {
+            let ui = waiting_ui();
+            let mut push = challenge(kind, None);
+            push.poll_interval_seconds = 30;
+            let mut steps: Vec<_> = (0..20)
+                .map(|_| {
+                    Ok(SyncStep::StillWaiting {
+                        challenge: push.clone(),
+                    })
+                })
+                .collect();
+            // the fetch goes on after the skip and asks once more
+            steps.push(need(ChallengeKind::Code, None));
+            steps.push(done());
+            let session = FakeSession::with(steps);
+            session.fetching.set(true);
+            drive(&session, &ui).unwrap();
+            let log = session.log.borrow();
+            assert_eq!(log.iter().filter(|c| *c == "poll").count(), 19);
+            assert_eq!(log[20..], ["skip", "skip"]);
+        }
+    }
+
+    #[test]
+    fn dialog_timeout_during_the_login_cancels() {
+        let ui = waiting_ui();
+        let mut push = challenge(ChallengeKind::DecoupledPush, None);
+        push.poll_interval_seconds = 30;
+        let steps = (0..20)
+            .map(|_| {
+                Ok(SyncStep::StillWaiting {
+                    challenge: push.clone(),
+                })
+            })
+            .collect();
+        let session = FakeSession::with(steps);
+        assert_eq!(drive(&session, &ui).unwrap_err(), TIMEOUT);
+        assert_eq!(session.log.borrow().last().unwrap(), "cancel");
     }
 
     #[test]

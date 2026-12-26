@@ -1508,6 +1508,9 @@ impl sync_flow::Stepper for CoreStepper {
     fn poll(&self) -> Result<SyncStep, girocrab_core::CoreError> {
         self.rt.block_on(self.session.poll())
     }
+    fn skip(&self) -> Result<SyncStep, girocrab_core::CoreError> {
+        self.rt.block_on(self.session.skip())
+    }
     fn is_fetching(&self) -> bool {
         self.session.is_fetching()
     }
