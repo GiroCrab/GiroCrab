@@ -367,6 +367,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-privacy-note.mjs
       - name: Balance chart with fewer points than before
         run: node --test GiroCrabLinux/scripts/test-balance-chart-count.mjs
+      - name: No scheduled sync of the Linux app while the screen is locked (#3641)
+        run: node --test GiroCrabLinux/scripts/test-auto-sync-lock.mjs
       - name: Scripts in the bank windows of the Linux app (#3856)
         run: node --test GiroCrabLinux/scripts/test-web-login-scripts.mjs
       - name: FFI types carry the optional serde derive (front ends without UniFFI)

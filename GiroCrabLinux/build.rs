@@ -79,6 +79,8 @@ fn main() {
         .cpp_file(manifest.join("cpp/webcookies.cpp"))
         .cpp_file(manifest.join("cpp/translator.cpp"))
         .cpp_file(manifest.join("cpp/filemanager.cpp"))
+        // is the screen locked: org.freedesktop.ScreenSaver, logind (cpp/screenlock.cpp)
+        .cpp_file(manifest.join("cpp/screenlock.cpp"))
         // GiroCode in dropped invoices: pages as grey images (QImageReader, QtPdf plugin)
         .cpp_file(manifest.join("cpp/qrscan.cpp"))
         .file(manifest.join("src/bridge.rs"))
