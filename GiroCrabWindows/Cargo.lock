@@ -2023,7 +2023,7 @@ dependencies = [
 
 [[package]]
 name = "girocrab-core"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "aes",
  "async-trait",
@@ -2073,7 +2073,7 @@ dependencies = [
 
 [[package]]
 name = "girocrab-mcp"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "girocrab-pipe",
  "serde_json",
@@ -2082,7 +2082,7 @@ dependencies = [
 
 [[package]]
 name = "girocrab-pipe"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "tokio",
  "windows-sys 0.101.0",
