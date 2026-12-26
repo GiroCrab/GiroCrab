@@ -48,3 +48,19 @@ test("the settings and the backup sheet use the guarded copy only", () => {
 test("a lock closes the sheet with the suggested password", () => {
     assert.match(backup, /onIsUnlockedChanged\(\) \{ if \(!AppModel\.isUnlocked && !sheet\.restoring\) sheet\.close\(\) \}/);
 });
+
+test("no backup with a suggested password nobody has seen", () => {
+    const at = backup.indexOf("readonly property bool ready: "), end = backup.indexOf("\n\n", at);
+    const ready = backup.slice(at + "readonly property bool ready: ".length, end);
+    const state = (suggestion, taken, secretsBlocked) => {
+        const c = { restoring: false, suggestion, taken, AppModel: { secretsBlocked }, password: { text: "kawxe7-hupdyq" }, repeated: { text: "kawxe7-hupdyq" },
+                    BackupModel: { acceptable: (a, b) => a.length >= 8 && a === b } };
+        c.suggestionUnseen = vm.runInNewContext(expression(backup, "suggestionUnseen"), c);
+        return vm.runInNewContext(ready, c);
+    };
+    assert.equal(state("kawxe7-hupdyq", false, false), true);
+    assert.equal(state("kawxe7-hupdyq", false, true), false, "hidden and never copied");
+    assert.equal(state("kawxe7-hupdyq", true, true), true, "copied before privacy mode");
+    assert.equal(state("", false, true), true, "typed by the user");
+    assert.match(backup, /text: qsTr\("Passwort vorschlagen"\);[^\n]*\n\s+enabled: !AppModel\.secretsBlocked/);
+});

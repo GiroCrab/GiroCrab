@@ -393,5 +393,6 @@
   "Nur Summe": "Total only",
   "Aufgeteilt": "Split",
   "Nur die Gesamtlinie": "Only the total line",
-  "Nach Anlageklasse aufgeteilt, mit Legende als Filter": "Split by asset class, with the legend as a filter"
+  "Nach Anlageklasse aufgeteilt, mit Legende als Filter": "Split by asset class, with the legend as a filter",
+  "Im Privatmodus sind vorgeschlagene Passwörter verdeckt. Schalten Sie ihn aus, um eines zu sehen und zu verwenden, oder geben Sie ein eigenes ein.": "In privacy mode, suggested passwords are hidden. Turn it off to see and use one, or enter your own."
 }
