@@ -100,10 +100,19 @@ pub use types::*;
 
 /// Vault setting: the [`ACTIVITIES_VERSION`] the stored bookings were last read with.
 const ACTIVITIES_KEY: &str = "activities.version";
-/// Raise it when a rule learns something older bookings hold as well.
-const ACTIVITIES_VERSION: &str = "1";
+/// Raise it when a rule learns something older bookings hold as well, and name it in
+/// [`activities_since`] for the logins concerned.
+const ACTIVITIES_VERSION: i64 = 2;
 
-/// Depot activity a bank reports only as bookings of its cash accounts.
+/// The version that last changed the rules of a connector.
+fn activities_since(kind: ConnectorKind) -> i64 {
+    match kind {
+        ConnectorKind::Fnz => 2,
+        _ => 1,
+    }
+}
+
+/// Depot activity a bank does not list as such, read from the stored rows of the login.
 fn derive_activities(
     conn: &rusqlite::Connection,
     connection_id: i64,
@@ -111,14 +120,19 @@ fn derive_activities(
 ) -> CoreResult<()> {
     match kind {
         ConnectorKind::Quirion => quirion::activities::derive(conn, connection_id),
+        ConnectorKind::Fnz => fnz::reinvestments::derive(conn, connection_id),
         _ => distribution_credits::derive(conn, connection_id, kind),
     }
 }
 
 /// The same for the bookings already in the vault, once per version of the rules: without it an
-/// update or a restored backup would show nothing before the next fetch.
+/// update or a restored backup would show nothing before the next fetch. Only rules newer than
+/// the stored version run.
 pub(crate) fn derive_stored_activities(conn: &rusqlite::Connection) -> CoreResult<()> {
-    if Vault::setting_inner(conn, ACTIVITIES_KEY)?.as_deref() == Some(ACTIVITIES_VERSION) {
+    let done = Vault::setting_inner(conn, ACTIVITIES_KEY)?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if done == ACTIVITIES_VERSION {
         return Ok(());
     }
     let tx = conn.unchecked_transaction()?;
@@ -127,11 +141,13 @@ pub(crate) fn derive_stored_activities(conn: &rusqlite::Connection) -> CoreResul
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
     for (id, connector) in logins {
-        if let Some(kind) = ConnectorKind::from_str(&connector) {
+        if let Some(kind) = ConnectorKind::from_str(&connector)
+            && activities_since(kind) > done
+        {
             derive_activities(&tx, id, kind)?;
         }
     }
-    Vault::set_setting_inner(&tx, ACTIVITIES_KEY, ACTIVITIES_VERSION)?;
+    Vault::set_setting_inner(&tx, ACTIVITIES_KEY, &ACTIVITIES_VERSION.to_string())?;
     tx.commit()?;
     Ok(())
 }
