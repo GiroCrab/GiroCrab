@@ -151,7 +151,7 @@ struct BookingStreamView: View {
                     .padding(.bottom, 14)
                     .frame(maxWidth: .infinity)
                     #if os(macOS)
-                    .background(BookingScrollerInsets().accessibilityHidden(true))
+                    .background(BookingScrollerInsets(stream: streamScrollView).accessibilityHidden(true))
                     .environment(\.compactBookingWidth, bookingViewportWidth - scrollerInset
                                  - (isNewBookings ? 2 * ViewLayout.streamRowInset : 0))
                     // One value, so the view re-runs only when a scroller comes or goes, not at every
@@ -206,7 +206,7 @@ struct BookingStreamView: View {
             }
             #if os(macOS)
             .backgroundPreferenceValue(ExpandedBookingReport.self) { report in
-                SelectionScroller(proxy: proxy, oversized: report.oversized, visible: report.visible)
+                SelectionScroller(proxy: proxy, streamScrollView: streamScrollView, oversized: report.oversized, visible: report.visible)
             }
             #else
             .background(SelectionScroller(proxy: proxy))
@@ -227,6 +227,9 @@ struct BookingStreamView: View {
                     if model.selectedBookingID != first.id { model.jumpSelectedBookingID = first.id }
                     model.selectedBookingID = first.id
                 }
+                #if os(macOS)
+                let userScroll = UserScrollWatch(streamScrollView.view)
+                #endif
                 // Without animation: on the way there the lazy stack would build row after row.
                 proxy.scrollTo(slot, anchor: .top)
                 // It aims with the estimated heights of rows not built yet and can stop a little short:
@@ -234,6 +237,9 @@ struct BookingStreamView: View {
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(100))
                     guard model.scrollToDay == jump, model.selectedBookingID == first?.id, scrollPhase == .idle else { return }
+                    #if os(macOS)
+                    if userScroll.hasScrolled { return } // `scrollPhase` leaves out a short scroll right after the jump
+                    #endif
                     proxy.scrollTo(slot, anchor: .top)
                 }
             }
@@ -336,6 +342,9 @@ struct BookingStreamView: View {
     /// macOS: width a scroller takes from the scroll area; the pinned header
     /// (outside the ScrollView) gets the same trailing inset to stay aligned.
     @State private var scrollerInset: CGFloat = 0
+    #if os(macOS)
+    @State private var streamScrollView = StreamScrollView()
+    #endif
     /// Whether the user is scrolling the stream now (`loadRestOfStream` only then).
     @State private var scrollPhase: ScrollPhase = .idle
 
@@ -354,10 +363,19 @@ struct BookingStreamView: View {
 /// Insets the native track in both scroller styles. SwiftUI's indicator margins
 /// can leave the track flush against the header with “Scrollleisten anzeigen: Immer”.
 private struct BookingScrollerInsets: NSViewRepresentable {
-    func makeNSView(context: Context) -> Probe { Probe() }
+    let stream: StreamScrollView
+
+    func makeNSView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.stream = stream
+        return probe
+    }
+
     func updateNSView(_ view: Probe, context: Context) {}
 
     final class Probe: NSView {
+        weak var stream: StreamScrollView?
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             scheduleUpdate()
@@ -372,7 +390,8 @@ private struct BookingScrollerInsets: NSViewRepresentable {
             guard window != nil else { return }
             // Let SwiftUI finish tiling the scroll view before setting its native insets.
             DispatchQueue.main.async { [weak self] in
-                guard let scrollView = self?.enclosingScrollView else { return }
+                guard let self, let scrollView = enclosingScrollView else { return }
+                stream?.view = scrollView
                 var insets = scrollView.scrollerInsets
                 guard insets.top != 4 || insets.bottom != 4 else { return }
                 insets.top = 4
@@ -2008,6 +2027,7 @@ private struct SelectionScroller: View {
     @Environment(AppModel.self) private var model
     let proxy: ScrollViewProxy
     #if os(macOS)
+    let streamScrollView: StreamScrollView
     let oversized: Booking.ID?
     let visible: Booking.ID?
     @State private var keyboardTarget: Booking.ID?
@@ -2072,7 +2092,7 @@ private struct SelectionScroller: View {
         // above and takes an unbuilt target for visible (#3490). So aim again, explicitly, until the
         // expanded row reports that it is in view, unless the selection moved on or the user scrolls.
         #if os(macOS)
-        let userScroll = UserScrollWatch()
+        let userScroll = UserScrollWatch(streamScrollView.view)
         #endif
         Task { @MainActor in
             for delay in [150, 100, 100, 100, 100] {
@@ -2093,16 +2113,23 @@ private struct SelectionScroller: View {
 }
 
 #if os(macOS)
-/// Notes whether the user scrolls (trackpad, wheel, scroll bar) while it exists; `scrollTo` does not count.
+/// The booking stream's own scroll view, to tell its scrolling from the sidebar's (`BookingScrollerInsets` finds it).
+@MainActor
+private final class StreamScrollView {
+    weak var view: NSScrollView?
+}
+
+/// Notes whether the user scrolls `view` (trackpad, wheel, scroll bar) while it exists; `scrollTo` does not count.
 /// Not `onScrollPhaseChange`: it leaves out a short scroll right after a `scrollTo`.
 @MainActor
 private final class UserScrollWatch: NSObject {
     private(set) var hasScrolled = false
 
-    override init() {
+    init(_ view: NSScrollView?) {
         super.init()
+        guard let view else { return } // nil would observe every scroll view
         NotificationCenter.default.addObserver(self, selector: #selector(didScroll),
-                                               name: NSScrollView.didLiveScrollNotification, object: nil)
+                                               name: NSScrollView.didLiveScrollNotification, object: view)
     }
 
     @objc private func didScroll() { hasScrolled = true }

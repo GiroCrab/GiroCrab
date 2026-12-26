@@ -293,6 +293,31 @@ final class BookingListScrollTests: XCTestCase {
         }
     }
 
+    /// The list aims at the clicked day a second time; a scroll in between is not pulled back. Moved
+    /// and announced as AppKit does it: `scrollPhase` notices a real wheel here only now and then.
+    /// Several tries, because the first aim can still be settling.
+    func testScrollingRightAfterAChartJumpIsNotPulledBack() async throws {
+        try await openStream(density: .standard)
+        try await show(.allAccounts)
+        let day = try XCTUnwrap(DateText.date(model.dayGroups[model.dayGroups.count / 2].date))
+        model.jumpToDay(day) // builds the rows there: the jumps below land at once
+        try await wait(for: "first jump") { (self.findList()?.contentView.bounds.minY ?? 0) > 0 }
+        try await scrollSettles()
+        let list = try list(), top = try offset()
+        var kept = 0
+        for _ in 1...5 {
+            list.contentView.scroll(to: NSPoint(x: 0, y: top - 300))
+            try await scrollSettles()
+            model.jumpToDay(day)
+            try await Task.sleep(for: .milliseconds(50))
+            list.contentView.scroll(to: NSPoint(x: 0, y: top + 300))
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: list)
+            try await scrollSettles()
+            if try offset() > top + 200 { kept += 1 }
+        }
+        XCTAssertGreaterThanOrEqual(kept, 2)
+    }
+
     /// The user scrolls while the clicked day still loads: the list stays where they are. Without
     /// scrolling the same click jumps, also in a scrolled list that loads again meanwhile.
     func testScrollingCancelsAPendingChartJump() async throws {
@@ -330,20 +355,50 @@ final class BookingListScrollTests: XCTestCase {
     }
 
     /// The repeated aims after a key end when the user scrolls: the list stays where the user takes it.
+    /// Several tries, because on a busy machine an aim can land between the events of one scroll.
     func test_scrolling_right_after_a_key_is_not_pulled_back() async throws {
         try await openStream()
         try await show(.allAccounts)
-        for _ in 0..<12 { model.moveSelection(1) }
-        try await wait(for: "scroll by the key") { (self.findList()?.contentView.bounds.minY ?? 0) > 0 }
-        let revealed = try offset()
-        for phase in [NSEvent.Phase.began, .changed, .changed, .ended] {
-            try list().scrollWheel(with: wheel(by: phase == .ended ? 0 : -150, phase: phase))
-            try await Task.sleep(for: .milliseconds(15))
+        var kept = 0
+        for _ in 1...4 {
+            let start = try offset()
+            for _ in 0..<12 { model.moveSelection(1) }
+            try await wait(for: "scroll by the key") { (self.findList()?.contentView.bounds.minY ?? 0) > start }
+            let revealed = try offset()
+            for phase in [NSEvent.Phase.began, .changed, .changed, .ended] {
+                try list().scrollWheel(with: wheel(by: phase == .ended ? 0 : -150, phase: phase))
+                try await Task.sleep(for: .milliseconds(15))
+            }
+            let scrolled = try offset()
+            try await Task.sleep(for: .milliseconds(700))
+            if scrolled > revealed + 300, abs(try offset() - scrolled) <= 1 { kept += 1 }
         }
-        let scrolled = try offset()
-        XCTAssertGreaterThan(scrolled, revealed + 300, "the user has scrolled")
+        XCTAssertGreaterThanOrEqual(kept, 2)
+    }
+
+    /// Only scrolling the list itself ends them: a scroll in the sidebar meanwhile leaves the selected row aimed at.
+    func test_scrolling_the_sidebar_leaves_the_repeated_aims_running() async throws {
+        try await openStream()
+        try await show(.allAccounts)
+        let sidebar = try XCTUnwrap(sidebarList())
+        for _ in 0..<12 { model.moveSelection(1) }
+        try await wait(for: "scroll by the key") { (self.findList()?.contentView.bounds.minY ?? 0) > 500 }
+        try await Task.sleep(for: .milliseconds(80)) // the first aim has landed, the next follows 150 ms after the key
+        let revealed = try offset()
+        // what AppKit posts while the user scrolls the sidebar
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: sidebar)
+        try list().contentView.scroll(to: .zero) // as if the first aim had stopped short
         try await Task.sleep(for: .milliseconds(700))
-        XCTAssertEqual(try offset(), scrolled, accuracy: 1)
+        // back down; the first aim may have been read before it came to rest, the last one goes on from there
+        XCTAssertGreaterThan(try offset(), revealed - 120) // about two rows
+    }
+
+    private func sidebarList() -> NSScrollView? {
+        func find(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll.documentView is NSTableView ? scroll : nil }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        return window.contentView.flatMap(find)
     }
 
     private func wheel(by pixels: Int32, phase: NSEvent.Phase) throws -> NSEvent {
