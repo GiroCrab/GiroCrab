@@ -2741,6 +2741,13 @@ struct MainToolbar: ViewModifier {
 }
 
 #else
+/// A double-click that no control handles bubbles up to the title bar, which zooms the window: not from the search field.
+final class ToolbarAccessoryController: NSTitlebarAccessoryViewController {
+    override func mouseUp(with event: NSEvent) {
+        if !SearchFieldBackdrop.contains(event, in: view) { super.mouseUp(with: event) }
+    }
+}
+
 /// A leading title-bar accessory sits next to the window buttons and stays outside AppKit's toolbar overflow.
 struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
     let showsToolbar: Bool
@@ -2749,7 +2756,7 @@ struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
     @ViewBuilder let content: () -> Content
 
     final class Host: NSView {
-        private let controller = NSTitlebarAccessoryViewController()
+        private let controller = ToolbarAccessoryController()
         private let hostingView = NSHostingView(rootView: AnyView(EmptyView()))
         private weak var installedWindow: NSWindow?
         private var showsToolbar = true

@@ -1406,6 +1406,7 @@ struct ToolbarSearchField: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(Theme.tertiary)
                 .accessibilityHidden(true)
+                .allowsHitTesting(false) // clicks go to the backdrop
             TextField("Suchen (Händler, Tag, IBAN) …", text: $text)
                 .textFieldStyle(.plain)
                 .focused($focused)
@@ -1438,6 +1439,7 @@ struct ToolbarSearchField: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
         .frame(width: 208 * textScale)
+        .background { SearchFieldBackdrop { focused = true }.accessibilityHidden(true) }
         .modifier(SearchCapsule())
         .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.focusRequest)) { _ in
             ToolbarSearch.fieldHandled = true
@@ -1503,6 +1505,29 @@ private struct SearchHostReader: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+/// Behind the content of `ToolbarSearchField`: a click beside its text line focuses the field and does not drag the
+/// window, as in a system search field. Marks the area whose double-clicks `ToolbarAccessoryController` keeps.
+struct SearchFieldBackdrop: NSViewRepresentable {
+    let focus: () -> Void
+
+    final class Backdrop: NSView {
+        var focus: () -> Void = {}
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func mouseDown(with event: NSEvent) { focus() }
+    }
+
+    func makeNSView(context: Context) -> Backdrop { Backdrop() }
+    func updateNSView(_ view: Backdrop, context: Context) { view.focus = focus }
+
+    /// Whether `event` is over the visible part of a search field somewhere below `root`.
+    @MainActor
+    static func contains(_ event: NSEvent, in root: NSView) -> Bool {
+        if root is NSClipView, !root.bounds.contains(root.convert(event.locationInWindow, from: nil)) { return false }
+        if root is Backdrop { return root.bounds.contains(root.convert(event.locationInWindow, from: nil)) }
+        return root.subviews.contains { contains(event, in: $0) }
+    }
 }
 
 /// The search field's surface when hosted in the toolbar row or the fallback overlay.
