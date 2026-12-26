@@ -460,6 +460,7 @@ const RECENT_SPLITS: usize = 500;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SplitCategorySuggestions {
     pub first_category_id: Option<i64>,
+    /// At most five: those used at the same merchant first, then the others, each newest first.
     pub recent_category_ids: Vec<i64>,
 }
 

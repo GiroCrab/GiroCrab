@@ -183,7 +183,7 @@ impl Vault {
     }
 
     /// The category the rules would give booking `id`, for a split preview; writes nothing. `None`
-    /// also for a booking the rules leave alone (`categorise_by_rules`).
+    /// also on an archived account. The caller checks that it has no category and no split.
     pub(crate) fn split_rule_category(conn: &Connection, id: i64) -> CoreResult<Option<i64>> {
         let ids = HashSet::from([id]);
         let set = Self::rule_set(conn, RuleScope::new(true, Some(&ids)))?;
