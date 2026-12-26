@@ -675,7 +675,7 @@ private fun CompositionBar(
 
 // ---- Echter Depot-Wertverlauf (#3927; Ersatz für die erfundene Einstands-Kurve) --------------
 
-private val DepotRanges = listOf("1M" to 30, "6M" to 180, "1J" to 365, "Max" to 0)
+internal val DepotRanges = listOf("1M" to 30, "6M" to 180, "1J" to 365, "Max" to 0)
 
 /** Filtert die vollständige Kern-Historie auf den Zeitraum; `rangeDays <= 0` behält alles. */
 fun depotHistoryWindow(
@@ -717,6 +717,13 @@ private fun DepotValueChart(points: List<DepotValuePoint>, modifier: Modifier = 
     }
 }
 
+/** Letzter zusammenhängender Abschnitt ohne Abdeckungswechsel: nur darin ist die Veränderung eine Performance. */
+fun finalCoverageSegment(points: List<DepotValuePoint>): List<DepotValuePoint> {
+    if (points.isEmpty()) return points
+    val start = points.indexOfLast { it.coverageChanged }.let { if (it < 0) 0 else it }
+    return points.subList(start, points.size)
+}
+
 @Composable
 private fun RangeChips(selected: Int, onSelect: (Int) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -735,17 +742,19 @@ fun DepotValueHistoryCard(
     modifier: Modifier = Modifier,
 ) {
     val shown = remember(history, range) { depotHistoryWindow(history, range) }
-    val latest = shown.lastOrNull()?.valueCents ?: 0L
-    val change = if (shown.size >= 2) latest - shown.first().valueCents else 0L
-    val changeColor = if (change >= 0) GiroColors.WealthDepot else MaterialTheme.colorScheme.error
+    val latest = (shown.lastOrNull() ?: history.lastOrNull())?.valueCents
+    val segment = remember(shown) { finalCoverageSegment(shown) }
+    val change = if (segment.size >= 2) segment.last().valueCents - segment.first().valueCents else null
+    val changeColor = if ((change ?: 0L) >= 0) GiroColors.WealthDepot else MaterialTheme.colorScheme.error
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionTitle("Depot-Wertverlauf")
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(1.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    DepotMetric("Letzter Stand", formatMoney(latest, masked = masked), MaterialTheme.colorScheme.onSurface)
-                    DepotMetric("Veränderung", if (masked || shown.size < 2) "••••" else formatMoney(change), changeColor)
+                    DepotMetric("Letzter Stand", latest?.let { formatMoney(it, masked = masked) } ?: "—",
+                        MaterialTheme.colorScheme.onSurface)
+                    DepotMetric("Veränderung", if (masked || change == null) "••••" else formatMoney(change), changeColor)
                 }
                 if (!masked) {
                     if (shown.size >= 2) DepotValueChart(shown)

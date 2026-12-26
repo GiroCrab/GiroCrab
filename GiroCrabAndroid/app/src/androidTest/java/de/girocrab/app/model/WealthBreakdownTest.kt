@@ -3,6 +3,7 @@ package de.girocrab.app.model
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.ui.screens.depotHistoryWindow
+import de.girocrab.app.ui.screens.finalCoverageSegment
 import de.girocrab.app.ui.screens.wealthBreakdown
 import java.time.LocalDate
 import kotlinx.coroutines.runBlocking
@@ -356,5 +357,20 @@ class WealthBreakdownTest {
         assertEquals(true, month.first().coverageChanged)
         assertEquals(points, depotHistoryWindow(points, 0, today))
         assertEquals(emptyList<DepotValuePoint>(), depotHistoryWindow(emptyList(), 30, today))
+    }
+
+    /** A coverage jump is not performance: only the final segment feeds the change KPI. */
+    @Test
+    fun finalCoverageSegmentExcludesEarlierCoverageRegimes() {
+        val points = listOf(
+            DepotValuePoint("2026-12-01", 100_000, 1, 1),
+            DepotValuePoint("2026-12-02", 200_000, 1, 2),
+            DepotValuePoint("2026-12-03", 260_000, 2, 2, coverageChanged = true),
+            DepotValuePoint("2026-12-04", 265_000, 2, 2),
+        )
+        val segment = finalCoverageSegment(points)
+        assertEquals(listOf("2026-12-03", "2026-12-04"), segment.map { it.date })
+        assertEquals(5_000L, segment.last().valueCents - segment.first().valueCents)
+        assertEquals(emptyList<DepotValuePoint>(), finalCoverageSegment(emptyList()))
     }
 }

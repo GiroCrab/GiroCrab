@@ -24,6 +24,8 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,6 +85,8 @@ fun PortfolioAndAssetsScreen(
     onDeleteAsset: (String) -> Unit,
     /** Wechselt den Depot-Scope; null = alle Konten (CodeRabbit #3458 review). */
     onScope: (String?) -> Unit = {},
+    /** Meldet das sichtbare Depot-Zeitfenster; null = Karte nicht sichtbar (kein Kern-Abruf). */
+    onDepotHistoryDays: (Int?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
@@ -94,7 +98,7 @@ fun PortfolioAndAssetsScreen(
             }
         }
         when (tab) {
-            0 -> DepotTab(state, onScope)
+            0 -> DepotTab(state, onScope, onDepotHistoryDays)
             1 -> LoansTab(state, onUpsertLoan, onDeleteLoan)
             else -> AssetsTab(state, onUpsertAsset, onDeleteAsset)
         }
@@ -104,9 +108,16 @@ fun PortfolioAndAssetsScreen(
 // ---------------------------------------------------------------- Depot
 
 @Composable
-private fun DepotTab(state: AppUiState, onScope: (String?) -> Unit = {}) {
+private fun DepotTab(
+    state: AppUiState,
+    onScope: (String?) -> Unit = {},
+    onDepotHistoryDays: (Int?) -> Unit = {},
+) {
     val m = state.privacyMode
     var range by rememberSaveable { mutableStateOf(2) }
+    val days = DepotRanges[range].second
+    LaunchedEffect(days) { onDepotHistoryDays(days) }
+    DisposableEffect(Unit) { onDispose { onDepotHistoryDays(null) } }
     val wealth = remember(state.data) { wealthBreakdown(state) }
     val holdings = state.data.holdings.filter { it.accountId in state.scopedAccountIds }
     val value = holdings.sumOf { it.valueCents }

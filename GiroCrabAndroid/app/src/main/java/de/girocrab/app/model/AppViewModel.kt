@@ -365,6 +365,8 @@ data class AppUiState(
     val analyticsEpoch: Int = 0,
     /** Echter Depot-Wertverlauf aus dem Kern (`depot_value_history_aggregate`, #3927). */
     val depotHistory: List<DepotValuePoint> = emptyList(),
+    /** Gewähltes Zeitfenster in Tagen; `null` = Depotkarte nicht sichtbar, kein Kern-Abruf. */
+    val depotHistoryDays: Int? = null,
     /** What the last `apply_rule` from the editor changed; null until one ran. */
     val ruleApplied: Int? = null,
     /** Why that apply left matching bookings alone ("3 gesplittet, …", #2376); null = nothing or not asked. */
@@ -1072,6 +1074,8 @@ class AppViewModel(
                     selectionKpi = null,
                     flowTotals = null,
                     merchantHistory = null,
+                    depotHistory = emptyList(),
+                    depotHistoryDays = null,
                     merchantLogo = null,
                     splitShownCents = null,
                     categorySuggestions = emptyMap(),
@@ -1097,7 +1101,7 @@ class AppViewModel(
         reloadSplitShownCents()
         reloadCategorySuggestions()
         loadKnownRecipients(vault)
-        loadDepotHistory(vault)
+        loadDepotHistory()
         if (vault != null) reloadOfflineAccountIds(vault)
         else _state.update { it.copy(offlineAccountIds = emptySet()) }
     }
@@ -2757,7 +2761,7 @@ class AppViewModel(
                     pruneSelection()
                     reloadOfflineAccountIds(vault)
                     loadKnownRecipients(vault)
-                    loadDepotHistory(vault)
+                    loadDepotHistory()
                     if (_state.value.analyticsCashflow.isNotEmpty() && _state.value.vaultState == VaultState.Own) {
                         reloadAnalytics(_state.value.analyticsMonths)
                     }
@@ -2914,6 +2918,8 @@ class AppViewModel(
                 it.copy(
                     knownRecipients = emptyList(),
                     merchantHistory = null,
+                    depotHistory = emptyList(),
+                    depotHistoryDays = null,
                     merchantLogo = null,
                     recurring = emptyList(),
                     recoveryKey = null,
@@ -3788,31 +3794,69 @@ class AppViewModel(
         }
     }
 
+    /** Setzt das Zeitfenster der Depotkarte; `null` = Karte nicht sichtbar (kein Kern-Abruf). */
+    fun setDepotHistoryDays(days: Int?) {
+        if (_state.value.depotHistoryDays == days) return
+        _state.update { it.copy(depotHistoryDays = days, depotHistory = emptyList()) }
+        if (days != null) loadDepotHistory()
+        else {
+            ++depotHistoryGen
+            _state.update { it.copy(depotHistory = emptyList()) }
+        }
+    }
+
     /**
      * #3927: echter Depotwertverlauf aus dem Kern (`Vault::depot_value_history_aggregate`).
-     * Ohne ausdrücklichen Konto-Scope zählt der Kern alle Depots des Gesamtstands (inklusive
-     * Archiv-Abschneidung); bei einem einzelnen Depot wird nur dieses abgefragt. Ein Fehler wird
-     * sichtbar, statt eine leere Kurve wie „keine Historie“ auszugeben.
+     * Nur für das sichtbare Zeitfenster der Depotkarte; ohne ausdrücklichen Konto-Scope zählt
+     * der Kern alle Depots des Gesamtstands (inklusive Archiv-Abschneidung), bei einem
+     * Gruppen-Scope die Konten dieser Gruppe und bei einem Konto nur dieses. Ein Scope ohne
+     * auflösbare Depot-Konten löscht die Kurve statt auf alle Depots zurückzufallen. Handle,
+     * Modus, Generation und Veröffentlichung laufen gemeinsam unter [recipientLock], damit ein
+     * Tresorwechsel zwischen Prüfung und Update keine Kurve des vorherigen Tresors stehen lässt.
      */
-    fun loadDepotHistory(vault: OwnVault? = ownVault) {
-        val gen = ++depotHistoryGen
-        if (vault == null || _state.value.vaultState != VaultState.Own) {
+    fun loadDepotHistory() {
+        var gen = 0
+        var current: OwnVault? = null
+        val state = synchronized(recipientLock) {
+            val s = _state.value
+            val own = ownVault != null && s.vaultState == VaultState.Own
+            gen = ++depotHistoryGen
+            current = ownVault.takeIf { own }
+            s
+        }
+        if (current == null) {
             _state.update { it.copy(depotHistory = emptyList()) }
             return
         }
-        val accountIds = when (val scope = _state.value.scope) {
-            is Scope.OneAccount -> listOfNotNull(scope.accountId.toLongOrNull())
-            else -> emptyList()
+        val days = state.depotHistoryDays
+        if (days == null) {
+            _state.update { it.copy(depotHistory = emptyList()) }
+            return
         }
+        val scopeIds = state.scopedAccountIds
+        val accountIds = when (val scope = state.scope) {
+            Scope.All -> emptyList()
+            is Scope.Group -> scopeIds.mapNotNull(String::toLongOrNull)
+            is Scope.OneAccount -> listOfNotNull(scope.accountId.toLongOrNull())
+        }
+        if (accountIds.size != scopeIds.size || (state.scope !is Scope.All && accountIds.isEmpty())) {
+            _state.update { it.copy(depotHistory = emptyList()) }
+            return
+        }
+        val owner = current ?: return
         viewModelScope.launch(ioDispatcher) {
-            val outcome = runCatching { vault.depotValueHistory(accountIds, 0) }
-            if (cleared || gen != depotHistoryGen || ownVault !== vault || _state.value.vaultState != VaultState.Own) {
-                return@launch
+            val outcome = runCatching { owner.depotValueHistory(accountIds, days.coerceAtLeast(0)) }
+            synchronized(recipientLock) {
+                if (cleared || gen != depotHistoryGen || ownVault !== owner ||
+                    _state.value.vaultState != VaultState.Own
+                ) {
+                    return@synchronized
+                }
+                outcome.fold(
+                    onSuccess = { rows -> _state.update { it.copy(depotHistory = rows) } },
+                    onFailure = { e -> _state.update { it.copy(depotHistory = emptyList(), error = errorText("Depotverlauf", e)) } },
+                )
             }
-            outcome.fold(
-                onSuccess = { rows -> _state.update { it.copy(depotHistory = rows) } },
-                onFailure = { e -> _state.update { it.copy(depotHistory = emptyList(), error = errorText("Depotverlauf", e)) } },
-            )
         }
     }
 
@@ -4400,7 +4444,7 @@ class AppViewModel(
                         reloadFlowTotals()
                         reloadSplitShownCents()
                         reloadCategorySuggestions()
-                        loadDepotHistory(vault)
+                        loadDepotHistory()
                         WriteOutcome.Written
                     },
                     onFailure = { e ->
@@ -7703,7 +7747,7 @@ class AppViewModel(
                     if (_state.value.vaultState == VaultState.Own) loadDocuments(documentFilter, silent = true)
                     reloadFlowTotals()
                     reloadSplitShownCents()
-                    loadDepotHistory(vault)
+                    loadDepotHistory()
                     WriteOutcome.Written
                 },
                 onFailure = { e ->
