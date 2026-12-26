@@ -90,7 +90,7 @@ alle vier Farbstile in Hell und Dunkel sowie mit „Kontrast erhöhen“.
 
 ### Vorgemerkte Zeilen
 
-`PendingRow` (`PendingRow.swift`) legt fest, wie eine noch nicht gebuchte Zeile aussieht, auf allen Plattformen und in allen
+`PendingRow` (`PendingRow.swift`) legt fest, wie eine noch nicht gebuchte Zeile aussieht, auf Mac, iPhone und iPad und in allen
 drei Dichten gleich:
 
 - Alle Texte und Symbole stehen in der Textfarbe, auch Kategorie, Konto, Tags, Neu-Punkt, gezeichnete Logos und Gutschriften
@@ -98,7 +98,8 @@ drei Dichten gleich:
 - Darüber liegt ein Schleier in der Zeilenfarbe. Seine Deckkraft wird berechnet: so stark, wie es 4,5:1 für Text auf einem
   Etikett zulässt (mit „Kontrast erhöhen“ 7:1). Auf dem Mac sind das 37,5 % in Hell und 46,5 % in Dunkel.
 - Unter dem Betrag steht „Vorgemerkt“ mit einer Uhr in der Warnfarbe (`PendingLabel`). Der Schleier spart diese Stelle aus.
-  Fehlt der Platz, entfällt die Uhr; das Wort wird nie gekürzt.
+  Fehlt der Platz, entfällt die Uhr; das Wort wird nie gekürzt. Auf iPhone und iPad zeigt eine zu lange Kategorie dann
+  nur ihr Symbol.
 - Die ausgewählte Zeile hat keinen Schleier und sieht aus wie jede ausgewählte Zeile.
 
 Eine Farbe in der Buchungszeile, die nicht aus `RowText` kommt, braucht deshalb `RowTint`, sonst bleibt sie in vorgemerkten

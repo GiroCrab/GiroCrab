@@ -2162,7 +2162,19 @@ struct BookingCategoryLabel: View {
             }
             .onChange(of: booking.id) { showsPicker = false }
             #else
-            label(none: none).foregroundStyle(RowTint(categoryInk(none: none, hex: booking.categoryColorHex)))
+            Group {
+                if booking.isPending, !showsPath {
+                    // "Vorgemerkt" narrows this line: the symbol alone rather than a cut name
+                    ViewThatFits(in: .horizontal) {
+                        label(none: none)
+                        symbol(none: none).accessibilityLabel(Text(verbatim: redaction.masking(
+                            none ? model.uncategorizedLabel : booking.categoryName, .labels)))
+                    }
+                } else {
+                    label(none: none)
+                }
+            }
+            .foregroundStyle(RowTint(categoryInk(none: none, hex: booking.categoryColorHex)))
             #endif
             if none && !asTag { BookingSuggestionHint(booking: booking) }
         }
@@ -2216,11 +2228,7 @@ struct BookingCategoryLabel: View {
 
     private func label(none: Bool) -> some View {
         HStack(spacing: 3) {
-            Image(systemName: none
-                ? "questionmark.folder"
-                : (booking.categorySymbol.isEmpty ? SymbolCatalog.defaultCategorySymbol : booking.categorySymbol))
-                .appFont(.caption)
-                .frame(width: ledgerIconWidth)
+            symbol(none: none).frame(width: ledgerIconWidth)
             let name = showsPath && !booking.categoryPath.isEmpty ? booking.categoryPath : booking.categoryName
             Text(none ? model.uncategorizedLabel : name)
                 .sensitive(.labels)
@@ -2228,6 +2236,13 @@ struct BookingCategoryLabel: View {
                 .lineLimit(ledgerIconWidth != nil && showsPath ? nil : 1)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private func symbol(none: Bool) -> some View {
+        Image(systemName: none
+            ? "questionmark.folder"
+            : (booking.categorySymbol.isEmpty ? SymbolCatalog.defaultCategorySymbol : booking.categorySymbol))
+            .appFont(.caption)
     }
 }
 
