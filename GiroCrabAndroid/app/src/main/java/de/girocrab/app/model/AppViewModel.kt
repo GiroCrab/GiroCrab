@@ -9,6 +9,7 @@ import androidx.annotation.MainThread
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import de.girocrab.app.security.BankingPolicy
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.ManagedVault
 import de.girocrab.app.security.CoreBuiltinMerchant
@@ -303,6 +304,14 @@ data class AppUiState(
     val documentAccountIds: List<Long> = emptyList(),
     /** Konten, die der gewählte Verbindungsfilter zählt (`document_connection_account_ids`). */
     val documentConnectionAccountIds: List<Long> = emptyList(),
+    /**
+     * Verbindung, für die [documentConnectionAccountIds] zuletzt erfolgreich gelesen wurde;
+     * `null`, solange kein erfolgreicher Leselauf für eine Verbindung vorliegt. Schützt die
+     * Konto-Validierung im Screen vor veralteten und fehlgeschlagenen Läufen (#3602 follow-up).
+     */
+    val documentConnectionAccountIdsFor: Long? = null,
+    /** Generation des letzten erfolgreichen Dokumenten-Leselaufs; nur dann wird validiert. */
+    val documentsLoadedGen: Int = 0,
     /** Wahr, solange die Kernabfrage für [flowTotals] läuft — kein dauerhaftes „Lädt …" nach Fehler. */
     val flowTotalsLoading: Boolean = false,
     /**
@@ -896,6 +905,8 @@ class AppViewModel(
                     documentsError = if (sameHandle) it.documentsError else null,
                     documentAccountIds = if (sameHandle) it.documentAccountIds else emptyList(),
                     documentConnectionAccountIds = if (sameHandle) it.documentConnectionAccountIds else emptyList(),
+                    documentConnectionAccountIdsFor = if (sameHandle) it.documentConnectionAccountIdsFor else null,
+                    documentsLoadedGen = if (sameHandle) it.documentsLoadedGen else 0,
                     // Ein anderer Tresor-Handle beginnt mit einem leeren Beleg-Abzeichen.
                     unseenDocuments = if (sameHandle) it.unseenDocuments else 0,
                     backgroundLocked = locked || it.backgroundLocked,
@@ -1298,6 +1309,8 @@ class AppViewModel(
                     documents = emptyList(), unseenDocuments = 0, documentsLoading = false,
                     documentsError = null, documentAccountIds = emptyList(),
                     documentConnectionAccountIds = emptyList(),
+                    documentConnectionAccountIdsFor = null,
+                    documentsLoadedGen = 0,
                     // Die Empfänger gehören zum eigenen Tresor und nicht in die Demo (#2401).
                     knownRecipients = emptyList(),
                     recoveryKey = null,
@@ -3021,7 +3034,9 @@ class AppViewModel(
                     // ein Tresor- oder Moduswechsel setzt ihn zurück.
                     unseenDocuments = if (own) it.unseenDocuments else 0,
                     documentAccountIds = if (!own) emptyList() else if (silent) it.documentAccountIds else emptyList(),
-                    documentConnectionAccountIds = if (own && silent) it.documentConnectionAccountIds else emptyList(),
+                    // `documentConnectionAccountIds` und ihr Verbindungsnachweis bleiben bis zum
+                    // nächsten Erfolg stehen; bei Fehler oder verspäteter Antwort darf der Screen
+                    // nicht mit leeren/veralteten Ids validieren (#3602 follow-up).
                 )
             }
             documentsGen
@@ -3060,6 +3075,8 @@ class AppViewModel(
                                 documentsError = null,
                                 documentAccountIds = read.accountIds,
                                 documentConnectionAccountIds = read.connectionIds,
+                                documentConnectionAccountIdsFor = filter.connectionId,
+                                documentsLoadedGen = gen,
                             )
                         }
                     },
@@ -4304,6 +4321,86 @@ class AppViewModel(
         }
     }
 
+    /**
+     * Batch-Kategorisierung in einem `writeLock`-Durchlauf und genau einem Reload (wie iOS
+     * `AppModel+Editing.swift`). Splitbuchungen werden dabei nie still überschrieben; die Auswahl
+     * wird erst nach Abschluss des Schreibvorgangs um die tatsächlich geschriebenen IDs bereinigt,
+     * sodass fehlgeschlagene oder übersprungene Splitbuchungen für einen erneuten Versuch markiert
+     * bleiben.
+     */
+    fun setCategoryForBookings(bookingIds: List<String>, categoryId: String?) {
+        val uniqueIds = bookingIds.distinct()
+        if (uniqueIds.isEmpty()) return
+        val idSet = uniqueIds.toSet()
+        val vault = ownVault
+        if (vault == null || _state.value.vaultState != VaultState.Own) {
+            var writtenIds: Set<String> = emptySet()
+            editData { d ->
+                val (updated, written) = applyBatchCategoryToSnapshot(d, idSet, categoryId)
+                writtenIds = written
+                updated
+            }
+            if (writtenIds.isNotEmpty()) {
+                _state.update { s ->
+                    val (remainingSelected, updatedSuggestions) = applyBatchCategoryOutcome(
+                        s.selectedBookingIds,
+                        s.categorySuggestions,
+                        writtenIds,
+                        categoryId,
+                    )
+                    s.copy(
+                        selectedBookingIds = remainingSelected,
+                        categorySuggestions = updatedSuggestions,
+                    )
+                }
+                refreshSelectionKpi()
+            }
+            if (categoryId == null && _state.value.vaultState == VaultState.Demo) {
+                reloadCategorySuggestions()
+            }
+            return
+        }
+        lastWrite = viewModelScope.launch {
+            val writtenIds = LinkedHashSet<String>()
+            val outcome = runWrite("Kategorie speichern", vault, reloadOnFailedWrite = true) { v ->
+                val coreCategoryId = categoryId?.let(::coreId)
+                writeBatchCategoriesCollecting(
+                    uniqueIds = uniqueIds,
+                    writtenIds = writtenIds,
+                    isSplit = { id -> v.listTransactionSplits(coreId(id)).isNotEmpty() },
+                    writeOne = { id -> v.setTransactionCategory(coreId(id), coreCategoryId) },
+                )
+            }
+            // Ein teilweise fehlgeschlagener Batch hat den Kern bereits für die erfolgreichen Ids
+            // geändert; der Failure-Zweig von runWrite lädt den Snapshot, aber nicht die
+            // Kategorieauswertung neu (# CodeRabbit #3680 review). Der Fehlertext bleibt erhalten.
+            if (outcome == WriteOutcome.Failed) {
+                reloadAnalytics(_state.value.analyticsMonths)
+            }
+            if (outcome != WriteOutcome.Dropped && writtenIds.isNotEmpty()) {
+                _state.update { s ->
+                    val (remainingSelected, updatedSuggestions) = applyBatchCategoryOutcome(
+                        s.selectedBookingIds,
+                        s.categorySuggestions,
+                        writtenIds,
+                        categoryId,
+                    )
+                    s.copy(
+                        selectedBookingIds = remainingSelected,
+                        categorySuggestions = updatedSuggestions,
+                    )
+                }
+                refreshSelectionKpi()
+            }
+            // Beim Entfernen einer Kategorie: `Written` lädt die Vorschläge bereits in runWrite,
+            // aber Failed/WrittenStaleSnapshot lassen den Kernbestand ungeladen (wie der
+            // Demo-Zweig ihn nach dem Entfernen neu berechnet).
+            if (categoryId == null && outcome != WriteOutcome.Written) {
+                reloadCategorySuggestions()
+            }
+        }
+    }
+
     fun setCategoryBudget(categoryId: String, budgetCents: Long?) {
         writeThrough(
             "Monatsbudget speichern",
@@ -4937,6 +5034,10 @@ class AppViewModel(
      * what the user sees when something is wrong with IBAN, amount or purpose.
      */
     fun startTransfer(draft: SepaTransferDraft, pin: String = "") {
+        if (_state.value.privacyMode) {
+            _state.update { it.copy(error = "Im Datenschutzmodus lassen sich keine Überweisungen senden.") }
+            return
+        }
         val vault = ownVault
         if (vault == null || _state.value.vaultState != VaultState.Own) {
             submitTransfer(draft)
@@ -6852,6 +6953,7 @@ class AppViewModel(
             // Die im Dialog eingegebene PIN nimmt der erste Abruf direkt mit — der Kern bekommt
             // sie nur mit diesem einen Lauf, gespeichert wird sie nicht.
             var newId: Long? = null
+            refreshPolicyBeforeAdding(login)
             val outcome = runBankWrite("Bankzugang anlegen", vault, guard) {
                 // Mit Bankleitzahl, wenn die Oberfläche eine kennt: der Kern schlüsselt den Zugang
                 // dann als `fints:<blz>` und findet die FinTS-URL des richtigen Instituts
@@ -6876,6 +6978,16 @@ class AppViewModel(
     }
 
     /**
+     * Holt die Banking-Richtlinie, bevor der Kern einen neuen Zugang annimmt oder ablehnt. Vor dem
+     * Schreibzugriff, nicht darin: der Abruf kann dauern und hielte sonst jedes andere Speichern
+     * auf. Der Anmeldename `demo` steht für die simulierte Bank und ruft nichts ab.
+     */
+    private suspend fun refreshPolicyBeforeAdding(loginName: String) {
+        if (loginName.trim().equals("demo", ignoreCase = true)) return
+        withContext(Dispatchers.IO) { BankingPolicy.refresh() }
+    }
+
+    /**
      * PSD2-Zugang über Enable Banking anlegen. Land und ASPSP kommen aus dem
      * Kern-Verzeichnis (`search_banks`); der Kern schlüsselt den Zugang als
      * `enablebanking:<land>:<aspsp>` — ohne sie wäre der Zugang anonym (#2848 Review).
@@ -6891,6 +7003,7 @@ class AppViewModel(
         lastWrite = viewModelScope.launch {
             // Wie FinTS: nach dem Anlegen den ersten Abruf anstoßen (iOS-Parität).
             var newId: Long? = null
+            refreshPolicyBeforeAdding(loginName)
             val outcome = runBankWrite("PSD2-Zugang anlegen", vault, null) {
                 newId = it.addEnableBankingConnection(aspsp.trim(), country.trim(), name, loginName.trim())
             }
@@ -8825,6 +8938,52 @@ internal fun writePreviewFile(target: File, write: (File) -> Unit) {
         throw e
     }
 }
+/**
+ * Updates non-split bookings in [data] matching [targetIds] and returns the updated snapshot
+ * together with the exact IDs that were updated (split bookings stay untouched and unwritten).
+ */
+internal fun applyBatchCategoryToSnapshot(
+    data: VaultSnapshot,
+    targetIds: Set<String>,
+    categoryId: String?,
+): Pair<VaultSnapshot, Set<String>> {
+    val writtenIds = LinkedHashSet<String>()
+    val updatedBookings = data.bookings.map { booking ->
+        if (booking.id in targetIds && booking.splits.isEmpty()) {
+            writtenIds += booking.id
+            booking.copy(categoryId = categoryId, categoryByRule = false)
+        } else {
+            booking
+        }
+    }
+    return data.copy(bookings = updatedBookings) to writtenIds
+}
+
+/**
+ * Writes categories for [uniqueIds], skipping split bookings and recording only IDs whose write
+ * actually succeeded into [writtenIds] so failed or skipped IDs remain selected for retry.
+ */
+internal fun writeBatchCategoriesCollecting(
+    uniqueIds: List<String>,
+    writtenIds: MutableSet<String>,
+    isSplit: (String) -> Boolean,
+    writeOne: (String) -> Unit,
+) {
+    var firstFailure: Exception? = null
+    for (id in uniqueIds) {
+        try {
+            if (!isSplit(id)) {
+                writeOne(id)
+                writtenIds += id
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (firstFailure == null) firstFailure = e
+        }
+    }
+    firstFailure?.let { throw it }
+}
 
 /**
  * Entscheidet, ob eine während des Schreibens veränderte Sitzung die fertige Vorschau noch
@@ -8908,3 +9067,22 @@ fun safeDocumentFileName(raw: String?): String =
     raw?.substringAfterLast('/')?.substringAfterLast('\\')?.trim()
         ?.takeIf { it.isNotBlank() && it != "." && it != ".." }
         ?: "beleg"
+
+/**
+ * Removes only [writtenIds] from the active selection (and from suggestions when assigning a
+ * non-null category), preserving unprocessed split bookings and failed writes.
+ */
+internal fun applyBatchCategoryOutcome(
+    selectedBookingIds: Set<String>,
+    categorySuggestions: Map<String, BookingCategorySuggestion>,
+    writtenIds: Set<String>,
+    categoryId: String?,
+): Pair<Set<String>, Map<String, BookingCategorySuggestion>> {
+    val remainingSelected = selectedBookingIds - writtenIds
+    val updatedSuggestions = if (categoryId != null) {
+        categorySuggestions - writtenIds
+    } else {
+        categorySuggestions
+    }
+    return remainingSelected to updatedSuggestions
+}

@@ -739,7 +739,18 @@ fn replace_entry_tags(
     part_uuid: &str,
     tag_ids: Vec<i64>,
 ) -> CoreResult<()> {
-    let mut wanted: Vec<i64> = tag_ids;
+    let tx = db.unchecked_transaction()?;
+    replace_entry_tags_in(&tx, id, part_uuid, tag_ids)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn replace_entry_tags_in(
+    db: &rusqlite::Transaction<'_>,
+    id: i64,
+    part_uuid: &str,
+    mut wanted: Vec<i64>,
+) -> CoreResult<()> {
     wanted.sort_unstable();
     wanted.dedup();
     for tag in &wanted {
@@ -756,14 +767,12 @@ fn replace_entry_tags(
     if current == wanted {
         return Ok(());
     }
-    let tx = db.unchecked_transaction()?;
-    tx.execute(
+    db.execute(
         "DELETE FROM transaction_tags WHERE transaction_id = ?1 AND part_uuid = ?2",
         params![id, part_uuid],
     )?;
-    tag_part(&tx, id, part_uuid, &wanted)?;
-    stamp_bookings(&tx, &[id], now_ms())?;
-    tx.commit()?;
+    tag_part(db, id, part_uuid, &wanted)?;
+    stamp_bookings(db, &[id], now_ms())?;
     Ok(())
 }
 

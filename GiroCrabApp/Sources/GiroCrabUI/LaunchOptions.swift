@@ -20,10 +20,10 @@ import Foundation
 ///                         or the first pending / split booking
 ///  --demo-inspector-edit (demo) open the right-hand inspector in its edit mode (#448)
 ///  --demo-sheet account-selection|transfer|moneymoney|moneymoney-db|moneymoney-db:categories|moneymoney-db:done|recurring|print|export|rules|palette|sidebar|
-///               categorizer|payee-match|payee-close|payee-nomatch|error|rule-edit|icon-color|category|icon-color-category|
+///               categorizer|payee-match|payee-close|payee-nomatch|error|rule-edit|rule-edit:<name>|icon-color|category|icon-color-category|
 ///               asset|asset-edit|asset-values|asset-quantities|mandate|collection|collection-files|mandate-select|
-///               tags|tags-accounts|tag-filter|rule-tags|position-history|split|sync-run|sync-run-done|
-///               delete-bookings
+///               tags|tags-accounts|tag-filter|rule-tags|position-history|price-import|stored-prices|loaded-prices|split|sync-run|sync-run-done|
+///               delete-bookings|duplicates
 ///                         (demo) open that sheet pre-filled with fictional data,
 ///                         for README / PR screenshots
 ///  --demo-settings general|appearance|banks|merchants|groups|documents|security|external|updates
@@ -53,6 +53,8 @@ import Foundation
 ///                         `=labels` category and group names too
 ///  --scroll-end           scroll the largest scroll view to its end before capturing
 ///  --expand-rows          unfold the first two rows of compact position/activity lists
+///  --screenshot-window rules|report  (macOS, with --screenshot) capture "Regeln" or "Problem melden"
+///                         instead of the main window; open it with --demo-sheet rules|rule-edit|report
 ///  --window-height <pt>   (macOS, with --screenshot) window height, to see the end of long lists
 ///  --window-width <pt>    (macOS, with --screenshot) resize the main window first, to check narrow layouts
 ///  --depot-tab activities|distributions|plans (demo) open a securities depot on its activities, distributions or
@@ -94,6 +96,8 @@ public struct LaunchOptions: Sendable {
     public var pickBooking: String?
     /// (demo) `--depot-tab activities|plans`: tab of the securities depot view
     public var depotTab: String?
+    /// (developer) `--screenshot-window`: the window to capture, see `WindowScreenshot.windowIDs`
+    let screenshotWindow: String?
     /// (developer) `--window-height`: window height for a screenshot
     let windowHeight: Double?
     /// (developer) `--expand-rows`: the first two compact list rows start unfolded (screenshots)
@@ -209,6 +213,7 @@ public struct LaunchOptions: Sendable {
         self.demoSync = sync
         expandRows = arguments.contains("--expand-rows")
         scrollEnd = arguments.contains("--scroll-end")
+        screenshotWindow = arguments.firstIndex(of: "--screenshot-window").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1].lowercased() : nil }
         windowHeight = arguments.firstIndex(of: "--window-height").flatMap { $0 + 1 < arguments.count ? Double(arguments[$0 + 1]) : nil }
         windowWidth = arguments.firstIndex(of: "--window-width").flatMap { $0 + 1 < arguments.count ? Double(arguments[$0 + 1]) : nil }
         depotTab = arguments.firstIndex(of: "--depot-tab").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1].lowercased() : nil }

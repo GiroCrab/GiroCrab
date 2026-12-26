@@ -2100,6 +2100,8 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            // before bank contact: the current banking policy (the demo bank contacts nobody)
+            if (!demo) BankingPolicy.refresh()
             // The request is a generated record, so it is built typed instead of assembled by
             // reflection: a wrong order of `i64`/`Option` arguments would otherwise only show up as a
             // `IllegalArgumentException` from `Method.invoke` at the worst possible moment.
@@ -2160,6 +2162,7 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            if (!demo) BankingPolicy.refresh()
             val coreRequest = CoreStandingOrderRequest(
                 accountId = request.accountId,
                 action = when (request.action) {
@@ -2189,6 +2192,7 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            if (!demo) BankingPolicy.refresh()
             val payments = request.payments.map {
                 CoreBatchPaymentInput(
                     name = it.name,
@@ -2247,6 +2251,7 @@ class NativeVaultOpener {
             secret: String,
             demo: Boolean,
         ): TransferRun {
+            if (!demo) BankingPolicy.refresh()
             val coreItems = request.items.map {
                 CoreCollectionItem(
                     mandateId = it.mandateId,
@@ -2282,18 +2287,24 @@ class NativeVaultOpener {
         }
 
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
+            // before bank contact: the current banking policy (the demo bank contacts nobody)
+            if (!demo) BankingPolicy.refresh()
             val session = callWith("beginSync", connectionId, secret, demo)
                 ?: throw IllegalStateException("beginSync did not return a session")
             return CoreSyncRun(session as CoreSyncSession)
         }
 
         override fun beginQuietSync(connectionId: Long, secret: String, demo: Boolean): SyncRun {
+            // before bank contact: the current banking policy (the demo bank contacts nobody)
+            if (!demo) BankingPolicy.refresh()
             val session = callWith("beginQuietSync", connectionId, secret, demo)
                 ?: throw IllegalStateException("beginQuietSync did not return a session")
             return CoreSyncRun(session as CoreSyncSession)
         }
 
         override fun beginAccountSync(accountId: Long, secret: String, demo: Boolean): SyncRun {
+            // before bank contact: the current banking policy (the demo bank contacts nobody)
+            if (!demo) BankingPolicy.refresh()
             val session = callWith("beginAccountSync", accountId, secret, demo)
                 ?: throw IllegalStateException("beginAccountSync did not return a session")
             return CoreSyncRun(session as CoreSyncSession)

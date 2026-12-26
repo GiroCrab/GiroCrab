@@ -67,6 +67,9 @@ struct InspectorView: View {
                                         #endif
                                     }
                                 }
+                                if !editingLayout && booking.externalId.hasPrefix("advanzia-post-") {
+                                    AdvanziaDelayedHoldAction(bookingID: booking.id)
+                                }
                             } else {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Label("Keine Buchung ausgewählt", systemImage: "doc.text.magnifyingglass")
@@ -908,7 +911,7 @@ struct CategoryGridCard: View {
         .onChange(of: booking.id) { _, _ in openPath = nil; query = ""; showAll = false }
     }
 
-    /// The assigned category with its symbol, or the empty state.
+    /// The assigned category with its symbol, the split, or the empty state.
     @ViewBuilder private var currentValue: some View {
         if let c = current {
             HStack(spacing: 5) {
@@ -917,6 +920,9 @@ struct CategoryGridCard: View {
                     .accessibilityHidden(true)
                 Text(c.path).sensitive(.labels)
             }
+        } else if booking.splitCount > 0 {
+            // the parts have the categories, listed below (#1662)
+            Text("Aufgeteilt in \(Int(booking.splitCount)) Teile").foregroundStyle(Theme.secondary)
         } else {
             Text("Ohne Kategorie").foregroundStyle(Theme.secondary)
         }
@@ -998,7 +1004,7 @@ struct CategoryGridCard: View {
     }
 
     @ViewBuilder private var suggestionBox: some View {
-        if let suggestion = model.categorySuggestion, suggestion.bookingId == booking.id,
+        if let suggestion = model.categorySuggestion, suggestion.bookingId == booking.id, booking.categoryId == nil,
            let category = model.categories.first(where: { $0.id == suggestion.categoryId }) {
             CategorySuggestionBox(booking: booking, suggestion: suggestion, category: category)
         }

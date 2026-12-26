@@ -23,6 +23,7 @@ use super::{
     RemoteAccount, RemoteTransaction, http_client_same_host,
 };
 use crate::error::{CoreError, CoreResult};
+use crate::i18n::tr;
 use crate::models::AccountKind;
 use crate::money::json_number_to_cents;
 use crate::secret::{SecretJson, SecretString};
@@ -336,6 +337,24 @@ impl BankConnector for PayPalConnector {
                         .or(info["transaction_note"].as_str())
                         .map(|s| s.to_string())
                         .unwrap_or_else(|| items.join(", "));
+                    // Net = gross + fee (PayPal reports a fee as negative): what actually moves
+                    // the balance, as on the NVP path. A fee in another currency cannot be added.
+                    let gross =
+                        json_number_to_cents(&info["transaction_amount"]["value"]).unwrap_or(0);
+                    let fee_currency = info["fee_amount"]["currency_code"].as_str().unwrap_or(&cur);
+                    let fee = if fee_currency.eq_ignore_ascii_case(&cur) {
+                        json_number_to_cents(&info["fee_amount"]["value"]).unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let purpose = match (fee, purpose.is_empty()) {
+                        (0, _) => purpose,
+                        (_, empty) => {
+                            let f = crate::money::format_cents(fee, cur.clone());
+                            let sep = if empty { "" } else { " · " };
+                            format!("{purpose}{sep}{} {f}", tr("Gebühr"))
+                        }
+                    };
                     out.transactions.push(RemoteTransaction {
                         account_ref: format!("paypal:{cur}"),
                         external_id: info["transaction_id"]
@@ -344,16 +363,14 @@ impl BankConnector for PayPalConnector {
                             .to_string(),
                         booking_date: date.clone(),
                         value_date: date,
-                        amount_cents: json_number_to_cents(&info["transaction_amount"]["value"])
-                            .unwrap_or(0),
+                        amount_cents: gross + fee,
                         currency: cur,
                         counterparty: name,
                         counterparty_iban: String::new(),
                         purpose,
-                        booking_text: info["transaction_event_code"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_string(),
+                        booking_text: event_label(
+                            info["transaction_event_code"].as_str().unwrap_or_default(),
+                        ),
                         ..Default::default()
                     });
                 }
@@ -368,6 +385,30 @@ impl BankConnector for PayPalConnector {
         retain_known(&mut out);
         Ok(out)
     }
+}
+
+/// Name of a transaction event code (T-code), mostly by its group, so that a booking without
+/// a counterparty (a transfer from the bank account) says what it is. Unknown codes stay.
+fn event_label(code: &str) -> String {
+    let label = match code {
+        // holds, chargebacks and payouts that sit in another group
+        "T1105" | "T1110" | "T1111" => "Einbehalt oder Freigabe",
+        "T0402" => "Auszahlung an Hyperwallet",
+        "T1201" | "T1202" | "T1205" => "Erstattung oder Rückbuchung",
+        _ => match code.get(..3).unwrap_or_default() {
+            "T00" => "Zahlung",
+            "T01" => "PayPal-Gebühr",
+            "T02" => "Währungsumrechnung",
+            "T03" => "Übertrag vom Bankkonto",
+            "T04" => "Übertrag auf das Bankkonto",
+            "T05" | "T06" | "T07" => "Kartenvorgang",
+            "T11" => "Erstattung oder Rückbuchung",
+            "T12" => "Korrektur",
+            "T15" | "T21" => "Einbehalt oder Freigabe",
+            _ => return code.to_string(),
+        },
+    };
+    tr(label).to_string()
 }
 
 fn since_date(ctx: &ConnectContext) -> Date {
@@ -510,5 +551,102 @@ mod currency_tests {
             .unwrap();
         assert_eq!(usd.currency, "USD");
         assert_eq!(usd.balance_cents, 0);
+    }
+}
+
+#[cfg(test)]
+mod rest_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Bookings of a REST fetch whose transaction search answers with `infos`.
+    async fn fetched(infos: Vec<Value>) -> Vec<RemoteTransaction> {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let details: Vec<Value> = infos
+            .into_iter()
+            .map(|i| json!({"transaction_info": i}))
+            .collect();
+        let found = json!({"transaction_details": details, "total_pages": 1}).to_string();
+        let balances = json!({"balances": [{"currency": "EUR", "primary": true,
+            "total_balance": {"currency_code": "EUR", "value": "9.65"}}]})
+        .to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                let mut buf = [0u8; 8192];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let body = if String::from_utf8_lossy(&buf[..n]).contains("/reporting/balances") {
+                    &balances
+                } else {
+                    &found
+                };
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let mut c = PayPalConnector::new();
+        c.client = Some(reqwest::Client::new());
+        c.base = base;
+        let ctx = ConnectContext {
+            // `fetch` ends at today in UTC, which can be the local day before
+            since: crate::dates::iso(crate::dates::utc_date(jiff::Timestamp::now())),
+            ..Default::default()
+        };
+        c.fetch(&ctx).await.unwrap().transactions
+    }
+
+    fn info(id: &str, code: &str, value: &str) -> Value {
+        json!({"transaction_id": id, "transaction_event_code": code, "transaction_status": "S",
+            "transaction_initiation_date": "2026-12-01T10:00:00+0000",
+            "transaction_amount": {"currency_code": "EUR", "value": value}})
+    }
+
+    #[tokio::test]
+    async fn a_fee_is_booked_with_its_payment_so_the_bookings_add_up_to_the_balance() {
+        let mut paid = info("P1", "T0006", "10.00");
+        paid["fee_amount"] = json!({"currency_code": "EUR", "value": "-0.35"});
+        paid["transaction_subject"] = json!("Bestellung 1");
+        // a fee in another currency cannot be added to the amount
+        let mut foreign = info("P2", "T0006", "5.00");
+        foreign["fee_amount"] = json!({"currency_code": "USD", "value": "-0.50"});
+        let t = fetched(vec![paid, foreign]).await;
+        assert_eq!(
+            t.iter().map(|t| t.amount_cents).collect::<Vec<_>>(),
+            [965, 500]
+        );
+        assert!(
+            t[0].purpose.starts_with("Bestellung 1 · Gebühr"),
+            "{}",
+            t[0].purpose
+        );
+        assert!(t[0].purpose.contains("0,35"), "{}", t[0].purpose);
+        assert_eq!(t[1].purpose, "");
+    }
+
+    #[tokio::test]
+    async fn a_booking_without_a_name_says_what_it_is() {
+        let codes = [
+            "T0300", "T0402", "T0200", "T1107", "T1201", "T1110", "T9999", "",
+        ];
+        let t = fetched(codes.iter().map(|c| info("X", c, "1.00")).collect()).await;
+        let texts: Vec<&str> = t.iter().map(|t| t.booking_text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Übertrag vom Bankkonto",
+                "Auszahlung an Hyperwallet",
+                "Währungsumrechnung",
+                "Erstattung oder Rückbuchung",
+                "Erstattung oder Rückbuchung",
+                "Einbehalt oder Freigabe",
+                "T9999",
+                ""
+            ]
+        );
     }
 }

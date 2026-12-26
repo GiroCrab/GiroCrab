@@ -67,13 +67,16 @@ jobs:
           BEFORE: ${{ github.event.before }}
           MERGE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
-          files=""; all=true
+          files=""; all=true; base=""
           if [ "$EVENT" = "pull_request" ]; then
             files=$(git diff --name-only "origin/$BASE_REF...HEAD") && all=false
+            base=$(git merge-base "origin/$BASE_REF" HEAD || true)
           elif [ "$EVENT" = "merge_group" ] && [ -n "$MERGE_BASE" ]; then
+            base=$MERGE_BASE
             files=$(git diff --name-only "$MERGE_BASE" HEAD 2>/dev/null) && all=false
           elif [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && ! echo "$BEFORE" | grep -qE '^0+$'; then
             # A force-push can leave the old head unavailable: then run everything.
+            base=$BEFORE
             files=$(git diff --name-only "$BEFORE" HEAD 2>/dev/null) && all=false
           fi
           # touched <ERE>: some changed file matches (here-string, not a pipe: with
@@ -85,7 +88,33 @@ jobs:
             c=$(grep -E '^girocrab-core/' <<<"$files" | grep -vE '\.md$' || true)
             [ -n "$c" ]
           }
+          # ci_part <commit> <job>: ci.yml without the other jobs. What all jobs share stays in:
+          # every top-level key but `jobs:` and the job `changes`, which decides what runs.
+          # A comment between two jobs describes the next one and is left out.
+          ci_part() {
+            local text
+            text=$(git show "$1:.github/workflows/ci.yml") || return 1
+            awk -v job="$2" '
+              /^[^ #]/ { jobs = /^jobs:/; skip = 0 }
+              jobs && /^  #/ { next }
+              jobs && /^  [A-Za-z0-9_-]+:/ { name = $1; sub(/:.*/, "", name); skip = name != job && name != "changes" }
+              !skip' <<<"$text"
+          }
+          # ci_touched <job>: ci.yml changed in a part that concerns this job. Also true if that
+          # cannot be told.
+          ci_touched() {
+            local old new
+            touched "$ci" || return 1
+            [ -n "$base" ] || return 0 # `git show :file` would read the index
+            old=$(ci_part "$base" "$1") && new=$(ci_part HEAD "$1") || return 0
+            [ "$old" != "$new" ]
+          }
           flag() { # flag <name> <condition>
+            local files=$files
+            # macOS runners are scarce: a change to another job in ci.yml does not start `swift`
+            case "$1" in
+              swift|macos_local_api) ci_touched swift || files=$(grep -vE "$ci" <<<"$files" || true) ;;
+            esac
             if [ "$all" = true ] || eval "$2"; then echo "$1=true"; else echo "$1=false"; fi
           }
           ci='^\.github/workflows/ci\.yml$'
@@ -94,12 +123,12 @@ jobs:
           full_run() { [ "$EVENT" != "pull_request" ] && [ "$EVENT" != "merge_group" ]; }
           # a new compiler can break any build, lint or test that compiles Rust
           toolchain='^rust-toolchain\.toml$'
-          workspace='^(Cargo\.(toml|lock)|build-xcframework\.sh|rust-toolchain\.toml)$'
+          workspace='^(Cargo\.(toml|lock)|build-xcframework\.sh|rust-toolchain\.toml|scripts/stamp-swift-sources\.py)$'
           {
             # Rust core, MCP adapter, helper crates, workspace manifests, CI itself
             flag rust "core_touched || touched '^(girocrab-mcp/|girocrab-pipe/|uniffi-bindgen/|tools/)|$workspace|$ci'"
-            # Swift app, the core behind it (bindings), CI itself
-            flag swift "core_touched || touched '^GiroCrabApp/|$workspace|$ci'"
+            # Swift app, the core behind it (bindings), the script that runs its tests, CI itself
+            flag swift "core_touched || touched '^GiroCrabApp/|^scripts/swift-test-split\.sh$|$workspace|$ci'"
             # macOS-only branches of the core (peer credentials of the local socket in sys.rs, MCP socket path)
             flag macos_local_api "touched '^(girocrab-core/src/(local_api|sys\.rs)|girocrab-mcp/)|$toolchain|$ci'"
             # Windows core and the MCP adapter share the named pipe transport
@@ -160,7 +189,7 @@ jobs:
         with:
           tool: cargo-deny
       - name: cargo deny (core workspace)
-        run: cargo deny --workspace check
+        run: cargo deny --workspace --locked check
       - name: cargo deny (GiroCrabLinux)
         if: ${{ !cancelled() }}
         run: cargo deny --manifest-path GiroCrabLinux/Cargo.toml --workspace --locked check
@@ -170,12 +199,15 @@ jobs:
       # A version bump in the root Cargo.toml changes girocrab-core's version in the front ends'
       # lockfiles too. Without them the release builds (`--locked`) fail on the tag (v0.9.1), and
       # a root-only change does not start the Linux jobs here. `cargo deny --locked` lets it pass.
-      - name: Front-end lockfiles match the workspace (GiroCrabLinux, GiroCrabWindows)
+      # The root lockfile too: Dependabot's update for GiroCrabWindows can raise a version in a root
+      # crate without it (#3746), and the Windows package builds girocrab-mcp from it (`--locked`).
+      - name: Lockfiles match their manifests (root, GiroCrabLinux, GiroCrabWindows)
         if: ${{ !cancelled() }}
         run: |
-          for m in GiroCrabLinux GiroCrabWindows; do
-            cargo metadata --locked --format-version 1 --manifest-path "$m/Cargo.toml" > /dev/null \
-              || { echo "::error file=$m/Cargo.lock::$m/Cargo.lock is out of date: cargo update -w --manifest-path $m/Cargo.toml"; exit 1; }
+          for m in Cargo.toml GiroCrabLinux/Cargo.toml GiroCrabWindows/Cargo.toml; do
+            lock="${m%.toml}.lock"
+            cargo metadata --locked --format-version 1 --manifest-path "$m" > /dev/null \
+              || { echo "::error file=$lock::$lock is out of date: cargo update -w --manifest-path $m"; exit 1; }
           done
 
   # `rust` and `swift` deliberately run in parallel and independently: a red
@@ -242,7 +274,7 @@ jobs:
       - name: Linux UI texts have English (Localizable.xcstrings or i18n/en-linux.json)
         run: python3 -I GiroCrabLinux/scripts/i18n-report.py
       - name: Test String-Catalog-Merge-Driver
-        run: python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_site_shots.py scripts/test_ui_screens.py scripts/test_ui_shots.py scripts/test_coderabbit_flow.py scripts/test_lint_connectors.py scripts/test_lint_crypto_scope.py scripts/test_lint_bankdata_fixtures.py scripts/test_lint_transfer_integrity.py scripts/test_third_party_notices.py scripts/test_update_notice_versions.py
+        run: python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_site_shots.py scripts/test_ui_screens.py scripts/test_ui_shots.py scripts/test_stamp_swift_sources.py scripts/test_coderabbit_flow.py scripts/test_lint_connectors.py scripts/test_lint_crypto_scope.py scripts/test_lint_bankdata_fixtures.py scripts/test_lint_transfer_integrity.py scripts/test_third_party_notices.py scripts/test_update_notice_versions.py
       - name: Test AI provenance classifier and Fix-Proof (incl. a real red -> green run)
         run: python3 -m unittest tools/test_export_ai_provenance.py tools/test_check_security_checklist.py tools/test_fix_proof.py
       - name: Test FNZ portal browser scripts
@@ -331,6 +363,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-privacy-note.mjs
       - name: Balance chart with fewer points than before
         run: node --test GiroCrabLinux/scripts/test-balance-chart-count.mjs
+      - name: Scripts in the bank windows of the Linux app (#3856)
+        run: node --test GiroCrabLinux/scripts/test-web-login-scripts.mjs
       - name: FFI types carry the optional serde derive (front ends without UniFFI)
         run: scripts/lint-serde-feature.sh
       - name: Free functions are exported to UniFFI only from ffi.rs
@@ -406,7 +440,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test -p girocrab-core -p girocrab-pipe -p girocrab-mcp
+      - name: Build core tests
+        run: cargo test -p girocrab-core -p girocrab-pipe -p girocrab-mcp --no-run
+      # Usually about 9 min. Over the limit a change made the tests slower (they grew from 9 to
+      # 26 min within weeks, unnoticed) or a test hangs: find the cause before raising it.
+      - name: Run core tests
+        timeout-minutes: 15
+        run: cargo test -p girocrab-core -p girocrab-pipe -p girocrab-mcp
 
   # GiroCrabWindows: Slint front end on the core (own workspace). Also checked on Linux to keep
   # the cross-platform fallback (no Credential Manager) building.
@@ -468,6 +508,12 @@ jobs:
     if: github.event_name != 'schedule' && needs.changes.outputs.swift == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
+    env:
+      # The Swift tests need a working core, not a small one: without LTO it builds in well under
+      # half the time. Nightly and release builds keep the full release profile.
+      # Same values in macos-rust-cache.yml: they are part of the Rust cache key.
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -481,13 +527,16 @@ jobs:
             generated/GiroCrabCorePackage
             generated/.stamp
           # rust-toolchain.toml: a new compiler builds the framework anew
-          key: xcf-macos-${{ runner.arch }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build-xcframework.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
+          # Same path and key in macos-rust-cache.yml, which fills this cache on main.
+          key: xcf-macos-nolto-${{ runner.arch }}-${{ hashFiles('.cargo/config.toml', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build-xcframework.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
       - if: needs.changes.outputs.swift == 'true' && (steps.xcf-cache.outputs.cache-hit != 'true' || needs.changes.outputs.rust == 'true')
         run: rustup toolchain install  # version: rust-toolchain.toml
       - if: needs.changes.outputs.swift == 'true' && (steps.xcf-cache.outputs.cache-hit != 'true' || needs.changes.outputs.rust == 'true')
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # written by macos-rust-cache.yml; this job is mostly cancelled on main before it could
+          shared-key: swift
+          save-if: false
       - name: Build Rust core + UniFFI bindings (macOS only)
         if: needs.changes.outputs.swift == 'true' && steps.xcf-cache.outputs.cache-hit != 'true'
         run: ./build-xcframework.sh --macos-only
@@ -506,8 +555,31 @@ jobs:
       - name: Core tests of macOS-specific code (local API)
         if: needs.changes.outputs.swift == 'true' && needs.changes.outputs.macos-local-api == 'true'
         run: cargo test -p girocrab-core --lib local_api
-      - name: Build & Test SwiftUI app (parallel + serial-defaults)
+      # Build folder of main from macos-rust-cache.yml: only what the PR changes is compiled again.
+      # main itself always builds everything.
+      - name: Name of the Swift build cache
+        if: github.event_name == 'pull_request'
+        id: swift-build
+        # same command in macos-rust-cache.yml; another compiler needs a build of its own
+        run: echo "key=swift-build-$RUNNER_ARCH-$(xcodebuild -version | tr -cs '[:alnum:].\n' '-' | paste -sd- -)" >> "$GITHUB_OUTPUT"
+      - name: Restore Swift build
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: GiroCrabApp/.build
+          key: ${{ steps.swift-build.outputs.key }}
+          restore-keys: ${{ steps.swift-build.outputs.key }}-
+      - name: Set file times from the content
+        if: github.event_name == 'pull_request'
+        run: python3 -I scripts/stamp-swift-sources.py
+      - name: Build SwiftUI app and tests
         if: needs.changes.outputs.swift == 'true'
+        run: cd GiroCrabApp && swift build --build-tests
+      # Usually about 7 min. Over the limit a change made the tests slower (#3773 doubled the
+      # time unnoticed) or a test hangs: find the cause before raising it.
+      - name: Run Swift tests (parallel + serial-defaults)
+        if: needs.changes.outputs.swift == 'true'
+        timeout-minutes: 15
         run: scripts/swift-test-split.sh
 
   # ---------------------------------------------------------------------------------------
@@ -526,21 +598,32 @@ jobs:
     env:
       # tests never touch a real keyring / Secret Service
       GIROCRAB_NO_KEYCHAIN: '1'
+      # Qt turns every QML file into C++, almost 300 files on each run. ccache takes the unchanged
+      # ones from an earlier run on main (by content, not by date).
+      CCACHE_DIR: /tmp/ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 300M
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: System libraries
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1-mesa-dev libxkbcommon-dev libdbus-1-dev pkg-config
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1-mesa-dev libxkbcommon-dev libdbus-1-dev pkg-config ccache
+          echo /usr/lib/ccache >> "$GITHUB_PATH" # c++, g++, … that go through ccache
       - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4
         with:
           version: '6.6.3'
           modules: 'qtwebengine qtwebchannel qtpositioning qtpdf'
-          cache: true
+          # The download takes about 10 s longer than the cache. The action puts the runner's kernel
+          # version into the key, so many PRs saved 328 MB of their own and evicted caches of main.
+          cache: false
       - run: rustup toolchain install  # version: rust-toolchain.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: GiroCrabLinux
+          cache-directories: /tmp/ccache
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Every UI text needs English (Localizable.xcstrings or i18n/en-linux.json).
       - name: English UI texts
@@ -557,6 +640,7 @@ jobs:
         run: |
           export XDG_DATA_HOME="$RUNNER_TEMP/data" XDG_CONFIG_HOME="$RUNNER_TEMP/config"
           cargo test
+          ccache --show-stats
 
   # What users install: Debian 13 with Qt from the distribution, on x86_64 and arm64.
   # Also builds the .deb package (uploaded as a workflow artifact, not released).
@@ -576,15 +660,20 @@ jobs:
     timeout-minutes: 60
     env:
       GIROCRAB_NO_KEYCHAIN: '1'
+      # see `qt-minimum`
+      CCACHE_DIR: /tmp/ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 300M
     steps:
       - name: Build dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config \
+          apt-get install -y --no-install-recommends ca-certificates ccache curl git build-essential pkg-config \
             dpkg-dev perl libdbus-1-dev qt6-base-dev qt6-declarative-dev qt6-declarative-private-dev \
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
             qml6-module-qtquick-shapes qml6-module-qtquick-dialogs qml6-module-qt-labs-qmlmodels \
             qml6-module-qtcore qml6-module-org-kde-kirigami qml6-module-qttest qt6-declarative-dev-tools
+          echo /usr/lib/ccache >> "$GITHUB_PATH"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -597,8 +686,12 @@ jobs:
         with:
           workspaces: GiroCrabLinux
           key: debian-${{ matrix.arch }}
+          cache-directories: /tmp/ccache
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # On x86_64 `qt-minimum` runs it on the same sources with the same compiler; no Rust code
+      # depends on the Qt version.
       - name: cargo clippy
+        if: matrix.arch != 'amd64'
         working-directory: GiroCrabLinux
         run: cargo clippy --all-targets -- -D warnings
       - name: cargo test
@@ -606,6 +699,7 @@ jobs:
         run: |
           export XDG_DATA_HOME="$RUNNER_TEMP/data" XDG_CONFIG_HOME="$RUNNER_TEMP/config"
           cargo test
+          ccache --show-stats
       - name: Test that dimmed rows stay covered in bug report pictures
         run: GiroCrabLinux/scripts/test-sensitive-cover.sh
       - name: Build .deb
@@ -687,6 +781,8 @@ jobs:
           arch: ${{ matrix.arch }}
           cache: true
           cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
+          # Over 500 MB that no other PR can read; it would evict caches of main.
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           upload-artifact: true
       - name: Flatpak bauen (zweiter Versuch)
         if: steps.build.outcome == 'failure'
@@ -697,4 +793,5 @@ jobs:
           arch: ${{ matrix.arch }}
           cache: true
           cache-key: flatpak-builder-${{ matrix.arch }}-${{ hashFiles('GiroCrabLinux/packaging/flatpak/**') }}
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
           upload-artifact: true

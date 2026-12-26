@@ -999,9 +999,17 @@ pub(crate) fn parse_security_transactions(
                 "SELL" => SecurityDirection::Sell,
                 _ => SecurityDirection::Other,
             };
-            let booking_date = s(&t["bookingDate"]["date"]);
-            let settlement = s(&t["settlementDate"]["dateTime"]);
-            let settlement_date = settlement.get(..10).unwrap_or_default().to_string();
+            // an object by the API's description, a plain day in the other lists of the bank
+            let day = |v: &Value| {
+                let text = [v, &v["date"], &v["dateTime"]]
+                    .iter()
+                    .find_map(|v| v.as_str());
+                text.and_then(|d| d.get(..10))
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let booking_date = day(&t["bookingDate"]);
+            let settlement_date = day(&t["settlementDate"]);
             let isin = s(&ins["isin"]);
             let price_cents = amount(&t["executionPrice"]).unwrap_or(0);
             let external_id = match s(&t["transactionId"]) {
@@ -1125,7 +1133,7 @@ mod tests {
              "transactionDirection": "IN", "transactionType": "BUY",
              "fxRate": {"bid": {"value": "1,1752 USD (1 EUR)"}}},
             {"transactionId": "T2", "bookingStatus": "BOOKED",
-             "bookingDate": {"date": "2026-11-06"},
+             "bookingDate": "2026-11-06",
              "quantity": {"value": "10"}, "instrument": {"isin": "DE0001"},
              "transactionValue": {"value": "50.00", "unit": "EUR"},
              "transactionType": "TRANSFER_IN"},
@@ -1154,6 +1162,7 @@ mod tests {
         assert_eq!(t.fx_rate, Some(1.1752));
         assert_eq!(r[1].transaction.direction, SecurityDirection::Other);
         assert_eq!(r[1].transaction.booking_text, "TRANSFER_IN");
+        assert_eq!(r[1].transaction.booking_date, "2026-11-06", "a plain day");
     }
 
     #[test]

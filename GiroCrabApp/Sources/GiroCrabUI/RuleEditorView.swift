@@ -170,9 +170,8 @@ struct RuleEditorView: View {
                                 Text("→ " + categoryName(rule.categoryId)).appFont(.caption).foregroundStyle(.secondary).lineLimit(2)
                                     .sensitive(.labels)
                                 if !rule.tagIds.isEmpty {
-                                    // tag names are always covered in a report (#228)
                                     Text(tagNames(rule.tagIds)).appFont(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                        .sensitive()
+                                        .sensitive(.tagNames)
                                 }
                             }
                             Spacer()
@@ -459,8 +458,13 @@ struct RuleForm: View {
                         Text("Stichwörter").tag(MatchKind.keyword)
                         Text("Regulärer Ausdruck").tag(MatchKind.regex)
                         Text("Suchausdruck").tag(MatchKind.expression)
+                        Text("Umbuchungen").tag(MatchKind.counterBooking)
                     }
+                    #if os(macOS)
                     .pickerStyle(.segmented)
+                    #else
+                    .pickerStyle(.menu) // four segments are too narrow on the iPhone
+                    #endif
                     if rule.matchKind != .expression {
                         Toggle("Groß-/Kleinschreibung beachten", isOn: $rule.caseSensitive)
                     }
@@ -489,6 +493,8 @@ struct RuleForm: View {
                             #else
                             Text("Stichwörter mit | trennen oder eines pro Zeile.")
                             #endif
+                        } else if rule.matchKind == .counterBooking {
+                            Text("Erkennt Umbuchungen an der IBAN eines eigenen Kontos. Ohne IBAN braucht es eine eindeutige Gegenbuchung auf einem eigenen Konto und eines dieser Wörter oder eine neutrale Kategorie auf einer der beiden Seiten. Kreditkartenabrechnungen (bis 7 Tage Abstand) und Buchungen von Zahlungsdiensten wie PayPal erkennt sie auch ohne diese Wörter.")
                         }
                     }
                     .appFont(.caption)

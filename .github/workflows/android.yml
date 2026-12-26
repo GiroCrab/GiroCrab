@@ -76,18 +76,22 @@ jobs:
       - name: Set up Rust
         run: rustup toolchain install && rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android  # version: rust-toolchain.toml
 
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
-
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          # Change it whenever build-rust-android.sh changes its target directories. Otherwise the
+          # old cache still counts as a hit: nothing in it fits, and main never replaces it.
+          key: dir-per-abi
           save-if: ${{ github.ref == 'refs/heads/main' }}
           # rust-cache resolves these relative to the workspace root; the script
           # writes to <repo>/target/{android,host}, not into girocrab-core/.
           workspaces: |
             . -> target/android
             . -> target/host
+
+      # After the cache, which also holds ~/.cargo/bin: then there is nothing left to compile.
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
 
       - name: Install Android NDK
         run: |
@@ -164,16 +168,17 @@ jobs:
       - name: Set up Rust
         run: rustup toolchain install && rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android  # version: rust-toolchain.toml
 
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
-
       - name: Cache Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          key: dir-per-abi
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             . -> target/android
             . -> target/host
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
 
       - name: Install Android NDK
         run: |

@@ -285,6 +285,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Kurs fehlt oder ist nicht lesbar" => "Price missing or unreadable",
         "Kurs muss größer als 0 sein" => "Price must be greater than 0",
+        "Die gespeicherten Kurse sind inzwischen andere. Es wurde nichts gelöscht oder übernommen. Bitte prüfen Sie die neuen Angaben." => {
+            "The stored prices are different ones by now. Nothing was deleted or imported. Please check the new details."
+        }
         "Die Währung fehlt. Es wurde nichts importiert." => {
             "The currency is missing. Nothing was imported."
         }
@@ -436,6 +439,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Diese Vormerkung darf nicht verworfen werden." => {
             "This pending charge cannot be discarded."
         }
+        "Die Vormerkung kann dieser Buchung nicht mehr zugeordnet werden." => {
+            "This pending transaction can no longer be matched to the posting."
+        }
         "Ungültiger Betrag." => "Invalid amount.",
         "Ungültiger Bankkontostand." => "Invalid bank balance.",
         "Antwort zu groß." => "Response is too large.",
@@ -508,6 +514,9 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Die Bank lieferte die Terminüberweisungen nicht vollständig (zu viele Seiten)." => {
             "The bank did not return the scheduled transfers completely (too many pages)."
+        }
+        "Die Bank lieferte die Terminüberweisungen nicht vollständig." => {
+            "The bank did not return the scheduled transfers completely."
         }
         "{0}: Terminüberweisungen – Die Bank hat diesen Abruf nicht freigegeben ({1}). Die gespeicherten Terminüberweisungen bleiben unverändert." => {
             "{0}: scheduled transfers – The bank did not allow this request ({1}). The stored scheduled transfers stay as they are."
@@ -1298,6 +1307,9 @@ fn english(de: &str) -> Option<&'static str> {
         "{0}: Die Bank hat nur einen Teil des angeforderten Zeitraums geliefert (Rückmeldung 3997)." => {
             "{0}: the bank delivered only part of the requested period (return code 3997)."
         }
+        "{0}: Ein Teil der gelieferten Umsätze war nicht lesbar. Es können Buchungen fehlen." => {
+            "{0}: some of the transactions delivered could not be read. Bookings may be missing."
+        }
         "{0}: Die Bank hat den angeforderten Zeitraum abgelehnt. Abgerufen wurden nur die Umsätze ab dem {1}, ältere fehlen." => {
             "{0}: the bank refused the requested period. Only transactions from {1} on were fetched, older ones are missing."
         }
@@ -1547,6 +1559,9 @@ fn english(de: &str) -> Option<&'static str> {
         "Scalable Capital: Anmeldung vorübergehend abgelehnt – offene Details werden später nachgeladen." => {
             "Scalable Capital: sign-in temporarily rejected – remaining details will be fetched later."
         }
+        "Scalable Capital: Wealth konnte nicht vollständig abgerufen werden – der bisherige Stand bleibt erhalten." => {
+            "Scalable Capital: Wealth could not be fetched completely – the previous values are kept."
+        }
         "Scalable Capital: {0} Transaktionsdetail(s) konnten nicht geladen werden – offene Details werden in späteren Abrufen erneut versucht." => {
             "Scalable Capital: {0} transaction detail(s) could not be loaded – remaining details will be retried on later syncs."
         }
@@ -1760,6 +1775,31 @@ fn english(de: &str) -> Option<&'static str> {
         }
         "Volkswagen Bank: Unerwartete Antwort auf die TAN-Abfrage." => {
             "Volkswagen Bank: unexpected answer to the TAN request."
+        }
+        // ------------------------------------------------------------ connectors/lbs_sued.rs
+        "LBS Süd: Seite nicht erkannt. Bitte einmal im Browser bei der Online-Vertragsauskunft anmelden. Bleibt der Fehler, wurde das Portal geändert." => {
+            "LBS Süd: Page not recognised. Please sign in to the Online-Vertragsauskunft once in the browser. If the error remains, the portal has changed."
+        }
+        "LBS Süd: Die Sitzung ist abgelaufen. Bitte erneut abrufen." => {
+            "LBS Süd: The session has expired. Please sync again."
+        }
+        "LBS Süd: Unvollständige Buchung in der Antwort. Es wurden keine Daten übernommen." => {
+            "LBS Süd: Incomplete booking in the response. No data was taken over."
+        }
+        "LBS Süd: Unerwartete Antwort (HTTP {0})." => "LBS Süd: Unexpected response (HTTP {0}).",
+        "LBS Süd: Online-Identifikation und PIN erforderlich." => {
+            "LBS Süd: Online ID and PIN required."
+        }
+        "LBS Süd: Anmeldung fehlgeschlagen. Bitte Online-Identifikation und PIN zuerst auf der Seite der LBS prüfen: Mehrere Fehlversuche können den Zugang sperren." => {
+            "LBS Süd: Login failed. Please check online ID and PIN on the LBS website first: several failed attempts can lock the access."
+        }
+        "LBS Süd: Die Umsätze des Vertrags {0} konnten nicht geladen werden ({1})." => {
+            "LBS Süd: The transactions of contract {0} could not be loaded ({1})."
+        }
+        "Online-Vertragsauskunft (Direkt-Login)" => "Online contract information (direct login)",
+        "Online-Identifikation" => "Online ID",
+        "LBS Süd (Baden-Württemberg, Bayern, Rheinland-Pfalz): Bausparverträge und Darlehen mit Kontostand und allen Umsätzen aus der Online-Vertragsauskunft. Anmeldung mit Online-Identifikation und PIN der LBS, je Person ein eigener Zugang. Zeigt die LBS zu einem Vertrag keinen Kontostand, bleibt der gespeicherte Saldo stehen. Inoffiziell: liest die Seiten des Kundenportals, Änderungen sind möglich." => {
+            "LBS Süd (Baden-Württemberg, Bavaria, Rhineland-Palatinate): building savings contracts and loans with balance and all transactions from the online contract information. Log in with the LBS online ID and PIN, one login per person. If the LBS shows no balance for a contract, the stored balance stays. Unofficial: reads the pages of the customer portal, changes are possible."
         }
         // ------------------------------------------------------------ connectors/bwbank.rs
         "BW-Bank Kartenservice: Unerwartete Antwort (HTTP {0})." => {
@@ -2574,6 +2614,9 @@ fn english(de: &str) -> Option<&'static str> {
             "Not every position of the depot has a ticker with a daily price; missing prices cannot be reloaded."
         }
         "Crypto-Verlauf: {0}" => "Crypto history: {0}",
+        "Tageskurse lassen sich nur für Kryptowährungen nachladen." => {
+            "Daily prices can only be loaded for cryptocurrencies."
+        }
         "Crypto-Verlauf: Kurse für {0} Tage nachgeladen" => {
             "Crypto history: prices for {0} days reloaded"
         }
@@ -2626,6 +2669,7 @@ fn english(de: &str) -> Option<&'static str> {
         // ------------------------------------------------------------ vault.rs
         "Ungültiger Monat." => "Invalid month.",
         "Ungültiger Cashflow-Zeitraum." => "Invalid cash flow period.",
+        "Ungültiger Zeitraum." => "Invalid period.",
         "Das Budget muss größer als 0 sein." => "The budget must be greater than 0.",
         "Kategorie {0}" => "Category {0}",
         "Eine Splitbuchung braucht mindestens zwei Teilbeträge ungleich 0." => {
@@ -2675,8 +2719,8 @@ fn english(de: &str) -> Option<&'static str> {
             "A category can’t be moved into itself."
         }
         "Die Zielkategorie existiert nicht mehr." => "The target category no longer exists.",
-        "Diese Regelart lässt sich noch nicht speichern." => {
-            "This kind of rule cannot be saved yet."
+        "Diese Regel braucht eine Kategorie mit der Rolle Neutral." => {
+            "This rule needs a category with the role Neutral."
         }
         "Das Suchmuster ist leer." => "The pattern is empty.",
         "Die Regel braucht eine Kategorie oder mindestens einen Tag." => {
@@ -2952,6 +2996,15 @@ fn english(de: &str) -> Option<&'static str> {
         "Bestellung" => "Order",
         "Erstattung" => "Refund",
         "Zahlung" => "Payment",
+        "PayPal-Gebühr" => "PayPal fee",
+        "Währungsumrechnung" => "Currency conversion",
+        "Übertrag vom Bankkonto" => "Transfer from bank account",
+        "Auszahlung an Hyperwallet" => "Payout to Hyperwallet",
+        "Übertrag auf das Bankkonto" => "Transfer to bank account",
+        "Kartenvorgang" => "Card transaction",
+        "Erstattung oder Rückbuchung" => "Refund or chargeback",
+        "Korrektur" => "Adjustment",
+        "Einbehalt oder Freigabe" => "Hold or release",
         "Überweisung" => "Transfer",
         "Buchung" => "Transaction",
         "Ordner nicht gefunden: {0}" => "Folder not found: {0}",
