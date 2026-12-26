@@ -399,7 +399,7 @@ extension AppModel {
             transferError = String(localized: "Name des Kontoinhabers übernommen – bitte prüfen und erneut freigeben. Es wurde nichts gesendet.")
         } else {
             transferError = standing
-                ? String(localized: "Dauerauftrag abgebrochen – es wurde nichts gesendet.")
+                ? String(localized: "Vorgang abgebrochen – es wurde nichts gesendet.")
                 : String(localized: "Überweisung abgebrochen – es wurde nichts gesendet.")
         }
         if standing { failStandingOrder() } else { showTransferSheet = true }

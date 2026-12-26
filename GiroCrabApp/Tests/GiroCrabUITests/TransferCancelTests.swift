@@ -51,9 +51,15 @@ final class TransferCancelTests: XCTestCase {
     }
 
     /// The demo bank answers a recipient name with „fast“ with a close match.
-    private func standingOrderAtTheNameCheck() async throws {
+    private func standingOrderAtTheNameCheck(changing: Bool = false) async throws {
         clearBankingBlock()
         model.newStandingOrder()
+        if changing {
+            let order = try XCTUnwrap(try model.vault?.listStandingOrders(accountIds: []).first)
+            model.standingDraft.action = .change
+            model.standingDraft.orderRowID = order.id
+            model.standingDraft.accountID = order.accountId
+        }
         model.standingDraft.name = "Fast Muster"
         model.standingDraft.iban = "DE89 3704 0044 0532 0130 00"
         model.standingDraft.amountText = "85,00"
@@ -81,6 +87,16 @@ final class TransferCancelTests: XCTestCase {
         try await standingOrderAtTheNameCheck()
         model.cancelPayee()
         expectTheStandingOrderForm(name: "Fast Muster")
+        XCTAssertEqual(model.transferError, String(localized: "Vorgang abgebrochen – es wurde nichts gesendet."))
+    }
+
+    /// The bank keeps the order as it is: the text must not read as if the order had ended.
+    func testCancellingTheNameCheckOfAChangeSpeaksOfTheRequest() async throws {
+        try await standingOrderAtTheNameCheck(changing: true)
+        model.cancelPayee()
+        expectTheStandingOrderForm(name: "Fast Muster")
+        XCTAssertEqual(model.standingDraft.action, .change)
+        XCTAssertEqual(model.transferError, String(localized: "Vorgang abgebrochen – es wurde nichts gesendet."))
     }
 
     func testTheBanksNameGoesIntoTheStandingOrder() async throws {

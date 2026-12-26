@@ -12848,17 +12848,6 @@
         }
       }
     },
-    "Dauerauftrag abgebrochen – es wurde nichts gesendet." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Standing order cancelled – nothing was sent."
-          }
-        }
-      }
-    },
     "Dauerauftrag angelegt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -42728,6 +42717,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Collection Defaults"
+          }
+        }
+      }
+    },
+    "Vorgang abgebrochen – es wurde nichts gesendet." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Request cancelled – nothing was sent."
           }
         }
       }
