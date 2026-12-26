@@ -31,6 +31,7 @@ final class BookingListScrollTests: XCTestCase {
         window.contentView = NSHostingView(rootView: MainSplitView()
             .appTextSize(textSize)
             .environment(model)
+            .modifier(ChartHeightFromWindow()) // as in RootView: a low window keeps the filters on one line
             .environment(\.bookingDensity, density)
             .environment(\.bookingVisibilityObserver, BookingVisibilityObserver { [weak self] id, visible in
                 if visible { self?.visibleIDs.insert(id) }
