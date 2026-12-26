@@ -132,9 +132,9 @@ pub(super) fn separate_reversals(
     let mut by_base: HashMap<(String, String), Vec<StoredRow>> = HashMap::new();
     for t in transactions.iter() {
         let key = (t.account_ref.clone(), t.external_id.clone());
-        if !by_base.contains_key(&key) {
+        if let std::collections::hash_map::Entry::Vacant(e) = by_base.entry(key) {
             let rows = stored_rows(tx, connection_id, &t.account_ref, &t.external_id)?;
-            by_base.insert(key, rows);
+            e.insert(rows);
         }
     }
     // (account, id) already given to a booking in this fetch

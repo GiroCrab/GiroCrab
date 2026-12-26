@@ -20,20 +20,67 @@ fn numeric_key(c: &Content) -> NumericKey {
     (c.2 < 0, c.2, c.0.clone(), c.1.clone(), c.3.clone())
 }
 
-/// A user-edited text (`text_ms`) is no longer the bank's: if exactly one
-/// unedited booking of the same day, amount and currency exists in the family,
-/// the edited row is that booking for alignment purposes.
+struct NumericGroup<'a> {
+    unedited: HashSet<&'a Content>,
+    all: HashSet<&'a Content>,
+    per_side: [usize; 2],
+}
+
+/// The representative content of each unambiguous numeric booking, used to
+/// align a user-edited row with the booking it came from. An unedited copy names
+/// the booking; if both devices edited their copy of a numeric booking that
+/// occurs at most once on each side, no unedited copy exists, so both take the
+/// same deterministic representative and `BookingEdits::merge` resolves the
+/// text edits.
+fn canonical_by_numeric<'a>(
+    main: &[&'a FamilyRow],
+    other: &[&'a FamilyRow],
+) -> HashMap<NumericKey, &'a Content> {
+    let mut groups: HashMap<NumericKey, NumericGroup<'a>> = HashMap::new();
+    for (side, rows) in [(0usize, main), (1usize, other)] {
+        for r in rows {
+            let g = groups
+                .entry(numeric_key(&r.content))
+                .or_insert(NumericGroup {
+                    unedited: HashSet::new(),
+                    all: HashSet::new(),
+                    per_side: [0, 0],
+                });
+            g.all.insert(&r.content);
+            if r.text_ms == 0 {
+                g.unedited.insert(&r.content);
+            }
+            g.per_side[side] += 1;
+        }
+    }
+    groups
+        .into_iter()
+        .filter_map(|(key, g)| {
+            let rep = if g.unedited.len() == 1 {
+                g.unedited.into_iter().next()
+            } else if g.unedited.is_empty() && g.per_side.iter().all(|&n| n <= 1) {
+                g.all.into_iter().min()
+            } else {
+                None
+            };
+            rep.map(|c| (key, c))
+        })
+        .collect()
+}
+
+/// A user-edited text (`text_ms`) is no longer the bank's, but it keeps the
+/// numeric identity of its booking in the family.
 fn effective_content<'a>(
     r: &'a FamilyRow,
-    by_numeric: &HashMap<NumericKey, HashSet<&'a Content>>,
+    by_numeric: &HashMap<NumericKey, &'a Content>,
 ) -> &'a Content {
     if r.text_ms == 0 {
         return &r.content;
     }
-    match by_numeric.get(&numeric_key(&r.content)) {
-        Some(candidates) if candidates.len() == 1 => candidates.iter().next().copied().unwrap(),
-        _ => &r.content,
-    }
+    by_numeric
+        .get(&numeric_key(&r.content))
+        .copied()
+        .unwrap_or(&r.content)
 }
 
 struct FamilyRow {
@@ -54,7 +101,11 @@ fn split_generated(id: &str) -> (&str, bool) {
     let Some(digits) = rest.strip_prefix("in").or_else(|| rest.strip_prefix("out")) else {
         return (id, false);
     };
-    if !digits.chars().all(|c| c.is_ascii_digit()) || head.ends_with('\u{1f}') {
+    // Count the whole run of separators before `in`/`out`, not just the one
+    // that rsplit_once took: escaped references have even runs, so generated
+    // ids have an odd run right before the suffix.
+    let run = 1 + head.chars().rev().take_while(|&c| c == '\u{1f}').count();
+    if !digits.chars().all(|c| c.is_ascii_digit()) || run % 2 == 0 {
         return (id, false);
     }
     (head, true)
@@ -139,7 +190,7 @@ fn align_account(conn: &Connection, ours: i64, theirs: i64) -> CoreResult<()> {
             .iter()
             .any(|a| yours.iter().any(|b| a.id == b.id && a.debit != b.debit));
         if generated || conflict {
-            align_family(conn, &base, &mine, &yours)?;
+            align_family(conn, ours, &base, mine, yours)?;
         }
     }
     Ok(())
@@ -147,21 +198,14 @@ fn align_account(conn: &Connection, ours: i64, theirs: i64) -> CoreResult<()> {
 
 fn align_family(
     conn: &Connection,
+    account: i64,
     base: &str,
     main: &[&FamilyRow],
     other: &[&FamilyRow],
 ) -> CoreResult<()> {
-    // A text edit on one device does not create a second booking: pair it with
-    // the only unedited booking of the same day, amount and currency.
-    let mut by_numeric: HashMap<NumericKey, HashSet<&Content>> = HashMap::new();
-    for r in main.iter().chain(other.iter()) {
-        if r.text_ms == 0 {
-            by_numeric
-                .entry(numeric_key(&r.content))
-                .or_default()
-                .insert(&r.content);
-        }
-    }
+    // A text edit on one or both devices does not create a second booking:
+    // align by the unique numeric booking of the family.
+    let by_numeric = canonical_by_numeric(main, other);
 
     // Every content present on either side needs its own id; identical bookings
     // on one side stay distinct occurrences.
@@ -225,7 +269,7 @@ fn align_family(
             for r in rows {
                 forbidden.insert(r.id.clone());
             }
-            apply_renames(conn, schema, &renames, &forbidden)?;
+            apply_renames(conn, schema, account, &renames, &forbidden)?;
         }
     }
     Ok(())
@@ -237,16 +281,26 @@ fn align_family(
 fn apply_renames(
     conn: &Connection,
     schema: &str,
+    account: i64,
     renames: &[(i64, String, String)],
     forbidden: &HashSet<String>,
 ) -> CoreResult<()> {
+    // A temporary id must be free in the whole account: an upgraded vault can
+    // still hold a raw `\u{1f}align-tmp:…` from another family via keep_raw.
+    let mut taken: HashSet<String> = conn
+        .prepare(&format!(
+            "SELECT external_id FROM {schema}.transactions WHERE account_id = ?1"
+        ))?
+        .query_map([account], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    taken.extend(forbidden.iter().cloned());
     let mut staged = Vec::new();
     let mut tmp = 0usize;
     for (rowid, _, target) in renames {
         loop {
             let id = format!("\u{1f}align-tmp:{tmp}");
             tmp += 1;
-            if !forbidden.contains(&id) {
+            if !taken.contains(&id) {
                 staged.push((*rowid, id, target.clone()));
                 break;
             }
@@ -265,4 +319,32 @@ fn apply_renames(
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn separator_runs_before_a_generated_suffix_have_odd_parity() {
+        // plain reference, generated debit and numbered credit
+        assert_eq!(split_generated("R\u{1f}out"), ("R", true));
+        assert_eq!(split_generated("R\u{1f}in2"), ("R", true));
+        // escaped reference `R\u{1f}` has base `R\u{1f}\u{1f}`; its generated
+        // ids end in three separators, which is an odd run too
+        assert_eq!(
+            split_generated("R\u{1f}\u{1f}\u{1f}out"),
+            ("R\u{1f}\u{1f}", true)
+        );
+        assert_eq!(
+            split_generated("R\u{1f}\u{1f}\u{1f}in1"),
+            ("R\u{1f}\u{1f}", true)
+        );
+        // an even run cannot be a generated id, and the escaped plain id has no suffix
+        assert_eq!(
+            split_generated("R\u{1f}\u{1f}out"),
+            ("R\u{1f}\u{1f}out", false)
+        );
+        assert_eq!(split_generated("R\u{1f}\u{1f}"), ("R\u{1f}\u{1f}", false));
+    }
 }
