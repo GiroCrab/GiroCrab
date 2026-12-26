@@ -128,6 +128,7 @@ final class OneOrderAtATimeTests: XCTestCase {
         }
         session.answer.open(step)
         if cancelToo { session.cancelled.open(cancel) }
+        if cancelToo { try await waitUntil("the end of the cancel") { !model.orderEnding } }
         try await settle()
     }
 
@@ -310,6 +311,7 @@ final class OneOrderAtATimeTests: XCTestCase {
                 if startFirst { try await answer(session, .unknown, cancelToo: false) }
                 session.cancelled.open(.cancellationUnknown(reason: "Ausgang unklar"))
                 try await settle()
+                try await waitUntil("the end of the cancel") { !model.orderEnding }
                 if !startFirst { try await answer(session, .unknown, cancelToo: false) }
                 let named = order == .transfer || order == .batch
                 for checked in [false, true] {
