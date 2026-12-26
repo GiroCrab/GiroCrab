@@ -4316,7 +4316,7 @@ impl Vault {
             )));
         }
         // the id of an order read from the bank is made up here, not the bank's
-        let end_to_end_id = if stored_e2e.starts_with("bank-") {
+        let end_to_end_id = if crate::planned::is_made_up(&stored_e2e) {
             String::new()
         } else {
             stored_e2e

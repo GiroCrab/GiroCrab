@@ -1029,6 +1029,133 @@ fn a_local_order_the_bank_has_not_confirmed_survives_a_vault_merge() {
     assert_eq!(b.count_planned_payments().unwrap(), 2);
 }
 
+/// (account, bank order id, amount, open) of every stored order.
+fn stored(v: &Vault) -> Vec<(i64, String, i64, bool)> {
+    let db = v.db().unwrap();
+    let mut q = db
+        .prepare(
+            "SELECT account_id, bank_order_id, amount_cents, settled_ms IS NULL
+             FROM planned_transfers ORDER BY account_id, bank_order_id, id",
+        )
+        .unwrap();
+    q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn two_accounts_may_use_the_same_bank_order_id() {
+    let v = vault("same-order-id");
+    let a = account(&v, "Giro");
+    let b = account(&v, "Zweitkonto");
+    for _ in 0..2 {
+        reconcile(&v, a, &[remote("42", "", "2999-01-15", 50_000)]);
+        reconcile(&v, b, &[remote("42", "", "2999-02-15", 7_000)]);
+    }
+    let both = [
+        (a, "42".to_string(), 50_000, true),
+        (b, "42".to_string(), 7_000, true),
+    ];
+    assert_eq!(stored(&v), both);
+    // deleted at the bank: only the one of that account goes
+    reconcile(&v, a, &[]);
+    assert_eq!(
+        stored(&v).iter().map(|o| o.3).collect::<Vec<_>>(),
+        [false, true]
+    );
+}
+
+#[test]
+fn equal_orders_without_number_and_reference_are_all_kept() {
+    let v = vault("equal-orders");
+    let a = account(&v, "Giro");
+    let b = account(&v, "Zweitkonto");
+    let same = || remote("", "", "2999-01-15", 50_000);
+    for _ in 0..2 {
+        reconcile(&v, a, &[same(), same()]);
+        reconcile(&v, b, &[same()]);
+    }
+    let accounts: Vec<i64> = stored(&v).iter().map(|o| o.0).collect();
+    assert_eq!(accounts, [a, a, b]);
+}
+
+#[test]
+fn a_reference_used_twice_does_not_drop_the_second_order() {
+    let v = vault("same-reference");
+    let a = account(&v, "Giro");
+    for _ in 0..2 {
+        reconcile(
+            &v,
+            a,
+            &[
+                remote("1", "MIETE", "2999-01-15", 50_000),
+                remote("2", "MIETE", "2999-02-15", 50_000),
+            ],
+        );
+    }
+    assert_eq!(bank_ids(&v, a), ["1", "2"]);
+}
+
+#[test]
+fn an_order_listed_twice_by_the_bank_is_stored_once() {
+    // two pages may overlap
+    let v = vault("listed-twice");
+    let a = account(&v, "Giro");
+    let o = || remote("42", "", "2999-01-15", 50_000);
+    reconcile(&v, a, &[o(), o()]);
+    assert_eq!(stored(&v).len(), 1);
+}
+
+#[test]
+fn a_booked_order_without_number_does_not_come_back_while_the_bank_lists_it() {
+    let v = vault("booked-listed");
+    let a = account(&v, "Giro");
+    let o = || remote("", "", "2999-01-15", 50_000);
+    reconcile(&v, a, &[o()]);
+    settle_all(&v);
+    reconcile(&v, a, &[o()]);
+    assert_eq!(stored(&v), [(a, String::new(), 50_000, false)]);
+}
+
+/// Two devices read the accounts in opposite order, so the plain key belongs to another
+/// account on each.
+#[test]
+fn a_vault_merge_keeps_equal_numbers_of_two_accounts_apart() {
+    for order_id in ["42", ""] {
+        let one = vault(&format!("merge-order-id-{order_id}-1"));
+        let two = vault(&format!("merge-order-id-{order_id}-2"));
+        let (a, b) = (account(&one, "Giro"), account(&one, "Zweitkonto"));
+        let (b2, a2) = (account(&two, "Zweitkonto"), account(&two, "Giro"));
+        let o = || remote(order_id, "", "2999-01-15", 50_000);
+        reconcile(&one, a, &[o()]);
+        reconcile(&one, b, &[o()]);
+        reconcile(&two, b2, &[o()]);
+        reconcile(&two, a2, &[o()]);
+        // the order of the second account is gone at the bank, only `two` knows
+        two.db()
+            .unwrap()
+            .execute(
+                "UPDATE planned_transfers SET settled_ms = 5 WHERE account_id = ?1",
+                [b2],
+            )
+            .unwrap();
+        for _ in 0..2 {
+            one.merge_other_vault(two.file_path(), vec![7u8; 32])
+                .unwrap();
+            two.merge_other_vault(one.file_path(), vec![7u8; 32])
+                .unwrap();
+        }
+        for (v, first, second) in [(&one, a, b), (&two, a2, b2)] {
+            let mut open: Vec<(bool, bool)> =
+                stored(v).iter().map(|o| (o.0 == first, o.3)).collect();
+            open.sort_unstable();
+            assert_eq!(open, [(false, false), (true, true)], "{order_id:?}");
+            assert!(stored(v).iter().all(|o| o.0 == first || o.0 == second));
+        }
+    }
+}
+
 #[test]
 fn an_incomplete_list_updates_the_orders_read_and_settles_nothing() {
     use crate::connectors::{FetchResult, RemoteAccount, store_fetch};
