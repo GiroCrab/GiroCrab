@@ -663,7 +663,7 @@ struct LoanAssignMenu: View {
         let loans = model.assignableLoans
         if isAvailable, let b = booking {
             let current = model.loanLink(for: b)?.loanAccountId
-            SensitiveMenu(kind: loans.isEmpty ? [] : .personal) {
+            SensitiveMenu {
                 if !loans.isEmpty || current != nil {
                     Picker("Darlehen", selection: Binding(
                         get: { current },
@@ -699,7 +699,7 @@ struct SplitPartLoanMenu: View {
     var body: some View {
         let loans = model.assignableLoans
         if model.partLoanAssignable(part, of: booking) {
-            SensitiveMenu(kind: loans.isEmpty ? [] : .personal) {
+            SensitiveMenu {
                 if !loans.isEmpty || part.loanAccountId != nil {
                     Picker("Darlehen", selection: Binding(
                         get: { part.loanAccountId },
