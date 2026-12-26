@@ -1907,7 +1907,7 @@ fn start_rah10_bank_key_fetch(
             rah10_ui::cancel_fetch(); // timed out: the worker may still be running
         }
         let result = match (result, cause) {
-            (Err(_), Some(cause)) => Err(rah10_ui::guard_error_text(
+            (Err(_), Some(cause)) => Err(rah10_ui::fetch_guard_error_text(
                 cause,
                 ADD_BANK_TIMEOUT.as_secs(),
             )),

@@ -463,6 +463,17 @@ pub fn guard_error_text(cause: &str, timeout_secs: u64) -> String {
     }
 }
 
+/// Same for the bank key fetch, which adds nothing and whose late answer is discarded.
+pub fn fetch_guard_error_text(cause: &str, timeout_secs: u64) -> String {
+    if cause.starts_with("timeout") {
+        format!(
+            "Zeitüberschreitung: Der Abruf der Bankschlüssel kam nach {timeout_secs} Sekunden nicht zurück. Bitte erneut abrufen."
+        )
+    } else {
+        "Interner Fehler beim Abruf der Bankschlüssel. Bitte erneut versuchen und den Fehler über „Problem melden“ schicken.".into()
+    }
+}
+
 /// Native file dialog (Windows). Elsewhere (development builds) `GIROCRAB_RAH10_KEYFILE`.
 #[cfg(windows)]
 pub fn pick_keyfile() -> Option<PathBuf> {
@@ -739,5 +750,7 @@ mod tests {
         assert!(timeout.contains("Schlüsseldatei") && timeout.contains("30 Sekunden"));
         let panic = guard_error_text("panic", 30);
         assert!(panic.contains("Schlüsseldatei") && !panic.contains("Bank"));
+        let fetch = fetch_guard_error_text("timeout still_running=true", 30);
+        assert!(fetch.contains("Bankschlüssel") && !fetch.contains("Zugang"));
     }
 }
