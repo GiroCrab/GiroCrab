@@ -235,7 +235,7 @@ fn plan_group(
 }
 
 /// Cost of one day of distance; what else counts only decides between equal distances.
-const DAY: i64 = 4;
+const DAY: i64 = 8;
 
 /// An imported row a booking may belong to.
 #[derive(Clone)]
@@ -268,7 +268,7 @@ fn days_between(a: jiff::civil::Date, b: jiff::civil::Date) -> i64 {
 
 /// The imported rows `t` may belong to, with the cost of each: the distance in days first;
 /// then a row that carries the same two dates (the import may swap them); then a row found
-/// by the booking date. `None`: several rows of one day differ in content. `closer` keeps the
+/// by the booking date; then one with exactly the booking's text. `None`: several rows of one day differ in content. `closer` keeps the
 /// answers of [`bank_booking_closer`] for this account and amount.
 fn candidates(
     conn: &Connection,
@@ -278,16 +278,17 @@ fn candidates(
     closer: &mut HashMap<(Option<i64>, String, i64, String), bool>,
 ) -> CoreResult<Option<Vec<Candidate>>> {
     let mut found: Vec<Candidate> = Vec::new();
-    let mut add = |mut c: Candidate, value_date: &str, days: i64, by_payment_day: i64| {
-        let (a, b) = (c.date.as_str(), value_date);
-        let (booked, value) = (t.booking_date.as_str(), t.value_date.as_str());
-        let same_dates = (a, b) == (booked, value) || (a, b) == (value, booked);
-        c.cost = days * DAY + i64::from(!same_dates) * 2 + by_payment_day;
-        match found.iter_mut().find(|known| known.id == c.id) {
-            Some(known) => known.cost = known.cost.min(c.cost),
-            None => found.push(c),
-        }
-    };
+    let mut add =
+        |mut c: Candidate, value_date: &str, days: i64, by_payment_day: i64, similar: i64| {
+            let (a, b) = (c.date.as_str(), value_date);
+            let (booked, value) = (t.booking_date.as_str(), t.value_date.as_str());
+            let same_dates = (a, b) == (booked, value) || (a, b) == (value, booked);
+            c.cost = days * DAY + i64::from(!same_dates) * 4 + by_payment_day * 2 + similar;
+            match found.iter_mut().find(|known| known.id == c.id) {
+                Some(known) => known.cost = known.cost.min(c.cost),
+                None => found.push(c),
+            }
+        };
     // a loan holds on to the stored row unless the imported one is linked to it, too
     let linked = match stored {
         Some(id) => conn
@@ -348,7 +349,7 @@ fn candidates(
                     note: hit.note.clone(),
                     cost: 0,
                 };
-                add(candidate, &hit.value_date, hit.days, by_payment_day);
+                add(candidate, &hit.value_date, hit.days, by_payment_day, 1);
             }
             // a new booking also finds the rows of exactly its own text, however short
             if stored.is_none() {
@@ -364,7 +365,7 @@ fn candidates(
                         note: r.get(4)?,
                         cost: 0,
                     };
-                    add(candidate, &r.get::<_, String>(2)?, 0, by_payment_day);
+                    add(candidate, &r.get::<_, String>(2)?, 0, by_payment_day, 0);
                 }
             }
         }

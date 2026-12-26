@@ -396,3 +396,24 @@ fn two_payments_with_the_same_text_on_one_day_take_the_two_exact_rows() {
             .unzip()
     );
 }
+
+#[test]
+fn an_exact_row_goes_before_a_similar_one_of_the_same_day() {
+    let ticket = RemoteTransaction {
+        counterparty: "XY".into(),
+        purpose: "Ticket".into(),
+        ..payment(9)
+    };
+    let own = [("mm-1", "genau"), ("mm-2", "ähnlich")];
+    for (exact, similar) in [(own[0], own[1]), (own[1], own[0])] {
+        for payments in both_orders(&[ticket.clone(), payment(20)]) {
+            let (v, conn, _dir) = setup();
+            fetch(&v, conn, vec![]);
+            import_row(&v, exact.0, &day(12), "XY", "Ticket", "genau");
+            import_row(&v, similar.0, &day(12), "Ticket", "Anderes", "ähnlich");
+            fetch(&v, conn, payments);
+            let expected = [(similar.0, "ähnlich"), ("bank-9", "genau"), ("bank-20", "")];
+            assert_eq!(rows(&v), pairs(&expected));
+        }
+    }
+}
