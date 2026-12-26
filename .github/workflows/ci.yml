@@ -301,6 +301,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-part-tags.mjs
       - name: Test that a tag change reads the Linux booking list again
         run: node --test GiroCrabLinux/scripts/test-tag-rows.mjs
+      - name: Test the category switch of the Linux booking rows (#3387)
+        run: node --test GiroCrabLinux/scripts/test-category-chips.mjs
       - name: Test the crypto holdings of the Linux app (#1836)
         run: node --test GiroCrabLinux/scripts/test-crypto.mjs
       - name: Test the category editor of the Linux app (#2596)
