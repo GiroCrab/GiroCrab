@@ -1,12 +1,15 @@
 //! RAH-10 setup in "Bank hinzufügen": pick a Commerzbank keyfile, check it locally and hand its
 //! content to `Vault::add_rah10_connection` (Mac: `Rah10AddForm`, `Rah10KeyfileReader`).
+//! If the file lacks the bank's public keys, they are fetched with an anonymous first-key request
+//! and accepted only with both SHA-256 hashes typed in from an independent Commerzbank source.
 //! Only the path is kept between picking and adding; the content is never shown or logged,
 //! and log lines pass through `sanitize_report_text` with path and file name as known terms.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+use girocrab_core::connectors::fints::bank_keys::{self, KEY_SOURCE, Rah10BankKeyCandidate};
 use girocrab_core::i18n::tr;
 use girocrab_core::{CoreError, Vault};
 
@@ -42,14 +45,18 @@ impl KeyfileError {
 }
 
 /// Core message when the file lacks the bank's public keys (`connectors/fints/rah10.rs`). The core
-/// points to a setup dialog that fetches and confirms them; this one has no such step yet.
+/// points to the setup dialog, which fetches and confirms them.
 const MISSING_BANK_KEYS: &str = "Öffentliche Bankschlüssel fehlen. Bitte im Einrichtungsdialog die Bankschlüssel abrufen und ihre Prüfwerte unabhängig mit der Commerzbank-Quelle vergleichen.";
 
-const MISSING_BANK_KEYS_TEXT: &str = "Diese Schlüsseldatei enthält die öffentlichen Bankschlüssel nicht. Das Abrufen und Bestätigen der Bankschlüssel gibt es in der Windows-App noch nicht; die Einrichtung ist dafür derzeit nur in der Mac-App möglich.";
+const MISSING_BANK_KEYS_TEXT: &str = "Diese Schlüsseldatei enthält die öffentlichen Bankschlüssel nicht. Bitte die Schlüssel abrufen und ihre Prüfwerte mit der offiziellen Commerzbank-Quelle vergleichen.";
+
+fn lacks_bank_keys(error: &CoreError) -> bool {
+    matches!(error, CoreError::InvalidInput { message } if message == tr(MISSING_BANK_KEYS))
+}
 
 /// Core error (already localised) as the visible dialog text.
 pub fn core_error_text(error: &CoreError) -> String {
-    if matches!(error, CoreError::InvalidInput { message } if message == tr(MISSING_BANK_KEYS)) {
+    if lacks_bank_keys(error) {
         return MISSING_BANK_KEYS_TEXT.into();
     }
     match error.to_string().trim() {
@@ -186,6 +193,7 @@ pub fn generation() -> u64 {
 
 /// Dialog opened, setup done: forget the file and discard picks still in flight.
 pub fn forget_selection() {
+    cancel_fetch();
     SELECTION.lock().unwrap().forget();
 }
 
@@ -217,33 +225,216 @@ pub fn selected() -> Option<(u64, PathBuf)> {
     SELECTION.lock().unwrap().path.clone()
 }
 
-/// Worker thread: reads the chosen file again and hands its content to the core.
-pub fn add(
-    vault: &Vault,
-    password: String,
-    selected: Option<(u64, PathBuf)>,
-) -> Result<String, String> {
-    if password.is_empty() {
-        return Err(KeyfileError::NoPassword.user_text().into());
-    }
+/// Reads the file taken at submit time again.
+fn selected_keyfile(selected: Option<(u64, PathBuf)>) -> Result<(u64, PathBuf, Vec<u8>), String> {
     let (pick, path) = selected.ok_or_else(|| KeyfileError::NoFile.user_text().to_string())?;
     let bytes = read_keyfile(&path).map_err(|e| {
         log_failure(&path, e.user_text());
         e.user_text().to_string()
     })?;
+    Ok((pick, path, bytes))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddOutcome {
+    Added(String),
+    /// The file has no public bank keys: fetch and confirm them first.
+    NeedsBankKeys,
+}
+
+fn added(pick: u64) -> AddOutcome {
+    // A lock or a newer pick meanwhile: leave that selection alone.
+    SELECTION.lock().unwrap().forget_if(pick);
+    AddOutcome::Added(format!(
+        "{DISPLAY_NAME} (Schlüsseldatei) hinzugefügt. Mit „Jetzt abrufen“ starten Sie den ersten Abruf."
+    ))
+}
+
+fn failed(path: &Path, error: &CoreError) -> String {
+    let msg = core_error_text(error);
+    log_failure(path, &msg);
+    msg
+}
+
+/// Worker thread: hands the file content to the core.
+pub fn add(
+    vault: &Vault,
+    password: String,
+    selected: Option<(u64, PathBuf)>,
+) -> Result<AddOutcome, String> {
+    if password.is_empty() {
+        return Err(KeyfileError::NoPassword.user_text().into());
+    }
+    let (pick, path, bytes) = selected_keyfile(selected)?;
     match vault.add_rah10_connection(bytes, password, DISPLAY_NAME.into()) {
-        Ok(_) => {
-            // A lock or a newer pick meanwhile: leave that selection alone.
-            SELECTION.lock().unwrap().forget_if(pick);
-            Ok(format!(
-                "{DISPLAY_NAME} (Schlüsseldatei) hinzugefügt. Mit „Jetzt abrufen“ starten Sie den ersten Abruf."
-            ))
+        Ok(_) => Ok(added(pick)),
+        Err(e) if lacks_bank_keys(&e) => {
+            log_failure(&path, "Öffentliche Bankschlüssel fehlen");
+            Ok(AddOutcome::NeedsBankKeys)
         }
-        Err(e) => {
-            let msg = core_error_text(&e);
-            log_failure(&path, &msg);
-            Err(msg)
+        Err(e) => Err(failed(&path, &e)),
+    }
+}
+
+/// Fetched candidates, bound to the file they were fetched for. Untrusted until confirmed.
+struct BankKeys {
+    /// The only fetch still wanted: a newer fetch or a cancel advances it.
+    attempt: u64,
+    pick: u64,
+    candidates: Vec<Rah10BankKeyCandidate>,
+}
+
+impl BankKeys {
+    fn begin_attempt(&mut self) -> u64 {
+        self.attempt += 1;
+        self.attempt
+    }
+
+    /// Stores the answer unless its fetch was given up meanwhile.
+    fn commit(&mut self, attempt: u64, pick: u64, candidates: Vec<Rah10BankKeyCandidate>) -> bool {
+        if self.attempt != attempt {
+            return false;
         }
+        self.pick = pick;
+        self.candidates = candidates;
+        true
+    }
+
+    fn for_pick(&self, pick: u64) -> Option<&[Rah10BankKeyCandidate]> {
+        (self.pick == pick && self.candidates.len() == 2).then_some(&self.candidates)
+    }
+}
+
+static BANK_KEYS: Mutex<BankKeys> = Mutex::new(BankKeys {
+    attempt: 0,
+    pick: 0,
+    candidates: Vec::new(),
+});
+
+/// One row in the bank-key confirmation section of the dialog.
+#[derive(Debug, Clone)]
+pub struct BankKeyRow {
+    pub title: String,
+    pub fingerprint: String,
+}
+
+/// Official source of the public bank keys, for the independent comparison.
+pub fn key_source_url() -> &'static str {
+    KEY_SOURCE
+}
+
+const FETCH_CANCELLED: &str = "Der Abruf der Bankschlüssel wurde abgebrochen.";
+
+/// Numbers a new fetch; any earlier one is given up.
+pub fn begin_fetch() -> u64 {
+    BANK_KEYS.lock().unwrap().begin_attempt()
+}
+
+/// Dialog closed or timed out: a fetch still running must neither contact the bank nor store keys.
+pub fn cancel_fetch() {
+    BANK_KEYS.lock().unwrap().begin_attempt();
+}
+
+/// Anonymous first-key request for the BLZ of the selected file. `before_contact` runs right
+/// before the request and can forbid it (banking policy).
+pub fn fetch_bank_keys(
+    vault: Arc<Vault>,
+    password: String,
+    selected: Option<(u64, PathBuf)>,
+    attempt: u64,
+    before_contact: impl FnOnce() -> Result<(), String>,
+) -> Result<Vec<BankKeyRow>, String> {
+    if password.is_empty() {
+        return Err(KeyfileError::NoPassword.user_text().into());
+    }
+    let (pick, path, bytes) = selected_keyfile(selected)?;
+    let info = bank_keys::inspect_rah10_keyfile(bytes, password).map_err(|e| failed(&path, &e))?;
+    let runtime = crate::tokio_runtime()?;
+    before_contact()?;
+    if BANK_KEYS.lock().unwrap().attempt != attempt {
+        return Err(FETCH_CANCELLED.into());
+    }
+    let mut candidates = runtime
+        .block_on(vault.rah10_bank_key_candidates(info.blz.clone()))
+        .map_err(|e| failed(&path, &e))?;
+    candidates.sort_by(|a, b| a.key_type.cmp(&b.key_type));
+    let complete = matches!(candidates.as_slice(), [s, v] if s.key_type == "S" && v.key_type == "V")
+        && candidates.iter().all(|c| c.blz == info.blz);
+    if !complete {
+        log_failure(&path, "Unvollständige Bankschlüssel-Antwort");
+        return Err("Die Bank hat nicht beide öffentlichen Bankschlüssel geliefert. Bitte erneut versuchen.".into());
+    }
+    let rows = candidates.iter().map(candidate_row).collect();
+    if !BANK_KEYS.lock().unwrap().commit(attempt, pick, candidates) {
+        return Err(FETCH_CANCELLED.into());
+    }
+    Ok(rows)
+}
+
+fn candidate_row(c: &Rah10BankKeyCandidate) -> BankKeyRow {
+    let kind = if c.key_type == "S" {
+        "Signaturschlüssel"
+    } else {
+        "Verschlüsselungsschlüssel"
+    };
+    BankKeyRow {
+        title: format!(
+            "{kind} · {} Bit · Schlüssel {}, Version {}",
+            c.bits, c.number, c.version
+        ),
+        fingerprint: c.fingerprint.clone(),
+    }
+}
+
+fn normalize_fingerprint(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != ':')
+        .collect::<String>()
+        .to_ascii_uppercase()
+}
+
+fn matches_candidates(candidates: &[Rah10BankKeyCandidate], sign: &str, encrypt: &str) -> bool {
+    matches!(candidates, [s, v]
+        if normalize_fingerprint(sign) == normalize_fingerprint(&s.fingerprint)
+            && normalize_fingerprint(encrypt) == normalize_fingerprint(&v.fingerprint))
+}
+
+/// Whether both typed hashes match the candidates for the selected file. Only enables
+/// "Hinzufügen"; the core checks the hashes again on import.
+pub fn keys_confirmed(sign: &str, encrypt: &str) -> bool {
+    let Some((pick, _)) = selected() else {
+        return false;
+    };
+    BANK_KEYS
+        .lock()
+        .unwrap()
+        .for_pick(pick)
+        .is_some_and(|c| matches_candidates(c, sign, encrypt))
+}
+
+/// Imports the keyfile together with the fetched candidates and the two confirmed hashes.
+pub fn add_with_bank_keys(
+    vault: &Vault,
+    password: String,
+    selected: Option<(u64, PathBuf)>,
+    expected: Vec<String>,
+) -> Result<AddOutcome, String> {
+    if password.is_empty() {
+        return Err(KeyfileError::NoPassword.user_text().into());
+    }
+    let (pick, path, bytes) = selected_keyfile(selected)?;
+    let candidates = BANK_KEYS.lock().unwrap().for_pick(pick).map(<[_]>::to_vec);
+    let candidates = candidates.ok_or("Bitte die öffentlichen Bankschlüssel erneut abrufen.")?;
+    match vault.add_rah10_connection_with_bank_keys(
+        bytes,
+        password,
+        DISPLAY_NAME.into(),
+        candidates,
+        expected,
+    ) {
+        Ok(_) => Ok(added(pick)),
+        Err(e) => Err(failed(&path, &e)),
     }
 }
 
@@ -269,6 +460,17 @@ pub fn guard_error_text(cause: &str, timeout_secs: u64) -> String {
         )
     } else {
         "Interner Fehler beim Hinzufügen der Schlüsseldatei. Bitte in der Liste nachsehen, ob der Zugang angelegt wurde, und den Fehler über „Problem melden“ schicken.".into()
+    }
+}
+
+/// Same for the bank key fetch, which adds nothing and whose late answer is discarded.
+pub fn fetch_guard_error_text(cause: &str, timeout_secs: u64) -> String {
+    if cause.starts_with("timeout") {
+        format!(
+            "Zeitüberschreitung: Der Abruf der Bankschlüssel kam nach {timeout_secs} Sekunden nicht zurück. Bitte erneut abrufen."
+        )
+    } else {
+        "Interner Fehler beim Abruf der Bankschlüssel. Bitte erneut versuchen und den Fehler über „Problem melden“ schicken.".into()
     }
 }
 
@@ -488,8 +690,56 @@ mod tests {
         assert_eq!(sel.path, None);
     }
 
+    fn candidate(key_type: &str, fingerprint: &str) -> Rah10BankKeyCandidate {
+        Rah10BankKeyCandidate {
+            blz: "50040000".into(),
+            user_id: "1234567890".into(),
+            key_type: key_type.into(),
+            number: 1,
+            version: 2,
+            public_key_der: vec![],
+            fingerprint: fingerprint.into(),
+            bits: 2048,
+        }
+    }
+
     #[test]
-    fn missing_bank_keys_get_an_honest_text_without_the_setup_dialog() {
+    fn both_hashes_must_match_in_their_own_field() {
+        let keys = [candidate("S", "AA:BB "), candidate("V", "ccdd")];
+        assert!(matches_candidates(&keys, " aa:bb ", "CC:DD"));
+        assert!(!matches_candidates(&keys, "aabb", ""));
+        assert!(!matches_candidates(&keys, "ccdd", "aabb"));
+        assert!(!matches_candidates(&[], "", ""));
+    }
+
+    #[test]
+    fn fetched_keys_only_count_for_the_file_they_were_fetched_for() {
+        let keys = BankKeys {
+            attempt: 0,
+            pick: 3,
+            candidates: vec![candidate("S", "aa"), candidate("V", "bb")],
+        };
+        assert!(keys.for_pick(3).is_some());
+        assert!(keys.for_pick(4).is_none());
+    }
+
+    #[test]
+    fn a_given_up_fetch_does_not_replace_newer_keys() {
+        let mut keys = BankKeys {
+            attempt: 0,
+            pick: 0,
+            candidates: Vec::new(),
+        };
+        let slow = keys.begin_attempt();
+        let newer = keys.begin_attempt();
+        let pair = |fp: &str| vec![candidate("S", fp), candidate("V", fp)];
+        assert!(keys.commit(newer, 2, pair("new")));
+        assert!(!keys.commit(slow, 1, pair("old")));
+        assert_eq!(keys.for_pick(2).unwrap()[0].fingerprint, "new");
+    }
+
+    #[test]
+    fn missing_bank_keys_are_recognised_and_explained() {
         let text = core_error_text(&invalid(tr(MISSING_BANK_KEYS)));
         assert_eq!(text, MISSING_BANK_KEYS_TEXT);
     }
@@ -500,5 +750,7 @@ mod tests {
         assert!(timeout.contains("Schlüsseldatei") && timeout.contains("30 Sekunden"));
         let panic = guard_error_text("panic", 30);
         assert!(panic.contains("Schlüsseldatei") && !panic.contains("Bank"));
+        let fetch = fetch_guard_error_text("timeout still_running=true", 30);
+        assert!(fetch.contains("Bankschlüssel") && !fetch.contains("Zugang"));
     }
 }
