@@ -254,8 +254,8 @@ public final class AppModel {
             if oldValue != sidebarSelection {
                 noteNavigation()
                 refreshSelectedAccountEligibility()
-                oldValue.flatMap { sidebarRowSelections[$0] }?.isSelected = false
-                sidebarSelection.flatMap { sidebarRowSelections[$0] }?.isSelected = true
+                for row in oldValue?.rows ?? [] { sidebarRowSelections[row]?.isSelected = false }
+                for row in sidebarSelection?.rows ?? [] { sidebarRowSelections[row]?.isSelected = true }
                 requestStreamTop()
                 dropMultiSelection()
                 // the next list belongs to this switch: `publish` keeps only what it still shows (#1808)

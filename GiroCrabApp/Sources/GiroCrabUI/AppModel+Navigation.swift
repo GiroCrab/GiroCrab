@@ -28,6 +28,7 @@ extension AppModel {
     func exists(_ location: ViewLocation) -> Bool {
         switch location.item {
         case .account(let id): account(for: id) != nil
+        case .accounts(let ids): ids.allSatisfy { account(for: $0) != nil }
         case .category(let id): categoryTree.node(id) != nil
         case .group(let id): !(groups.first { $0.id == id }?.accounts.isEmpty ?? true)
         case .bank(let key): bankGroup(for: key) != nil
