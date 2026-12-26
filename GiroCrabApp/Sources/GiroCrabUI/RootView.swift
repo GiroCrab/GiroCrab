@@ -558,7 +558,7 @@ struct MainSplitView: View {
             .toolbar(removing: .sidebarToggle)
             #endif
             // wider with larger text (#343): balances must not be cut off
-            .macColumnWidth(min: sidebarMinimumWidth, ideal: 260 * textScale, max: 480 * textScale)
+            .macColumnWidth(min: sidebarMinimumWidth, ideal: 280 * textScale, max: 480 * textScale)
     }
 
     private var bookingColumn: some View {
@@ -1399,6 +1399,9 @@ struct ToolbarSearchField: View {
     let showsLiteralSearch: Bool
     let searchLiterally: () -> Void
     @FocusState private var focused: Bool
+    /// `ViewThatFits` keeps a field that does not fit alive without showing it: it must not
+    /// claim ⌘F, or the search over the list never opens.
+    @State private var onScreen = false
     @Environment(\.textScale) private var textScale
 
     var body: some View {
@@ -1438,10 +1441,14 @@ struct ToolbarSearchField: View {
         .appFont(.callout)
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
-        .frame(width: 208 * textScale)
+        // narrower where the toolbar is full; the toolbar shows a button below the minimum
+        .frame(minWidth: 130 * textScale, idealWidth: 208 * textScale, maxWidth: 208 * textScale)
         .background { SearchFieldBackdrop { focused = true }.accessibilityHidden(true) }
         .modifier(SearchCapsule())
+        .onAppear { onScreen = true }
+        .onDisappear { onScreen = false }
         .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.focusRequest)) { _ in
+            guard onScreen else { return }
             ToolbarSearch.fieldHandled = true
             focused = true
         }

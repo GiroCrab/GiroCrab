@@ -178,7 +178,7 @@ struct SidebarView: View {
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "tray.full")
-                Text("Neue Umsätze").fontWeight(.medium).appDefaultFont()
+                Text("Neue Umsätze").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
                 #if os(macOS)
                 if model.newCount > 0 {
@@ -202,7 +202,7 @@ struct SidebarView: View {
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "chart.pie")
-                Text("Vermögen").fontWeight(.medium).appDefaultFont()
+                Text("Vermögen").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
             }
             .sidebarOptionsMenu(model)
@@ -252,7 +252,7 @@ struct SidebarView: View {
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "calendar.badge.clock")
-                Text("Geplant").fontWeight(.medium).appDefaultFont()
+                Text("Geplant").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
             }
             .modifier(SidebarBadge(count: model.plannedCount))
@@ -263,7 +263,7 @@ struct SidebarView: View {
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "arrow.down.left.arrow.up.right.square")
-                Text("Lastschriften").fontWeight(.medium).appDefaultFont()
+                Text("Lastschriften").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
             }
             .modifier(SidebarBadge(count: model.mandateCount))
@@ -274,7 +274,7 @@ struct SidebarView: View {
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "repeat.circle")
-                Text("Abos & Verträge").fontWeight(.medium).appDefaultFont()
+                Text("Abos & Verträge").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
             }
             .sidebarOptionsMenu(model)
@@ -288,7 +288,7 @@ struct SidebarView: View {
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "doc.on.doc")
-                Text("Belege & Postbox").fontWeight(.medium).appDefaultFont()
+                Text("Belege & Postbox").fontWeight(ViewLayout.navigationWeight).appDefaultFont()
                 Spacer()
             }
             .modifier(SidebarBadge(count: model.unseenDocumentCount))
@@ -535,7 +535,7 @@ struct SidebarView: View {
             ForEach(open ? listed : []) { account in
                 accountRow(account)
                     // one step in from the section header's icon, as under „Gruppen“ and „Banken“
-                    .padding(.leading, DisclosureChevron.accountInset)
+                    .padding(.leading, accountInset)
             }
             }
         }
@@ -575,7 +575,7 @@ struct SidebarView: View {
                 ForEach(open ? listed : []) { account in
                     accountRow(account)
                         // one step in from the bank header's icon, as under „Gruppen“ and „Kontoart“
-                        .padding(.leading, DisclosureChevron.accountInset)
+                        .padding(.leading, accountInset)
                 }
             }
         }
@@ -650,7 +650,7 @@ struct SidebarView: View {
                         handleDrop(items, into: group, row: i, edge: edge)
                     }, intoKey: "g:" + group.uuid))
                         // one step in from the group header's icon, like a subgroup
-                        .padding(.leading, DisclosureChevron.accountInset + indent)
+                        .padding(.leading, accountInset + indent)
                         .draggable(GroupDrag.account(account.id))
                 }
             }
@@ -658,7 +658,17 @@ struct SidebarView: View {
     }
 
     /// Leading offset of the „no accounts“ hint of an empty group: on the accounts' indent, like the rows it stands for.
-    private var emptyHintInset: CGFloat { DisclosureChevron.accountInset + 4 }
+    private var emptyHintInset: CGFloat { accountInset + 4 }
+
+    /// Compact Mac rows carry no symbol: they start on the icon axis of their header, so that the list
+    /// has two leading edges instead of three. Rows with a symbol sit one step in.
+    private var accountInset: CGFloat {
+        #if os(macOS)
+        density == .compact ? DisclosureChevron.iconInset : DisclosureChevron.accountInset
+        #else
+        DisclosureChevron.accountInset
+        #endif
+    }
 
     /// The account a confirmation dialog is about: its row stays highlighted (#668).
     private var dialogAccountID: Int64? {
@@ -1465,7 +1475,16 @@ struct AccountRow: View {
         let base = density == .compact ? DisclosureChevron.gap : 9
         return base + SidebarIconColumn.titleInset(textScale: textScale)
     }
-    private var detailIndent: CGFloat { signetSize * textScale + signetGap }
+    private var detailIndent: CGFloat { namesOnly ? 0 : signetSize * textScale + signetGap }
+    /// Compact Mac rows start with the name (Golden Gate, #1866). While bank logos are on, the slot
+    /// stays, so that names with and without a logo share one axis.
+    private var namesOnly: Bool {
+        #if os(macOS)
+        density == .compact && !(model.accountLogos && model.accountView != .byBank)
+        #else
+        false
+        #endif
+    }
 
     var body: some View {
         let line2 = secondLine
@@ -1476,8 +1495,8 @@ struct AccountRow: View {
         let dimContent = density.usesTighterAccountSpacing
         let contentOpacity = dimContent ? dimming : 1
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: accountRowAlignment, spacing: signetGap) {
-                accountIcon.opacity(contentOpacity)
+            HStack(alignment: accountRowAlignment, spacing: namesOnly ? 0 : signetGap) {
+                if !namesOnly { accountIcon.opacity(contentOpacity) }
                 #if os(macOS)
                 SidebarValueRow(hasAmount: !account.isArchived, hasCount: account.newCount > 0) {
                     HStack(alignment: .center, spacing: 4) {
@@ -1546,6 +1565,9 @@ struct AccountRow: View {
         Group {
             if let domain = model.sidebarLogoDomain(account) {
                 InstitutionLogoIcon(domain: domain, size: signetSize) { accountSymbol }
+            } else if density == .compact {
+                // no logo for this bank: the empty slot keeps the name beside the others
+                Color.clear.frame(height: 1).accessibilityHidden(true)
             } else {
                 accountSymbol
             }
@@ -1574,7 +1596,11 @@ struct AccountRow: View {
 
     private var accountName: some View {
         Text(account.name)
+            #if os(macOS)
+            .appFont(density == .compact ? .callout : .body, weight: density == .compact ? .regular : .medium)
+            #else
             .appFont(density == .compact ? .callout : .body, weight: .medium)
+            #endif
             #if os(macOS)
             .lineLimit(density.nameLineLimit)
             .fixedSize(horizontal: false, vertical: true)
@@ -1728,7 +1754,16 @@ struct AccountRow: View {
             .sensitive(.amounts)
             .appFont(style, monospacedDigit: true)
             .fixedSize() // the name / subtitle truncates, never the balance (#343)
-            .foregroundStyle(onSelection ? AnyShapeStyle(SidebarInk.primary) : AnyShapeStyle(balanceColor))
+            .foregroundStyle(onSelection ? AnyShapeStyle(SidebarInk.primary) : quietAmount ? AnyShapeStyle(SidebarInk.secondary) : AnyShapeStyle(balanceColor))
+    }
+
+    /// Compact Mac rows: ordinary balances step back behind the names; negative and loan ones keep their colour.
+    private var quietAmount: Bool {
+        #if os(macOS)
+        density == .compact && balanceColor == Theme.text
+        #else
+        false
+        #endif
     }
 
     /// The initials chip, unless the subtitle the row shows already names the owner

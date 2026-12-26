@@ -1339,7 +1339,8 @@ struct BookingRow: View {
                     .frame(width: 11 * textScale, height: 11 * textScale)
             }
         }
-        .frame(width: ledgerColumns.statusWidth, height: 24 * textScale)
+        // leading: the dot starts on the edge of the day headers above
+        .frame(width: ledgerColumns.statusWidth, height: 24 * textScale, alignment: .leading)
         .contentShape(Rectangle())
         .onHover { hoveringCheck = $0 }
         .onTapGesture { model.toggleChecked(booking) }
@@ -2506,7 +2507,7 @@ struct BookingLedgerColumns {
     static let statusGap: CGFloat = 4
     var iconWidth: CGFloat { 14 * scale }
     var detailInset: CGFloat { statusWidth + Self.statusGap + 36 * scale + 12 }
-    var categoryWidth: CGFloat { 136 * scale }
+    var categoryWidth: CGFloat { 152 * scale }
     var gap: CGFloat { 8 }
 
     // Budget for the two text fields after the signet, before the amount column.
@@ -2515,7 +2516,7 @@ struct BookingLedgerColumns {
         width - 2 * ViewLayout.streamRowInset - detailInset - 12 - BookingAmountColumn.width * scale - gap
     }
 
-    var stacksCategory: Bool { fieldsWidth < categoryWidth + 76 * scale }
+    var stacksCategory: Bool { fieldsWidth < categoryWidth + 60 * scale }
 
     // At narrow widths the category owns the second line. The inspector keeps the purpose.
     var standardCategoryWidth: CGFloat? { stacksCategory ? nil : categoryWidth }
@@ -2916,14 +2917,25 @@ private struct ToolbarRowLayout: Layout {
     let available: CGFloat
     private let gap: CGFloat = 6
 
+    /// Ideal sizes; where they overflow, the search field gives up the missing width.
+    private func sizes(of subviews: Subviews) -> [CGSize] {
+        var sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let overflow = sizes.map(\.width).reduce(0, +) + gap * CGFloat(max(0, sizes.count - 1)) - available
+        if overflow > 0, let search = entries.firstIndex(where: { $0.item == .search }), subviews.indices.contains(search) {
+            let width = max(0, sizes[search].width - overflow)
+            sizes[search] = subviews[search].sizeThatFits(ProposedViewSize(width: width, height: nil))
+        }
+        return sizes
+    }
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let sizes = sizes(of: subviews)
         let minimum = sizes.map(\.width).reduce(0, +) + gap * CGFloat(max(0, sizes.count - 1))
         return CGSize(width: max(available, minimum), height: sizes.map(\.height).max() ?? 0)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let sizes = sizes(of: subviews)
         let widths = sizes.map { $0.width + gap }
         let flexible = entries.indices.filter { entries[$0].space == .flexible }
         let filters = flexible.count == 2 ? entries[(flexible[0] + 1)..<flexible[1]] : []
@@ -2992,8 +3004,17 @@ private struct MainToolbarItem: View {
         case .direction: DirectionToolbarControl()
         case .search:
             @Bindable var model = model
-            ToolbarSearchField(text: $model.searchText, showsLiteralSearch: model.naturalSearch != nil,
-                               searchLiterally: model.searchLiterally)
+            // Too little room for the field: a button that opens it over the list (#3225).
+            ViewThatFits(in: .horizontal) {
+                ToolbarSearchField(text: $model.searchText, showsLiteralSearch: model.naturalSearch != nil,
+                                   searchLiterally: model.searchLiterally)
+                Button { ToolbarSearch.requestFocus(window: NSApp.keyWindow ?? NSApp.mainWindow) } label: {
+                    Label("Suchen", systemImage: "magnifyingglass").labelStyle(.iconOnly)
+                }
+                .buttonStyle(.bordered)
+                .tint(model.searchText.isEmpty ? nil : Theme.accent)
+                .toolbarHelp(String(localized: "Suchen"))
+            }
         default:
             iconItem.labelStyle(.iconOnly).buttonStyle(.bordered)
         }

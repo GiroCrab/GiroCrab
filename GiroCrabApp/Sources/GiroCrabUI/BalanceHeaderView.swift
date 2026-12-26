@@ -216,7 +216,8 @@ struct StreamHeaderCard: View {
     }
 
     private var headerSeparator: some View {
-        Divider().frame(height: 20 * textScale).accessibilityHidden(true)
+        // in a stack of its own: a bare divider in a `Layout` lies flat
+        HStack(spacing: 0) { Divider() }.frame(height: 20 * textScale).accessibilityHidden(true)
     }
     private func accountInfoText(_ text: String) -> some View {
         Text(text)
@@ -368,6 +369,11 @@ struct StreamHeaderCard: View {
     }
     #else
     var kpis: some View {
+        // the tiles pad their text: pulled out by that much, the first title sits on the column's edge
+        kpiLayouts.padding(.horizontal, -KPI.sidePadding)
+    }
+
+    private var kpiLayouts: some View {
         ViewThatFits(in: .horizontal) {
             // Text ×1.3: straight to 2×2, four columns would cut titles and amounts.
             if textScale < 1.25 {
@@ -468,23 +474,26 @@ struct StreamHeaderCard: View {
     @ViewBuilder
     private var filterRow: some View {
         @Bindable var model = model
-        // Never let the fixed-size filter controls widen the header card: they scroll when the
-        // row is too narrow, the count stays at its end. Always the scroll view, no `ViewThatFits`:
-        // the split view measures the column at width 0 on every frame of a sidebar animation or
-        // window resize, and `ViewThatFits` then built a scrolling copy of the controls (menus,
-        // pop-up buttons) and dropped it again in the layout right after (#1131).
+        // Never let the fixed-size filter controls widen the header card: on the Mac they wrap
+        // into further rows, on iPhone and iPad they scroll. The count stays at the end.
+        // No `ViewThatFits`: the split view measures the column at width 0 on every frame of a
+        // sidebar animation or window resize, and it then built a second copy of the controls
+        // (menus, pop-up buttons) and dropped it again in the layout right after (#1131).
         HStack(spacing: 12) {
+            #if os(macOS)
+            TagFlow(spacing: 8, minLineWidth: 240 * textScale) { filterControls }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .coordinateSpace(.named(HeaderHoverHint.space))
+                .overlay(alignment: .topLeading) {
+                    if let hoveredHeaderButton {
+                        headerHoverHint(hoveredHeaderButton)
+                    }
+                }
+            #else
             ScrollView(.horizontal, showsIndicators: false) {
-                filterControls.fixedSize(horizontal: true, vertical: false)
+                HStack(spacing: 12) { filterControls }.fixedSize(horizontal: true, vertical: false)
             }
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            #if os(macOS)
-            .coordinateSpace(.named(HeaderHoverHint.space))
-            .overlay(alignment: .topLeading) {
-                if let hoveredHeaderButton {
-                    headerHoverHint(hoveredHeaderButton)
-                }
-            }
             #endif
             bookingCount
         }
@@ -728,19 +737,19 @@ struct StreamHeaderCard: View {
         .help("Nur ungeprüfte Buchungen zeigen")
     }
 
+    /// The controls without a container: `filterRow` lays them out.
+    @ViewBuilder
     private var filterControls: some View {
-        HStack(spacing: 12) {
-            #if os(macOS)
-            ForEach(BookingHeaderLayoutStore.shared.layout.visibleRows, id: \.self) { row in
-                switch row {
-                case .item(let item): filterControl(item)
-                case .separator: headerSeparator
-                }
+        #if os(macOS)
+        ForEach(BookingHeaderLayoutStore.shared.layout.visibleRows, id: \.self) { row in
+            switch row {
+            case .item(let item): filterControl(item)
+            case .separator: headerSeparator
             }
-            #else
-            ForEach(BookingHeaderLayout.Item.allCases, id: \.self) { filterControl($0) }
-            #endif
         }
+        #else
+        ForEach(BookingHeaderLayout.Item.allCases, id: \.self) { filterControl($0) }
+        #endif
     }
 
     @ViewBuilder
@@ -1076,6 +1085,7 @@ enum FreeCash {
 }
 
 struct KPI: View {
+    static let sidePadding: CGFloat = 8
     let title: LocalizedStringKey
     let subtitle: LocalizedStringKey
     let value: String
@@ -1122,7 +1132,7 @@ struct KPI: View {
                 .sensitive(subtitleIsSensitive ? [.personal, .amounts] : [])
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, Self.sidePadding)
         .padding(.vertical, 4)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
