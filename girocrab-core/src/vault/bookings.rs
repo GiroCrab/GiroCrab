@@ -2538,8 +2538,7 @@ impl Vault {
         }
         if filter.limit > 0 {
             let len = page.transactions.len() as u32;
-            let has_more = (filter.cursor.is_some() && len >= filter.limit)
-                || filter.offset.saturating_add(len) < page.total_count;
+            let has_more = filter.offset.saturating_add(len) < page.total_count;
             if has_more {
                 page.next_cursor = page.transactions.last().map(|b| BookingCursor {
                     booking_date: b.booking_date.clone(),
@@ -3158,6 +3157,29 @@ mod paging_tests {
             })
             .unwrap_err();
         assert!(matches!(err, CoreError::InvalidInput { .. }));
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn a_cursor_page_that_ends_the_list_carries_no_cursor() {
+        let (v, p) = demo();
+        let all = v.list_transactions(BookingFilter::default()).unwrap();
+        let first = v
+            .list_transactions(BookingFilter {
+                limit: 5,
+                ..Default::default()
+            })
+            .unwrap();
+        // exactly the rest of the list: a full page, but nothing after it
+        let rest = v
+            .list_transactions(BookingFilter {
+                limit: all.total_count - 5,
+                cursor: first.next_cursor,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(rest.transactions.len() as u32, all.total_count - 5);
+        assert!(rest.next_cursor.is_none());
         let _ = std::fs::remove_file(p);
     }
 

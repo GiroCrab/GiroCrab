@@ -22,7 +22,8 @@ class BookingsPagingTest {
 
     private fun page(from: Int, count: Int, total: Int, pageId: Int = from / 10): BookingsPaging.Page<Int> {
         val next = if (from + count < total) cursor((pageId + 1) * 10) else null
-        return BookingsPaging.Page((from until from + count).toList(), total, next)
+        // The core counts only the rows after the cursor (bookings.rs, list_page).
+        return BookingsPaging.Page((from until from + count).toList(), total - from, next)
     }
 
     @Test
