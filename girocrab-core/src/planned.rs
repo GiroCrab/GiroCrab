@@ -164,6 +164,19 @@ pub(crate) fn is_made_up(end_to_end_id: &str) -> bool {
     end_to_end_id.starts_with(MADE_UP)
 }
 
+/// Start of a made-up key that keeps the order's reference: `bank-ref-2:MIETE`.
+const TAKEN_REFERENCE: &str = "bank-ref-";
+
+/// The payment's own reference in a stored `end_to_end_id`, empty when the key is made up
+/// without one.
+fn own_reference(key: &str) -> &str {
+    match key.strip_prefix(TAKEN_REFERENCE) {
+        Some(rest) => rest.split_once(':').map_or("", |(_, reference)| reference),
+        None if is_made_up(key) => "",
+        None => key,
+    }
+}
+
 /// `key`, or `key#2`, `key#3` … when another order has it: the column is unique in the whole
 /// vault, the bank's order ids are not (#3660).
 fn free_key(conn: &Connection, key: &str) -> CoreResult<String> {
@@ -185,7 +198,8 @@ fn has_key(conn: &Connection, key: &str) -> CoreResult<bool> {
 }
 
 /// The `end_to_end_id` a new row gets: the order's own reference, or a made-up key when it has
-/// none or another order holds it (a reference may be used for several, "MIETE").
+/// none. A reference may be used for several orders ("MIETE"): the first one has it, the key of
+/// the others keeps it. So does the key of one that looks made up.
 fn new_key(
     conn: &Connection,
     reference: &str,
@@ -194,8 +208,14 @@ fn new_key(
     iban: &str,
     cents: i64,
 ) -> CoreResult<String> {
-    if !reference.is_empty() && !has_key(conn, reference)? {
-        return Ok(reference.to_string());
+    if !reference.is_empty() {
+        let mut key = reference.to_string();
+        let mut n = 1;
+        while is_made_up(reference) && n == 1 || has_key(conn, &key)? {
+            n += 1;
+            key = format!("{TAKEN_REFERENCE}{n}:{reference}");
+        }
+        return Ok(key);
     }
     if order_id.is_empty() {
         free_key(conn, &format!("{MADE_UP}{date}-{iban}-{cents}"))
@@ -209,15 +229,20 @@ struct StoredOrder {
     id: i64,
     account_id: i64,
     kind: String,
-    reference: String,
+    key: String,
     number: String,
     date: String,
     iban: String,
     cents: i64,
+    created_ms: i64,
     open: bool,
 }
 
 impl StoredOrder {
+    fn has_reference(&self, reference: &str) -> bool {
+        !reference.is_empty() && own_reference(&self.key) == reference
+    }
+
     fn holds(&self, date: &str, iban: &str, cents: i64) -> bool {
         self.date == date && self.iban == iban && self.cents == cents
     }
@@ -227,7 +252,7 @@ impl StoredOrder {
 fn stored_orders(conn: &Connection) -> CoreResult<Vec<StoredOrder>> {
     let mut q = conn.prepare(
         "SELECT id, account_id, kind, end_to_end_id, bank_order_id, execution_date,
-                recipient_iban, amount_cents, settled_ms IS NULL
+                recipient_iban, amount_cents, created_ms, settled_ms IS NULL
          FROM planned_transfers ORDER BY settled_ms IS NOT NULL, id",
     )?;
     Ok(q.query_map([], |r| {
@@ -235,12 +260,13 @@ fn stored_orders(conn: &Connection) -> CoreResult<Vec<StoredOrder>> {
             id: r.get(0)?,
             account_id: r.get(1)?,
             kind: r.get(2)?,
-            reference: r.get(3)?,
+            key: r.get(3)?,
             number: r.get(4)?,
             date: r.get(5)?,
             iban: r.get(6)?,
             cents: r.get(7)?,
-            open: r.get(8)?,
+            created_ms: r.get(8)?,
+            open: r.get(9)?,
         })
     })?
     .collect::<Result<_, _>>()?)
@@ -370,12 +396,13 @@ impl Vault {
 /// Matches the scheduled transfers the bank reported for `account_id` (a complete HKCSB fetch)
 /// with the stored ones, so that orders placed elsewhere (another device, the bank's own app)
 /// show up here too and later changes there are followed:
-/// 1. a stored row with the same bank order id, or the same EndToEndId (the bank echoes the one
-///    this app sent), date, IBAN and amount, else
-/// 2. for an order without a reference: one the bank has not numbered with the same date, IBAN
+/// 1. a stored row with the same bank order id, else
+/// 2. one with the same EndToEndId (the bank echoes the one this app sent), date, IBAN and
+///    amount, else
+/// 3. for an order without a reference: one the bank has not numbered with the same date, IBAN
 ///    and amount, else
-/// 3. for one with a reference: such a row under a made-up key (another order holds the
-///    reference), an open one with the reference alone (changed at the bank), or as in 2.
+/// 4. for one with a reference: an open one with the reference alone (changed at the bank), or
+///    as in 3.
 ///
 /// Each step runs for all orders before the next one: the list has no fixed order, and a
 /// reference may be used for several orders ("MIETE").
@@ -420,7 +447,7 @@ fn match_scheduled(
     let mut stored = stored_orders(conn)?;
     stored.retain(|r| r.account_id == account_id && r.kind == "transfer");
     let mut rows: Vec<Option<i64>> = vec![None; orders.len()];
-    for pass in 0..3 {
+    for pass in 0..4 {
         for (o, row) in orders.iter().zip(&mut rows) {
             if row.is_some() {
                 continue;
@@ -432,25 +459,25 @@ fn match_scheduled(
             let has_reference = !o.end_to_end_id.is_empty();
             let same =
                 |r: &StoredOrder| r.holds(&o.execution_date, &o.recipient_iban, o.amount_cents);
-            let by_reference = |r: &StoredOrder| has_reference && r.reference == o.end_to_end_id;
+            let by_reference = |r: &StoredOrder| r.has_reference(&o.end_to_end_id);
             let unnumbered = |r: &StoredOrder| r.open && r.number.is_empty() && same(r);
             // a settled one too: the bank may still list an order that is booked by now
             let from_list = |r: &StoredOrder| {
                 r.number.is_empty()
-                    && is_made_up(&r.reference)
+                    && is_made_up(&r.key)
+                    && own_reference(&r.key).is_empty()
                     && same(r)
                     && (r.open || o.order_id.is_empty())
             };
             *row = match pass {
-                0 => first(&|r| !o.order_id.is_empty() && r.number == o.order_id).or_else(|| {
-                    first(&|r| {
-                        by_reference(r) && same(r) && (r.number.is_empty() || o.order_id.is_empty())
-                    })
+                0 => first(&|r| !o.order_id.is_empty() && r.number == o.order_id),
+                1 => first(&|r| {
+                    by_reference(r) && same(r) && (r.number.is_empty() || o.order_id.is_empty())
                 }),
-                1 if !has_reference => first(&unnumbered).or_else(|| first(&from_list)),
-                2 if has_reference => first(&from_list)
-                    .or_else(|| first(&|r| r.open && by_reference(r)))
-                    .or_else(|| first(&unnumbered)),
+                2 if !has_reference => first(&unnumbered).or_else(|| first(&from_list)),
+                3 if has_reference => first(&|r| r.open && by_reference(r))
+                    .or_else(|| first(&unnumbered))
+                    .or_else(|| first(&from_list)),
                 _ => None,
             };
             claimed.extend(*row);
@@ -732,13 +759,15 @@ impl Vault {
 /// an order with a recipient IBAN is another payment (same amount to the same payee) and never
 /// settles it (batch sum rows have no IBAN and carry a local id the bank never sees); an id
 /// missing on either side (or SEPA's `NOTPROVIDED`) leaves the IBAN match to decide. So does a
-/// made-up key, unless the order has a number: that one is settled when the list lacks it.
+/// key made up without a reference, unless the order has a number: that one is settled when the
+/// list lacks it.
 /// A booking settles one order only: only the bookings this fetch inserted or adopted
 /// (`fetched`, their ids) count, so a later fetch cannot use the same booking for a second
 /// order. Pending/held rows are no bookings. Orders the bank executes early or on another
 /// day (weekend, holiday) would otherwise stay until their date has passed.
 /// An order the bank just listed as open (`confirmed`, #3660) is settled by its end-to-end id
-/// only: another payment of the same amount to the same payee must not take it.
+/// only: another payment of the same amount to the same payee must not take it. A reference
+/// that several orders share does not tell them apart then either.
 pub(crate) fn drop_booked(
     db: &Connection,
     account_id: i64,
@@ -751,6 +780,8 @@ pub(crate) fn drop_booked(
         signed: i64,
         since: String,
         e2e: String,
+        /// Another order had the reference first.
+        shared: bool,
     }
     if fetched.is_empty() {
         return Ok(());
@@ -758,22 +789,28 @@ pub(crate) fn drop_booked(
     let mut q = db.prepare(
         "SELECT id, recipient_iban, amount_cents, kind,
                 date(created_ms / 1000, 'unixepoch', 'localtime'),
-                CASE WHEN bank_order_id = '' AND substr(end_to_end_id, 1, length(?3)) = ?3 THEN ''
-                     ELSE COALESCE(end_to_end_id, '') END
+                COALESCE(end_to_end_id, ''), bank_order_id
          FROM planned_transfers
          WHERE account_id = ?1 AND settled_ms IS NULL AND execution_date >= ?2
          ORDER BY execution_date, id",
     )?;
     let orders: Vec<Order> = q
-        .query_map(params![account_id, today(), MADE_UP], |r| {
+        .query_map(params![account_id, today()], |r| {
             let cents: i64 = r.get(2)?;
             let kind: String = r.get(3)?;
+            let (key, number): (String, String) = (r.get(5)?, r.get(6)?);
+            let own = own_reference(&key).to_string();
             Ok(Order {
                 id: r.get(0)?,
                 iban: r.get(1)?,
                 signed: if kind == "debit" { cents } else { -cents },
                 since: r.get(4)?,
-                e2e: r.get(5)?,
+                shared: key.starts_with(TAKEN_REFERENCE),
+                e2e: if own.is_empty() && !number.is_empty() {
+                    key
+                } else {
+                    own
+                },
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -818,7 +855,8 @@ pub(crate) fn drop_booked(
                 let theirs = ref_id(te2e);
                 if !mine.is_empty() && !theirs.is_empty() && !order.iban.is_empty() {
                     // both carry an id and the order names a payee: the id alone decides
-                    return pass == 0 && mine == theirs;
+                    let safe = !(order.shared && confirmed.contains(&order.id));
+                    return pass == 0 && mine == theirs && safe;
                 }
                 if confirmed.contains(&order.id) {
                     return false;
@@ -870,8 +908,10 @@ struct OtherOrder {
 /// 1. the same `bank_order_id` (two devices fetched it, one of them under the id the bank
 ///    echoes, the other under a made-up one),
 /// 2. the same `end_to_end_id`, date, IBAN and amount,
-/// 3. without a number, the same date, IBAN and amount, one of the two under a made-up key,
-/// 4. the same `end_to_end_id` alone: changed at the bank, or the next order with a reference
+/// 3. without number and reference on both sides, the same date, IBAN and amount,
+/// 4. the same `end_to_end_id` and creation time: a copy from an earlier merge, changed at the
+///    bank since,
+/// 5. the same `end_to_end_id` alone: changed at the bank, or the next order with a reference
 ///    used again ("MIETE"). It is not added, but nothing is taken over from it either: the next
 ///    fetch of this vault knows which of the two it is.
 ///
@@ -934,7 +974,7 @@ pub(crate) fn merge_attached(
     let mut claimed: Vec<i64> = Vec::new();
     // per order the row and whether it is surely the same order
     let mut found: Vec<Option<(i64, bool)>> = vec![None; rows.len()];
-    for pass in 0..4 {
+    for pass in 0..5 {
         for (o, hit) in rows.iter().zip(&mut found) {
             let (None, Some(&mine)) = (&hit, acc_map.get(&o.account_id)) else {
                 continue;
@@ -945,28 +985,26 @@ pub(crate) fn merge_attached(
                         || o.bank_order_id.is_empty()
                         || r.number == o.bank_order_id)
             };
-            let transfers = |r: &StoredOrder| r.kind == "transfer" && o.kind == "transfer";
+            let reference = own_reference(&o.end_to_end_id);
             let fits = |r: &&StoredOrder| {
                 r.account_id == mine
+                    && r.kind == o.kind
                     && !claimed.contains(&r.id)
                     && match pass {
-                        0 => {
-                            transfers(r)
-                                && !o.bank_order_id.is_empty()
-                                && r.number == o.bank_order_id
-                        }
-                        1 => r.reference == o.end_to_end_id && same(r),
+                        0 => !o.bank_order_id.is_empty() && r.number == o.bank_order_id,
+                        1 => (r.key == o.end_to_end_id || r.has_reference(reference)) && same(r),
                         2 => {
-                            transfers(r)
-                                && r.number.is_empty()
+                            r.number.is_empty()
                                 && o.bank_order_id.is_empty()
-                                && (is_made_up(&r.reference) || is_made_up(&o.end_to_end_id))
+                                && reference.is_empty()
+                                && own_reference(&r.key).is_empty()
                                 && same(r)
                         }
-                        _ => r.reference == o.end_to_end_id,
+                        3 => r.has_reference(reference) && r.created_ms == o.created_ms,
+                        _ => r.key == o.end_to_end_id || r.has_reference(reference),
                     }
             };
-            *hit = stored.iter().find(fits).map(|r| (r.id, pass < 3));
+            *hit = stored.iter().find(fits).map(|r| (r.id, pass < 4));
             claimed.extend(hit.map(|(id, _)| id));
         }
     }
@@ -1000,7 +1038,7 @@ pub(crate) fn merge_attached(
             None => {
                 let key = new_key(
                     conn,
-                    &o.end_to_end_id,
+                    own_reference(&o.end_to_end_id),
                     &o.bank_order_id,
                     &o.execution_date,
                     &o.recipient_iban,
