@@ -1892,10 +1892,20 @@ fn start_rah10_bank_key_fetch(
     }
     let selected = rah10_ui::selected();
     let pick = selected.as_ref().map(|(pick, _)| *pick);
+    let attempt = rah10_ui::begin_fetch();
     std::thread::spawn(move || {
         let (result, cause) = run_guarded_traced(ADD_BANK_TIMEOUT, move || {
-            rah10_ui::fetch_bank_keys(vault, password, selected)
+            rah10_ui::fetch_bank_keys(vault, password, selected, attempt, || {
+                // Before bank contact: the current policy, not only the one known at startup.
+                if policy::refresh(VERSION).all {
+                    return Err("Gesperrt: Diese Version darf keine Bank hinzufügen.".into());
+                }
+                Ok(())
+            })
         });
+        if cause.is_some() {
+            rah10_ui::cancel_fetch(); // timed out: the worker may still be running
+        }
         let result = match (result, cause) {
             (Err(_), Some(cause)) => Err(rah10_ui::guard_error_text(
                 cause,
@@ -3186,6 +3196,7 @@ fn main() -> Result<(), slint::PlatformError> {
             });
         });
     }
+    win.on_rah10_cancel_fetch(rah10_ui::cancel_fetch);
     {
         let (weak, vault) = (win.as_weak(), vault.clone());
         win.on_rah10_fetch_bank_keys(move |password| {

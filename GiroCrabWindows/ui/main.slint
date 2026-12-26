@@ -986,6 +986,9 @@ export component MainWindow inherits Window {
     callback rah10-fetch-bank-keys(string);
     callback rah10-check-keys(string, string);
     callback rah10-open-key-source();
+    callback rah10-cancel-fetch();
+    // Every way of closing the dialog (buttons, Escape, lock) gives up a running key fetch.
+    changed add-open => { if !self.add-open { self.rah10-cancel-fetch(); } }
 
     // daily driver: filter bar, inspector, privacy, import, transfer
     in-out property <bool> privacy: false;
@@ -2630,6 +2633,7 @@ export component MainWindow inherits Window {
                                     text: root.rah10-bank-keys.length == 0 ? "Öffentliche Bankschlüssel abrufen" : "Bankschlüssel neu abrufen";
                                     enabled: !root.add-busy && dlg.rah10-password != "";
                                     clicked => {
+                                        root.rah10-keys-confirmed = false;
                                         dlg.rah10-exp-sign = "";
                                         dlg.rah10-exp-encrypt = "";
                                         root.rah10-fetch-bank-keys(dlg.rah10-password);

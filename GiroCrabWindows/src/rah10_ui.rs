@@ -193,6 +193,7 @@ pub fn generation() -> u64 {
 
 /// Dialog opened, setup done: forget the file and discard picks still in flight.
 pub fn forget_selection() {
+    cancel_fetch();
     SELECTION.lock().unwrap().forget();
 }
 
@@ -277,17 +278,35 @@ pub fn add(
 
 /// Fetched candidates, bound to the file they were fetched for. Untrusted until confirmed.
 struct BankKeys {
+    /// The only fetch still wanted: a newer fetch or a cancel advances it.
+    attempt: u64,
     pick: u64,
     candidates: Vec<Rah10BankKeyCandidate>,
 }
 
 impl BankKeys {
+    fn begin_attempt(&mut self) -> u64 {
+        self.attempt += 1;
+        self.attempt
+    }
+
+    /// Stores the answer unless its fetch was given up meanwhile.
+    fn commit(&mut self, attempt: u64, pick: u64, candidates: Vec<Rah10BankKeyCandidate>) -> bool {
+        if self.attempt != attempt {
+            return false;
+        }
+        self.pick = pick;
+        self.candidates = candidates;
+        true
+    }
+
     fn for_pick(&self, pick: u64) -> Option<&[Rah10BankKeyCandidate]> {
         (self.pick == pick && self.candidates.len() == 2).then_some(&self.candidates)
     }
 }
 
 static BANK_KEYS: Mutex<BankKeys> = Mutex::new(BankKeys {
+    attempt: 0,
     pick: 0,
     candidates: Vec::new(),
 });
@@ -304,18 +323,38 @@ pub fn key_source_url() -> &'static str {
     KEY_SOURCE
 }
 
-/// Anonymous first-key request for the BLZ of the selected file.
+const FETCH_CANCELLED: &str = "Der Abruf der Bankschlüssel wurde abgebrochen.";
+
+/// Numbers a new fetch; any earlier one is given up.
+pub fn begin_fetch() -> u64 {
+    BANK_KEYS.lock().unwrap().begin_attempt()
+}
+
+/// Dialog closed or timed out: a fetch still running must neither contact the bank nor store keys.
+pub fn cancel_fetch() {
+    BANK_KEYS.lock().unwrap().begin_attempt();
+}
+
+/// Anonymous first-key request for the BLZ of the selected file. `before_contact` runs right
+/// before the request and can forbid it (banking policy).
 pub fn fetch_bank_keys(
     vault: Arc<Vault>,
     password: String,
     selected: Option<(u64, PathBuf)>,
+    attempt: u64,
+    before_contact: impl FnOnce() -> Result<(), String>,
 ) -> Result<Vec<BankKeyRow>, String> {
     if password.is_empty() {
         return Err(KeyfileError::NoPassword.user_text().into());
     }
     let (pick, path, bytes) = selected_keyfile(selected)?;
     let info = bank_keys::inspect_rah10_keyfile(bytes, password).map_err(|e| failed(&path, &e))?;
-    let mut candidates = crate::tokio_runtime()?
+    let runtime = crate::tokio_runtime()?;
+    before_contact()?;
+    if BANK_KEYS.lock().unwrap().attempt != attempt {
+        return Err(FETCH_CANCELLED.into());
+    }
+    let mut candidates = runtime
         .block_on(vault.rah10_bank_key_candidates(info.blz.clone()))
         .map_err(|e| failed(&path, &e))?;
     candidates.sort_by(|a, b| a.key_type.cmp(&b.key_type));
@@ -326,7 +365,9 @@ pub fn fetch_bank_keys(
         return Err("Die Bank hat nicht beide öffentlichen Bankschlüssel geliefert. Bitte erneut versuchen.".into());
     }
     let rows = candidates.iter().map(candidate_row).collect();
-    *BANK_KEYS.lock().unwrap() = BankKeys { pick, candidates };
+    if !BANK_KEYS.lock().unwrap().commit(attempt, pick, candidates) {
+        return Err(FETCH_CANCELLED.into());
+    }
     Ok(rows)
 }
 
@@ -663,11 +704,27 @@ mod tests {
     #[test]
     fn fetched_keys_only_count_for_the_file_they_were_fetched_for() {
         let keys = BankKeys {
+            attempt: 0,
             pick: 3,
             candidates: vec![candidate("S", "aa"), candidate("V", "bb")],
         };
         assert!(keys.for_pick(3).is_some());
         assert!(keys.for_pick(4).is_none());
+    }
+
+    #[test]
+    fn a_given_up_fetch_does_not_replace_newer_keys() {
+        let mut keys = BankKeys {
+            attempt: 0,
+            pick: 0,
+            candidates: Vec::new(),
+        };
+        let slow = keys.begin_attempt();
+        let newer = keys.begin_attempt();
+        let pair = |fp: &str| vec![candidate("S", fp), candidate("V", fp)];
+        assert!(keys.commit(newer, 2, pair("new")));
+        assert!(!keys.commit(slow, 1, pair("old")));
+        assert_eq!(keys.for_pick(2).unwrap()[0].fingerprint, "new");
     }
 
     #[test]
