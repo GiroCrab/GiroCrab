@@ -332,18 +332,20 @@ final class OneOrderAtATimeTests: XCTestCase {
 
     /// After a lock, or in another vault (demo), the notice names no reference and no button that is gone.
     func testTheNoticeLeavesTheReferenceWithItsVault() async throws {
-        for (leaves, answered) in [(true, true), (true, false), (false, true)] {
-            let what = "lock: \(leaves), answered before: \(answered)"
+        enum Answered { case before, locked, afterwards }
+        for (leaves, answered) in [(true, Answered.before), (true, .locked), (true, .afterwards), (false, .before)] {
+            let what = "lock: \(leaves), answered: \(answered)"
             try await reset()
             let session = try await run(.transfer)
             model.cancelSync()
-            if answered {
+            if answered == .before {
                 try await answer(session, .unknown)
                 XCTAssertTrue(model.transferCancelNotice?.message.contains("GC1") == true, "control (\(what))")
             }
             if leaves { model.releaseVaultState() }
-            if !answered { try await answer(session, .unknown) }
+            if answered == .locked { try await answer(session, .unknown) }
             try await unlock()  // a new vault object, without a lock too (demo ↔ own)
+            if answered == .afterwards { try await answer(session, .unknown) }
             let notice = try XCTUnwrap(model.transferCancelNotice, what)
             for text in [notice.message, notice.formMessage] {
                 XCTAssertTrue(text.contains("Ausgang unklar"), "\(what): \(text)")

@@ -35813,13 +35813,13 @@
         }
       }
     },
-    "Prüfen Sie in der App oder im Online-Banking Ihrer Bank, ob sie noch offen ist oder ausgeführt wurde." : {
+    "Prüfen Sie in der App oder im Online-Banking Ihrer Bank, was aus ihr geworden ist, bevor Sie sie erneut senden." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Check in your bank’s app or online banking whether it is still open or has been executed."
+            "value" : "Check in your bank’s app or online banking what became of it before you send it again."
           }
         }
       }

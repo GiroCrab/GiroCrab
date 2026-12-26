@@ -771,7 +771,7 @@ struct UnconfirmedTransferCancel: Identifiable {
         }
         let advice = session != nil
             ? String(localized: "Sie kann möglicherweise noch in der bunq-App freigegeben werden. Prüfen Sie den Status erneut oder lehnen Sie sie dort ab.")
-            : String(localized: "Prüfen Sie in der App oder im Online-Banking Ihrer Bank, ob sie noch offen ist oder ausgeführt wurde.")
+            : String(localized: "Prüfen Sie in der App oder im Online-Banking Ihrer Bank, was aus ihr geworden ist, bevor Sie sie erneut senden.")
         let booking = reference.map { _ in String(localized: "In GiroCrab ist sie als „Status unklar“ vorgemerkt.") }
         return [head, reason, advice, booking, shown.map { String(localized: "Referenz (EndToEnd-ID): \($0)") }]
             .compactMap { $0 }.joined(separator: "\n\n")
