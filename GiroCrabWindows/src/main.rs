@@ -3073,18 +3073,19 @@ fn main() -> Result<(), slint::PlatformError> {
                 let Some(path) = rah10_ui::pick_keyfile() else {
                     return;
                 };
-                let result = rah10_ui::select(path, generation);
+                let Some((pick, result)) = rah10_ui::select(path, generation) else {
+                    return;
+                };
                 let _ = weak.upgrade_in_event_loop(move |win| {
-                    // The dialog was reset after `select` checked: do not bring the old file back.
-                    if rah10_ui::generation() != generation {
+                    // Reset or newer pick after `select` returned: this result is outdated.
+                    if !rah10_ui::is_current(generation, pick) {
                         return;
                     }
                     match result {
-                        Ok(Some(label)) => {
+                        Ok(label) => {
                             win.set_rah10_file_label(label.into());
                             win.set_add_status("".into());
                         }
-                        Ok(None) => {}
                         Err(e) => {
                             win.set_rah10_file_label("".into());
                             win.set_add_status(e.into());
@@ -3361,7 +3362,7 @@ fn main() -> Result<(), slint::PlatformError> {
             ADD_GENERATION.fetch_add(1, Ordering::SeqCst);
             win.set_add_open(false);
             win.set_add_busy(false);
-            win.set_add_status("".into());
+            win.invoke_rah10_reset(); // also clears the add status
             win.set_add_period(history_ui::MAX_INDEX);
             *vault.lock().unwrap() = None;
             bug_report_ui::reset(&win);

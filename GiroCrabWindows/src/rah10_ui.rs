@@ -7,7 +7,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use girocrab_core::Vault;
+use girocrab_core::i18n::tr;
+use girocrab_core::{CoreError, Vault};
 
 /// Same bound as the core (`KeyFile::open`) and the Mac reader.
 pub const MAX_KEYFILE_SIZE: u64 = 4 * 1024 * 1024;
@@ -40,18 +41,20 @@ impl KeyfileError {
     }
 }
 
-/// Start of the core message when the file lacks the bank's public keys. The core points to a
-/// setup dialog that fetches and confirms them; this one has no such step yet.
-const MISSING_BANK_KEYS: &str = "Öffentliche Bankschlüssel fehlen";
+/// Core message when the file lacks the bank's public keys (`connectors/fints/rah10.rs`). The core
+/// points to a setup dialog that fetches and confirms them; this one has no such step yet.
+const MISSING_BANK_KEYS: &str = "Öffentliche Bankschlüssel fehlen. Bitte im Einrichtungsdialog die Bankschlüssel abrufen und ihre Prüfwerte unabhängig mit der Commerzbank-Quelle vergleichen.";
 
 const MISSING_BANK_KEYS_TEXT: &str = "Diese Schlüsseldatei enthält die öffentlichen Bankschlüssel nicht. Das Abrufen und Bestätigen der Bankschlüssel gibt es in der Windows-App noch nicht; die Einrichtung ist dafür derzeit nur in der Mac-App möglich.";
 
-/// Core error (already German) as the visible dialog text.
-pub fn core_error_text(core: &str) -> String {
-    match core.trim() {
+/// Core error (already localised) as the visible dialog text.
+pub fn core_error_text(error: &CoreError) -> String {
+    if matches!(error, CoreError::InvalidInput { message } if message == tr(MISSING_BANK_KEYS)) {
+        return MISSING_BANK_KEYS_TEXT.into();
+    }
+    match error.to_string().trim() {
         "" => "Die Schlüsseldatei konnte nicht übernommen werden. Bitte Datei und Passwort prüfen."
             .into(),
-        msg if msg.starts_with(MISSING_BANK_KEYS) => MISSING_BANK_KEYS_TEXT.into(),
         msg => format!("Die Schlüsseldatei konnte nicht übernommen werden: {msg}"),
     }
 }
@@ -103,9 +106,10 @@ fn size_label(len: u64) -> String {
 
 struct Selection {
     generation: u64,
-    /// Counts the picks that reached `select`; only the newest one may store its path.
+    /// Counts the picks that reached `select`; only the newest one may store its path. Never reset.
     pick: u64,
-    path: Option<PathBuf>,
+    /// The chosen file and the pick that stored it.
+    path: Option<(u64, PathBuf)>,
 }
 
 impl Selection {
@@ -117,9 +121,18 @@ impl Selection {
         }
     }
 
-    fn begin_pick(&mut self) -> u64 {
+    /// `None` for a pick from an earlier opening: it must not overtake a current one.
+    fn begin_pick(&mut self, generation: u64) -> Option<u64> {
+        if self.generation != generation {
+            return None;
+        }
         self.pick += 1;
-        self.pick
+        Some(self.pick)
+    }
+
+    /// Neither a reset nor a newer pick has happened since this one started.
+    fn is_current(&self, generation: u64, pick: u64) -> bool {
+        self.generation == generation && self.pick == pick
     }
 
     /// Stores the outcome of a pick unless a reset or a newer pick overtook it (`None`).
@@ -130,12 +143,12 @@ impl Selection {
         pick: u64,
         checked: Result<u64, KeyfileError>,
     ) -> Option<Result<String, KeyfileError>> {
-        if self.generation != generation || self.pick != pick {
+        if !self.is_current(generation, pick) {
             return None;
         }
         Some(match checked {
             Ok(len) => {
-                self.path = Some(path.to_path_buf());
+                self.path = Some((pick, path.to_path_buf()));
                 Ok(size_label(len))
             }
             Err(e) => {
@@ -150,10 +163,15 @@ impl Selection {
         self.path = None;
     }
 
-    /// Forgets the file only while the selection is still the one the caller started with.
-    fn forget_if(&mut self, generation: u64) {
-        if self.generation == generation {
-            self.forget();
+    /// Forgets the file only while it is still the one stored by `pick`. Picks still being
+    /// read stay valid.
+    fn forget_if(&mut self, pick: u64) {
+        if self
+            .path
+            .as_ref()
+            .is_some_and(|(stored, _)| *stored == pick)
+        {
+            self.path = None;
         }
     }
 }
@@ -169,23 +187,26 @@ pub fn forget_selection() {
     SELECTION.lock().unwrap().forget();
 }
 
-/// Checks the picked file and remembers its path. `Ok(None)`: a reset or a newer pick
-/// overtook this one.
-pub fn select(path: PathBuf, generation: u64) -> Result<Option<String>, String> {
-    let pick = SELECTION.lock().unwrap().begin_pick();
+pub fn is_current(generation: u64, pick: u64) -> bool {
+    SELECTION.lock().unwrap().is_current(generation, pick)
+}
+
+/// Checks the picked file and remembers its path. Returns the pick number with the label or
+/// error; `None`: a reset or a newer pick overtook this one.
+pub fn select(path: PathBuf, generation: u64) -> Option<(u64, Result<String, String>)> {
+    let pick = SELECTION.lock().unwrap().begin_pick(generation)?;
     let checked = read_keyfile(&path).map(|b| b.len() as u64);
     let outcome = SELECTION
         .lock()
         .unwrap()
-        .finish_pick(&path, generation, pick, checked);
-    match outcome {
-        None => Ok(None),
-        Some(Ok(label)) => Ok(Some(label)),
-        Some(Err(e)) => {
+        .finish_pick(&path, generation, pick, checked)?;
+    Some((
+        pick,
+        outcome.map_err(|e| {
             log_failure(&path, e.user_text());
-            Err(e.user_text().into())
-        }
-    }
+            e.user_text().into()
+        }),
+    ))
 }
 
 /// Worker thread: reads the chosen file again and hands its content to the core.
@@ -193,25 +214,26 @@ pub fn add(vault: &Vault, password: String) -> Result<String, String> {
     if password.is_empty() {
         return Err(KeyfileError::NoPassword.user_text().into());
     }
-    let (path, generation) = {
-        let s = SELECTION.lock().unwrap();
-        (s.path.clone(), s.generation)
-    };
-    let path = path.ok_or_else(|| KeyfileError::NoFile.user_text().to_string())?;
+    let (pick, path) = SELECTION
+        .lock()
+        .unwrap()
+        .path
+        .clone()
+        .ok_or_else(|| KeyfileError::NoFile.user_text().to_string())?;
     let bytes = read_keyfile(&path).map_err(|e| {
         log_failure(&path, e.user_text());
         e.user_text().to_string()
     })?;
     match vault.add_rah10_connection(bytes, password, DISPLAY_NAME.into()) {
         Ok(_) => {
-            // A lock/unlock meanwhile may have started a newer selection: leave that one alone.
-            SELECTION.lock().unwrap().forget_if(generation);
+            // A lock or a newer pick meanwhile: leave that selection alone.
+            SELECTION.lock().unwrap().forget_if(pick);
             Ok(format!(
                 "{DISPLAY_NAME} (Schlüsseldatei) hinzugefügt. Mit „Jetzt abrufen“ starten Sie den ersten Abruf."
             ))
         }
         Err(e) => {
-            let msg = core_error_text(&e.to_string());
+            let msg = core_error_text(&e);
             log_failure(&path, &msg);
             Err(msg)
         }
@@ -332,24 +354,41 @@ mod tests {
         let texts: HashSet<_> = all.iter().map(|e| e.user_text()).collect();
         assert_eq!(texts.len(), all.len());
         assert!(texts.iter().all(|t| !t.is_empty() && t.ends_with('.')));
-        assert!(core_error_text("  ").contains("Passwort prüfen"));
-        let msg =
-            core_error_text("Die Schlüsseldatei enthält keinen unterstützten Commerzbank-Zugang.");
+        let msg = core_error_text(&invalid(
+            "Die Schlüsseldatei enthält keinen unterstützten Commerzbank-Zugang.",
+        ));
         assert!(msg.ends_with("keinen unterstützten Commerzbank-Zugang."));
     }
 
-    fn pick(sel: &mut Selection, name: &str, len: u64) -> Option<Result<String, KeyfileError>> {
+    fn invalid(message: &str) -> CoreError {
+        CoreError::InvalidInput {
+            message: message.into(),
+        }
+    }
+
+    fn begin(sel: &mut Selection) -> u64 {
+        sel.begin_pick(sel.generation).unwrap()
+    }
+
+    fn pick(sel: &mut Selection, name: &str, len: u64) -> u64 {
         let generation = sel.generation;
-        let n = sel.begin_pick();
+        let n = begin(sel);
         sel.finish_pick(Path::new(name), generation, n, Ok(len))
+            .unwrap()
+            .unwrap();
+        n
+    }
+
+    fn stored(sel: &Selection) -> Option<&Path> {
+        sel.path.as_ref().map(|(_, p)| p.as_path())
     }
 
     #[test]
     fn an_older_pick_finishing_late_does_not_replace_the_newer_one() {
         let mut sel = Selection::new();
         let generation = sel.generation;
-        let first = sel.begin_pick();
-        let second = sel.begin_pick();
+        let first = begin(&mut sel);
+        let second = begin(&mut sel);
         // the newer pick reads fast and finishes first
         assert!(
             sel.finish_pick(Path::new("zwei.key"), generation, second, Ok(2048))
@@ -360,15 +399,15 @@ mod tests {
             sel.finish_pick(Path::new("eins.key"), generation, first, Ok(1024))
                 .is_none()
         );
-        assert_eq!(sel.path.as_deref(), Some(Path::new("zwei.key")));
+        assert_eq!(stored(&sel), Some(Path::new("zwei.key")));
     }
 
     #[test]
     fn a_failing_older_pick_does_not_clear_the_newer_selection() {
         let mut sel = Selection::new();
         let generation = sel.generation;
-        let first = sel.begin_pick();
-        pick(&mut sel, "neu.key", 2048).unwrap().unwrap();
+        let first = begin(&mut sel);
+        pick(&mut sel, "neu.key", 2048);
         assert!(
             sel.finish_pick(
                 Path::new("alt.key"),
@@ -378,14 +417,14 @@ mod tests {
             )
             .is_none()
         );
-        assert_eq!(sel.path.as_deref(), Some(Path::new("neu.key")));
+        assert_eq!(stored(&sel), Some(Path::new("neu.key")));
     }
 
     #[test]
     fn a_pick_started_before_a_reset_is_dropped() {
         let mut sel = Selection::new();
         let generation = sel.generation;
-        let n = sel.begin_pick();
+        let n = begin(&mut sel);
         sel.forget();
         assert!(
             sel.finish_pick(Path::new("alt.key"), generation, n, Ok(1024))
@@ -395,27 +434,49 @@ mod tests {
     }
 
     #[test]
-    fn finishing_an_add_keeps_a_selection_made_after_a_lock() {
+    fn a_stale_worker_does_not_invalidate_the_current_pick() {
         let mut sel = Selection::new();
-        pick(&mut sel, "a.key", 1024).unwrap().unwrap();
-        let add_generation = sel.generation;
-        // lock and unlock while the add runs, then the user picks file B in the new dialog
+        let old = sel.generation;
         sel.forget();
-        pick(&mut sel, "b.key", 1024).unwrap().unwrap();
-        sel.forget_if(add_generation);
-        assert_eq!(sel.path.as_deref(), Some(Path::new("b.key")));
-        // an add that still owns the selection does clear it
-        let own = sel.generation;
-        sel.forget_if(own);
+        let generation = sel.generation;
+        let n = begin(&mut sel);
+        assert_eq!(sel.begin_pick(old), None);
+        assert!(sel.is_current(generation, n));
+    }
+
+    #[test]
+    fn a_label_is_outdated_once_a_newer_pick_started() {
+        let mut sel = Selection::new();
+        let first = pick(&mut sel, "eins.key", 1024);
+        let generation = sel.generation;
+        assert!(sel.is_current(generation, first));
+        begin(&mut sel);
+        assert!(!sel.is_current(generation, first));
+    }
+
+    #[test]
+    fn finishing_an_add_keeps_a_newer_selection() {
+        let mut sel = Selection::new();
+        // the add timed out, then the user picks file B in the same opening
+        let a = pick(&mut sel, "a.key", 1024);
+        let generation = sel.generation;
+        let b = begin(&mut sel);
+        sel.forget_if(a);
+        assert_eq!(stored(&sel), None);
+        assert!(
+            sel.finish_pick(Path::new("b.key"), generation, b, Ok(1024))
+                .is_some()
+        );
+        sel.forget_if(a);
+        assert_eq!(stored(&sel), Some(Path::new("b.key")));
+        sel.forget_if(b);
         assert_eq!(sel.path, None);
     }
 
     #[test]
     fn missing_bank_keys_get_an_honest_text_without_the_setup_dialog() {
-        let core = "Öffentliche Bankschlüssel fehlen. Bitte im Einrichtungsdialog die Bankschlüssel abrufen und ihre Prüfwerte unabhängig mit der Commerzbank-Quelle vergleichen.";
-        let text = core_error_text(core);
-        assert!(text.contains("Windows-App noch nicht"));
-        assert!(!text.contains("Einrichtungsdialog"));
+        let text = core_error_text(&invalid(tr(MISSING_BANK_KEYS)));
+        assert_eq!(text, MISSING_BANK_KEYS_TEXT);
     }
 
     #[test]
