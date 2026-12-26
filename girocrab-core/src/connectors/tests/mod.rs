@@ -2631,6 +2631,118 @@ fn revoked_accounts_are_marked_and_new_ones_named() {
     std::fs::remove_file(path).ok();
 }
 
+/// #1788: a consent that covers only some accounts must not look like a full success.
+#[test]
+fn every_fetch_names_the_accounts_without_access() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(
+            ConnectorKind::EnableBanking,
+            String::new(),
+            "Testbank".into(),
+        )
+        .unwrap();
+    let acc = |r: &str, name: &str| RemoteAccount {
+        external_ref: r.into(),
+        name: name.into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::Checking,
+        balance_cents: 100_00,
+        balance_date: "2026-11-11".into(),
+    };
+    let store = |data| store_fetch(&v, ConnectorKind::EnableBanking, conn, data).unwrap();
+    let all = || vec![acc("A", "Giro"), acc("B", "Tagesgeld"), acc("C", "Karte")];
+    let main_only = || FetchResult {
+        accounts: vec![acc("A", "Giro")],
+        accounts_complete: true,
+        ..Default::default()
+    };
+    // all accounts accessible: nothing to report
+    let s = store(FetchResult {
+        accounts: all(),
+        accounts_complete: true,
+        ..Default::default()
+    });
+    assert!(s.warnings.is_empty() && s.hints.is_empty());
+    // some without access, on the fetch that finds out and on every later one
+    for _ in 0..2 {
+        let s = store(main_only());
+        assert_eq!(s.accounts_updated, 1);
+        assert_eq!(s.warnings.len(), 2, "{:?}", s.warnings);
+        assert!(s.warnings[0].contains("Tagesgeld") && s.warnings[1].contains("Karte"));
+        assert_eq!(s.hints.len(), 1);
+    }
+    // one account without access: only that one is named
+    let mut one = main_only();
+    one.keep_only("C");
+    let s = store(one);
+    assert_eq!(
+        (s.accounts_updated, s.warnings.len()),
+        (0, 1),
+        "{:?}",
+        s.warnings
+    );
+    assert!(s.warnings[0].contains("Karte"));
+    // one accessible account: a success
+    let mut one = main_only();
+    one.keep_only("A");
+    let s = store(one);
+    assert!(
+        s.warnings.is_empty() && s.hints.is_empty(),
+        "{:?}",
+        s.warnings
+    );
+    // access back: nothing to report
+    let s = store(FetchResult {
+        accounts: all(),
+        accounts_complete: true,
+        ..Default::default()
+    });
+    assert!(s.warnings.is_empty() && s.hints.is_empty());
+    std::fs::remove_file(path).ok();
+}
+
+/// An automatic fetch keeps the advice to the log: a sync notice shows `hints`.
+#[test]
+fn an_automatic_fetch_does_not_repeat_the_advice_in_the_notice() {
+    let (v, path) = demo_vault();
+    let conn = v
+        .add_bank_connection(
+            ConnectorKind::EnableBanking,
+            String::new(),
+            "Testbank".into(),
+        )
+        .unwrap();
+    let acc = |r: &str| RemoteAccount {
+        external_ref: r.into(),
+        name: r.into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        currency: "EUR".into(),
+        kind: AccountKind::Checking,
+        balance_cents: 0,
+        balance_date: "2026-11-11".into(),
+    };
+    let store = |data| store_fetch(&v, ConnectorKind::EnableBanking, conn, data).unwrap();
+    store(FetchResult {
+        accounts: vec![acc("Giro"), acc("Karte")],
+        ..Default::default()
+    });
+    let s = store(FetchResult {
+        accounts: vec![acc("Giro")],
+        accounts_complete: true,
+        quiet: true,
+        ..Default::default()
+    });
+    assert!(s.hints.is_empty(), "{:?}", s.hints);
+    assert_eq!(s.warnings.len(), 2, "{:?}", s.warnings);
+    std::fs::remove_file(path).ok();
+}
+
 #[test]
 fn automatic_names_and_bank_name_are_updated_user_names_kept() {
     let (v, path) = demo_vault();
