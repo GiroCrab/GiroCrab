@@ -10,6 +10,7 @@ on:
     branches: [main]
     # The inputs of the XCFramework cache key below.
     paths:
+      - .cargo/config.toml
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
@@ -53,7 +54,7 @@ jobs:
           path: |
             generated/GiroCrabCorePackage
             generated/.stamp
-          key: xcf-macos-nolto-${{ runner.arch }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build-xcframework.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
+          key: xcf-macos-nolto-${{ runner.arch }}-${{ hashFiles('.cargo/config.toml', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'build-xcframework.sh', 'girocrab-core/**', 'uniffi-bindgen/**') }}
       - run: rustup toolchain install  # version: rust-toolchain.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         id: rust-cache
