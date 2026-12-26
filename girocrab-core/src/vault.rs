@@ -480,6 +480,8 @@ impl Vault {
                 message: "master key must be at least 16 bytes".into(),
             });
         }
+        #[cfg(test)]
+        crate::test_support::fast_password_hashing();
         // Raw key syntax: x'..hex..' -> no PBKDF2 on every open, key comes from Keychain.
         let pragma = Zeroizing::new(format!("PRAGMA key = \"x'{}'\";", hex::encode(key)));
         conn.execute_batch(&pragma)?;
