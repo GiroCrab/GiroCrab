@@ -232,12 +232,16 @@ impl FintsWithPostbox {
         if ctx.cancelled.is_set() {
             return Err(CoreError::SessionClosed);
         }
-        let started = tokio::time::Instant::now();
+        let mut started = tokio::time::Instant::now();
         let mut phase = self.rest.begin(ctx).await?;
         loop {
             let (mut c, pending) = match phase {
                 Phase::Ready => return Ok(true),
-                Phase::Challenge(c) => (c, false),
+                Phase::Challenge(c) => {
+                    // a new question, e.g. after switching between app and TAN, has its own time
+                    started = tokio::time::Instant::now();
+                    (c, false)
+                }
                 // checked after the poll: an approval given in time still counts
                 Phase::Pending(_) if started.elapsed() >= APPROVAL_TIMEOUT => {
                     return Err(CoreError::Authentication {
@@ -847,7 +851,16 @@ mod tests {
             }
             Ok(Phase::Challenge(push("Freigeben")))
         }
-        async fn respond(&mut self, _: &ConnectContext, _: ChallengeResponse) -> CoreResult<Phase> {
+        async fn respond(&mut self, _: &ConnectContext, r: ChallengeResponse) -> CoreResult<Phase> {
+            // the dialog's link to the other method, as at Consorsbank
+            if let ChallengeResponse::Code(word) = &r {
+                self.polls = 0;
+                let mut c = push("Freigeben");
+                if word.expose() == "TAN" {
+                    c.kind = ChallengeKind::Code;
+                }
+                return Ok(Phase::Challenge(c));
+            }
             self.polls += 1;
             Ok(if self.polls < 2 || self.never_approved {
                 Phase::Pending(push("Freigeben"))
@@ -1136,6 +1149,22 @@ mod tests {
         };
         assert_eq!(summary.warnings.len(), 1, "{:?}", summary.warnings);
         assert_eq!(vault.list_accounts().unwrap().len(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn switching_back_to_the_app_approval_starts_its_time_anew() {
+        let (s, _vault) = session(wrapped(false, Some(Vec::new())).0);
+        s.start().await.unwrap();
+        s.submit_code("TAN".into()).await.unwrap();
+        // a TAN to type has no limit
+        tokio::time::advance(FIVE_MINUTES * 2).await;
+        s.submit_code("APP".into()).await.unwrap();
+        let step = s.poll().await.unwrap();
+        assert!(matches!(step, SyncStep::StillWaiting { .. }), "{step:?}");
+        let SyncStep::Finished { summary } = s.poll().await.unwrap() else {
+            panic!("approved, no documents")
+        };
+        assert!(summary.warnings.is_empty(), "{:?}", summary.warnings);
     }
 
     #[tokio::test]
