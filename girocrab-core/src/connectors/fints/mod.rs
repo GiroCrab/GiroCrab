@@ -61,6 +61,7 @@ mod standing;
 mod standing_order;
 pub(crate) use bpd::offered_tan_functions;
 pub(crate) use standing_order::limits_from_state as standing_limits_from_state;
+mod statement_shape;
 mod statements;
 pub mod syntax;
 mod transfer;
@@ -1286,6 +1287,9 @@ impl BankConnector for FinTsConnector {
                             if done && partial {
                                 errors.push(statements::partial_warning(label));
                             }
+                            if done && unreadable {
+                                errors.push(statements::unreadable_warning(label));
+                            }
                             if std::mem::take(&mut self.truncated_statements) {
                                 // unread pages may list holds: the stored ones stay
                                 holds_complete = false;
@@ -1327,6 +1331,9 @@ impl BankConnector for FinTsConnector {
                                 && !self.truncated_statements;
                             if std::mem::take(&mut self.partial_statements) {
                                 errors.push(statements::partial_warning(label));
+                            }
+                            if unreadable {
+                                errors.push(statements::unreadable_warning(label));
                             }
                             if std::mem::take(&mut self.truncated_statements) {
                                 errors.push(statements::truncated_warning(label));
