@@ -22,11 +22,19 @@ Rectangle {
         property string grouping: "account"
         property bool hideUnclassifiedInChart: false
         property bool hideDirectProperty: false
+        /// What the Gesamtverlauf draws: "sum" (only the total line, default) or "split" (stacked classes).
+        property string historyStyle: "sum"
     }
     property int historyDays: 90
     property var history: []
     /// Value history of the depots shown in the securities tab (`depot_value_history`, #578).
     property var depotHistory: []
+    /// The Sachwerte history of the items (`asset_items_history`, #3728).
+    property var tangibleHistory: []
+    /// Gesamtverlauf of „Alles“ (`wealth_history`).
+    property var wealthHistory: []
+    /// `wealth_history_other_currencies`: one history per currency other than EUR, never added to the EUR one.
+    property var otherHistory: []
     /// ClassifiedAsset lists per depot / Sachwerte account id (loaded for all owners).
     property var classified: ({})
     /// Securities activities of all depots (the tiles and the income card filter them to the shown depots).
@@ -87,8 +95,11 @@ Rectangle {
 
     Shortcut {
         sequences: ["Esc"]
-        enabled: wv.visible && wv.selectedDate !== "" && !wv.textInputFocused
-        onActivated: wv.resetSnapshot()
+        enabled: wv.visible && (wv.selectedDate !== "" || wv.historySeries.some(s => s.id === wv.classFilter)) && !wv.textInputFocused
+        onActivated: {
+            if (wv.selectedDate !== "") wv.resetSnapshot()
+            if (wv.historySeries.some(s => s.id === wv.classFilter)) wv.classFilter = "all"
+        }
     }
 
     // MARK: WealthGrouping
@@ -146,6 +157,7 @@ Rectangle {
         target: prefs
         function onGroupingChanged() { wv.classFilter = "all"; wv.compositionFilter = null }
         function onHideDirectPropertyChanged() { wv.classFilter = "all"; wv.compositionFilter = null }
+        function onIncludeLiabilitiesChanged() { if (wv.classFilter === "liabilities") wv.classFilter = "all" }
         function onHideUnclassifiedInChartChanged() { if (prefs.hideUnclassifiedInChart && wv.classFilter === "unclassified") wv.classFilter = "all" }
     }
 
@@ -355,11 +367,52 @@ Rectangle {
 
     /// EUR accounts eligible for historical charts of `wantBucket` (#2781): active accounts and
     /// archived accounts whose own switch and group hierarchy keep them in totals (`in_history`).
-    function historyAccounts(accounts, wantBucket) {
-        return accounts.filter(a => a.in_history && a.currency === "EUR" && bucket(a) === wantBucket)
+    /// `foreign`: the accounts in another currency instead (only the line under the Gesamtverlauf uses them, #569).
+    function historyAccounts(accounts, wantBucket, foreign) {
+        return accounts.filter(a => a.in_history && (a.currency === "EUR") !== !!foreign && bucket(a) === wantBucket)
     }
     readonly property var ownerHistoryCash: { void AppModel.tangibleAccountIDs; return historyAccounts(accountsOf(activeOwner), "cash") }
     readonly property var ownerHistorySecurities: { void AppModel.tangibleAccountIDs; return historyAccounts(accountsOf(activeOwner), "securities") }
+    readonly property var ownerHistoryTangibles: { void AppModel.tangibleAccountIDs; return historyAccounts(accountsOf(activeOwner), "tangibles") }
+    readonly property var ownerHistoryLiabilities: { void AppModel.tangibleAccountIDs; return historyAccounts(accountsOf(activeOwner), "liabilities") }
+    /// The items of the Sachwerte accounts, without the direct property when it is hidden (like `selection`).
+    function itemIDsOf(accounts) {
+        const hidden = {}
+        if (prefs.hideDirectProperty)
+            for (const id in classified)
+                for (const a of classified[id])
+                    if (AssetClassification.isDirectProperty(a) && DepotMetrics.has(a.asset_item_id)) hidden[a.asset_item_id] = true
+        return [].concat(...accounts.map(a => AppModel.assetItems(a.id))).map(i => i.id).filter(id => !hidden[id])
+    }
+    readonly property var historyItemIDs: itemIDsOf(ownerHistoryTangibles)
+    /// The accounts in another currency, per list of `wealth_history_other_currencies`: cash, depots, liabilities (no Sachwerte in another currency).
+    readonly property var otherCurrencyAccounts: { void AppModel.tangibleAccountIDs
+        const own = accountsOf(activeOwner)
+        return ["cash", "securities", "liabilities"].map(b => historyAccounts(own, b, true)) }
+    /// True when the line „Zusätzlich“ stands for every counted account in another currency (else the note stays).
+    /// Its currency must have a value on the shown day with every depot valued: a cash amount does not stand for a depot without values.
+    readonly property bool otherCoversAll: {
+        const asked = {}
+        for (const list of otherCurrencyAccounts) for (const a of list) asked[a.id] = true
+        const day = selectedDate
+        const covered = currency => {
+            const h = otherHistory.find(x => x.currency === currency)
+            const p = h ? h.points.filter(x => day === "" || x.date <= day).pop() : null
+            return !!p && (prefs.includeLiabilities ? p.net_cents : p.gross_cents) !== 0 && p.covered_depots >= p.total_depots
+        }
+        return !accountsOf(activeOwner).some(a => a.archived_unix === null && a.in_total && a.currency !== "EUR" && (!asked[a.id] || !covered(a.currency)))
+    }
+    readonly property bool showsGesamtverlauf: !classMode && scope === "all" && cashHistoryAccounts.length + ownerHistorySecurities.length + historyItemIDs.length + ownerHistoryLiabilities.length > 0
+    /// „1.200,00 $ · 300,00 CHF“: each currency's value on the Stichtag (else the last day), as the core sums it.
+    readonly property string otherCurrenciesText: {
+        const day = selectedDate
+        const parts = []
+        for (const h of otherHistory) {
+            const p = h.points.filter(x => day === "" || x.date <= day).pop()
+            if (p) parts.push(Fmt.money(prefs.includeLiabilities ? p.net_cents : p.gross_cents, h.currency))
+        }
+        return parts.join(" · ")
+    }
     readonly property var cashHistoryAccounts: (scope === "all" || scope === "cash") ? ownerHistoryCash : []
     readonly property var depotHistoryAccounts: scope === "securities"
         ? liveSummary.securities.concat(ownerHistorySecurities.filter(a => a.archived_unix !== null))
@@ -376,6 +429,16 @@ Rectangle {
     readonly property string historyKey: accountsFingerprint(cashHistoryAccounts)
                                          + "|" + cashHistoryAccounts.map(a => a.in_history).join(",")
                                          + "|" + historyDays + "|" + OfflineAccounts.changeRevision + "|" + AppModel.vaultGeneration + "|" + syncStamp
+    /// Late bookings, new values or prices, a sync or another vault, the owner, the period and the shown
+    /// property reload the Sachwerte history.
+    readonly property string tangibleHistoryKey: scope + "|" + accountsFingerprint(ownerHistoryTangibles) + "|" + historyItemIDs.join(",")
+                                                 + "|" + historyDays + "|" + AppModel.vaultGeneration + "|" + syncStamp + "|" + AppModel.assetsRevision
+    onTangibleHistoryKeyChanged: Qt.callLater(loadTangibleHistory)
+    /// The same for the Gesamtverlauf (the liabilities switch only changes what is drawn).
+    readonly property string wealthHistoryKey: scope + "|" + accountsFingerprint(ownerHistoryCash.concat(ownerHistorySecurities, ownerHistoryTangibles, ownerHistoryLiabilities, ...otherCurrencyAccounts))
+                                               + "|" + historyItemIDs.join(",") + "|" + historyDays + "|" + OfflineAccounts.changeRevision
+                                               + "|" + AppModel.vaultGeneration + "|" + syncStamp + "|" + AppModel.assetsRevision + "|" + Crypto.revision
+    onWealthHistoryKeyChanged: Qt.callLater(loadWealthHistory)
     onPositionsKeyChanged: Qt.callLater(loadPositions)
     onHistoryKeyChanged: Qt.callLater(loadHistory)
     /// depotHistoryKey: a new value, a sync, an import or another vault reloads the history; the
@@ -413,6 +476,37 @@ Rectangle {
         AppModel.coreAsync("depot_value_history_aggregate", { account_ids: ids, days: DepotValueHistory.lookbackDays }, pts => {
             if (gen === depotHistoryGeneration) depotHistory = pts
         }, () => { if (gen === depotHistoryGeneration) depotHistory = [] })
+    }
+    property int tangibleHistoryGeneration: 0
+    /// The owner and items `tangibleHistory` / `wealthHistory` belong to: another selection drops them at once.
+    property string tangibleHistoryIDs: ""
+    property string wealthHistoryIDs: ""
+    function loadTangibleHistory() {
+        const gen = ++tangibleHistoryGeneration
+        if (scope !== "tangibles") return
+        const request = activeOwner + "|" + historyItemIDs.join(",")
+        if (request !== tangibleHistoryIDs) { tangibleHistory = []; tangibleHistoryIDs = request }
+        AppModel.coreAsync("asset_items_history", { item_ids: historyItemIDs, days: historyDays }, pts => {
+            if (gen === tangibleHistoryGeneration) tangibleHistory = pts
+        }, () => { if (gen === tangibleHistoryGeneration) tangibleHistory = [] })
+    }
+    property int wealthHistoryGeneration: 0
+    function loadWealthHistory() {
+        const gen = ++wealthHistoryGeneration
+        if (scope !== "all") return
+        const ids = list => list.map(a => a.id)
+        const request = [activeOwner, ids(ownerHistoryCash), ids(ownerHistorySecurities), historyItemIDs, ids(ownerHistoryLiabilities),
+                         ...otherCurrencyAccounts.map(ids)].join("|")
+        if (request !== wealthHistoryIDs) { wealthHistory = []; otherHistory = []; wealthHistoryIDs = request }
+        AppModel.coreAsync("wealth_history", { cash_ids: ids(ownerHistoryCash), depot_ids: ids(ownerHistorySecurities), item_ids: historyItemIDs,
+                                               liability_ids: ids(ownerHistoryLiabilities), days: historyDays }, pts => {
+            if (gen === wealthHistoryGeneration) wealthHistory = pts
+        }, () => { if (gen === wealthHistoryGeneration) wealthHistory = [] })
+        const other = otherCurrencyAccounts
+        AppModel.coreAsync("wealth_history_other_currencies", { cash_ids: ids(other[0]), depot_ids: ids(other[1]), item_ids: [],
+                                                                liability_ids: ids(other[2]), days: historyDays }, res => {
+            if (gen === wealthHistoryGeneration) otherHistory = res
+        }, () => { if (gen === wealthHistoryGeneration) otherHistory = [] })
     }
     function selectSnapshotDate(iso) {
         if (!iso) return
@@ -548,7 +642,7 @@ Rectangle {
                                                                  && ownerKeeps(activeOwner, a) && AppModel.isTangible(a.id))
     }
     Component.onCompleted: {
-        loadPositions(); loadHistory(); loadDepotHistory()
+        loadPositions(); loadHistory(); loadDepotHistory(); loadTangibleHistory(); loadWealthHistory()
         // (developer) `--demo-filter wealth:<slice id>`: a selected donut slice for screenshots
         const f = AppModel.launchValue("--demo-filter")
         if (f.startsWith("wealth:")) demoFilter = f.slice(7)
@@ -748,12 +842,41 @@ Rectangle {
         }
         }
     }
+    /// The Gesamtverlauf's series, with the colours of the composition: each one with a value in the period (the
+    /// liabilities only while they are deducted), also when its class is 0 today; `sliceFilter` filters the lists by it then.
+    readonly property var historyAvailable: [
+        { id: "cash", label: qsTr("Cash"), key: "cash_cents", color: hue(1) },
+        { id: "securities", label: qsTr("Wertpapiere"), key: "securities_cents", color: hue(0) },
+        { id: "tangibles", label: qsTr("Sachwerte"), key: "tangibles_cents", color: hue(2) },
+        { id: "credit", label: qsTr("Kartenguthaben"), key: "card_credit_cents", color: hue(3) },
+        { id: "liabilities", label: qsTr("Verbindlichkeiten"), key: "liabilities_cents", color: Theme.negative }
+    ].filter(s => (s.id !== "liabilities" || prefs.includeLiabilities) && wealthHistory.some(p => p[s.key] !== 0))
+    /// What the Gesamtverlauf draws (pure, `test-wealth-history.mjs`): „Nur Summe“ is the total line alone, with no
+    /// series, legend or filter; „Aufgeteilt“ adds the stacked series. The line is the net worth (`net_cents`) with the
+    /// liabilities, else the assets (`gross_cents`), named like the summary card.
+    function historyPlan(split, liabilities, noProperty, available) {
+        return { series: split ? available : [],
+                 lineKey: liabilities ? "net_cents" : "gross_cents",
+                 lineLabel: liabilities ? (noProperty ? qsTr("Nettovermögen ohne Immobilien") : qsTr("Nettovermögen"))
+                                        : (noProperty ? qsTr("Vermögenswerte ohne Immobilien") : qsTr("Vermögenswerte")) }
+    }
+    readonly property var historyShown: historyPlan(prefs.historyStyle === "split", prefs.includeLiabilities,
+                                                    prefs.hideDirectProperty && selection.directPropertyCount > 0, historyAvailable)
+    readonly property var historySeries: historyShown.series
+    /// A selected series that falls out (another period, no value left) no longer filters the lists.
+    onHistorySeriesChanged: {
+        if (scope === "all" && !classMode && wealthHistory.length > 0 && ["cash", "securities", "tangibles", "credit", "liabilities"].indexOf(classFilter) >= 0
+                && !historySeries.some(s => s.id === classFilter)) classFilter = "all"
+    }
     function toggleClassFilter(id) { classFilter = classFilter === id ? "all" : id }
 
     // MARK: SliceFilter – the selected donut slice of the account view, applied to the lists below it
     readonly property var sliceFilter: {
         const slices = classMode ? [] : composition.slices
-        if (!slices.some(p => p.id === classFilter)) return { id: null, named: [] }
+        // the liabilities are no slice, but a series of the Gesamtverlauf with a list of its own; in „Aufgeteilt“
+        // a series filters the lists also when its class has no slice today
+        const own = scope === "all" && !classMode ? ["liabilities"].concat(prefs.historyStyle === "split" ? ["cash", "securities", "tangibles", "credit"] : []) : []
+        if (!slices.some(p => p.id === classFilter) && own.indexOf(classFilter) < 0) return { id: null, named: [] }
         return { id: classFilter, named: slices.map(p => p.id).filter(i => i !== "rest") }
     }
     /// „Sonstige“ stands for everything not shown by name.
@@ -931,6 +1054,7 @@ Rectangle {
                     onModeRequested: m => prefs.grouping = m === "position" ? "account" : m
                     onFilterRequested: keys => wv.requestHoldingsFilter(keys)
                 }
+
                 // the four figures of the securities and Sachwerte tabs: before the classes, the depot list or the table
                 DepotMetricGrid {
                     visible: !wv.isHistorical && wv.sharedHoldingsScope && (wv.classMode || wv.scope === "tangibles" || wv.showSecurities)
@@ -955,10 +1079,28 @@ Rectangle {
                 IncomeCard { visible: wv.classMode && wv.scope === "all" && !wv.incomeEmpty; Layout.fillWidth: true }
             }
 
-            // MARK: by account — single persistent CashHistoryCard stays mounted during snapshot loading/error
+            // MARK: history — the cash history (the Gesamtverlauf on Alles) stays mounted during snapshot loading/error;
+            // the securities tab's depot history sits in SummaryCard
             CashHistoryCard {
-                visible: !wv.classMode && (wv.scope === "all" || wv.scope === "cash") && (!wv.showMainContent || wv.section("cash")) && wv.cashHistoryAccounts.length > 0
+                visible: !wv.classMode && wv.scope === "cash" && (!wv.showMainContent || wv.section("cash")) && wv.cashHistoryAccounts.length > 0
                 Layout.fillWidth: true
+            }
+            CashHistoryCard {
+                visible: wv.showsGesamtverlauf
+                Layout.fillWidth: true
+                gesamt: true
+                title: qsTr("Gesamtverlauf")
+                note: prefs.historyStyle === "split" ? qsTr("Aus Buchungen, Depotwerten und Bewertungen; Verbindlichkeiten unter der Nulllinie. Ein Klick auf die Legende zeigt nur diese Reihe.")
+                                                     : qsTr("Aus Buchungen, Depotwerten und Bewertungen.")
+            }
+            // Vermögen › Sachwerte: the items' own history from the core
+            CashHistoryCard {
+                visible: wv.scope === "tangibles" && wv.historyItemIDs.length > 0
+                Layout.fillWidth: true
+                title: qsTr("Sachwerte-Verlauf")
+                note: qsTr("Aus den Käufen, Mengen und Bewertungen der Sachwerte.")
+                values: wv.tangibleHistory
+                masksChart: true
             }
 
             ColumnLayout {
@@ -1034,10 +1176,11 @@ Rectangle {
                                                          : qsTr("Die Anlageklassen zeigen das Bruttovermögen. Verbindlichkeiten sind oben derzeit nicht abgezogen."))
                     font.pixelSize: Theme.caption; color: Theme.secondary
                 }
-                ListCard { shown: wv.scope === "all"; Layout.fillWidth: true
+                // „Kartenguthaben“: the positive card balances are in this list too
+                ListCard { shown: wv.section("liabilities") || (wv.scope === "all" && wv.sliceFilter.id === "credit"); Layout.fillWidth: true
                            title: qsTr("Verbindlichkeiten"); total: wv.debtAccounts.reduce((t, a) => t + a.balance_cents, 0); accounts: wv.debtAccounts; missingAccounts: wv.missingAccountsIn("liabilities"); tint: Theme.negative }
                 Text {
-                    visible: wv.scope === "all" && wv.summary.foreign > 0
+                    visible: wv.scope === "all" && wv.summary.foreign > 0 && !(wv.showsGesamtverlauf && wv.otherCurrenciesText !== "" && wv.otherCoversAll)
                     text: qsTr("%1 Konten in Fremdwährung sind nicht enthalten.").arg(wv.summary.foreign)
                     font.pixelSize: Theme.caption; color: Theme.secondary
                 }
@@ -1697,17 +1840,23 @@ Rectangle {
         Text { text: Fmt.money(parent.cents); font.pixelSize: Theme.body; font.features: { "tnum": 1 }; color: parent.tint; Sensitive { amounts: true } }
     }
 
-    // MARK: cash history (interactive BalanceChart, line or bars, back-calculated from bookings)
+    // MARK: cash history (interactive BalanceChart, line or bars, back-calculated from bookings); also the Sachwerte history
     component CashHistoryCard: Card {
         id: hc
         padding: 18
+        property string title: qsTr("Cash-Verlauf")
+        property string note: qsTr("Aus den Buchungen zurückgerechnet; Depots sind nicht enthalten.")
+        property var values: wv.history
+        property bool gesamt: false
+        /// The Sachwerte history covers its whole chart in privacy mode (as the Gesamtverlauf and the depot chart).
+        property bool masksChart: false
         ColumnLayout {
             width: parent.width; spacing: 10
             RowLayout {
                 Layout.fillWidth: true
                 ColumnLayout { spacing: 1; Layout.fillWidth: true
-                    Text { text: qsTr("Cash-Verlauf"); font.pixelSize: Theme.subheadline + 2; font.weight: Font.DemiBold; color: Theme.text }
-                    Text { text: qsTr("Aus den Buchungen zurückgerechnet; Depots sind nicht enthalten."); font.pixelSize: Theme.caption; color: Theme.secondary
+                    Text { text: hc.title; font.pixelSize: Theme.subheadline + 2; font.weight: Font.DemiBold; color: Theme.text }
+                    Text { text: hc.note; font.pixelSize: Theme.caption; color: Theme.secondary
                            Layout.fillWidth: true; wrapMode: Text.Wrap } }
                 Segmented {
                     options: [{ id: "90", title: qsTr("3 Monate") }, { id: "365", title: qsTr("1 Jahr") },
@@ -1716,17 +1865,52 @@ Rectangle {
                     onActivated: id => wv.historyDays = Number(id)
                 }
             }
-            Text { visible: wv.history.length < 2; text: qsTr("Keine Daten"); color: Theme.secondary; font.pixelSize: Theme.body
+            // „Alles“: stacked classes with the net line (the legend filters like the composition)
+            WealthHistoryChart {
+                visible: hc.gesamt
+                Layout.fillWidth: true
+                points: wv.wealthHistory
+                series: wv.historySeries
+                selected: wv.historySeries.some(s => s.id === wv.classFilter) ? wv.classFilter : ""
+                lineKey: wv.historyShown.lineKey
+                lineLabel: wv.historyShown.lineLabel
+                selectedDate: wv.selectedDate
+                onSelectRange: (startDay, endDay) => wv.selectSnapshotRange(startDay, endDay)
+                onSeriesRequested: id => wv.toggleClassFilter(id)
+            }
+            // foot of the card: the other currencies, and how the history is drawn (like the type picker of the header chart)
+            RowLayout {
+                visible: hc.gesamt
+                Layout.fillWidth: true
+                Text {
+                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                    visible: wv.otherCurrenciesText !== ""
+                    text: qsTr("Zusätzlich: %1").arg(wv.otherCurrenciesText)
+                    font.pixelSize: Theme.caption; color: Theme.secondary
+                    Sensitive { amounts: true }
+                }
+                Item { Layout.fillWidth: true; visible: wv.otherCurrenciesText === "" }
+                Segmented {
+                    fontSize: Theme.caption
+                    options: [{ id: "sum", title: qsTr("Nur Summe"), help: qsTr("Nur die Gesamtlinie") },
+                              { id: "split", title: qsTr("Aufgeteilt"), help: qsTr("Nach Anlageklasse aufgeteilt, mit Legende als Filter") }]
+                    current: prefs.historyStyle
+                    Accessible.name: qsTr("Diagramm")
+                    onActivated: id => prefs.historyStyle = id
+                }
+            }
+            Text { visible: !hc.gesamt && hc.values.length < 2; text: qsTr("Keine Daten"); color: Theme.secondary; font.pixelSize: Theme.body
                    Layout.fillWidth: true; Layout.minimumHeight: 120; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
             BalanceChart {
-                visible: wv.history.length >= 2
-                points: wv.history
+                visible: !hc.gesamt && hc.values.length >= 2
+                points: hc.values
                 follows: false
                 publishesHover: false
                 selectedDate: wv.selectedDate
                 onSelectRange: (startDay, endDay) => wv.selectSnapshotRange(startDay, endDay)
                 Layout.fillWidth: true
                 Layout.preferredHeight: 160
+                Sensitive { amounts: true; when: hc.masksChart }
             }
         }
     }
