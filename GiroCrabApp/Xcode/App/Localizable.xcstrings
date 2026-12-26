@@ -35478,6 +35478,17 @@
         }
       }
     },
+    "Programm ohne eindeutige Kennung" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "plan without a unique ID"
+          }
+        }
+      }
+    },
     "Programme auf diesem Mac, die Sie einrichten, können ausgewählte Konten, Buchungen, Kategorien und Summen lesen. Sie können nichts ändern (außer Kategorien und Tags setzen, Aufteilungen ändern und Regeln anlegen, wenn Sie das unten erlauben), keine Zahlungen auslösen und sehen keine Zugangsdaten. Der Zugriff besteht nur, solange GiroCrab läuft und der Tresor entsperrt ist." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -46613,6 +46624,17 @@
         }
       }
     },
+    "keine vollständige Programmübersicht" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "no complete plan overview"
+          }
+        }
+      }
+    },
     "manuell" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -46953,6 +46975,17 @@
         }
       }
     },
+    "ungültige Antwort" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "invalid response"
+          }
+        }
+      }
+    },
     "unlesbar" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -46971,6 +47004,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "irregular"
+          }
+        }
+      }
+    },
+    "unvollständige Programmdetails" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "incomplete plan details"
           }
         }
       }

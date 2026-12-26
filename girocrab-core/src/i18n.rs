@@ -594,8 +594,47 @@ fn english(de: &str) -> Option<&'static str> {
         "EquatePlus: Unvollständige oder nicht unterstützte Bestandsdaten. Es wurden keine Daten übernommen." => {
             "EquatePlus: Incomplete or unsupported inventory data. No data was imported."
         }
-        "EquatePlus: Neue Programmkennungen konnten den bisherigen Depots nicht eindeutig zugeordnet werden. Prüfen und archivieren Sie die alten Depots vor einem erneuten Abruf." => {
-            "EquatePlus: The new program IDs could not be reliably matched to your existing depots. Review and archive the old depots before trying again."
+        "EquatePlus: {0} Die bisherigen Bestände bleiben erhalten." => {
+            "EquatePlus: {0} Existing holdings are kept."
+        }
+        "Die Bestände konnten nicht gespeichert werden." => "The holdings could not be stored.",
+        "Unbekannter Aufbau der Antwort (Feld {0})." => {
+            "Unknown structure of the response (field {0})."
+        }
+        "Die Antwort enthält keine Programme." => "The response contains no plans.",
+        "Ein Programm ist mehrfach enthalten." => "A plan is listed more than once.",
+        "Zahlenwert fehlt oder ist ungültig (Feld {0})." => {
+            "A number is missing or invalid (field {0})."
+        }
+        "Die Währung weicht von der Berichtswährung ab (Feld {0}, Währung {1})." => {
+            "The currency differs from the reporting currency (field {0}, currency {1})."
+        }
+        "Gleichbedeutende Mengenfelder einer Position widersprechen sich (Feld {0})." => {
+            "Quantity fields of a position with the same meaning contradict each other (field {0})."
+        }
+        "Eine Position hat gesperrte und Performance-Bestände, aber keine Gesamtmenge." => {
+            "A position has locked and performance units but no total quantity."
+        }
+        "Die Teilmengen einer Position ergeben nicht ihre Gesamtmenge." => {
+            "The partial quantities of a position do not add up to its total."
+        }
+        "Eine Position hat kein bekanntes Mengenfeld." => "A position has no known quantity field.",
+        "Für eine Position fehlt der Kurs." => "The price of a position is missing.",
+        "Zu- und Abgänge einer Position ergeben einen negativen Bestand." => {
+            "Additions and disposals of a position result in a negative holding."
+        }
+        "Die Gesamtsumme eines Programms (TOTAL) fehlt." => {
+            "The overall total of a plan (TOTAL) is missing."
+        }
+        "Die Stückzahl der Positionen passt nicht zur Programmsumme {0}." => {
+            "The quantity of the positions does not match the plan total {0}."
+        }
+        "Der Wert der Positionen passt nicht zur Programmsumme {0}." => {
+            "The value of the positions does not match the plan total {0}."
+        }
+        "unbekannt" => "unknown",
+        "Neue Programmkennungen konnten den bisherigen Depots nicht eindeutig zugeordnet werden. Prüfen und archivieren Sie die alten Depots vor einem erneuten Abruf." => {
+            "The new program IDs could not be reliably matched to your existing depots. Review and archive the old depots before trying again."
         }
         "Bitte bei EquatePlus im Browserfenster anmelden und die Bestände abrufen." => {
             "Please sign in to EquatePlus in the browser window and fetch your holdings."

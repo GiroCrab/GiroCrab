@@ -76,7 +76,7 @@ fn names_vault(
 
 /// Runs `write` only while `identity` names `v`, holding the pin throughout: a restore on another
 /// thread (which ends the pin) waits until the write is done instead of slipping in between.
-fn with_pinned_vault(v: &Vault, identity: &str, write: impl FnOnce() -> R) -> R {
+pub(crate) fn with_pinned_vault(v: &Vault, identity: &str, write: impl FnOnce() -> R) -> R {
     let target = REFUND_TARGET.lock().unwrap();
     if !names_vault(&target, v, identity) {
         return Err(crate::i18n::tr("Tresor ist gesperrt"));
@@ -2996,7 +2996,7 @@ mod tests {
     }
 
     #[test]
-    fn unioninvestment_imports_require_current_vault_identity() {
+    fn portal_imports_require_current_vault_identity() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         call_ok("open_demo", json!({}));
         let active = vault().unwrap();
@@ -3007,6 +3007,9 @@ mod tests {
         for method in [
             "import_unioninvestment_snapshot",
             "import_unioninvestment_document",
+            "import_equateplus_snapshot",
+            "pending_equateplus_documents",
+            "import_equateplus_document",
         ] {
             let call = |args: Value| crate::web_login::call(method, &args, vault).unwrap_err();
             assert!(call(json!({})).contains("argument `vault_identity`"));
