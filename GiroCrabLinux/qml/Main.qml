@@ -181,7 +181,7 @@ ApplicationWindow {
             // TagManagerView.swift (#228): while the sheet is up it takes Strg+N („Neuer Tag …“)
             Action { text: qsTr("Tags verwalten …"); shortcut: "Ctrl+Shift+T"; enabled: AppModel.isUnlocked; onTriggered: TagManager.open() }
             Action { text: qsTr("Wiederkehrende Buchungen …"); enabled: AppModel.isUnlocked; onTriggered: AppModel.showRecurringSheet = true }
-            Action { text: qsTr("Mögliche Doppel …"); enabled: AppModel.isUnlocked; onTriggered: Duplicates.open() }
+            Action { text: qsTr("Mögliche Duplikate …"); enabled: AppModel.isUnlocked; onTriggered: Duplicates.open() }
         }
         AppMenu {
             title: qsTr("B&uchung")

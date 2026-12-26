@@ -2813,7 +2813,7 @@ export component MainWindow inherits Window {
                     if !root.tan-push && root.tan-mode != "confirm": LineEdit {
                         text <=> root.tan-text;
                         input-type: root.tan-mode == "pin" ? InputType.password : InputType.text;
-                        placeholder-text: root.tan-mode == "pin" ? "PIN" : root.tan-mode == "redirect" ? "Adresse oder Code aus dem Browser einfügen" : "TAN";
+                        placeholder-text: root.tan-mode == "pin" ? "PIN" : root.tan-mode == "redirect" ? "Adresse aus dem Browser einfügen" : "TAN";
                         accepted(t) => { root.tan-submit(t); root.tan-text = ""; }
                     }
                     HorizontalLayout {

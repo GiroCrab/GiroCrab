@@ -1287,6 +1287,8 @@ fn open_source(path: &str, password: &SecretString) -> CoreResult<Connection> {
         pragma.push(c);
     }
     pragma.push_str("';");
+    #[cfg(test)]
+    crate::test_support::fast_password_hashing();
     let mut failure = wrong_password();
     for compat in [None, Some(3)] {
         let conn = Connection::open_with_flags(
@@ -3199,7 +3201,11 @@ pub(crate) fn adopt_account_checked(
         .optional()?;
     let id: Option<i64> = if switched.is_some() {
         switched
-    } else if scalable && iban.is_empty() && fetched_cards.len() != 1 {
+    } else if scalable
+        && iban.is_empty()
+        // Wealth: the import may as well be the broker depot or a portfolio that is not fetched
+        && (fetched_cards.len() != 1 || external_ref.starts_with("sc:wealth:"))
+    {
         *ambiguous = true;
         return Ok(None);
     } else if iban.is_empty() {
@@ -5090,20 +5096,28 @@ impl ImportCtx<'_> {
         key: &str,
     ) -> CoreResult<i64> {
         let conn = self.conn;
-        // FinTS login (#1377): take over the FinTS endpoint URL MoneyMoney
-        // stores in `banks.server` so the connection's settings show it
-        // immediately – without this the user would have to copy it from the
-        // bank's DK list by hand. comdirect per FinTS has no entry in the
-        // generated directory, so its fixed address is used as a fallback
-        // when MoneyMoney did not store a URL (e.g. PSD2 import).
+        // FinTS login (#1377): store the endpoint URL so the connection's settings
+        // show it immediately – without this the user would have to copy it from the
+        // bank's DK list by hand. A bank in the directory gets the directory's
+        // address (the one a login added by hand gets too); only for a bank the
+        // directory does not know the URL MoneyMoney stores in `banks.server` is
+        // taken over, and only while no login of that bank code exists here: the
+        // setting is per bank code, and a login that is already set up keeps its
+        // address.
         // `ON CONFLICT DO NOTHING` protects a URL the user already adjusted.
         if let Some(blz) = ConnectorKind::fints_blz(key) {
+            use crate::connectors::fints_directory as dir;
             let server = b.server.trim();
-            let url: Option<&str> = if crate::connectors::fints_presets::is_valid_fints_url(server)
+            let url: Option<&str> = if let Some(known) = dir::url_for_blz(blz) {
+                Some(known)
+            } else if crate::connectors::fints_presets::is_valid_fints_url(server)
+                && !conn
+                    .prepare_cached(
+                        "SELECT 1 FROM bank_connections WHERE connector = ?1 AND deleted_ms IS NULL",
+                    )?
+                    .exists([key])?
             {
                 Some(server)
-            } else if crate::connectors::fints_directory::COMDIRECT_BLZ.contains(&blz) {
-                Some(crate::connectors::fints_directory::COMDIRECT_FINTS_URL)
             } else {
                 None
             };

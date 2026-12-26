@@ -1526,6 +1526,10 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
         return Ok("Keine Bankverbindung eingerichtet.".into());
     }
     let rt = tokio_runtime()?;
+    // Before bank contact: the current policy (the demo bank contacts nobody).
+    if !demo {
+        policy::refresh(VERSION);
+    }
     let (mut done, mut imported, mut partial, mut problems) = (0u32, 0u32, 0u32, vec![]);
     for c in connections.iter().filter(|c| !c.all_accounts_archived) {
         if policy::apply(VERSION).all {
@@ -2494,7 +2498,12 @@ fn run_transfer(
     bank: &str,
     ui: &DialogBridge,
 ) -> Result<String, String> {
-    if policy::apply(VERSION).all {
+    let block = if demo {
+        policy::apply(VERSION)
+    } else {
+        policy::refresh(VERSION)
+    };
+    if block.all {
         return Err(
             "Überweisung gesperrt: Diese Version ist durch die Sicherheitssperre gesperrt.".into(),
         );
@@ -2700,6 +2709,14 @@ fn main() -> Result<(), slint::PlatformError> {
         &format!("start v{VERSION} tresor={}", vault_path_for_log()),
     );
     views_ui::purge_stale_documents();
+    // Banking policy: kept next to the vault, checked in the background at start (the
+    // demo vault contacts no bank and no server).
+    policy::init(&vault_path());
+    if !vault_key::bypassed() {
+        std::thread::spawn(|| {
+            policy::refresh(VERSION);
+        });
+    }
     let screenshot = screenshot_path_from_args(std::env::args().skip(1));
     if screenshot.is_some() && std::env::var_os("SLINT_BACKEND").is_none() {
         // Software rendering: the isolated window texture is capturable (Metal is not).

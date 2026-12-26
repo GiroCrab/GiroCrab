@@ -1,7 +1,7 @@
 pragma Singleton
 import QtQuick
 
-// Konten › „Mögliche Doppel …“ (#1497, #2576): AppModel+Duplicates.swift. Pairs of a bank booking
+// Konten › „Mögliche Duplikate …“ (#1497, #2576): AppModel+Duplicates.swift. Pairs of a bank booking
 // and an imported MoneyMoney row, or the same booking fetched twice under two bank ids, that the
 // user merges or dismisses one by one (DuplicatesSheet.qml); nothing is merged automatically.
 QtObject {
@@ -62,7 +62,7 @@ QtObject {
         act("merge_possible_duplicate", pair, { keep_bank: keepBank }, true)
     }
 
-    /// „Kein Doppel“: the pair is not offered again.
+    /// „Kein Duplikat“: the pair is not offered again.
     function dismiss(pair) {
         act("dismiss_possible_duplicate", pair, {}, false)
     }

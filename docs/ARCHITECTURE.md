@@ -82,7 +82,11 @@ and `migrate` runs the missing ones in a single transaction.
 | 75 | disables the untouched legacy "Saveback & Round up" starter rule (`enabled = 0`, keeping `updated_ms = 0` and `deleted_ms IS NULL` for sync safety; only when category name and `builtin_role` are still `"Saveback & Round up"`) and, once all schema steps finish, re-evaluates only bookings placed by that rule (`category_source = 'rule'`, non-archived accounts, preserving existing `category_ms` values without advancing them) (#3247). |
 | 76 | `security_symbols`: ticker symbol per ISIN, apart from the holdings so that it survives every fetch and counts for all depots; newest change wins on merge, removing it stays as an empty symbol (`docs/DEPOT_DATENMODELL.md`) |
 | 77 | `security_prices`: price per ISIN, day and source (manual, import, service, bank) in millionths of the currency unit; `units_date` is the day whose units (splits) the price is in, empty = unknown; per `(key, date, source)` the newest import wins on merge, a removed price stays as 0 (`docs/DEPOT_DATENMODELL.md`) |
-| 78+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
+| 78 | `advanzia_hold_matches`: syncs completed metadata transfers by remapped booking IDs and preserves explicitly edited fields (#3355) |
+| 79 | distinguish the initial Advanzia category revision from later sync copies, and identify inherited notes for collision rollback (#3355) |
+| 80 | track inherited Advanzia categories and explicit clears on holds independently of rule results (#3355) |
+| 81 | No table change: marks vaults that can hold counter-booking rules (#3510), so builds that would read one as a keyword rule refuse to open or merge them |
+| 82+ | future changes; the tables of securities depots are described in `docs/DEPOT_DATENMODELL.md` |
 
 **Changing the schema**
 

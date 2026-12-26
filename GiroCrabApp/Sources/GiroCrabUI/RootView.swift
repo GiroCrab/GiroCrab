@@ -749,7 +749,7 @@ struct MainSplitView: View {
             set: { showsAccounts = $0 }
         )) { accountsSheet }
         .capturableSheet(isPresented: Binding(
-            get: { !usesInspectorColumn && model.showBookingSheet && hasDetailSelection },
+            get: { bookingSheetShown },
             // Only a dismissal by the user ends it: when the window gets wide
             // enough the sheet gives way to the column and returns with the
             // same booking once the window is narrow again.
@@ -770,6 +770,7 @@ struct MainSplitView: View {
             // The presentation can retain the dark launch appearance while
             // the booking list has already switched to its effective scheme.
             .preferredColorScheme(colorScheme)
+            .modifier(SplitCategoryQuestion())
             .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
             .presentationDragIndicator(.visible)
         }
@@ -964,6 +965,9 @@ struct MainSplitView: View {
             Label(showInspector ? "Informationen ausblenden" : "Informationen einblenden", systemImage: "sidebar.trailing")
         }
     }
+
+    /// The detail is open as a sheet (iPhone, narrow iPad window).
+    private var bookingSheetShown: Bool { !usesInspectorColumn && model.showBookingSheet && hasDetailSelection }
 
     /// The list in the booking column has a selection the detail sheet can show.
     private var hasDetailSelection: Bool {
@@ -1218,24 +1222,11 @@ struct MainSplitView: View {
                 Text(String(format: String(localized: "Der Auftrag hat die Bank erreicht, aber die Antwort ist nicht eindeutig. Die Überweisung wurde möglicherweise bereits ausgeführt.\n\nBitte prüfen Sie zuerst Ihr Konto (Umsätze oder Online-Banking), bevor Sie sie erneut senden. In GiroCrab ist sie als „Status unklar“ vorgemerkt.\n\nReferenz (EndToEnd-ID): %@\nBank: %@"), u.endToEndId, u.reason))
             }
         }
-        // a split booking gets no category of its own (#1662)
-        // `presenting`: the alert clears the binding before the button runs, the request comes along
-        .alert("Aufteilung entfernen?", isPresented: Binding(get: { model.splitCategoryRequest != nil }, set: { if !$0 { model.splitCategoryRequest = nil } }),
-               presenting: model.splitCategoryRequest) { request in
-            Button("Aufteilung entfernen", role: .destructive) { model.confirmSplitCategory(request) }
-            Button("Abbrechen", role: .cancel) { model.splitCategoryRequest = nil }
-        } message: { r in
-            let name = model.categories.first { $0.id == r.categoryID }?.name ?? ""
-            if r.hasPartLoanLinks {
-                Text(r.bookings.count == 1
-                    ? String(format: String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird die Aufteilung samt Darlehenszuordnung entfernt."), name)
-                    : String(format: String(localized: "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird ihre Aufteilung samt Darlehenszuordnung entfernt."), r.splitCount, r.bookings.count, name))
-            } else {
-                Text(r.bookings.count == 1
-                    ? String(format: String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird die Aufteilung entfernt."), name)
-                    : String(format: String(localized: "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt."), r.splitCount, r.bookings.count, name))
-            }
-        }
+        #if os(iOS)
+        .modifier(SplitCategoryQuestion(active: !bookingSheetShown))
+        #else
+        .modifier(SplitCategoryQuestion())
+        #endif
         .alert("Stornierung nicht bestätigt", isPresented: Binding(get: { model.transferCancelNotice != nil }, set: { if !$0 { model.transferCancelNotice = nil } })) {
             Button("Status erneut prüfen") { model.recheckTransferCancel() }
             Button("Schließen", role: .cancel) { model.transferCancelNotice = nil }

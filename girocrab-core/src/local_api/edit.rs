@@ -124,6 +124,9 @@ struct SplitPartParam {
     /// retained part's note preserves the unmasked stored note).
     #[serde(default, deserialize_with = "deserialize_tri_state")]
     note: Option<Option<String>>,
+    /// Omit to keep/inherit tags. An explicit array replaces them, including [].
+    #[serde(default, deserialize_with = "deserialize_tri_state")]
+    tags: Option<Option<Vec<String>>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -439,6 +442,32 @@ impl Vault {
             HashMap::new()
         };
         let inherited_category = if was_split { None } else { booking_category_id };
+        let mut overrides = Vec::new();
+        if parts.iter().any(|part| part.tags.is_some()) {
+            super::MethodAccess::Write(super::WriteArea::CategoriesAndTags).check(scope)?;
+            let mut live = HashMap::new();
+            for (id, name) in super::rules::live_tags(&db)? {
+                live.entry(crate::tags::fold(&name))
+                    .and_modify(|id| *id = None)
+                    .or_insert(Some(id));
+            }
+            for (position, part) in parts.iter().enumerate() {
+                let Some(names) = &part.tags else { continue };
+                let names = names
+                    .as_ref()
+                    .ok_or_else(|| ApiError::invalid("tags must be an array"))?;
+                let ids = names
+                    .iter()
+                    .map(|name| {
+                        live.get(&crate::tags::fold(name))
+                            .copied()
+                            .flatten()
+                            .ok_or_else(|| ApiError::invalid("unknown or ambiguous tag"))
+                    })
+                    .collect::<ApiResult<Vec<_>>>()?;
+                overrides.push((position, ids));
+            }
+        }
         let mut splits = Vec::with_capacity(parts.len());
         for part in parts {
             let existing = part.uuid.as_deref().and_then(|u| existing_notes.get(u));
@@ -478,13 +507,12 @@ impl Vault {
         }
         let changed = was_split || !splits.is_empty();
         if changed {
-            crate::planning::set_transaction_splits_on(&mut db, transaction_id, &splits).map_err(
-                |e| match e {
+            crate::planning::set_transaction_splits_on(&mut db, transaction_id, &splits, overrides)
+                .map_err(|e| match e {
                     CoreError::InvalidInput { message } => ApiError::invalid(message),
                     CoreError::NotFound { what } => ApiError::invalid(format!("unknown {what}")),
                     other => ApiError::from(other),
-                },
-            )?;
+                })?;
         }
         let booking = self
             .booking_by_id_visible(&db, transaction_id, &shared)?

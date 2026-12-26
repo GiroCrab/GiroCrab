@@ -69,6 +69,7 @@ pub mod payment_input;
 pub mod planned;
 pub mod planning;
 pub mod policy_signature;
+pub mod privacy;
 pub mod recipients;
 pub mod recurring;
 pub mod refunds;
@@ -97,6 +98,7 @@ pub mod text;
 pub mod user_groups;
 pub mod vault;
 pub mod vault_manager;
+pub mod wealth_history;
 pub mod wealth_optimizer;
 pub mod wealth_snapshot;
 

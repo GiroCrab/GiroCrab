@@ -59,6 +59,26 @@ Umsätze eines Depots, getrennt von den Geldbuchungen (`transactions`).
 - `quantity`, `price_cents`, `currency`, `value_cents`, `fees_cents`, `taxes_cents`, `accrued_interest_cents`,
   `fx_rate` (NULL = keine Fremdwährung), `booking_text`.
 - `cash_transaction_id` verweist (`ON DELETE SET NULL`) auf die zugehörige Geldbuchung (`link_cash_bookings`).
+- **Aus einer Kontobuchung abgeleitete Ausschüttungen** (`external_id` beginnt mit `ertrag:`): Manche Banken melden
+  eine Ausschüttung nur als Gutschrift auf dem Verrechnungskonto. `connectors/distribution_credits.rs` liest sie bei
+  jedem Abruf aus allen gespeicherten Buchungen des Zugangs, bisher nur für comdirect (REST und FinTS). Regeln gibt es
+  nur für Banken mit belegtem Wortlaut. Die Kennung besteht aus WKN, Ertragstag, Nettobetrag, Währung und einem
+  Fingerabdruck des Verrechnungskontos (`sync_merge::account_mark`, aus der IBAN gebildet, ohne sie zu nennen). Sie
+  ist deshalb bei jedem Abrufweg und auf jedem Gerät gleich. Wird die IBAN erst später bekannt, geht die Zeile mit
+  ihrem Depot auf die neue Kennung über. Zwei gleiche Gutschriften auf demselben Konto zählen als eine. Bleibt offen,
+  zu welchem Depot die Zahlung gehört, entsteht keine Zeile. Hat der Zugang mehrere Depots, muss die genannte
+  Stückzahl zum Ertragstag dort belegt sein: durch vollständige Umsätze oder durch einen Bestand, der höchstens 14
+  Tage entfernt gemeldet wurde, ohne Umsatz des Wertpapiers dazwischen. Eine vorhandene Ausschüttung mit gleichem
+  Wertpapier, Nettobetrag und Tag geht vor und wird mit der Gutschrift verknüpft.
+- **Aus Kontobuchungen abgeleitete Aktivitäten von quirion** (`external_id` beginnt mit `umsatz:`): Käufe, Verkäufe,
+  Ausschüttungen, Steuern und Honorar, siehe `docs/quirion-connector.md`.
+- **Aus Wiederanlagen abgeleitete Ausschüttungen von FNZ** (`external_id` endet auf `:ertrag`): Der Kauf bleibt, die
+  Ausschüttung steht daneben, siehe `docs/fnz-connector.md`.
+- Alle Ableitungen laufen bei jedem Abruf und einmal je Regelstand beim Öffnen oder Wiederherstellen des Tresors
+  (`connectors::derive_stored_activities`, Einstellung `activities.version`); beim Öffnen nur die Regeln, die neuer
+  sind als der gespeicherte Stand.
+- Endet `booking_text` mit „ (netto)“ (`NET_ONLY_SUFFIX`), nennt die Bank nur den ausgezahlten Betrag: `value_cents`
+  ist dann netto, Brutto und Steuer sind unbekannt.
 - Abgleich: `changed_ms` (neuester Stand gewinnt), `deleted_ms` als weiches Löschen. Indizes auf
   `(account_id, booking_date, deleted_ms)` und `(isin, deleted_ms)`.
 - Aus ihr lässt sich die **Menge zu einem Tag** zurückrechnen (Käufe/Verkäufe), soweit der Umsatzverlauf reicht.
@@ -79,7 +99,7 @@ aktuelle Gesamtwert des Kontos. Die historischen Werte stehen getrennt davon in 
 | Daten | Schreibt | Liest |
 |---|---|---|
 | `holdings` | `connectors/persist.rs` (`store_fetch`), Datenbank-Importer (`importers/`) | Depotansicht, Vermögen, Klassifizierung |
-| `security_transactions` | `connectors/persist.rs` (`security_transactions::upsert` beim Abruf); ein Import schreibt keine Umsätze | Aktivitäten im Depot, Kennzahlen |
+| `security_transactions` | `connectors/persist.rs` (`security_transactions::upsert` beim Abruf), `connectors/distribution_credits.rs`, `connectors/quirion/activities.rs`, `connectors/fnz/reinvestments.rs`; ein Import schreibt keine Umsätze | Aktivitäten im Depot, Kennzahlen |
 | `security_classifications` | `set_asset_class_override`, `set_instrument_override` (Kontextmenü) | Zusammensetzung (`classified_assets`) |
 
 ## Tickersymbole (`security_symbols`, Schritt 76)
@@ -109,11 +129,20 @@ Gespeichert werden nur Kurse aus einem **manuellen** Import je Position; die App
   `(key, date, source)`. `key` ist die ISIN, `price_micros` der Kurs in Millionstel der Währungseinheit, `units_date` der Tag, in
   dessen Stückelung der Kurs gilt (Chart-Antwort: `meta.regularMarketTime`; CSV: leer). Zehn Jahre Tageskurse eines Wertpapiers
   brauchen etwa 180 kB.
-- **Quellen und Vorrang** je Tag: `manual` > `import` > `service` > `bank`. Bisher schreibt nur der Dateiimport (`import`).
+- **Quellen und Vorrang** je Tag: `manual` > `import` > `service` > `bank`. Der Dateiimport schreibt `import`,
+  ein von Hand eingetragener Kurs (`edit.rs`) `manual`; er gilt deshalb auch nach dem nächsten Import weiter.
   Bankkurse stehen am Ende, weil sie nach einem Split nicht umgerechnet werden.
-- **Korrigieren und löschen:** Ein erneuter Import ersetzt den Kurs des Tages in seiner Quelle. Ein gelöschter Kurs bleibt als
+- **Korrigieren und löschen:** Ein erneuter Import ersetzt den Kurs des Tages in seiner Quelle. Löschen in
+  der App betrifft alle gespeicherten Kurse des Tages, auch den von Hand eingetragenen; „Alle importierten Kurse löschen“
+  (`delete_imported_prices`) nur die der Quelle `import`. Ein gelöschter Kurs bleibt als
   Zeile mit `price_micros = 0`, damit die Löschung andere Geräte erreicht. Im Abgleich gewinnt der neuere `imported_ms`, bei
-  Gleichstand der größere Kurs, dann Währung und `units_date`.
+  Gleichstand der größere Kurs, dann Währung und `units_date`. Grenzen davon: Geht die Uhr eines Geräts vor, kann dessen älterer
+  Kurs eine spätere Löschung auf einem anderen Gerät überstimmen; und eine Korrektur von Hand, die beim Löschen noch nicht
+  abgeglichen war, bleibt erhalten.
+- **Bestätigter Umfang:** Beim Ersetzen der Reihe und bei „Alle importierten Kurse löschen“ gibt die App mit, was die Rückfrage
+  gezählt hat: die Tage, deren importierter Kurs wegfällt. Sind es inzwischen andere, etwa nach einem Abgleich, schreibt der Core
+  nichts, und die App zeigt den neuen Umfang. Geprüft werden nur diese Tage: Ein inzwischen abgeglichener Kurs eines anderen
+  Tages wird beim Übernehmen durch den Kurs der Datei ersetzt.
 - **CSV** (`security_prices/csv.rs`): `Datum;Kurs(;Währung)` oder die Historie eines Kursportals (`Close` zählt, nicht `Adj Close`).
   `a/b/JJJJ` wird nur gelesen, wenn die Datei Tag oder Monat beweist. Ob `1.234` Tausender enthält, entscheiden die übrigen Kurse
   der Datei; geben sie keinen Hinweis, wird die Datei abgelehnt.
@@ -124,9 +153,9 @@ Gespeichert werden nur Kurse aus einem **manuellen** Import je Position; die App
 - **Währung:** aus der Datei oder vom Nutzer gewählt, nie geraten und nie umgerechnet (#569). Weicht sie von der Währung der
   Position ab, meldet die Vorschau das; der Import bleibt möglich.
 - **Aktiensplits:** Kursportale rechnen alte Kurse nach einem Split um. Weichen alle gemeinsamen Tage (mindestens zwei) um denselben
-  Faktor von 1,4 oder mehr ab, lehnt der Import die Datei ab und die Vorschau meldet `other_units`. Mit `replace_series` ersetzt sie
+  Faktor von 1,4 oder mehr ab, lehnt der Import die Datei ab und die Vorschau meldet `other_units`. Mit `replacing` ersetzt sie
   die ganze importierte Reihe; Tage ohne Kurs in der Datei werden gelöscht, deshalb darf sie dafür keine fehlerhaften Zeilen
-  enthalten. Kurse der Quelle `manual` bleiben.
+  enthalten (`faulty` in der Vorschau sagt das vorab). Kurse der Quelle `manual` bleiben.
 - **Symbol:** Die Vorschau nennt das Symbol der Datei zum Vergleich, gespeichert wird es nicht.
 - **Kursreihe** (`security_prices/series.rs`, `Vault::security_price_series`): je Tag und Währung höchstens ein Kurs. Ein
   gespeicherter Kurs gewinnt. Vor dem ersten und nach dem letzten geladenen Kurs (`import`, `service`) derselben Währung

@@ -76,4 +76,18 @@ class ThemeContrastTest {
             }
         }
     }
+
+    @Test
+    fun tertiaryMeetsFiveToOneOnCardAndCanvas() {
+        val pairs = listOf(
+            Triple("Tertiary on Card", GiroColors.Tertiary, GiroColors.Card),
+            Triple("Tertiary on Canvas", GiroColors.Tertiary, GiroColors.Canvas),
+            Triple("TertiaryDark on CardDark", GiroColors.TertiaryDark, GiroColors.CardDark),
+            Triple("TertiaryDark on CanvasDark", GiroColors.TertiaryDark, GiroColors.CanvasDark),
+        )
+        for ((label, fg, bg) in pairs) {
+            val ratio = contrastRatio(fg, bg)
+            assertTrue("$label contrast $ratio < 5.0", ratio >= 5.0)
+        }
+    }
 }
