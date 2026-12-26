@@ -227,6 +227,9 @@ struct BookingStreamView: View {
                     if model.selectedBookingID != first.id { model.jumpSelectedBookingID = first.id }
                     model.selectedBookingID = first.id
                 }
+                #if os(macOS)
+                let userScroll = UserScrollWatch(streamScrollView.view)
+                #endif
                 // Without animation: on the way there the lazy stack would build row after row.
                 proxy.scrollTo(slot, anchor: .top)
                 // It aims with the estimated heights of rows not built yet and can stop a little short:
@@ -234,6 +237,9 @@ struct BookingStreamView: View {
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(100))
                     guard model.scrollToDay == jump, model.selectedBookingID == first?.id, scrollPhase == .idle else { return }
+                    #if os(macOS)
+                    if userScroll.hasScrolled { return } // `scrollPhase` leaves out a short scroll right after the jump
+                    #endif
                     proxy.scrollTo(slot, anchor: .top)
                 }
             }

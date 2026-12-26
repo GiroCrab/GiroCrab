@@ -293,6 +293,31 @@ final class BookingListScrollTests: XCTestCase {
         }
     }
 
+    /// The list aims at the clicked day a second time; a scroll in between is not pulled back. Moved
+    /// and announced as AppKit does it: `scrollPhase` notices a real wheel here only now and then.
+    /// Several tries, because the first aim can still be settling.
+    func testScrollingRightAfterAChartJumpIsNotPulledBack() async throws {
+        try await openStream(density: .standard)
+        try await show(.allAccounts)
+        let day = try XCTUnwrap(DateText.date(model.dayGroups[model.dayGroups.count / 2].date))
+        model.jumpToDay(day) // builds the rows there: the jumps below land at once
+        try await wait(for: "first jump") { (self.findList()?.contentView.bounds.minY ?? 0) > 0 }
+        try await scrollSettles()
+        let list = try list(), top = try offset()
+        var kept = 0
+        for _ in 1...5 {
+            list.contentView.scroll(to: NSPoint(x: 0, y: top - 300))
+            try await scrollSettles()
+            model.jumpToDay(day)
+            try await Task.sleep(for: .milliseconds(50))
+            list.contentView.scroll(to: NSPoint(x: 0, y: top + 300))
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: list)
+            try await scrollSettles()
+            if try offset() > top + 200 { kept += 1 }
+        }
+        XCTAssertGreaterThanOrEqual(kept, 2)
+    }
+
     /// The user scrolls while the clicked day still loads: the list stays where they are. Without
     /// scrolling the same click jumps, also in a scrolled list that loads again meanwhile.
     func testScrollingCancelsAPendingChartJump() async throws {
