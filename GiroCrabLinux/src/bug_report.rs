@@ -400,6 +400,13 @@ pub fn issue_body(diagnostics: &str, with_screenshot: bool) -> String {
         ),
         String::new(),
     ];
+    // Explicit, optional field in the GitHub preview; do not infer from diagnostics.
+    parts.extend([
+        "### Bank / Konnektor".into(),
+        String::new(),
+        "<!-- Optional: Bank | adapter ID, or route ID from docs/bank-coverage.md. No account data. / Keine Kontodaten. -->".into(),
+        String::new(),
+    ]);
     if with_screenshot {
         parts.extend([
             format!("### {}", tr("Screenshot")),

@@ -63,7 +63,7 @@ body:
     id: bank
     attributes:
       label: Bank / Konnektor
-      description: "Name der Bank oder des Konnektors (falls relevant), z. B. DKB über FinTS"
+      description: "Betroffene Bank und Zugangsart (optional), z. B. comdirect | comdirect oder Route ID fints:12030000 aus docs/bank-coverage.md. Keine Kontodaten."
   - type: textarea
     id: what-happened
     attributes:

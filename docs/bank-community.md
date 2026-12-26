@@ -1,0 +1,40 @@
+# Bankpatenschaften / Bank Community
+
+GiroCrab needs volunteers to help maintain and test access to banks, brokers and payment providers. Bank names describe integrations, not a partnership with a provider. / GiroCrab sucht freiwillige Entwickler und Tester, unabhängig von Banken und Finanzdienstleistern.
+
+- **Bank Tester:** Help reproduce bugs and verify project-controlled test builds with your own connection. No coding required; no real transfers required. / Hilf bei Fehlern und Tests, auch ohne Programmierkenntnisse.
+- **Bank Maintainer:** Maintain a shared adapter or a dedicated connector, triage bugs and coordinate tests. The role does not grant GitHub permissions or replace independent review. / Technische Betreuung einer Schnittstelle, ohne automatische Schreib- oder Merge-Rechte.
+- **Gelegenheits-Tester / Occasional tester:** Offer to verify a fix in the issue without joining the programme.
+
+[Join / Mitmachen](https://github.com/GiroCrab/GiroCrab/issues/new?template=bank-volunteer.yml) · [Coverage / Betreuungsübersicht](bank-coverage.md)
+
+## Privacy / Datenschutz
+
+Sign-up is public and voluntary. A maintainer checks explicit consent before listing a GitHub login. Issue history, Git history and forks may retain copies even after removal. Never share credentials, IBANs, real transactions, bank statements or unredacted logs; use the existing security reporting process for vulnerabilities. Test only builds produced/reviewed by the project, never arbitrary PR executables with real bank logins. You can pause, update or withdraw participation by contacting the maintainers. Removal is not a promise of history erasure. No app telemetry or new app-side recruiting dialogs.
+
+## Maintainer procedure
+
+1. Review the public volunteer issue, confirm the role and consent, then update `.github/bank-community.yml` through a reviewed PR. Never populate it using a candidate research list. Keep the GitHub login as the key; no duplicated persons. Only record relevant role, public routing ID, platform and date.
+2. The registry uses the JSON subset of YAML 1.2 for strict, duplicate-aware parsing using Python's standard library. `connection` identifies a route, not a bank account. Dedicated routes reuse `ConnectorKind::as_str`; shared directory routes use the public `fints:<BLZ>` and `enablebanking:<CC>:<ASPSP>` keys; curated rows without a dedicated kind use `matrix:<exact BANK_MATRIX name>`. The generator validates each route against the live catalogue. FinTS and Enable Banking share their technical maintainers.
+3. Set `coverage_as_of` to the date of the current review, then run `python3 scripts/bank_community.py generate`. Commit the registry and generated Markdown/JSON together. `python3 scripts/bank_community.py check` validates reproducibility. Counts use the snapshot date, live outreach uses the current UTC date. The weekly read-only check reports aggregate activity; after 90 days an assignment is unconfirmed, after 180 inactive. Review a new snapshot when counts change; no auto-enrolment or automated commits to main.
+4. First rollout: create the issue labels and Project after maintainer review; configure GitHub's built-in auto-add for `label:bank-related is:issue` and avoid duplicate PR cards. Suggested status: Triage, Ready, In Progress, Awaiting Testing, In Review, Done. Use native Assignees and manual triage; an optional organisation Projects GitHub App would be needed for custom-field API writes. Do not grant organisation access just for initial tests. Close issues as not planned separately from verified fixes.
+5. The existing Issue AI Invite workflow remains the only automated welcome comment. Community outreach is disabled unless the repository variable `BANK_COMMUNITY_ENABLED` is exactly `true`. It matches an explicitly provided optional visible `Bank / Konnektor` field, not the list of all connections or logs. Ambiguity is left for triage. Registered (including paused/unconfirmed), recent invitees and people with pending applications are excluded. Test requests should be triggered by an authorised maintainer only after a trusted build exists; do not infer bank ownership from issue content.
+6. No write permission or team membership follows from this role. For assignment use the existing self-assignment process and normal maintainer review.
+
+## Local verification and website
+
+```
+python3 -m unittest scripts/test_bank_community.py scripts/test_sync_docs.py
+python3 scripts/bank_community.py check
+python3 scripts/bank_community.py site --site ../girocrab.de/bankpatenschaft.html
+```
+
+The site generation is static and contains only aggregate coverage, no participant names or dates tied to individuals. The registration link leads to GitHub. Preview the website feature branch before publishing. The existing docs/website sync can reuse this generator; first-rollout PRs should be reviewed, not pushed straight to the production site.
+
+## Rollout checklist
+
+- [ ] Approve the project and feature-freeze exception for this community feature, review the workflow in draft.
+- [ ] Validate an invented test registry locally; leave production participants empty until opt-in.
+- [ ] Review/Create Project and needed labels with organisation access; test the native Project configuration in a test issue or repository.
+- [ ] Verify the existing AI invitation and community addition with a synthetic issue, then enable `BANK_COMMUNITY_ENABLED` only after review.
+- [ ] Review website independently and publish via the normal process.

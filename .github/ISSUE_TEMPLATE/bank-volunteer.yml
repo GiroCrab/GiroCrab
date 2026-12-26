@@ -1,0 +1,48 @@
+name: Bankpatenschaft / Bank Community
+description: Freiwillig einen Adapter pflegen oder Bankfunktionen testen / Volunteer to maintain or test a bank connection
+title: "[Bank Community] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Dieses Issue ist öffentlich, ebenso die Git-Historie. Deine Anmeldung wird überprüft; sie ist keine automatische Ernennung.
+        This issue is public, as is Git history. A maintainer reviews sign-ups. Never post credentials or account data.
+  - type: input
+    id: bank
+    attributes:
+      label: Bank / Konnektor
+      description: "Bank und Zugangsart oder Route ID aus docs/bank-coverage.md (z. B. DKB über FinTS). / Bank and access method, or route ID."
+    validations:
+      required: true
+  - type: dropdown
+    id: role
+    attributes:
+      label: Rolle / Role
+      options:
+        - Bank Tester
+        - Bank Maintainer
+        - Beide / Both
+    validations:
+      required: true
+  - type: checkboxes
+    id: platforms
+    attributes:
+      label: Plattformen / Platforms
+      options:
+        - label: macOS
+        - label: iOS / iPadOS
+        - label: Linux
+        - label: Windows
+        - label: Android
+  - type: checkboxes
+    id: consent
+    attributes:
+      label: Freiwillige Teilnahme / Voluntary participation
+      options:
+        - label: Ich stimme der öffentlichen Nennung meines GitHub-Namens mit der Patenschaft und gezielten GitHub-Testanfragen zu. / I agree to public listing of my GitHub login with this role and targeted test requests on GitHub.
+          required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Hinweise / Notes (optional)
+      description: "Keine privaten oder finanziellen Angaben. / No private or financial data."

@@ -1,0 +1,18 @@
+name: Bank Community Check
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 7 * * 1'
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest scripts/test_bank_community.py
+      - run: python3 scripts/bank_community.py check
+      - name: Aggregate activity review (no contact or writes)
+        run: python3 scripts/bank_community.py activity >> "$GITHUB_STEP_SUMMARY"
