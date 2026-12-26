@@ -26,11 +26,13 @@ final class BookingListScrollTests: XCTestCase {
     }
 
     private func openStream(arguments: [String] = [], density: BookingDensity = .spacious,
-                            textSize: AppTextSize = .standard) async throws {
+                            textSize: AppTextSize = .standard, layoutHeight: CGFloat? = nil) async throws {
         model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"] + arguments, environment: [:]))
         window.contentView = NSHostingView(rootView: MainSplitView()
+            .frame(height: layoutHeight)
             .appTextSize(textSize)
             .environment(model)
+            .modifier(ChartHeightFromWindow()) // as in RootView: a low window keeps the filters on one line
             .environment(\.bookingDensity, density)
             .environment(\.bookingVisibilityObserver, BookingVisibilityObserver { [weak self] id, visible in
                 if visible { self?.visibleIDs.insert(id) }
@@ -135,8 +137,18 @@ final class BookingListScrollTests: XCTestCase {
     }
 
     func testCompactSelectionReturnsToExpandedBookingAfterResize() async throws {
+        // as tall as on a common Mac, whatever the screen allows the window (CI: 674 pt)
+        try await checkCompactSelectionAfterResize(layoutHeight: 800)
+    }
+
+    func testCompactSelectionReturnsAfterResizeInWindowHeight() async throws {
+        try await checkCompactSelectionAfterResize(layoutHeight: nil)
+    }
+
+    private func checkCompactSelectionAfterResize(layoutHeight: CGFloat?) async throws {
         window.setContentSize(NSSize(width: 1240, height: 850))
-        try await openStream(arguments: ["--view", "neu", "--pick", "REWE"], density: .compact, textSize: .larger)
+        try await openStream(arguments: ["--view", "neu", "--pick", "REWE"], density: .compact, textSize: .larger,
+                             layoutHeight: layoutHeight)
         let picked = try XCTUnwrap(model.selectedBookingID)
         model.moveSelection(0)
         try await wait(for: "expanded booking") { self.visibleIDs.contains(picked) }
@@ -151,7 +163,14 @@ final class BookingListScrollTests: XCTestCase {
         model.moveSelection(-1)
         try await scrollSettles()
         XCTAssertEqual(model.selectedBookingID, picked)
-        XCTAssertTrue(visibleIDs.contains(picked))
+        guard layoutHeight == nil else { return XCTAssertTrue(visibleIDs.contains(picked)) }
+        // Not strict: a screen with room for the whole window passes.
+        let options = XCTExpectedFailure.Options()
+        options.isStrict = false
+        XCTExpectFailure("In a window about 674 pt high at the largest text size the list holds hardly one booking",
+                         options: options) {
+            XCTAssertTrue(visibleIDs.contains(picked))
+        }
     }
 
     func testCompactAccountDirectLaunchShowsRowsWithInspectorSelection() async throws {

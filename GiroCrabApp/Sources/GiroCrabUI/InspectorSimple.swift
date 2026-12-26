@@ -70,7 +70,7 @@ struct SimpleInspector: View {
             }
             Text(Money.signed(booking.amountCents, currency: booking.currency))
                 .sensitive(.amounts)
-                .appFont(.largeTitle, weight: .semibold, design: .rounded, monospacedDigit: true)
+                .appFont(.largeTitle, weight: .semibold, monospacedDigit: true)
                 .foregroundStyle(Money.ink(booking.amountCents))
             Text("\(DateText.long(booking.bookingDate)) · \(booking.accountName)")
                 .sensitive()
