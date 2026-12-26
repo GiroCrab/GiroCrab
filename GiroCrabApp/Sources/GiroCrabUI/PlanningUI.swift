@@ -127,26 +127,34 @@ extension AppModel {
 
 // MARK: - Collapse chevron (GitHub #603)
 
-struct CardChevron: View {
+/// Title of a collapsible card above the booking list. Same arrow as in the sidebar
+/// (`DisclosureChevron`); like there, the title and the empty space next to it toggle too. Replaces the
+/// `Spacer` of the header, so the controls and amounts on the right stay outside the button.
+struct CardDisclosureTitle: View {
+    let title: LocalizedStringKey
     @Binding var collapsed: Bool
-    var customTitle: LocalizedStringKey? = nil
+
     var body: some View {
-        let title: LocalizedStringKey = customTitle ?? (collapsed ? "Einblenden" : "Ausblenden")
         Button {
             withAnimation(Motion.animation(.easeInOut(duration: 0.25))) { collapsed.toggle() }
         } label: {
-            Image(systemName: collapsed ? "chevron.down" : "chevron.up")
-                .appFont(.caption, weight: .semibold)
-                .foregroundStyle(BandText.secondary)
-                .padding(4)
-                .contentShape(Rectangle())
+            HStack(spacing: DisclosureChevron.gap) {
+                DisclosureChevron(open: !collapsed).foregroundStyle(BandText.secondary)
+                    .frame(height: 15) // lower than a sidebar row
+                Text(title).appFont(.subheadline, weight: .semibold)
+                #if os(macOS)
+                Spacer(minLength: 0)
+                #endif
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        #if os(macOS)
-        .padding(.leading, -4)  // the glyph, not its click area, sits on the column's edge
+        .accessibilityLabel(collapsed ? Text("„\(Text(title))“ ausklappen") : Text("„\(Text(title))“ einklappen"))
+        .accessibilityValue(collapsed ? "Eingeklappt" : "Ausgeklappt")
+        .accessibilityAddTraits(.isHeader)
+        #if !os(macOS)
+        Spacer() // outside the button: inside, it takes the room of the period picker on an iPhone
         #endif
-        .help(title)
-        .accessibilityLabel(title)
     }
 }
 
@@ -279,9 +287,7 @@ struct BudgetProgressCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
             HStack {
-                CardChevron(collapsed: $collapsed)
-                Text("Monatsbudgets").appFont(.subheadline, weight: .semibold)
-                Spacer()
+                CardDisclosureTitle(title: "Monatsbudgets", collapsed: $collapsed)
                 if collapsed {
                     if !items.isEmpty {
                         Text("\(Money.format(totalSpent)) / \(Money.format(totalBudget))")
@@ -813,9 +819,7 @@ struct CashflowCard: View {
         }
         VStack(alignment: .leading, spacing: ViewLayout.sectionSpacing) {
             HStack {
-                CardChevron(collapsed: $collapsed)
-                Text("Cashflow").appFont(.subheadline, weight: .semibold)
-                Spacer()
+                CardDisclosureTitle(title: "Cashflow", collapsed: $collapsed)
                 if collapsed {
                     if let last = rows.last {
                         let net = last.incomeCents - last.expenseCents
