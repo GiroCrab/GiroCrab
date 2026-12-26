@@ -104,7 +104,9 @@ extension AppModel {
         (transferAccounts + savingsTransferSources).contains { $0.id == accountID } && bankingGate(forAccount: accountID) == nil
     }
 
-    var canTransfer: Bool { vault != nil && !transferFormAccounts.isEmpty && syncingConnectionID == nil && activeTransfer == nil }
+    var canTransfer: Bool {
+        vault != nil && !transferFormAccounts.isEmpty && syncingConnectionID == nil && activeTransfer == nil && !orderEnding
+    }
 
     /// "Neue Überweisung": an empty form, only the account is kept (#881). The
     /// sheet's own reopenings (bank error, declined instant, name check) keep
@@ -176,7 +178,7 @@ extension AppModel {
     func presentPendingPaymentLink() {
         // `vaultState`, not only `vault`: the lock-screen preview keeps the demo vault loaded.
         guard let payment = pendingPaymentLink, vault != nil, vaultState == .open, accountsLoaded,
-              syncingConnectionID == nil, activeTransfer == nil, !transferKindSwitching,
+              syncingConnectionID == nil, activeTransfer == nil, !orderEnding, !transferKindSwitching,
               !showTransferSheet, !showBatchSheet, !showStandingSheet else { return }
         pendingPaymentLink = nil
         // The link names a recipient, and a savings account books only to own accounts:
@@ -258,7 +260,14 @@ extension AppModel {
     /// - it shows `OrderStartWaitingLine` while `orderStartWaiting`;
     /// - its flag is in the condition of the overlay in `RootView`.
     func startOrder(approving shown: () -> Void = {}, _ action: @escaping @MainActor () -> Void) {
-        guard waitingOrderStart == nil, activeTransfer == nil else { return }
+        guard waitingOrderStart == nil, activeTransfer == nil, !orderEnding else { return }
+        // An order may have gone out and nobody has read it: iOS can drop that alert, and a sheet can cover it.
+        // This click is told so here instead of sending; the next one sends.
+        if let notice = transferCancelNotice {
+            transferCancelNotice = nil
+            if showCollectionSheet { mandateError = notice.message } else { transferError = notice.message }
+            return
+        }
         let id = UUID()
         waitingOrderStart = (id, action)
         transferBusy = true
@@ -325,13 +334,7 @@ extension AppModel {
             showTransferSheet = false
             activeTransfer = session
             activeTransferComparison = TanComparison(iban: request.recipientIban, amountCents: cents)
-            Task {
-                do {
-                    self.handleTransfer(try await session.start(), connection: connection)
-                } catch {
-                    self.finishTransfer(error: error)
-                }
-            }
+            sendOrder(session, connection: connection)
         } catch {
             transferError = describe(error)
         }
@@ -436,54 +439,122 @@ extension AppModel {
     func cancelPayee(useBankName: Bool = false) {
         guard let pending = payeeCheck else { return }
         cancelOrderStart()  // the form changes, or says nothing was sent: a click still waiting is over
-        let transfer = activeTransfer
         payeeCheck = nil
-        activeTransfer = nil
-        transferBusy = false
-        let standing = activeTransferIsStanding
-        if useBankName, let name = pending.check.bankName {
-            if standing { standingDraft.name = name } else { transferDraft.name = name }
-            transferError = String(localized: "Name des Kontoinhabers übernommen – bitte prüfen und erneut freigeben. Es wurde nichts gesendet.")
+        let name = useBankName ? pending.check.bankName : nil
+        let message = name != nil
+            ? String(localized: "Name des Kontoinhabers übernommen – bitte prüfen und erneut freigeben. Es wurde nichts gesendet.")
+            : activeTransferIsStanding
+            ? String(localized: "Vorgang abgebrochen – es wurde nichts gesendet.")
+            : String(localized: "Überweisung abgebrochen – es wurde nichts gesendet.")
+        if let activeTransfer {
+            endOrder(activeTransfer, message: message, bankName: name)
         } else {
-            transferError = standing
-                ? String(localized: "Vorgang abgebrochen – es wurde nichts gesendet.")
-                : String(localized: "Überweisung abgebrochen – es wurde nichts gesendet.")
+            reopenOrderForm(message: message, bankName: name)
         }
-        if standing { failStandingOrder() } else { showTransferSheet = true }
-        if let transfer { cancelTransferSession(transfer, confirmedMessage: nil) }
     }
 
-    /// Cancels the session and tells apart a confirmed cancellation from one the
-    /// bank has not confirmed. `confirmedMessage` replaces the sheet's error line
-    /// only when confirmed.
-    func cancelTransferSession(_ transfer: TransferSession, confirmedMessage: String?) {
+    // MARK: One order at a time
+
+    /// Hands an order to the bank. An answer to one given up meanwhile belongs to no order on screen: `endOrder`
+    /// tells what became of it, except that it could not be stored.
+    func sendOrder(_ session: TransferSession, connection: BankConnection) {
+        let debit = activeTransferIsDebit
         Task {
-            let outcome = await transfer.cancel()
-            settleTransferCancel(transfer, outcome, confirmedMessage: confirmedMessage)
+            do {
+                let step = try await session.start()
+                if activeTransfer === session {
+                    handleTransfer(step, connection: connection)
+                } else if case .finished(let outcome) = step, let error = outcome.recordError {
+                    reportUnrecordedOrder(error, debit: debit)
+                }
+            } catch {
+                if activeTransfer === session { finishTransfer(error: error) }
+            }
         }
     }
 
-    private func settleTransferCancel(_ transfer: TransferSession, _ outcome: CancelOutcome, confirmedMessage: String?) {
-        if case .cancelled = outcome {
-            transferCancelNotice = nil
-            if let confirmedMessage {
-                transferError = confirmedMessage
-                showTransferSheet = true
+    /// The one way a running order is given up (cancel, name check, lock). It may still go out until the core's
+    /// `cancel()` returns, which waits for the bank call that is running: until then no other order can be
+    /// approved (`orderEnding`), and only then its form comes back, or is emptied. `message`, `bankName`: for the form.
+    func endOrder(_ session: TransferSession, message: String = "", bankName: String? = nil) {
+        let ranIn = vault
+        orderEnding = true  // before `activeTransfer`, whose end lets a waiting payment link look again
+        activeTransfer = nil
+        activeChallenge = nil
+        payeeCheck = nil
+        transferBusy = false
+        transferError = nil
+        debitRun = nil
+        batchDraft.pin = ""
+        standingDraft.pin = ""
+        Task {
+            let outcome = await session.cancel()
+            orderEnding = false
+            if case .cancelled = outcome {
+                // not after a lock or in another vault: there is no form to go back to
+                if vault != nil, vault === ranIn { reopenOrderForm(message: message, bankName: bankName) }
+            } else {
+                dropOrderForm()
+                transferCancelNotice = UnconfirmedTransferCancel(session: session, outcome: outcome)
             }
-        } else {
-            transferError = nil
-            transferCancelNotice = UnconfirmedTransferCancel(session: transfer, outcome: outcome)
+            activeTransferIsDebit = false
+            activeTransferIsBatch = false
+            activeTransferIsStanding = false
+            resumePaymentLink()
         }
+    }
+
+    /// Nothing was sent: the form of the order comes back as it was approved.
+    private func reopenOrderForm(message: String, bankName: String?) {
+        if activeTransferIsDebit {
+            mandateError = message
+            showCollectionSheet = true
+            mandatesVersion += 1
+            return
+        }
+        transferError = message
+        if activeTransferIsBatch {
+            showBatchSheet = true
+        } else if activeTransferIsStanding {
+            if let bankName { standingDraft.name = bankName }
+            failStandingOrder()
+        } else {
+            if let bankName { transferDraft.name = bankName }
+            showTransferSheet = true
+        }
+    }
+
+    /// The order went out, or may have: one more click must not send it again.
+    private func dropOrderForm() {
+        if activeTransferIsDebit {
+            collectionFiles = []
+            mandateError = String(localized: "Ob die Bank den Einzug angenommen hat, ist unklar. Bitte erst im Online-Banking prüfen und die Einzüge nicht erneut einreichen, bevor das geklärt ist.")
+            mandatesVersion += 1
+        } else if activeTransferIsBatch {
+            resetBatchDraft()
+        } else if activeTransferIsStanding {
+            standingDraft = StandingDraft()
+        } else {
+            transferDraft = TransferDraft(accountID: transferDraft.accountID, instant: false)
+        }
+        reloadAll()
     }
 
     /// "Status erneut prüfen": cancel again; the core re-queries before it resends anything.
     func recheckTransferCancel() {
         guard let notice = transferCancelNotice, !notice.busy else { return }
         transferCancelNotice?.busy = true
+        orderEnding = true
         Task {
             let outcome = await notice.session.cancel()
-            settleTransferCancel(notice.session, outcome,
-                                 confirmedMessage: String(localized: "Überweisung bei bunq storniert (bestätigt)."))
+            orderEnding = false
+            if case .cancelled = outcome {
+                transferCancelNotice = nil
+                toast = String(localized: "Überweisung bei bunq storniert (bestätigt).")
+            } else {
+                transferCancelNotice = UnconfirmedTransferCancel(session: notice.session, outcome: outcome)
+            }
+            resumePaymentLink()
         }
     }
 

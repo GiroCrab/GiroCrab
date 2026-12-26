@@ -1132,11 +1132,11 @@ struct MainSplitView: View {
         .overlay {
             // the transfer sheet closes on sending; until the bank answers (a TAN request, the name check)
             // nothing else would show that the app is working
-            if model.transferBusy && !model.showTransferSheet && !model.showBatchSheet && !model.showStandingSheet
+            if model.transferBusy || model.orderEnding, !model.showTransferSheet && !model.showBatchSheet && !model.showStandingSheet
                 && !model.showCollectionSheet {  // a collection's click that still waits: nothing was sent yet
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
-                    Text("Auftrag wird an die Bank übermittelt …").appFont(.callout)
+                    Text(model.orderEnding ? "Der abgebrochene Auftrag wird noch beendet …" : "Auftrag wird an die Bank übermittelt …").appFont(.callout)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))

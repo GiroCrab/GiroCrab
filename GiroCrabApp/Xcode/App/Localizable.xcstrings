@@ -13969,6 +13969,17 @@
         }
       }
     },
+    "Der abgebrochene Auftrag wird noch beendet …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Finishing the cancelled order …"
+          }
+        }
+      }
+    },
     "Der automatische Abruf braucht die gespeicherte PIN. Ohne sie ruft GiroCrab diese Verbindung nur manuell ab." : {
       "extractionState" : "manual",
       "localizations" : {

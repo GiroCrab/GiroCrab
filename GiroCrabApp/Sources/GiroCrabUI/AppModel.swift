@@ -1089,6 +1089,8 @@ public final class AppModel {
             if activeTransfer == nil { resumePaymentLink() }
         }
     }
+    /// A cancelled order may still go out: its `cancel()` has not returned (`endOrder`). Outlives a lock.
+    var orderEnding = false
     /// Recipient IBAN and amount of the single transfer as handed to the bank (#949), frozen when it
     /// starts: the TAN card never follows later edits of `transferDraft`. Nil for batch, standing order, debit.
     var activeTransferComparison: TanComparison?
@@ -2283,7 +2285,7 @@ public final class AppModel {
             || splitBookingID != nil || customRecurringBookingID != nil
             || webLoginConnection != nil || activeChallenge != nil || pendingLogin != nil
             || setupRequest != nil || payeeCheck != nil || advanziaWorkflow != nil
-            || newCategoryRequest != nil || splitCategoryRequest != nil || transferBusy || showCategoryManager
+            || newCategoryRequest != nil || splitCategoryRequest != nil || transferBusy || orderEnding || showCategoryManager
     }
 
     private func hasRealVaultData(_ v: Vault) -> Bool {
@@ -2595,9 +2597,8 @@ public final class AppModel {
         pollTask?.cancel()
         pollTask = nil
         let session = activeSession
-        let transfer = activeTransfer
         activeSession = nil
-        activeTransfer = nil
+        if let activeTransfer { endOrder(activeTransfer) }
         activeChallenge = nil
         payeeCheck = nil
         pendingLogin = nil
@@ -2617,19 +2618,13 @@ public final class AppModel {
         showTransferSheet = false
         showBatchSheet = false
         showStandingSheet = false
-        activeTransferIsBatch = false
-        activeTransferIsDebit = false
-        activeTransferIsStanding = false
         debitRun = nil
         // the whole draft: name, IBAN and amount are personal too (#881)
         transferDraft = TransferDraft()
         batchDraft.pin = ""
         standingDraft = StandingDraft()
         standingOrders = []
-        Task {
-            await session?.cancel()
-            _ = await transfer?.cancel()  // result cannot be shown once locked
-        }
+        Task { await session?.cancel() }
     }
 
     // MARK: - Off-main vault access
