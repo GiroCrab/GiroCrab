@@ -100,9 +100,20 @@ QtObject {
             && !m.transferBusy && m.pendingLogin === null && m.webLoginConnection === null
             && m.setupRequest === null && m.syncQueue.length === 0
     }
+    /// While the screen is locked (#3641) nothing starts, so no bank asks for an approval nobody
+    /// expects. The lock is asked at every tick, then once a minute: a missed fetch is caught up
+    /// shortly after the unlock, once and not per missed slot.
+    function tick() {
+        if (!idle()) return
+        const generation = AppModel.vaultGeneration
+        AppModel.coreAsync("screen_locked", {}, locked => {
+            if (generation !== AppModel.vaultGeneration || !active) return
+            if (locked) { timer.interval = 60 * 1000; timer.restart() } else startDue()
+        }, () => { if (generation === AppModel.vaultGeneration) startDue() })
+    }
     /// autoSyncTick: starts at most one quiet sync when nothing else is going on. The
     /// connection states are read off the GUI thread, the sync runs there as well.
-    function tick() {
+    function startDue() {
         if (!idle()) return
         // Sachwerte: missing gold prices (at most one request a day, none without gold items)
         if (inheritedHours > 0 || hasScheduled()) AppModel.refreshAssetPrices(false)

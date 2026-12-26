@@ -23,6 +23,7 @@ unsafe extern "C" {
     ) -> bool;
     fn girocrab_copy_secret(text: *const std::os::raw::c_char);
     fn girocrab_clipboard_concealed() -> bool;
+    fn girocrab_screen_locked() -> bool;
     fn girocrab_compose_report(
         base: *const std::os::raw::c_char,
         masks: *const f64,
@@ -884,6 +885,11 @@ fn call(method: &str, a: &Value) -> R {
         "clipboard_concealed" => {
             // SAFETY: Core.call runs on the GUI thread (QClipboard); no pointers are passed.
             ok(unsafe { girocrab_clipboard_concealed() })
+        }
+        // AutoSync.qml (#3641): asks the desktop over D-Bus, so only off the GUI thread
+        "screen_locked" => {
+            // SAFETY: no pointers are passed; QtDBus connections may be used from any thread.
+            ok(unsafe { girocrab_screen_locked() })
         }
         "read_text_file" => read_text_file(a),
         "write_text_file" => write_text_file(a),
