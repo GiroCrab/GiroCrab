@@ -51,11 +51,6 @@ extension AppModel {
                       let status = syncRun?.status(of: connection.id), status == .waiting || status == .running
                 else { return }
             }
-            // One login at a time: a scheduled fetch can run behind the finished sync window (#1997).
-            if let quietID = quietSyncConnectionID, quietID == syncingConnectionID {
-                syncQueue.append(connection)
-                return
-            }
             if let gate = bankingGate(for: connection) {
                 clearSyncTargets()
                 if syncRunActive {
@@ -782,6 +777,12 @@ extension AppModel {
 
     func startSync(_ connection: BankConnection, secret: String) {
         guard let vault else { return }
+        // One login at a time: a scheduled fetch can run behind the finished sync window (#1997).
+        // This one follows it; a PIN typed for it is not kept, but asked for again.
+        if let quietID = quietSyncConnectionID, quietID == syncingConnectionID {
+            syncQueue.append(connection)
+            return
+        }
         if connection.connector == .advanzia, !isDemo, !Self.isMagicDemoLogin(connection.loginName) {
             startAdvanzia(connection); return
         }
@@ -871,14 +872,15 @@ extension AppModel {
                 if [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric].contains(connection.connector) {
                     AutoSync.recordScaBlock(connectionID: connection.id, defaults: AppDefaults.store, now: Date())
                 }
-                quietSyncConnectionID = nil
                 let s = activeSession
-                activeSession = nil
                 let generation = syncGeneration
-                // as in skipCurrentSync: the bank dialog ends before the next login starts
+                // As in skipCurrentSync: the bank dialog ends before the next login starts. Until then
+                // this stays the running scheduled fetch, for a click in the window and "Alle abbrechen".
                 Task {
                     await s?.cancel()
                     guard self.syncGeneration == generation else { return }
+                    self.quietSyncConnectionID = nil
+                    self.activeSession = nil
                     self.syncingConnectionID = nil
                     self.resumeAfterScheduledSync()
                 }

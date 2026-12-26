@@ -64,7 +64,8 @@ Fenster und Hinweise.
 - Das Fenster lässt sich vor dem Ende nicht schließen, weder per Esc noch per Wischgeste.
 - Automatische Abrufe ruhen, solange der Lauf nicht zu Ende ist. Zeigt das Fenster nur noch das
   Ergebnis, laufen sie wieder und ändern die Liste nicht. „Erneut versuchen“ und Zusatzaktionen
-  warten, bis ein gerade laufender automatischer Abruf fertig ist. „Alle abbrechen“ beendet auch ihn.
+  warten, bis ein gerade laufender automatischer Abruf fertig und sein Bankdialog beendet ist.
+  „Alle abbrechen“ beendet auch ihn.
 
 ## Was es ersetzt
 
