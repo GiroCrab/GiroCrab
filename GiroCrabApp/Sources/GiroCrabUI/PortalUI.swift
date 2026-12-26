@@ -358,18 +358,23 @@ extension AppModel {
     /// still uses, and identifiers listed meanwhile, stay for the next time (after a
     /// deletion and when a vault opens).
     private func removeListedPortalStores() async {
-        // One pin for reading and acknowledging the list: a vault swap while WebKit
-        // removes a store must not move the acknowledgement into another vault.
-        guard let pin = pinVault() else { return }
+        // Read without holding the vault open across WebKit calls: the vault's file lock
+        // must be free if the user locks and immediately unlocks while a store is removed.
+        // `vaultRevision` binds the list and its acknowledgement to the same vault session.
+        let revision = vaultRevision
         let key = Self.removedPortalStoresKey
-        let stored = try? await pin.run { try $0.getSetting(key: key) }
-        guard let listed = stored ?? nil else { return }
+        guard let listed = try? await vaultOffMain({ try $0.getSetting(key: key) }), let listed else { return }
         var done: [String] = []
         for id in listed.split(whereSeparator: \.isNewline).map(String.init) {
+            // A vault switch (lock/unlock, demo, restore) ends this pass: a store that the
+            // restored vault now maps again must not be removed on the old list's orders.
+            guard vaultRevision == revision else { return }
             if let uuid = UUID(uuidString: id), !(await removePortalDataStore(uuid)) { continue }
             done.append(id)
         }
-        guard !done.isEmpty else { return }
+        guard !done.isEmpty, vaultRevision == revision, let pin = pinVault() else { return }
+        // Acknowledge on the vault that supplied the list; if it was switched meanwhile the
+        // completed IDs stay listed and a later pass (already-removed stores return true) cleans them.
         _ = try? await pin.run { [done] v in
             try v.forgetPortalStoreRemovals(storeIds: done)
         }
