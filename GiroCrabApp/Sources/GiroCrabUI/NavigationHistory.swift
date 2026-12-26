@@ -21,6 +21,13 @@ extension ViewLocation: Equatable {
     }
 }
 
+/// What the view at `view` picks or scrolls to once it is loaded.
+struct ViewArrival: Equatable {
+    let view: ViewLocation
+    var pick: DistributionPick?
+    var activity: RowReveal?
+}
+
 /// Back/forward history of the main window (‹ ›), kept in memory only. Design page: `docs/SYMBOLLEISTE_UI.md`.
 struct NavigationHistory: Equatable {
     static let limit = 100
@@ -36,6 +43,8 @@ struct NavigationHistory: Equatable {
     /// A view the user opened: the one before it goes onto the back stack, the forward stack ends.
     mutating func visit(_ location: ViewLocation) {
         guard location != current else { return }
+        // a pick outlasts ‹ ›, not leaving the view in any other way than by a jump
+        current?.distributionPick = leavingPick
         if let current {
             backStack.append(current)
             if backStack.count > Self.limit { backStack.removeFirst() }
@@ -44,8 +53,13 @@ struct NavigationHistory: Equatable {
         forwardStack = []
     }
 
-    /// Remembers what is picked in the distributions shown now, before a jump leaves them.
-    mutating func keep(_ pick: DistributionPick) { current?.distributionPick = pick }
+    /// What the next visit leaves picked in the distributions shown now: set for the time of a jump.
+    var leavingPick: DistributionPick?
+
+    /// The user picked something else in a view ‹ › led to: that is what ‹ › bring back from now on.
+    mutating func repick(_ pick: DistributionPick) {
+        if current?.distributionPick != nil { current?.distributionPick = pick }
+    }
 
     func canMove(back: Bool, where exists: (ViewLocation) -> Bool) -> Bool {
         (back ? backStack : forwardStack).contains { $0 != current && exists($0) }

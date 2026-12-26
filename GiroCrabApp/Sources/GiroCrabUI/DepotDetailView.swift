@@ -177,7 +177,7 @@ struct DepotDetailView: View {
             planGridBack = 0
             Task { await reloadPlans() }
         }
-        .onChange(of: data == nil ? nil : model.activityReveal, initial: true) { _, reveal in
+        .onChange(of: data == nil ? nil : arrivingActivity, initial: true) { _, reveal in
             if let reveal { showRevealed(reveal) }
         }
         .task(id: revealedActivity) {
@@ -193,9 +193,13 @@ struct DepotDetailView: View {
         }
     }
 
+    private var arrivingActivity: RowReveal? {
+        model.arrival?.view.item == .account(account.id) ? model.arrival?.activity : nil
+    }
+
     /// Lifts only what hides the activity (kind, year, search, period), then scrolls to it.
     private func showRevealed(_ reveal: RowReveal) {
-        model.activityReveal = nil
+        model.arrival = nil
         // gone since the distributions were loaded (a sync): the activities as they are
         guard let t = data?.transactions.first(where: { $0.id == reveal.id }) else { return }
         let shown = DepotActivities.revealing(t, .init(filter: activityFilter, year: activityYear, query: query))
@@ -293,7 +297,7 @@ extension DepotDetailView {
     }
 
     private func distributions(_ data: DepotData, wide: Bool, part: DistributionsView.Part) -> some View {
-        DistributionsView(depots: [account], stamp: DistributionData.revision(of: data.transactions), assets: data.assets,
+        DistributionsView(page: .account(account.id), depots: [account], stamp: DistributionData.revision(of: data.transactions), assets: data.assets,
                           state: distributionState, part: part, wide: wide, query: query, yearPick: $distributionYear)
     }
 

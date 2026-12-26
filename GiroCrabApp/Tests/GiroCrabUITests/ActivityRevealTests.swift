@@ -16,6 +16,13 @@ final class ActivityRevealTests: XCTestCase {
             .compactMap { try vault.listSecurityTransactions(accountId: $0.id).first { $0.direction == .dividend } }
     }
 
+    /// Leaves the distributions by the arrow of a payment, with `pick` chosen.
+    private func jump(_ model: AppModel, _ t: SecurityTransaction, _ pick: DistributionPick) {
+        model.navigationHistory.leavingPick = pick
+        model.revealActivity(t)
+        model.navigationHistory.leavingPick = nil
+    }
+
     func testOnlyWhatHidesTheActivityIsLifted() throws {
         let t = try XCTUnwrap(try payments(demoModel()).first)
         let year = try XCTUnwrap(Int(t.bookingDate.prefix(4)))
@@ -40,37 +47,89 @@ final class ActivityRevealTests: XCTestCase {
             model.wealthScope = .securities
             model.wealthShowsDistributions = true
             let pick = DistributionPick(year: nil, month: String(t.bookingDate.prefix(7)))
-            model.navigationHistory.keep(pick)
-            model.revealActivity(t)
+            jump(model, t, pick)
             XCTAssertEqual(model.sidebarSelection, .account(t.accountId))
             XCTAssertEqual(model.depotTab, .activities)
-            XCTAssertEqual(model.activityReveal?.id, t.id)
+            XCTAssertEqual(model.arrival?.activity?.id, t.id)
             // one step back, not over the depot's previous tab
             model.goBack()
             XCTAssertEqual(model.sidebarSelection, .wealth)
             XCTAssertTrue(model.wealthShowsDistributions)
-            XCTAssertEqual(model.distributionReturn, pick)
+            XCTAssertEqual(model.arrival?.pick, pick)
         }
     }
 
-    /// iPhone: the tab bar is the way back.
-    func testReturningByTheTabBarPicksTheMonthOnce() throws {
-        let model = demoModel()
-        let t = try XCTUnwrap(try payments(model).first)
+    /// Shows the distributions in „Vermögen“ and leaves them by the jump of a payment.
+    private func jumpFromWealth(_ model: AppModel, _ t: SecurityTransaction, _ pick: DistributionPick) {
         model.sidebarSelection = .wealth
         model.wealthScope = .securities
         model.wealthShowsDistributions = true
+        jump(model, t, pick)
+    }
+
+    /// iPhone: the tab bar is the way back, but only straight from the jump.
+    func testTheTabBarPicksTheMonthOnlyRightAfterTheJump() throws {
+        let model = demoModel()
+        let t = try XCTUnwrap(try payments(model).first)
         let pick = DistributionPick(year: 2026, month: "2026-05")
-        model.navigationHistory.keep(pick)
-        model.revealActivity(t)
+        jumpFromWealth(model, t, pick)
         model.sidebarSelection = .wealth
         model.pickDistributionsAgain()
-        XCTAssertEqual(model.distributionReturn, pick)
-        // left and opened again without a jump: nothing to pick
+        XCTAssertEqual(model.arrival?.pick, pick)
+        // left and opened again without a jump
+        model.sidebarSelection = .documents
+        XCTAssertNil(model.arrival, "left before it was shown")
+        model.sidebarSelection = .wealth
+        model.pickDistributionsAgain()
+        XCTAssertNil(model.arrival)
+        // another view in between
+        jumpFromWealth(model, t, pick)
         model.sidebarSelection = .documents
         model.sidebarSelection = .wealth
         model.pickDistributionsAgain()
-        XCTAssertNil(model.distributionReturn)
+        XCTAssertNil(model.arrival)
+    }
+
+    func testBackForwardBackKeepsTheLatestPick() throws {
+        let model = demoModel()
+        let t = try XCTUnwrap(try payments(model).first)
+        let may = DistributionPick(year: 2026, month: "2026-05"), june = DistributionPick(year: nil, month: "2026-06")
+        jumpFromWealth(model, t, may)
+        for _ in 0..<2 {
+            model.goBack()
+            XCTAssertEqual(model.arrival?.pick, may)
+            model.goForward()
+            XCTAssertNil(model.arrival)
+        }
+        model.goBack()
+        model.navigationHistory.repick(june)
+        model.goForward()
+        model.goBack()
+        XCTAssertEqual(model.arrival?.pick, june)
+    }
+
+    func testWhatIsStillToShowEndsWhenAnotherViewOpens() throws {
+        let model = demoModel()
+        let t = try XCTUnwrap(try payments(model).first)
+        // „Zurück“ to a depot, on to „Vermögen“ before its distributions are loaded
+        model.sidebarSelection = .account(t.accountId)
+        model.depotTab = .distributions
+        jump(model, t, DistributionPick(year: 2026, month: "2026-05"))
+        XCTAssertNotNil(model.arrival?.activity)
+        model.goBack()
+        XCTAssertEqual(model.arrival?.view.item, .account(t.accountId))
+        XCTAssertNotNil(model.arrival?.pick)
+        model.sidebarSelection = .wealth
+        XCTAssertNil(model.arrival)
+        model.goBack()
+        XCTAssertNil(model.arrival, "left by the sidebar, not by a jump")
+        // a jump left before the depot is loaded
+        for leave in [{ model.sidebarSelection = .documents }, { model.depotTab = .positions }] {
+            model.revealActivity(t)
+            XCTAssertNotNil(model.arrival?.activity)
+            leave()
+            XCTAssertNil(model.arrival)
+        }
     }
 
     func testJumpInsideADepotIsOneStepBack() throws {
@@ -85,14 +144,26 @@ final class ActivityRevealTests: XCTestCase {
         XCTAssertEqual(model.depotTab, .distributions)
     }
 
-    func testBookingOfAPaymentLeavesWealth() throws {
+    /// Also when the booking is still loaded behind „Vermögen“ or the depot, where no list shows it.
+    func testBookingOfAPaymentOpensTheList() throws {
         let model = demoModel()
-        let id = try XCTUnwrap(try payments(model).lazy.compactMap(\.cashTransactionId).first)
-        model.sidebarSelection = .wealth
-        model.revealBookingFromHoldings(id)
-        XCTAssertEqual(model.sidebarSelection, .allAccounts)
-        model.goBack()
-        XCTAssertEqual(model.sidebarSelection, .wealth)
+        model.period = .all
+        let t = try XCTUnwrap(try payments(model).first { $0.cashTransactionId != nil })
+        let id = try XCTUnwrap(t.cashTransactionId)
+        model.listLimit = 100_000
+        model.reloadAll()
+        let loaded = model.bookings
+        XCTAssertNotNil(model.booking(withID: id))
+        for view in [SidebarItem.wealth, .account(t.accountId)] {
+            model.sidebarSelection = view
+            model.bookings = loaded
+            XCTAssertNotNil(model.booking(withID: id))
+            model.revealBooking(id)
+            XCTAssertEqual(model.sidebarSelection, .allAccounts)
+            XCTAssertEqual(model.presentation, .bookings)
+            model.goBack()
+            XCTAssertEqual(model.sidebarSelection, view)
+        }
     }
 
     func testAnActivityOfNoDepotGoesNowhere() throws {
@@ -101,6 +172,6 @@ final class ActivityRevealTests: XCTestCase {
         t.accountId = -1
         model.revealActivity(t)
         XCTAssertEqual(model.sidebarSelection, .allAccounts)
-        XCTAssertNil(model.activityReveal)
+        XCTAssertNil(model.arrival)
     }
 }
