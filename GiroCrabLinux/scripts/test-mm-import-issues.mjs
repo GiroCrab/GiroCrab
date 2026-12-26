@@ -92,7 +92,7 @@ test("issue details redact the counterparty and amount with the correct privacy 
         const amounts = /amounts:\s*true/.test(marker);
         const when = vm.runInNewContext(marker.match(/when:\s*([^;}]+)/)?.[1] ?? "true", { modelData });
         return vm.runInNewContext(visible, {
-            when, parent: {}, amounts, labels: false, tagName: false,
+            when, parent: {}, amounts, labels: false, tagName: false, categoryName: false,
             AppModel: { effectiveRedaction: scope, redactPersonal, redactLabels, redactAmounts },
         });
     }

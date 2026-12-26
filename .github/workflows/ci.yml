@@ -353,6 +353,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-mm-import-issues.mjs
       - name: Test the print sheet totals of the Linux app (#931)
         run: node --test GiroCrabLinux/scripts/test-print-source.mjs
+      - name: Test the category search of the split dialog in the Linux app (#3807)
+        run: node --test GiroCrabLinux/scripts/test-split-category-search.mjs
       - name: Test the TAN method of a FinTS login in the Linux app (#2047)
         run: node --test GiroCrabLinux/scripts/test-tan-choice.mjs
       - name: Test retries while the Linux app waits for bank approval (#3309)

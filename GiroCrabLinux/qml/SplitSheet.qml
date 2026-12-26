@@ -146,9 +146,6 @@ Sheet {
         return p.amount
     }
 
-    readonly property var categoryOptions: [{ id: null, title: SidebarModel.uncategorizedLabel }]
-        .concat(AppModel.categories.map(c => ({ id: c.id, title: c.path })))
-
     ColumnLayout {
         width: sheet.availableWidth
         spacing: 14
@@ -185,13 +182,11 @@ Sheet {
                 readonly property bool isRest: index === 0
                 Layout.fillWidth: true
                 spacing: 8
-                AppComboBox {
-                    Layout.preferredWidth: 190
-                    Accessible.name: qsTr("Kategorie")   // Picker("Kategorie", …) (ff91866)
-                    model: sheet.categoryOptions
-                    textRole: "title"
-                    currentIndex: Math.max(0, sheet.categoryOptions.findIndex(o => o.id === row.modelData.categoryID))
-                    onActivated: i => { sheet.parts[row.index].categoryID = sheet.categoryOptions[i].id; sheet.revision++ }
+                // searchable over the full path (#3807)
+                SplitCategoryPicker {
+                    Layout.preferredWidth: 190 * Theme.textScale
+                    categoryID: { void sheet.revision; const p = sheet.parts[row.index]; return p ? p.categoryID : null }
+                    onPicked: id => { sheet.parts[row.index].categoryID = id; sheet.revision++ }
                 }
                 // the rest: what the parts below leave, never typed (#1663)
                 TextField {
