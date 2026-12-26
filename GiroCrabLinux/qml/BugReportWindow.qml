@@ -42,6 +42,12 @@ ApplicationWindow {
     property bool autoRedact: true
     property bool hideLabels: false
     property bool includeLog: true
+    /// The app log (ADR 0007, #2171) with a vault open, and without one: then its names cannot be
+    /// removed from the log, so it is only attached on request. The demo vault counts as open: its
+    /// report never has the real log. A choice made in one state says nothing about the other.
+    property bool includeAppLog: true
+    property bool includeAppLogWithoutVault: false
+    readonly property bool attachesAppLog: AppModel.isUnlocked ? includeAppLog : includeAppLogWithoutVault
     /// file:// URL of the captured picture ("" = none).
     property string base: ""
     property size baseSize: Qt.size(0, 0)
@@ -52,7 +58,7 @@ ApplicationWindow {
     property var masks: []
     property var undoStack: []
     property var redoStack: []
-    /// { info, log, log_unavailable, text } from `bug_report_prepare`; null while it is prepared.
+    /// { info, log, app_log, log_unavailable, text } from `bug_report_prepare`; null while it is prepared.
     property var prepared: null
     property int prepareRun: 0
 
@@ -63,10 +69,13 @@ ApplicationWindow {
 
     onRedactionChanged: capture()
     onIncludeLogChanged: prepareDiagnostics()
+    onAttachesAppLogChanged: prepareDiagnostics()
     Connections {
         target: AppModel
         function onIsUnlockedChanged() { win.prepareDiagnostics() }
         function onIsDemoChanged() { win.prepareDiagnostics() }
+        // swapped or restored from a backup: no log entry from before stays in the report
+        function onVaultGenerationChanged() { win.prepareDiagnostics() }
     }
     Component.onCompleted: { ReportDialogs.dismissPopovers(); capture(); prepareDiagnostics() }
 
@@ -298,9 +307,10 @@ ApplicationWindow {
     function prepareDiagnostics() {
         const run = ++prepareRun
         prepared = null
-        AppModel.coreAsync("bug_report_prepare", { include_log: includeLog, demo: AppModel.isDemo }, r => {
+        AppModel.coreAsync("bug_report_prepare", { include_log: includeLog, include_app_log: attachesAppLog,
+                                                 vault_open: AppModel.isUnlocked, demo: AppModel.isDemo }, r => {
             if (run === prepareRun) prepared = r
-        }, e => { if (run === prepareRun) prepared = { info: null, log: [], log_unavailable: true, text: e } })
+        }, e => { if (run === prepareRun) prepared = { info: null, log: [], app_log: [], log_unavailable: true, text: e } })
     }
 
     // MARK: masks (undoable: Strg+Z / Strg+Umschalt+Z)
@@ -338,7 +348,7 @@ ApplicationWindow {
         const png = finalPNG(tempDir + "/GiroCrab-Fehlerbericht.png")
         const copied = png !== "" && AppModel.run(() => AppModel.core("copy_image", { path: png })) === true
         const url = AppModel.run(() => AppModel.core("bug_report_issue_url",
-            { info: prepared.info, log: prepared.log, with_screenshot: copied }))
+            { info: prepared.info, log: prepared.log, app_log: prepared.app_log, with_screenshot: copied }))
         if (!url) return
         Qt.openUrlExternally(url)
         // Done: the picture is on the clipboard and the issue body says how to paste it.
@@ -496,6 +506,20 @@ ApplicationWindow {
                         checked: win.includeLog
                         onToggled: win.includeLog = checked
                     }
+                    CheckBox {
+                        text: qsTr("App-Protokoll anhängen")
+                        checked: win.attachesAppLog
+                        onToggled: {
+                            if (AppModel.isUnlocked) win.includeAppLog = checked
+                            else win.includeAppLogWithoutVault = checked
+                            checked = Qt.binding(() => win.attachesAppLog)
+                        }
+                    }
+                    Text {
+                        visible: !AppModel.isUnlocked
+                        Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
+                        text: qsTr("Welche Namen und Konten geschwärzt werden müssen, steht in deinem Tresor. Solange er nicht geöffnet ist, lässt sich das App-Protokoll nur allgemein bereinigen und wird nur auf Wunsch angehängt.")
+                    }
                     TextEdit {
                         visible: win.prepared !== null
                         Layout.fillWidth: true
@@ -511,7 +535,7 @@ ApplicationWindow {
                         spacing: 6
                         SFIcon { symbol: "exclamationmark.triangle"; size: 13; color: Theme.secondary; Layout.alignment: Qt.AlignTop }
                         Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: Theme.caption; color: Theme.secondary
-                               text: qsTr("Das Abruf-Protokoll wird nicht angehängt: Es konnte nicht vollständig geladen und bereinigt werden.") }
+                               text: qsTr("Die Protokolle werden nicht angehängt: Sie konnten nicht vollständig geladen und bereinigt werden.") }
                     }
                     RowLayout {
                         visible: win.prepared === null

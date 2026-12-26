@@ -53,12 +53,13 @@ QtObject {
             return
         }
         busy = true
-        AppModel.coreAsync("restore_backup", { backup_path: path, password: password }, () => {
+        AppModel.coreAsync("restore_backup", { backup_path: path, password: password }, logWarning => {
             busy = false
             // also from the demo an empty vault shows on a new device. The Mac then calls
             // syncNow() (iCloud merge); Linux has no folder sync yet, so nothing follows.
             if (AppModel.hasOwnVault) AppModel.useVault(false)
-            AppModel.toast = qsTr("Tresor aus der Sicherung wiederhergestellt")
+            // the restore stands also when the old app log could not be deleted (ADR 0007)
+            AppModel.toast = qsTr("Tresor aus der Sicherung wiederhergestellt") + (logWarning ? "\n" + logWarning : "")
             if (done) done(true, "")
         }, err => {
             busy = false

@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use girocrab_core::app_log::{AppLogEntry, AppLogSeverity};
 use girocrab_core::sync_log::{SyncLogEntry, SyncLogFilter};
 use girocrab_core::{BankDescriptor, Vault};
 use serde_json::{Value, json};
@@ -17,7 +18,7 @@ pub const NEW_ISSUE: &str = "https://github.com/GiroCrab/GiroCrab/issues/new";
 /// GitHub answers longer `issues/new` URLs with an error; measured on the
 /// percent-encoded URL (umlauts and "·" take 6 bytes there).
 pub const MAX_URL_LENGTH: usize = 7500;
-/// Abrufprotokoll entries in the diagnostics.
+/// Entries of the Abrufprotokoll, and of the app log, in the diagnostics.
 pub const LOG_ENTRIES: u32 = 15;
 /// Counterparty names read from the vault at most (newest first).
 pub const MAX_COUNTERPARTY_TERMS: u32 = 5000;
@@ -92,8 +93,9 @@ fn line(head: &str, message: &str) -> String {
     }
 }
 
-/// The diagnostics block (header plus already sanitized log lines).
-pub fn render(info: &Info, log: &[String]) -> String {
+/// The diagnostics block (header plus already sanitized log lines). In demo mode every log
+/// line says so: it is made up.
+pub fn render(info: &Info, log: &[String], app_log: &[String]) -> String {
     let yes_no = if info.demo { tr("ja") } else { tr("nein") };
     let connectors = if info.connectors.is_empty() {
         "–".to_string()
@@ -108,10 +110,22 @@ pub fn render(info: &Info, log: &[String]) -> String {
             .replace("%2", &yes_no),
         tr("Anbindungen: %1").replace("%1", &connectors),
     ];
-    if !log.is_empty() {
+    for (title, entries) in [
+        (tr("Abruf-Protokoll (neueste zuerst):"), log),
+        (tr("App-Protokoll (neueste zuerst):"), app_log),
+    ] {
+        if entries.is_empty() {
+            continue;
+        }
         lines.push(String::new());
-        lines.push(tr("Abruf-Protokoll (neueste zuerst):"));
-        lines.extend(log.iter().cloned());
+        lines.push(title);
+        lines.extend(entries.iter().map(|line| {
+            if info.demo {
+                format!("Demo · {line}")
+            } else {
+                line.clone()
+            }
+        }));
     }
     lines.join("\n")
 }
@@ -268,13 +282,7 @@ fn log_lines(
                 .and_then(|id| connectors.get(&id))
                 .map(|k| connector_name(k, catalog))
                 .unwrap_or_else(|| "–".to_string());
-            let date = jiff::Timestamp::from_millisecond(e.timestamp_ms)
-                .map(|t| {
-                    t.to_zoned_datetime(jiff::tz::TimeZone::system())
-                        .strftime("%Y-%m-%d %H:%M")
-                        .to_string()
-                })
-                .unwrap_or_default();
+            let date = log_time(e.timestamp_ms);
             let mut head = format!(
                 "{date} · {kind} · {} · {}",
                 case_name(&e.source),
@@ -282,6 +290,68 @@ fn log_lines(
             );
             if e.imported > 0 {
                 head += &format!(" · +{}", e.imported);
+            }
+            LogLine {
+                head,
+                message: e.message.replace('\n', " "),
+            }
+        })
+        .collect()
+}
+
+fn log_time(ms: i64) -> String {
+    jiff::Timestamp::from_millisecond(ms)
+        .map(|t| {
+            t.to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// The app log for the report (ADR 0007). In demo mode made-up entries: this device's log is
+/// never read there, so nothing real gets into a demo report or its screenshot.
+fn app_log_entries(demo: bool) -> Vec<AppLogEntry> {
+    if !demo {
+        return crate::app_log::shared().entries();
+    }
+    const HOUR: i64 = 3_600_000;
+    let now = jiff::Timestamp::now().as_millisecond();
+    let entry = |first, last, count, severity, message| AppLogEntry {
+        first_seen_ms: now - first * HOUR,
+        last_seen_ms: now - last * HOUR,
+        count,
+        severity,
+        message,
+    };
+    vec![
+        entry(
+            26,
+            1,
+            3,
+            AppLogSeverity::Error,
+            tr("Tresor nicht geöffnet (Zugriff verweigert)"),
+        ),
+        entry(
+            50,
+            50,
+            1,
+            AppLogSeverity::Warning,
+            tr("Sicherheitskopie des Tresors nicht angelegt (Dateifehler, Code 28)"),
+        ),
+    ]
+}
+
+/// The latest entries of the app log. One that repeated names its first time too.
+fn app_log_lines(entries: &[AppLogEntry]) -> Vec<LogLine> {
+    entries
+        .iter()
+        .take(LOG_ENTRIES as usize)
+        .map(|e| {
+            let mut head = format!("{} · {}", log_time(e.last_seen_ms), case_name(&e.severity));
+            if e.count > 1 {
+                let since = tr("seit %1").replace("%1", &log_time(e.first_seen_ms));
+                head += &format!(" · {}× {since}", e.count);
             }
             LogLine {
                 head,
@@ -329,10 +399,22 @@ fn language() -> String {
         .unwrap_or_else(|| crate::i18n::running().to_string())
 }
 
+/// Which logs the report asks for.
+pub struct Logs {
+    /// the Abrufprotokoll
+    pub fetches: bool,
+    /// the app log
+    pub app: bool,
+    /// The window asked with a vault open. Locked meanwhile, its names are gone: then no app
+    /// log either, the window asks again with the choice for a locked vault.
+    pub vault_open: bool,
+}
+
 /// BugReportView.prepareDiagnostics: header and sanitized log lines. Log
 /// entries and payee names load together, or the log is left out: without
-/// the names a log line could carry a payee into the issue.
-pub fn prepare(v: Option<&Vault>, include_log: bool, demo: bool) -> Value {
+/// the names a log line could carry a payee into the issue. The app log is held
+/// to the same while a vault is open (ADR 0007).
+pub fn prepare(v: Option<&Vault>, logs: &Logs, demo: bool) -> Value {
     let catalog = girocrab_core::bank_catalog();
     let connections = v
         .and_then(|v| v.list_bank_connections().ok())
@@ -355,31 +437,45 @@ pub fn prepare(v: Option<&Vault>, include_log: bool, demo: bool) -> Value {
         connectors,
     };
     let mut log = Vec::new();
+    let mut app_log = Vec::new();
     let mut log_unavailable = false;
-    if include_log {
-        let loaded = v.ok_or_else(String::new).and_then(|v| {
-            let filter = SyncLogFilter {
-                connection_id: None,
-                only_errors: false,
-                search: None,
-                limit: LOG_ENTRIES,
+    match v {
+        Some(v) if logs.fetches || logs.app => {
+            let load = || {
+                let entries = if logs.fetches {
+                    let filter = SyncLogFilter {
+                        connection_id: None,
+                        only_errors: false,
+                        search: None,
+                        limit: LOG_ENTRIES,
+                    };
+                    v.list_sync_log(filter).map_err(|e| e.to_string())?
+                } else {
+                    Vec::new()
+                };
+                let names = v
+                    .counterparty_names(MAX_COUNTERPARTY_TERMS)
+                    .map_err(|e| e.to_string())?;
+                Ok::<_, String>((entries, known_terms(v, &names, &catalog)?))
             };
-            let entries = v.list_sync_log(filter).map_err(|e| e.to_string())?;
-            let names = v
-                .counterparty_names(MAX_COUNTERPARTY_TERMS)
-                .map_err(|e| e.to_string())?;
-            let terms = known_terms(v, &names, &catalog)?;
-            Ok((entries, terms))
-        });
-        match loaded {
-            Ok((entries, terms)) => {
-                log = sanitized_log(&log_lines(&entries, &by_connection, &catalog), &terms)
+            match load() {
+                Ok((entries, terms)) => {
+                    log = sanitized_log(&log_lines(&entries, &by_connection, &catalog), &terms);
+                    if logs.app {
+                        app_log = sanitized_log(&app_log_lines(&app_log_entries(demo)), &terms);
+                    }
+                }
+                Err(_) => log_unavailable = true,
             }
-            Err(_) => log_unavailable = v.is_some(),
         }
+        // only on request: nothing knows the names to remove
+        None if logs.app && !logs.vault_open => {
+            app_log = sanitized_log(&app_log_lines(&app_log_entries(demo)), &[]);
+        }
+        _ => {}
     }
-    json!({ "info": info, "log": log, "log_unavailable": log_unavailable,
-            "text": render(&info, &log) })
+    json!({ "info": info, "log": log, "app_log": app_log, "log_unavailable": log_unavailable,
+            "text": render(&info, &log, &app_log) })
 }
 
 /// The issue text the Linux app shows: Strg+V instead of ⌘V.
@@ -453,18 +549,28 @@ fn issue_url_for_body(body: &str) -> String {
 }
 
 /// The prefilled `issues/new` URL, with log lines already passed through
-/// [`sanitized_log`]. Drops log lines from the end (the oldest) until the
-/// encoded URL fits [`MAX_URL_LENGTH`].
-pub fn issue_url(info: &Info, sanitized_log: &[String], with_screenshot: bool) -> String {
+/// [`sanitized_log`]. Drops lines from the end (the oldest) of the longer log until
+/// the encoded URL fits [`MAX_URL_LENGTH`].
+pub fn issue_url(
+    info: &Info,
+    sanitized_log: &[String],
+    sanitized_app_log: &[String],
+    with_screenshot: bool,
+) -> String {
     let mut log = sanitized_log.to_vec();
+    let mut app_log = sanitized_app_log.to_vec();
     let (mut body, mut url);
     loop {
-        body = issue_body(&render(info, &log), with_screenshot);
+        body = issue_body(&render(info, &log, &app_log), with_screenshot);
         url = issue_url_for_body(&body);
-        if url.len() <= MAX_URL_LENGTH || log.is_empty() {
+        if url.len() <= MAX_URL_LENGTH || (log.is_empty() && app_log.is_empty()) {
             break;
         }
-        log.pop();
+        if log.len() >= app_log.len() {
+            log.pop();
+        } else {
+            app_log.pop();
+        }
     }
     // Without any log line still too long (not expected): cut the text.
     while url.len() > MAX_URL_LENGTH && !body.is_empty() {
@@ -549,7 +655,7 @@ mod tests {
             "Konto DE89370400440532013000 von Erika Mustermann: Saldo 1.234,56 €, Kontakt erika@example.de",
         )];
         let lines = sanitized_log(&log, &["Erika Mustermann".into()]);
-        let text = render(&info(), &lines);
+        let text = render(&info(), &lines, &[]);
         for leak in ["DE89", "0532013000", "Erika", "1.234,56", "example.de"] {
             assert!(!text.contains(leak), "{leak} in {text}");
         }
@@ -615,6 +721,85 @@ mod tests {
         );
     }
 
+    fn app_entry(message: &str, count: u32) -> AppLogEntry {
+        AppLogEntry {
+            first_seen_ms: 1_795_000_000_000,
+            last_seen_ms: 1_795_200_000_000,
+            count,
+            severity: AppLogSeverity::Error,
+            message: message.into(),
+        }
+    }
+
+    #[test]
+    fn app_log_passes_the_vaults_known_terms() {
+        let entries = [
+            app_entry("Tresor: Erika Mustermann nicht geöffnet", 3),
+            app_entry("einmalig", 1),
+        ];
+        let lines = sanitized_log(&app_log_lines(&entries), &["Erika Mustermann".into()]);
+        assert!(!lines[0].contains("Erika"), "{lines:?}");
+        assert!(lines[0].contains("· error · 3× seit 2026-"), "{lines:?}");
+        assert!(lines[1].ends_with("· error · einmalig"), "{lines:?}");
+        let text = render(&info(), &[], &lines);
+        assert!(text.contains("App-Protokoll (neueste zuerst):"), "{text}");
+        // without entries no empty heading
+        assert!(!text.contains("Abruf-Protokoll"), "{text}");
+        assert!(!render(&info(), &[], &[]).contains("App-Protokoll"));
+    }
+
+    #[test]
+    fn every_log_line_of_a_demo_report_is_marked() {
+        for demo in [true, false] {
+            let info = Info { demo, ..info() };
+            let text = render(&info, &["x · Abruf".into()], &["x · App".into()]);
+            let marked = text.lines().filter(|l| l.starts_with("Demo · ")).count();
+            assert_eq!(marked, if demo { 2 } else { 0 }, "{text}");
+        }
+    }
+
+    #[test]
+    fn long_logs_leave_room_for_the_newest_of_both() {
+        let long = "ä".repeat(200);
+        let fetches: Vec<LogLine> = (0..15)
+            .map(|i| entry(&format!("Abruf{i} {long}")))
+            .collect();
+        let entries: Vec<AppLogEntry> = (0..40)
+            .map(|i| app_entry(&format!("App{i} {long}"), 1))
+            .collect();
+        let app = app_log_lines(&entries);
+        assert_eq!(app.len(), LOG_ENTRIES as usize);
+        let url = issue_url(
+            &info(),
+            &sanitized_log(&fetches, &[]),
+            &sanitized_log(&app, &[]),
+            true,
+        );
+        assert!(url.len() <= MAX_URL_LENGTH);
+        let body = body_of(&url);
+        assert!(body.contains("Abruf0 ") && body.contains("App0 "), "{body}");
+        assert!(!body.contains("Abruf14 ") && !body.contains("App14 "));
+    }
+
+    /// Without a vault only on request, and never when the vault was locked while loading.
+    #[test]
+    fn app_log_without_a_vault_only_on_request() {
+        let prepared = |app, vault_open| {
+            let logs = Logs {
+                fetches: true,
+                app,
+                vault_open,
+            };
+            prepare(None, &logs, true)["app_log"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        assert_eq!(prepared(false, false), 0);
+        assert_eq!(prepared(true, false), 2);
+        assert_eq!(prepared(true, true), 0);
+    }
+
     #[test]
     fn issue_url_fits_and_drops_oldest_log_lines_first() {
         let log: Vec<LogLine> = (0..400)
@@ -624,7 +809,7 @@ mod tests {
                 ))
             })
             .collect();
-        let url = issue_url(&info(), &sanitized_log(&log, &[]), true);
+        let url = issue_url(&info(), &sanitized_log(&log, &[]), &[], true);
         assert!(url.starts_with(
             "https://github.com/GiroCrab/GiroCrab/issues/new?title=%5BBUG%5D%20&body="
         ));
@@ -642,7 +827,7 @@ mod tests {
             head: "2026-11-14 10:00 · FinTS · manual · ok · +12".into(),
             message: "Antwort: ```json {} ``` @maintainer siehe #123".into(),
         }];
-        let url = issue_url(&info(), &sanitized_log(&log, &[]), false);
+        let url = issue_url(&info(), &sanitized_log(&log, &[]), &[], false);
         assert!(!url.contains('+') && url.contains("%2B12"), "{url}");
         let body = body_of(&url);
         assert!(
