@@ -430,7 +430,7 @@ final class OrderStartTests: XCTestCase {
         let due = try await prepareCollection()
         model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
         try await waitUntil("the order") { model.activeTransfer != nil }
-        model.collectionDue = Date(timeIntervalSinceNow: -86_400)
+        model.collectionDue = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: Date()))
         model.cancelSync()
         try await waitUntil("the form") { model.showCollectionSheet }
         XCTAssertEqual(DateText.iso(model.collectionDue), DateText.iso(Date()))
@@ -440,12 +440,51 @@ final class OrderStartTests: XCTestCase {
         // the form stays open past midnight
         model.buildCollection(dueDate: model.collectionDue)
         try await waitUntil("the files built anew") { !model.collectionFiles.isEmpty }
-        model.collectionDue = Date(timeIntervalSinceNow: -86_400)
+        model.collectionDue = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: Date()))
         model.submitCollection(dueDate: model.collectionDue, b2bConfirmed: true, pin: "")
-        try await Task.sleep(for: .milliseconds(200))
+        try await waitUntil("the form without the files") { model.collectionFiles.isEmpty }
         XCTAssertNil(model.activeTransfer)
-        XCTAssertTrue(model.collectionFiles.isEmpty)
+        XCTAssertNotNil(model.mandateError)
         XCTAssertEqual(DateText.iso(model.collectionDue), DateText.iso(Date()))
+    }
+
+    /// Midnight passes between two files: the next one is not sent for a day that is over.
+    func testNoFurtherFileIsSentForADueDateThatHasPassed() async throws {
+        fetcher.release()
+        await model.bankingPolicy.refresh()
+        let due = try await prepareCollection()
+        let files = model.collectionFiles
+        let account = try XCTUnwrap(model.effectiveMandateAccount)
+        let connection = try XCTUnwrap(model.connections.first { $0.id == account.connectionId })
+        model.submitCollection(dueDate: due, b2bConfirmed: true, pin: "")
+        try await waitUntil("the first file") { model.activeTransfer != nil }
+        let yesterday = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: Date()))
+        let run = try XCTUnwrap(model.debitRun)
+        model.collectionDue = yesterday
+        model.debitRun = DebitRun(accountID: run.accountID, items: run.items, due: DateText.iso(yesterday), remaining: run.remaining,
+                                  total: run.total, batchBooking: run.batchBooking, b2bConfirmed: run.b2bConfirmed, pin: run.pin)
+
+        model.finishDebitGroup(connection: connection)
+        XCTAssertNil(model.activeTransfer)
+        XCTAssertTrue(model.showCollectionSheet)
+        XCTAssertNotNil(model.mandateError)
+        XCTAssertTrue(model.collectionFiles.isEmpty)
+        XCTAssertEqual(Set(model.collectionLines.filter(\.included).map(\.mandate.id)), Set(files.dropFirst().flatMap(\.mandateIds)))
+    }
+
+    /// Files whose build started before the form changed (another date, or the bank accepted one of them) come too late.
+    func testALateBuildDoesNotReplaceTheNewerFiles() async throws {
+        _ = try await prepareCollection()
+        let left = Array(model.collectionFiles.dropFirst())
+        let names = left.map(\.fileName)
+        let other = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 9, to: Date()))
+        model.buildCollection(dueDate: other)
+        model.collectionFiles = left  // as after an accepted file
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(model.collectionFiles.map(\.fileName), names)
+
+        model.buildCollection(dueDate: other)
+        try await waitUntil("control: a build arrives within that time") { model.collectionFiles.map(\.fileName) != names }
     }
 
     /// The running collection still takes its files and date from the form's draft: no other one replaces it meanwhile.

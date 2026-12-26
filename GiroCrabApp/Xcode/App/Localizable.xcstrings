@@ -14921,6 +14921,17 @@
         }
       }
     },
+    "Die Fälligkeit ist vorbei. Bitte die Dateien neu erzeugen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The due date has passed. Please create the files again."
+          }
+        }
+      }
+    },
     "Die Gruppe ist leer." : {
       "extractionState" : "manual",
       "localizations" : {

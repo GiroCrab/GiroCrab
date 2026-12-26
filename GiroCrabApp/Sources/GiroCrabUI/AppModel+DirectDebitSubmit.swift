@@ -22,7 +22,6 @@ extension AppModel {
     /// Starts submitting every built file, one after the other (own TAN each).
     func submitCollection(dueDate: Date, b2bConfirmed: Bool, pin: String) {
         guard let acc = effectiveMandateAccount?.id, !collectionFiles.isEmpty else { return }
-        if dropPassedCollectionDue() { return }  // the form was open past midnight
         let items = collectionLines.filter(\.included).compactMap { l -> CollectionItem? in
             l.cents.map { CollectionItem(mandateId: l.mandate.id, amountCents: $0, purpose: l.purpose, lastCollection: l.lastCollection) }
         }
@@ -47,6 +46,9 @@ extension AppModel {
               let connection = connections.first(where: { $0.id == account.connectionId }) else {
             // removed while the previous file was running
             return failDebitRun(message: String(localized: "Der Bankzugang dieses Kontos ist nicht mehr vorhanden."))
+        }
+        if run.due < DateText.iso(Date()) {  // midnight passed in the form or since the previous file
+            return failDebitRun(message: String(localized: "Die Fälligkeit ist vorbei. Bitte die Dateien neu erzeugen."))
         }
         if !isDemo && !debitPinStored && run.pin.isEmpty {
             return failDebitRun(message: String(localized: "Bitte die Banking-PIN eingeben."))

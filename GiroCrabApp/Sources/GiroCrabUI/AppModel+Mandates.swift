@@ -221,18 +221,13 @@ extension AppModel {
         showCollectionSheet = true
     }
 
-    /// Files for a day that has passed are not offered or submitted: the date picker cannot show it, so the form
-    /// would say another date than the one that is submitted. True: they have to be built anew.
-    func dropPassedCollectionDue() -> Bool {
-        guard DateText.iso(collectionDue) < DateText.iso(Date()) else { return false }
-        collectionDue = Date()
-        collectionFiles = []
-        return true
-    }
-
-    /// The form comes back with what is left of its collection.
+    /// The form comes back with what is left of its collection. Files for a day that has passed meanwhile do not:
+    /// the date picker cannot show it, so the form would say another date than the one that is submitted.
     func reopenCollection() {
-        _ = dropPassedCollectionDue()
+        if DateText.iso(collectionDue) < DateText.iso(Date()) {
+            collectionDue = Date()
+            collectionFiles = []
+        }
         showCollectionSheet = true
         mandatesVersion += 1
     }
@@ -244,12 +239,16 @@ extension AppModel {
             l.cents.map { CollectionItem(mandateId: l.mandate.id, amountCents: $0, purpose: l.purpose, lastCollection: l.lastCollection) }
         }
         let due = DateText.iso(dueDate)
+        collectionBuild &+= 1
+        let build = collectionBuild
         Task { @MainActor in
             do {
-                guard let files = try await vaultOffMain({ try $0.buildCollectionFiles(accountId: acc, items: items, collectionDate: due) }) else { return }
+                guard let files = try await vaultOffMain({ try $0.buildCollectionFiles(accountId: acc, items: items, collectionDate: due) }),
+                      build == collectionBuild else { return }
                 collectionFiles = files
                 mandateError = nil
             } catch {
+                guard build == collectionBuild else { return }
                 collectionFiles = []
                 mandateError = describe(error)
             }

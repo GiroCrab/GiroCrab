@@ -854,7 +854,9 @@ public final class AppModel {
     var debitRun: DebitRun?
     var activeTransferIsDebit = false
     /// Replacing the built files ends a submit click that still waits (`cancelOrderStart`): they are what it approved.
-    var collectionFiles: [DebitFile] = [] { didSet { cancelOrderStart() } }
+    var collectionFiles: [DebitFile] = [] { didSet { collectionBuild &+= 1; cancelOrderStart() } }
+    /// Newest state of the files: a build that started before it (other date, a file accepted meanwhile) comes too late.
+    @ObservationIgnored var collectionBuild = 0
     /// Due date of the collection being prepared. Not state of its sheet: that closes for the TAN and comes back after a cancel.
     var collectionDue = Date()
     var mandateExport = CSVFileDocument(data: Data())
