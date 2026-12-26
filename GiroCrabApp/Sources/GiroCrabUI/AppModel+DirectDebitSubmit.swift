@@ -10,7 +10,7 @@ extension AppModel {
     var canSubmitDebits: Bool {
         guard let acc = effectiveMandateAccount else { return false }
         return [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric].contains(acc.connector)
-            && canSendTransfer(from: acc.id) && activeTransfer == nil
+            && canSendTransfer(from: acc.id) && activeTransfer == nil && !orderEnding
     }
 
     /// Whether the bank connection of the creditor account has a stored PIN.
@@ -28,8 +28,8 @@ extension AppModel {
         let run = DebitRun(accountID: acc, items: items, due: DateText.iso(dueDate),
                            remaining: collectionFiles, total: collectionFiles.count,
                            batchBooking: true, b2bConfirmed: b2bConfirmed, pin: pin)
-        mandateError = nil
         startOrder { [self] in
+            mandateError = nil
             if let gate = bankingGate(forAccount: acc) {
                 mandateError = gate.message
                 debitRun = nil
@@ -61,13 +61,7 @@ extension AppModel {
             showCollectionSheet = false
             activeTransferIsDebit = true
             activeTransfer = session
-            Task {
-                do {
-                    self.handleTransfer(try await session.start(), connection: connection)
-                } catch {
-                    self.finishTransfer(error: error)
-                }
-            }
+            sendOrder(session, connection: connection)
         } catch {
             mandateError = describe(error)
             debitRun = nil

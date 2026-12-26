@@ -514,6 +514,8 @@ struct LockView: View {
 
 struct MainSplitView: View {
     @Environment(AppModel.self) private var model
+    @State private var cancelNoticeShown = false
+    @Environment(\.reportRedaction) private var redaction
     @Environment(\.surfaceStyle) private var surfaceStyle
     @AppStorage(EnableBankingKeySync.noticeSuppressedKey) private var enableBankingNoticeSuppressed = false
     @Environment(\.textScale) private var textScale
@@ -1132,11 +1134,11 @@ struct MainSplitView: View {
         .overlay {
             // the transfer sheet closes on sending; until the bank answers (a TAN request, the name check)
             // nothing else would show that the app is working
-            if model.transferBusy && !model.showTransferSheet && !model.showBatchSheet && !model.showStandingSheet
+            if model.transferBusy || model.orderEnding, !model.showTransferSheet && !model.showBatchSheet && !model.showStandingSheet
                 && !model.showCollectionSheet {  // a collection's click that still waits: nothing was sent yet
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
-                    Text("Auftrag wird an die Bank übermittelt …").appFont(.callout)
+                    Text(model.orderEnding ? "Der abgebrochene Auftrag wird noch beendet …" : "Auftrag wird an die Bank übermittelt …").appFont(.callout)
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
@@ -1228,11 +1230,22 @@ struct MainSplitView: View {
         #else
         .modifier(SplitCategoryQuestion())
         #endif
-        .alert("Stornierung nicht bestätigt", isPresented: Binding(get: { model.transferCancelNotice != nil }, set: { if !$0 { model.transferCancelNotice = nil } })) {
-            Button("Status erneut prüfen") { model.recheckTransferCancel() }
+        // iOS drops an alert asked for while another one closes or right after unlocking: asked for a little later.
+        // Only its buttons clear the notice, so one that still goes missing is told by the next approval (`startOrder`).
+        .task(id: model.transferCancelNotice?.id) {
+            cancelNoticeShown = false
+            guard model.transferCancelNotice != nil else { return }
+            // Over a form opened meanwhile, the iPhone would show neither: the notice waits until it is closed.
+            repeat { try? await Task.sleep(for: .milliseconds(600)) } while model.orderFormShown && !Task.isCancelled
+            cancelNoticeShown = !Task.isCancelled
+        }
+        .alert("Stornierung nicht bestätigt", isPresented: $cancelNoticeShown) {
+            if model.transferCancelNotice?.session != nil {
+                Button("Status erneut prüfen") { model.recheckTransferCancel() }
+            }
             Button("Schließen", role: .cancel) { model.transferCancelNotice = nil }
         } message: {
-            Text(model.transferCancelNotice?.message ?? "")
+            Text(model.transferCancelNotice.map { $0.text(reference: $0.reference.map { redaction.masking($0) }) } ?? "")
         }
         // while the sync window is open, its own copy of the alert shows instead
         .modifier(ModelErrorAlert(enabled: model.syncRun == nil))

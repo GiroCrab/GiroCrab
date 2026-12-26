@@ -265,7 +265,7 @@ struct DirectDebitsView: View {
     private var collectButton: some View {
         Button("Einzug vorbereiten …", systemImage: "arrow.down.doc") { model.openCollection() }
             .buttonStyle(.borderedProminent)
-            .disabled(!model.mandates.contains(where: \.active) || model.creditorID.isEmpty)
+            .disabled(!model.mandates.contains(where: \.active) || model.creditorID.isEmpty || model.orderEnding)
             .help(model.creditorID.isEmpty ? "Zuerst die Gläubiger-ID eintragen." : "")
     }
 
