@@ -174,7 +174,8 @@ def main():
     community = ''
     routing_failed = False
     # Disabled by default: a repository admin enables this after a test run.
-    if os.environ.get('BANK_COMMUNITY_ENABLED') == 'true' and issue.get('title', '').startswith('[BUG]'):
+    # Check the live title on reruns, not the immutable opened-event title.
+    if os.environ.get('BANK_COMMUNITY_ENABLED') == 'true':
         try:
             routes, data = bc.load()
             # The opened event may be stale after user edits or a delayed rerun.

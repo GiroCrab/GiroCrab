@@ -204,7 +204,7 @@ INLINE_TOKEN = re.compile(r'`+|<!--')
 BACKTICKS = re.compile(r'`+')
 
 
-def strip_html_comments(line, in_comment):
+def strip_html_comments(line, in_comment, later_close=False):
     """Strip HTML comments, but leave same-line inline code spans literal."""
     visible = []
     pos = 0
@@ -221,6 +221,14 @@ def strip_html_comments(line, in_comment):
             break
         visible.append(line[pos:token.start()])
         if token[0] == '<!--':
+            # An unmatched inline opener is literal Markdown. A root-level
+            # comment block, however, can consume the rest of the document.
+            # If a later close exists, conservatively keep hiding the span.
+            if (''.join(visible).strip() and not later_close
+                    and line.find('-->', token.end()) == -1):
+                visible.append(token[0])
+                pos = token.end()
+                continue
             pos, in_comment = token.end(), True
             continue
         # An escaped opening backtick is literal, not a code delimiter.
@@ -247,7 +255,9 @@ def visible_root_lines(body):
         return
     fence = None
     in_comment, list_indents = False, []
-    for line in body.splitlines():
+    lines = body.splitlines()
+    last_close = max((i for i, line in enumerate(lines) if '-->' in line), default=-1)
+    for i, line in enumerate(lines):
         # CommonMark expands tabs to four-column tab stops, including lists.
         line = line.expandtabs(4)
         # Only top-level fields count. Track list indentation so fenced code
@@ -281,7 +291,7 @@ def visible_root_lines(body):
         if not in_comment and line.lstrip().startswith('>'):
             yield None
             continue
-        line, in_comment = strip_html_comments(line, in_comment)
+        line, in_comment = strip_html_comments(line, in_comment, later_close=i < last_close)
         if list_indents or len(line) - len(line.lstrip(' ')) >= 4:
             continue
         if line.lstrip().startswith('>'):

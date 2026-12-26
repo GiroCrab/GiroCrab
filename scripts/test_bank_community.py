@@ -90,6 +90,15 @@ class BankCommunity(unittest.TestCase):
                        'An example: `<!--` then <!--\n']:
             self.assertIsNone(bc.explicit_route(prefix + heading + '\n-->', self.routes))
 
+    def test_unmatched_inline_comment_does_not_hide_root_field(self):
+        heading = '### Bank / Konnektor\nfints:12030000'
+        for prefix in ['Text <!--\n', 'Text <!--\n\n', 'Text <!--\nhidden?\n\n',
+                       'Text <!-- multi\nline comment -->\n\n']:
+            self.assertEqual(bc.explicit_route(prefix + heading, self.routes)['id'], 'fints:12030000')
+        # A document-level opener and a possibly hidden field stay fail-closed.
+        for body in ['<!--\n' + heading, 'Text <!--\n' + heading + '\n-->']:
+            self.assertIsNone(bc.explicit_route(body, self.routes))
+
     def test_directory_route_lookup(self):
         self.assertEqual(bc.explicit_route('### Bank / Konnektor\nfints:12030000', self.routes)['id'], 'fints:12030000')
         self.assertEqual(bc.explicit_route('### Bank / Konnektor\nDKB (Deutsche Kreditbank) | fints', self.routes)['id'], 'fints:12030000')
@@ -292,6 +301,25 @@ class BankCommunity(unittest.TestCase):
                     self.assertEqual(gh.call_args.args[:4], ('issue', 'comment', '5', '--body'))
                     self.assertIn('Interaktive Mitbau-Anleitung', gh.call_args.args[4])
                     self.assertNotIn(ic.INVITE, gh.call_args.args[4])
+
+    def test_live_bug_title_controls_routing_on_rerun(self):
+        opened = {'number': 5, 'state': 'open', 'title': 'Example without prefix',
+                  'body': '### Bank / Konnektor\nfints:12030000',
+                  'user': {'login': 'example-user', 'type': 'User'}, 'author_association': 'NONE'}
+        welcome = {'user': {'login': ic.BOT}, 'body': ic.MARKER}
+        with tempfile.TemporaryDirectory() as directory:
+            event = Path(directory) / 'event.json'
+            event.write_text(json.dumps({'issue': opened}))
+            env = {'GITHUB_EVENT_PATH': str(event), 'GH_REPO': 'owner/repo', 'BANK_COMMUNITY_ENABLED': 'true'}
+            with mock.patch.dict(ic.os.environ, env), mock.patch.object(ic.bc, 'load', return_value=(self.routes, self.data())):
+                for current, expected in [({**opened, 'title': '[BUG] Example'}, True), (opened, False)]:
+                    with mock.patch.object(ic, 'api', return_value=current), mock.patch.object(ic, 'pages', side_effect=[[welcome], []]), mock.patch.object(ic, 'gh', return_value='') as gh, mock.patch.object(ic, 'outreach_history') as history:
+                        ic.main()
+                        if expected:
+                            gh.assert_called_once_with('issue', 'edit', '5', '--add-label', 'bank-related')
+                        else:
+                            gh.assert_not_called()
+                        history.assert_not_called()
 
     def test_author_queue_preserves_pending_runs(self):
         workflow = (bc.ROOT / '.github/workflows/issue-ai-invite.yml').read_text()
