@@ -38,7 +38,7 @@ Voreinstellung ist Schiefer · Akzent; Auswahl und Migration alter Installatione
 | Element | Inhalt |
 | --- | --- |
 | Band | Hellblau wie die Filterzeile (`Theme.accent` mit 10 % Deckkraft), oben und unten eine Trennlinie |
-| Links | „Heute, …“ / „Gestern, …“ / Wochentag und Datum, halbfett in `Theme.secondary` |
+| Links | „Heute, …“ / „Gestern, …“ / Wochentag und Datum, halbfett in `Theme.secondary`. Auf dem iPhone mit Saldenanzeige das kurze Datum ohne Wochentag (VoiceOver liest das lange); bei Bedienungshilfen-Schriftgrößen steht der Tagessaldo dann darunter. Das iPhone hat in „Standard“ außerdem weniger Abstand in Zeile und Tageskopf sowie zwischen den Tagen |
 | Rechts | „Saldo …“: Kontostand am Ende des Tages (nur mit Ansicht › Saldo anzeigen und einer Kontoauswahl, #577) |
 | Markierter Tag | Der Tag, auf den der Marker im Saldo-Diagramm zeigt: Punkt und Akzentfarbe statt Grau (#593) |
 

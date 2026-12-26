@@ -12,7 +12,7 @@ struct BookingStreamView: View {
     #if os(macOS)
     static let dayGap: CGFloat = 0
     #else
-    static let dayGap: CGFloat = 14
+    static var dayGap: CGFloat { ViewLayout.isPhone ? 8 : 14 }
     #endif
     @Environment(\.bookingDensity) private var density
     @Environment(\.textScale) private var textScale
@@ -546,6 +546,7 @@ struct DayCardSegment: ViewModifier {
 /// Date groups bookings without repeating a daily total.
 struct DayHeader: View {
     @Environment(\.bookingDensity) private var density
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(AppModel.self) private var model
     let day: DayGroup
     /// End-of-day balance (#577); nil = none shown.
@@ -554,30 +555,38 @@ struct DayHeader: View {
     var body: some View {
         // this day is the one the balance chart's marker points to (#593)
         let marked = model.streamHighlightDay == day.date
+        // #3062: at accessibility sizes the iPhone's balance would squeeze the date to a column of letters
+        let stacked = ViewLayout.isPhone && typeSize.isAccessibilitySize && balance != nil
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 8))
         VStack(spacing: 0) {
             #if os(macOS)
             Divider()
             #endif
-            HStack(spacing: 8) {
-                if marked {
-                    Circle().fill(Theme.accent).frame(width: 7, height: 7)
+            layout {
+                HStack(spacing: 8) {
+                    if marked {
+                        Circle().fill(Theme.accent).frame(width: 7, height: 7)
+                    }
+                    // #3062: next to the balance the iPhone has no room for the long date; VoiceOver keeps it
+                    Text(DateText.dayHeader(day.date, short: ViewLayout.isPhone && balance != nil))
+                        .appFont(.subheadline, weight: .semibold)
+                        .foregroundStyle(marked ? Theme.accent : Theme.secondary)
+                        .accessibilityLabel(Text(verbatim: DateText.dayHeader(day.date)))
                 }
-                Text(DateText.dayHeader(day.date))
-                    .appFont(.subheadline, weight: .semibold)
-                    .foregroundStyle(marked ? Theme.accent : Theme.secondary)
-                Spacer()
+                if !stacked { Spacer() }
                 // end-of-day balance (#577): exact, whatever the order within the day
                 if let balance {
                     Text("Tagessaldo \(balance.text)")
                         .sensitive(.amounts)
                         .appFont(.caption, monospacedDigit: true)
                         .foregroundStyle(Theme.secondary)
-                        .lineLimit(1).fixedSize()
+                        .lineLimit(stacked ? nil : 1).fixedSize(horizontal: !stacked, vertical: true)
                         .help("Kontostand am Ende des Tages")
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, ViewLayout.streamRowInset)
-            .padding(.vertical, density == .compact ? 3 : 6)
+            .padding(.vertical, ViewLayout.dayHeaderPadding(density, phone: ViewLayout.isPhone))
             // the light blue of the filter row above the list (`BalanceHeaderView.filterRow`); the day the
             // balance chart points to stands out by its dot and accent text (a stronger fill loses contrast)
             .background(Theme.accent.opacity(0.1))
@@ -1680,7 +1689,7 @@ struct BookingRow: View {
         .frame(minHeight: 40, alignment: .top)
         #endif
         .padding(.horizontal, ViewLayout.streamRowInset)
-        .padding(.vertical, effectiveDensity.verticalPadding * textScale)
+        .padding(.vertical, effectiveDensity.verticalPadding(phone: ViewLayout.isPhone) * textScale)
         .background { rowBackground }
         #if os(macOS)
         .background {

@@ -19,10 +19,11 @@ enum BookingDensity: String, CaseIterable, Identifiable {
     /// Compact streams show their dates in the rows instead.
     var showsDatedDayHeaders: Bool { self != .compact }
 
-    var verticalPadding: CGFloat {
+    /// „Standard“ is tighter on the iPhone (#3062); the padded rows stay above the 44 pt touch target.
+    func verticalPadding(phone: Bool) -> CGFloat {
         switch self {
         case .compact: 3
-        case .standard: 4
+        case .standard: phone ? 2 : 4
         case .spacious: 7
         }
     }
