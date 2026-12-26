@@ -377,14 +377,15 @@ final class BookingListScrollTests: XCTestCase {
         try await show(.allAccounts)
         let sidebar = try XCTUnwrap(sidebarList())
         for _ in 0..<12 { model.moveSelection(1) }
-        try await wait(for: "scroll by the key") { (self.findList()?.contentView.bounds.minY ?? 0) > 0 }
+        try await wait(for: "scroll by the key") { (self.findList()?.contentView.bounds.minY ?? 0) > 500 }
         try await Task.sleep(for: .milliseconds(80)) // the first aim has landed, the next follows 150 ms after the key
         let revealed = try offset()
         // what AppKit posts while the user scrolls the sidebar
         NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: sidebar)
         try list().contentView.scroll(to: .zero) // as if the first aim had stopped short
         try await Task.sleep(for: .milliseconds(700))
-        XCTAssertEqual(try offset(), revealed, accuracy: 120) // about two rows
+        // back down; the first aim may have been read before it came to rest, the last one goes on from there
+        XCTAssertGreaterThan(try offset(), revealed - 120) // about two rows
     }
 
     private func sidebarList() -> NSScrollView? {
