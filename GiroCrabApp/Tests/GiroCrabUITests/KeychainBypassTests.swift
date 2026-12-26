@@ -46,6 +46,9 @@ final class KeychainBypassTests: XCTestCase {
         XCTAssertFalse(VaultKeyManager.biometricsPromptInBypass)
     }
 
+    // Release builds ignore the bypass: `sync` would reach the real iCloud folder
+    // and remove the old `tresor.key` there.
+    #if DEBUG
     func testBypassNeverSyncsToICloud() async throws {
         setenv("GIROCRAB_NO_KEYCHAIN", "1", 1)
         let path = NSTemporaryDirectory() + "bypass-\(UUID().uuidString).girocrab"
@@ -57,6 +60,7 @@ final class KeychainBypassTests: XCTestCase {
         XCTAssertEqual(cloud.lastSync, before)
         XCTAssertNil(cloud.lastError)
     }
+    #endif
 
     func testBypassSetRequireBiometricsOnlyChangesPreference() async throws {
         setenv("GIROCRAB_NO_KEYCHAIN", "1", 1)
