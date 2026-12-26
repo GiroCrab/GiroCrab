@@ -26,9 +26,10 @@ final class BookingListScrollTests: XCTestCase {
     }
 
     private func openStream(arguments: [String] = [], density: BookingDensity = .spacious,
-                            textSize: AppTextSize = .standard) async throws {
+                            textSize: AppTextSize = .standard, layoutHeight: CGFloat? = nil) async throws {
         model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"] + arguments, environment: [:]))
         window.contentView = NSHostingView(rootView: MainSplitView()
+            .frame(height: layoutHeight)
             .appTextSize(textSize)
             .environment(model)
             .modifier(ChartHeightFromWindow()) // as in RootView: a low window keeps the filters on one line
@@ -137,32 +138,23 @@ final class BookingListScrollTests: XCTestCase {
 
     func testCompactSelectionReturnsToExpandedBookingAfterResize() async throws {
         window.setContentSize(NSSize(width: 1240, height: 850))
-        try await openStream(arguments: ["--view", "neu", "--pick", "REWE"], density: .compact, textSize: .larger)
+        // The CI screen is 674 pt high, which leaves the list room for hardly one booking at this
+        // text size: lay the view out as tall as on a common Mac, whatever the window gets.
+        try await openStream(arguments: ["--view", "neu", "--pick", "REWE"], density: .compact, textSize: .larger,
+                             layoutHeight: 800)
         let picked = try XCTUnwrap(model.selectedBookingID)
         model.moveSelection(0)
         try await wait(for: "expanded booking") { self.visibleIDs.contains(picked) }
         try await scrollSettles()
-        print("PROBE 1-expanded list", (try? list().contentView.bounds.size) ?? .zero, "offset", (try? offset()) ?? -1,
-              "picked", visibleIDs.contains(picked), "visible", visibleIDs.count, "window", window.frame.size)
         model.moveSelection(1)
         try await scrollSettles()
         let next = try XCTUnwrap(model.selectedBookingID)
         XCTAssertNotEqual(next, picked)
         XCTAssertTrue(visibleIDs.contains(next))
-        print("PROBE 2-next list", (try? list().contentView.bounds.size) ?? .zero, "offset", (try? offset()) ?? -1,
-              "picked", visibleIDs.contains(picked), "visible", visibleIDs.count, "window", window.frame.size)
         window.setContentSize(NSSize(width: 1440, height: 850))
         try await scrollSettles()
-        print("PROBE 3-resized list", (try? list().contentView.bounds.size) ?? .zero, "offset", (try? offset()) ?? -1,
-              "picked", visibleIDs.contains(picked), "visible", visibleIDs.count, "window", window.frame.size)
         model.moveSelection(-1)
         try await scrollSettles()
-        print("PROBE 4-back list", (try? list().contentView.bounds.size) ?? .zero, "offset", (try? offset()) ?? -1,
-              "picked", visibleIDs.contains(picked), "visible", visibleIDs.count, "window", window.frame.size)
-        if !visibleIDs.contains(picked) {
-            try await Task.sleep(for: .seconds(3))
-            print("PROBE 5-later picked", visibleIDs.contains(picked), "offset", (try? offset()) ?? -1, "selected", model.selectedBookingID == picked)
-        }
         XCTAssertEqual(model.selectedBookingID, picked)
         XCTAssertTrue(visibleIDs.contains(picked))
     }
