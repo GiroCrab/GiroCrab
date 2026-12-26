@@ -35,6 +35,8 @@ Unter dem Band folgen gegebenenfalls Sicht-Umschalter, zuletzt abgerufene Daten 
 
 In Vermögen stehen die Inhaber und die Häkchen für Verbindlichkeiten und Direktbesitz in der Filterzeile. Die Zusammensetzung steht über den Filtern. Hinweise zum Stichtag und zu ausgeblendeten Immobilien folgen darunter.
 
+Umfasst die Auswahl mindestens zwei Darlehen (Kontogruppe, Kontoart, Bank oder Mehrfachauswahl), steht unter dem Diagramm die „Gesamttilgung“: Anteil, Restschuld und ursprünglicher Betrag, je Währung getrennt. Darlehen ohne ursprünglichen Kreditbetrag werden nicht eingerechnet und gezählt genannt.
+
 ## Diagrammhöhe
 
 Die Standardhöhe für Verlaufs- und Kopfdiagramme beträgt bis zu 140 pt auf dem Mac, 130 pt bei regulärer Breite auf dem iPad und 92 pt bei kompakter Breite (`ChartArea`). Bei geringer Fensterhöhe verkleinert sich das Diagramm. Reicht die Höhe auch für das kleinste Diagramm (44 pt) nicht mehr, bleibt das Diagramm auf dem Mac weg, damit Band, Diagramm und Filter nie mehr als die halbe Fensterhöhe belegen (`ChartArea.fits`). In Vermögen teilen sich Band, Diagramm und Filter die obere Hälfte der verfügbaren Höhe. Die Sicht-Umschalter haben ihr eigenes Höhenbudget. Umfangreiche Legenden bleiben im begrenzten Diagrammbereich scrollbar.

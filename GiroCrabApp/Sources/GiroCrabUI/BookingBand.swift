@@ -133,6 +133,14 @@ extension StreamHeaderCard {
         if let account, account.kind == .loan {
             LoanProgressCard(account: account, compact: true)
                 .padding(.horizontal, ViewLayout.sectionInset)
+        } else if account == nil {
+            let loans = model.accountIDs(for: model.shownSelection ?? .allAccounts)
+                .compactMap { model.account(for: $0) }
+                .filter { $0.kind == .loan }
+            if loans.count > 1 {
+                LoanTotalCard(totals: LoanTotal.totals(of: loans, isOffline: model.isOffline))
+                    .padding(.horizontal, ViewLayout.sectionInset)
+            }
         }
     }
 
