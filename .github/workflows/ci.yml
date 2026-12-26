@@ -89,12 +89,16 @@ jobs:
             [ -n "$c" ]
           }
           # ci_part <commit> <job>: ci.yml without the other jobs. What all jobs share stays in:
-          # everything above `jobs:` and the job `changes`, which decides what runs.
+          # every top-level key but `jobs:` and the job `changes`, which decides what runs.
+          # A comment between two jobs describes the next one and is left out.
           ci_part() {
-            git show "$1:.github/workflows/ci.yml" | awk -v job="$2" '
-              /^jobs:/ { jobs = 1 }
+            local text
+            text=$(git show "$1:.github/workflows/ci.yml") || return 1
+            awk -v job="$2" '
+              /^[^ #]/ { jobs = /^jobs:/; skip = 0 }
+              jobs && /^  #/ { next }
               jobs && /^  [A-Za-z0-9_-]+:/ { name = $1; sub(/:.*/, "", name); skip = name != job && name != "changes" }
-              !skip'
+              !skip' <<<"$text"
           }
           # ci_touched <job>: ci.yml changed in a part that concerns this job. Also true if that
           # cannot be told.
