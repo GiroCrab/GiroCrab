@@ -905,6 +905,7 @@ pub(crate) mod testing {
             note: String::new(),
             bank_label: None,
             last_fetch_unix: None,
+            balance_unknown: false,
         }
     }
 }
