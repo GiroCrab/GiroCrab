@@ -299,7 +299,7 @@ class DepotUiTest {
 
         compose.waitForIdle()
         // Scroll to the lazy holding row before asserting that no identifier leaks there.
-        compose.onNodeWithTag("depot-positions").performScrollToNode(hasText("•••••"))
+        compose.onNodeWithTag("depot-positions").performScrollToNode(hasText("Wertverlauf anzeigen"))
         assertTrue(compose.onAllNodesWithText("•••••").fetchSemanticsNodes().isNotEmpty())
         compose.onAllNodesWithText("Muster ETF", substring = true).assertCountEquals(0)
         compose.onAllNodesWithText("DE0000000004", substring = true).assertCountEquals(0)
@@ -332,6 +332,7 @@ class DepotUiTest {
         )
         render(state)
         compose.waitForIdle()
+        compose.onNodeWithTag("depot-positions").performScrollToNode(hasText("Wertverlauf anzeigen"))
         compose.onAllNodesWithText("DE0000000004", substring = true).assertCountEquals(1)
         compose.onAllNodesWithText("MUSTER", substring = true).assertCountEquals(1)
         compose.onNodeWithText("Verlauf").performClick()
