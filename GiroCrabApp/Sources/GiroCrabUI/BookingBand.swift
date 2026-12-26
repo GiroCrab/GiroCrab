@@ -17,7 +17,8 @@ extension StreamHeaderCard {
                     .foregroundStyle(account?.kind == .loan ? BandText.loan : BandText.text)
                     .help(amountHelp)
                     .contextMenu {
-                        if model.exportAllowed, redaction.allowsWholeBookingCopy {
+                        if model.exportAllowed, redaction.allowsWholeBookingCopy,
+                           !(account?.balanceUnknown == true && figure.value == "—") {
                             Button("\(figure.caption) kopieren", systemImage: "doc.on.doc") {
                                 if model.exportAllowed, redaction.allowsWholeBookingCopy { copyToPasteboard(figure.value) }
                             }

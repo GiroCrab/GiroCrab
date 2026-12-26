@@ -86,7 +86,7 @@ enum MenuBarSummary {
     }
 
     static func balanceText(_ account: Account) -> String {
-        Money.format(account.balanceCents, currency: currencyCode(account))
+        account.balanceUnknown ? "—" : Money.format(account.balanceCents, currency: currencyCode(account))
     }
 
     /// The focus after `step` places in the ring „Gesamtsumme, Konto 1, Konto 2 …“

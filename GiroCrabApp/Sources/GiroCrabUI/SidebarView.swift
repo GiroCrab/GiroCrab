@@ -1456,7 +1456,8 @@ struct AccountRow: View {
     var syncing: Bool = false
 
     private var repaid: Double? {
-        guard account.kind == .loan, let p = account.initialBalanceCents, p > 0 else { return nil }
+        guard !account.balanceUnknown, account.kind == .loan,
+              let p = account.initialBalanceCents, p > 0 else { return nil }
         return max(0, min(1, 1 - -Double(account.balanceCents) / Double(p)))
     }
 
