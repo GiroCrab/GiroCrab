@@ -4,7 +4,7 @@ Die Symbolleiste des macOS-Hauptfensters lässt sich unter Ansicht › **Symboll
 
 ## Aufbau
 
-- Navigation, Diagramm, Ansichtsfilter, Buchungsart-Filter, Aktionssymbole und Suche haben jeweils eine Zeile. Mit dem Häkchen lässt sich ein Eintrag ein- oder ausblenden. Ziehen oder die Pfeile verschieben ihn. Ausgeblendete Einträge behalten ihre Position.
+- Navigation, Diagramm, Ansichtsfilter (Buchungen), Umschalter in Depot, Vermögen und Belegen, Buchungsart-Filter, Aktionssymbole und Suche haben jeweils eine Zeile. Mit dem Häkchen lässt sich ein Eintrag ein- oder ausblenden. Ziehen oder die Pfeile verschieben ihn. Ausgeblendete Einträge behalten ihre Position.
 - **Zwischenraum hinzufügen** fügt einen festen oder flexiblen Zwischenraum ein. Jeder Zwischenraum lässt sich einzeln verschieben und entfernen.
 - **Standard wiederherstellen** setzt Reihenfolge und Sichtbarkeit zurück. Ansicht › **Symbolleiste ausblenden/einblenden** (⌥⌘T) steuert die Sichtbarkeit der gesamten Leiste unabhängig davon.
 

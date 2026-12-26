@@ -6865,13 +6865,19 @@
         }
       }
     },
-    "Ansichtsfilter" : {
+    "Ansichtsfilter (Buchungen)" : {
       "extractionState" : "manual",
       "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ansichtsfilter (Buchungen)"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "View filter"
+            "value" : "View Filter (Transactions)"
           }
         }
       }
@@ -41500,6 +41506,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Transaction overview detected – the transactions can be fetched."
+          }
+        }
+      }
+    },
+    "Umschalter in Depot, Vermögen, Belege" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Umschalter in Depot, Vermögen, Belege"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switcher in Depot, Wealth, Documents"
           }
         }
       }

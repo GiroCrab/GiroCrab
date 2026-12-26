@@ -2895,9 +2895,16 @@ private struct MacMainToolbar: View {
         let showsBookings = model.mainColumn == .bookings && model.presentation == .bookings
         // the header has the same control: not twice
         let directionInHeader = BookingHeaderLayoutStore.shared.layout.isShown(.direction)
-        return layout.entries.filter {
-            $0.shown && (showsBookings || ($0.item != .direction && $0.item != .search))
-                && !($0.item == .direction && directionInHeader)
+        return layout.entries.filter { entry in
+            guard entry.shown else { return false }
+            switch entry.item {
+            // also over „Geplant“, „Lastschriften“ and „Abos“; Sachwerte have no booking scopes
+            case .scope: return !model.hasViewTabs && model.presentation == .bookings
+            case .search: return showsBookings
+            case .direction: return showsBookings && !directionInHeader
+            case .viewTabs: return model.hasViewTabs
+            default: return true
+            }
         }
     }
 
@@ -2961,7 +2968,7 @@ private struct ToolbarRowLayout: Layout {
         let widths = sizes.map { $0.width + gap }
         let flexible = entries.indices.filter { entries[$0].space == .flexible }
         let filters = flexible.count == 2 ? entries[(flexible[0] + 1)..<flexible[1]] : []
-        let centered = !filters.isEmpty && filters.allSatisfy { $0.item == .scope || $0.item == .direction }
+        let centered = !filters.isEmpty && filters.allSatisfy { [.scope, .viewTabs, .direction].contains($0.item) }
         let extra = max(0, bounds.width - widths.reduce(0, +) + gap)
         let spaces = Dictionary(uniqueKeysWithValues: zip(flexible,
             ToolbarSpacing.widths(extra: extra, flexible: flexible, widths: widths, centeredFilters: centered)))
@@ -2974,23 +2981,27 @@ private struct ToolbarRowLayout: Layout {
     }
 }
 
-/// The scope toolbar item: the filter of the view in the booking column.
-private struct ScopeToolbarControl: View {
+private extension AppModel {
+    /// The view in the booking column has a switch of its own instead of the booking scopes.
+    var hasViewTabs: Bool {
+        switch (mainColumn, presentation) {
+        case (.wealth, _), (.documents, _), (.bookings, .securities): true
+        default: false
+        }
+    }
+}
+
+/// The switch of the view in the booking column: depot tabs, „Vermögen“ or „Belege“.
+private struct ViewTabsToolbarControl: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        // One toolbar item, with the filter for the current view.
         if model.mainColumn == .wealth {
             WealthScopePicker()
         } else if model.mainColumn == .documents {
             DocumentsScopePicker()
         } else {
-            switch model.presentation {
-            case .securities: DepotTabPicker()
-            // Sachwerte have neither booking scopes nor depot tabs
-            case .tangible: Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
-            case .bookings: BookingScopePicker().disabled(model.sidebarRowSelection(for: .newBookings).isSelected)
-            }
+            DepotTabPicker()
         }
     }
 }
@@ -3020,7 +3031,8 @@ private struct MainToolbarItem: View {
 
     var body: some View {
         switch item {
-        case .scope: ScopeToolbarControl()
+        case .scope: BookingScopePicker().disabled(model.sidebarRowSelection(for: .newBookings).isSelected)
+        case .viewTabs: ViewTabsToolbarControl()
         case .direction: DirectionPicker()
         case .search:
             @Bindable var model = model
@@ -3049,7 +3061,7 @@ private struct MainToolbarItem: View {
             }
         case .header:
             DiagramToolbarToggle().toggleStyle(.button)
-        case .search, .scope, .direction:
+        case .search, .scope, .viewTabs, .direction:
             EmptyView()
         case .transfer: TransferToolbarButton()
         case .newBooking: NewBookingToolbarButton()
