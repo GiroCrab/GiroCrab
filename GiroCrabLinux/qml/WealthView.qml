@@ -268,10 +268,12 @@ Rectangle {
             archivedTransactions = map
         })
     }
-    /// Today's transactions followed by those of the depots archived since.
+    /// Today's transactions followed by those of the depots archived since. Today's can still hold rows
+    /// of a depot archived a moment ago: they are left out, so nothing counts twice.
     readonly property var shownTransactions: withArchived(securityTransactions, archivedSnapshotDepotIds, archivedTransactions)
     function withArchived(transactions, archivedIds, byDepot) {
-        return archivedIds.length ? transactions.concat(...archivedIds.map(id => byDepot[id] || [])) : transactions
+        if (!archivedIds.length) return transactions
+        return transactions.filter(t => archivedIds.indexOf(t.account_id) < 0).concat(...archivedIds.map(id => byDepot[id] || []))
     }
     /// Whether the transactions of every archived depot among `ids` are known.
     function transactionsKnown(ids, archivedIds, byDepot) {
@@ -954,6 +956,7 @@ Rectangle {
                 Layout.fillWidth: true
                 depots: wv.distributionDepots.map(a => ({ id: a.id, name: a.name, currency: a.currency || "EUR" }))
                 transactions: wv.distributionTransactions
+                unreadIds: wv.archivedSnapshotDepotIds.filter(id => !wv.archivedTransactions[id])
                 assets: wv.distributionAssets
                 until: wv.distributionsUntil
                 wide: wv.wide

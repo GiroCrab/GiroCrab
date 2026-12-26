@@ -76,6 +76,8 @@ test("transactions not read yet are unknown, and one owner's never show under an
     assert.deepEqual(ids(all), [1, 2]);
     assert.deepEqual(ids(ctx.transactionsOf([7], all)), [1]);
     assert.deepEqual(ids(ctx.withArchived(today, [], byDepot)), [1]);
+    // archived a moment ago, today's rows not reloaded yet: counted once
+    assert.deepEqual(ids(ctx.withArchived(today.concat(byDepot[4]), [4], byDepot)), [1, 2]);
 });
 
 test("a changed history switch reloads a pinned snapshot", () => {

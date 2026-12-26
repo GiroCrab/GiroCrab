@@ -355,6 +355,7 @@
   "Summen gefiltert – %1": "Totals filtered – %1",
   "Steuererstattung": "Tax refund",
   "Buchungen werden geladen …": "Loading transactions…",
+  "Zahlungen in den Listen unvollständig, Umsätze nicht geladen:": "Payments in the lists are incomplete, transactions not loaded:",
   "noch ca. %1 von %2 Trades": "about %1 of %2 trades left",
   "Verlängerung": "Renewal",
   "Die Position konnte nicht gelesen werden.": "The position could not be read.",

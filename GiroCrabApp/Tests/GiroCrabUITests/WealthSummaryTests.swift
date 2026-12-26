@@ -1059,6 +1059,8 @@ final class WealthSummaryTests: XCTestCase {
         let feed = loaded.feed([dividend(1, depot: 7)], archived: [4])
         XCTAssertEqual(WealthIncome.make(feed, accountIds: [4], since: "2024-06-01", to: "2025-06-01").dividendsCents, 1_000)
         XCTAssertEqual(loaded.feed([dividend(1, depot: 7)], archived: []).map(\.id), [1], "today without them")
+        // archived a moment ago, today's rows not reloaded yet: counted once
+        XCTAssertEqual(loaded.feed([dividend(1, depot: 7), dividend(2, depot: 4)], archived: [4]).map(\.id), [1, 2])
         // an owner who only has archived accounts can be chosen on that day, not today
         var owned = live
         for i in owned.indices { owned[i].owner = owned[i].id == 5 ? "Bob" : "Alice" }

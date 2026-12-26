@@ -348,9 +348,12 @@ struct ArchivedDepotTransactions {
     /// Only depots whose transactions were read.
     var byDepot: [Int64: [SecurityTransaction]] = [:]
 
-    /// Today's transactions followed by those of the `archived` depots.
+    /// Today's transactions followed by those of the `archived` depots. `live` can still hold rows of
+    /// a depot archived a moment ago: they are left out, so nothing counts twice.
     func feed(_ live: [SecurityTransaction], archived: [Int64]) -> [SecurityTransaction] {
-        live + archived.flatMap { byDepot[$0] ?? [] }
+        guard !archived.isEmpty else { return live }
+        let ids = Set(archived)
+        return live.filter { !ids.contains($0.accountId) } + archived.flatMap { byDepot[$0] ?? [] }
     }
     /// Whether the transactions of every `archived` depot among `shown` are known.
     func covers(_ shown: Set<Int64>, archived: [Int64]) -> Bool {
