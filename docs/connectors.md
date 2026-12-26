@@ -2,6 +2,9 @@
 
 GiroCrab talks to banks, brokers and card providers through **five distinct access types**. The two **generic standards** (FinTS 3.0 and PSD2) cover thousands of institutions without needing a dedicated connector per bank; for providers without a usable standard, GiroCrab ships **dedicated connectors**.
 
+
+[Bankpatenschaften / Bank Community](bank-community.md) · [Community Coverage](bank-coverage.md). Betreuung und technische Verifikation sind getrennt.
+
 ## Access types & trade-offs
 
 | Access type | Official? | How it works | Typical features | Strengths | Shortcomings |
