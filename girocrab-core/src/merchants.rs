@@ -2017,6 +2017,24 @@ fn without_mail_local_parts(s: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(words.join(" "))
 }
 
+/// The date a card terminal prints after the card: "2029-12" (expiry) or "2026-11-02".
+/// Only a real date counts, "4711-0815" is a reference.
+fn is_card_date(word: &str) -> bool {
+    match word.len() {
+        7 => crate::dates::parse_iso(&format!("{word}-01")).is_some(),
+        10 => crate::dates::parse_iso(word).is_some(),
+        _ => false,
+    }
+}
+
+/// The time stamp of a card terminal: "2026-11-07T18:22", with or without seconds.
+fn is_terminal_time(word: &str) -> bool {
+    word.get(10..)
+        .and_then(|rest| rest.strip_prefix('T'))
+        .is_some_and(|time| time.starts_with(|c: char| c.is_ascii_digit()))
+        && crate::dates::parse_iso(word).is_some()
+}
+
 /// Human purpose without SEPA keys and terminal noise.
 pub fn clean_purpose(raw: &str) -> String {
     let mut s = raw.replace('\n', " ");
@@ -2042,15 +2060,13 @@ pub fn clean_purpose(raw: &str) -> String {
         }
     }
     // Card terminal strings: "Debitk.1 2029-12", "2026-11-07T18:22", "PP.1234.PP"
+    let mut after_card = false;
     let words: Vec<&str> = s
         .split_whitespace()
         .filter(|w| {
-            !(w.starts_with("Debitk")
-                || w.starts_with("PP.")
-                // a date: four digits, then '-' (not a reference like "54544a4-…")
-                || (w.len() >= 7
-                    && w.chars().take(4).all(|c| c.is_ascii_digit())
-                    && w.as_bytes()[4] == b'-'))
+            let card = w.starts_with("Debitk");
+            let card_date = std::mem::replace(&mut after_card, card) && is_card_date(w);
+            !(card || card_date || w.starts_with("PP.") || is_terminal_time(w))
         })
         .collect();
     words.join(" ").trim().trim_matches('.').trim().to_string()
@@ -2725,11 +2741,46 @@ mod tests {
         assert_eq!(
             clean_purpose("Debitk.1 2029-12 Lidl sagt Danke KASSEL"),
             "Lidl sagt Danke KASSEL"
-        ); // references that start with digits stay
+        );
+        // references that start with digits stay
         assert_eq!(
             clean_purpose("9AB12345CD678901E / 54544a4-4545bc45-4545 / shop@example.com"),
             "9AB12345CD678901E / 54544a4-4545bc45-4545 / shop@example.com"
         );
+    }
+
+    #[test]
+    fn numbers_and_dates_of_the_payer_stay_in_the_purpose() {
+        // #3787: every word starting with four digits and '-' was taken for a date
+        for text in [
+            "1234-5678-9 F",
+            "Rechnung 4711-0815 Danke",
+            "Miete 2026-12",
+            "Abrechnung 2026-11-07",
+            "Auftrag 2026-11-07-A",
+            // a number in a card payment is no expiry date either
+            "Lidl 4711-0815 KASSEL",
+        ] {
+            assert_eq!(clean_purpose(text), text);
+            assert_eq!(clean_purpose(&format!("EREF+Z1 SVWZ+{text}")), text);
+        }
+        assert_eq!(clean_purpose("Debitk.1 4711-0815 Danke"), "4711-0815 Danke");
+        assert_eq!(
+            clean_purpose("2026-11-07T18:22 Debitk.1 2029-12 Rechnung 2026-10"),
+            "Rechnung 2026-10"
+        );
+    }
+
+    #[test]
+    fn card_terminal_dates_are_not_part_of_the_purpose() {
+        for text in [
+            "2026-11-07T18:22 Debitk.1 2029-12 Lidl sagt Danke",
+            "2026-11-07T18:22:33 Debitk.1 2029-12 Lidl sagt Danke",
+            "Lidl sagt Danke 2026-11-07T18:22",
+            "Lidl sagt Danke\nDebitk.1 2026-11-02 PP.1234.PP",
+        ] {
+            assert_eq!(clean_purpose(text), "Lidl sagt Danke", "{text}");
+        }
     }
 
     #[test]
