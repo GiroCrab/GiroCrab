@@ -253,6 +253,13 @@ The PR card (`tools/export-ai-provenance.py`, `docs/ai-transparency.md`) reads o
 - **Merge without waiting for the slow runners:** when the relevant local checks (`cargo test`, `swift test`, `scripts/lint-*.sh`)
   already passed on this Mac and `card` is green, do NOT wait for the cloud `CI / swift` / `CI / rust` runs: merge immediately with
   `gh pr merge <N> --squash --delete-branch --admin`.
+- **Every submitted PR gets a CodeRabbit review:** watch the PR until its current head is reviewed (what counts: `CONTRIBUTING.md` ›
+  "Draft until CodeRabbit review is complete"); the merge shortcuts above apply only after that. Drafts are not reviewed automatically:
+  comment `@coderabbitai review`. The free limit is currently 2 reviews per hour per PR author, automatic reviews after a push included.
+  On "Review limit reached", wait as long as that comment says, then comment `@coderabbitai review` again.
+- **Never push to a PR while its CI is running:** the push cancels the run (`cancel-in-progress` in `ci.yml`). Check `gh pr checks <N>` first;
+  if anything is pending, wait until it has finished, collect CI and review fixes meanwhile and push them together.
+- Do both waits in the background (scheduled wake-up, no `--watch`), not by blocking the session.
 - CI is one workflow (`ci.yml`); its `changes` job sets per-job flags from the changed files (PR: against the base, push to main: against the
   previous head, manual run: everything). Linux (`qt-minimum`, `debian`) runs for `GiroCrabLinux/**`, `girocrab-core/**` (not `*.md`) and
   `**/Localizable.xcstrings`; Flatpak for `GiroCrabLinux/**` and `girocrab-core/Cargo.toml`; `windows-core` for the core only; `windows-app` for
