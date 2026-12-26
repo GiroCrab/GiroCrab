@@ -269,3 +269,151 @@ fn a_transfer_with_an_edited_text_reserves_no_imported_row() {
         "UPDATE transactions SET text_ms = 5;",
     );
 }
+
+/// An imported row with its own text, dated `date`.
+fn import_row(v: &Vault, id: &str, date: &str, name: &str, purpose: &str, note: &str) {
+    let fp = crate::importers::moneymoney_import::fingerprint(date, -350, "", name, purpose);
+    v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO transactions(account_id, external_id, import_fp, booking_date, amount_cents,
+                    currency, counterparty, purpose, note, checked)
+             VALUES ((SELECT min(id) FROM accounts), ?1, ?2, ?3, -350, 'EUR', ?4, ?5, ?6, 1)",
+            rusqlite::params![id, fp, date, name, purpose, note],
+        )
+        .unwrap();
+}
+
+fn both_orders(payments: &[RemoteTransaction]) -> [Vec<RemoteTransaction>; 2] {
+    let reversed = payments.iter().rev().cloned().collect();
+    [payments.to_vec(), reversed]
+}
+
+fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    let owned = |(id, note): &(&str, &str)| (id.to_string(), note.to_string());
+    expected.iter().map(owned).collect()
+}
+
+#[test]
+fn exact_rows_are_found_although_their_names_are_too_short_to_compare() {
+    let short = |paid: u32| RemoteTransaction {
+        counterparty: "XY".into(),
+        purpose: "Ticket".into(),
+        ..payment(paid)
+    };
+    for payments in both_orders(&[short(9), short(10)]) {
+        let (v, conn, _dir) = setup();
+        fetch(&v, conn, vec![]);
+        import_row(&v, "mm-1", &day(12), "XY", "Ticket", "erste");
+        import_row(&v, "mm-2", &day(13), "XY", "Ticket", "zweite");
+        for _ in 0..2 {
+            fetch(&v, conn, payments.clone());
+            let expected = pairs(&[("bank-9", "erste"), ("bank-10", "zweite")]);
+            assert_eq!(rows(&v), expected);
+        }
+    }
+}
+
+#[test]
+fn two_rows_equally_close_with_other_notes_are_not_guessed() {
+    // the second booking only makes the two compete; its own row is there
+    let mut far = payment(20);
+    far.value_date = day(20);
+    for payments in both_orders(&[payment(9), far]) {
+        let (v, conn, _dir) = setup();
+        fetch(&v, conn, vec![]);
+        import_row(&v, "mm-1", &day(11), "Beispielladen", "", "davor");
+        import_row(&v, "mm-2", &day(13), "Beispielladen", "", "danach");
+        import_row(&v, "mm-3", &day(23), "Beispielladen", "", "eigene");
+        fetch(&v, conn, payments);
+        let expected = [
+            ("mm-1", "davor"),
+            ("mm-2", "danach"),
+            ("bank-9", ""),
+            ("bank-20", "eigene"),
+        ];
+        assert_eq!(rows(&v), pairs(&expected));
+    }
+}
+
+#[test]
+fn a_row_next_to_a_booking_of_another_payee_is_left_alone() {
+    let mut other = payment(8);
+    other.counterparty = "Anderer Laden".into();
+    other.purpose = "Etwas anderes".into();
+    for payments in both_orders(&[other, payment(10)]) {
+        let (v, conn, _dir) = setup();
+        fetch(&v, conn, vec![]);
+        import_row(&v, "mm-1", &day(11), "Beispielladen", "", "Notiz");
+        fetch(&v, conn, payments);
+        let expected = [("mm-1", "Notiz"), ("bank-8", ""), ("bank-10", "")];
+        assert_eq!(rows(&v), pairs(&expected));
+    }
+}
+
+#[test]
+fn a_row_that_is_not_guessed_counts_as_free_for_the_others() {
+    // 9 and 11 are equally close to the 10th, 11 and 13 to the 12th
+    let booked = |d: u32| RemoteTransaction {
+        booking_date: day(d),
+        value_date: day(1),
+        ..payment(d)
+    };
+    for payments in both_orders(&[booked(10), booked(12)]) {
+        let (v, conn, _dir) = setup();
+        fetch(&v, conn, vec![]);
+        for (id, d, note) in [("mm-1", 9, "a"), ("mm-2", 11, "b"), ("mm-3", 13, "c")] {
+            import_row(&v, id, &day(d), "Beispielladen", "", note);
+        }
+        fetch(&v, conn, payments);
+        let imported = [("mm-1", "a"), ("mm-2", "b"), ("mm-3", "c")];
+        let expected = [&imported[..], &[("bank-10", ""), ("bank-12", "")]].concat();
+        assert_eq!(rows(&v), pairs(&expected));
+    }
+}
+
+/// Nothing tells the two apart, so it does not matter which one gets which note; left alone
+/// they would count twice.
+#[test]
+fn two_payments_with_the_same_text_on_one_day_take_the_two_exact_rows() {
+    let short = |id: &str| RemoteTransaction {
+        external_id: id.into(),
+        counterparty: "XY".into(),
+        purpose: "Ticket".into(),
+        ..payment(9)
+    };
+    let (v, conn, _dir) = setup();
+    fetch(&v, conn, vec![]);
+    import_row(&v, "mm-1", &day(12), "XY", "Ticket", "erste");
+    import_row(&v, "mm-2", &day(12), "XY", "Ticket", "zweite");
+    fetch(&v, conn, vec![short("bank-a"), short("bank-b")]);
+    let (ids, mut notes): (Vec<_>, Vec<_>) = rows(&v).into_iter().unzip();
+    notes.sort();
+    assert_eq!(
+        (ids, notes),
+        pairs(&[("bank-a", "erste"), ("bank-b", "zweite")])
+            .into_iter()
+            .unzip()
+    );
+}
+
+#[test]
+fn an_exact_row_goes_before_a_similar_one_of_the_same_day() {
+    let ticket = RemoteTransaction {
+        counterparty: "XY".into(),
+        purpose: "Ticket".into(),
+        ..payment(9)
+    };
+    let own = [("mm-1", "genau"), ("mm-2", "ähnlich")];
+    for (exact, similar) in [(own[0], own[1]), (own[1], own[0])] {
+        for payments in both_orders(&[ticket.clone(), payment(20)]) {
+            let (v, conn, _dir) = setup();
+            fetch(&v, conn, vec![]);
+            import_row(&v, exact.0, &day(12), "XY", "Ticket", "genau");
+            import_row(&v, similar.0, &day(12), "Ticket", "Anderes", "ähnlich");
+            fetch(&v, conn, payments);
+            let expected = [(similar.0, "ähnlich"), ("bank-9", "genau"), ("bank-20", "")];
+            assert_eq!(rows(&v), pairs(&expected));
+        }
+    }
+}
