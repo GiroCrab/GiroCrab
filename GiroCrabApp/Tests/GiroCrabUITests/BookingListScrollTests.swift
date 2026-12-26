@@ -346,6 +346,30 @@ final class BookingListScrollTests: XCTestCase {
         XCTAssertEqual(try offset(), scrolled, accuracy: 1)
     }
 
+    /// Only scrolling the list itself ends them: a scroll in the sidebar meanwhile leaves the selected row aimed at.
+    func test_scrolling_the_sidebar_leaves_the_repeated_aims_running() async throws {
+        try await openStream()
+        try await show(.allAccounts)
+        let sidebar = try XCTUnwrap(sidebarList())
+        for _ in 0..<12 { model.moveSelection(1) }
+        try await wait(for: "scroll by the key") { (self.findList()?.contentView.bounds.minY ?? 0) > 0 }
+        try await Task.sleep(for: .milliseconds(80)) // the first aim has landed, the next follows 150 ms after the key
+        let revealed = try offset()
+        // what AppKit posts while the user scrolls the sidebar
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: sidebar)
+        try list().contentView.scroll(to: .zero) // as if the first aim had stopped short
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(try offset(), revealed, accuracy: 120) // about two rows
+    }
+
+    private func sidebarList() -> NSScrollView? {
+        func find(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll.documentView is NSTableView ? scroll : nil }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        return window.contentView.flatMap(find)
+    }
+
     private func wheel(by pixels: Int32, phase: NSEvent.Phase) throws -> NSEvent {
         let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
                                           wheel1: pixels, wheel2: 0, wheel3: 0))
