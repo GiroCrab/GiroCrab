@@ -199,15 +199,27 @@ fn plan_group(
         });
     }
     let mut matched = assign(&edges, rows.len());
-    // a free row that fits as well but says something else: no guess
-    let taken: HashSet<usize> = matched.iter().flatten().copied().collect();
-    for (row, mine) in matched.iter_mut().zip(&edges) {
-        let Some(own) = *row else { continue };
-        let cost = mine.iter().find(|(r, _)| *r == own).map(|(_, cost)| *cost);
-        if mine.iter().any(|(other, c)| {
-            Some(*c) == cost && !taken.contains(other) && !rows[*other].says_the_same(&rows[own])
-        }) {
-            *row = None;
+    // a free row that fits as well but says something else: no guess. The row given up is free
+    // for the others then, so this goes on until nothing changes.
+    loop {
+        let taken: HashSet<usize> = matched.iter().flatten().copied().collect();
+        let unsure = |own: usize, mine: &[(usize, i64)]| {
+            let cost = mine.iter().find(|(r, _)| *r == own).map(|(_, cost)| *cost);
+            mine.iter().any(|(other, c)| {
+                Some(*c) == cost
+                    && !taken.contains(other)
+                    && !rows[*other].says_the_same(&rows[own])
+            })
+        };
+        let mut changed = false;
+        for (row, mine) in matched.iter_mut().zip(&edges) {
+            if row.is_some_and(|own| unsure(own, mine)) {
+                *row = None;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
         }
     }
     Ok(Some(
