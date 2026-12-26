@@ -26,6 +26,8 @@ struct MerchantRecognitionSettings: View {
     /// Writes still running per switch: a read may only replace a shown switch position
     /// once its write is done.
     @State private var inFlight: [String: Int] = [:]
+    /// Domain texts not saved yet: a row that scrolls out of view goes away with its own state.
+    @State private var domainDrafts = MerchantDomainDrafts()
     #if os(macOS)
     /// The row the arrow keys are on; Tab goes on to its buttons and its switch.
     @State private var picked: String?
@@ -77,11 +79,13 @@ struct MerchantRecognitionSettings: View {
         #endif
         // domain rows report failed writes at the top of the pane, like the switches (#2127)
         .environment(\.merchantDomainError, $writeError)
-        // opened, or a vault swap (demo ↔ own): forget the old vault's switches, read and sort
+        // opened, locked, or a vault swap (demo ↔ own): forget the old vault's switches, read and sort
         .task(id: model.vaultRevision) {
             pending = [:]
             await reload(sorting: true)
         }
+        // not in the task: it runs again whenever the settings tab comes back
+        .onChange(of: model.vaultRevision) { domainDrafts = MerchantDomainDrafts() }
         // a change here or a merge from another device: read it again, rows stay in place
         .onChange(of: model.merchantSettingsRevision) { Task { await reload(sorting: false) } }
         .onChange(of: search) { sortBuiltin() }
@@ -122,7 +126,7 @@ struct MerchantRecognitionSettings: View {
     @ViewBuilder private var merchantRows: some View {
         let own = customRows, builtin = builtinRows
         VStack(alignment: .leading, spacing: 0) {
-            heading(customHeading)
+            heading(customHeading).frame(maxWidth: .infinity, alignment: .leading).overlay { NoRowMenu() }
             if let m = own.first { card(m.uuid, first: true, last: false, customRow(m)).id(m.uuid) } else { addAndBuiltinHeading }
         }
         .modifier(CardColumn())
@@ -218,7 +222,7 @@ struct MerchantRecognitionSettings: View {
                     Text("Kopie von „\(base)“").appFont(.caption2).foregroundStyle(Theme.tertiary)
                 }
                 // logo domain, set here or in a booking's inspector
-                MerchantDomainRow(merchant: m.merchant)
+                MerchantDomainRow(merchant: m.merchant, draft: domainDrafts[m.merchant.key])
             }
             Spacer()
             Button { editing = MerchantDraft(m) } label: {
@@ -309,7 +313,7 @@ struct MerchantRecognitionSettings: View {
                     Text("Ersetzt durch eigenen Händler").appFont(.caption2).foregroundStyle(Theme.tertiary)
                 } else {
                     // a replaced one has no bookings of its own: its copy's row sets the domain
-                    MerchantDomainRow(merchant: m.merchant)
+                    MerchantDomainRow(merchant: m.merchant, draft: domainDrafts[m.merchant.key])
                 }
             }
             Spacer()
@@ -430,6 +434,30 @@ struct MerchantRecognitionSettings: View {
 private struct Above<L: View>: ViewModifier {
     let list: L
     func body(content: Content) -> some View { VStack(spacing: 0) { content; list }.background(.windowBackground) }
+}
+
+/// The list opens a row's menu anywhere in the row. The heading above the first own merchant stands in that
+/// merchant's row but is not part of it: this drops the clicks on it that would open the menu. Before the window
+/// gets them: a table keeps a control click for itself, whatever view of the row it hits.
+private struct NoRowMenu: NSViewRepresentable {
+    final class Shield: NSView {
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown]) { [weak self] event in
+                guard let self, event.window === window, event.type == .rightMouseDown || event.modifierFlags.contains(.control),
+                      bounds.intersection(visibleRect).contains(convert(event.locationInWindow, from: nil)) else { return event }
+                return nil
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Shield { Shield() }
+    func updateNSView(_ view: Shield, context: Context) {}
 }
 
 /// A row's content as wide as in the cards of the grouped form: 704 pt at most, 20 pt from the edges

@@ -273,6 +273,7 @@ struct ReceiptCard: View {
                         // with the recognition off no logo shows, so there is no domain to set (#1373)
                         if model.merchantRecognitionEnabled {
                             MerchantDomainRow(merchant: booking.merchant)
+                                .id(booking.merchant.key) // a typed domain belongs to its merchant, not to the next one
                         }
                     }
                 }
@@ -499,13 +500,39 @@ extension EnvironmentValues {
     }
 }
 
+/// The domain typed into a `MerchantDomainRow` and not saved yet; nil: the row is not being edited.
+@MainActor @Observable
+final class MerchantDomainDraft {
+    var text: String?
+}
+
+/// One draft per merchant key, for a list that drops the state of a row out of view. Not observed itself:
+/// typing re-runs only its own row.
+@MainActor
+final class MerchantDomainDrafts {
+    private var drafts: [String: MerchantDomainDraft] = [:]
+
+    subscript(key: String) -> MerchantDomainDraft {
+        if let draft = drafts[key] { return draft }
+        let draft = MerchantDomainDraft()
+        drafts[key] = draft
+        return draft
+    }
+}
+
 /// Resolved logo domain with source and an edit button (manual override).
 struct MerchantDomainRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.merchantDomainError) private var paneError
     let merchant: MerchantInfo
-    @State private var editing = false
-    @State private var text = ""
+    /// Set where the row can go away while its text is being edited; else the row keeps its own.
+    var draft: MerchantDomainDraft?
+    @State private var ownDraft = MerchantDomainDraft()
+
+    private var text: String? {
+        get { (draft ?? ownDraft).text }
+        nonmutating set { (draft ?? ownDraft).text = newValue }
+    }
 
     private var sourceLabel: String {
         switch merchant.domainSource {
@@ -518,9 +545,9 @@ struct MerchantDomainRow: View {
     }
 
     var body: some View {
-        if editing {
+        if let shown = text {
             HStack(spacing: 4) {
-                TextField("z. B. enbw.com", text: $text)
+                TextField("z. B. enbw.com", text: Binding(get: { shown }, set: { if text != nil { text = $0 } }))
                     .textFieldStyle(.roundedBorder)
                     .sensitive()
                     .appFont(.caption)
@@ -533,7 +560,7 @@ struct MerchantDomainRow: View {
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderless).help("Automatische Erkennung wiederherstellen")
                 }
-                Button { editing = false } label: { Label("Abbrechen", systemImage: "xmark") }
+                Button { text = nil } label: { Label("Abbrechen", systemImage: "xmark") }
                     .labelStyle(.iconOnly).buttonStyle(.borderless)
                     .help("Abbrechen").keyboardShortcut(.cancelAction)
             }
@@ -549,7 +576,6 @@ struct MerchantDomainRow: View {
                 }
                 Button {
                     text = merchant.domain
-                    editing = true
                 } label: { Label("Domain bearbeiten", systemImage: "pencil").labelStyle(.iconOnly).appFont(.caption2) }
                     .buttonStyle(.borderless)
                     .help("Eigene Domain für das Logo eintragen")
@@ -566,13 +592,13 @@ struct MerchantDomainRow: View {
     private func apply(_ domain: String?) {
         guard let paneError else {
             model.setMerchantDomain(merchant, domain)
-            editing = false
+            text = nil
             return
         }
         do {
             try model.storeMerchantDomain(merchant, domain)
             paneError.wrappedValue = nil
-            editing = false
+            text = nil
         } catch {
             paneError.wrappedValue = describe(error)
         }
