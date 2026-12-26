@@ -612,4 +612,54 @@ fn editor_saves_new_parts_and_tag_edits_atomically() {
     assert!(totals(&v, BookingFilter::default()).contains(&(Some(trip), 1, -70)));
 }
 
+#[test]
+fn editor_tag_edits_follow_the_part_when_rows_are_reordered() {
+    use crate::models::TaggedSplitInput;
+    let dir = TempDir::new("editor-reorder-tags");
+    let v = open(&dir, "a.db");
+    let id = seed(&v, 1)[0];
+    let trip = v.create_tag("Urlaub".into(), String::new()).unwrap().id;
+    let family = v.create_tag("Familie".into(), String::new()).unwrap().id;
+    let uuids = split(&v, id, &[-60, -40]);
+    v.set_part_tags(id, uuids[0].clone(), vec![trip]).unwrap();
+
+    // the second part moves to the top and gets a tag, a new part comes in between,
+    // the first part moves to the end with its tags untouched
+    let row = |uuid: Option<&str>, amount, tag_ids| TaggedSplitInput {
+        part: part(uuid, None, amount),
+        tag_ids,
+    };
+    v.save_tagged_splits(
+        id,
+        vec![
+            row(Some(&uuids[1]), -40, Some(vec![family])),
+            row(None, -10, None),
+            row(Some(&uuids[0]), -50, None),
+        ],
+    )
+    .unwrap();
+
+    let saved = v.split_editor_state(id).unwrap();
+    let parts: Vec<_> = saved
+        .parts
+        .iter()
+        .map(|p| (p.uuid.as_str(), p.amount_cents))
+        .collect();
+    let new = saved.parts[1].uuid.as_str();
+    assert_eq!(
+        parts,
+        [
+            (uuids[1].as_str(), -40),
+            (new, -10),
+            (uuids[0].as_str(), -50)
+        ]
+    );
+    assert_eq!(saved.tags_by_uuid[&uuids[1]], [family]);
+    assert_eq!(saved.tags_by_uuid[&uuids[0]], [trip]);
+    assert!(!saved.tags_by_uuid.contains_key(new));
+    let sums = totals(&v, BookingFilter::default());
+    assert!(sums.contains(&(Some(family), 1, -40)));
+    assert!(sums.contains(&(Some(trip), 1, -50)));
+}
+
 mod reconciliation;
