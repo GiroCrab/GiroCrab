@@ -101,6 +101,8 @@ struct DepotDetailView: View {
     @State private var activityFilter = DepotActivityFilter.all
     @State private var activitySort = ActivitySort()
     @State private var activityYear: Int?
+    /// The activity a jump led to: scrolled to and tinted for a moment.
+    @State private var revealedActivity: RowReveal?
     /// The plans grid page: how many months before the period's last month it ends (0: the newest).
     @State private var planGridBack = 0
     #if os(iOS)
@@ -144,6 +146,7 @@ struct DepotDetailView: View {
         AssetAccountFrame(
             searchText: $query,
             searchPrompt: "Wertpapier, ISIN oder WKN",
+            reveal: revealedActivity,
             top: { tabPicker },
             header: { header },
             metrics: { wide in
@@ -174,12 +177,36 @@ struct DepotDetailView: View {
             planGridBack = 0
             Task { await reloadPlans() }
         }
+        .onChange(of: data == nil ? nil : arrivingActivity, initial: true) { _, reveal in
+            if let reveal { showRevealed(reveal) }
+        }
+        .task(id: revealedActivity) {
+            guard revealedActivity != nil else { return }
+            try? await Task.sleep(for: .seconds(2.5))
+            if !Task.isCancelled { withAnimation(Motion.animation(.easeOut(duration: 0.6))) { revealedActivity = nil } }
+        }
         // privacy mode turned on while the save panel is open: close it, nothing gets written
         .onChange(of: model.exportAllowed) { if !model.exportAllowed { showCSVExporter = false; csvDocument = CSVFileDocument(data: Data()) } }
         .fileExporter(isPresented: $showCSVExporter, document: csvDocument, contentType: .commaSeparatedText,
                       defaultFilename: csvFilename) { result in
             if case .failure(let e) = result { model.showError(String(localized: "Export fehlgeschlagen"), e.localizedDescription) }
         }
+    }
+
+    private var arrivingActivity: RowReveal? {
+        model.arrival?.view.item == .account(account.id) ? model.arrival?.activity : nil
+    }
+
+    /// Lifts only what hides the activity (kind, year, search, period), then scrolls to it.
+    private func showRevealed(_ reveal: RowReveal) {
+        model.arrival = nil
+        // gone since the distributions were loaded (a sync): the activities as they are
+        guard let t = data?.transactions.first(where: { $0.id == reveal.id }) else { return }
+        let shown = DepotActivities.revealing(t, .init(filter: activityFilter, year: activityYear, query: query))
+        (activityFilter, activityYear, query) = (shown.filter, shown.year, shown.query)
+        let (from, to) = model.depotPeriodRange
+        if !DepotActivities.inPeriod(t.bookingDate, from: from, to: to) { model.interactivePeriod = .all }
+        revealedActivity = reveal
     }
 
     // MARK: CSV export (what the table shows: search, period and filter applied)
@@ -270,7 +297,7 @@ extension DepotDetailView {
     }
 
     private func distributions(_ data: DepotData, wide: Bool, part: DistributionsView.Part) -> some View {
-        DistributionsView(depots: [account], stamp: DistributionData.revision(of: data.transactions), assets: data.assets,
+        DistributionsView(page: .account(account.id), depots: [account], stamp: DistributionData.revision(of: data.transactions), assets: data.assets,
                           state: distributionState, part: part, wide: wide, query: query, yearPick: $distributionYear)
     }
 
@@ -626,6 +653,6 @@ extension DepotDetailView {
     private func activitiesTab(_ data: DepotData, wide: Bool) -> some View {
         let shown = shownActivities(data)
         DepotActivitiesView(all: data.transactions, shown: shown, filter: $activityFilter, year: $activityYear, export: { exportCSV(data) }, sort: $activitySort, query: query,
-                            periodTitle: model.depotPeriodTitle, wide: wide)
+                            periodTitle: model.depotPeriodTitle, wide: wide, revealedID: revealedActivity?.id)
     }
 }

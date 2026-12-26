@@ -790,6 +790,22 @@ enum DepotActivities {
         return true
     }
 
+    /// What narrows the activities, besides the period.
+    struct Narrowing: Equatable {
+        var filter = DepotActivityFilter.all
+        var year: Int?
+        var query = ""
+    }
+
+    /// `current` without what hides `t`; everything else stays as the user chose it.
+    static func revealing(_ t: SecurityTransaction, _ current: Narrowing) -> Narrowing {
+        var out = current
+        if !out.filter.keeps(t) { out.filter = .all }
+        if inYear([t], out.year).isEmpty { out.year = nil }
+        if !DepotMetrics.matches(query: out.query, name: t.name, isin: t.isin, wkn: t.wkn) { out.query = "" }
+        return out
+    }
+
     /// Only this depot's own security transactions (the core keys them by account and external id, so a row
     /// appears once): period, kind and search. Rows keep the store's order (newest first).
     static func filtered(_ all: [SecurityTransaction], accountId: Int64, filter: DepotActivityFilter, query: String,

@@ -4823,6 +4823,17 @@
         }
       }
     },
+    "Aktivität im Depot zeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Activity in Depot"
+          }
+        }
+      }
+    },
     "Aktivitäten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11538,6 +11549,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Switch transaction"
+          }
+        }
+      }
+    },
+    "Buchung zeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show Transaction"
           }
         }
       }
@@ -45948,6 +45970,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Removed “%@” from its loan"
+          }
+        }
+      }
+    },
+    "Zur Aktivität im Depot" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "To the activity in the depot"
+          }
+        }
+      }
+    },
+    "Zur Aktivität im Depot springen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jump to the activity in the depot"
           }
         }
       }

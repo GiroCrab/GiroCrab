@@ -25,6 +25,8 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
     /// A click on the empty space around the cards (Sachwerte: ends the item selection).
     var backgroundTap: (() -> Void)?
     var minContentHeight: CGFloat?
+    /// A row of the content to scroll to.
+    var reveal: RowReveal?
     let top: () -> Top
     let header: () -> Header
     /// Receives whether the window is wide enough for the table layouts.
@@ -41,6 +43,7 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
         searchPrompt: LocalizedStringKey,
         backgroundTap: (() -> Void)? = nil,
         minContentHeight: CGFloat? = nil,
+        reveal: RowReveal? = nil,
         @ViewBuilder top: @escaping () -> Top,
         @ViewBuilder header: @escaping () -> Header,
         @ViewBuilder metrics: @escaping (Bool) -> Metrics,
@@ -51,6 +54,7 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
         self.searchPrompt = searchPrompt
         self.backgroundTap = backgroundTap
         self.minContentHeight = minContentHeight
+        self.reveal = reveal
         self.top = top
         self.header = header
         self.metrics = metrics
@@ -95,6 +99,7 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
                 .onGeometryChange(for: Bool.self) { [textScale] in $0.size.width >= 700 * textScale } action: { wide = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
+            .modifier(RowRevealScroll(reveal: reveal))
         }
         #if os(macOS)
         // the grey window ground of the booking list below its header band
@@ -113,6 +118,32 @@ struct AssetAccountFrame<Top: View, Header: View, Metrics: View, Analysis: View,
         .refreshable { await model.refreshCurrentView() }
         #endif
         .bookingOutputSheets()
+    }
+}
+
+/// A request to scroll to a list row and tint it for a moment; asking for the same row again is a new one.
+struct RowReveal: Equatable {
+    let id: Int64
+    private let request = UUID()
+
+    init(id: Int64) { self.id = id }
+}
+
+private struct RowRevealScroll: ViewModifier {
+    let reveal: RowReveal?
+
+    func body(content: Content) -> some View {
+        ScrollViewReader { proxy in
+            content.task(id: reveal) {
+                guard let reveal else { return }
+                // twice: the first pass lays out the lazy rows around the target, whose heights were only estimated
+                for _ in 0..<2 {
+                    try? await Task.sleep(for: .milliseconds(80))
+                    guard !Task.isCancelled else { return }
+                    proxy.scrollTo(reveal.id, anchor: .center)
+                }
+            }
+        }
     }
 }
 
