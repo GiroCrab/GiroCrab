@@ -452,6 +452,9 @@ impl Vault {
     }
 }
 
+/// How many split bookings, newest first, are searched for the categories used last.
+const RECENT_SPLITS: usize = 500;
+
 /// Opening suggestions only. Saving a split never applies these automatically.
 #[derive(Debug, Clone, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -495,10 +498,15 @@ impl Vault {
             )?;
             let mut rows = query.query([booking_id])?;
             let mut last = None;
+            let mut seen = 0;
             let mut matches = false;
             while let Some(row) = rows.next()? {
                 let id = row.get::<_, i64>(0)?;
                 if last != Some(id) {
+                    seen += 1;
+                    if seen > RECENT_SPLITS {
+                        break;
+                    }
                     last = Some(id);
                     matches = key.is_some()
                         && merchant_key(

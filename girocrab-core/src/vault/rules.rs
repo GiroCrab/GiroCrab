@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{Connection, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use super::counter_rule::RuleScope;
 use super::{LIVE_BOOKINGS_SQL, Vault};
@@ -182,20 +182,24 @@ impl Vault {
         Ok(changed.len() as u32)
     }
 
-    /// The normal rule order for a split preview. Never apply rules or tag changes.
+    /// The category the rules would give booking `id`, for a split preview; writes nothing. `None`
+    /// also for a booking the rules leave alone (`categorise_by_rules`).
     pub(crate) fn split_rule_category(conn: &Connection, id: i64) -> CoreResult<Option<i64>> {
         let ids = HashSet::from([id]);
         let set = Self::rule_set(conn, RuleScope::new(true, Some(&ids)))?;
-        let row = conn.query_row(
-            &format!(
-                "SELECT {} FROM transactions t JOIN accounts a ON a.id=t.account_id
-             WHERE {LIVE_BOOKINGS_SQL} AND t.id=?1",
-                RuleRow::COLUMNS
-            ),
-            [id],
-            RuleRow::read,
-        )?;
-        Ok(set.categorise(&row.input()).map(|(_, category)| category))
+        let row = conn
+            .query_row(
+                &format!(
+                    "SELECT {} FROM transactions t JOIN accounts a ON a.id=t.account_id
+                     WHERE {LIVE_BOOKINGS_SQL} AND a.archived_unix IS NULL AND t.id=?1 AND {}",
+                    RuleRow::COLUMNS,
+                    crate::connectors::advanzia::matches::CAN_CATEGORIZE
+                ),
+                [id],
+                RuleRow::read,
+            )
+            .optional()?;
+        Ok(row.and_then(|r| set.categorise(&r.input()).map(|(_, category)| category)))
     }
 
     /// Runs the rules over the uncategorised bookings in `ids`; their tags as on a fetch.
