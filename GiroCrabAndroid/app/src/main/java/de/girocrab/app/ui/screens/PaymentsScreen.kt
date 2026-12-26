@@ -66,8 +66,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -258,6 +267,23 @@ fun isValidIban(raw: String): Boolean {
 }
 
 fun formatIban(raw: String) = raw.filter { !it.isWhitespace() }.uppercase(Locale.ROOT).chunked(4).joinToString(" ")
+
+private const val PURPOSE_MAX_CHARS = 140
+private const val PURPOSE_MAX_LINES = 4
+
+/**
+ * Applies the transfer purpose rules to an edit: at most four lines, overflow lines joined with
+ * spaces (including empty lines), and at most [PURPOSE_MAX_CHARS] characters. An edit that would
+ * grow past the limit is rejected instead of trimming existing text; shortening an imported
+ * over-long value is allowed so Backspace can bring it below the limit.
+ */
+fun editPurpose(current: String, typed: String): String {
+    val lines = typed.lines()
+    val normalized = if (lines.size > PURPOSE_MAX_LINES) {
+        (lines.take(PURPOSE_MAX_LINES - 1) + lines.drop(PURPOSE_MAX_LINES - 1).joinToString(" ")).joinToString("\n")
+    } else typed
+    return if (normalized.length <= PURPOSE_MAX_CHARS || normalized.length < current.length) normalized else current
+}
 
 /**
  * Parses an amount like "12,50", "12.50" or "1.250,00" into cents; null if invalid or ≤ 0.
@@ -1369,7 +1395,9 @@ private fun TransferSheet(
     var accountId by remember(initial) { mutableStateOf(initial?.accountId ?: payable.firstOrNull()?.id) }
     // `revision` im Schlüssel: derselbe eingefügte Inhalt erneut eingefügt (nach Bearbeitung)
     // muss die Felder neu setzen, obwohl `prefill` gleich bleibt.
-    var recipient by remember(prefill, initial, revision) { mutableStateOf(prefill?.name ?: initial?.recipient.orEmpty()) }
+    var recipientTyped by remember(prefill, initial, revision) { mutableStateOf(prefill?.name ?: initial?.recipient.orEmpty()) }
+    // the field takes a line break; checks, suggestions and the bank get one line
+    val recipient = recipientTyped.lines().joinToString(" ")
     var iban by remember(prefill, initial, revision) {
         mutableStateOf(prefill?.iban?.let(::formatIban) ?: initial?.iban?.let(::formatIban).orEmpty())
     }
@@ -1409,6 +1437,16 @@ private fun TransferSheet(
     )
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        // Compose inserts a tab in multiline fields; the form keeps the Tab contract of the
+        // one-line fields (#2777 review). Read the focus manager inside the sheet: it owns a
+        // separate Compose owner with its own focus manager.
+        val focusManager = LocalFocusManager.current
+        val tabMovesFocus: (KeyEvent) -> Boolean = { event ->
+            if (event.type == KeyEventType.KeyDown && event.key == Key.Tab) {
+                focusManager.moveFocus(if (event.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
+                true
+            } else false
+        }
         // Die Banking-PIN gehört in den Tresor, nicht in einen Passwortmanager: Bitwarden
         // schlägt sonst hier das Tresor-/Backup-Passwort vor (Match läuft über die App-ID,
         // nicht über das Feld). Das Sheet ist ein eigenes Fenster → Exclusion ist zulässig.
@@ -1456,7 +1494,7 @@ private fun TransferSheet(
                 errorMessage = state.error,
                 onClearError = onClearError,
                 onApply = { t ->
-                    recipient = t.recipientName
+                    recipientTyped = t.recipientName
                     iban = formatIban(t.recipientIban)
                     bic = t.recipientBic
                     amount = t.defaultAmountCents?.let { "%d,%02d".format(it / 100, it % 100) }.orEmpty()
@@ -1471,18 +1509,24 @@ private fun TransferSheet(
 
             Column {
                 OutlinedTextField(
-                    value = if (masked) "••••••" else recipient,
-                    onValueChange = { if (!masked) { recipient = it; suggestOpen = true } },
-                    label = { Text("Empfänger") }, singleLine = true,
+                    value = if (masked) "••••••" else recipientTyped,
+                    onValueChange = { typed ->
+                        if (!masked) {
+                            val l = typed.lines()
+                            recipientTyped = if (l.size > 2) l[0] + "\n" + l.drop(1).joinToString(" ") else typed
+                            suggestOpen = true
+                        }
+                    },
+                    label = { Text("Empfänger") }, minLines = 2, maxLines = 2,
                     readOnly = masked,
                     visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onPreviewKeyEvent(tabMovesFocus),
                 )
                 if (suggestOpen && !masked) suggestions.forEach { k ->
                     Text(
                         recipientSuggestionLabel(k, masked = masked),
                         Modifier.fillMaxWidth().clickable {
-                            recipient = k.name
+                            recipientTyped = k.name
                             iban = formatIban(k.iban)
                             bic = "" // the suggestion carries no BIC; never keep a template's
                             suggestOpen = false
@@ -1529,10 +1573,11 @@ private fun TransferSheet(
             )
             OutlinedTextField(
                 value = if (masked) "••••••" else purpose,
-                onValueChange = { if (!masked) purpose = it.take(140) },
-                label = { Text("Verwendungszweck") }, modifier = Modifier.fillMaxWidth(),
+                onValueChange = { typed -> if (!masked) purpose = editPurpose(purpose, typed) },
+                label = { Text("Verwendungszweck") }, modifier = Modifier.fillMaxWidth().onPreviewKeyEvent(tabMovesFocus),
+                minLines = PURPOSE_MAX_LINES, maxLines = PURPOSE_MAX_LINES,
                 readOnly = masked,
-                supportingText = { if (!masked) Text("${purpose.length}/140") },
+                supportingText = { if (!masked) Text("${purpose.length}/$PURPOSE_MAX_CHARS") },
                 visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
             )
 

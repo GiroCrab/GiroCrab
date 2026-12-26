@@ -23,6 +23,11 @@ struct TransferSheetView: View {
     /// The recipient list under the name field (shared with the standing order form, #1475).
     @State private var suggestions = RecipientSuggestions()
     @FocusState private var amountFocused: Bool
+    /// Return then adds a line instead of pressing the default button.
+    @FocusState private var purposeFocused: Bool
+    /// The recipient and purpose as typed, with their line breaks; the draft stays one line.
+    @State private var typedName = ""
+    @State private var typedPurpose = ""
     /// "Empfänger verwalten" (#978).
     @State private var managingRecipients = false
     @State private var dropTargeted = false
@@ -261,9 +266,6 @@ struct TransferSheetView: View {
             if !ownTargets.contains(where: { $0.id == ownTargetID }) { ownTargetID = ownTargets.first?.id }
             applyOwnTarget(ownTargetID)
         }
-        .onChange(of: model.transferDraft.purpose) { _, new in
-            if new.count > maxPurpose { model.transferDraft.purpose = String(new.prefix(maxPurpose)) }
-        }
     }
 
     private var title: LocalizedStringKey {
@@ -341,7 +343,7 @@ struct TransferSheetView: View {
                                     select: applyOwnTarget)
                 } else {
                     LabeledContent("Empfänger") {
-                        RecipientNameField(name: draft.name, suggestions: suggestions, pick: pick)
+                        RecipientNameField(name: draft.name, typed: $typedName, suggestions: suggestions, pick: pick)
                     }
                     LabeledContent("IBAN") {
                         HStack(spacing: 8) {
@@ -383,9 +385,9 @@ struct TransferSheetView: View {
                     }
                 }
                 LabeledContent("Verwendungszweck") {
-                    TextField("Verwendungszweck", text: draft.purpose, prompt: Text("optional"), axis: .vertical)
-                        .transferField()
-                        .lineLimit(1...3)
+                    LinesEditor(label: "Verwendungszweck", prompt: "optional", lines: 4,
+                                text: draft.purpose, typed: $typedPurpose, maxLines: 4, maxLength: maxPurpose)
+                        .focused($purposeFocused)
                         .sensitive()
                 }
                 if canSend && account?.connector?.offersInstantChoice == true {
@@ -545,7 +547,7 @@ struct TransferSheetView: View {
                     summaryRow("IBAN", d.iban)
                     if let recipientBank { summaryRow("Bank", recipientBank) }
                     if !bicText.isEmpty { summaryRow("BIC", bicText.uppercased()) }
-                    summaryRow("Zweck", d.purpose.isEmpty ? "–" : d.purpose)
+                    summaryRow("Zweck", d.purpose.isEmpty ? "–" : LinesEditor.oneLine(d.purpose))
                     summaryRow("Von", account.map { "\($0.name) · \(formatIBAN($0.iban))" } ?? "–")
                 }
             }
@@ -623,7 +625,7 @@ struct TransferSheetView: View {
                 if !bicText.isEmpty { reviewRow("BIC", bicText.uppercased(), monospaced: true) }
             }
             Section {
-                reviewRow("Verwendungszweck", d.purpose.isEmpty ? "–" : d.purpose)
+                reviewRow("Verwendungszweck", d.purpose.isEmpty ? "–" : LinesEditor.oneLine(d.purpose))
                 reviewRow("Ausführung", sendsInstant
                     ? String(localized: "Sofort (Echtzeitüberweisung)")
                     : d.executionDateISO.map { String(format: String(localized: "Am %@ (Terminüberweisung)"), $0) }
@@ -714,7 +716,7 @@ struct TransferSheetView: View {
             }
             let next: Step = canSend ? .review : .giroCode
             Button(next == .review ? "Weiter" : "GiroCode erstellen") { leaveForm(to: next) }
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(purposeFocused || suggestions.focused ? nil : .defaultAction)
                 .buttonStyle(.borderedProminent)
                 .disabled(!canReview || (canSend && !pinStored && model.transferDraft.pin.isEmpty)
                           || (!canSend && giroCodePayload == nil))

@@ -1033,6 +1033,7 @@ export component MainWindow inherits Window {
     in-out property <string> transfer-status;
     // Pre-fill from girocrab://transfer URL / --transfer-url (#431); never auto-submitted.
     in-out property <string> transfer-pre-name;
+    pure callback limit-lines(string, int) -> string;
     in-out property <string> transfer-pre-iban;
     in-out property <string> transfer-pre-amount;
     in-out property <string> transfer-pre-purpose;
@@ -2740,12 +2741,17 @@ export component MainWindow inherits Window {
         TouchArea { }
         Rectangle {
             width: min(480px, parent.width - 32px);
-            height: tr-col.preferred-height + 4px;
+            // The form scrolls when the window is shorter than its content (#2777 review).
+            height: min(tr-col.preferred-height + 4px, parent.height - 32px);
             background: Theme.surface;
             border-radius: 14px;
             border-width: 1px;
             border-color: Theme.border;
-            tr-col := VerticalLayout {
+            tr-scroll := ScrollView {
+                width: parent.width;
+                height: parent.height;
+                tr-col := VerticalLayout {
+                width: tr-scroll.visible-width;
                 padding: 18px;
                 spacing: 8px;
                 Text { text: "Überweisung"; font-size: 18px; font-weight: 700; color: Theme.text; }
@@ -2755,7 +2761,24 @@ export component MainWindow inherits Window {
                     current-index <=> root.tr-account-index;
                     selected(value) => { root.transfer-account-changed(self.current-index); }
                 }
-                if !root.tr-recipient-locked : tr-name := LineEdit { text <=> root.transfer-pre-name; edited => { root.girocode-open = false; } placeholder-text: "Empfänger (Name)"; }
+                // two lines at most: a break past the limit becomes a space, also when pasting.
+                // Slint's TextInput ignores Tab/Backtab and the window moves focus; the wrapper
+                // must not become a tab stop of its own.
+                if !root.tr-recipient-locked : FocusScope {
+                    height: 56px;
+                    focus-on-tab-navigation: false;
+                    TextEdit {
+                        width: parent.width; height: parent.height; wrap: word-wrap;
+                        text <=> root.transfer-pre-name;
+                        edited => {
+                            root.girocode-open = false;
+                            if (root.limit-lines(root.transfer-pre-name, 2) != root.transfer-pre-name) {
+                                root.transfer-pre-name = root.limit-lines(root.transfer-pre-name, 2);
+                            }
+                        }
+                        placeholder-text: "Empfänger (Name)";
+                    }
+                }
                 if !root.tr-recipient-locked : tr-iban := LineEdit { text <=> root.transfer-pre-iban; edited => { root.girocode-open = false; root.transfer-iban-edited(self.text); } placeholder-text: "IBAN des Empfängers"; }
                 if root.tr-recipient-locked : VerticalLayout {
                     spacing: 4px;
@@ -2768,7 +2791,22 @@ export component MainWindow inherits Window {
                     color: Theme.muted; font-size: 11px; wrap: word-wrap;
                 }
                 tr-amount := LineEdit { text <=> root.transfer-pre-amount; edited => { root.girocode-open = false; } placeholder-text: "Betrag in EUR, z. B. 12,50"; }
-                tr-purpose := LineEdit { text <=> root.transfer-pre-purpose; edited => { root.girocode-open = false; } placeholder-text: "Verwendungszweck (max. 140 Zeichen)"; }
+                // four lines at most: a break past the limit becomes a space, also when pasting
+                FocusScope {
+                    height: 96px;
+                    focus-on-tab-navigation: false;
+                    tr-purpose := TextEdit {
+                        width: parent.width; height: parent.height; wrap: word-wrap;
+                        text <=> root.transfer-pre-purpose;
+                        edited => {
+                            root.girocode-open = false;
+                            if (root.limit-lines(root.transfer-pre-purpose, 4) != root.transfer-pre-purpose) {
+                                root.transfer-pre-purpose = root.limit-lines(root.transfer-pre-purpose, 4);
+                            }
+                        }
+                        placeholder-text: "Verwendungszweck (max. 140 Zeichen)";
+                    }
+                }
                 HorizontalLayout {
                     alignment: start;
                     Button { text: "Aus Zwischenablage einfügen"; clicked => { root.paste-transfer(); } }
@@ -2829,6 +2867,7 @@ export component MainWindow inherits Window {
                         enabled: !root.tr-recipient-blocked;
                         clicked => { root.transfer-submit(tr-account.current-index, root.transfer-pre-name, root.transfer-pre-iban, tr-amount.text, tr-purpose.text, tr-instant.checked, tr-instant.checked ? "" : tr-date.text); }
                     }
+                }
                 }
             }
         }

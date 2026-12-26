@@ -67,7 +67,7 @@ use girocrab_core::{
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use zeroize::Zeroizing;
 
-use daily::{Filter, Row, StatusFilter};
+use daily::{Filter, Row, StatusFilter, limit_lines};
 use nav::Target;
 
 mod view_prefs;
@@ -2319,6 +2319,7 @@ fn apply_transfer_rule(win: &MainWindow, index: i32) {
 /// and masked in privacy mode; no state is kept.
 fn wire_transfer_bank(win: &MainWindow) {
     let weak = win.as_weak();
+    win.on_limit_lines(|text, max| daily::limit_lines(text.as_str(), max.max(0) as usize).into());
     win.on_transfer_iban_edited(move |iban| {
         if let Some(win) = weak.upgrade() {
             let line = daily::iban_bank_line(iban.as_str(), privacy_on(&win));
@@ -3683,6 +3684,12 @@ fn main() -> Result<(), slint::PlatformError> {
             let current = transfer_fields(&win);
             match girocode::paste_into(&current, clipboard.as_str()) {
                 Ok(f) => {
+                    // Normalize inserted line breaks so pasted text cannot exceed the
+                    // visible line limit: recipient max 2 lines, purpose max 4 lines
+                    // (#2777 review). Excess breaks become spaces.
+                    let name = limit_lines(&f.name, 2);
+                    let purpose = limit_lines(&f.purpose, 4);
+                    let f = girocode::Fields { name, purpose, ..f };
                     set_transfer_fields(&win, &f);
                     // `transfer-iban-edited` fires for user edits only, so refresh the bank line here.
                     if !win.get_tr_recipient_locked() {
