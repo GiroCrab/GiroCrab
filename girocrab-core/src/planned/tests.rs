@@ -1097,6 +1097,185 @@ fn a_reference_used_twice_does_not_drop_the_second_order() {
     assert_eq!(bank_ids(&v, a), ["1", "2"]);
 }
 
+/// (execution date, amount, open) of the orders of `acc`, by date.
+fn listed(v: &Vault, acc: i64) -> Vec<(String, i64, bool)> {
+    let db = v.db().unwrap();
+    let mut q = db
+        .prepare(
+            "SELECT execution_date, amount_cents, settled_ms IS NULL FROM planned_transfers
+             WHERE account_id = ?1 ORDER BY execution_date, settled_ms IS NULL, id",
+        )
+        .unwrap();
+    q.query_map([acc], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn row(date: &str, cents: i64, open: bool) -> (String, i64, bool) {
+    (date.to_string(), cents, open)
+}
+
+const JAN: &str = "2999-01-15";
+const FEB: &str = "2999-02-15";
+const MAR: &str = "2999-03-15";
+
+#[test]
+fn a_reference_used_twice_does_not_depend_on_the_order_of_the_list() {
+    let v = vault("same-reference-turned");
+    let a = account(&v, "Giro");
+    let jan = || remote("", "MIETE", JAN, 50_000);
+    let feb = || remote("", "MIETE", FEB, 50_000);
+    let both = [row(JAN, 50_000, true), row(FEB, 50_000, true)];
+    for list in [[jan(), feb()], [feb(), jan()], [jan(), feb()]] {
+        reconcile(&v, a, &list);
+        assert_eq!(listed(&v, a), both);
+    }
+    // only the later one is still listed: the row of the first one is not turned into it
+    reconcile(&v, a, &[feb()]);
+    assert_eq!(listed(&v, a), both);
+    // the bank numbers them from now on, the later one first
+    reconcile(
+        &v,
+        a,
+        &[
+            remote("2", "MIETE", FEB, 50_000),
+            remote("1", "MIETE", JAN, 50_000),
+        ],
+    );
+    assert_eq!(listed(&v, a), both);
+}
+
+#[test]
+fn a_reference_used_once_still_follows_a_change_at_the_bank() {
+    let v = vault("same-reference-changed");
+    let a = account(&v, "Giro");
+    // next to an order without a reference that has the new content already
+    let plain = || remote("", "", FEB, 50_000);
+    reconcile(&v, a, &[remote("", "E1", JAN, 50_000), plain()]);
+    reconcile(&v, a, &[remote("", "E1", FEB, 50_000), plain()]);
+    let same = row(FEB, 50_000, true);
+    assert_eq!(listed(&v, a), [same.clone(), same]);
+}
+
+#[test]
+fn a_new_order_with_the_reference_of_a_booked_one_is_listed() {
+    for (first, second) in [("", ""), ("1", "2")] {
+        let v = vault(&format!("reference-again-{first}"));
+        let a = account(&v, "Giro");
+        reconcile(&v, a, &[remote(first, "MIETE", JAN, 50_000)]);
+        settle_all(&v);
+        for _ in 0..2 {
+            reconcile(&v, a, &[remote(second, "MIETE", FEB, 50_000)]);
+            let both = [row(JAN, 50_000, false), row(FEB, 50_000, true)];
+            assert_eq!(listed(&v, a), both, "{second:?}");
+        }
+    }
+}
+
+#[test]
+fn a_booking_with_a_reference_settles_an_order_under_a_made_up_key() {
+    let v = vault("made-up-booked");
+    let a = account(&v, "Giro");
+    reconcile(
+        &v,
+        a,
+        &[
+            remote("", "MIETE", JAN, 50_000),
+            remote("", "MIETE", FEB, 60_000),
+        ],
+    );
+    book_e2e(&v, a, "b2", -60_000, "MIETE");
+    // still confirmed as open by the bank: it stays
+    let ids = v
+        .db()
+        .unwrap()
+        .prepare("SELECT id FROM planned_transfers")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let fetched = all_booked(&v);
+    super::drop_booked(&v.db().unwrap(), a, &fetched, &ids).unwrap();
+    let mut rows = [row(JAN, 50_000, true), row(FEB, 60_000, true)];
+    assert_eq!(listed(&v, a), rows);
+    settle(&v, a);
+    rows[1].2 = false;
+    assert_eq!(listed(&v, a), rows);
+}
+
+#[test]
+fn a_vault_merge_keeps_two_equal_orders_whatever_their_keys() {
+    let one = vault("merge-equal-1");
+    let two = vault("merge-equal-2");
+    let (a, b) = (account(&one, "Giro"), account(&one, "Zweitkonto"));
+    let a2 = account(&two, "Giro");
+    account(&two, "Zweitkonto");
+    let o = || remote("", "", JAN, 50_000);
+    // the plain key belongs to the other account, the order of `a` has "#2"
+    reconcile(&one, b, &[o()]);
+    reconcile(&one, a, &[o()]);
+    reconcile(&two, a2, &[o(), o()]);
+    for _ in 0..2 {
+        one.merge_other_vault(two.file_path(), vec![7u8; 32])
+            .unwrap();
+        assert_eq!(listed(&one, a).len(), 2);
+        assert_eq!(listed(&one, b).len(), 1);
+    }
+}
+
+#[test]
+fn a_vault_merge_keeps_a_reference_of_two_accounts_apart() {
+    for (first, second) in [("1", "2"), ("", "")] {
+        let one = vault(&format!("merge-reference-1-{first}"));
+        let two = vault(&format!("merge-reference-2-{first}"));
+        let (a, b) = (account(&one, "Giro"), account(&one, "Zweitkonto"));
+        let (a2, b2) = (account(&two, "Giro"), account(&two, "Zweitkonto"));
+        reconcile(&one, a, &[remote(first, "MIETE", JAN, 50_000)]);
+        reconcile(&two, b2, &[remote(second, "MIETE", JAN, 50_000)]);
+        settle_all(&two);
+        for _ in 0..2 {
+            one.merge_other_vault(two.file_path(), vec![7u8; 32])
+                .unwrap();
+            two.merge_other_vault(one.file_path(), vec![7u8; 32])
+                .unwrap();
+        }
+        for (v, a, b) in [(&one, a, b), (&two, a2, b2)] {
+            assert_eq!(listed(v, a), [row(JAN, 50_000, true)], "{first:?}");
+            assert_eq!(listed(v, b), [row(JAN, 50_000, false)], "{first:?}");
+        }
+    }
+}
+
+/// Monthly rent with one reference: the second device came later and knows the reference
+/// from the next order only.
+#[test]
+fn a_vault_merge_does_not_settle_the_next_order_with_the_same_reference() {
+    for (first, second) in [("1", "2"), ("", "")] {
+        let one = vault(&format!("merge-next-1-{first}"));
+        let two = vault(&format!("merge-next-2-{first}"));
+        let (a, a2) = (account(&one, "Giro"), account(&two, "Giro"));
+        reconcile(&one, a, &[remote(first, "MIETE", JAN, 50_000)]);
+        settle_all(&one);
+        reconcile(&two, a2, &[remote(second, "MIETE", FEB, 50_000)]);
+        two.merge_other_vault(one.file_path(), vec![7u8; 32])
+            .unwrap();
+        assert!(listed(&two, a2).contains(&row(FEB, 50_000, true)));
+        // both know both: each keeps its own state
+        reconcile(&one, a, &[remote(second, "MIETE", FEB, 50_000)]);
+        reconcile(
+            &one,
+            a,
+            &[remote(second, "MIETE", FEB, 50_000), remote("", "", MAR, 1)],
+        );
+        two.merge_other_vault(one.file_path(), vec![7u8; 32])
+            .unwrap();
+        assert!(listed(&two, a2).contains(&row(FEB, 50_000, true)));
+        assert!(listed(&two, a2).contains(&row(MAR, 1, true)));
+    }
+}
+
 #[test]
 fn an_order_listed_twice_by_the_bank_is_stored_once() {
     // two pages may overlap

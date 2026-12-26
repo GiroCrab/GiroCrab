@@ -4,7 +4,7 @@
 //! to [`Vault::list_planned_payments`]. Only real orders appear here, never
 //! guesses from the booking history (`recurring.rs`).
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 use crate::connectors::TransferJob;
 use crate::dates::today_iso as today;
@@ -184,28 +184,66 @@ fn has_key(conn: &Connection, key: &str) -> CoreResult<bool> {
     )?)
 }
 
-/// The rows of `account_id` without a bank order id under a made-up key that hold this order;
-/// open ones first.
-fn unnumbered_like(
+/// The `end_to_end_id` a new row gets: the order's own reference, or a made-up key when it has
+/// none or another order holds it (a reference may be used for several, "MIETE").
+fn new_key(
     conn: &Connection,
-    account_id: i64,
+    reference: &str,
+    order_id: &str,
     date: &str,
     iban: &str,
     cents: i64,
-) -> CoreResult<Vec<i64>> {
+) -> CoreResult<String> {
+    if !reference.is_empty() && !has_key(conn, reference)? {
+        return Ok(reference.to_string());
+    }
+    if order_id.is_empty() {
+        free_key(conn, &format!("{MADE_UP}{date}-{iban}-{cents}"))
+    } else {
+        free_key(conn, &format!("{MADE_UP}{order_id}"))
+    }
+}
+
+/// What decides whether a stored row is the order the bank or another vault reports.
+struct StoredOrder {
+    id: i64,
+    account_id: i64,
+    kind: String,
+    reference: String,
+    number: String,
+    date: String,
+    iban: String,
+    cents: i64,
+    open: bool,
+}
+
+impl StoredOrder {
+    fn holds(&self, date: &str, iban: &str, cents: i64) -> bool {
+        self.date == date && self.iban == iban && self.cents == cents
+    }
+}
+
+/// Every stored order, open ones first.
+fn stored_orders(conn: &Connection) -> CoreResult<Vec<StoredOrder>> {
     let mut q = conn.prepare(
-        "SELECT id FROM planned_transfers
-         WHERE account_id = ?1 AND kind = 'transfer' AND bank_order_id = ''
-           AND end_to_end_id LIKE ?5 || '%'
-           AND execution_date = ?2 AND recipient_iban = ?3 AND amount_cents = ?4
-         ORDER BY settled_ms IS NOT NULL, id",
+        "SELECT id, account_id, kind, end_to_end_id, bank_order_id, execution_date,
+                recipient_iban, amount_cents, settled_ms IS NULL
+         FROM planned_transfers ORDER BY settled_ms IS NOT NULL, id",
     )?;
-    Ok(
-        q.query_map(params![account_id, date, iban, cents, MADE_UP], |r| {
-            r.get(0)
-        })?
-        .collect::<Result<_, _>>()?,
-    )
+    Ok(q.query_map([], |r| {
+        Ok(StoredOrder {
+            id: r.get(0)?,
+            account_id: r.get(1)?,
+            kind: r.get(2)?,
+            reference: r.get(3)?,
+            number: r.get(4)?,
+            date: r.get(5)?,
+            iban: r.get(6)?,
+            cents: r.get(7)?,
+            open: r.get(8)?,
+        })
+    })?
+    .collect::<Result<_, _>>()?)
 }
 
 impl Vault {
@@ -332,12 +370,18 @@ impl Vault {
 /// Matches the scheduled transfers the bank reported for `account_id` (a complete HKCSB fetch)
 /// with the stored ones, so that orders placed elsewhere (another device, the bank's own app)
 /// show up here too and later changes there are followed:
-/// 1. a stored row with the same bank order id, else
-/// 2. one with the same EndToEndId (the bank echoes the one this app sent), else
-/// 3. an order of this app the bank has not numbered yet: same date, IBAN and amount.
+/// 1. a stored row with the same bank order id, or the same EndToEndId (the bank echoes the one
+///    this app sent), date, IBAN and amount, else
+/// 2. for an order without a reference: one the bank has not numbered with the same date, IBAN
+///    and amount, else
+/// 3. for one with a reference: such a row under a made-up key (another order holds the
+///    reference), an open one with the reference alone (changed at the bank), or as in 2.
 ///
-/// Anything unmatched is inserted, unless the bank gave neither number nor reference and the
-/// same order is stored as settled: it still lists one that is booked by now. A row the bank numbered earlier but does not list any more
+/// Each step runs for all orders before the next one: the list has no fixed order, and a
+/// reference may be used for several orders ("MIETE").
+///
+/// Anything unmatched is inserted. An order without a number that is stored as settled stays so:
+/// the bank still lists one that is booked by now. A row the bank numbered earlier but does not list any more
 /// was deleted or executed: it is marked settled (like a booked one, so a vault merge cannot
 /// bring it back). Rows without a bank order id are never removed here; the booking match does that.
 /// Returns the stored rows of the orders in the list: the bank confirmed them as open.
@@ -367,65 +411,52 @@ fn match_scheduled(
 ) -> CoreResult<Vec<i64>> {
     prune_old(conn)?;
     let mut claimed: Vec<i64> = Vec::new();
+    // two pages of the list may overlap
     let mut numbers = std::collections::HashSet::new();
-    for o in orders {
-        // two pages of the list may overlap
-        if !o.order_id.is_empty() && !numbers.insert(o.order_id.as_str()) {
-            continue;
-        }
-        let by_id = |sql: &str, key: &str| -> CoreResult<Option<i64>> {
-            if key.is_empty() {
-                return Ok(None);
+    let orders: Vec<_> = orders
+        .iter()
+        .filter(|o| o.order_id.is_empty() || numbers.insert(o.order_id.as_str()))
+        .collect();
+    let mut stored = stored_orders(conn)?;
+    stored.retain(|r| r.account_id == account_id && r.kind == "transfer");
+    let mut rows: Vec<Option<i64>> = vec![None; orders.len()];
+    for pass in 0..3 {
+        for (o, row) in orders.iter().zip(&mut rows) {
+            if row.is_some() {
+                continue;
             }
-            let mut q = conn.prepare(sql)?;
-            let ids = q
-                .query_map(params![account_id, key], |r| r.get::<_, i64>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(ids.into_iter().find(|id| !claimed.contains(id)))
-        };
-        let mut row = by_id(
-            "SELECT id FROM planned_transfers
-             WHERE account_id = ?1 AND kind = 'transfer' AND bank_order_id = ?2 ORDER BY id",
-            &o.order_id,
-        )?;
-        if row.is_none() {
-            row = by_id(
-                "SELECT id FROM planned_transfers
-                 WHERE account_id = ?1 AND kind = 'transfer' AND end_to_end_id = ?2 ORDER BY id",
-                &o.end_to_end_id,
-            )?;
+            let first = |fits: &dyn Fn(&StoredOrder) -> bool| {
+                let free = |r: &&StoredOrder| !claimed.contains(&r.id) && fits(r);
+                stored.iter().find(free).map(|r| r.id)
+            };
+            let has_reference = !o.end_to_end_id.is_empty();
+            let same =
+                |r: &StoredOrder| r.holds(&o.execution_date, &o.recipient_iban, o.amount_cents);
+            let by_reference = |r: &StoredOrder| has_reference && r.reference == o.end_to_end_id;
+            let unnumbered = |r: &StoredOrder| r.open && r.number.is_empty() && same(r);
+            // a settled one too: the bank may still list an order that is booked by now
+            let from_list = |r: &StoredOrder| {
+                r.number.is_empty()
+                    && is_made_up(&r.reference)
+                    && same(r)
+                    && (r.open || o.order_id.is_empty())
+            };
+            *row = match pass {
+                0 => first(&|r| !o.order_id.is_empty() && r.number == o.order_id).or_else(|| {
+                    first(&|r| {
+                        by_reference(r) && same(r) && (r.number.is_empty() || o.order_id.is_empty())
+                    })
+                }),
+                1 if !has_reference => first(&unnumbered).or_else(|| first(&from_list)),
+                2 if has_reference => first(&from_list)
+                    .or_else(|| first(&|r| r.open && by_reference(r)))
+                    .or_else(|| first(&unnumbered)),
+                _ => None,
+            };
+            claimed.extend(*row);
         }
-        if row.is_none() {
-            let mut q = conn.prepare(
-                "SELECT id FROM planned_transfers
-                 WHERE account_id = ?1 AND kind = 'transfer' AND bank_order_id = ''
-                   AND settled_ms IS NULL AND execution_date = ?2 AND recipient_iban = ?3
-                   AND amount_cents = ?4 ORDER BY id",
-            )?;
-            let ids = q
-                .query_map(
-                    params![
-                        account_id,
-                        o.execution_date,
-                        o.recipient_iban,
-                        o.amount_cents
-                    ],
-                    |r| r.get::<_, i64>(0),
-                )?
-                .collect::<Result<Vec<_>, _>>()?;
-            row = ids.into_iter().find(|id| !claimed.contains(id));
-        }
-        if row.is_none() && o.order_id.is_empty() && o.end_to_end_id.is_empty() {
-            row = unnumbered_like(
-                conn,
-                account_id,
-                &o.execution_date,
-                &o.recipient_iban,
-                o.amount_cents,
-            )?
-            .into_iter()
-            .find(|id| !claimed.contains(id));
-        }
+    }
+    for (o, row) in orders.into_iter().zip(rows) {
         match row {
             Some(id) => {
                 // a row the booking match settled stays settled
@@ -446,23 +477,16 @@ fn match_scheduled(
                         o.can_delete
                     ],
                 )?;
-                claimed.push(id);
             }
             None => {
-                // a reference may be used for several orders ("MIETE"): the first one has it
-                let e2e = if !o.end_to_end_id.is_empty() && !has_key(conn, &o.end_to_end_id)? {
-                    o.end_to_end_id.clone()
-                } else if !o.order_id.is_empty() {
-                    free_key(conn, &format!("{MADE_UP}{}", o.order_id))?
-                } else {
-                    free_key(
-                        conn,
-                        &format!(
-                            "{MADE_UP}{}-{}-{}",
-                            o.execution_date, o.recipient_iban, o.amount_cents
-                        ),
-                    )?
-                };
+                let e2e = new_key(
+                    conn,
+                    &o.end_to_end_id,
+                    &o.order_id,
+                    &o.execution_date,
+                    &o.recipient_iban,
+                    o.amount_cents,
+                )?;
                 conn.execute(
                     "INSERT INTO planned_transfers(account_id, end_to_end_id,
                             execution_date, recipient_name, recipient_iban, amount_cents, purpose,
@@ -707,7 +731,8 @@ impl Vault {
 /// IBAN, then one without an IBAN on either side. A booking with another end-to-end id than
 /// an order with a recipient IBAN is another payment (same amount to the same payee) and never
 /// settles it (batch sum rows have no IBAN and carry a local id the bank never sees); an id
-/// missing on either side (or SEPA's `NOTPROVIDED`) leaves the IBAN match to decide.
+/// missing on either side (or SEPA's `NOTPROVIDED`) leaves the IBAN match to decide. So does a
+/// made-up key, unless the order has a number: that one is settled when the list lacks it.
 /// A booking settles one order only: only the bookings this fetch inserted or adopted
 /// (`fetched`, their ids) count, so a later fetch cannot use the same booking for a second
 /// order. Pending/held rows are no bookings. Orders the bank executes early or on another
@@ -733,13 +758,14 @@ pub(crate) fn drop_booked(
     let mut q = db.prepare(
         "SELECT id, recipient_iban, amount_cents, kind,
                 date(created_ms / 1000, 'unixepoch', 'localtime'),
-                COALESCE(end_to_end_id, '')
+                CASE WHEN bank_order_id = '' AND substr(end_to_end_id, 1, length(?3)) = ?3 THEN ''
+                     ELSE COALESCE(end_to_end_id, '') END
          FROM planned_transfers
          WHERE account_id = ?1 AND settled_ms IS NULL AND execution_date >= ?2
          ORDER BY execution_date, id",
     )?;
     let orders: Vec<Order> = q
-        .query_map(params![account_id, today()], |r| {
+        .query_map(params![account_id, today(), MADE_UP], |r| {
             let cents: i64 = r.get(2)?;
             let kind: String = r.get(3)?;
             Ok(Order {
@@ -841,11 +867,16 @@ struct OtherOrder {
 
 /// Vault merge: adds the other vault's scheduled transfers we do not have yet; account ids are
 /// mapped. A row is the same order when it has, in this order of precedence,
-/// 1. the same account and `bank_order_id` (two devices fetched it, one of them under the id
-///    the bank echoes, the other under a made-up one),
-/// 2. the same `end_to_end_id`; a made-up one counts within the account only, the same order
-///    id or content may exist in another one (#3660),
-/// 3. for two made-up ids without a number: the same account, date, IBAN and amount.
+/// 1. the same `bank_order_id` (two devices fetched it, one of them under the id the bank
+///    echoes, the other under a made-up one),
+/// 2. the same `end_to_end_id`, date, IBAN and amount,
+/// 3. without a number, the same date, IBAN and amount, one of the two under a made-up key,
+/// 4. the same `end_to_end_id` alone: changed at the bank, or the next order with a reference
+///    used again ("MIETE"). It is not added, but nothing is taken over from it either: the next
+///    fetch of this vault knows which of the two it is.
+///
+/// All of this counts within the account only (#3660), a row belongs to one order of the other
+/// vault, and each step runs for all orders before the next one.
 ///
 /// Settled wins (#1900): an order either side has settled (booked, deleted, or no longer
 /// listed by the bank) stays settled, so it does not come back from the other vault.
@@ -898,49 +929,54 @@ pub(crate) fn merge_attached(
         })?;
         it.collect::<Result<_, _>>()?
     };
+    let stored = stored_orders(conn)?;
     // rows an order of the other vault already belongs to
     let mut claimed: Vec<i64> = Vec::new();
-    for o in rows {
+    // per order the row and whether it is surely the same order
+    let mut found: Vec<Option<(i64, bool)>> = vec![None; rows.len()];
+    for pass in 0..4 {
+        for (o, hit) in rows.iter().zip(&mut found) {
+            let (None, Some(&mine)) = (&hit, acc_map.get(&o.account_id)) else {
+                continue;
+            };
+            let same = |r: &StoredOrder| {
+                r.holds(&o.execution_date, &o.recipient_iban, o.amount_cents)
+                    && (r.number.is_empty()
+                        || o.bank_order_id.is_empty()
+                        || r.number == o.bank_order_id)
+            };
+            let transfers = |r: &StoredOrder| r.kind == "transfer" && o.kind == "transfer";
+            let fits = |r: &&StoredOrder| {
+                r.account_id == mine
+                    && !claimed.contains(&r.id)
+                    && match pass {
+                        0 => {
+                            transfers(r)
+                                && !o.bank_order_id.is_empty()
+                                && r.number == o.bank_order_id
+                        }
+                        1 => r.reference == o.end_to_end_id && same(r),
+                        2 => {
+                            transfers(r)
+                                && r.number.is_empty()
+                                && o.bank_order_id.is_empty()
+                                && (is_made_up(&r.reference) || is_made_up(&o.end_to_end_id))
+                                && same(r)
+                        }
+                        _ => r.reference == o.end_to_end_id,
+                    }
+            };
+            *hit = stored.iter().find(fits).map(|r| (r.id, pass < 3));
+            claimed.extend(hit.map(|(id, _)| id));
+        }
+    }
+    for (o, local) in rows.into_iter().zip(found) {
         let Some(&mine) = acc_map.get(&o.account_id) else {
             continue;
         };
-        let made_up = is_made_up(&o.end_to_end_id);
-        let mut local: Option<i64> = None;
-        if !o.bank_order_id.is_empty() {
-            local = conn
-                .query_row(
-                    "SELECT id FROM planned_transfers
-                     WHERE account_id = ?1 AND kind = 'transfer' AND bank_order_id = ?2
-                     ORDER BY id",
-                    params![mine, o.bank_order_id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-        }
-        if local.is_none() {
-            local = conn
-                .query_row(
-                    "SELECT id FROM planned_transfers
-                     WHERE end_to_end_id = ?1 AND (?2 = 0 OR account_id = ?3)",
-                    params![o.end_to_end_id, made_up, mine],
-                    |r| r.get(0),
-                )
-                .optional()?;
-        }
-        if local.is_none() && made_up && o.bank_order_id.is_empty() {
-            local = unnumbered_like(
-                conn,
-                mine,
-                &o.execution_date,
-                &o.recipient_iban,
-                o.amount_cents,
-            )?
-            .into_iter()
-            .find(|id| !claimed.contains(id));
-        }
         match local {
-            Some(id) => {
-                claimed.push(id);
+            Some((_, false)) => {}
+            Some((id, true)) => {
                 // SQLite evaluates every SET expression against the row as it was
                 conn.execute(
                     "UPDATE planned_transfers SET
@@ -962,11 +998,14 @@ pub(crate) fn merge_attached(
                 )?;
             }
             None => {
-                let key = if made_up {
-                    free_key(conn, &o.end_to_end_id)?
-                } else {
-                    o.end_to_end_id
-                };
+                let key = new_key(
+                    conn,
+                    &o.end_to_end_id,
+                    &o.bank_order_id,
+                    &o.execution_date,
+                    &o.recipient_iban,
+                    o.amount_cents,
+                )?;
                 conn.execute(
                     "INSERT INTO planned_transfers(account_id, end_to_end_id, execution_date,
                             recipient_name, recipient_iban, amount_cents, purpose, created_ms,
@@ -988,7 +1027,6 @@ pub(crate) fn merge_attached(
                         o.can_delete
                     ],
                 )?;
-                claimed.push(conn.last_insert_rowid());
             }
         }
     }
