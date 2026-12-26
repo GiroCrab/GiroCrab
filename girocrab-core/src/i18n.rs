@@ -1779,6 +1779,10 @@ fn english(de: &str) -> Option<&'static str> {
         "Solange GiroCrab läuft, werden PSD2-Bankzugänge (Enable Banking) alle N Stunden ohne TAN abgerufen, solange die Zustimmung gilt. Banken erlauben meist nur 4 Abrufe pro Tag. 0 = aus." => {
             "While GiroCrab is running, PSD2 bank connections (Enable Banking) are synced every N hours without a TAN as long as the consent is valid. Banks usually allow only 4 syncs per day. 0 = off."
         }
+        "{0}: kein Zugriff, nicht abgerufen" => "{0}: no access, not fetched",
+        "Konto ohne Zugriff: Zugang neu verbinden und das Konto bei der Bank auswählen. Bietet die Bank es dort nicht an, ist es so nicht abrufbar; archiviert wird es nicht mehr gemeldet." => {
+            "Account without access: reconnect the login and select the account at the bank. If the bank does not offer it there, it cannot be fetched this way; once archived, it is no longer reported."
+        }
         "PSD2-Zustimmung abgelaufen oder widerrufen – bitte die Verbindung neu verbinden" => {
             "PSD2 consent expired or revoked – please reconnect"
         }

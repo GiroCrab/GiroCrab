@@ -353,6 +353,7 @@ impl SyncSession {
                         data.keep_only(only);
                     }
                     data.tan_medium_entered = f.tan_medium_entered;
+                    data.quiet = !self.interactive.load(Ordering::SeqCst);
                     let summary = store_fetch(&self.vault, self.kind, f.connection_id, data)?;
                     // Done once stored, also with warnings (an account that failed, a list cut
                     // at its page limit): kept, every sync would ask for the whole period again,
