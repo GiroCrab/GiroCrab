@@ -1867,6 +1867,69 @@ fn add_bank(
 
 mod rah10_ui;
 
+fn clear_rah10_keys(win: &MainWindow) {
+    win.set_rah10_keys_needed(false);
+    win.set_rah10_keys_confirmed(false);
+    win.set_rah10_bank_keys(ModelRc::new(VecModel::from(Vec::<Rah10BankKey>::new())));
+}
+
+/// Anonymous first-key request for the selected RAH-10 keyfile, guarded like bank add.
+/// The fetched candidates are untrusted until the user confirms both fingerprints.
+fn start_rah10_bank_key_fetch(
+    weak: slint::Weak<MainWindow>,
+    vault: Arc<Vault>,
+    password: String,
+    add_generation: &'static std::sync::atomic::AtomicU64,
+) {
+    let generation = add_generation.load(Ordering::SeqCst);
+    if let Some(win) = weak.upgrade() {
+        if policy::apply(VERSION).all {
+            win.set_add_status("Gesperrt: Diese Version darf keine Bank hinzufügen.".into());
+            return;
+        }
+        win.set_add_busy(true);
+        win.set_add_status("Öffentliche Bankschlüssel werden abgerufen …".into());
+    }
+    let selected = rah10_ui::selected();
+    let pick = selected.as_ref().map(|(pick, _)| *pick);
+    std::thread::spawn(move || {
+        let (result, cause) = run_guarded_traced(ADD_BANK_TIMEOUT, move || {
+            rah10_ui::fetch_bank_keys(vault, password, selected)
+        });
+        let result = match (result, cause) {
+            (Err(_), Some(cause)) => Err(rah10_ui::guard_error_text(
+                cause,
+                ADD_BANK_TIMEOUT.as_secs(),
+            )),
+            (result, _) => result,
+        };
+        let _ = weak.upgrade_in_event_loop(move |win| {
+            if add_generation.load(Ordering::SeqCst) != generation {
+                return; // locked meanwhile: stale completion
+            }
+            win.set_add_busy(false);
+            if rah10_ui::selected().map(|(pick, _)| pick) != pick {
+                return; // another file meanwhile
+            }
+            match result {
+                Ok(rows) => {
+                    win.set_rah10_bank_keys(ModelRc::new(VecModel::from(
+                        rows.into_iter()
+                            .map(|r| Rah10BankKey {
+                                title: r.title.into(),
+                                fingerprint: r.fingerprint.into(),
+                            })
+                            .collect::<Vec<_>>(),
+                    )));
+                    win.set_rah10_keys_confirmed(false);
+                    win.set_add_status("".into());
+                }
+                Err(e) => win.set_add_status(e.into()),
+            }
+        });
+    });
+}
+
 fn tokio_runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -3078,6 +3141,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(win) = weak.upgrade() {
                 win.set_rah10_mode(false);
                 win.set_rah10_file_label("".into());
+                clear_rah10_keys(&win);
                 win.set_add_status("".into());
             }
         });
@@ -3097,6 +3161,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 let _ = weak.upgrade_in_event_loop(move |win| {
                     if rah10_ui::is_current(generation, pick) {
                         win.set_rah10_file_label("".into());
+                        clear_rah10_keys(&win);
                     }
                 });
                 let Some(result) = rah10_ui::select(path, generation, pick) else {
@@ -3123,7 +3188,31 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     {
         let (weak, vault) = (win.as_weak(), vault.clone());
-        win.on_rah10_add(move |password| {
+        win.on_rah10_fetch_bank_keys(move |password| {
+            let Some(v) = vault.lock().unwrap().clone() else {
+                return;
+            };
+            start_rah10_bank_key_fetch(weak.clone(), v, password.to_string(), &ADD_GENERATION);
+        });
+    }
+    {
+        let weak = win.as_weak();
+        win.on_rah10_check_keys(move |sign, encrypt| {
+            if let Some(win) = weak.upgrade() {
+                win.set_rah10_keys_confirmed(rah10_ui::keys_confirmed(&sign, &encrypt));
+            }
+        });
+    }
+    {
+        win.on_rah10_open_key_source(|| {
+            if let Err(e) = sync_flow::open_in_browser(rah10_ui::key_source_url()) {
+                crate::diag::warn("rah10-setup", &e);
+            }
+        });
+    }
+    {
+        let (weak, vault) = (win.as_weak(), vault.clone());
+        win.on_rah10_add(move |password, sign, encrypt| {
             let (Some(win), Some(v)) = (weak.upgrade(), vault.lock().unwrap().clone()) else {
                 return;
             };
@@ -3135,12 +3224,26 @@ fn main() -> Result<(), slint::PlatformError> {
             win.set_add_status("Schlüsseldatei wird geprüft …".into());
             let weak = win.as_weak();
             let password = password.to_string();
+            let expected = vec![sign.to_string(), encrypt.to_string()];
+            let needs_confirmed_keys =
+                win.get_rah10_keys_needed() && win.get_rah10_keys_confirmed();
             let generation = ADD_GENERATION.load(Ordering::SeqCst);
             let worker_vault = v.clone();
             let selected = rah10_ui::selected();
+            let submitted = selected.as_ref().map(|(pick, _)| *pick);
+            let worker_password = password.clone();
             std::thread::spawn(move || {
                 let (result, cause) = run_guarded_traced(ADD_BANK_TIMEOUT, move || {
-                    rah10_ui::add(&worker_vault, password, selected)
+                    if needs_confirmed_keys {
+                        rah10_ui::add_with_bank_keys(
+                            &worker_vault,
+                            worker_password,
+                            selected,
+                            expected,
+                        )
+                    } else {
+                        rah10_ui::add(&worker_vault, worker_password, selected)
+                    }
                 });
                 let result = match (result, cause) {
                     (Err(_), Some(cause)) => Err(rah10_ui::guard_error_text(
@@ -3155,7 +3258,19 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                     win.set_add_busy(false);
                     match result {
-                        Ok(msg) => {
+                        Ok(rah10_ui::AddOutcome::NeedsBankKeys) => {
+                            // Cancelled or reopened meanwhile: no request to the bank.
+                            if !win.get_add_open()
+                                || rah10_ui::selected().map(|(pick, _)| pick) != submitted
+                            {
+                                return;
+                            }
+                            clear_rah10_keys(&win);
+                            win.set_rah10_keys_needed(true);
+                            win.set_add_status("".into());
+                            start_rah10_bank_key_fetch(win.as_weak(), v, password, &ADD_GENERATION);
+                        }
+                        Ok(rah10_ui::AddOutcome::Added(msg)) => {
                             let sel = Some(win.get_selected() as i64).filter(|s| *s >= 0);
                             views_ui::invalidate_planned_count();
                             show(&win, &v, sel);

@@ -31,6 +31,7 @@ export struct WealthLayer { path: string, color: color, line: bool }
 export struct ShareBar { label: string, value: string, share: float, color: color }
 export struct RuleItem { title: string, detail: string }
 export struct BankHit { name: string, detail: string, note: string }
+export struct Rah10BankKey { title: string, fingerprint: string }
 export struct InspectorData { parts: string, counterparty: string, iban: string, purpose: string, booking-date: string, value-date: string, account: string, amount: string, note: string, read-only: bool, monogram: string, tint: color, logo: image, has-logo: bool, subtitle: string, recurring: bool, reference: string, transfer-reason: string, booking-text: string }
 
 global Theme {
@@ -976,9 +977,15 @@ export component MainWindow inherits Window {
     // RAH-10 keyfile setup in the add bank dialog (src/rah10_ui.rs; Mac: Rah10AddForm)
     in-out property <bool> rah10-mode;
     in property <string> rah10-file-label;
+    in-out property <bool> rah10-keys-needed;
+    in-out property <[Rah10BankKey]> rah10-bank-keys;
+    in-out property <bool> rah10-keys-confirmed;
     callback rah10-reset();
     callback rah10-pick-file();
-    callback rah10-add(string);
+    callback rah10-add(string, string, string);
+    callback rah10-fetch-bank-keys(string);
+    callback rah10-check-keys(string, string);
+    callback rah10-open-key-source();
 
     // daily driver: filter bar, inspector, privacy, import, transfer
     in-out property <bool> privacy: false;
@@ -2521,6 +2528,8 @@ export component MainWindow inherits Window {
             dlg := VerticalLayout {
                 // Local to this opening: gone when the dialog closes.
                 property <string> rah10-password;
+                property <string> rah10-exp-sign;
+                property <string> rah10-exp-encrypt;
                 padding: 18px;
                 spacing: 10px;
                 Text { text: "Bank / Konto hinzufügen"; font-size: 18px; font-weight: 700; color: Theme.text; }
@@ -2609,6 +2618,51 @@ export component MainWindow inherits Window {
                             text: "Die Schlüsseldatei wird verschlüsselt im Tresor gespeichert, die Originaldatei bleibt unverändert. Das Passwort dient nur der Prüfung und wird beim Abruf erneut abgefragt.";
                             color: Theme.muted; font-size: 11px; wrap: word-wrap;
                         }
+                        if root.rah10-mode && root.rah10-keys-needed: VerticalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "Die Schlüsseldatei enthält die öffentlichen Bankschlüssel nicht. Schlüssel abrufen und die Prüfwerte unabhängig bestätigen.";
+                                color: Theme.text; font-size: 12px; wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Button {
+                                    text: root.rah10-bank-keys.length == 0 ? "Öffentliche Bankschlüssel abrufen" : "Bankschlüssel neu abrufen";
+                                    enabled: !root.add-busy && dlg.rah10-password != "";
+                                    clicked => {
+                                        dlg.rah10-exp-sign = "";
+                                        dlg.rah10-exp-encrypt = "";
+                                        root.rah10-fetch-bank-keys(dlg.rah10-password);
+                                    }
+                                }
+                                Button {
+                                    text: "Prüfwerte auf der Commerzbank-Website öffnen";
+                                    enabled: !root.add-busy;
+                                    clicked => { root.rah10-open-key-source(); }
+                                }
+                            }
+                            for k in root.rah10-bank-keys: Text {
+                                text: k.title + "\nSHA-256: " + k.fingerprint;
+                                color: Theme.muted; font-size: 11px; wrap: word-wrap;
+                            }
+                            if root.rah10-bank-keys.length > 0: LineEdit {
+                                placeholder-text: "SHA-256-Prüfwert des Signaturschlüssels laut Commerzbank";
+                                text <=> dlg.rah10-exp-sign;
+                                edited(t) => { root.rah10-check-keys(t, dlg.rah10-exp-encrypt); }
+                            }
+                            if root.rah10-bank-keys.length > 0: LineEdit {
+                                placeholder-text: "SHA-256-Prüfwert des Verschlüsselungsschlüssels laut Commerzbank";
+                                text <=> dlg.rah10-exp-encrypt;
+                                edited(t) => { root.rah10-check-keys(dlg.rah10-exp-sign, t); }
+                            }
+                            if root.rah10-bank-keys.length > 0: Text {
+                                text: root.rah10-keys-confirmed
+                                    ? "Prüfwerte stimmen überein."
+                                    : "Die abgerufenen Schlüssel sind noch nicht vertrauenswürdig. Beide vollständigen SHA-256-Prüfwerte aus der offiziellen Commerzbank-Quelle eintragen; ein abweichender Wert verhindert die Übernahme.";
+                                color: root.rah10-keys-confirmed ? Theme.positive : Theme.muted;
+                                font-size: 11px; wrap: word-wrap;
+                            }
+                        }
                         if root.add-status != "": Text { text: root.add-status; color: Theme.negative; font-size: 12px; wrap: word-wrap; }
                     }
                 }
@@ -2621,11 +2675,12 @@ export component MainWindow inherits Window {
                         text: root.add-busy ? "Bitte warten …" : "Hinzufügen";
                         primary: true;
                         enabled: !root.add-busy && (root.rah10-mode
-                            ? (root.rah10-file-label != "" && dlg.rah10-password != "")
+                            ? (root.rah10-file-label != "" && dlg.rah10-password != ""
+                               && (!root.rah10-keys-needed || root.rah10-keys-confirmed))
                             : root.bank-choice >= 0);
                         clicked => {
                             if (root.rah10-mode) {
-                                root.rah10-add(dlg.rah10-password);
+                                root.rah10-add(dlg.rah10-password, dlg.rah10-exp-sign, dlg.rah10-exp-encrypt);
                             } else {
                                 root.bank-add(root.bank-choice, login.text, root.add-period);
                             }
