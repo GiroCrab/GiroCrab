@@ -318,7 +318,9 @@ impl TransferSession {
     /// only `Cancelled` is final. For `CancellationPending`, `-Unknown` and
     /// `-Failed` the order stays tracked and `cancel()` can simply be called
     /// again; it re-checks the bank's status and never resends the order.
-    /// Calling it again after `Cancelled` is a no-op. After `OutcomeUnknown`
+    /// Calling it again after `Cancelled` is a no-op. An order the bank turns
+    /// out to have accepted counts as executed from then on: it is recorded and
+    /// every later call answers `CancellationFailed`. After `OutcomeUnknown`
     /// with no order left to withdraw, it always answers `CancellationUnknown`:
     /// only the account shows whether the order went through.
     pub async fn cancel(&self) -> CancelOutcome {
@@ -342,8 +344,19 @@ impl TransferSession {
         }
         let TransferState { connector, ctx, .. } = &mut *st;
         let outcome = connector.cancel_transfer(ctx).await;
+        // Refused, and nothing left to withdraw: the bank had already accepted the order.
+        let executed = matches!(outcome, CancelOutcome::CancellationFailed { .. })
+            && !connector.has_open_order();
         if outcome == CancelOutcome::Cancelled {
             st.stage = Stage::Cancelled;
+        } else if executed {
+            // An order with an unclear outcome already has its booking.
+            if st.stage != Stage::OutcomeUnknown
+                && let Err(e) = self.record_executed(&st, false)
+            {
+                eprintln!("transfer: executed despite cancellation, not recorded: {e}");
+            }
+            st.stage = Stage::Executed;
         } else if matches!(st.stage, Stage::LoggingIn | Stage::Submitted) {
             st.stage = Stage::Closed;
         }
