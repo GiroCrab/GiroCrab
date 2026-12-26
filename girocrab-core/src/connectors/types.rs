@@ -903,7 +903,8 @@ pub trait BankConnector: Send {
         false
     }
     /// true while the bank may still hold an order that could be paid
-    /// (bunq: draft not confirmed rejected). Lets `cancel()` retry.
+    /// (bunq: draft not confirmed rejected). Lets `cancel()` retry. false after
+    /// `CancellationFailed` means the bank had already accepted the order.
     fn has_open_order(&self) -> bool {
         false
     }
