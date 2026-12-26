@@ -24,6 +24,9 @@ extension AppModel {
             return BandFigure(value: Money.format(dashboard.totalMonthlyCents), caption: String(localized: "Monatlich investiert"),
                               extra: String(localized: "\(active) aktive Sparpläne"))
         }
+        if case .account(let id) = shownSelection, account(for: id)?.balanceUnknown == true {
+            return BandFigure(value: "—", caption: String(localized: "Saldo unbekannt"))
+        }
         if let balance = displayHeaderBalance(showUsedCredit: showUsedCredit) {
             if case .account(let id) = shownSelection,
                let a = account(for: id),

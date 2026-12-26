@@ -149,6 +149,8 @@ data class WealthBreakdown(
     val currency: String = "EUR",
     /** Currencies that hold money too, but are not converted — the screen has to say so. */
     val foreignCurrencies: Set<String> = emptySet(),
+    /** At least one included balance is unknown, so the sums above are incomplete. */
+    val hasUnknownBalances: Boolean = false,
 ) {
     val assets get() = cash + depot + tangibles
     val liabilities get() = loans + creditCards
@@ -193,6 +195,7 @@ fun wealthBreakdown(s: AppUiState): WealthBreakdown {
         creditCards = if (cards < 0) -cards else 0L,
         currency = currency,
         foreignCurrencies = visible.map { it.currency.ifBlank { "EUR" } }.toSet() - currency,
+        hasUnknownBalances = visible.any { it.balanceUnknown },
     )
 }
 
@@ -233,6 +236,10 @@ fun partitionVisibleAccounts(
 /** Group header balance total: archived accounts never contribute (matching iOS). */
 fun groupBalanceCents(accounts: List<Account>): Long =
     accounts.filterNot { it.archived }.sumOf { it.balanceCents }
+
+/** A group total is incomplete when any active balance in it is unknown. */
+fun groupBalanceUnknown(accounts: List<Account>): Boolean =
+    accounts.any { !it.archived && it.balanceUnknown }
 
 /** Currency of a group header total, or null when active accounts mix currencies (no fake EUR sum). */
 fun groupBalanceCurrency(accounts: List<Account>): String? {
@@ -293,7 +300,8 @@ fun AccountsAndWealthScreen(
                 Column(Modifier.weight(1f)) {
                     Text("Vermögen", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
                     Text(
-                        formatMoney(wealth.net, wealth.currency, masked),
+                        if (wealth.hasUnknownBalances) "— (unvollständig)"
+                        else formatMoney(wealth.net, wealth.currency, masked),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -495,7 +503,9 @@ private fun AccountGroupSection(
                     modifier = Modifier.weight(1f).clickable(onClick = onSelectGroup), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val totalCurrency = groupBalanceCurrency(accounts)
                 if (totalCurrency != null) {
-                    Text(formatMoney(groupBalanceCents(accounts), currency = totalCurrency, masked = masked),
+                    Text(
+                        if (groupBalanceUnknown(accounts)) "—"
+                        else formatMoney(groupBalanceCents(accounts), currency = totalCurrency, masked = masked),
                         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore,

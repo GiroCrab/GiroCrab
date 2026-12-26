@@ -619,7 +619,11 @@ fn build_with(
                 } else {
                     a.bank_name.clone()
                 };
-                r.amount = hide(money(a.balance_cents, &a.currency));
+                r.amount = hide(if a.balance_unknown {
+                    "—".to_string()
+                } else {
+                    money(a.balance_cents, &a.currency)
+                });
                 r.negative = a.balance_cents < 0 && !input.privacy;
                 r.color_hex = a.color_hex.clone();
                 r.icon = account_icon(a.kind).into();

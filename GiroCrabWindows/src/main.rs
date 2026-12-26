@@ -250,11 +250,12 @@ fn hex_color(hex: &str) -> Option<slint::Color> {
 
 fn account_rows(vault: &Vault, privacy: bool) -> Result<(Vec<AccountRow>, String), String> {
     let accounts = vault.list_accounts().map_err(|e| e.to_string())?;
-    let total: i64 = accounts
+    let included: Vec<_> = accounts
         .iter()
         .filter(|a| a.in_total && a.currency == "EUR" && a.archived_unix.is_none())
-        .map(|a| a.balance_cents)
-        .sum();
+        .collect();
+    let total: i64 = included.iter().map(|a| a.balance_cents).sum();
+    let total_unknown = included.iter().any(|a| a.balance_unknown);
     // Accounts are grouped under their bank; the sort is stable, so the order inside a group stays.
     let mut sorted: Vec<&_> = accounts.iter().collect();
     sorted.sort_by_key(|a| a.bank_name.to_lowercase());
@@ -292,7 +293,12 @@ fn account_rows(vault: &Vault, privacy: bool) -> Result<(Vec<AccountRow>, String
             }
         })
         .collect();
-    Ok((rows, daily::mask(&money(total, "EUR"), privacy)))
+    let total_text = if total_unknown {
+        format!("{} (unvollständig)", money(total, "EUR"))
+    } else {
+        money(total, "EUR")
+    };
+    Ok((rows, daily::mask(&total_text, privacy)))
 }
 
 /// Most bookings the list keeps in memory per account scope; filters run on these without the vault.
