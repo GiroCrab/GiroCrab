@@ -42909,6 +42909,17 @@
         }
       }
     },
+    "Vorgang abgebrochen – es wurde nichts gesendet." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Request cancelled – nothing was sent."
+          }
+        }
+      }
+    },
     "Vorgemerkt" : {
       "extractionState" : "manual",
       "localizations" : {

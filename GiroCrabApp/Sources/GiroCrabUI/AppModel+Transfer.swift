@@ -393,13 +393,16 @@ extension AppModel {
         payeeCheck = nil
         activeTransfer = nil
         transferBusy = false
+        let standing = activeTransferIsStanding
         if useBankName, let name = pending.check.bankName {
-            transferDraft.name = name
+            if standing { standingDraft.name = name } else { transferDraft.name = name }
             transferError = String(localized: "Name des Kontoinhabers übernommen – bitte prüfen und erneut freigeben. Es wurde nichts gesendet.")
         } else {
-            transferError = String(localized: "Überweisung abgebrochen – es wurde nichts gesendet.")
+            transferError = standing
+                ? String(localized: "Vorgang abgebrochen – es wurde nichts gesendet.")
+                : String(localized: "Überweisung abgebrochen – es wurde nichts gesendet.")
         }
-        showTransferSheet = true
+        if standing { failStandingOrder() } else { showTransferSheet = true }
         if let transfer { cancelTransferSession(transfer, confirmedMessage: nil) }
     }
 
