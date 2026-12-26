@@ -47,6 +47,9 @@ Händlererkennung.
 Auf dem Mac stehen beide Listen in einer `List` unter der fest stehenden `Form` mit Hauptschalter und Suchfeld: Die `Form`
 baute alle knapp 300 Zeilen auf einmal, die `List` nur die sichtbaren. `CardRowBackground` zeichnet je Zeile ihr Stück der
 Karte. Tab geht in die Liste, Pfeiltasten wählen eine Zeile, Tab geht weiter zu ihren Knöpfen und ihrem Schalter.
+Ein nicht gesicherter Domain-Text bleibt, wenn seine Zeile wegscrollt (`MerchantDomainDrafts`), bis zum Wechsel oder
+Sperren des Tresors. Die Überschrift „Eigene Händler“ teilt sich die Zeile mit dem ersten eigenen Händler; dessen
+Kontextmenü öffnet dort nicht (`NoRowMenu`).
 
 Die beiden Listen sind ausgegraut, solange die Erkennung aus ist. Ein Schalter steht sofort in der neuen Stellung; die
 Änderung läuft im Hintergrund, nach den Änderungen davor (`settingsWriteTask`). Danach lädt alles, was Händlernamen
