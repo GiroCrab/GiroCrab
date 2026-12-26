@@ -148,6 +148,10 @@ struct LoanTotalCard: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("Gesamttilgung").appFont(.headline).fixedSize()
+                        // tells the rows apart even without any original amount
+                        if totals.count > 1 {
+                            Text(total.currency).appFont(.headline).fixedSize()
+                        }
                         if let repaid = total.repaid {
                             Text("\(repaid.formatted(.percent.precision(.fractionLength(0)))) getilgt")
                                 .sensitive(.amounts)
@@ -167,6 +171,7 @@ struct LoanTotalCard: View {
                     }
                     if total.missingCount > 0 {
                         Text("Nicht eingerechnet, ursprünglicher Kreditbetrag fehlt: \(total.missingCount)")
+                            .sensitive(.amounts) // how many loans: a quantity
                             .appFont(.caption).foregroundStyle(Theme.secondary)
                     }
                 }
