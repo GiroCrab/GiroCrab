@@ -228,12 +228,13 @@ pub fn chart(days: &[Day], only: Option<Class>) -> Option<Chart> {
         .iter()
         .map(|d| if only.is_some() { 0 } else { d.liabilities })
         .collect();
-    let hi = tops
-        .iter()
-        .map(|t| t[3])
+    // every edge of the stack counts: a negative cash day reaches below zero
+    let edges = || tops.iter().flatten().copied();
+    let hi = edges().chain(line.iter().copied()).max()?;
+    let lo = edges()
+        .chain(liab.iter().copied())
         .chain(line.iter().copied())
-        .max()?;
-    let lo = liab.iter().chain(&line).copied().min()?;
+        .min()?;
     let (top, bottom) = (hi.max(0), lo.min(0));
     let (top, bottom) = if top == bottom {
         (top + 100, bottom)
@@ -396,7 +397,14 @@ pub fn render(
     } else {
         days
     };
+    // privacy mode: the plotted values are amounts too, so nothing is drawn (the ticks and the
+    // readout are masked by `money`)
     let (layers, ticks) = match chart(days, only) {
+        Some(c) if privacy => {
+            let mid = c.bottom_cents + (c.top_cents - c.bottom_cents) / 2;
+            let ticks = [c.top_cents, mid, c.bottom_cents].map(|v| SharedString::from(money(v)));
+            (Vec::new(), ticks.to_vec())
+        }
         Some(c) => {
             let mid = c.bottom_cents + (c.top_cents - c.bottom_cents) / 2;
             let ticks = [c.top_cents, mid, c.bottom_cents].map(|v| SharedString::from(money(v)));
@@ -523,6 +531,31 @@ mod tests {
         let o = [("CHF".to_string(), 300), ("USD".to_string(), 120)];
         assert_eq!(extra_line(&o, &m, false), "Zusätzlich: 300 CHF · 120 USD");
         assert!(!extra_line(&o, &m, true).contains("300"));
+    }
+
+    #[test]
+    fn negative_cash_stays_inside_the_range() {
+        // cash −100 €, Sachwerte 200 €: the cash edge at −100 € is part of the range
+        let d = Day {
+            date: "2026-01-01".into(),
+            cash: -10_000,
+            tangibles: 20_000,
+            net: 10_000,
+            ..Day::default()
+        };
+        let c = chart(
+            &[
+                d.clone(),
+                Day {
+                    date: "2026-01-02".into(),
+                    ..d
+                },
+            ],
+            None,
+        )
+        .unwrap();
+        assert_eq!(c.bottom_cents, -10_000);
+        assert_eq!(c.top_cents, 10_000);
     }
 
     #[test]
