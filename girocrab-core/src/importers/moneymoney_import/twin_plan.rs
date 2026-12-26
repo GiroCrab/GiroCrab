@@ -8,7 +8,7 @@
 //! as many as possible, then as close in date as possible.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet, hash_map::Entry};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -92,6 +92,10 @@ fn plan_group(
     let mut seats: Vec<(usize, Option<i64>)> = Vec::new();
     let mut edges: Vec<Vec<(usize, i64)>> = Vec::new();
     let mut rows: Vec<i64> = Vec::new();
+    let mut row_of: HashMap<i64, usize> = HashMap::new();
+    // many equal payments on one day ask the same questions
+    let mut known = HashMap::new();
+    let mut closer = HashMap::new();
     for (i, t) in group {
         let stored: Option<(i64, bool)> = conn
             .prepare_cached(
@@ -114,12 +118,22 @@ fn plan_group(
             }
             None => None,
         };
-        let Some(twins) = candidates(conn, account, stored, t)? else {
-            return Ok(None);
+        let question = (
+            stored,
+            (&t.booking_date, &t.value_date, &t.currency, &t.purpose),
+            (&t.counterparty, &t.original_counterparty),
+            &t.counterparty_iban,
+        );
+        let twins = match known.entry(question) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => match candidates(conn, account, stored, t, &mut closer)? {
+                Some(twins) => e.insert(twins),
+                None => return Ok(None),
+            },
         };
         let mut mine = Vec::new();
-        for (id, cost) in twins {
-            let row = rows.iter().position(|r| *r == id).unwrap_or_else(|| {
+        for (&id, &cost) in &*twins {
+            let row = *row_of.entry(id).or_insert_with(|| {
                 rows.push(id);
                 rows.len() - 1
             });
@@ -143,12 +157,14 @@ fn plan_group(
 
 /// The imported rows `t` may belong to, with the cost of each: the distance in days first;
 /// then a row that carries the same two dates (the import may swap them); then a row found
-/// by the booking date. `None`: several rows of one day differ in content.
+/// by the booking date. `None`: several rows of one day differ in content. `closer` keeps the
+/// answers of [`bank_booking_closer`] for this account and amount.
 fn candidates(
     conn: &Connection,
     account: i64,
     stored: Option<i64>,
     t: &RemoteTransaction,
+    closer: &mut HashMap<(Option<i64>, String, i64, String), bool>,
 ) -> CoreResult<Option<HashMap<i64, i64>>> {
     let mut costs: HashMap<i64, i64> = HashMap::new();
     let days =
@@ -173,18 +189,23 @@ fn candidates(
                 }
             }
             for hit in &hits {
-                if hit.days > 0
-                    && bank_booking_closer(
-                        conn,
-                        account,
-                        stored,
-                        &hit.date,
-                        hit.days,
-                        t.amount_cents,
-                        &t.currency,
-                    )?
-                {
-                    continue;
+                if hit.days > 0 {
+                    let key = (stored, hit.date.clone(), hit.days, t.currency.clone());
+                    let is_closer = match closer.entry(key) {
+                        Entry::Occupied(e) => *e.get(),
+                        Entry::Vacant(e) => *e.insert(bank_booking_closer(
+                            conn,
+                            account,
+                            stored,
+                            &hit.date,
+                            hit.days,
+                            t.amount_cents,
+                            &t.currency,
+                        )?),
+                    };
+                    if is_closer {
+                        continue;
+                    }
                 }
                 let (a, b) = (hit.date.as_str(), hit.value_date.as_str());
                 let (booked, value) = (t.booking_date.as_str(), t.value_date.as_str());
