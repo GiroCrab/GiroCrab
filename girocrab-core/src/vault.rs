@@ -20,7 +20,9 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, params};
 use zeroize::Zeroizing;
 
+use crate::app_log::{AppLogEvent, record_beside};
 use crate::error::{CoreError, CoreResult};
+use crate::secret::raw_key_sql;
 
 pub(crate) mod accounts;
 mod backup;
@@ -29,6 +31,7 @@ pub(crate) mod bookings;
 pub(crate) mod cache;
 mod categories;
 pub(crate) mod connections;
+mod counter_rule;
 mod duplicates;
 pub(crate) mod enable_banking_apps;
 mod holdings;
@@ -196,6 +199,8 @@ CREATE TABLE IF NOT EXISTS settings (
 #[derive(uniffi::Object)]
 pub struct Vault {
     conn: Mutex<Connection>,
+    /// Serialize incoming DAB snapshots and the replay of approved snapshots.
+    pub(crate) dab_capture_lock: Mutex<()>,
     pub(crate) pending_account_fetches: Mutex<
         std::collections::HashMap<
             i64,
@@ -225,6 +230,11 @@ pub struct Vault {
     pub(crate) merchant_rules: Mutex<Arc<crate::merchants::MerchantRules>>,
     /// Bumped when the data is replaced without moving the change count (`cache::DataStamp`).
     data_generation: AtomicU64,
+    /// Bumped to end a running load of daily prices (`security_prices::load`).
+    pub(crate) price_loads: AtomicU64,
+    /// Customer IDs that fetches of this run of the app sent, by connection: the log
+    /// masks them even after the setting changed. Never stored.
+    pub(crate) used_customer_ids: Mutex<Vec<(i64, Zeroizing<String>)>>,
     _open: OpenVault,
     /// Advisory lock on `<path>.lock` (flock on Unix, LockFileEx on Windows),
     /// declared after `conn` so SQLite closes before the lock is released.
@@ -464,6 +474,7 @@ impl Vault {
         }
         self.conn.clear_poison();
         eprintln!("vault: recovered the connection after a panic");
+        record_beside(&self.path, AppLogEvent::VaultRecovered);
         Ok(conn)
     }
 
@@ -479,8 +490,10 @@ impl Vault {
                 message: "master key must be at least 16 bytes".into(),
             });
         }
+        #[cfg(test)]
+        crate::test_support::fast_password_hashing();
         // Raw key syntax: x'..hex..' -> no PBKDF2 on every open, key comes from Keychain.
-        let pragma = Zeroizing::new(format!("PRAGMA key = \"x'{}'\";", hex::encode(key)));
+        let pragma = raw_key_sql("PRAGMA key = \"x'", key, "'\";");
         conn.execute_batch(&pragma)?;
         // Best effort: lock + wipe SQLCipher's in-memory key/page buffers.
         // Not in unit tests: the mlock/munlock on every allocation makes the
@@ -490,6 +503,14 @@ impl Vault {
             let _ = conn.query_row("PRAGMA cipher_memory_security = ON;", [], |_| Ok(()));
         }
         Ok(())
+    }
+
+    /// Unit tests don't survive a power cut, so they don't wait until every commit is on the
+    /// disk (slow on Windows). Does nothing in the app: its vaults always wait.
+    pub(crate) fn skip_disk_sync_in_tests(conn: &Connection, schema: &str) {
+        if cfg!(test) {
+            let _ = conn.execute_batch(&format!("PRAGMA {schema}.synchronous = OFF;"));
+        }
     }
 
     /// True if the file starts with the plaintext SQLite header.
@@ -536,6 +557,8 @@ impl Vault {
         let _ = crate::importers::moneymoney_import::clear_old_import_bank_name(conn);
         // remove stored loan links whose booking currency disagrees with the loan account (#2335)
         let _ = crate::loans::unlink_mismatched_currency_links(conn);
+        // depot activity in bookings an older version stored
+        let _ = crate::connectors::derive_stored_activities(conn);
     }
 
     fn purge_deleted_connection_secrets(conn: &Connection) -> CoreResult<()> {
@@ -558,11 +581,21 @@ impl Vault {
         crate::schema::check_not_too_new(conn)?;
         // Connection settings first: neither pragma takes effect inside a transaction.
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
+        Self::skip_disk_sync_in_tests(conn, "main");
         // Drop untrusted triggers/views before schema steps or marker writes can fire them.
         let _ = backup::drop_triggers_and_views(conn, "main");
         // All pending steps in one transaction (SQLite DDL is transactional): an
         // aborted run leaves the old schema and `user_version`, never half of it.
         crate::schema::migrate(conn)
+    }
+
+    /// Runs an `SELECT sqlcipher_export(…)` in one transaction. On its own it commits after every
+    /// table and index (over 150 times) and waits each time until the data is on the disk.
+    /// A failed export is rolled back, so the attached database can be detached.
+    pub(crate) fn export_at_once(conn: &Connection, export: &str) -> rusqlite::Result<()> {
+        let tx = conn.unchecked_transaction()?;
+        tx.query_row(export, [], |_| Ok(()))?;
+        tx.commit()
     }
 
     /// Writes a consistent copy of this vault to `dest_path` (replacing it),
@@ -586,11 +619,10 @@ impl Vault {
         })?;
         let conn = self.db()?;
         conn.execute("ATTACH DATABASE ?1 AS snap KEY ?2", params![dest_path, key])?;
-        let res = conn
-            .query_row("SELECT sqlcipher_export('snap')", [], |_| Ok(()))
-            .and_then(|_| {
-                conn.execute_batch(&format!("PRAGMA snap.user_version = {SCHEMA_VERSION}"))
-            });
+        Self::skip_disk_sync_in_tests(&conn, "snap");
+        let res = Self::export_at_once(&conn, "SELECT sqlcipher_export('snap')").and_then(|()| {
+            conn.execute_batch(&format!("PRAGMA snap.user_version = {SCHEMA_VERSION}"))
+        });
         let _ = conn.execute_batch("DETACH DATABASE snap");
         res?;
         Ok(())
@@ -795,6 +827,8 @@ impl Vault {
     pub fn open(path: String, key: Vec<u8>) -> Result<Arc<Self>, CoreError> {
         let key = Zeroizing::new(key);
         let lock = Self::acquire_lock(&path)?;
+        #[cfg(test)]
+        crate::test_support::start_from_template(&path, &key);
         // Default (SQLCipher 4 settings) first; if the key check fails, retry with
         // explicit compatibility modes for vaults written by older SQLCipher builds.
         // SQLCipher wants cipher_compatibility after the key, so it is set second.
@@ -867,6 +901,7 @@ impl Vault {
         refund_offsets.register(&conn)?;
         let vault = Arc::new(Vault {
             conn: Mutex::new(conn),
+            dab_capture_lock: Mutex::new(()),
             pending_account_fetches: Mutex::new(std::collections::HashMap::new()),
             equateplus_doc_claims: Mutex::new(std::collections::HashMap::new()),
             path,
@@ -878,6 +913,8 @@ impl Vault {
             refund_offsets,
             merchant_rules: Mutex::new(crate::merchants::MerchantRules::builtin().clone()),
             data_generation: AtomicU64::new(0),
+            price_loads: AtomicU64::new(0),
+            used_customer_ids: Default::default(),
             _open: OpenVault::new(),
             _lock: lock,
         });
@@ -901,7 +938,7 @@ impl Vault {
                 message: "master key must be at least 16 bytes".into(),
             });
         }
-        let pragma = Zeroizing::new(format!("PRAGMA rekey = \"x'{}'\";", hex::encode(&*key)));
+        let pragma = raw_key_sql("PRAGMA rekey = \"x'", &key, "'\";");
         self.db()?.execute_batch(&pragma)?;
         *self.kept_key() = key;
         Ok(())
@@ -911,7 +948,7 @@ impl Vault {
     /// (replacing it), for the sync folder. Runs under the connection lock,
     /// so concurrent writes never end up half in the copy.
     pub fn write_snapshot(&self, dest_path: String) -> Result<(), CoreError> {
-        let raw_key = Zeroizing::new(format!("x'{}'", hex::encode(&**self.kept_key())));
+        let raw_key = raw_key_sql("x'", &self.kept_key(), "'");
         self.export_to(&dest_path, &raw_key)
     }
 
@@ -1111,6 +1148,7 @@ mod poison_tests {
     #[test]
     fn panic_under_the_lock_rolls_back_and_recovers() {
         let dir = crate::test_support::TempDir::new("gc-poison");
+        let log = crate::app_log::AppLog::open(dir.path().to_string_lossy().into());
         let v = Vault::open(dir.join("v.db").to_string_lossy().into(), vec![5u8; 32]).unwrap();
         let res = catch_unwind(AssertUnwindSafe(|| {
             let db = v.db().unwrap();
@@ -1130,6 +1168,9 @@ mod poison_tests {
             .query_row("SELECT count(*) FROM account_groups", [], |r| r.get(0))
             .unwrap();
         assert_eq!(groups, 0);
+        let entries = log.entries();
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert!(entries[0].message.contains("Absturz im Core"));
         db.execute_batch("ATTACH DATABASE ':memory:' AS other KEY ''")
             .unwrap();
         drop(db);

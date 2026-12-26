@@ -918,6 +918,7 @@ impl PortalConnector {
                         source_url: document_source(connection_id, id),
                         title,
                         date: document_date(doc),
+                        delivered: String::new(),
                     });
                     known.insert(id.to_string());
                     consecutive_failures = 0;

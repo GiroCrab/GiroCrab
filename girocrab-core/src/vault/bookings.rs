@@ -825,6 +825,11 @@ impl Vault {
         db: &rusqlite::Connection,
         filter: &BookingFilter,
     ) -> Result<FilterSql, CoreError> {
+        if filter.cursor.is_some() && filter.offset > 0 {
+            return Err(CoreError::invalid(tr(
+                "Ein Buchungs-Cursor darf nicht zusammen mit einem Offset verwendet werden.",
+            )));
+        }
         // linked refunds netted when the user chose so (#714), for links whose other booking
         // lies in the accounts this filter sums (`totals_set` in a totals context)
         let refund_scope = if self.refund_offsets_ready(db)? {
@@ -1111,6 +1116,15 @@ impl Vault {
             ));
         }
         let parts_as_stored = part_condition.is_empty() && refund_scope.is_none();
+        if let Some(cursor) = &filter.cursor {
+            let p_date = args.len() + 1;
+            let p_id = args.len() + 2;
+            args.push(Box::new(cursor.booking_date.clone()));
+            args.push(Box::new(cursor.id));
+            wh.push(format!(
+                "(t.booking_date < ?{p_date} OR (t.booking_date = ?{p_date} AND t.id < ?{p_id}))"
+            ));
+        }
         Ok(FilterSql {
             cte,
             where_sql: wh.join(" AND "),
@@ -1502,7 +1516,13 @@ pub(crate) fn write_manual_category(
 ) -> Result<(), CoreError> {
     let n = conn.execute(
         // never behind the stamp a split or another device's clock left (#1662)
-        "UPDATE transactions SET category_id = ?1, rule_id = NULL, category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END, category_ms = MAX(category_ms + 1, ?3) WHERE id = ?2",
+        "UPDATE transactions SET category_id = ?1, rule_id = NULL,
+            category_source = CASE WHEN ?1 IS NULL THEN 'none' ELSE 'manual' END,
+            category_ms = MAX(category_ms + 1, ?3),
+            advanzia_category_clear_ms = CASE WHEN ?1 IS NULL AND
+                (external_id LIKE 'pending-hold-portal-advanzia-%' OR external_id LIKE 'advanzia-hold-%')
+                THEN MAX(category_ms + 1, ?3) ELSE advanzia_category_clear_ms END
+          WHERE id = ?2",
         params![category_id, transaction_id, crate::dates::now_ms()],
     )?;
     if n == 0 {
@@ -2156,6 +2176,7 @@ impl PageSums {
             flow: self.flow,
             running_balances: Vec::new(),
             day_balances: Vec::new(),
+            next_cursor: None,
         }
     }
 }
@@ -2514,6 +2535,16 @@ impl Vault {
         if filter.with_balances {
             (page.running_balances, page.day_balances) =
                 super::balances::page_balances(&db, &filter.account_ids, &page.transactions)?;
+        }
+        if filter.limit > 0 {
+            let len = page.transactions.len() as u32;
+            let has_more = filter.offset.saturating_add(len) < page.total_count;
+            if has_more {
+                page.next_cursor = page.transactions.last().map(|b| BookingCursor {
+                    booking_date: b.booking_date.clone(),
+                    id: b.id,
+                });
+            }
         }
         Ok(page)
     }
@@ -3077,6 +3108,78 @@ mod paging_tests {
         assert_eq!(third.income_cents, all.income_cents);
         assert_eq!(third.expense_cents, all.expense_cents);
         assert!(page(all.total_count + 1, true).transactions.is_empty());
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn a_cursor_walk_matches_the_full_list() {
+        let (v, p) = demo();
+        let all = v.list_transactions(BookingFilter::default()).unwrap();
+        for whole_days in [false, true] {
+            let mut walked = Vec::new();
+            let mut cursor = None;
+            let mut pages = 0;
+            loop {
+                let page = v
+                    .list_transactions(BookingFilter {
+                        limit: 5,
+                        cursor: cursor.clone(),
+                        whole_days,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                let last = page.transactions.last().map(|b| BookingCursor {
+                    booking_date: b.booking_date.clone(),
+                    id: b.id,
+                });
+                if page.next_cursor.is_some() {
+                    assert_eq!(page.next_cursor, last);
+                }
+                walked.extend(page.transactions);
+                pages += 1;
+                if page.next_cursor.is_none() || pages > all.total_count {
+                    assert!(page.next_cursor.is_none(), "final page ends the walk");
+                    break;
+                }
+                cursor = page.next_cursor;
+            }
+            assert_eq!(debug(&walked), debug(&all.transactions));
+        }
+        let err = v
+            .list_transactions(BookingFilter {
+                limit: 5,
+                offset: 1,
+                cursor: Some(BookingCursor {
+                    booking_date: "2026-01-01".into(),
+                    id: 1,
+                }),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput { .. }));
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn a_cursor_page_that_ends_the_list_carries_no_cursor() {
+        let (v, p) = demo();
+        let all = v.list_transactions(BookingFilter::default()).unwrap();
+        let first = v
+            .list_transactions(BookingFilter {
+                limit: 5,
+                ..Default::default()
+            })
+            .unwrap();
+        // exactly the rest of the list: a full page, but nothing after it
+        let rest = v
+            .list_transactions(BookingFilter {
+                limit: all.total_count - 5,
+                cursor: first.next_cursor,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(rest.transactions.len() as u32, all.total_count - 5);
+        assert!(rest.next_cursor.is_none());
         let _ = std::fs::remove_file(p);
     }
 

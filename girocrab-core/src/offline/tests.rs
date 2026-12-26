@@ -1124,7 +1124,7 @@ fn category_sums_count_only_eur_across_accounts() {
 }
 
 /// CodeRabbit (#1855): an amount edit evaluates a rule-assigned category again (a rule may
-/// match amounts), like the sync merge on a receiving device; a manual category stays.
+/// match amounts); a manual category stays.
 #[test]
 fn amount_edit_reevaluates_a_rule_category_but_keeps_a_manual_one() {
     let v = vault("offline-amount-rule");

@@ -29,11 +29,15 @@ Diagramme, Filter, Umschalter, Knöpfe und Kennzahlenreihen gehören nicht ins B
 
 Beträge verschiedener Währungen werden nicht summiert (#569). Weitere Währungen stehen in der Zeile unter dem Band.
 
+Die Zusatzzeile eines Kontos bleibt auf Mac und iPad (auch in schmalen Fenstern) einzeilig; was nicht passt, entfällt von rechts. Auf dem iPhone bricht sie bei kompakter Breite auf so viele Zeilen um wie nötig, auch bei sehr großer Schrift (#3939).
+
 ## Darunter
 
 Unter dem Band folgen gegebenenfalls Sicht-Umschalter, zuletzt abgerufene Daten oder ergänzende Angaben, das Diagramm, die Filter und der Inhalt. Auf iPhone und iPad stehen die Sicht-Umschalter der Buchungen und des Depots wie bisher über dem Band. Die Filter bleiben beim Ausblenden des Diagramms verfügbar. Die Kennzahlenreihe der Buchungsliste gehört zum Inhalt und scrollt mit ihm.
 
 In Vermögen stehen die Inhaber und die Häkchen für Verbindlichkeiten und Direktbesitz in der Filterzeile. Die Zusammensetzung steht über den Filtern. Hinweise zum Stichtag und zu ausgeblendeten Immobilien folgen darunter.
+
+Umfasst die Auswahl mindestens zwei Darlehen (Kontogruppe, Kontoart, Bank oder Mehrfachauswahl), steht unter dem Diagramm die „Gesamttilgung“: Anteil, Restschuld und ursprünglicher Betrag, je Währung getrennt. Darlehen ohne ursprünglichen Kreditbetrag werden nicht eingerechnet und gezählt genannt.
 
 ## Diagrammhöhe
 

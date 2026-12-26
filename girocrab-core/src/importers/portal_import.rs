@@ -11,17 +11,14 @@
 //! schema-agnostic: any array of objects carrying a date, an amount and a
 //! description is treated as a transaction list.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
-use crate::connectors::{
-    FetchResult, RemoteAccount, RemoteTransaction, SyncSummary, store_fetch,
-    store_fetch_with_portal_context,
-};
+use crate::connectors::{FetchResult, ImportRun, RemoteAccount, RemoteTransaction, SyncSummary};
 use crate::dates::{day_month_on_or_before, de_dates, iso, month_from_name};
 use crate::error::CoreError;
 use crate::i18n::{tr, trf};
@@ -1136,8 +1133,27 @@ fn to_fetch(
     holds: Vec<Parsed>,
     balance: Option<i64>,
 ) -> FetchResult {
-    let (mut account, transactions) = card_account(
+    fetch_into(
         &account_ref(kind, connection_id),
+        name,
+        kind,
+        parsed,
+        holds,
+        balance,
+    )
+}
+
+/// [`to_fetch`] into the account with `account_ref` (see [`stored_account_ref`]).
+fn fetch_into(
+    account_ref: &str,
+    name: &str,
+    kind: ConnectorKind,
+    parsed: Vec<Parsed>,
+    holds: Vec<Parsed>,
+    balance: Option<i64>,
+) -> FetchResult {
+    let (mut account, transactions) = card_account(
+        account_ref,
         name,
         "",
         parsed,
@@ -1232,6 +1248,88 @@ pub(crate) fn account_ref(kind: ConnectorKind, connection_id: i64) -> String {
         kind.as_str().replace(':', "-"),
         connection_id
     )
+}
+
+/// The `external_ref` of the login's portal account as stored. [`account_ref`] holds the
+/// local connection id, which differs on every device: an account created on another
+/// device keeps that device's id when the vault merge brings it here, and a sync here
+/// looking only for its own id would open a second account. Takes this device's own
+/// ref first, then the oldest account of the login with another device's ref, else the
+/// own ref for a new account. Card accounts (`<ref>-<card>`) are not the portal account;
+/// logins with several cards keep their own base (statements and keyed cards build on it).
+fn stored_account_ref(
+    conn: &rusqlite::Connection,
+    kind: ConnectorKind,
+    connection_id: i64,
+) -> Result<String, CoreError> {
+    let own = account_ref(kind, connection_id);
+    let prefix = own.trim_end_matches(|c: char| c.is_ascii_digit());
+    let mut q = conn.prepare(
+        "SELECT external_ref FROM accounts
+          WHERE connection_id = ?1 AND deleted_ms IS NULL AND substr(external_ref, 1, ?2) = ?3
+          ORDER BY external_ref = ?4 DESC, id",
+    )?;
+    let refs = q.query_map(
+        params![connection_id, prefix.len() as i64, prefix, own],
+        |r| r.get::<_, String>(0),
+    )?;
+    for r in refs {
+        let r = r?;
+        let id = &r[prefix.len()..];
+        if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) {
+            return Ok(r);
+        }
+    }
+    Ok(own)
+}
+
+/// Base account of a login (the existing account selection for hold recovery).
+fn portal_base_account(
+    db: &rusqlite::Connection,
+    kind: ConnectorKind,
+    connection_id: i64,
+) -> Result<Option<i64>, CoreError> {
+    let reference = stored_account_ref(db, kind, connection_id)?;
+    Ok(db
+        .query_row(
+            "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2 AND deleted_ms IS NULL",
+            params![connection_id, reference],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Verified history requires a sole, live card.
+fn sole_visa_account(
+    db: &rusqlite::Connection,
+    connection_id: i64,
+) -> Result<Option<(i64, i64)>, CoreError> {
+    Ok(db
+        .query_row(
+            "SELECT MIN(id), MIN(created_ms) FROM accounts
+             WHERE connection_id = ?1 AND deleted_ms IS NULL
+             HAVING COUNT(*) = 1 AND MAX(archived_unix) IS NULL",
+            [connection_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+/// Ordinary hold recovery preserves the base-account lookup, including
+/// multi-card logins. A sole keyed Visa account is the unambiguous fallback.
+fn portal_hold_account(
+    db: &rusqlite::Connection,
+    kind: ConnectorKind,
+    connection_id: i64,
+    verified: bool,
+) -> Result<Option<i64>, CoreError> {
+    if !verified || kind != ConnectorKind::AmazonVisa {
+        let base = portal_base_account(db, kind, connection_id)?;
+        if base.is_some() || kind != ConnectorKind::AmazonVisa {
+            return Ok(base);
+        }
+    }
+    Ok(sole_visa_account(db, connection_id)?.map(|(id, _)| id))
 }
 
 /// Connector of a portal the app reads in its embedded browser (Edenred): a
@@ -1330,7 +1428,7 @@ struct CardCapture {
 
 /// Bookings, pending charges and balance per card; only cards with any of them.
 fn parse_cards(bodies: &[String], keys: &[String], kind: ConnectorKind) -> Vec<CardCapture> {
-    parse_cards_with_ownership(bodies, keys, kind, true)
+    parse_cards_with_ownership(bodies, keys, kind, true, false)
 }
 
 fn parse_cards_with_ownership(
@@ -1338,6 +1436,7 @@ fn parse_cards_with_ownership(
     keys: &[String],
     kind: ConnectorKind,
     allow_unkeyed: bool,
+    verified_empty_visa: bool,
 ) -> Vec<CardCapture> {
     group_by_card(
         bodies,
@@ -1346,18 +1445,57 @@ fn parse_cards_with_ownership(
         kind == ConnectorKind::AmazonVisa,
     )
     .into_iter()
-    .map(|(key, group)| {
+    .filter_map(|(key, group)| {
         let c = parse_capture(&group, kind);
-        CardCapture {
-            key,
-            posted: c.posted,
-            pending: c.pending,
-            balance: c.balance.map(|(_, b)| b),
-            credit: c.credit,
+        if !c.posted.is_empty()
+            || !c.pending.is_empty()
+            || c.balance.is_some()
+            || (verified_empty_visa && visa_empty_terminal_list(&group))
+        {
+            Some(CardCapture {
+                key,
+                posted: c.posted,
+                pending: c.pending,
+                balance: c.balance.map(|(_, b)| b),
+                credit: c.credit,
+            })
+        } else {
+            None
         }
     })
-    .filter(|c| !c.posted.is_empty() || !c.pending.is_empty() || c.balance.is_some())
     .collect()
+}
+
+/// A verified maximum/initial history may contain no rows at all. Require
+/// an actual terminal list in the import buffer, not merely an empty parse.
+/// The continuation may omit the single-card flag which the first page supplied.
+fn visa_empty_terminal_list(bodies: &[String]) -> bool {
+    let mut single_card = false;
+    let mut terminal = false;
+    for body in bodies {
+        let Ok(v) = serde_json::from_str::<Value>(body) else {
+            continue;
+        };
+        let Some(rows) = v.get("elements").and_then(Value::as_array) else {
+            continue;
+        };
+        let Some(metadata) = v.get("metadata").and_then(Value::as_object) else {
+            continue;
+        };
+        match v.get("hasMultipleCards") {
+            Some(Value::Bool(false)) => single_card = true,
+            None => {}
+            _ => return false,
+        }
+        terminal |= rows.is_empty()
+            && metadata.get("hasPendingRecords").and_then(Value::as_bool) == Some(false)
+            && match metadata.get("nextCursor") {
+                None | Some(Value::Null) => true,
+                Some(Value::String(cursor)) => cursor.is_empty(),
+                _ => false,
+            };
+    }
+    single_card && terminal
 }
 
 /// An account this login already has (earlier portal syncs, MoneyMoney import).
@@ -2210,14 +2348,7 @@ impl Vault {
         kind: ConnectorKind,
         connection_id: i64,
     ) -> Result<Option<i64>, CoreError> {
-        let db = self.db()?;
-        Ok(db
-            .query_row(
-                "SELECT id FROM accounts WHERE connection_id = ?1 AND external_ref = ?2 AND deleted_ms IS NULL",
-                params![connection_id, account_ref(kind, connection_id)],
-                |r| r.get(0),
-            )
-            .optional()?)
+        portal_base_account(&*self.db()?, kind, connection_id)
     }
 
     /// Accounts of a login with their card digits and booking ids.
@@ -2282,7 +2413,7 @@ impl Vault {
 
     fn import_parsed(
         &self,
-        connection_id: i64,
+        run: &ImportRun<'_>,
         parsed: Vec<Parsed>,
         holds: Vec<Parsed>,
         balance: Option<i64>,
@@ -2290,13 +2421,13 @@ impl Vault {
         unkeyed_capture: bool,
         credit: CardCredit,
     ) -> Result<SyncSummary, CoreError> {
+        let connection_id = run.connection_id;
         let (kind, name) = self.portal_connection(connection_id)?;
         // A live balance alone is worth storing (a card without bookings).
         let visa = kind == ConnectorKind::AmazonVisa;
         let balance_only = (visa || kind == ConnectorKind::Edenred) && balance.is_some();
-        // Amex: the portal's own list says there is nothing in the period and no other
-        // source held a booking or a hold: a complete fetch ("0 neue Buchungen"), not an
-        // unreadable page
+        // Amex or verified unbounded Visa history: the portal's own list says there
+        // is nothing in the period. A complete empty fetch, not an unreadable page.
         if parsed.is_empty()
             && !balance_only
             && !listed_empty
@@ -2306,10 +2437,10 @@ impl Vault {
                 message: tr("Keine Umsätze erkannt.").into(),
             });
         }
-        let mut fetch = to_fetch(connection_id, &name, kind, parsed, holds, balance);
-        credit.add_to(&mut fetch, &account_ref(kind, connection_id));
-        let summary =
-            store_fetch_with_portal_context(self, kind, connection_id, fetch, unkeyed_capture)?;
+        let reference = stored_account_ref(&*self.db()?, kind, connection_id)?;
+        let mut fetch = fetch_into(&reference, &name, kind, parsed, holds, balance);
+        credit.add_to(&mut fetch, &reference);
+        let summary = run.store_portal(kind, fetch, unkeyed_capture)?;
         if kind != ConnectorKind::AmazonVisa
             && let Some(account) = self.portal_account(kind, connection_id)?
         {
@@ -2333,14 +2464,598 @@ impl Vault {
                 ));
             }
         }
-        // Fold the import into the main file; best effort, it is committed.
-        let _ = self.checkpoint();
         Ok(summary)
     }
+
+    /// Unlike a preview, a verified list with no postings still needs to
+    /// check for stored holds before acknowledging the history request.
+    fn portal_unlisted_holds(
+        &self,
+        connection_id: i64,
+        json_bodies: &[String],
+        verified: bool,
+    ) -> Result<Vec<PortalHold>, CoreError> {
+        let (kind, name) = self.portal_connection(connection_id)?;
+        let c = parse_capture(json_bodies, kind);
+        if !verified && c.posted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let listed = listed_portal_hold_ids(connection_id, &name, kind, c.pending);
+        let db = self.db()?;
+        let Some(account) = portal_hold_account(&db, kind, connection_id, verified)? else {
+            if verified {
+                return Err(CoreError::InvalidInput {
+                    message: tr("Kartenzuordnung nicht eindeutig. Keine Daten übernommen.").into(),
+                });
+            }
+            return Ok(Vec::new());
+        };
+        unlisted_portal_holds(&db, account, kind, &listed)
+    }
+
+    fn remember_visa_history(
+        &self,
+        connection_id: i64,
+        target: &VisaPortalHistory,
+    ) -> Result<Option<String>, CoreError> {
+        use crate::connectors::history;
+        let (kind, _) = self.portal_connection(connection_id)?;
+        if kind != ConnectorKind::AmazonVisa {
+            return Err(CoreError::InvalidInput {
+                message: tr("Kartenzuordnung nicht eindeutig. Keine Daten übernommen.").into(),
+            });
+        }
+        let bound = if !target.single_account {
+            None
+        } else if target.maximum {
+            Some("max")
+        } else if target.bootstrap() {
+            Some("unverified")
+        } else {
+            target.since.as_deref()
+        };
+        let db = self.db()?;
+        history::remember_visa_cutoff(
+            &db,
+            connection_id,
+            bound,
+            target.retry_marker.as_deref(),
+            &target.session_id,
+            (
+                target.request.as_deref(),
+                target.request_instance.as_deref(),
+            ),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn import_visa_with_cutoff(
+        &self,
+        run: &ImportRun<'_>,
+        json_bodies: Vec<String>,
+        card_keys: Vec<String>,
+        cards: Vec<PortalCard>,
+        dom_rows_json: String,
+        target: VisaPortalHistory,
+        complete: bool,
+    ) -> Result<VisaPortalImportResult, CoreError> {
+        let connection_id = run.connection_id;
+        let receipt = self.remember_visa_history(connection_id, &target)?;
+        let check_holds = complete && receipt.is_some();
+        let hold_bodies = check_holds.then(|| json_bodies.clone());
+        let verified_empty_visa =
+            check_holds && target.since.is_none() && (target.maximum || target.bootstrap());
+        let summary = self.import_capture(
+            run,
+            json_bodies,
+            card_keys,
+            cards,
+            dom_rows_json,
+            verified_empty_visa,
+        )?;
+        let mut completion = None;
+        let mut unlisted_holds = Vec::new();
+        if summary.accounts_updated == 1
+            && summary.warnings.is_empty()
+            && summary.transactions_skipped_archived == 0
+            && summary.new_accounts.is_empty()
+            && let (Some(receipt), Some(bodies)) = (receipt, hold_bodies)
+        {
+            // The import is committed, but its retry marker remains durable
+            // until the browser has finished checking for later bookings.
+            let prepared = self
+                .portal_connection(connection_id)
+                .and_then(|(kind, name)| {
+                    let listed = listed_portal_hold_ids(
+                        connection_id,
+                        &name,
+                        kind,
+                        parse_capture(&bodies, kind).pending,
+                    );
+                    let db = self.db()?;
+                    let Some(account) = sole_visa_account(&db, connection_id)? else {
+                        return Ok((None, Vec::new()));
+                    };
+                    if target.known_account.is_some_and(|id| id != account.0) {
+                        return Ok((None, Vec::new()));
+                    }
+                    let holds = unlisted_portal_holds(&db, account.0, kind, &listed)?;
+                    if !holds.is_empty() {
+                        return Ok((None, holds));
+                    }
+                    Ok((
+                        Some(VisaPortalCompletion {
+                            receipt,
+                            account_id: account.0,
+                            account_created_ms: account.1,
+                            listed_holds: listed.into_iter().collect(),
+                            log_id: None,
+                        }),
+                        Vec::new(),
+                    ))
+                });
+            match prepared {
+                Ok((ready, holds)) => {
+                    completion = ready;
+                    unlisted_holds = holds;
+                }
+                Err(_) => crate::depot_debug::log("portal: Visa history not ready"),
+            }
+        }
+        Ok(VisaPortalImportResult {
+            summary,
+            completion,
+            unlisted_holds,
+        })
+    }
+}
+
+/// IDs of charges that were actually listed as pending in this capture.
+fn listed_portal_hold_ids(
+    connection_id: i64,
+    name: &str,
+    kind: ConnectorKind,
+    pending: Vec<Parsed>,
+) -> HashSet<String> {
+    to_fetch(connection_id, name, kind, Vec::new(), pending, Some(0))
+        .transactions
+        .into_iter()
+        .map(|t| t.external_id)
+        .collect()
+}
+
+fn unlisted_portal_holds(
+    db: &rusqlite::Connection,
+    account: i64,
+    kind: ConnectorKind,
+    listed: &HashSet<String>,
+) -> Result<Vec<PortalHold>, CoreError> {
+    let mut q = db.prepare(&format!(
+        "SELECT t.id, t.external_id, t.booking_date, t.amount_cents, t.counterparty FROM transactions t
+          WHERE t.account_id = ?1 AND t.deleted_ms IS NULL AND {}
+          ORDER BY t.booking_date, t.id",
+        hold_sql(kind == ConnectorKind::AmericanExpress)
+    ))?;
+    let rows = q.query_map([account], |r| {
+        Ok((
+            r.get::<_, String>(1)?,
+            PortalHold {
+                id: r.get(0)?,
+                booking_date: r.get(2)?,
+                amount_cents: r.get(3)?,
+                counterparty: r.get(4)?,
+            },
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (ext, hold) = row?;
+        let key = if ext.starts_with(HOLD_PREFIX) {
+            ext
+        } else {
+            format!("{HOLD_PREFIX}{ext}")
+        };
+        if !listed.contains(&key) {
+            out.push(hold);
+        }
+    }
+    Ok(out)
+}
+
+/// Snapshot of the requested Visa portal period, before any bookings are imported.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct VisaPortalHistory {
+    pub since: Option<String>,
+    pub request: Option<String>,
+    pub request_instance: Option<String>,
+    pub retry_marker: Option<String>,
+    pub session_id: String,
+    /// Date this listing began, not the date of an unrelated stored booking.
+    pub started_on: String,
+    pub maximum: bool,
+    pub single_account: bool,
+    /// An incremental cutoff is only safe if the captured card has a known booking.
+    pub known_account: Option<i64>,
+}
+
+impl VisaPortalHistory {
+    fn bootstrap(&self) -> bool {
+        self.single_account
+            && self.request.is_none()
+            && self.since.is_none()
+            && !self.maximum
+            && self.known_account.is_some()
+    }
+}
+
+/// A list response together with the cursor of its GET (none for the initial page).
+/// Failed/unreadable responses remain in the sequence as invalid bodies.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct VisaPortalPage {
+    pub body: String,
+    pub cursor: Option<String>,
+}
+
+/// Evidence from the captured list, independent of the portal's paging buttons.
+#[derive(Debug, Clone, Default, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct VisaPortalCoverage {
+    pub reached: bool,
+    pub exhausted: bool,
+    /// The observed cursor chain cannot prove coverage; a new initial list
+    /// request in a fresh document may establish independent evidence.
+    pub restart_needed: bool,
+}
+
+/// Only a successfully stored and verified capture can prepare a completion.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct VisaPortalCompletion {
+    pub receipt: String,
+    pub account_id: i64,
+    pub account_created_ms: i64,
+    pub listed_holds: Vec<String>,
+    pub log_id: Option<i64>,
+}
+
+/// The booking commit leaves its history request pending until finalisation.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct VisaPortalImportResult {
+    pub summary: SyncSummary,
+    pub completion: Option<VisaPortalCompletion>,
+    /// Verified holds missed by the ordinary preview when no postings exist.
+    pub unlisted_holds: Vec<PortalHold>,
+}
+
+/// Only the known Open Bank list shape can prove that another page is redundant.
+/// A whole page must be older than the inclusive boundary, not just its last row.
+fn visa_page_coverage(
+    captures: &[VisaPortalPage],
+    since: Option<&str>,
+) -> Result<(VisaPortalCoverage, Vec<String>), &'static str> {
+    let mut previous_oldest = None::<String>;
+    let mut next_cursor = None::<String>;
+    let mut seen_cursors = HashSet::new();
+    let mut seen = HashMap::<String, String>::new();
+    let mut pages = 0;
+    let mut ordered = true;
+    let mut pending_advertised = false;
+    let mut pending_seen = false;
+    let mut pending_unknown = false;
+    let mut coverage = VisaPortalCoverage::default();
+    for (i, capture) in captures.iter().enumerate() {
+        // A terminal page is not a continuation token. If an unlock starts
+        // another sequence without a provable link, keep the request pending.
+        if (i > 0 && next_cursor.is_none()) || capture.cursor != next_cursor {
+            return Err("cursor-gap");
+        }
+        let v: Value = serde_json::from_str(&capture.body).map_err(|_| "invalid-json")?;
+        match v.get("hasMultipleCards").and_then(Value::as_bool) {
+            Some(false) => {}
+            None if i > 0 && v.get("hasMultipleCards").is_none() => {}
+            Some(true) => return Err("multiple-cards"),
+            _ => return Err("card-flag-unknown"),
+        }
+        let metadata = v
+            .get("metadata")
+            .and_then(Value::as_object)
+            .ok_or("metadata-unknown")?;
+        let pending_flag = metadata.get("hasPendingRecords").and_then(Value::as_bool);
+        pending_advertised |= pending_flag == Some(true);
+        pending_unknown |= pending_flag.is_none();
+        next_cursor = match metadata.get("nextCursor") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(cursor)) if cursor.is_empty() => None,
+            Some(Value::String(cursor)) if seen_cursors.insert(cursor.clone()) => {
+                Some(cursor.clone())
+            }
+            Some(Value::String(_)) => return Err("cursor-repeated"),
+            _ => return Err("cursor-unknown"),
+        };
+        let rows = v
+            .get("elements")
+            .and_then(Value::as_array)
+            .ok_or("elements-unknown")?;
+        let mut older_page = !rows.is_empty();
+        let mut oldest = None::<String>;
+        let mut previous_row = None::<String>;
+        let mut pending_on_page = false;
+        for row in rows {
+            let obj = row.as_object().ok_or("row-unknown")?;
+            let parsed = parse_tx_object(obj, ConnectorKind::AmazonVisa).ok_or("row-unreadable")?;
+            pending_on_page |= item_is_pending(obj, &parsed, ConnectorKind::AmazonVisa);
+            let id = format!("id:{}", parsed.id.ok_or("row-id-missing")?);
+            // Within a page even overlapping rows must be in descending order.
+            ordered &= previous_row
+                .as_ref()
+                .is_none_or(|date| date >= &parsed.date);
+            previous_row = Some(parsed.date.clone());
+            older_page &= since.is_some_and(|date| parsed.date.as_str() < date);
+            if let Some(date) = seen.get(&id) {
+                // A page can repeat the last entries of an earlier one.
+                ordered &= date == &parsed.date;
+                continue;
+            }
+            ordered &= previous_oldest
+                .as_ref()
+                .is_none_or(|date| date >= &parsed.date);
+            oldest =
+                Some(oldest.map_or_else(|| parsed.date.clone(), |d| d.min(parsed.date.clone())));
+            seen.insert(id, parsed.date);
+        }
+        if let Some(oldest) = oldest {
+            previous_oldest = Some(oldest);
+            pages += 1;
+        } else {
+            older_page = false; // a repeated/empty page is not proof of progress
+        }
+        pending_seen |= pending_on_page;
+        let unambiguous = ordered
+            && !pending_unknown
+            && (!pending_advertised || pending_seen)
+            && pending_flag == Some(false)
+            && !pending_on_page;
+        // A bounded period must reach its date; unbounded verification may
+        // complete at a trustworthy end of the sequence (decided by the UI).
+        coverage.exhausted = unambiguous && next_cursor.is_none();
+        coverage.reached = unambiguous && since.is_some() && pages >= 2 && older_page;
+    }
+    Ok((coverage, seen.into_keys().collect()))
 }
 
 #[uniffi::export]
 impl Vault {
+    /// The portal is not the PSD2 route: its SMS unlock can expose more than 90 days.
+    pub fn amazon_visa_portal_history(
+        &self,
+        connection_id: i64,
+    ) -> Result<VisaPortalHistory, CoreError> {
+        use crate::connectors::{HistoryRange, history};
+        use crate::dates::{add_days, parse_iso, today};
+
+        let (kind, _) = self.portal_connection(connection_id)?;
+        let db = self.db()?;
+        let request = history::pending(&db, connection_id)?;
+        let mut target = VisaPortalHistory {
+            since: None,
+            request,
+            request_instance: history::pending_instance(&db, connection_id)?,
+            retry_marker: history::visa_retry_snapshot(&db, connection_id)?,
+            session_id: uuid::Uuid::new_v4().to_string(),
+            started_on: iso(today()),
+            maximum: false,
+            single_account: false,
+            known_account: None,
+        };
+        if kind != ConnectorKind::AmazonVisa {
+            return Ok(target);
+        }
+        let mut q = db.prepare(
+            "SELECT a.id, a.archived_unix, a.created_ms,
+                    (SELECT MAX(t.booking_date) FROM transactions t
+                     WHERE t.account_id = a.id AND t.deleted_ms IS NULL
+                       AND t.external_id NOT LIKE 'pending-%'),
+                    (SELECT MIN(t.booking_date) FROM transactions t
+                     WHERE t.account_id = a.id AND t.deleted_ms IS NULL
+                       AND t.external_id LIKE 'pending-%')
+               FROM accounts a WHERE a.connection_id = ?1 AND a.deleted_ms IS NULL",
+        )?;
+        type HistoryAccount = (i64, Option<i64>, i64, Option<String>, Option<String>);
+        let accounts: Vec<HistoryAccount> = q
+            .query_map([connection_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        if accounts.len() > 1 || accounts.first().is_some_and(|a| a.1.is_some()) {
+            return Ok(target);
+        }
+        target.single_account = true;
+        let newest = accounts.first().and_then(|a| a.3.as_deref());
+        let overlap = match accounts.first() {
+            Some(a) => history::visa_verified_on(&db, connection_id, (a.0, a.2))?
+                .and_then(|date| add_days(date, -10)),
+            None => None,
+        };
+        let requested = match target.request.as_deref() {
+            Some(value) => Some(HistoryRange::parse(value)),
+            None if newest.is_none() && overlap.is_none() => Some(HistoryRange::parse(
+                &Vault::setting_inner(&db, history::DAYS_BACK_KEY)?.unwrap_or_default(),
+            )),
+            None => None,
+        };
+        target.maximum = requested == Some(HistoryRange::Maximum);
+        let start = match requested {
+            Some(HistoryRange::Maximum) => None,
+            Some(HistoryRange::Days { days }) => add_days(today(), -i64::from(days))
+                .map(|from| overlap.map_or(from, |d| d.min(from))),
+            None => overlap,
+        };
+        let oldest_hold = accounts
+            .first()
+            .and_then(|a| a.4.as_deref())
+            .and_then(parse_iso)
+            .and_then(|d| add_days(d, -10));
+        target.since = start.map(|d| iso(oldest_hold.map_or(d, |h| h.min(d))));
+        // Partial imports must not advance the cutoff beyond unproven history,
+        // even after a new range is selected or the newest stored booking moves.
+        if let Some(retry) = target
+            .retry_marker
+            .as_deref()
+            .map(history::visa_retry_bound)
+        {
+            if retry == "max" {
+                target.maximum = true;
+                target.since = None;
+            } else if retry == "unverified" && !target.maximum {
+                target.since = None;
+            } else if !target.maximum {
+                target.since = Some(match target.since {
+                    Some(date) => date.min(retry.to_owned()),
+                    None => retry.to_owned(),
+                });
+            }
+        }
+        let unverified_retry = target
+            .retry_marker
+            .as_deref()
+            .is_some_and(|marker| history::visa_retry_bound(marker) == "unverified");
+        if target.request.is_none() && (newest.is_some() || unverified_retry) {
+            target.known_account = accounts.first().map(|a| a.0);
+        }
+        Ok(target)
+    }
+
+    /// Check only captured list responses, not balances, statement lists or the DOM.
+    pub fn amazon_visa_portal_history_coverage(
+        &self,
+        target: VisaPortalHistory,
+        pages: Vec<VisaPortalPage>,
+    ) -> Result<VisaPortalCoverage, CoreError> {
+        if !target.single_account {
+            return Ok(VisaPortalCoverage::default());
+        }
+        let (mut coverage, ids) = match visa_page_coverage(&pages, target.since.as_deref()) {
+            Ok(result) => result,
+            Err(reason) => {
+                return Ok(VisaPortalCoverage {
+                    restart_needed: matches!(
+                        reason,
+                        "cursor-gap" | "invalid-json" | "metadata-unknown" | "card-flag-unknown"
+                    ),
+                    ..VisaPortalCoverage::default()
+                });
+            }
+        };
+        if target.since.is_some()
+            && (coverage.reached || coverage.exhausted)
+            && let Some(account) = target.known_account
+        {
+            let db = self.db()?;
+            let mut q = db.prepare(
+                "SELECT EXISTS(SELECT 1 FROM transactions
+                 WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL)",
+            )?;
+            let mut confirmed = false;
+            for id in ids {
+                if q.query_row(params![account, id], |r| r.get::<_, bool>(0))? {
+                    confirmed = true;
+                    break;
+                }
+            }
+            coverage.reached &= confirmed;
+            coverage.exhausted &= confirmed;
+        }
+        Ok(coverage)
+    }
+
+    /// Finalise only after the browser has reconciled the exact stored snapshot.
+    /// Recheck account identity, pending charges and the request instance in
+    /// the same transaction that clears the original retry obligation.
+    pub fn finish_amazon_visa_portal_history(
+        &self,
+        connection_id: i64,
+        target: VisaPortalHistory,
+        completion: VisaPortalCompletion,
+    ) -> Result<bool, CoreError> {
+        use crate::connectors::history;
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let Some(account) = sole_visa_account(&tx, connection_id)? else {
+            return Ok(false);
+        };
+        if account != (completion.account_id, completion.account_created_ms)
+            || target.known_account.is_some_and(|id| id != account.0)
+        {
+            return Ok(false);
+        }
+        let listed = completion.listed_holds.into_iter().collect();
+        if !unlisted_portal_holds(&tx, account.0, ConnectorKind::AmazonVisa, &listed)?.is_empty() {
+            return Ok(false);
+        }
+        let completed = history::finish_visa_cutoff(
+            &tx,
+            connection_id,
+            &completion.receipt,
+            target.request.as_deref(),
+            target.request_instance.as_deref(),
+        )?;
+        if completed {
+            history::record_visa_verified(&tx, connection_id, account, &target.started_on)?;
+            if let Some(id) = completion.log_id {
+                crate::sync_log::complete_partial_sync(&tx, connection_id, id)?;
+            }
+        }
+        tx.commit()?;
+        Ok(completed)
+    }
+
+    /// Store the absolute cutoff before the first booking can be committed.
+    /// A possible completion is prepared only with complete coverage and no
+    /// unmatched stored pending charges. The retry remains until finish.
+    #[allow(clippy::too_many_arguments)]
+    pub fn import_amazon_visa_portal_capture(
+        self: Arc<Self>,
+        connection_id: i64,
+        json_bodies: Vec<String>,
+        card_keys: Vec<String>,
+        cards: Vec<PortalCard>,
+        dom_rows_json: String,
+        target: VisaPortalHistory,
+        complete: bool,
+    ) -> Result<VisaPortalImportResult, CoreError> {
+        use crate::sync_log::SyncLogOutcome;
+        let (mut result, log_id) = self.logged_import_with_outcome(
+            connection_id,
+            |run| {
+                self.import_visa_with_cutoff(
+                    run,
+                    json_bodies,
+                    card_keys,
+                    cards,
+                    dom_rows_json,
+                    target,
+                    complete,
+                )
+            },
+            |result| {
+                (
+                    SyncLogOutcome::Partial,
+                    result.summary.warnings.join(" / "),
+                    result.summary.transactions_imported,
+                )
+            },
+        );
+        if let Ok(result) = &mut result
+            && let Some(completion) = &mut result.completion
+        {
+            completion.log_id = log_id;
+        }
+        result
+    }
+
     /// Web-portal sync: `json_bodies` are authenticated JSON responses captured in the
     /// embedded browser, `dom_rows_json` is `[[cell, …], …]` of the visible table.
     pub fn import_portal_capture(
@@ -2365,6 +3080,23 @@ impl Vault {
         cards: Vec<PortalCard>,
         dom_rows_json: String,
     ) -> Result<SyncSummary, CoreError> {
+        self.logged_import(connection_id, |run| {
+            self.import_capture(run, json_bodies, card_keys, cards, dom_rows_json, false)
+        })
+    }
+}
+
+impl Vault {
+    fn import_capture(
+        &self,
+        run: &ImportRun<'_>,
+        json_bodies: Vec<String>,
+        card_keys: Vec<String>,
+        cards: Vec<PortalCard>,
+        dom_rows_json: String,
+        verified_empty_visa: bool,
+    ) -> Result<SyncSummary, CoreError> {
+        let connection_id = run.connection_id;
         let (kind, name) = self.portal_connection(connection_id)?;
         let visa = kind == ConnectorKind::AmazonVisa;
         let stored = if visa || card_keys.iter().any(|k| !k.trim().is_empty()) {
@@ -2380,10 +3112,17 @@ impl Vault {
             .collect();
         let allow_unkeyed =
             !visa || (distinct_keys.len() <= 1 && cards.len() <= 1 && stored.len() <= 1);
-        let mut per_card = if allow_unkeyed {
+        let verified_empty_visa = verified_empty_visa && visa && allow_unkeyed;
+        let mut per_card = if allow_unkeyed && !verified_empty_visa {
             parse_cards(&json_bodies, &card_keys, kind)
         } else {
-            parse_cards_with_ownership(&json_bodies, &card_keys, kind, false)
+            parse_cards_with_ownership(
+                &json_bodies,
+                &card_keys,
+                kind,
+                allow_unkeyed,
+                verified_empty_visa,
+            )
         };
         // Explicitly keyed Visa positions and authorizations are sufficient.
         per_card.retain(|c| visa || !c.posted.is_empty() || cards.iter().any(|l| l.key == c.key));
@@ -2396,15 +3135,29 @@ impl Vault {
                 json_bodies.len()
             ));
             let base_ref = account_ref(kind, connection_id);
+            let empty = verified_empty_visa
+                && per_card
+                    .iter()
+                    .all(|c| c.posted.is_empty() && c.pending.is_empty() && c.balance.is_none());
             let fetch = cards_fetch(&base_ref, &name, per_card, &cards, &stored, visa);
+            if empty
+                && let Some(account) = stored.first()
+                && fetch
+                    .accounts
+                    .iter()
+                    .any(|a| a.external_ref != account.account_ref)
+            {
+                return Err(CoreError::InvalidInput {
+                    message: tr("Kartenzuordnung nicht eindeutig. Keine Daten übernommen.").into(),
+                });
+            }
             let refs: Vec<String> = fetch
                 .accounts
                 .iter()
                 .map(|a| a.external_ref.clone())
                 .collect();
-            let summary = store_fetch(&self, kind, connection_id, fetch)?;
+            let summary = run.store(kind, fetch)?;
             self.settle_holds(kind, connection_id, &refs)?;
-            let _ = self.checkpoint();
             return Ok(summary);
         }
         if !allow_unkeyed {
@@ -2472,22 +3225,27 @@ impl Vault {
             pending_listed,
             balance.is_some()
         ));
-        let listed_empty = kind == ConnectorKind::AmericanExpress
-            && period_empty
-            && parsed.is_empty()
-            && pending.is_empty();
+        let listed_empty = parsed.is_empty()
+            && pending.is_empty()
+            && ((kind == ConnectorKind::AmericanExpress && period_empty)
+                || (verified_empty_visa && visa_empty_terminal_list(&json_bodies)));
+        if visa
+            && listed_empty
+            && balance.is_none()
+            && let Some(account) = stored.first()
+            && account.account_ref != stored_account_ref(&*self.db()?, kind, connection_id)?
+        {
+            return Err(CoreError::InvalidInput {
+                message: tr("Kartenzuordnung nicht eindeutig. Keine Daten übernommen.").into(),
+            });
+        }
         let unkeyed = cards.is_empty() && card_keys.iter().all(|key| key.trim().is_empty());
-        self.import_parsed(
-            connection_id,
-            parsed,
-            pending,
-            balance,
-            listed_empty,
-            unkeyed,
-            credit,
-        )
+        self.import_parsed(run, parsed, pending, balance, listed_empty, unkeyed, credit)
     }
+}
 
+#[uniffi::export]
+impl Vault {
     /// How many bookings `import_portal_capture` would extract right now (nothing is stored).
     pub fn preview_portal_capture(
         self: Arc<Self>,
@@ -2538,17 +3296,19 @@ impl Vault {
         bytes: Vec<u8>,
         pdf_text_hint: String,
     ) -> Result<SyncSummary, CoreError> {
-        let (kind, _) = self.portal_connection(connection_id)?;
-        let parsed = parse_statement_bytes(&file_name, &bytes, &pdf_text_hint, kind);
-        self.import_parsed(
-            connection_id,
-            parsed,
-            Vec::new(),
-            None,
-            false,
-            false,
-            CardCredit::default(),
-        )
+        self.logged_import(connection_id, |run| {
+            let (kind, _) = self.portal_connection(connection_id)?;
+            let parsed = parse_statement_bytes(&file_name, &bytes, &pdf_text_hint, kind);
+            self.import_parsed(
+                run,
+                parsed,
+                Vec::new(),
+                None,
+                false,
+                false,
+                CardCredit::default(),
+            )
+        })
     }
 
     /// Pending charges (#629) the captured portal pages no longer list as open and whose
@@ -2559,52 +3319,7 @@ impl Vault {
         connection_id: i64,
         json_bodies: Vec<String>,
     ) -> Result<Vec<PortalHold>, CoreError> {
-        let (kind, name) = self.portal_connection(connection_id)?;
-        let c = parse_capture(&json_bodies, kind);
-        if c.posted.is_empty() {
-            return Ok(Vec::new());
-        }
-        let Some(account) = self.portal_account(kind, connection_id)? else {
-            return Ok(Vec::new());
-        };
-        // ids the charges still listed as pending have as holds
-        let listed: std::collections::HashSet<String> =
-            to_fetch(connection_id, &name, kind, Vec::new(), c.pending, Some(0))
-                .transactions
-                .into_iter()
-                .map(|t| t.external_id)
-                .collect();
-        let db = self.db()?;
-        let mut q = db.prepare(&format!(
-            "SELECT t.id, t.external_id, t.booking_date, t.amount_cents, t.counterparty FROM transactions t
-              WHERE t.account_id = ?1 AND t.deleted_ms IS NULL AND {}
-              ORDER BY t.booking_date, t.id",
-            hold_sql(kind == ConnectorKind::AmericanExpress)
-        ))?;
-        let rows = q.query_map([account], |r| {
-            Ok((
-                r.get::<_, String>(1)?,
-                PortalHold {
-                    id: r.get(0)?,
-                    booking_date: r.get(2)?,
-                    amount_cents: r.get(3)?,
-                    counterparty: r.get(4)?,
-                },
-            ))
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (ext, hold) = row?;
-            let key = if ext.starts_with(HOLD_PREFIX) {
-                ext
-            } else {
-                format!("{HOLD_PREFIX}{ext}")
-            };
-            if !listed.contains(&key) {
-                out.push(hold);
-            }
-        }
-        Ok(out)
+        self.portal_unlisted_holds(connection_id, &json_bodies, false)
     }
 
     /// Deletes pending charges the user gave up on (`portal_open_holds`); only holds of
@@ -2615,10 +3330,10 @@ impl Vault {
         ids: Vec<i64>,
     ) -> Result<u32, CoreError> {
         let (kind, _) = self.portal_connection(connection_id)?;
-        let Some(account) = self.portal_account(kind, connection_id)? else {
+        let db = self.db()?;
+        let Some(account) = portal_hold_account(&db, kind, connection_id, false)? else {
             return Ok(0);
         };
-        let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         let sql = format!(
             "SELECT 1 FROM transactions t WHERE t.id = ?1 AND t.account_id = ?2 AND t.deleted_ms IS NULL AND {}",
@@ -2984,6 +3699,51 @@ mod tests {
         assert_eq!((balance, kind.as_str()), (2500, "payment_service"));
     }
 
+    /// The portal account came from another device through the vault merge: its ref
+    /// holds that device's connection id. A sync here keeps using it instead of
+    /// opening a second account (Edenred fetched on iPad, then on the Mac).
+    #[test]
+    fn a_portal_account_from_another_device_is_reused() {
+        let dir = crate::test_support::TempDir::new("girocrab-edenred-other-device");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![3u8; 32],
+        )
+        .unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::Edenred, String::new(), "Edenred".into())
+            .unwrap();
+        let capture = |cents: i64| {
+            format!(r#"{{"data":[{{"card_ref":"C1","wallets":[{{"total_balance":{cents}}}]}}]}}"#)
+        };
+        v.clone()
+            .import_portal_capture(conn, vec![capture(2500)], "[]".into())
+            .unwrap();
+        // the same account as the merge brings it from a device where the login has id 57
+        let other = account_ref(ConnectorKind::Edenred, conn + 57);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET external_ref = ?1 WHERE connection_id = ?2",
+                params![other, conn],
+            )
+            .unwrap();
+
+        v.clone()
+            .import_portal_capture(conn, vec![capture(3000)], "[]".into())
+            .unwrap();
+        let rows: Vec<(String, i64)> = v
+            .db()
+            .unwrap()
+            .prepare("SELECT external_ref, balance_cents FROM accounts WHERE deleted_ms IS NULL")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows, vec![(other, 3000)], "one account, updated in place");
+    }
+
     #[test]
     fn amex_paid_statement_leaves_a_zero_balance() {
         // the last statement is paid by direct debit: nothing is owed any more
@@ -3006,6 +3766,7 @@ mod tests {
         assert_eq!(bal, Some(-687930));
     }
     use super::*;
+    use crate::connectors::store_fetch;
 
     #[test]
     fn dates() {
@@ -3061,6 +3822,1036 @@ mod tests {
             parse_json_bodies(&[only_pending.to_string()], ConnectorKind::AmericanExpress)
                 .0
                 .is_empty()
+        );
+    }
+
+    struct FinishedVisaImport {
+        summary: SyncSummary,
+        history_completed: bool,
+    }
+
+    impl Vault {
+        #[allow(clippy::too_many_arguments)]
+        fn import_and_finish_visa_for_test(
+            self: Arc<Self>,
+            connection_id: i64,
+            json_bodies: Vec<String>,
+            card_keys: Vec<String>,
+            cards: Vec<PortalCard>,
+            dom_rows_json: String,
+            target: VisaPortalHistory,
+            complete: bool,
+        ) -> Result<FinishedVisaImport, CoreError> {
+            let result = self.clone().import_amazon_visa_portal_capture(
+                connection_id,
+                json_bodies,
+                card_keys,
+                cards,
+                dom_rows_json,
+                target.clone(),
+                complete,
+            )?;
+            let history_completed = match result.completion {
+                Some(completion) => {
+                    self.finish_amazon_visa_portal_history(connection_id, target, completion)?
+                }
+                None => false,
+            };
+            Ok(FinishedVisaImport {
+                summary: result.summary,
+                history_completed,
+            })
+        }
+    }
+
+    fn visa_capture(body: String, cursor: Option<&str>) -> VisaPortalPage {
+        VisaPortalPage {
+            body,
+            cursor: cursor.map(str::to_owned),
+        }
+    }
+
+    fn visa_demo_page(dates: &[&str], next: Option<&str>) -> String {
+        serde_json::json!({
+            "hasMultipleCards": false,
+            "metadata": {"hasPendingRecords": false, "nextCursor": next},
+            "elements": dates.iter().map(|date| serde_json::json!({
+                "id": date, "date": date, "amount": -12,
+                "transactionStatusCode": "LIQUIDATED"
+            })).collect::<Vec<_>>()
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn visa_portal_history_only_stops_after_an_entire_older_page() {
+        let newest = visa_demo_page(&["2026-12-19", "2026-12-10", "2026-12-09"], Some("p2"));
+        let older = visa_demo_page(&["2026-12-08", "2026-12-07"], Some("p3"));
+        let since = Some("2026-12-10");
+        let first = visa_capture(newest.clone(), None);
+        let later = |body: String| visa_capture(body, Some("p2"));
+        let pair = |body: String| vec![first.clone(), later(body)];
+        assert!(
+            !visa_page_coverage(std::slice::from_ref(&first), since)
+                .unwrap()
+                .0
+                .reached
+        );
+        assert!(
+            visa_page_coverage(&pair(older.clone()), since)
+                .unwrap()
+                .0
+                .reached
+        );
+        assert!(
+            !visa_page_coverage(&pair(older.clone()), None)
+                .unwrap()
+                .0
+                .reached
+        );
+        // Both dates are older than the cutoff: only the within-page order is wrong.
+        let reversed = visa_demo_page(&["2026-12-07", "2026-12-08"], Some("p3"));
+        assert!(
+            !visa_page_coverage(&pair(reversed), since)
+                .unwrap()
+                .0
+                .reached
+        );
+        // An overlapping last row is valid, in descending order.
+        let overlap = visa_demo_page(&["2026-12-09", "2026-12-08"], Some("p3"));
+        assert!(visa_page_coverage(&pair(overlap), since).unwrap().0.reached);
+        let cross_page = visa_demo_page(&["2026-12-09", "2026-12-06"], Some("p3"));
+        let unordered_first = visa_capture(
+            visa_demo_page(&["2026-12-19", "2026-12-10", "2026-12-08"], Some("p2")),
+            None,
+        );
+        assert!(
+            !visa_page_coverage(&[unordered_first, later(cross_page)], since)
+                .unwrap()
+                .0
+                .reached
+        );
+        let pending = older.replace("LIQUIDATED", "AUTHORIZED");
+        assert!(!visa_page_coverage(&pair(pending), since).unwrap().0.reached);
+        let multi = older.replace(r#""hasMultipleCards":false"#, r#""hasMultipleCards":true"#);
+        assert!(visa_page_coverage(&pair(multi), since).is_err());
+        let invalid = older.replace("2026-12-07", "invalid-date");
+        assert!(visa_page_coverage(&pair(invalid), since).is_err());
+        let with_hold = newest.replacen("LIQUIDATED", "AUTHORIZED", 1).replace(
+            r#""hasPendingRecords":false"#,
+            r#""hasPendingRecords":true"#,
+        );
+        let past_hold = vec![visa_capture(with_hold.clone(), None), later(older.clone())];
+        assert!(visa_page_coverage(&past_hold, since).unwrap().0.reached);
+        assert!(
+            !visa_page_coverage(&past_hold, Some("2026-12-01"))
+                .unwrap()
+                .0
+                .reached
+        );
+        let still_pending = older.replace(
+            r#""hasPendingRecords":false"#,
+            r#""hasPendingRecords":true"#,
+        );
+        let still_pending = vec![visa_capture(with_hold, None), later(still_pending)];
+        let (coverage, _) = visa_page_coverage(&still_pending, since).unwrap();
+        assert!(!coverage.reached && !coverage.exhausted);
+        let not_seen = newest.replace(
+            r#""hasPendingRecords":false"#,
+            r#""hasPendingRecords":true"#,
+        );
+        let last = visa_demo_page(&["2026-12-08"], None);
+        let (coverage, _) =
+            visa_page_coverage(&[visa_capture(not_seen, None), later(last.clone())], since)
+                .unwrap();
+        assert!(!coverage.reached && !coverage.exhausted);
+        let full = pair(last.clone());
+        let (coverage, _) = visa_page_coverage(&full, since).unwrap();
+        assert!(coverage.reached && coverage.exhausted);
+        let (coverage, _) = visa_page_coverage(&full, None).unwrap();
+        assert!(!coverage.reached && coverage.exhausted);
+        let (coverage, _) = visa_page_coverage(&full, Some("2026-12-01")).unwrap();
+        assert!(!coverage.reached && coverage.exhausted);
+        let terminal_pending = last.replace(
+            r#""hasPendingRecords":false"#,
+            r#""hasPendingRecords":true"#,
+        );
+        let (coverage, _) = visa_page_coverage(&pair(terminal_pending), since).unwrap();
+        assert!(!coverage.reached && !coverage.exhausted);
+        assert!(visa_page_coverage(&pair("{}".into()), since).is_err());
+    }
+
+    #[test]
+    fn visa_portal_history_requires_a_continuous_cursor_chain() {
+        let first = visa_capture(visa_demo_page(&["2026-12-19"], Some("p2")), None);
+        let second = visa_capture(visa_demo_page(&["2026-12-10"], Some("p3")), Some("p2"));
+        let last = visa_capture(visa_demo_page(&["2026-12-01"], None), Some("p3"));
+        let since = Some("2026-12-11");
+        assert!(
+            visa_page_coverage(&[first.clone(), second.clone(), last.clone()], since)
+                .unwrap()
+                .0
+                .reached
+        );
+        // Ordered dates and a terminal cursor do not repair an omitted page.
+        assert!(visa_page_coverage(&[first.clone(), last.clone()], since).is_err());
+        let looped = visa_capture(visa_demo_page(&["2026-12-10"], Some("p2")), Some("p2"));
+        assert!(visa_page_coverage(&[first.clone(), looped], since).is_err());
+        assert!(visa_page_coverage(&[second, last.clone()], since).is_err());
+        let gap = visa_capture("{}".into(), Some("p2"));
+        assert!(visa_page_coverage(&[first, gap, last], since).is_err());
+        // SMS unlock with no provable link to the terminal page.
+        let terminal = visa_capture(visa_demo_page(&["2026-12-19"], None), None);
+        let unlinked = visa_capture(visa_demo_page(&["2026-12-01"], None), Some("older"));
+        assert!(visa_page_coverage(&[terminal, unlinked], since).is_err());
+    }
+
+    #[test]
+    fn visa_portal_partial_import_preserves_the_original_cutoff() {
+        use crate::dates::{days, today};
+        let dir = crate::test_support::TempDir::new("girocrab-visa-retry");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().to_string(), vec![3; 32]).unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::AmazonVisa, String::new(), "Test card".into())
+            .unwrap();
+        v.cancel_full_history(conn).unwrap();
+        let old = iso(today() - days(60));
+        let recent = iso(today() - days(1));
+        let body = visa_demo_page(&[old.as_str()], None);
+        v.clone()
+            .import_portal_capture(conn, vec![body], "[]".into())
+            .unwrap();
+        let mut bootstrap = v.amazon_visa_portal_history(conn).unwrap();
+        assert!(bootstrap.bootstrap());
+        assert!(!bootstrap.maximum && bootstrap.since.is_none());
+        let initial = visa_demo_page(&[old.as_str()], None);
+        let proof = v
+            .amazon_visa_portal_history_coverage(
+                bootstrap.clone(),
+                vec![visa_capture(initial.clone(), None)],
+            )
+            .unwrap();
+        assert!(proof.exhausted && !proof.reached);
+        // Model a previously verified listing, followed by a newer file import.
+        bootstrap.started_on = old.clone();
+        let result = v
+            .clone()
+            .import_and_finish_visa_for_test(
+                conn,
+                vec![initial],
+                vec![],
+                vec![],
+                "[]".into(),
+                bootstrap,
+                true,
+            )
+            .unwrap();
+        assert!(result.history_completed);
+        let target = v.amazon_visa_portal_history(conn).unwrap();
+        assert_eq!(target.since, Some(iso(today() - days(70))));
+        let csv = format!("Datum;Beschreibung;Betrag\n{recent};Test shop;-123,45\n");
+        v.clone()
+            .import_statement(conn, "demo.csv".into(), csv.into_bytes(), String::new())
+            .unwrap();
+        let stale = v.amazon_visa_portal_history(conn).unwrap();
+        assert_eq!(stale.since, target.since);
+        let page = visa_demo_page(&[recent.as_str(), old.as_str()], Some("p2"));
+        let older = visa_demo_page(&[iso(today() - days(80)).as_str()], None);
+        let store = |target: VisaPortalHistory, complete| {
+            let mut bodies = vec![page.clone()];
+            if complete {
+                let proof = v
+                    .amazon_visa_portal_history_coverage(
+                        target.clone(),
+                        vec![
+                            visa_capture(page.clone(), None),
+                            visa_capture(older.clone(), Some("p2")),
+                        ],
+                    )
+                    .unwrap();
+                assert!(proof.reached);
+                bodies.push(older.clone());
+            }
+            v.clone()
+                .import_and_finish_visa_for_test(
+                    conn,
+                    bodies,
+                    vec![],
+                    vec![],
+                    "[]".into(),
+                    target,
+                    complete,
+                )
+                .unwrap()
+                .history_completed
+        };
+        assert!(!store(target.clone(), false));
+        assert_eq!(
+            v.amazon_visa_portal_history(conn).unwrap().since,
+            target.since
+        );
+        // A sheet opened before the partial import cannot acknowledge it.
+        assert!(!store(stale, true));
+        let retry = v.amazon_visa_portal_history(conn).unwrap();
+        assert_eq!(retry.since, target.since);
+        assert!(retry.retry_marker.is_some());
+        // Only a successful retry may advance the verified listing day.
+        assert!(store(retry, true));
+        let next = v.amazon_visa_portal_history(conn).unwrap();
+        assert!(next.retry_marker.is_none());
+        assert_eq!(next.since, Some(iso(today() - days(10))));
+        let logs = v
+            .list_sync_log(crate::sync_log::SyncLogFilter::default())
+            .unwrap();
+        use crate::sync_log::SyncLogOutcome::{Ok as Success, Partial};
+        assert_eq!(
+            logs.iter().map(|log| log.outcome).collect::<Vec<_>>(),
+            vec![Success, Partial, Partial, Success, Success, Success],
+        );
+    }
+
+    #[test]
+    fn visa_verified_empty_maximum_can_complete_without_changing_balance() {
+        use crate::connectors::HistoryRange;
+        use crate::dates::today;
+        let dir = crate::test_support::TempDir::new("girocrab-visa-empty-list");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().to_string(), vec![3; 32]).unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::AmazonVisa, String::new(), "Test card".into())
+            .unwrap();
+        let booked = visa_demo_page(&[iso(today()).as_str()], None);
+        v.clone()
+            .import_portal_capture(conn, vec![booked], "[]".into())
+            .unwrap();
+        let balance = v.list_accounts().unwrap()[0].balance_cents;
+        let empty = visa_demo_page(&[], None);
+        let store = |bodies: Vec<String>, keys: Vec<String>, complete| {
+            v.clone().import_and_finish_visa_for_test(
+                conn,
+                bodies,
+                keys,
+                vec![],
+                "[]".into(),
+                v.amazon_visa_portal_history(conn).unwrap(),
+                complete,
+            )
+        };
+
+        v.cancel_full_history(conn).unwrap();
+        assert!(v.amazon_visa_portal_history(conn).unwrap().bootstrap());
+        let bootstrap = store(vec![empty.clone()], vec![], true).unwrap();
+        assert!(bootstrap.history_completed);
+        assert_eq!(bootstrap.summary.transactions_imported, 0);
+
+        // Neither an unreadable response nor an unverified empty list is sufficient.
+        v.request_full_history(conn, HistoryRange::Maximum).unwrap();
+        assert!(store(vec!["{}".into()], vec![], true).is_err());
+        assert!(store(vec![empty.clone()], vec![], false).is_err());
+        assert!(
+            store(
+                vec![empty.clone(), empty.clone()],
+                vec!["a".into(), "b".into()],
+                true,
+            )
+            .is_err()
+        );
+        assert_eq!(
+            v.pending_full_history(conn).unwrap(),
+            Some(HistoryRange::Maximum)
+        );
+        let target = v.amazon_visa_portal_history(conn).unwrap();
+        let coverage = v
+            .amazon_visa_portal_history_coverage(target, vec![visa_capture(empty.clone(), None)])
+            .unwrap();
+        assert!(coverage.exhausted && !coverage.reached);
+        let result = store(vec![empty.clone()], vec![], true).unwrap();
+        assert!(result.history_completed);
+        assert_eq!(result.summary.transactions_imported, 0);
+        assert_eq!(v.pending_full_history(conn).unwrap(), None);
+        assert_eq!(v.list_accounts().unwrap()[0].balance_cents, balance);
+
+        // A keyed empty list must still follow the existing card mapping.
+        let base = account_ref(ConnectorKind::AmazonVisa, conn);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET external_ref = ?1 WHERE connection_id = ?2",
+                params![format!("{base}-demo"), conn],
+            )
+            .unwrap();
+        v.request_full_history(conn, HistoryRange::Maximum).unwrap();
+        // An empty capture cannot identify an existing keyed account without
+        // a matching key or label. Do not create a second account.
+        assert!(store(vec![empty.clone()], vec![], true).is_err());
+        assert!(store(vec![empty.clone()], vec!["other".into()], true).is_err());
+        assert_eq!(v.list_accounts().unwrap().len(), 1);
+        assert_eq!(
+            v.pending_full_history(conn).unwrap(),
+            Some(HistoryRange::Maximum)
+        );
+        let keyed = store(vec![empty.clone()], vec!["demo".into()], true).unwrap();
+        assert!(keyed.history_completed);
+        assert_eq!(v.list_accounts().unwrap().len(), 1);
+        assert_eq!(v.list_accounts().unwrap()[0].balance_cents, balance);
+
+        // Exhaustion cannot establish a bounded date cutoff.
+        v.request_full_history(conn, HistoryRange::Days { days: 90 })
+            .unwrap();
+        assert!(store(vec![empty], vec!["demo".into()], true).is_err());
+        assert_eq!(
+            v.pending_full_history(conn).unwrap(),
+            Some(HistoryRange::Days { days: 90 })
+        );
+    }
+
+    #[test]
+    fn visa_prepared_import_keeps_retry_until_final_handoff() {
+        use crate::connectors::HistoryRange;
+        use crate::dates::{days, today};
+        use crate::sync_log::{SyncLogFilter, SyncLogOutcome};
+        let dir = crate::test_support::TempDir::new("girocrab-visa-late-retry");
+        let path = dir.join("v.db").to_string_lossy().to_string();
+        let v = Vault::open(path.clone(), vec![3; 32]).unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::AmazonVisa, String::new(), "Test card".into())
+            .unwrap();
+        let body = visa_demo_page(&[iso(today() - days(1)).as_str()], None);
+        v.clone()
+            .import_portal_capture(conn, vec![body.clone()], "[]".into())
+            .unwrap();
+        v.request_full_history(conn, HistoryRange::Maximum).unwrap();
+        let target = v.amazon_visa_portal_history(conn).unwrap();
+        let result = v
+            .clone()
+            .import_amazon_visa_portal_capture(
+                conn,
+                vec![body.clone()],
+                vec![],
+                vec![],
+                "[]".into(),
+                target.clone(),
+                true,
+            )
+            .unwrap();
+        let prepared = result.completion.unwrap();
+        assert_eq!(
+            v.pending_full_history(conn).unwrap(),
+            Some(HistoryRange::Maximum)
+        );
+        let logs = v.list_sync_log(SyncLogFilter::default()).unwrap();
+        assert_eq!(logs.len(), 2);
+        assert_eq!(Some(logs[0].id), prepared.log_id);
+        assert_eq!(logs[0].outcome, SyncLogOutcome::Partial);
+        assert_eq!(logs[1].outcome, SyncLogOutcome::Ok);
+        let first_partial_id = logs[0].id;
+
+        // Simulate process termination or lock between storing and close.
+        drop(v);
+        let v = Vault::open(path, vec![3; 32]).unwrap();
+        let retry = v.amazon_visa_portal_history(conn).unwrap();
+        assert!(retry.maximum && retry.retry_marker.is_some());
+
+        // A more recent user choice must not be overwritten by the old sheet.
+        v.request_full_history(conn, HistoryRange::Days { days: 90 })
+            .unwrap();
+        assert!(
+            !v.finish_amazon_visa_portal_history(conn, target, prepared)
+                .unwrap()
+        );
+        let next = v.amazon_visa_portal_history(conn).unwrap();
+        assert!(!next.maximum && next.retry_marker.is_none());
+        assert_eq!(next.since, Some(iso(today() - days(90))));
+
+        // A new verified import is still pending until finalisation succeeds.
+        v.request_full_history(conn, HistoryRange::Maximum).unwrap();
+        let target = v.amazon_visa_portal_history(conn).unwrap();
+        let prepared = v
+            .clone()
+            .import_amazon_visa_portal_capture(
+                conn,
+                vec![body],
+                vec![],
+                vec![],
+                "[]".into(),
+                target.clone(),
+                true,
+            )
+            .unwrap()
+            .completion
+            .unwrap();
+        assert_eq!(
+            v.pending_full_history(conn).unwrap(),
+            Some(HistoryRange::Maximum)
+        );
+        let pending = serde_json::json!({"elements": [
+            {"id":"late-hold", "date":iso(today()), "amount":-9,
+             "transactionStatusCode":"AUTHORIZED"}
+        ]});
+        v.clone()
+            .import_portal_capture(conn, vec![pending.to_string()], "[]".into())
+            .unwrap();
+        assert!(
+            !v.finish_amazon_visa_portal_history(conn, target.clone(), prepared.clone())
+                .unwrap()
+        );
+        assert_eq!(
+            v.pending_full_history(conn).unwrap(),
+            Some(HistoryRange::Maximum)
+        );
+        // Resolve the new hold before the same prepared snapshot may finish.
+        let holds = v.portal_unlisted_holds(conn, &[], true).unwrap();
+        assert_eq!(holds.len(), 1);
+        v.clone()
+            .discard_portal_holds(conn, holds.into_iter().map(|hold| hold.id).collect())
+            .unwrap();
+        let completed_id = prepared.log_id.unwrap();
+        assert!(
+            v.finish_amazon_visa_portal_history(conn, target, prepared)
+                .unwrap()
+        );
+        assert_eq!(v.pending_full_history(conn).unwrap(), None);
+        let logs = v.list_sync_log(SyncLogFilter::default()).unwrap();
+        assert_eq!(logs.len(), 4);
+        assert_eq!(logs[0].outcome, SyncLogOutcome::Ok); // ordinary capture
+        assert_eq!(logs[1].id, completed_id);
+        assert_eq!(logs[1].outcome, SyncLogOutcome::Ok);
+        assert_eq!(logs[2].id, first_partial_id);
+        assert_eq!(logs[2].outcome, SyncLogOutcome::Partial);
+    }
+
+    #[test]
+    fn visa_reloaded_target_can_finish_but_older_receipt_cannot() {
+        use crate::connectors::HistoryRange;
+        use crate::dates::today;
+        let dir = crate::test_support::TempDir::new("girocrab-visa-reloaded-target");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().to_string(), vec![3; 32]).unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::AmazonVisa, String::new(), "Test card".into())
+            .unwrap();
+        let body = visa_demo_page(&[iso(today()).as_str()], None);
+        v.clone()
+            .import_portal_capture(conn, vec![body.clone()], "[]".into())
+            .unwrap();
+        v.request_full_history(conn, HistoryRange::Maximum).unwrap();
+        let first = v.amazon_visa_portal_history(conn).unwrap();
+        let cached = v.amazon_visa_portal_history(conn).unwrap();
+        let prepare = |target: VisaPortalHistory| {
+            v.clone()
+                .import_amazon_visa_portal_capture(
+                    conn,
+                    vec![body.clone()],
+                    vec![],
+                    vec![],
+                    "[]".into(),
+                    target,
+                    true,
+                )
+                .unwrap()
+                .completion
+                .unwrap()
+        };
+        let old = prepare(first.clone());
+        let fresh = v.amazon_visa_portal_history(conn).unwrap();
+        assert_eq!(fresh.request_instance, cached.request_instance);
+        assert_ne!(fresh.retry_marker, cached.retry_marker);
+        assert_ne!(fresh.session_id, cached.session_id);
+        let new = prepare(fresh.clone());
+        assert_ne!(new.receipt, old.receipt);
+        assert!(
+            !v.finish_amazon_visa_portal_history(conn, first, old)
+                .unwrap()
+        );
+        assert_eq!(
+            v.pending_full_history(conn).unwrap(),
+            Some(HistoryRange::Maximum)
+        );
+        assert!(
+            v.finish_amazon_visa_portal_history(conn, fresh, new)
+                .unwrap()
+        );
+        assert_eq!(v.pending_full_history(conn).unwrap(), None);
+    }
+
+    #[test]
+    fn visa_portal_keeps_request_while_stored_holds_remain_unmatched() {
+        use crate::connectors::HistoryRange;
+        use crate::dates::{days, today};
+        let dir = crate::test_support::TempDir::new("girocrab-visa-hold-retry");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().to_string(), vec![3; 32]).unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::AmazonVisa, String::new(), "Test card".into())
+            .unwrap();
+        let body = serde_json::json!({"elements": [
+            {"id":"demo-booked", "date":iso(today() - days(60)), "amount":-12,
+             "transactionStatusCode":"LIQUIDATED"},
+            {"id":"demo-hold", "date":iso(today() - days(40)), "amount":-99,
+             "transactionStatusCode":"AUTHORIZED"}
+        ]});
+        v.clone()
+            .import_portal_capture(conn, vec![body.to_string()], "[]".into())
+            .unwrap();
+        v.request_full_history(conn, HistoryRange::Maximum).unwrap();
+        let target = v.amazon_visa_portal_history(conn).unwrap();
+        let empty_page = visa_demo_page(&[], None);
+        let empty = v
+            .clone()
+            .import_amazon_visa_portal_capture(
+                conn,
+                vec![empty_page.clone()],
+                vec![],
+                vec![],
+                "[]".into(),
+                target.clone(),
+                true,
+            )
+            .unwrap();
+        assert!(empty.completion.is_none());
+        assert_eq!(empty.unlisted_holds.len(), 1);
+        assert!(
+            v.clone()
+                .portal_open_holds(conn, vec![empty_page])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            v.pending_full_history(conn).unwrap(),
+            Some(HistoryRange::Maximum)
+        );
+        let page = visa_demo_page(&[iso(today()).as_str()], None);
+        let store = |target| {
+            v.clone()
+                .import_and_finish_visa_for_test(
+                    conn,
+                    vec![page.clone()],
+                    vec![],
+                    vec![],
+                    "[]".into(),
+                    target,
+                    true,
+                )
+                .unwrap()
+                .history_completed
+        };
+        assert!(!store(target));
+        assert_eq!(
+            v.pending_full_history(conn).unwrap(),
+            Some(HistoryRange::Maximum)
+        );
+        let holds = v
+            .clone()
+            .portal_open_holds(conn, vec![page.clone()])
+            .unwrap();
+        assert_eq!(holds.len(), 1);
+        v.clone()
+            .discard_portal_holds(conn, holds.into_iter().map(|hold| hold.id).collect())
+            .unwrap();
+        assert!(store(v.amazon_visa_portal_history(conn).unwrap()));
+        assert_eq!(v.pending_full_history(conn).unwrap(), None);
+        assert!(
+            v.amazon_visa_portal_history(conn)
+                .unwrap()
+                .retry_marker
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn visa_verified_holds_use_the_actual_keyed_account() {
+        use crate::connectors::HistoryRange;
+        use crate::dates::{days, today};
+        let dir = crate::test_support::TempDir::new("girocrab-visa-keyed-hold");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().to_string(), vec![3; 32]).unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::AmazonVisa, String::new(), "Test card".into())
+            .unwrap();
+        let fixtures = serde_json::json!({"elements": [
+            {"id":"demo-booked", "date":iso(today() - days(60)), "amount":-12,
+             "transactionStatusCode":"LIQUIDATED"},
+            {"id":"demo-hold", "date":iso(today() - days(40)), "amount":-99,
+             "transactionStatusCode":"AUTHORIZED"}
+        ]});
+        v.clone()
+            .import_portal_capture(conn, vec![fixtures.to_string()], "[]".into())
+            .unwrap();
+        let base = account_ref(ConnectorKind::AmazonVisa, conn);
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET external_ref = ?1 WHERE connection_id = ?2",
+                params![format!("{base}-demo"), conn],
+            )
+            .unwrap();
+        let page = visa_demo_page(&[iso(today()).as_str()], None);
+        let bodies = vec![page];
+        let holds = v.clone().portal_open_holds(conn, bodies.clone()).unwrap();
+        assert_eq!(holds.len(), 1);
+        let verified = v.portal_unlisted_holds(conn, &bodies, true).unwrap();
+        assert_eq!(verified, holds);
+        v.request_full_history(conn, HistoryRange::Maximum).unwrap();
+        let target = v.amazon_visa_portal_history(conn).unwrap();
+        let result = v
+            .clone()
+            .import_and_finish_visa_for_test(
+                conn,
+                bodies.clone(),
+                vec!["demo".into()],
+                vec![],
+                "[]".into(),
+                target,
+                true,
+            )
+            .unwrap();
+        assert!(!result.history_completed);
+        assert_eq!(
+            v.pending_full_history(conn).unwrap(),
+            Some(HistoryRange::Maximum)
+        );
+        assert_eq!(
+            v.clone()
+                .discard_portal_holds(conn, vec![holds[0].id])
+                .unwrap(),
+            1
+        );
+        let retry = v.amazon_visa_portal_history(conn).unwrap();
+        let result = v
+            .clone()
+            .import_and_finish_visa_for_test(
+                conn,
+                bodies,
+                vec!["demo".into()],
+                vec![],
+                "[]".into(),
+                retry,
+                true,
+            )
+            .unwrap();
+        assert!(result.history_completed);
+        assert_eq!(v.pending_full_history(conn).unwrap(), None);
+    }
+
+    #[test]
+    fn visa_base_hold_recovery_survives_another_card_account() {
+        use crate::dates::{days, today};
+        let dir = crate::test_support::TempDir::new("girocrab-visa-base-hold");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().to_string(), vec![3; 32]).unwrap();
+        let kind = ConnectorKind::AmazonVisa;
+        let conn = v
+            .add_bank_connection(kind, String::new(), "Test card".into())
+            .unwrap();
+        let fixtures = serde_json::json!({"elements": [
+            {"id":"demo-booked", "date":iso(today() - days(60)), "amount":-12,
+             "transactionStatusCode":"LIQUIDATED"},
+            {"id":"demo-hold", "date":iso(today() - days(40)), "amount":-99,
+             "transactionStatusCode":"AUTHORIZED"}
+        ]});
+        v.clone()
+            .import_portal_capture(conn, vec![fixtures.to_string()], "[]".into())
+            .unwrap();
+        let reference = format!("{}-other", account_ref(kind, conn));
+        let base = v.portal_account(kind, conn).unwrap().unwrap();
+        v.db()
+            .unwrap()
+            .execute(
+                "INSERT INTO accounts(connection_id, group_id, external_ref, name)
+                 SELECT connection_id, group_id, ?1, 'Other test card' FROM accounts WHERE id = ?2",
+                params![reference, base],
+            )
+            .unwrap();
+        let bodies = vec![visa_demo_page(&[iso(today()).as_str()], None)];
+        let preview = || v.clone().portal_open_holds(conn, bodies.clone()).unwrap();
+        let holds = preview();
+        assert_eq!(holds.len(), 1);
+        assert!(v.portal_unlisted_holds(conn, &bodies, true).is_err());
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET archived_unix = 1 WHERE connection_id = ?1 AND id != ?2",
+                params![conn, base],
+            )
+            .unwrap();
+        assert_eq!(preview(), holds);
+        assert!(v.portal_unlisted_holds(conn, &bodies, true).is_err());
+        assert_eq!(
+            v.clone()
+                .discard_portal_holds(conn, vec![holds[0].id])
+                .unwrap(),
+            1
+        );
+        assert!(preview().is_empty());
+    }
+
+    #[test]
+    fn visa_unavailable_account_does_not_create_maximum_retry() {
+        use crate::connectors::HistoryRange;
+        use crate::dates::{days, today};
+        let dir = crate::test_support::TempDir::new("girocrab-visa-unavailable");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().to_string(), vec![3; 32]).unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::AmazonVisa, String::new(), "Test card".into())
+            .unwrap();
+        let page = visa_demo_page(&[iso(today() - days(3)).as_str()], None);
+        v.clone()
+            .import_portal_capture(conn, vec![page.clone()], "[]".into())
+            .unwrap();
+        v.request_full_history(conn, HistoryRange::Days { days: 90 })
+            .unwrap();
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET archived_unix = 1 WHERE connection_id = ?1",
+                [conn],
+            )
+            .unwrap();
+        let target = v.amazon_visa_portal_history(conn).unwrap();
+        assert!(!target.single_account && !target.maximum && target.since.is_none());
+        let result = v.clone().import_and_finish_visa_for_test(
+            conn,
+            vec![page],
+            vec![],
+            vec![],
+            "[]".into(),
+            target,
+            false,
+        );
+        assert!(!result.is_ok_and(|r| r.history_completed));
+        assert!(
+            v.amazon_visa_portal_history(conn)
+                .unwrap()
+                .retry_marker
+                .is_none()
+        );
+        v.db()
+            .unwrap()
+            .execute(
+                "UPDATE accounts SET archived_unix = NULL WHERE connection_id = ?1",
+                [conn],
+            )
+            .unwrap();
+        let target = v.amazon_visa_portal_history(conn).unwrap();
+        assert!(!target.maximum);
+        assert_eq!(target.since, Some(iso(today() - days(90))));
+    }
+
+    #[test]
+    fn visa_explicit_choice_replaces_retry_without_reviving_stale_history() {
+        use crate::connectors::HistoryRange;
+        use crate::dates::{days, today};
+        let dir = crate::test_support::TempDir::new("girocrab-visa-change-retry");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().to_string(), vec![3; 32]).unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::AmazonVisa, String::new(), "Test card".into())
+            .unwrap();
+        let page = visa_demo_page(&[iso(today() - days(1)).as_str()], None);
+        let store = |target, complete| {
+            v.clone()
+                .import_and_finish_visa_for_test(
+                    conn,
+                    vec![page.clone()],
+                    vec![],
+                    vec![],
+                    "[]".into(),
+                    target,
+                    complete,
+                )
+                .unwrap()
+                .history_completed
+        };
+        v.request_full_history(conn, HistoryRange::Maximum).unwrap();
+        let max = v.amazon_visa_portal_history(conn).unwrap();
+        assert!(!store(max.clone(), false));
+        assert!(v.amazon_visa_portal_history(conn).unwrap().maximum);
+        v.request_full_history(conn, HistoryRange::Days { days: 90 })
+            .unwrap();
+        let bounded = v.amazon_visa_portal_history(conn).unwrap();
+        assert_eq!(bounded.since, Some(iso(today() - days(90))));
+        assert!(!store(max, true));
+        let after_stale = v.amazon_visa_portal_history(conn).unwrap();
+        assert!(!after_stale.maximum);
+        assert!(after_stale.retry_marker.is_none());
+        assert!(!store(bounded.clone(), false));
+        v.cancel_full_history(conn).unwrap();
+        assert!(!store(bounded, true));
+        let next = v.amazon_visa_portal_history(conn).unwrap();
+        assert!(next.request.is_none() && next.retry_marker.is_none());
+        assert!(next.bootstrap());
+        assert!(!next.maximum && next.since.is_none());
+        let failed = v.clone().import_and_finish_visa_for_test(
+            conn,
+            vec![],
+            vec![],
+            vec![],
+            "[]".into(),
+            next,
+            false,
+        );
+        assert!(failed.is_err());
+        let retry = v.amazon_visa_portal_history(conn).unwrap();
+        assert!(retry.bootstrap() && !retry.maximum);
+        let marker = retry.retry_marker.unwrap();
+        assert_eq!(
+            crate::connectors::history::visa_retry_bound(&marker),
+            "unverified"
+        );
+        let logs = v
+            .list_sync_log(crate::sync_log::SyncLogFilter::default())
+            .unwrap();
+        assert_eq!(logs[0].outcome, crate::sync_log::SyncLogOutcome::Error);
+    }
+
+    #[test]
+    fn visa_portal_history_period_and_request_lifecycle() {
+        use crate::connectors::HistoryRange;
+        use crate::dates::{days, today};
+        let dir = crate::test_support::TempDir::new("girocrab-visa-history");
+        let v = Vault::open(dir.join("v.db").to_string_lossy().to_string(), vec![3; 32]).unwrap();
+        let conn = v
+            .add_bank_connection(ConnectorKind::AmazonVisa, String::new(), "Test card".into())
+            .unwrap();
+        for n in [90, 365, 730] {
+            v.request_full_history(conn, HistoryRange::Days { days: n })
+                .unwrap();
+            let target = v.amazon_visa_portal_history(conn).unwrap();
+            assert_eq!(target.since, Some(iso(today() - days(i64::from(n)))));
+        }
+        let target = v.amazon_visa_portal_history(conn).unwrap();
+        v.request_full_history(conn, HistoryRange::Maximum).unwrap();
+        let finish = |request: String, instance: Option<String>| {
+            crate::connectors::history::finish_visa(
+                &v.db().unwrap(),
+                conn,
+                &request,
+                instance.as_deref(),
+            )
+            .unwrap();
+        };
+        finish(target.request.unwrap(), target.request_instance);
+        assert_eq!(
+            v.pending_full_history(conn).unwrap(),
+            Some(HistoryRange::Maximum)
+        );
+        let first_max = v.amazon_visa_portal_history(conn).unwrap();
+        assert!(first_max.since.is_none() && first_max.maximum);
+        v.request_full_history(conn, HistoryRange::Maximum).unwrap();
+        let second_max = v.amazon_visa_portal_history(conn).unwrap();
+        assert_ne!(first_max.request_instance, second_max.request_instance);
+        finish("max".into(), first_max.request_instance);
+        assert_eq!(
+            v.pending_full_history(conn).unwrap(),
+            Some(HistoryRange::Maximum)
+        );
+        finish("max".into(), second_max.request_instance.clone());
+        assert_eq!(v.pending_full_history(conn).unwrap(), None);
+        assert_eq!(
+            v.amazon_visa_portal_history(conn).unwrap().request_instance,
+            second_max.request_instance
+        );
+        // A request from a pre-instance vault is also superseded by a new save.
+        v.set_setting(format!("sync.history.instance.{conn}"), String::new())
+            .unwrap();
+        v.set_setting(format!("sync.history.{conn}"), "max".into())
+            .unwrap();
+        let legacy = v.amazon_visa_portal_history(conn).unwrap();
+        assert!(legacy.request_instance.is_none());
+        v.request_full_history(conn, HistoryRange::Maximum).unwrap();
+        finish("max".into(), legacy.request_instance);
+        assert_eq!(
+            v.pending_full_history(conn).unwrap(),
+            Some(HistoryRange::Maximum)
+        );
+        let current = v.amazon_visa_portal_history(conn).unwrap();
+        finish("max".into(), current.request_instance);
+        assert_eq!(v.pending_full_history(conn).unwrap(), None);
+        v.set_setting("sync.days_back".into(), "365".into())
+            .unwrap();
+        assert_eq!(
+            v.amazon_visa_portal_history(conn).unwrap().since,
+            Some(iso(today() - days(365)))
+        );
+
+        let body = serde_json::json!({"elements": [
+            {"id": "T1", "date": iso(today() - days(3)), "amount": -12,
+             "transactionStatusCode": "LIQUIDATED"},
+            {"id": "T2", "date": iso(today()), "amount": -1,
+             "transactionStatusCode": "AUTHORIZED"}
+        ]});
+        v.clone()
+            .import_portal_capture(conn, vec![body.to_string()], "[]".into())
+            .unwrap();
+        let bootstrap = v.amazon_visa_portal_history(conn).unwrap();
+        assert!(bootstrap.bootstrap());
+        let db = v.db().unwrap();
+        let account = sole_visa_account(&db, conn).unwrap().unwrap();
+        use crate::connectors::history;
+        let listed_on = iso(today() - days(3));
+        history::record_visa_verified(&db, conn, account, &listed_on).unwrap();
+        drop(db);
+        let target = v.amazon_visa_portal_history(conn).unwrap();
+        assert_eq!(target.since, Some(iso(today() - days(13))));
+        assert!(target.known_account.is_some());
+        // A different card with no known booking cannot use the old account's cutoff.
+        let page = |id: &str| {
+            serde_json::json!({
+                "hasMultipleCards": false,
+                "metadata": {"hasPendingRecords": false},
+                "elements": [{"id": id, "date": iso(today() - days(20)), "amount": -12}]
+            })
+            .to_string()
+        };
+        let unlinked = v
+            .amazon_visa_portal_history_coverage(
+                target.clone(),
+                vec![
+                    visa_capture(page("T1"), None),
+                    visa_capture(page("older"), Some("unlinked")),
+                ],
+            )
+            .unwrap();
+        assert!(unlinked.restart_needed && !unlinked.reached && !unlinked.exhausted);
+        // Initial transport/shape failures never prove coverage, but one
+        // fresh document can independently establish the full cursor chain.
+        for broken in [
+            "{}",
+            "not JSON",
+            r#"{"hasMultipleCards":false,"elements":[]}"#,
+            r#"{"hasMultipleCards":null,"elements":[]}"#,
+        ] {
+            let proof = v
+                .amazon_visa_portal_history_coverage(
+                    target.clone(),
+                    vec![visa_capture(broken.into(), None)],
+                )
+                .unwrap();
+            assert!(proof.restart_needed && !proof.reached && !proof.exhausted);
+        }
+        let multiple = v
+            .amazon_visa_portal_history_coverage(
+                target.clone(),
+                vec![visa_capture(r#"{"hasMultipleCards":true}"#.into(), None)],
+            )
+            .unwrap();
+        assert!(!multiple.restart_needed && !multiple.reached && !multiple.exhausted);
+        let other = v
+            .amazon_visa_portal_history_coverage(
+                target.clone(),
+                vec![visa_capture(page("other"), None)],
+            )
+            .unwrap();
+        assert!(!other.reached && !other.exhausted);
+        let known = serde_json::json!({
+            "hasMultipleCards": false,
+            "metadata": {"hasPendingRecords": false, "nextCursor":"p2"},
+            "elements": [{"id":"T1", "date":iso(today() - days(3)), "amount":-12}]
+        });
+        assert!(
+            v.amazon_visa_portal_history_coverage(
+                target,
+                vec![
+                    visa_capture(known.to_string(), None),
+                    visa_capture(page("older"), Some("p2")),
+                ],
+            )
+            .unwrap()
+            .reached
         );
     }
 
@@ -3702,6 +5493,82 @@ mod tests {
             )
             .unwrap();
         assert_eq!(live, 2);
+    }
+
+    /// The bank may post another amount than it authorised, and rules can match amounts: the
+    /// posted booking gets the category of the rule that fits it, not the one of its hold.
+    #[test]
+    fn a_posted_booking_does_not_inherit_the_rule_result_of_its_hold() {
+        use crate::models::{MatchKind, Rule, RuleField};
+        let rule = |category_id, min_amount_cents, max_amount_cents| Rule {
+            id: 0,
+            name: "r".into(),
+            category_id,
+            field: RuleField::Any,
+            match_kind: MatchKind::Keyword,
+            pattern: "MUSTER SHOP".into(),
+            case_sensitive: false,
+            min_amount_cents,
+            max_amount_cents,
+            account_ids: Vec::new(),
+            priority: 10,
+            enabled: true,
+            match_count: 0,
+            tag_ids: Vec::new(),
+        };
+        // unstamped as after a fetch, stamped as after "apply rule"
+        let posted = [0, 100].map(|stamp| {
+            let dir = crate::test_support::TempDir::new("girocrab-openbank-rule-hold");
+            let v = Vault::open(
+                dir.join("v.db").to_string_lossy().to_string(),
+                vec![3u8; 32],
+            )
+            .unwrap();
+            let conn = v
+                .add_bank_connection(
+                    ConnectorKind::AmazonVisa,
+                    String::new(),
+                    "Amazon Visa".into(),
+                )
+                .unwrap();
+            let category = |name: &str| {
+                v.create_category(name.into(), None, String::new(), String::new())
+                    .unwrap()
+            };
+            v.save_rule(rule(category("Small"), Some(-2200), None))
+                .unwrap();
+            v.save_rule(rule(category("Large"), None, Some(-2201)))
+                .unwrap();
+            let stored = || -> String {
+                v.db()
+                    .unwrap()
+                    .query_row(
+                        "SELECT c.name || '/' || t.category_source || t.amount_cents
+                           FROM transactions t JOIN categories c ON c.id = t.category_id
+                          WHERE t.deleted_ms IS NULL",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap()
+            };
+            let hold = r#"{"elements":[{"id":"A","date":"2025-04-03","description":"MUSTER SHOP","amounts":[{"currency":"EUR","totalAmount":-20}],"transactionStatusCode":"AUTHORIZED"}]}"#;
+            v.clone()
+                .import_portal_capture(conn, vec![hold.into()], "[]".into())
+                .unwrap();
+            assert_eq!(stored(), "Small/rule-2000");
+            v.db()
+                .unwrap()
+                .execute("UPDATE transactions SET category_ms = ?1", [stamp])
+                .unwrap();
+            let booked = hold
+                .replace("AUTHORIZED", "LIQUIDATED")
+                .replace("-20", "-25");
+            v.clone()
+                .import_portal_capture(conn, vec![booked], "[]".into())
+                .unwrap();
+            stored()
+        });
+        assert_eq!(posted, ["Large/rule-2500"; 2]);
     }
 
     #[test]
@@ -4896,6 +6763,7 @@ mod hold_tests {
 #[cfg(test)]
 mod card_tests {
     use super::*;
+    use crate::connectors::store_fetch;
 
     #[test]
     fn amex_partner_cards_are_named() {

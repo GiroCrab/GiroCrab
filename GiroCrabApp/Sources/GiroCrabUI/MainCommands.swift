@@ -71,7 +71,7 @@ struct FileCommands: Commands {
                 .disabled(!model.isUnlocked)
             Button("Wiederkehrende Buchungen …") { model.showRecurringSheet = true }
                 .disabled(!model.isUnlocked)
-            Button("Mögliche Doppel …") { model.openDuplicates() }
+            Button("Mögliche Duplikate …") { model.openDuplicates() }
                 .disabled(!model.isUnlocked)
         }
     }

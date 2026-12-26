@@ -31,7 +31,7 @@ pub enum ConnectorKind {
     /// The bank lives in the connection's connector key
     /// `enablebanking:<country>:<ASPSP name>`.
     EnableBanking,
-    /// Scalable Capital Broker / Overnight / Fixed-Term via the GraphQL API
+    /// Scalable Capital Broker / Overnight / Fixed-Term / Wealth via the GraphQL API
     /// of the official CLI (OAuth device flow, DPoP-bound tokens).
     ScalableCapital,
     /// Amazon customer account (order history) via embedded web login
@@ -107,6 +107,9 @@ pub enum ConnectorKind {
     /// BW-Bank credit cards via "Kartenservice online", the card portal's JSON API
     /// (card number + PIN, unofficial; #2084).
     BwBankCard,
+    /// LBS Süd (Landesbausparkasse): building-savings contracts and loans via the web pages of
+    /// its "Online-Vertragsauskunft" (online ID + PIN, unofficial).
+    LbsSued,
     /// Bitpanda depot and fiat wallets via the official Bitpanda Public API (read-only API key).
     Bitpanda,
     Dab,
@@ -162,6 +165,7 @@ impl ConnectorKind {
             ConnectorKind::AirPlus => "airplus",
             ConnectorKind::AyvensBank => "ayvens",
             ConnectorKind::BwBankCard => "bwbank",
+            ConnectorKind::LbsSued => "lbssued",
             ConnectorKind::Bitpanda => "bitpanda",
             ConnectorKind::Ethereum => "ethereum",
         }
@@ -242,6 +246,7 @@ impl ConnectorKind {
             ConnectorKind::AirPlus,
             ConnectorKind::AyvensBank,
             ConnectorKind::BwBankCard,
+            ConnectorKind::LbsSued,
             ConnectorKind::Bitpanda,
             ConnectorKind::Ethereum,
         ]
@@ -447,6 +452,11 @@ pub struct SecurityTransaction {
     pub booking_text: String,
     /// The matching cash booking on a settlement account, when found.
     pub cash_transaction_id: Option<i64>,
+    /// The bank named only what was paid out: `value_cents` is the net amount, gross and
+    /// withheld tax are unknown.
+    #[uniffi(default = false)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub net_only: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -949,6 +959,15 @@ pub enum BookingDirection {
     Expense,
 }
 
+/// Keyset position in the `booking_date DESC, id DESC` order of `BookingPage` (#1431, 3.3).
+/// Passed back as `BookingFilter::cursor` to read the next page without an `OFFSET` scan.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct BookingCursor {
+    pub booking_date: String,
+    pub id: i64,
+}
+
 #[derive(Debug, Clone, Default, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BookingFilter {
@@ -1007,6 +1026,11 @@ pub struct BookingFilter {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub exclude_archived_accounts: bool,
+    /// Keyset position of the last row of the previous page (`BookingPage::next_cursor`).
+    /// Mutually exclusive with `offset > 0`; `offset` must be 0 when a cursor is set.
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub cursor: Option<BookingCursor>,
 }
 
 /// Serde default of [`Account::include_in_total`].
@@ -1043,6 +1067,11 @@ pub struct BookingPage {
     #[uniffi(default)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub day_balances: Vec<DailyBalance>,
+    /// Position of the last row of this page, for `BookingFilter::cursor` to read the next
+    /// one; `None` when no further rows follow (#1431, 3.3).
+    #[uniffi(default = None)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub next_cursor: Option<BookingCursor>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
@@ -1094,6 +1123,11 @@ pub enum MatchKind {
     /// A search expression: AND/OR/NOT, "phrases", wildcards, /regex/,
     /// field prefixes and amount comparisons (see `search_expr`).
     Expression,
+    /// Transfers between own accounts (#3510): an own IBAN, or the counter booking on another
+    /// own account plus a second piece of evidence. `pattern` holds the transfer words, as
+    /// for `Keyword`. Builds before schema 81 would read it as `Keyword`; that step keeps them from
+    /// merging it.
+    CounterBooking,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1232,6 +1266,38 @@ pub struct DepotValuePoint {
     #[uniffi(default = false)]
     #[cfg_attr(feature = "serde", serde(default))]
     pub coverage_changed: bool,
+}
+
+/// One day of the overall wealth history (`Vault::wealth_history`, #3728), EUR only. Every class
+/// comes from its own history (bookings, depot values, Sachwert valuations); a class has 0 before
+/// its first value and after its last day (archived accounts, #2781).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct WealthHistoryPoint {
+    pub date: String,
+    pub cash_cents: i64,
+    pub securities_cents: i64,
+    pub tangibles_cents: i64,
+    /// The positive balances of the card and loan accounts (>= 0): an asset, also without debts.
+    pub card_credit_cents: i64,
+    /// The negative balances of the card and loan accounts (<= 0).
+    pub liabilities_cents: i64,
+    /// cash + securities + tangibles + card credit.
+    pub gross_cents: i64,
+    /// gross + liabilities.
+    pub net_cents: i64,
+    /// Coverage of `securities_cents` as in [`DepotValuePoint`]; 0 of 0 without depot values.
+    pub covered_depots: u32,
+    pub total_depots: u32,
+    pub coverage_changed: bool,
+}
+
+/// The wealth history of one currency other than EUR (`Vault::wealth_history_other_currencies`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct CurrencyWealthHistory {
+    pub currency: String,
+    pub points: Vec<WealthHistoryPoint>,
 }
 
 /// An amount in one currency: what a category holds in currencies other than EUR (#1049).
@@ -1508,6 +1574,37 @@ pub struct StandingOrderRequest {
     pub interval: u32,
     /// Day of the month (1–31, 31 = last day) or weekday (1 = Monday … 7).
     pub exec_day: u32,
+}
+
+/// What to do with a scheduled transfer (Terminüberweisung) at the bank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ScheduledTransferAction {
+    /// Replace the data of the order `order_row_id` (HKCSA).
+    Change,
+    /// Delete the order `order_row_id` (HKCSL). Only the account and the id count.
+    Delete,
+}
+
+/// Change or delete a scheduled transfer (Terminüberweisung, HKCSA/HKCSL). The order is the
+/// stored one (`order_row_id`, from `list_scheduled_transfers`); the bank's order id and, for a
+/// deletion, the data to send come from the vault, not from the caller.
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ScheduledTransferRequest {
+    pub account_id: i64,
+    pub action: ScheduledTransferAction,
+    /// `ScheduledTransferInfo::id` of the order to change or delete.
+    pub order_row_id: i64,
+    pub recipient_name: String,
+    pub recipient_iban: String,
+    pub recipient_bic: Option<String>,
+    /// Must be > 0.
+    pub amount_cents: i64,
+    /// Verwendungszweck, max. 140 characters.
+    pub purpose: String,
+    /// Execution date `YYYY-MM-DD`, in the future.
+    pub execution_date: String,
 }
 
 /// What the bank allows when creating or changing a standing order, as far as its

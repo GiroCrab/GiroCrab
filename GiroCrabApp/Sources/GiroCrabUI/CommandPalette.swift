@@ -30,6 +30,16 @@ struct CommandPaletteView: View {
         let action: () -> Void
     }
 
+    #if os(macOS)
+    /// The bookings without a category, under the name the user gave them; the sidebar can hide their row.
+    static func uncategorizedItem(_ model: AppModel) -> Item {
+        Item(title: model.uncategorizedLabel, subtitle: String(localized: "Kategorien"), symbol: "questionmark.folder", hides: .labels) {
+            model.selectScope(.all) // the entry covers every booking, like the sidebar's row and its count
+            model.interactiveSidebarSelection = .uncategorized
+        }
+    }
+    #endif
+
     private var items: [Item] {
         var out: [Item] = []
         let action = String(localized: "Aktion")
@@ -91,9 +101,15 @@ struct CommandPaletteView: View {
         #endif
         out.append(Item(title: String(localized: "Alle Konten"), subtitle: String(localized: "Konten"), symbol: "square.grid.2x2") { model.interactiveSidebarSelection = .allAccounts })
         out.append(Item(title: String(localized: "Neue Umsätze"), subtitle: String(localized: "Konten"), symbol: "tray.full") { model.interactiveSidebarSelection = .newBookings })
+        #if os(macOS)
+        out.append(Item(title: String(localized: "Vermögen"), subtitle: String(localized: "Konten"), symbol: "chart.pie") { model.interactiveSidebarSelection = .wealth })
+        #endif
         out.append(Item(title: String(localized: "Geplant"), subtitle: String(localized: "Konten"), symbol: "calendar.badge.clock") { model.interactiveSidebarSelection = .planned })
         out.append(Item(title: String(localized: "Lastschriften"), subtitle: String(localized: "Konten"), symbol: "arrow.down.left.arrow.up.right.square") { model.interactiveSidebarSelection = .directDebits })
         out.append(Item(title: String(localized: "Abos & Verträge"), subtitle: String(localized: "Konten"), symbol: "repeat.circle") { model.interactiveSidebarSelection = .subscriptions })
+        #if os(macOS)
+        out.append(Item(title: String(localized: "Belege & Postbox"), subtitle: String(localized: "Konten"), symbol: "doc.on.doc") { model.interactiveSidebarSelection = .documents })
+        #endif
         out.append(Item(title: String(localized: "Neue Kontogruppe"), subtitle: "\(action) · ⇧⌘N", symbol: "folder.badge.plus") { model.groupDialog = .create() })
         out.append(Item(title: String(localized: "Kontogruppen bearbeiten"), subtitle: action, symbol: "slider.horizontal.3") { model.openGroupManager() })
         out.append(Item(title: String(localized: "Kategorien bearbeiten"), subtitle: action, symbol: "slider.horizontal.3") { model.openCategoryManager() })
@@ -140,6 +156,9 @@ struct CommandPaletteView: View {
         for a in model.allAccounts {
             out.append(Item(title: a.name, subtitle: String(localized: "Konto · \(a.bankName)"), symbol: a.sfSymbol, hides: .personal) { model.interactiveSidebarSelection = .account(a.id) })
         }
+        #if os(macOS)
+        out.append(Self.uncategorizedItem(model))
+        #endif
         for c in model.categories {
             out.append(Item(title: c.name, subtitle: String(localized: "Kategorie · \(c.path)"), symbol: c.sfSymbol, hides: .labels, subtitleHides: .labels) { model.interactiveSidebarSelection = .category(c.id) })
         }
@@ -230,11 +249,16 @@ struct CategorizerAmounts: View {
         }
     }
 
+    /// The texts as drawn. Hidden ones are all alike: mask widths and line breaks must not depend on the values.
+    func shown(_ redaction: ReportRedaction) -> [String] {
+        amounts.map { redaction.masking($0, .amounts) }
+    }
+
     var body: some View {
+        let shown = shown(redaction)
         TagFlow(spacing: 8) {
-            ForEach(amounts.indices, id: \.self) { index in
-                // Keep mask widths and line breaks independent of the hidden values.
-                Text(redaction.masking(amounts[index], .amounts))
+            ForEach(shown.indices, id: \.self) { index in
+                Text(shown[index])
                     .appFont(.caption, monospacedDigit: true)
                     .foregroundStyle(Theme.secondary)
                     .sensitive(.amounts)

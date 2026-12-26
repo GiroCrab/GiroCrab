@@ -177,6 +177,9 @@ struct ConnectionEditSheet: View {
     @State private var advanziaSettings = AdvanziaConnectionSettingsState()
     @State private var storePin = false
     @State private var tanMedium = ""
+    @State private var customerID = ""
+    @State private var initialCustomerID = ""
+    private var customerIDKey: String { "fints.customer_id.\(connection.id)" }
     private var isFinTs: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric].contains(connection.connector) }
     private var tanMediumKey: String { "fints.tan_medium.\(connection.id)" }
     /// TAN method chosen for this login, "" = automatic (#2047), and the bank's methods to choose from.
@@ -260,7 +263,7 @@ struct ConnectionEditSheet: View {
         case .bunq: return ["bunq.environment"]
         case .bitcoinCore: return ["bitcoin_core.datadir", "bitcoin_core.rpc_url"]
         case .enableBanking: return ["enablebanking.application_id", "enablebanking.private_key_pem", "enablebanking.redirect_url"]
-        case .scalableCapital, .trading212, .amazonOrders, .fnz, .ibkr, .dab, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .bitpanda: return []
+        case .scalableCapital, .trading212, .amazonOrders, .fnz, .ibkr, .dab, .quirion, .sharinbox, .axaShareplan, .unionInvestment, .airPlus, .berghausCie, .raisin, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .schwaebischHall, .equatePlus, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .finpension, .monefit, .goAndGrow, .ayvensBank, .bwBankCard, .lbsSued, .bitpanda: return []
         }
     }
 
@@ -332,13 +335,17 @@ struct ConnectionEditSheet: View {
     private var isConsorsbankFinTS: Bool {
         connection.connector == .finTsGeneric && connection.bankCode == "76030080"
     }
+    /// ING via FinTS: documents from the Post-Box of the online banking as well (#1465).
+    private var isIngFinTS: Bool {
+        connection.connector == .finTsGeneric && connection.bankCode == "50010517"
+    }
     private var isComdirect: Bool {
         connection.connector == .comdirect
             || (connection.connector == .finTsGeneric && ["20041111", "20041133", "20041144", "20041155"].contains(connection.bankCode))
     }
     @State private var showAdvanced = false
 
-    private var usesPin: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .comdirect, .tradeRepublic, .trading212, .bunq, .ibkr, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank, .fnz, .bwBankCard, .bitpanda].contains(connection.connector) }
+    private var usesPin: Bool { [.volksbankKasselGoettingen, .direkt1822, .finTsGeneric, .comdirect, .tradeRepublic, .trading212, .bunq, .ibkr, .easybank, .alteLeipziger, .volkswagenBank, .uberspace, .ffb, .fordMoney, .opelDirektbank, .hanseaticBank, .bhw, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank, .fnz, .bwBankCard, .lbsSued, .bitpanda].contains(connection.connector) }
     /// Logins whose stored secret is a password, not a PIN.
     private var usesPassword: Bool { [.easybank, .alteLeipziger, .uberspace, .fordMoney, .opelDirektbank, .hanseaticBank, .kontist, .monefit, .finpension, .goAndGrow, .ayvensBank].contains(connection.connector) }
     private var isTR: Bool { connection.connector == .tradeRepublic }
@@ -397,6 +404,12 @@ struct ConnectionEditSheet: View {
                         // (Deutsche Bank / Postbank BestSign, error 9210).
                         TextField("TAN-Medium", text: $tanMedium, prompt: Text("Optional"))
                             .autocorrectionDisabled()
+                    }
+                    // A key file brings its own customer ID.
+                    if isFinTs, !isRah10 {
+                        TextField("Kunden-ID", text: $customerID, prompt: Text("Optional"))
+                            .autocorrectionDisabled()
+                            .sensitive()
                     }
                     // The bank's methods are known after the first sync (#2047); a key file login has no TAN.
                     if isFinTs, !isRah10 {
@@ -629,6 +642,45 @@ struct ConnectionEditSheet: View {
                             .leadingFooter()
                     }
                 }
+                if isIngFinTS {
+                    Section {
+                        Toggle("Post-Box abrufen", isOn: Binding(
+                            get: { postbox },
+                            set: { on in
+                                model.setComdirectPostbox(connection.id, on)
+                                postbox = model.comdirectPostboxEnabled(connection.id)
+                            }))
+                            .disabled(documentsBlocked)
+                        if documentsBlocked {
+                            Label("Wird nicht abgerufen, solange „Dokumente abrufen“ oben ausgeschaltet ist.", systemImage: "info.circle")
+                                .appFont(.caption).foregroundStyle(Theme.secondary)
+                        }
+                        if postbox {
+                            Button {
+                                guard save() else { return }
+                                // a changed account selection first, as for the normal fetch
+                                let id = connection.id
+                                let draft = selection
+                                // the sheet stays open until it is saved: a failed save keeps the edits
+                                Task { @MainActor in
+                                    if await draft.saveIfChanged(model: model, connectionId: id) {
+                                        dismiss()
+                                        model.fetchComdirectPostbox(model.connections.first { $0.id == id } ?? connection)
+                                    } else if let message = draft.error {
+                                        model.showError(String(localized: "Kontenauswahl nicht gespeichert"), message)
+                                    }
+                                }
+                            } label: { Label("Post-Box jetzt abrufen", systemImage: "tray.and.arrow.down") }
+                                .disabled(model.syncingConnectionID != nil || documentsBlocked)
+                        }
+                    } header: {
+                        Text("Post-Box").appSectionHeader()
+                    } footer: {
+                        Text("Kontoauszüge, Abrechnungen und Steuerdokumente aus der Post-Box der ING, höchstens einmal pro Woche beim Abruf. Die ING bietet sie nicht per FinTS an. GiroCrab meldet sich dafür mit Zugangsnummer und PIN dieses Zugangs im Online-Banking an, die Anmeldung bestätigen Sie in der ING App. Die Schnittstelle ist inoffiziell. Gespeicherte Dokumente werden nicht erneut geladen, denn jeder Abruf markiert ein Dokument bei der Bank als gelesen.")
+                            .appFont(.caption).foregroundStyle(Theme.secondary)
+                            .leadingFooter()
+                    }
+                }
                 if model.supportsSyncSchedule(connection) {
                     Section {
                         Picker("Abrufintervall", selection: $syncSchedule) {
@@ -786,7 +838,9 @@ struct ConnectionEditSheet: View {
                             titleVisibility: .visible, presenting: confirmClear) { kind in
             Button("Sitzung löschen", role: .destructive) {
                 switch kind {
-                case .portal: Task { await model.forgetPortalSession(connection) }
+                case .portal:
+                    let store = model.portalStoreID(connection.id)
+                    Task { await model.forgetPortalSession(connection, storeID: store) }
                 case .tradeRepublic:
                     model.clearSession(connection.id)
                     Task { await WebLoginSheet.clearAllTradeRepublicWebData() }
@@ -922,6 +976,7 @@ struct ConnectionEditSheet: View {
         if usesPin, storePin != (status?.hasPin ?? false) || !pin.isEmpty { return true }
         if values != initialValues { return true }
         if isFinTs, tanMedium.trimmingCharacters(in: .whitespaces) != initialTanMedium { return true }
+        if isFinTs, customerID.trimmingCharacters(in: .whitespaces) != initialCustomerID { return true }
         if isFinTs, tanChoice.changed { return true }
         if documentsSupported, documentsFetch != initialDocumentsFetch { return true }
         if connection.connector == .sharinbox, rightsFetch != initialRightsFetch { return true }
@@ -1017,7 +1072,7 @@ struct ConnectionEditSheet: View {
         login = connection.loginName
         status = model.connectionStatus(connection.id)
         storePin = status?.hasPin ?? false
-        if isComdirect || isConsorsbankFinTS, connection.connector == .finTsGeneric { postbox = model.comdirectPostboxEnabled(connection.id) }
+        if isComdirect || isConsorsbankFinTS || isIngFinTS, connection.connector == .finTsGeneric { postbox = model.comdirectPostboxEnabled(connection.id) }
         documentsSupported = model.documentsFetchSupported(connection.id)
         documentsFetch = model.documentsFetchEnabled(connection.id)
         initialDocumentsFetch = documentsFetch
@@ -1035,6 +1090,7 @@ struct ConnectionEditSheet: View {
         initialFullHistory = fullHistory
         if isFinTs {
             tanMedium = model.revealSetting(tanMediumKey)
+            customerID = model.revealSetting(customerIDKey)
             tanFunctions = model.finTsTanFunctions(connection.id)
             tanChoice = TanChoiceDraft(model.finTsTanChoice(connection.id, offered: tanFunctions))
         }
@@ -1066,6 +1122,7 @@ struct ConnectionEditSheet: View {
         }
         initialValues = values
         initialTanMedium = tanMedium.trimmingCharacters(in: .whitespaces)
+        initialCustomerID = customerID.trimmingCharacters(in: .whitespaces)
     }
 
     private func saveSettings(_ keys: [String]) {
@@ -1174,11 +1231,27 @@ struct ConnectionEditSheet: View {
         if isFinTs {
             let medium = tanMedium.trimmingCharacters(in: .whitespaces)
             if medium != model.revealSetting(tanMediumKey) { model.saveSetting(tanMediumKey, medium) }
+            let customer = customerID.trimmingCharacters(in: .whitespaces)
+            // Changing the login can merge this connection into an older one.
+            let survivor = model.connections.contains { $0.id == connection.id }
+                ? connection.id
+                : model.connections.first {
+                    $0.connector == connection.connector && $0.bankCode == connection.bankCode
+                        && $0.loginName.caseInsensitiveCompare(l.trimmingCharacters(in: .whitespaces)) == .orderedSame
+                }?.id ?? connection.id
+            let key = "fints.customer_id.\(survivor)"
+            // An untouched field must not overwrite what the surviving login has.
+            let former = model.revealSetting(key)
+            if customer != initialCustomerID, customer != former {
+                if !model.saveSetting(key, customer) { return false }
+                if !former.isEmpty { BugReport.formerCustomerIDs.append(former) }
+            }
         }
         pin = ""
         // the sheet can stay open (Speichern): what was saved is the new "unchanged"
         initialValues = values
         initialTanMedium = tanMedium.trimmingCharacters(in: .whitespaces)
+        initialCustomerID = customerID.trimmingCharacters(in: .whitespaces)
         if connection.connector == .amazonVisa { portalUser = storePortalLogin ? (portalEmail ?? "") : "" }
         initialPortalUser = portalUser.trimmingCharacters(in: .whitespaces)
         initialStorePortalLogin = storePortalLogin
@@ -1189,18 +1262,23 @@ struct ConnectionEditSheet: View {
 // MARK: - Trade Republic in-app browser login (WKWebView)
 
 /// Opens app.traderepublic.com/login in an embedded WKWebView (solves the AWS
-/// WAF natively). As soon as the `tr_session` cookie appears in
-/// WKWebsiteDataStore.default(), the cookies are handed to the Rust core,
-/// which then opens the WebSocket (connect 31 → cash → timelineTransactions).
+/// WAF natively). As soon as the `tr_session` cookie appears in the window's
+/// data store, the cookies are handed to the Rust core, which then opens the
+/// WebSocket (connect 31 → cash → timelineTransactions).
+///
+/// The store lives in memory and ends with the window: the session is kept in
+/// the vault only, as on Linux, not a second time in the browser's files.
 struct WebLoginSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let connection: BankConnection
     @State private var found: String?
     @State private var info = String(localized: "Melden Sie sich wie gewohnt an (Telefonnummer, PIN, Code aus der App).")
-    /// The old `tr_session` cookie is gone: only now the login page loads, so
-    /// any session found afterwards was set in this window.
+    /// What earlier versions kept in the shared browser store is gone: only now
+    /// the login page loads.
     @State private var storeCleared = false
+    /// This window's own store, in memory only: a session found in it was set here.
+    @State private var store = WKWebsiteDataStore.nonPersistent()
     /// Last automatic hand-over per login: if the core rejects a fresh session
     /// right away, the sheet comes back – then the user decides (no loop).
     @MainActor private static var lastAutoApply: [Int64: Date] = [:]
@@ -1225,7 +1303,7 @@ struct WebLoginSheet: View {
             Divider()
             Group {
                 if storeCleared {
-                    TRWebView(url: URL(string: "https://app.traderepublic.com/login")!, phone: connection.loginName)
+                    TRWebView(url: URL(string: "https://app.traderepublic.com/login")!, phone: connection.loginName, store: store)
                 } else {
                     ProgressView()
                 }
@@ -1248,14 +1326,13 @@ struct WebLoginSheet: View {
             .padding(12)
         }
         .task {
-            // A session cookie left from an earlier (expired) login would be taken
-            // over at once, rejected by Trade Republic and bring this sheet back
-            // in a loop: drop it before the login page loads.
-            await Self.removeSessionCookies()
+            // Earlier versions signed in through the shared, persistent store and left
+            // the session there: remove it for good.
+            await Self.clearAllTradeRepublicWebData()
             storeCleared = true
-            // Poll the shared cookie store until a new tr_session shows up.
+            // Poll this window's cookie store until tr_session shows up.
             while !Task.isCancelled {
-                if let c = await Self.trCookies(), c.contains("tr_session=") {
+                if let c = await Self.trCookies(in: store), c.contains("tr_session=") {
                     if found == nil {
                         found = c
                         let recent = Self.lastAutoApply[connection.id].map { Date().timeIntervalSince($0) < 120 } ?? false
@@ -1286,16 +1363,9 @@ struct WebLoginSheet: View {
         return h == "traderepublic.com" || h.hasSuffix(".traderepublic.com")
     }
 
-    @MainActor
-    static func removeSessionCookies() async {
-        let store = WKWebsiteDataStore.default().httpCookieStore
-        for c in await store.allCookies() where isTradeRepublicHost(c.domain) && c.name == "tr_session" {
-            await store.deleteCookie(c)
-        }
-    }
-
-    /// Removes everything the embedded browser keeps for traderepublic.com:
-    /// all cookies (tr_session, tr_refresh, …) and all website data records.
+    /// Removes everything earlier versions kept for traderepublic.com in the shared,
+    /// persistent browser store: all cookies (tr_session, tr_refresh, …) and all
+    /// website data records.
     @MainActor
     static func clearAllTradeRepublicWebData() async {
         let data = WKWebsiteDataStore.default()
@@ -1308,9 +1378,21 @@ struct WebLoginSheet: View {
         await data.removeData(ofTypes: types, for: records.filter { isTradeRepublicHost($0.displayName) || $0.displayName.lowercased().contains("traderepublic.com") })
     }
 
+    nonisolated static let earlierWebDataClearedKey = "girocrab.tradeRepublic.earlierWebDataCleared"
+
+    /// Once per device, when the own vault opens: the login window may not open for
+    /// weeks while the session in the vault is valid, and the copy earlier versions
+    /// left in the shared store would stay that long.
     @MainActor
-    static func trCookies() async -> String? {
-        let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
+    static func clearEarlierWebDataOnce() async {
+        guard !AppDefaults.store.bool(forKey: earlierWebDataClearedKey) else { return }
+        await clearAllTradeRepublicWebData()
+        AppDefaults.store.set(true, forKey: earlierWebDataClearedKey)
+    }
+
+    @MainActor
+    static func trCookies(in store: WKWebsiteDataStore) async -> String? {
+        let cookies = await store.httpCookieStore.allCookies()
         let tr = cookies.filter { isTradeRepublicHost($0.domain) }
         guard !tr.isEmpty else { return nil }
         return tr.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
@@ -1324,13 +1406,13 @@ final class TRWebCoordinator: NSObject, WKNavigationDelegate {
     let phone: String
     init(phone: String) { self.phone = phone }
 
-    /// The default data store is the one `WebLoginSheet` polls for `tr_session`. Desktop mode
+    /// `store` is the one `WebLoginSheet` polls for `tr_session` (in memory only). Desktop mode
     /// (Safari's "Request Desktop Website"): Trade Republic's web app shows an iPhone or iPad
     /// user agent only "get the app", without a login form (#2074); on macOS it changes nothing.
     @MainActor
-    static func makeConfiguration() -> WKWebViewConfiguration {
+    static func makeConfiguration(store: WKWebsiteDataStore) -> WKWebViewConfiguration {
         let cfg = WKWebViewConfiguration()
-        cfg.websiteDataStore = .default()
+        cfg.websiteDataStore = store
         cfg.defaultWebpagePreferences.preferredContentMode = .desktop
         return cfg
     }
@@ -1370,9 +1452,10 @@ final class TRWebCoordinator: NSObject, WKNavigationDelegate {
 struct TRWebView: NSViewRepresentable {
     let url: URL
     var phone: String = ""
+    let store: WKWebsiteDataStore
     func makeCoordinator() -> TRWebCoordinator { TRWebCoordinator(phone: phone) }
     func makeNSView(context: Context) -> WKWebView {
-        let v = WKWebView(frame: .zero, configuration: TRWebCoordinator.makeConfiguration())
+        let v = WKWebView(frame: .zero, configuration: TRWebCoordinator.makeConfiguration(store: store))
         v.navigationDelegate = context.coordinator
         v.load(URLRequest(url: url))
         return v
@@ -1383,9 +1466,10 @@ struct TRWebView: NSViewRepresentable {
 struct TRWebView: UIViewRepresentable {
     let url: URL
     var phone: String = ""
+    let store: WKWebsiteDataStore
     func makeCoordinator() -> TRWebCoordinator { TRWebCoordinator(phone: phone) }
     func makeUIView(context: Context) -> WKWebView {
-        let v = WKWebView(frame: .zero, configuration: TRWebCoordinator.makeConfiguration())
+        let v = WKWebView(frame: .zero, configuration: TRWebCoordinator.makeConfiguration(store: store))
         v.navigationDelegate = context.coordinator
         v.load(URLRequest(url: url))
         return v

@@ -112,7 +112,8 @@ Verbindlichkeiten verbindet sie mit dem darüber gezeigten Nettovermögen.
 
 In der macOS- und iOS-App (unter Linux heißt der Menüpunkt noch **Klassifizierung bearbeiten**, ohne dieses Feld) hat
 derselbe Dialog für Wertpapiere mit ISIN das Feld **Tickersymbol** (leer = keins; nicht für direkt gehaltene Coins). Das Symbol steht in der
-Positionsliste hinter der ISIN und lässt sich über das Kontextmenü kopieren.
+Positionsliste hinter der ISIN und lässt sich über das Kontextmenü kopieren. **Ermitteln** sucht es auf Klick bei
+OpenFIGI und Yahoo Finance (dabei gehen die ISIN und die gefundenen Ticker an diese Dienste).
 
 ## Importquellen
 

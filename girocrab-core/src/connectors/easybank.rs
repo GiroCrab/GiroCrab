@@ -1017,6 +1017,7 @@ fn statement_document(
         source_url: format!("easybank:statement:{number}:{date}"),
         bytes,
         date: date.into(),
+        delivered: String::new(),
     }
 }
 
@@ -1780,18 +1781,16 @@ mod tests {
                     counts(2, 3, per_day, newest_first),
                     (bookings + 2 * per_day, 0)
                 );
-                // an import dated by the payment day: no booking is lost, bookings the
-                // import lacks are new rows, and at most one day's rows stay unmatched
+                // so is one dated by the payment day (#2884); bookings it lacks are new rows
                 for extra in [0, 2] {
-                    let (total, left) = counts(extra, 0, per_day, newest_first);
-                    assert_eq!(total, bookings + extra * per_day + left, "{newest_first}");
-                    assert!(left <= per_day, "{newest_first}: {left} imported rows left");
+                    assert_eq!(
+                        counts(extra, 0, per_day, newest_first),
+                        (bookings + extra * per_day, 0),
+                        "extra {extra}, {per_day} per day, newest first: {newest_first}"
+                    );
                 }
             }
-            // as many bookings as imported rows, newest first (as a bank may list them)
         }
-        assert_eq!(counts(0, 0, 1, true), (5, 0));
-        assert_eq!(counts(0, 0, 3, true), (15, 0));
     }
 
     #[test]

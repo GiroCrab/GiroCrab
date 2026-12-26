@@ -1,6 +1,9 @@
 package de.girocrab.app.ui.screens
 
 import de.girocrab.app.model.Booking
+import de.girocrab.app.model.MerchantTally
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
@@ -18,10 +21,16 @@ import java.util.Locale
 /** Der Titel, den iOS in der Buchungszeile zeigt. */
 private val REFERENCE_MARKERS = listOf("EREF+", "MREF+", "CRED+", "KREF+", "COAM+", "OAMT+")
 
-/** Der Kern kann aus einer reinen Referenz einen Händlernamen ableiten; das ist keiner (#3581 review). */
+/**
+ * Der Kern kann aus einer reinen Referenz einen Händlernamen ableiten; das ist keiner (#3581 review).
+ * Referenz-EC-Namen bestehen nur aus `EC` und Ziffernblöcken (`EC 60161381 4711`). Ein echter
+ * Händlername wie `EC 123 Bistro` enthält Buchstaben und bleibt deshalb erhalten.
+ */
+private val EC_REFERENCE = Regex("^EC\\s+\\d+(?:\\s+\\d+)*$")
+
 private fun isReferenceDerived(name: String): Boolean {
     val upper = name.trim().uppercase(Locale.ROOT)
-    return REFERENCE_MARKERS.any(upper::contains) || Regex("^EC\\s+\\d").matches(upper)
+    return REFERENCE_MARKERS.any(upper::contains) || EC_REFERENCE.matches(upper)
 }
 
 fun bookingListTitle(booking: Booking): String {
@@ -52,3 +61,24 @@ fun bookingPurposeLine(booking: Booking): String {
 
 private fun normalized(value: String): String =
     value.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+
+// ---- 4.8a: Händler-Historie (iOS `MerchantHistoryCard.statsRows`) ----
+
+private val HistoryDate: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("d. MMMM yyyy", Locale.GERMANY)
+
+/** Datum der Händler-Historie im langen deutschen Format; ein unlesbares Datum bleibt stehen. */
+fun merchantHistoryDate(iso: String): String =
+    runCatching { LocalDate.parse(iso).format(HistoryDate) }.getOrDefault(iso)
+
+/** Zeitraum der Händler-Historie: „Seit … · zuletzt …“ wie in iOS; leer heißt „–“. */
+fun merchantHistoryPeriod(stats: MerchantTally): String {
+    val first = stats.firstDate.takeIf { it.isNotBlank() }?.let(::merchantHistoryDate)
+    val last = stats.lastDate.takeIf { it.isNotBlank() }?.let(::merchantHistoryDate)
+    return when {
+        first != null && last != null -> "Seit $first · zuletzt $last"
+        first != null -> "Seit $first"
+        last != null -> "Zuletzt $last"
+        else -> "–"
+    }
+}

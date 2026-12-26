@@ -504,6 +504,7 @@ fn unplaced_mailbox_pdfs_move_to_the_contract_their_text_names() {
         bytes: format!("%PDF-1.4 {id}").into_bytes(),
         source_url: format!("bhw:message:{id}"),
         date: "2026-01-15".into(),
+        delivered: String::new(),
     };
     super::super::store_fetch(
         &v,
@@ -627,6 +628,7 @@ fn letters_naming_the_whole_contract_reach_the_bausparvertrag() {
         bytes: bytes.as_bytes().to_vec(),
         source_url: format!("bhw:message:{id}"),
         date: "2026-01-15".into(),
+        delivered: String::new(),
     };
     let store = |documents| {
         super::super::store_fetch(

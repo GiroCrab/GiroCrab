@@ -134,9 +134,8 @@ struct SidebarView: View {
     /// The account whose settings sheet is open.
     @State private var editedAccount: IDBox?
     @AppStorage(ViewLayout.budgetsKey) private var showBudgets = true
-    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var visaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
-    @AppStorage(ViewLayout.advanziaUsedCreditKey) private var advanziaUsedCredit = ""
-    private var showVisaUsedCredit: Bool { _ = advanziaUsedCredit; return visaUsedCredit }
+    @AppStorage(ViewLayout.usedCreditAccountsKey) private var usedCreditAccounts = ""
+    private var usedCreditIDs: Set<Int64> { UsedCreditDisplay.ids(usedCreditAccounts) }
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
     /// Where a drop would land: a thin line above or below one row.
     @State private var dropLine: DropLine?
@@ -175,6 +174,7 @@ struct SidebarView: View {
             // Pages across all accounts that are opened daily or as a starting point stay above the
             // account tree: with many accounts they must not end up below the visible part.
             // „Neue Umsätze“ (#352)
+            if model.showsInSidebar(.newBookings) {
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "tray.full")
@@ -196,15 +196,19 @@ struct SidebarView: View {
                 Button("Alle Buchungen als gelesen markieren", systemImage: "checkmark.circle") { model.markAllChecked(accountIDs: model.allAccounts.map(\.id)) }
                     .disabled(model.newCount == 0)
             }
+            }
             // „Vermögen“ (#348): the counterpart of „Alle Konten“
+            if model.showsInSidebar(.wealth) {
             HStack(spacing: DisclosureChevron.gap) {
                 SidebarLeadingSlot()
                 SidebarNavigationIcon(systemName: "chart.pie")
                 Text("Vermögen").fontWeight(.medium).appDefaultFont()
                 Spacer()
             }
+            .sidebarOptionsMenu(model)
             .sidebarItem(.wealth)
             .listRowInsets(Self.rowInsets)
+            }
             if !model.allAccounts.isEmpty {
                 AccountsSectionHeader(open: !accountsCollapsed) {
                     let recursive = SidebarInput.isOptionPressed
@@ -241,6 +245,7 @@ struct SidebarView: View {
             }
             }
             // payments and documents are used less often: below the accounts, each under its heading
+            if model.showsInSidebar(.payments) {
             SidebarCaption("Zahlungen", open: !paymentsCollapsed, toggle: toggler($paymentsCollapsed))
             if !paymentsCollapsed {
             // „Geplant“ (#240): ordered at the bank, not booked yet
@@ -251,6 +256,7 @@ struct SidebarView: View {
                 Spacer()
             }
             .modifier(SidebarBadge(count: model.plannedCount))
+            .sidebarOptionsMenu(model)
             .sidebarItem(.planned)
             .listRowInsets(Self.rowInsets)
             // „Lastschriften“ (#143): mandates and collections
@@ -261,6 +267,7 @@ struct SidebarView: View {
                 Spacer()
             }
             .modifier(SidebarBadge(count: model.mandateCount))
+            .sidebarOptionsMenu(model)
             .sidebarItem(.directDebits)
             .listRowInsets(Self.rowInsets)
             // „Abos“ (#1787): marked recurring expenses
@@ -270,9 +277,12 @@ struct SidebarView: View {
                 Text("Abos & Verträge").fontWeight(.medium).appDefaultFont()
                 Spacer()
             }
+            .sidebarOptionsMenu(model)
             .sidebarItem(.subscriptions)
             .listRowInsets(Self.rowInsets)
             }
+            }
+            if model.showsInSidebar(.documents) {
             SidebarCaption("Dokumente", open: !documentsCollapsed, toggle: toggler($documentsCollapsed))
             if !documentsCollapsed {
             HStack(spacing: DisclosureChevron.gap) {
@@ -289,6 +299,7 @@ struct SidebarView: View {
             .sidebarItem(.documents)
             .listRowInsets(Self.rowInsets)
             }
+            }
             // The MoneyMoney import is an action, not a place: it lives in
             // Ablage › Vorhandene Daten importieren …, the command palette and
             // the welcome card (HIG: sidebar rows are navigation destinations).
@@ -296,7 +307,7 @@ struct SidebarView: View {
 
             let pending = model.connections.filter { c in !model.allAccounts.contains { $0.connectionId == c.id } }
             if !pending.isEmpty {
-                Section("Neue Bankzugänge") {
+                Section {
                 ForEach(pending) { c in
                     HStack(spacing: 9) {
                         SymbolTile(symbol: c.sfSymbol, tint: c.tint, size: 24)
@@ -316,9 +327,12 @@ struct SidebarView: View {
                         Button("Bankzugang entfernen …", systemImage: "trash", role: .destructive) { dialog = .removeConnection(c.id) }
                     }
                 }
+                } header: {
+                    Text("Neue Bankzugänge").sidebarOptionsMenu(model)
                 }
             }
 
+            if model.showsInSidebar(.categories) {
             // a plain row styled like the group headers (not a List section
             // header, whose small caption style can't match them)
             CategoriesHeader()
@@ -379,6 +393,7 @@ struct SidebarView: View {
                     )
                 }
             }
+            }
         }
         .scrollContentBackground(.hidden)
         .refreshable { await model.refreshCurrentView() }
@@ -411,6 +426,7 @@ struct SidebarView: View {
                 }
                 Spacer(minLength: 0)
                 #if os(macOS)
+                SidebarOptionsButton(model: model)
                 Menu {
                     creationActions
                 } label: {
@@ -422,6 +438,8 @@ struct SidebarView: View {
                 .help("Hinzufügen …")
                 .accessibilityLabel("Hinzufügen")
                 .disabled(!model.isUnlocked)
+                #else
+                SidebarOptionsButton(model: model)
                 #endif
             }
             .appFont(.caption)
@@ -429,6 +447,7 @@ struct SidebarView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
+            .sidebarOptionsMenu(model)
             #if os(macOS)
             .background(Theme.sidebar)
             .overlay(alignment: .top) { Divider() }
@@ -497,7 +516,7 @@ struct SidebarView: View {
             // Plain rows instead of List sections: macOS would otherwise
             // restore its own saved collapse state for sidebar sections.
             SectionHeader(
-                name: group.name, sfSymbol: group.sfSymbol, balanceCents: UsedCreditDisplay.adjust(group.balanceCents, accounts: group.accounts.filter(\.inTotal), enabled: showVisaUsedCredit),
+                name: group.name, sfSymbol: group.sfSymbol, balanceCents: UsedCreditDisplay.adjust(group.balanceCents, accounts: group.accounts.filter(\.inTotal), enabled: usedCreditIDs),
                 item: .group(group.id),
                 isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                 isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
@@ -535,7 +554,7 @@ struct SidebarView: View {
                     }
                 }
                 SectionHeader(
-                    name: group.name, sfSymbol: group.sfSymbol, balanceCents: UsedCreditDisplay.adjust(group.balanceCents, accounts: group.accounts.filter(\.inTotal), enabled: showVisaUsedCredit),
+                    name: group.name, sfSymbol: group.sfSymbol, balanceCents: UsedCreditDisplay.adjust(group.balanceCents, accounts: group.accounts.filter(\.inTotal), enabled: usedCreditIDs),
                     item: .bank(group.id),
                     isLoanGroup: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .loan },
                     isOrderSection: !group.accounts.isEmpty && group.accounts.allSatisfy { $0.kind == .order },
@@ -939,7 +958,7 @@ private struct SidebarBadge: ViewModifier {
 #if os(macOS)
 /// Keep List's selection, keyboard navigation and accessibility. Only suppress the
 /// system highlight that AppKit paints above the row background, in this table alone.
-private struct SidebarHighlightOverride: NSViewRepresentable {
+struct SidebarHighlightOverride: NSViewRepresentable {
     final class Probe: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -1004,9 +1023,8 @@ private struct SidebarSelectionList<Content: View>: View {
     #if os(macOS)
     @FocusState private var focused: Bool
     @State private var sidebarWidth: CGFloat = 0
-    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var visaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
-    @AppStorage(ViewLayout.advanziaUsedCreditKey) private var advanziaUsedCredit = ""
-    private var showVisaUsedCredit: Bool { _ = advanziaUsedCredit; return visaUsedCredit }
+    @AppStorage(ViewLayout.usedCreditAccountsKey) private var usedCreditAccounts = ""
+    private var usedCreditIDs: Set<Int64> { UsedCreditDisplay.ids(usedCreditAccounts) }
 
     private var valueColumns: SidebarValueColumns {
         if density == .compact {
@@ -1021,17 +1039,17 @@ private struct SidebarSelectionList<Content: View>: View {
         // Only a badge on the same row competes with the amount for space.
         let accountWidths = model.allAccounts.lazy.filter { !$0.isArchived }
             .map { account in
-                let width = amountWidth(account.sidebarBalanceCents(showUsedCredit: showVisaUsedCredit),
+                let width = amountWidth(account.sidebarBalanceCents(showUsedCredit: usedCreditIDs),
                                         currency: account.currency)
                 return SidebarValueColumns.accountValueWidth(width, newCount: Int(account.newCount), textScale: textScale)
             }
-        let overallWidths = AllAccountsTotal.totals(of: model.allAccounts, showUsedCredit: showVisaUsedCredit)
+        let overallWidths = AllAccountsTotal.totals(of: model.allAccounts, showUsedCredit: usedCreditIDs)
             .map { amountWidth($0.cents, currency: $0.currency) }
         let groupWidths = model.userGroups.flatMap { group in
-            model.displayUserGroupBalances(group, enabled: showVisaUsedCredit).map { amountWidth($0.cents, currency: $0.currency) }
+            model.displayUserGroupBalances(group, enabled: usedCreditIDs).map { amountWidth($0.cents, currency: $0.currency) }
         }
-        let sectionWidths = model.groups.map { amountWidth(UsedCreditDisplay.adjust($0.balanceCents, accounts: $0.accounts.filter(\.inTotal), enabled: showVisaUsedCredit)) }
-            + model.bankGroups.map { amountWidth(UsedCreditDisplay.adjust($0.balanceCents, accounts: $0.accounts.filter(\.inTotal), enabled: showVisaUsedCredit)) }
+        let sectionWidths = model.groups.map { amountWidth(UsedCreditDisplay.adjust($0.balanceCents, accounts: $0.accounts.filter(\.inTotal), enabled: usedCreditIDs)) }
+            + model.bankGroups.map { amountWidth(UsedCreditDisplay.adjust($0.balanceCents, accounts: $0.accounts.filter(\.inTotal), enabled: usedCreditIDs)) }
         func categoryWidth(_ nodes: [CategoryNode]) -> CGFloat {
             nodes.reduce(0) { widest, node in
                 max(widest, amountWidth(node.category.totalCents, currency: model.categorySumCurrency),
@@ -1039,7 +1057,8 @@ private struct SidebarSelectionList<Content: View>: View {
             }
         }
         let widest = max(accountWidths.max() ?? 0, overallWidths.max() ?? 0, groupWidths.max() ?? 0,
-                         sectionWidths.max() ?? 0, model.categoriesCollapsed ? 0 : categoryWidth(model.categoryTree))
+                         sectionWidths.max() ?? 0,
+                         model.categoriesCollapsed || !model.showsInSidebar(.categories) ? 0 : categoryWidth(model.categoryTree))
         return SidebarValueColumns(sidebarWidth: sidebarWidth, valueWidth: ceil(widest), textScale: textScale)
     }
     #endif
@@ -1057,7 +1076,13 @@ private struct SidebarSelectionList<Content: View>: View {
 
     var body: some View {
         #if os(macOS)
-        let list = List(selection: Binding(get: { model.sidebarSelection }, set: { model.selectFromSidebar($0) })) {
+        // a set, so ⌘ and ⇧ click pick several accounts (#3884)
+        let list = List(selection: Binding(
+            get: { Set(model.sidebarSelection?.rows ?? []) },
+            set: { rows in
+                guard let item = SidebarItem.combining(rows, previous: model.sidebarSelection) else { return }
+                model.selectFromSidebar(item)
+            })) {
             // The first row starts at the height of the middle column's heading (#1544), e.g. „Belege & Postbox“:
             // just below the toolbar, which also keeps the traffic lights / sidebar toggle clear.
             // The list's own top margin does that; an extra row (the earlier 28 pt one) could not be
@@ -1065,6 +1090,10 @@ private struct SidebarSelectionList<Content: View>: View {
             // safe-area padding: the padding moved the scroll view itself 14 pt down, so the line
             // AppKit shows once the list is scrolled sat below the toolbar line, with a band above it.
             content.listRowSeparator(.hidden)
+        }
+        // free area only: a menu returned for rows here would replace the rows' own ones
+        .contextMenu(forSelectionType: SidebarItem.self) { items in
+            if items.isEmpty { SidebarOptionsMenu(model: model) }
         }
         .contentMargins(.top, 14, for: .scrollContent)
         .contentMargins(.top, 14, for: .scrollIndicators)
@@ -1421,9 +1450,8 @@ struct AccountRow: View {
     @Environment(\.textScale) private var textScale
     @Environment(\.sidebarUsesLargeText) private var usesLargeText
     @AppStorage(SidebarDensity.defaultsKey) private var density: SidebarDensity = .defaultValue
-    @AppStorage(ViewLayout.amazonVisaUsedCreditKey) private var visaUsedCredit = ViewLayout.amazonVisaUsedCreditDefault
-    @AppStorage(ViewLayout.advanziaUsedCreditKey) private var advanziaUsedCredit = ""
-    private var showVisaUsedCredit: Bool { _ = advanziaUsedCredit; return visaUsedCredit }
+    @AppStorage(ViewLayout.usedCreditAccountsKey) private var usedCreditAccounts = ""
+    private var usedCreditIDs: Set<Int64> { UsedCreditDisplay.ids(usedCreditAccounts) }
     let account: Account
     var syncing: Bool = false
 
@@ -1684,7 +1712,7 @@ struct AccountRow: View {
     /// their own calm tone, an order account's negative balance is the evidence value
     /// (sum of the orders) — plain text colour, no alarm (#337).
     private var balanceColor: Color {
-        if let used = account.usedCreditForDisplay(enabled: showVisaUsedCredit) {
+        if let used = account.usedCreditForDisplay(enabled: usedCreditIDs) {
             return used > 0 ? Theme.negative : Theme.text
         }
         if account.kind == .loan { return Theme.loan }
@@ -1693,8 +1721,8 @@ struct AccountRow: View {
     }
 
     private func balance(_ style: Font.TextStyle) -> some View {
-        let amount = Money.format(account.sidebarBalanceCents(showUsedCredit: showVisaUsedCredit), currency: account.currency)
-        let used = account.usedCreditForDisplay(enabled: showVisaUsedCredit) != nil
+        let amount = Money.format(account.sidebarBalanceCents(showUsedCredit: usedCreditIDs), currency: account.currency)
+        let used = account.usedCreditForDisplay(enabled: usedCreditIDs) != nil
         return Text(amount)
             .accessibilityLabel(Text(verbatim: used ? "\(String(localized: "Verbraucht")): \(amount)" : amount))
             .sensitive(.amounts)
@@ -2047,6 +2075,7 @@ private struct CategoryIconColorPopover: ViewModifier {
 /// (`UserGroupHeader`), the „+“ for a new main category on the right.
 /// Heading of a group of sidebar pages, in the style of the „Konten“ heading. Not selectable.
 private struct SidebarCaption: View {
+    @Environment(AppModel.self) private var model
     let title: LocalizedStringKey
     let open: Bool
     let toggle: () -> Void
@@ -2071,6 +2100,7 @@ private struct SidebarCaption: View {
         .padding(.top, 10)
         .contentShape(Rectangle())
         .onTapGesture(perform: toggle)
+        .sidebarOptionsMenu(model)
         .listRowInsets(SidebarView.captionInsets)
         .selectionDisabled()
     }
@@ -2118,6 +2148,7 @@ private struct CategoriesHeader: View {
         .padding(.top, 10)
         .contentShape(Rectangle())
         .onTapGesture(perform: toggle)
+        .sidebarOptionsMenu(model)
         .listRowInsets(SidebarView.captionInsets)
         .selectionDisabled()
     }

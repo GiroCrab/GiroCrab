@@ -510,6 +510,7 @@ QtObject {
     /// `openDemoVault()`: throw-away demo vault; the personal vault stays open in the background.
     /// `fresh` (makeDemoVault: first start, empty own vault): never GIROCRAB_DEMO_VAULT.
     function openDemo(fresh) {
+        endWebLoginForSwitch()
         try {
             core("open_demo", { fresh: fresh === true })
             vaultSwitched()
@@ -588,6 +589,7 @@ QtObject {
     /// Coming from the demo, its data stays until then (the accounts load synchronously
     /// while `demoActive` still holds, so no demo id ever reaches the own vault).
     function useVault(demo) {
+        endWebLoginForSwitch()
         if (!run(() => { core("use_own"); return true })) return
         vaultSwitched()
         vaultLoaded = false   // the selection reset below must not load yet
@@ -611,6 +613,13 @@ QtObject {
             failure = parseCoreError(err).message
             vaultState = "failed"
         })
+    }
+    /// The browser login belongs to the vault it was opened in. Closed before the switch: closing
+    /// saves the portal's cookies in the vault in front. The rest of its batch goes too.
+    function endWebLoginForSwitch() {
+        if (webLoginConnection === null) return
+        resetSyncBatch()
+        cancelWebLogin()
     }
     /// A different vault is in front (or none): answers still on their way belong to the old one.
     function vaultSwitched() {
@@ -5932,6 +5941,8 @@ QtObject {
     readonly property int redactLabels: 2
     /// `.amounts` (#719): money, balances, sums, shares, chart axis values and readouts.
     readonly property int redactAmounts: 4
+    /// Tag names: the core decides how private they are (privacy.rs, #3760).
+    readonly property int redactTagNames: coreOrNull("privacy_level", { data: "TagName" }) === "Label" ? redactLabels : redactPersonal
     property int reportRedaction: 0
     /// (developer) `--redact` / `--redact=labels`: main window drawn as in the screenshot;
     /// `--privacy[=all]` (LaunchOptions.swift): as in privacy mode (amounts, with `=all` personal data too).

@@ -1,10 +1,11 @@
 //! Read-only employee plan snapshots from the authenticated embedded browser.
 //! No credentials, cookies or anti-CSRF tokens cross the Swift/Core bridge.
 use super::{FetchResult, RemoteAccount, RemoteHolding, SyncSummary};
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use crate::{
     error::{CoreError, CoreResult},
     models::{AccountKind, ConnectorKind, Holding},
+    sync_log::{SyncLogOutcome, SyncLogSource},
     vault::Vault,
 };
 use rusqlite::params;
@@ -19,27 +20,166 @@ fn invalid() -> CoreError {
         "EquatePlus: Unvollständige oder nicht unterstützte Bestandsdaten. Es wurden keine Daten übernommen.",
     ))
 }
+/// Why a snapshot was turned down. The text reaches the Abrufprotokoll and public bug reports, so
+/// a reason carries only field names spelled out in this file; the one value taken from the
+/// response is a currency, and [`Rejection::parts`] lets nothing but a known code through.
+#[derive(Debug, PartialEq)]
+enum Rejection {
+    Layout(&'static str),
+    NoPlans,
+    DuplicatePlan,
+    Amount(&'static str),
+    Currency {
+        field: &'static str,
+        found: String,
+    },
+    FieldConflict(&'static str),
+    LockedWithoutTotal,
+    PartsMismatch,
+    NoQuantity,
+    PriceMissing,
+    NegativeHolding,
+    TotalMissing,
+    TotalQuantity(&'static str),
+    TotalValue(&'static str),
+    /// The new program IDs do not match the depots of an earlier version.
+    ProgramMapping,
+    /// Accepted, but the vault could not store it; the original error stays out.
+    Store,
+}
+
+impl Rejection {
+    /// Stable code (no digits: the log's token rule would mask it) and the sentence for the user.
+    fn parts(&self) -> (&'static str, String) {
+        match self {
+            Self::Layout(field) => (
+                "EQUATEPLUS_LAYOUT",
+                trf("Unbekannter Aufbau der Antwort (Feld {0}).", &[field]),
+            ),
+            Self::NoPlans => (
+                "EQUATEPLUS_NO_PLANS",
+                tr("Die Antwort enthält keine Programme.").into(),
+            ),
+            Self::DuplicatePlan => (
+                "EQUATEPLUS_DUPLICATE_PLAN",
+                tr("Ein Programm ist mehrfach enthalten.").into(),
+            ),
+            Self::Amount(field) => (
+                "EQUATEPLUS_AMOUNT",
+                trf("Zahlenwert fehlt oder ist ungültig (Feld {0}).", &[field]),
+            ),
+            Self::Currency { field, found } => {
+                let mut known = super::document_matching::CURRENCIES.split('|');
+                let found = if is_currency(found) && known.any(|c| c == found) {
+                    found
+                } else {
+                    tr("unbekannt")
+                };
+                (
+                    "EQUATEPLUS_CURRENCY",
+                    trf(
+                        "Die Währung weicht von der Berichtswährung ab (Feld {0}, Währung {1}).",
+                        &[field, &found],
+                    ),
+                )
+            }
+            Self::FieldConflict(field) => (
+                "EQUATEPLUS_FIELD_CONFLICT",
+                trf(
+                    "Gleichbedeutende Mengenfelder einer Position widersprechen sich (Feld {0}).",
+                    &[field],
+                ),
+            ),
+            Self::LockedWithoutTotal => (
+                "EQUATEPLUS_LOCKED_WITHOUT_TOTAL",
+                tr("Eine Position hat gesperrte und Performance-Bestände, aber keine Gesamtmenge.")
+                    .into(),
+            ),
+            Self::PartsMismatch => (
+                "EQUATEPLUS_PARTS_MISMATCH",
+                tr("Die Teilmengen einer Position ergeben nicht ihre Gesamtmenge.").into(),
+            ),
+            Self::NoQuantity => (
+                "EQUATEPLUS_NO_QUANTITY",
+                tr("Eine Position hat kein bekanntes Mengenfeld.").into(),
+            ),
+            Self::PriceMissing => (
+                "EQUATEPLUS_PRICE_MISSING",
+                tr("Für eine Position fehlt der Kurs.").into(),
+            ),
+            Self::NegativeHolding => (
+                "EQUATEPLUS_NEGATIVE_HOLDING",
+                tr("Zu- und Abgänge einer Position ergeben einen negativen Bestand.").into(),
+            ),
+            Self::TotalMissing => (
+                "EQUATEPLUS_TOTAL_MISSING",
+                tr("Die Gesamtsumme eines Programms (TOTAL) fehlt.").into(),
+            ),
+            Self::TotalQuantity(kind) => (
+                "EQUATEPLUS_TOTAL_QUANTITY",
+                trf(
+                    "Die Stückzahl der Positionen passt nicht zur Programmsumme {0}.",
+                    &[kind],
+                ),
+            ),
+            Self::TotalValue(kind) => (
+                "EQUATEPLUS_TOTAL_VALUE",
+                trf(
+                    "Der Wert der Positionen passt nicht zur Programmsumme {0}.",
+                    &[kind],
+                ),
+            ),
+            Self::ProgramMapping => (
+                "EQUATEPLUS_PROGRAM_MAPPING",
+                tr("Neue Programmkennungen konnten den bisherigen Depots nicht eindeutig zugeordnet werden. Prüfen und archivieren Sie die alten Depots vor einem erneuten Abruf.").into(),
+            ),
+            Self::Store => (
+                "EQUATEPLUS_STORE",
+                tr("Die Bestände konnten nicht gespeichert werden.").into(),
+            ),
+        }
+    }
+}
+
+impl From<Rejection> for CoreError {
+    fn from(reason: Rejection) -> Self {
+        let (code, text) = reason.parts();
+        CoreError::Bank {
+            code: code.into(),
+            message: trf(
+                "EquatePlus: {0} Die bisherigen Bestände bleiben erhalten.",
+                &[&text],
+            ),
+        }
+    }
+}
+
+fn is_currency(code: &str) -> bool {
+    code.len() == 3 && code.bytes().all(|c| c.is_ascii_uppercase())
+}
 fn label(v: &Value) -> Option<&str> {
     v.as_str()
         .or_else(|| v["displayValue"].as_str())
         .filter(|s| !s.trim().is_empty())
 }
-fn identifier(v: &Value) -> CoreResult<String> {
+fn identifier(v: &Value, field: &'static str) -> CoreResult<String> {
     label(v)
         .map(str::to_owned)
         .or_else(|| v.as_u64().map(|n| n.to_string()))
-        .ok_or_else(invalid)
+        .ok_or_else(|| Rejection::Layout(field).into())
 }
 fn entries(v: &Value) -> CoreResult<&Vec<Value>> {
-    v["entries"].as_array().ok_or_else(invalid)
+    v["entries"]
+        .as_array()
+        .ok_or_else(|| Rejection::Layout("entries").into())
 }
-fn amount(v: &Value) -> CoreResult<f64> {
+fn amount(v: &Value, field: &'static str) -> CoreResult<f64> {
     v["amount"]
         .as_f64()
         .filter(|n| n.is_finite() && *n >= 0.0 && *n < 1e10)
-        .ok_or_else(invalid)
+        .ok_or_else(|| Rejection::Amount(field).into())
 }
-fn money(v: &Value, currency: &str) -> CoreResult<f64> {
+fn money(v: &Value, currency: &str, field: &'static str) -> CoreResult<f64> {
     // Without FX data, never treat a foreign quote as reporting currency.
     if let Some(unit) = v["unit"]["code"]
         .as_str()
@@ -47,14 +187,18 @@ fn money(v: &Value, currency: &str) -> CoreResult<f64> {
         .or(v["currency"].as_str())
         && unit != currency
     {
-        return Err(invalid());
+        return Err(Rejection::Currency {
+            field,
+            found: unit.into(),
+        }
+        .into());
     }
-    amount(v)
+    amount(v, field)
 }
-fn cents(n: f64) -> CoreResult<i64> {
+fn cents(n: f64, field: &'static str) -> CoreResult<i64> {
     let c = (n * 100.0).round();
     if !c.is_finite() || !(0.0..1e15).contains(&c) {
-        return Err(invalid());
+        return Err(Rejection::Amount(field).into());
     }
     Ok(c as i64)
 }
@@ -62,21 +206,22 @@ fn cents(n: f64) -> CoreResult<i64> {
 /// Explicit availability fields are disjoint. Generic total fields must not
 /// be added to their components; ambiguous combinations fail before storage.
 fn quantities(v: &Value, can_trade: Option<bool>) -> CoreResult<Vec<(f64, &'static str)>> {
-    let first = |keys: &[&str]| -> CoreResult<Option<f64>> {
-        let values: Vec<f64> = keys
+    let first = |keys: &[&'static str]| -> CoreResult<Option<f64>> {
+        let values: Vec<(&'static str, f64)> = keys
             .iter()
             .filter(|k| !v[**k]["amount"].is_null())
             .map(|k| {
                 v[*k]["amount"]
                     .as_f64()
                     .filter(|n| n.is_finite() && n.abs() < 1e10)
-                    .ok_or_else(invalid)
+                    .map(|n| (*k, n))
+                    .ok_or_else(|| Rejection::Amount(k).into())
             })
             .collect::<CoreResult<_>>()?;
-        if values.windows(2).any(|w| (w[0] - w[1]).abs() > 1e-8) {
-            return Err(invalid());
+        if let Some(w) = values.windows(2).find(|w| (w[0].1 - w[1].1).abs() > 1e-8) {
+            return Err(Rejection::FieldConflict(w[0].0).into());
         }
-        Ok(values.first().copied())
+        Ok(values.first().map(|(_, n)| *n))
     };
     let available = first(&["QUANTITY", "AVAIL_QTY", "AVAILABLE_UNITS"])?;
     let locked = first(&["LOCKED_QTY"])?;
@@ -86,11 +231,11 @@ fn quantities(v: &Value, can_trade: Option<bool>) -> CoreResult<Vec<(f64, &'stat
     // total is available. Likewise, don't assume performance units are
     // disjoint from locked units without a reconciling total.
     if locked.is_some_and(|n| n > 0.0) && performance.is_some_and(|n| n > 0.0) && total.is_none() {
-        return Err(invalid());
+        return Err(Rejection::LockedWithoutTotal.into());
     }
     let known = available.unwrap_or(0.0) + locked.unwrap_or(0.0) + performance.unwrap_or(0.0);
     if available.is_none() && locked.is_none() && performance.is_none() {
-        let q = total.ok_or_else(invalid)?;
+        let q = total.ok_or(Rejection::NoQuantity)?;
         return Ok(vec![(
             q,
             match can_trade {
@@ -100,7 +245,7 @@ fn quantities(v: &Value, can_trade: Option<bool>) -> CoreResult<Vec<(f64, &'stat
         )]);
     }
     if total.is_some_and(|n| (n - known).abs() > 1e-8) {
-        return Err(invalid());
+        return Err(Rejection::PartsMismatch.into());
     }
     let mut result = Vec::new();
     if let Some(q) = available {
@@ -150,12 +295,12 @@ fn collect(
     depth: usize,
 ) -> CoreResult<()> {
     if depth > 12 {
-        return Err(invalid());
+        return Err(Rejection::Layout("entries").into());
     }
     let price = if node["marketPrice"].is_null() {
         price
     } else {
-        Some(money(&node["marketPrice"], currency)?)
+        Some(money(&node["marketPrice"], currency, "marketPrice")?)
     };
     let can_trade = if can_trade == Some(false) {
         Some(false)
@@ -216,7 +361,7 @@ fn collect(
         {
             return Ok(());
         }
-        return Err(invalid());
+        return Err(Rejection::NoQuantity.into());
     }
     let quantities = quantities(node, can_trade)?;
     if quantities.iter().all(|(q, _)| *q == 0.0) {
@@ -235,8 +380,8 @@ fn collect(
     });
     let purchase = ["SELL_PURCHASE_PRICE", "COST_BASIS", "PURCHASE_PRICE"]
         .iter()
-        .find_map(|k| (!node[*k]["amount"].is_null()).then_some(&node[*k]))
-        .map(|v| money(v, currency))
+        .find_map(|k| (!node[*k]["amount"].is_null()).then_some(*k))
+        .map(|k| money(&node[k], currency, k))
         .transpose()?;
     for (quantity, state) in quantities {
         if quantity != 0.0 {
@@ -244,7 +389,7 @@ fn collect(
                 name: name.clone(),
                 state,
                 quantity,
-                price: price.ok_or_else(invalid)?,
+                price: price.ok_or(Rejection::PriceMissing)?,
                 purchase,
             });
         }
@@ -281,7 +426,7 @@ fn net_holdings(lots: Vec<Lot>, account_ref: &str) -> CoreResult<Vec<RemoteHoldi
             continue;
         }
         if net.quantity < 0.0 {
-            return Err(invalid());
+            return Err(Rejection::NegativeHolding.into());
         }
         let price = f64::from_bits(bits);
         result.push(RemoteHolding {
@@ -289,13 +434,13 @@ fn net_holdings(lots: Vec<Lot>, account_ref: &str) -> CoreResult<Vec<RemoteHoldi
             holding: Holding {
                 name: format!("{name} · {state}"),
                 quantity: net.quantity,
-                current_price_cents: cents(price)?,
+                current_price_cents: cents(price, "marketPrice")?,
                 purchase_price_cents: net
                     .cost
-                    .map(|c| cents(c / net.quantity))
+                    .map(|c| cents(c / net.quantity, "PURCHASE_PRICE"))
                     .transpose()?
                     .unwrap_or(0),
-                value_cents: cents(net.quantity * price)?,
+                value_cents: cents(net.quantity * price, "value")?,
                 custody_type: state.into(),
                 ..Default::default()
             },
@@ -308,60 +453,69 @@ fn net_holdings(lots: Vec<Lot>, account_ref: &str) -> CoreResult<Vec<RemoteHoldi
 /// Reconcile the net ledger against the portal's current program totals. A
 /// missing/unknown quantity column must never silently clear a nonempty plan.
 fn reconcile(details: &Value, currency: &str, holdings: &[RemoteHolding]) -> CoreResult<i64> {
-    let totals = details["totals"].as_array().ok_or_else(invalid)?;
+    let totals = details["totals"]
+        .as_array()
+        .ok_or(Rejection::Layout("totals"))?;
     let mut seen = HashSet::new();
     let mut balance = None;
     for total in totals {
-        let kind = label(&total["type"]).ok_or_else(invalid)?;
+        let kind = label(&total["type"]).ok_or(Rejection::Layout("totals"))?;
         if !seen.insert(kind) {
-            return Err(invalid());
+            return Err(Rejection::Layout("totals").into());
         }
-        let expected_qty = amount(&total["quantity"])?;
-        let expected_value = cents(money(&total["value"], currency)?)?;
+        let expected_qty = amount(&total["quantity"], "quantity")?;
+        let expected_value = cents(money(&total["value"], currency, "value")?, "value")?;
         let included = |h: &&RemoteHolding| match kind {
             "TOTAL" => true,
             "AVAILABLE" => h.holding.custody_type == "Verfügbar",
             "LOCKED" => h.holding.custody_type.starts_with("Gesperrt"),
             _ => false,
         };
-        if !["TOTAL", "AVAILABLE", "LOCKED"].contains(&kind) {
+        let Some(kind) = ["TOTAL", "AVAILABLE", "LOCKED"]
+            .into_iter()
+            .find(|k| *k == kind)
+        else {
             continue;
-        }
+        };
         let qty: f64 = holdings
             .iter()
             .filter(included)
             .map(|h| h.holding.quantity)
             .sum();
         let value = holdings.iter().filter(included).try_fold(0i64, |sum, h| {
-            sum.checked_add(h.holding.value_cents).ok_or_else(invalid)
+            sum.checked_add(h.holding.value_cents)
+                .ok_or(Rejection::TotalValue(kind))
         })?;
-        let rounding = i64::try_from(holdings.len().max(1)).map_err(|_| invalid())?;
-        if (qty - expected_qty).abs() > 1e-7 || (value - expected_value).abs() > rounding {
-            return Err(invalid());
+        let rounding =
+            i64::try_from(holdings.len().max(1)).map_err(|_| Rejection::TotalValue(kind))?;
+        if (qty - expected_qty).abs() > 1e-7 {
+            return Err(Rejection::TotalQuantity(kind).into());
+        }
+        if (value - expected_value).abs() > rounding {
+            return Err(Rejection::TotalValue(kind).into());
         }
         if kind == "TOTAL" {
             balance = Some(expected_value);
         }
     }
-    balance.ok_or_else(invalid)
+    balance.ok_or_else(|| Rejection::TotalMissing.into())
 }
 
 fn snapshot(json: &str) -> CoreResult<FetchResult> {
-    let v: Value = serde_json::from_str(json).map_err(|_| invalid())?;
+    let v: Value = serde_json::from_str(json).map_err(|_| Rejection::Layout("snapshot"))?;
     if v["version"].as_u64() != Some(2) {
-        return Err(invalid());
+        return Err(Rejection::Layout("version").into());
     }
-    let user = identifier(&v["user"]["participant"]["userId"])?;
-    let currency = label(&v["user"]["reportingCurrency"]["code"]).ok_or_else(invalid)?;
-    if currency.len() != 3 || !currency.bytes().all(|c| c.is_ascii_uppercase()) {
-        return Err(invalid());
-    }
-    let date = label(&v["date"]).ok_or_else(invalid)?;
-    jiff::civil::Date::strptime("%Y-%m-%d", date).map_err(|_| invalid())?;
-    let plans = v["plans"].as_array().ok_or_else(invalid)?;
+    let user = identifier(&v["user"]["participant"]["userId"], "userId")?;
+    let currency = label(&v["user"]["reportingCurrency"]["code"])
+        .filter(|c| is_currency(c))
+        .ok_or(Rejection::Layout("reportingCurrency"))?;
+    let date = label(&v["date"]).ok_or(Rejection::Layout("date"))?;
+    jiff::civil::Date::strptime("%Y-%m-%d", date).map_err(|_| Rejection::Layout("date"))?;
+    let plans = v["plans"].as_array().ok_or(Rejection::Layout("plans"))?;
     // An empty overview may also be an expired session; don't clear a depot.
     if plans.is_empty() {
-        return Err(invalid());
+        return Err(Rejection::NoPlans.into());
     }
     let mut seen = HashSet::new();
     let mut session_ids = HashSet::new();
@@ -370,10 +524,10 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
         ..Default::default()
     };
     for plan in plans {
-        let id = identifier(&plan["id"])?;
-        let module = identifier(&plan["moduleId"])?;
+        let id = identifier(&plan["id"], "id")?;
+        let module = identifier(&plan["moduleId"], "moduleId")?;
         if !seen.insert(module.clone()) || !session_ids.insert(id.clone()) {
-            return Err(invalid());
+            return Err(Rejection::DuplicatePlan.into());
         }
         let name = label(&plan["name"])
             .or_else(|| label(&plan["details"]["name"]))
@@ -446,10 +600,7 @@ pub(super) fn prepare_import(
     });
     if needs_new_accounts {
         if unmapped_legacy.clone().any(|(_, active)| *active) {
-            return Err(CoreError::Bank {
-                code: "EQUATEPLUS_PROGRAM_MAPPING".into(),
-                message: tr("EquatePlus: Neue Programmkennungen konnten den bisherigen Depots nicht eindeutig zugeordnet werden. Prüfen und archivieren Sie die alten Depots vor einem erneuten Abruf.").into(),
-            });
+            return Err(Rejection::ProgramMapping.into());
         }
         // An archived or disabled legacy depot is not consent to import its
         // possible replacement. Use the existing account confirmation dialog.
@@ -478,12 +629,24 @@ impl Vault {
             return Err(invalid());
         }
         crate::banking_gate::check_connector("equateplus")?;
-        let summary = super::store_fetch(
-            &self,
-            ConnectorKind::EquatePlus,
-            connection_id,
-            snapshot(&snapshot_json)?,
-        )?;
+        let result = snapshot(&snapshot_json)
+            .and_then(|data| {
+                super::store_fetch(&self, ConnectorKind::EquatePlus, connection_id, data)
+            })
+            .map_err(|error| match error {
+                CoreError::Bank { ref code, .. } if code.starts_with("EQUATEPLUS_") => error,
+                _ => Rejection::Store.into(),
+            });
+        if let Err(CoreError::Bank { code, message }) = &result {
+            let _ = self.log_sync(
+                Some(connection_id),
+                SyncLogSource::Manual,
+                SyncLogOutcome::Error,
+                format!("{code}: {message}"),
+                0,
+            );
+        }
+        let summary = result?;
         let _ = self.checkpoint();
         Ok(summary)
     }
@@ -862,7 +1025,9 @@ mod tests {
         rotated["plans"][0]["id"] = json!("unknown-upgrade-session");
         assert!(matches!(
             vault.clone().import_equateplus_snapshot(connection, rotated.to_string()),
-            Err(CoreError::Bank { code, .. }) if code == "EQUATEPLUS_PROGRAM_MAPPING"
+            Err(CoreError::Bank { code, message }) if code == "EQUATEPLUS_PROGRAM_MAPPING"
+                && message.starts_with("EquatePlus: Neue Programmkennungen")
+                && message.ends_with(" Die bisherigen Bestände bleiben erhalten.")
         ));
         assert_eq!(vault.list_accounts().unwrap().len(), 1);
         vault
@@ -1476,5 +1641,185 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    fn rejection(v: &Value) -> (String, String) {
+        match snapshot(&v.to_string()) {
+            Err(CoreError::Bank { code, message }) => (code, message),
+            Err(other) => panic!("no fixed reason: {other:?}"),
+            Ok(_) => panic!("accepted"),
+        }
+    }
+
+    /// A change of the fixture, the expected code and what the message must name.
+    type Case = (fn(&mut Value), &'static str, &'static str);
+
+    #[test]
+    fn every_rejection_names_its_reason() {
+        fn row(v: &mut Value) -> &mut Value {
+            &mut v["plans"][0]["details"]["entries"][0]["entries"][0]["entries"][0]
+        }
+        fn market(v: &mut Value) -> &mut Value {
+            &mut v["plans"][0]["details"]["entries"][0]["entries"][0]
+        }
+        fn totals(v: &mut Value) -> &mut Value {
+            &mut v["plans"][0]["details"]["totals"]
+        }
+        let cases: Vec<Case> = vec![
+            (|v| v["version"] = json!(1), "LAYOUT", "version"),
+            (
+                |v| v["plans"][0]["details"]["entries"] = Value::Null,
+                "LAYOUT",
+                "entries",
+            ),
+            (
+                |v| v["user"]["reportingCurrency"]["code"] = json!("Euro"),
+                "LAYOUT",
+                "reportingCurrency",
+            ),
+            (|v| v["plans"] = json!([]), "NO_PLANS", "keine Programme"),
+            (
+                |v| {
+                    let plan = v["plans"][0].clone();
+                    v["plans"].as_array_mut().unwrap().push(plan);
+                },
+                "DUPLICATE_PLAN",
+                "mehrfach",
+            ),
+            (
+                |v| row(v)["QUANTITY"]["amount"] = json!("2,5"),
+                "AMOUNT",
+                "QUANTITY",
+            ),
+            (
+                |v| market(v)["marketPrice"]["unit"]["code"] = json!("USD"),
+                "CURRENCY",
+                "marketPrice, Währung USD",
+            ),
+            (
+                |v| row(v)["AVAIL_QTY"] = json!({"amount":2.0}),
+                "FIELD_CONFLICT",
+                "QUANTITY",
+            ),
+            (
+                |v| *row(v) = json!({"AVAIL_QTY":{"amount":2.5},"AVAILABLE_UNITS":{"amount":2.0}}),
+                "FIELD_CONFLICT",
+                "Feld AVAIL_QTY",
+            ),
+            (
+                |v| row(v)["LOCKED_PERF_QTY"] = json!({"amount":1.0}),
+                "LOCKED_WITHOUT_TOTAL",
+                "Performance",
+            ),
+            (
+                |v| row(v)["TOTAL_UNITS"] = json!({"amount":9.0}),
+                "PARTS_MISMATCH",
+                "Teilmengen",
+            ),
+            (
+                |v| *row(v) = json!({"name":"Test"}),
+                "NO_QUANTITY",
+                "Mengenfeld",
+            ),
+            (
+                |v| market(v)["marketPrice"] = Value::Null,
+                "PRICE_MISSING",
+                "Kurs",
+            ),
+            (
+                |v| row(v)["QUANTITY"]["amount"] = json!(-2.5),
+                "NEGATIVE_HOLDING",
+                "negativen",
+            ),
+            (|v| *totals(v) = json!([]), "TOTAL_MISSING", "TOTAL"),
+            (
+                |v| totals(v)[0]["quantity"]["amount"] = json!(7),
+                "TOTAL_QUANTITY",
+                "TOTAL",
+            ),
+            (
+                |v| totals(v)[0]["value"]["amount"] = json!(900),
+                "TOTAL_VALUE",
+                "TOTAL",
+            ),
+            (
+                |v| {
+                    let locked = json!({"type":"LOCKED","quantity":{"amount":3.25},"value":{"amount":401.21}});
+                    totals(v).as_array_mut().unwrap().push(locked);
+                },
+                "TOTAL_QUANTITY",
+                "LOCKED",
+            ),
+        ];
+        for (change, code, detail) in cases {
+            let mut v = fixture();
+            change(&mut v);
+            let (actual, message) = rejection(&v);
+            assert_eq!(actual, format!("EQUATEPLUS_{code}"), "{message}");
+            assert!(message.contains(detail), "{code}: {message}");
+            assert!(message.ends_with("Die bisherigen Bestände bleiben erhalten."));
+            // the bug report shows code and sentence unchanged
+            let line = format!("{actual}: {message}");
+            assert_eq!(
+                crate::report_sanitizer::sanitize_report_text(line.clone(), vec![]),
+                line
+            );
+        }
+    }
+
+    #[test]
+    fn a_rejection_reaches_the_log_without_data_from_the_response() {
+        let (_dir, vault, connection) = open_vault("equateplus-rejection-log");
+        let base = fixture()
+            .to_string()
+            .replace("Test Programm", "Geheimplan")
+            .replace("Test Aktien", "Geheimaktie")
+            .replace("test-user", "geheimnutzer")
+            .replace("module-a", "geheimmodul");
+        let base: Value = serde_json::from_str(&base).unwrap();
+        let import = |v: &Value| {
+            let error = vault
+                .clone()
+                .import_equateplus_snapshot(connection, v.to_string())
+                .unwrap_err();
+            let CoreError::Bank { code, message } = error else {
+                panic!("no fixed reason")
+            };
+            let log = vault.list_sync_log(Default::default()).unwrap();
+            assert_eq!(log[0].outcome, SyncLogOutcome::Error);
+            assert_eq!(log[0].connection_id, Some(connection));
+            assert_eq!(log[0].message, format!("{code}: {message}"));
+            log[0].message.clone()
+        };
+        let mut total = base.clone();
+        total["plans"][0]["details"]["totals"][0]["quantity"]["amount"] = json!(7.125);
+        let mut kind = base.clone();
+        kind["plans"][0]["details"]["totals"][0]["type"] = json!("Geheimsumme");
+        let mut logged = vec![import(&total), import(&kind)];
+        // only known currency codes pass
+        for unit in ["GHM", "Geheimwährung", "usd", "US1", "ÄB", "USD 7.125"] {
+            let mut v = base.clone();
+            v["plans"][0]["details"]["entries"][0]["entries"][0]["marketPrice"]["unit"]["code"] =
+                json!(unit);
+            let message = import(&v);
+            assert!(message.contains("Währung unbekannt"), "{message}");
+            logged.push(message);
+        }
+        for message in logged {
+            assert!(!message.to_lowercase().contains("geheim"), "{message}");
+            assert!(!message.contains(|c: char| c.is_ascii_digit()), "{message}");
+        }
+        // an error from storing is shown and logged by a fixed text, never by its own
+        vault
+            .db()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER t BEFORE INSERT ON holdings
+                 BEGIN SELECT RAISE(ABORT, 'Geheimfehler 7.125'); END;",
+            )
+            .unwrap();
+        let message = import(&base);
+        assert!(message.starts_with("EQUATEPLUS_STORE: "), "{message}");
+        assert!(!message.contains("Geheim"), "{message}");
     }
 }

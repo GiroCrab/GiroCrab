@@ -33,12 +33,14 @@ mod accounts;
 mod bookings;
 mod categories;
 pub(crate) mod connection_ids;
+mod reversal_ids;
 mod rules;
 pub(crate) mod twins;
 
 pub(crate) use accounts::{merge_accounts, merge_connections, merge_kind_owner_amount};
 pub(crate) use bookings::{fold_booking_edits, merge_bookings};
 pub(crate) use categories::{RoleEntry, merge_categories, role_winners};
+pub(crate) use reversal_ids::align_reversal_ids;
 pub(crate) use rules::merge_rules;
 
 /// Fixed namespace for the deterministic (v5) uuids.
@@ -696,6 +698,21 @@ pub(crate) fn account_key(conn: &Connection, id: i64) -> CoreResult<String> {
     Ok(format!("{prefix}|{}", unmarked(&external_ref)))
 }
 
+/// Fingerprint of an account for ids that travel between devices: from the IBAN, which every
+/// way of access and every device shares, else from [`account_key`]. Holds neither in the clear.
+pub(crate) fn account_mark(conn: &Connection, id: i64) -> CoreResult<String> {
+    let iban: String = conn.query_row("SELECT iban FROM accounts WHERE id = ?1", [id], |r| {
+        r.get(0)
+    })?;
+    let iban: String = iban.split_whitespace().collect();
+    let key = match iban.is_empty() {
+        true => account_key(conn, id)?,
+        false => iban.to_ascii_uppercase(),
+    };
+    let mark = Uuid::new_v5(&NAMESPACE, format!("account{SEP}{key}").as_bytes());
+    Ok(mark.simple().to_string())
+}
+
 /// Separator between the account keys of a rule restricted to several accounts.
 const ACCOUNT_KEY_SEP: &str = "\u{1f}";
 
@@ -865,10 +882,11 @@ fn synced_state(v: &crate::vault::Vault) -> Vec<String> {
     section(
         "booking",
         keyed(
-            "SELECT t.id, CASE WHEN t.category_source = 'manual' THEN c.uuid END, t.note,
+            "SELECT t.id, t.category_source, c.uuid, r.uuid, t.note,
                     t.checked, t.counterparty, t.purpose, t.category_ms, t.note_ms, t.checked_ms,
                     t.text_ms, t.splits_ms, t.advanzia_hold_ms, t.restored_ms, t.deleted_ms
-             FROM transactions t LEFT JOIN categories c ON c.id = t.category_id",
+             FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
+             LEFT JOIN rules r ON r.id = t.rule_id",
             &|id| booking_key(&db, id).unwrap(),
         ),
     );

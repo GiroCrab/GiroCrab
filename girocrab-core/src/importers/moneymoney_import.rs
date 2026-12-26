@@ -28,8 +28,11 @@ use crate::iban::{normalize_iban, validate_iban};
 use crate::merchants::{FlowKind, MerchantResolver, MerchantRules};
 use crate::models::*;
 use crate::money::parse_cents;
+use crate::sync_log::SyncLogOutcome;
 use crate::text::parse_bool_loose;
 use crate::vault::{Vault, enrich};
+
+pub(crate) mod twin_plan;
 
 const ARCHIVE_GROUP: &str = "Importierte Konten";
 
@@ -60,6 +63,11 @@ pub struct MmRow {
     /// Source account in an export that holds several accounts
     /// ([`super::moneystats`]). Empty = the whole file is one account.
     pub(crate) source_account: String,
+    /// Own IBANs the whole file names, also in rows left out ([`super::account_export`]).
+    pub(crate) own_ibans: Arc<[String]>,
+    /// The export may mix currencies of one login ([`super::account_export`]): into an account
+    /// go only the rows of its currency.
+    pub(crate) one_currency_only: bool,
     /// Parts of a split booking (database import, #877): the row is stored as a
     /// GiroCrab split booking. Empty = no split.
     pub splits: Vec<MmSplit>,
@@ -478,6 +486,8 @@ pub fn parse_csv_export(text: &str) -> CoreResult<Vec<MmRow>> {
             }
         }
     }
+    let account_export =
+        super::account_export::Layout::detect(&headers, &mut cols, &rows[hi + 1..]);
     let moneystats = super::moneystats::Layout::detect(&headers, &mut cols);
     let booking_text_columns =
         ["beschreibung", "transaktionstyp"].map(|name| headers.iter().position(|h| h == name));
@@ -496,6 +506,11 @@ pub fn parse_csv_export(text: &str) -> CoreResult<Vec<MmRow>> {
         if let Some(mut row) = build_row(|f| seen.get(&f).cloned().unwrap_or_default()) {
             if let Some(m) = &moneystats
                 && !m.complete(&mut row, r)
+            {
+                continue;
+            }
+            if let Some(a) = &account_export
+                && !a.complete(&mut row)
             {
                 continue;
             }
@@ -2454,6 +2469,37 @@ fn find_twin(
     purpose: &str,
     e2e: &str,
 ) -> CoreResult<TwinSearch> {
+    let hits = twin_hits(
+        conn, account_id, exclude_id, date, cents, currency, iban, name, purpose,
+    )?;
+    let found = pick_twin(&hits, &fold(purpose), e2e);
+    // A twin on another day is a guess. When the bank has another booking of this amount
+    // closer to that day (daily interest: 1,23 € on the 14th, 16th and 17th, the imported
+    // row on the 14th), the row is that booking's twin: taking it here would move a
+    // booking to the wrong day.
+    if let TwinSearch::Found(id) = found
+        && let Some(twin) = hits.iter().find(|t| t.id == id && t.days > 0)
+        && bank_booking_closer(
+            conn, account_id, exclude_id, &twin.date, twin.days, cents, currency,
+        )?
+    {
+        return Ok(TwinSearch::NoCandidate);
+    }
+    Ok(found)
+}
+
+/// The rows [`find_twin`] chooses from: amount, date and counterparty fit.
+fn twin_hits(
+    conn: &Connection,
+    account_id: i64,
+    exclude_id: Option<i64>,
+    date: &str,
+    cents: i64,
+    currency: &str,
+    iban: &str,
+    name: &str,
+    purpose: &str,
+) -> CoreResult<Vec<Twin>> {
     let mut stmt = conn.prepare_cached(TWIN_CANDIDATES_SQL)?;
     let rows = stmt.query_map(
         params![account_id, cents, exclude_id.unwrap_or(-1), date, currency],
@@ -2468,6 +2514,7 @@ fn find_twin(
                 note: r.get(6)?,
                 days: r.get::<_, f64>(7)?.round() as i64,
                 e2e: r.get(8)?,
+                value_date: r.get(9)?,
             })
         },
     )?;
@@ -2500,20 +2547,7 @@ fn find_twin(
             hits.push(t);
         }
     }
-    let found = pick_twin(&hits, &n_purpose, e2e);
-    // A twin on another day is a guess. When the bank has another booking of this amount
-    // closer to that day (daily interest: 1,23 € on the 14th, 16th and 17th, the imported
-    // row on the 14th), the row is that booking's twin: taking it here would move a
-    // booking to the wrong day.
-    if let TwinSearch::Found(id) = found
-        && let Some(twin) = hits.iter().find(|t| t.id == id && t.days > 0)
-        && bank_booking_closer(
-            conn, account_id, exclude_id, &twin.date, twin.days, cents, currency,
-        )?
-    {
-        return Ok(TwinSearch::NoCandidate);
-    }
-    Ok(found)
+    Ok(hits)
 }
 
 /// Another live bank booking (no imported row, adopted or not, and no hold) of amount
@@ -2559,7 +2593,7 @@ fn bank_booking_closer(
 const TWIN_CANDIDATES_SQL: &str =
     "SELECT id, counterparty, counterparty_iban, purpose, booking_date,
         IFNULL(category_id, 0), trim(IFNULL(note, '')),
-        abs(julianday(booking_date) - julianday(?4)), end_to_end_id
+        abs(julianday(booking_date) - julianday(?4)), end_to_end_id, value_date
    FROM transactions
   WHERE account_id = ?1 AND external_id LIKE 'mm-%' AND amount_cents = ?2
     AND external_id NOT LIKE 'mm-switch-pending-hold-%'
@@ -2582,6 +2616,7 @@ struct Twin {
     days: i64,
     /// end-to-end reference ("" = none)
     e2e: String,
+    value_date: String,
 }
 
 /// The candidate to adopt: the only one, else the unique closest in date, else the
@@ -2867,6 +2902,21 @@ pub(crate) fn merge_synced_twin_or_original(
     Ok(result)
 }
 
+/// A new bank booking takes over the imported row `id` that [`twin_plan`] found for it.
+pub(crate) fn adopt_planned(
+    conn: &Connection,
+    id: i64,
+    t: &crate::connectors::RemoteTransaction,
+) -> CoreResult<()> {
+    take_over(
+        conn,
+        id,
+        &t.external_id,
+        &t.counterparty_iban,
+        &t.booking_text,
+    )
+}
+
 /// Gives the MoneyMoney row the bank's external id and fills missing bank metadata;
 /// the MoneyMoney counterparty name (cleaner) is kept.
 fn take_over(
@@ -2956,8 +3006,36 @@ fn merge_synced_twin_outcome(
         TwinSearch::NoCandidate => return Ok(TwinOutcome::NoCandidate),
         TwinSearch::Ambiguous => return Ok(TwinOutcome::Ambiguous),
     };
+    let bank = (external_id, bank_iban, bank_text);
+    Ok(if merge_into(conn, bank_id, bank, mm_id)? {
+        TwinOutcome::Done
+    } else {
+        TwinOutcome::NoCandidate
+    })
+}
+
+/// [`merge_synced_twin`] into the imported row `mm_id` that [`twin_plan`] found.
+pub(crate) fn merge_planned(conn: &Connection, bank_id: i64, mm_id: i64) -> CoreResult<bool> {
+    let bank: Option<(String, String, String)> = conn
+        .prepare_cached(UNTOUCHED_BANK_ROW_SQL)?
+        .query_row([bank_id], |r| Ok((r.get(1)?, r.get(2)?, r.get(3)?)))
+        .optional()?;
+    match bank {
+        Some(bank) => merge_into(conn, bank_id, bank, mm_id),
+        None => Ok(false),
+    }
+}
+
+/// Removes the untouched bank row `bank_id` (its external id, IBAN and booking text) in favour
+/// of the imported row `mm_id`; false when a loan link keeps it.
+fn merge_into(
+    conn: &Connection,
+    bank_id: i64,
+    (external_id, bank_iban, bank_text): (String, String, String),
+    mm_id: i64,
+) -> CoreResult<bool> {
     if !loan_link_kept(conn, bank_id, mm_id)? {
-        return Ok(TwinOutcome::NoCandidate);
+        return Ok(false);
     }
     // The twin continues under the bank's external id; the deleted copy
     // keeps the twin's old MoneyMoney id as a tombstone, so another device
@@ -2982,7 +3060,7 @@ fn merge_synced_twin_outcome(
     crate::document_links::hand_over(conn, bank_id, mm_id)?;
     crate::tags::hand_over_tags(conn, bank_id, mm_id)?;
     crate::sync_merge::soft_delete_booking(conn, bank_id)?;
-    Ok(TwinOutcome::Done)
+    Ok(true)
 }
 
 /// A loan link of the bank row `dup` survives its removal only when `keep` is linked to
@@ -3034,11 +3112,12 @@ pub(crate) fn drop_untouched_duplicate(
 
 /// Removes tax bookings that an earlier sync stored beside their MoneyMoney row
 /// because the texts differ ([`TAX_LINES`]). They can be older than the sync
-/// window, so the fetched bookings alone would not reach them.
-pub(crate) fn merge_synced_tax_twins(conn: &Connection, account_id: i64) -> CoreResult<()> {
+/// window, so the fetched bookings alone would not reach them. Returns the
+/// MoneyMoney rows that stay.
+pub(crate) fn merge_synced_tax_twins(conn: &Connection, account_id: i64) -> CoreResult<Vec<i64>> {
     let rows = conn
         .prepare_cached(
-            "SELECT id, booking_date, amount_cents, counterparty_iban, counterparty, purpose
+            "SELECT id, booking_date, amount_cents, counterparty_iban, counterparty, purpose, external_id
                FROM transactions
               WHERE account_id = ?1 AND deleted_ms IS NULL AND external_id NOT LIKE 'mm-%'
                 AND purpose IN ('Kap.ertr.st1', 'SoliZuschl.1')",
@@ -3051,13 +3130,22 @@ pub(crate) fn merge_synced_tax_twins(conn: &Connection, account_id: i64) -> Core
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
                 r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    for (id, date, cents, iban, name, purpose) in rows {
-        merge_synced_twin(conn, id, &date, cents, &iban, &name, &purpose)?;
+    let mut kept = Vec::new();
+    for (id, date, cents, iban, name, purpose, external_id) in rows {
+        if merge_synced_twin(conn, id, &date, cents, &iban, &name, &purpose)? {
+            // the row that stays goes on under the bank's id
+            kept.push(conn.query_row(
+                "SELECT id FROM transactions WHERE account_id = ?1 AND external_id = ?2",
+                params![account_id, external_id],
+                |r| r.get(0),
+            )?);
+        }
     }
-    Ok(())
+    Ok(kept)
 }
 
 fn sample(r: &MmRow, i: i64, account_id: i64, merchants: &MerchantRules) -> Booking {
@@ -3139,6 +3227,7 @@ impl Vault {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         let rows = super::moneystats::select_account(&tx, rows, &file_name, target_account_id)?;
+        let rows = super::account_export::select_rows(&tx, rows, target_account_id)?;
         // before the dry run, which may add a provisional archive account
         let suggested_account_id = suggest_account(&tx, &decode(&data), &rows, &file_name)?;
         // the samples look like the booking list: with the user's merchant changes (#1373)
@@ -3194,14 +3283,56 @@ impl Vault {
         preserve_categories: bool,
         preserve_notes: bool,
     ) -> Result<MoneyMoneyImportResult, CoreError> {
+        let result = self.import_export_file(
+            data,
+            file_name,
+            target_account_id,
+            preserve_categories,
+            preserve_notes,
+        );
+        let (outcome, message, imported) = match &result {
+            Ok(r) => (
+                SyncLogOutcome::Ok,
+                trf(
+                    "Datei-Import: {0} neue Buchungen, {1} bereits vorhanden, {2} ergänzt",
+                    &[&r.imported, &r.duplicates, &r.enriched],
+                ),
+                r.imported,
+            ),
+            // Such an error can quote names from the file (accounts, categories). The vault
+            // does not know them, so a public bug report could not redact them.
+            Err(CoreError::InvalidInput { .. }) => (
+                SyncLogOutcome::Error,
+                tr("Die Datei wurde nicht übernommen. Den Grund nennt die Meldung beim Import.")
+                    .into(),
+                0,
+            ),
+            Err(e) => (SyncLogOutcome::Error, e.to_string(), 0),
+        };
+        // best effort: the log must not turn a finished import into an error
+        let _ = self.log_import(tr("Datei-Import"), outcome, &message, imported);
+        result
+    }
+}
+
+impl Vault {
+    fn import_export_file(
+        &self,
+        data: Vec<u8>,
+        file_name: String,
+        target_account_id: Option<i64>,
+        preserve_categories: bool,
+        preserve_notes: bool,
+    ) -> Result<MoneyMoneyImportResult, CoreError> {
         let rows = {
             let db = self.db()?;
-            super::moneystats::select_account(
+            let rows = super::moneystats::select_account(
                 &db,
                 parse_export(&data)?,
                 &file_name,
                 target_account_id,
-            )?
+            )?;
+            super::account_export::select_rows(&db, rows, target_account_id)?
         };
         if preserve_categories {
             let variants = case_variant_paths(&rows);
@@ -4522,6 +4653,7 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
             note: String::new(),
             days: 0,
             e2e: String::new(),
+            value_date: String::new(),
         };
         let bakery = [twin(1, "Brötchen"), twin(2, "Kuchen")];
         assert!(matches!(pick_twin(&[], "", ""), TwinSearch::NoCandidate));

@@ -272,6 +272,54 @@ fn snapshot(json: &str) -> CoreResult<FetchResult> {
     });
     Ok(result)
 }
+/// DAB labels identify a local access, not a bank principal. Reject reuse in
+/// public creation and edit operations, while leaving importer matching idempotent.
+pub(crate) fn check_access_label(
+    db: &rusqlite::Connection,
+    label: &str,
+    except: Option<i64>,
+) -> CoreResult<()> {
+    let normalized = label.trim().to_lowercase();
+    if normalized.is_empty() {
+        return Ok(());
+    }
+    let mut query = db.prepare("SELECT login_name FROM bank_connections WHERE connector='dab' AND deleted_ms IS NULL AND id IS NOT ?1")?;
+    for existing in query.query_map([except], |r| r.get::<_, String>(0))? {
+        if existing?.trim().to_lowercase() == normalized {
+            return Err(CoreError::invalid(tr(
+                "Diese Bezeichnung wird für diese Bank bereits verwendet. Bitte eine andere Bezeichnung eingeben.",
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Do not reactivate an archived legacy account beside its active DAB twin.
+/// Only exact DAB adoption candidates are considered, not accounts deliberately
+/// shared by two different bank logins or accounts in different currencies.
+pub(crate) fn check_archived_restore(db: &rusqlite::Connection, account_id: i64) -> CoreResult<()> {
+    let duplicate: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts a
+          JOIN accounts b ON b.id <> a.id AND b.kind = a.kind AND upper(b.currency) = upper(a.currency)
+          JOIN bank_connections c ON c.id = b.connection_id AND c.connector = 'dab' AND c.deleted_ms IS NULL
+          WHERE a.id = ?1 AND a.deleted_ms IS NULL AND a.archived_unix IS NOT NULL
+            AND a.external_ref NOT LIKE 'retired-account:%'
+            AND b.deleted_ms IS NULL AND b.archived_unix IS NULL
+            AND (b.external_ref LIKE 'cash:%' OR b.external_ref LIKE 'depot:%')
+            AND ltrim(replace(a.account_number, ' ', ''), '0') <> ''
+            AND ltrim(replace(a.account_number, ' ', ''), '0') = ltrim(replace(b.account_number, ' ', ''), '0')
+            AND ((a.connection_id = b.connection_id AND a.external_ref LIKE 'moneymoney-db:%')
+              OR (a.connection_id IS NULL AND lower(trim(a.bank_name)) = 'dab bnp paribas')))",
+        [account_id], |r| r.get(0),
+    )?;
+    if duplicate {
+        return Err(CoreError::invalid(tr(
+            "Ein aktives DAB-Konto mit derselben Kontonummer und Währung ist bereits vorhanden.",
+        )));
+    }
+    Ok(())
+}
+
 /// A DAB capture identifies only the selected product, not the entire login.
 /// Never infer its identity from the number of products in this capture.
 pub(super) fn adopt_exact(
@@ -280,10 +328,37 @@ pub(super) fn adopt_exact(
     bank_name: &str,
     account: &RemoteAccount,
 ) -> CoreResult<Option<i64>> {
-    use rusqlite::params;
+    use rusqlite::{OptionalExtension, params};
     let number = account.account_number.trim_start_matches('0');
     if number.is_empty() {
         return Ok(None);
+    }
+    // A linked archived legacy account represents an explicit archive choice.
+    // Return its ID without adopting or changing the reference: persistence skips it.
+    let archived = |linked_only: bool| -> CoreResult<Option<i64>> {
+        Ok(db
+            .query_row(
+                "SELECT id FROM accounts WHERE kind = ?2 AND upper(currency) = ?3
+               AND ltrim(replace(account_number, ' ', ''), '0') = ?4
+               AND deleted_ms IS NULL AND archived_unix IS NOT NULL
+               AND external_ref NOT LIKE 'retired-account:%'
+               AND ((connection_id = ?1 AND external_ref LIKE 'moneymoney-db:%')
+                 OR (NOT ?6 AND connection_id IS NULL AND lower(trim(bank_name)) = lower(trim(?5))))
+               ORDER BY id LIMIT 1",
+                params![
+                    connection_id,
+                    account.kind.as_str(),
+                    account.currency,
+                    number,
+                    bank_name,
+                    linked_only
+                ],
+                |r| r.get(0),
+            )
+            .optional()?)
+    };
+    if let Some(id) = archived(true)? {
+        return Ok(Some(id));
     }
     let ids = db
         .prepare(
@@ -308,7 +383,9 @@ pub(super) fn adopt_exact(
         )?
         .collect::<Result<Vec<_>, _>>()?;
     let [id] = ids.as_slice() else {
-        return Ok(None);
+        // If only an archived imported twin exists, leave it archived instead
+        // of creating another active row. An explicit restore enables adoption.
+        return archived(false);
     };
     if !crate::sync_merge::fetch_keeps_account_deleted(db, connection_id, *id)? {
         db.execute(
@@ -559,37 +636,68 @@ mod tests {
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
         let id = test_login(&v);
         let token = v.dab_sync_incarnation_inner(id).unwrap();
-        let live = {
+        let (live, closed_twin, closed_only, linked_closed) = {
             let db = v.db().unwrap();
             db.execute(
                 "INSERT OR IGNORE INTO account_groups(name) VALUES ('Test')",
                 [],
             )
             .unwrap();
-            for (reference, number, archived, deleted) in [
-                ("retired-account:1:old", "1234567890", None, Some(1)),
-                ("moneymoney-db:closed", "1234567890", Some(1), None),
-                ("moneymoney-db:closed-only", "2345678901", Some(1), None),
-                ("moneymoney-db:live", "1234567890", None, None),
+            let mut ids = Vec::new();
+            for (reference, number, archived, deleted, connection) in [
+                ("retired-account:1:old", "1234567890", None, Some(1), None),
+                ("moneymoney-db:closed", "1234567890", Some(1), None, None),
+                (
+                    "moneymoney-db:closed-only",
+                    "2345678901",
+                    Some(1),
+                    None,
+                    None,
+                ),
+                ("moneymoney-db:live", "1234567890", None, None, None),
+                (
+                    "moneymoney-db:linked-closed",
+                    "3456789012",
+                    Some(1),
+                    None,
+                    Some(id),
+                ),
             ] {
-                db.execute("INSERT INTO accounts(group_id,external_ref,name,bank_name,account_number,kind,currency,archived_unix,deleted_ms,balance_cents)
-                    VALUES ((SELECT MIN(id) FROM account_groups),?1,'Test','DAB BNP Paribas',?2,'checking','EUR',?3,?4,500)",
-                    rusqlite::params![reference, number, archived, deleted]).unwrap();
+                db.execute("INSERT INTO accounts(group_id,external_ref,name,bank_name,account_number,kind,currency,archived_unix,deleted_ms,balance_cents,connection_id)
+                    VALUES ((SELECT MIN(id) FROM account_groups),?1,'Test','DAB BNP Paribas',?2,'checking','EUR',?3,?4,500,?5)",
+                    rusqlite::params![reference, number, archived, deleted, connection]).unwrap();
+                ids.push(db.last_insert_rowid());
             }
-            db.last_insert_rowid()
+            (ids[3], ids[1], ids[2], ids[4])
         };
-        for number in ["1234567890", "2345678901"] {
+        for (number, updated) in [("1234567890", 1), ("2345678901", 0), ("3456789012", 0)] {
             let summary = v
                 .clone()
                 .import_dab_snapshot_inner(id, token, cash_capture(number, "10,00"))
                 .unwrap();
-            assert_eq!(summary.accounts_updated, 1);
+            assert_eq!(summary.accounts_updated, updated);
         }
-        let db = v.db().unwrap();
-        let (actual, balance): (i64, i64) = db.query_row("SELECT id,balance_cents FROM accounts WHERE connection_id=?1 AND external_ref='cash:1234567890'", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
-        assert_eq!((actual, balance), (live, 1000));
-        let kept: i64 = db.query_row("SELECT COUNT(*) FROM accounts WHERE connection_id IS NULL AND (archived_unix IS NOT NULL OR deleted_ms IS NOT NULL) AND balance_cents=500", [], |r| r.get(0)).unwrap();
-        assert_eq!(kept, 3);
+        {
+            let db = v.db().unwrap();
+            let (actual, balance): (i64, i64) = db.query_row("SELECT id,balance_cents FROM accounts WHERE connection_id=?1 AND external_ref='cash:1234567890'", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            assert_eq!((actual, balance), (live, 1000));
+            let kept: i64 = db.query_row("SELECT COUNT(*) FROM accounts WHERE (archived_unix IS NOT NULL OR deleted_ms IS NOT NULL) AND balance_cents=500", [], |r| r.get(0)).unwrap();
+            assert_eq!(kept, 4);
+        }
+        // An existing active twin cannot be double-counted by restoring its archived copy.
+        assert!(v.set_account_archived(closed_twin, false).is_err());
+        // A unique archived account, linked or unlinked, can be restored and adopted.
+        for (account_id, number) in [(closed_only, "2345678901"), (linked_closed, "3456789012")] {
+            v.set_account_archived(account_id, false).unwrap();
+            let summary = v
+                .clone()
+                .import_dab_snapshot_inner(id, token, cash_capture(number, "11,00"))
+                .unwrap();
+            assert_eq!(summary.accounts_updated, 1);
+            let db = v.db().unwrap();
+            let actual: (i64, i64) = db.query_row("SELECT id,balance_cents FROM accounts WHERE connection_id=?1 AND external_ref=?2", rusqlite::params![id,format!("cash:{number}")], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+            assert_eq!(actual, (account_id, 1100));
+        }
     }
 
     #[test]
@@ -662,6 +770,59 @@ mod tests {
     }
 
     #[test]
+    fn dab_replay_preserves_failed_and_unattempted_products() {
+        let dir = crate::test_support::TempDir::new("dab_replay_retry");
+        let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
+        let id = test_login(&v);
+        let token = v.dab_sync_incarnation_inner(id).unwrap();
+        let numbers = ["1234567890", "2345678901", "3456789012"];
+        for number in numbers {
+            let mut data = snapshot(&cash_capture(number, "10,00")).unwrap();
+            data.confirm_new_accounts = true;
+            assert_eq!(
+                super::super::store_dab_fetch(&v, id, token, data)
+                    .unwrap()
+                    .accounts_updated,
+                0
+            );
+        }
+        // A deterministic, vault-local transient DB failure, not the global banking gate.
+        v.db().unwrap().execute_batch("CREATE TEMP TRIGGER fail_second_dab BEFORE INSERT ON accounts
+            WHEN NEW.external_ref='cash:2345678901' BEGIN SELECT RAISE(ABORT, 'test transient failure'); END;").unwrap();
+        let refs: Vec<_> = numbers.iter().map(|n| format!("cash:{n}")).collect();
+        assert!(
+            v.clone()
+                .set_connection_account_choices(id, refs.clone())
+                .is_err()
+        );
+        assert_eq!(v.list_accounts().unwrap().len(), 1);
+        {
+            let cache = v.pending_account_fetches.lock().unwrap();
+            assert_eq!(cache.get(&id).unwrap().len(), 2);
+        }
+        v.db()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_second_dab")
+            .unwrap();
+        // A new capture supersedes the earlier failing capture; it must not be replayed again.
+        v.clone()
+            .import_dab_snapshot_inner(id, token, cash_capture(numbers[1], "12,00"))
+            .unwrap();
+        v.clone().set_connection_account_choices(id, refs).unwrap();
+        let accounts = v.list_accounts().unwrap();
+        assert_eq!(accounts.len(), 3);
+        assert_eq!(
+            accounts
+                .iter()
+                .find(|a| a.account_number == numbers[1])
+                .unwrap()
+                .balance_cents,
+            1200
+        );
+        assert!(!v.pending_account_fetches.lock().unwrap().contains_key(&id));
+    }
+
+    #[test]
     fn dab_replay_rejects_recreated_login() {
         let dir = crate::test_support::TempDir::new("dab_replay_incarnation");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
@@ -691,15 +852,58 @@ mod tests {
         let dir = crate::test_support::TempDir::new("dab_duplicate_label");
         let v = Vault::open(dir.join("vault.db").to_string_lossy().into(), vec![7; 32]).unwrap();
         let id = test_login(&v);
-        let result = v.add_bank_connection(ConnectorKind::Dab, "Other".into(), " TEST ".into());
-        assert!(
-            matches!(result, Err(CoreError::InvalidInput { message }) if message == tr("Diese Bezeichnung wird für diese Bank bereits verwendet. Bitte eine andere Bezeichnung eingeben."))
+        v.update_bank_connection(id, "DAB".into(), "Übung".into())
+            .unwrap();
+        let duplicate = tr(
+            "Diese Bezeichnung wird für diese Bank bereits verwendet. Bitte eine andere Bezeichnung eingeben.",
         );
+        for result in [
+            v.add_bank_connection(ConnectorKind::Dab, "Other".into(), " üBUNG ".into()),
+            v.add_bank_connection_with_bank_code(
+                ConnectorKind::Dab,
+                "".into(),
+                "Other".into(),
+                "Übung".into(),
+            ),
+            v.add_bank_connection_with_bank_code(
+                ConnectorKind::Dab,
+                "70120400".into(),
+                "Other".into(),
+                "Übung".into(),
+            ),
+        ] {
+            assert!(
+                matches!(result, Err(CoreError::InvalidInput { message }) if message == duplicate)
+            );
+        }
+        let second = {
+            let db = v.db().unwrap();
+            db.execute("INSERT INTO bank_connections(connector,display_name,login_name) VALUES ('dab','Second','Second')", []).unwrap();
+            db.last_insert_rowid()
+        };
+        assert!(
+            matches!(v.update_bank_connection(second, "Other".into(), "übung".into()), Err(CoreError::InvalidInput { message }) if message == duplicate)
+        );
+        // A rename of the same access remains allowed.
+        v.update_bank_connection(id, "DAB renamed".into(), " Übung ".into())
+            .unwrap();
         let connections = v.list_bank_connections().unwrap();
-        assert_eq!(connections.len(), 1);
+        assert_eq!(connections.len(), 2);
         assert_eq!(
-            (connections[0].id, connections[0].display_name.as_str()),
-            (id, "DAB")
+            connections
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap()
+                .display_name,
+            "DAB renamed"
+        );
+        assert_eq!(
+            connections
+                .iter()
+                .find(|c| c.id == second)
+                .unwrap()
+                .display_name,
+            "Second"
         );
     }
 

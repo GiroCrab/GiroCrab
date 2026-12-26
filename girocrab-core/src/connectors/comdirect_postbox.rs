@@ -19,6 +19,7 @@
 //! account instead of landing on an arbitrary one. The user can move a document
 //! to another account.
 
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -43,10 +44,25 @@ pub(crate) trait PostboxSource: Send {
     /// The documents since `since` to download; `None` = listing failed.
     async fn list(&mut self, since: &str) -> Option<Vec<Value>>;
     /// One listed document, without an account; `None` = download failed.
-    async fn download(&mut self, entry: &Value) -> Option<RemoteDocument>;
+    async fn download(&mut self, ctx: &ConnectContext, entry: &Value) -> Option<RemoteDocument>;
     /// The listed document without its bytes, for one that could not be
     /// downloaded: a stored copy still gets its account.
     fn stub(&self, entry: &Value) -> Option<RemoteDocument>;
+    /// Whether the listed document is already stored for this login: it needs
+    /// no download, only its stub so a stored copy still gets its account.
+    fn is_known(&self, _source_url: &str) -> bool {
+        false
+    }
+    /// Stored PDF bytes of a known document without an account yet, so its
+    /// account can be identified without downloading it again.
+    fn stored_bytes(&self, _source_url: &str) -> Option<&[u8]> {
+        None
+    }
+    /// Whether `list` returned entries but could not read all of them (e.g. one
+    /// Post-Box failed). The fetch stays due until every part succeeded.
+    fn listing_incomplete(&self) -> bool {
+        false
+    }
     async fn finish(&mut self, ctx: &ConnectContext);
     /// Name of the document source in the app's steps ("Postbox", "Online-Archiv").
     fn label(&self) -> String {
@@ -75,11 +91,17 @@ impl PostboxSource for ComdirectConnector {
     async fn list(&mut self, since: &str) -> Option<Vec<Value>> {
         self.postbox_entries(since).await
     }
-    async fn download(&mut self, entry: &Value) -> Option<RemoteDocument> {
+    async fn download(&mut self, _ctx: &ConnectContext, entry: &Value) -> Option<RemoteDocument> {
         self.postbox_download(entry).await
     }
     fn stub(&self, entry: &Value) -> Option<RemoteDocument> {
         super::comdirect::postbox_stub(entry)
+    }
+    fn is_known(&self, source_url: &str) -> bool {
+        self.knows_postbox(source_url)
+    }
+    fn stored_bytes(&self, source_url: &str) -> Option<&[u8]> {
+        self.postbox_bytes(source_url)
     }
     async fn finish(&mut self, ctx: &ConnectContext) {
         BankConnector::finish(self, ctx).await
@@ -107,13 +129,31 @@ pub(crate) struct FintsWithPostbox {
     since: String,
     stage: Stage,
     docs: Vec<RemoteDocument>,
-    /// The PostBox listing worked (even when it held nothing new).
+    /// The PostBox listing worked (even when it held nothing new) and every
+    /// listed document came: only then the PostBox counts as fetched.
     fetched: bool,
+    /// `source_url` of the listed documents not downloaded because they are stored.
+    skipped: HashSet<String>,
+    /// `source_url` of the listed documents that did not come.
+    failed: Vec<String>,
+    /// Why the PostBox part did not (fully) work, for the sync's warnings.
+    failure: Option<String>,
 }
 
 impl FintsWithPostbox {
-    pub(crate) fn new(fints: Box<dyn BankConnector>, since: String) -> Self {
-        Self::with_source(fints, Box::new(ComdirectConnector::new()), since)
+    /// comdirect with the keys of its stored PostBox documents, so a failed
+    /// download that keeps the window open does not repeat stored downloads.
+    pub(crate) fn with_comdirect_known(
+        fints: Box<dyn BankConnector>,
+        since: String,
+        known: HashSet<String>,
+        stored_bytes: HashMap<String, Vec<u8>>,
+    ) -> Self {
+        Self::with_source(
+            fints,
+            Box::new(ComdirectConnector::new().with_postbox_known(known, stored_bytes)),
+            since,
+        )
     }
 
     pub(crate) fn with_source(
@@ -128,6 +168,9 @@ impl FintsWithPostbox {
             stage: Stage::Rest,
             docs: Vec::new(),
             fetched: false,
+            skipped: HashSet::new(),
+            failed: Vec::new(),
+            failure: None,
         }
     }
 
@@ -155,22 +198,36 @@ impl FintsWithPostbox {
                         entries.len(),
                         self.since
                     ));
-                    self.fetched = true;
+                    let incomplete = self.rest.listing_incomplete();
+                    self.fetched = !incomplete;
+                    if incomplete {
+                        self.failure = Some(
+                            tr("Die Liste der Dokumente konnte nicht vollständig gelesen werden.")
+                                .into(),
+                        );
+                    }
                     if !entries.is_empty() {
                         let total = entries.len();
                         self.stage = Stage::Download { entries, next: 0 };
                         return Ok(progress(&self.rest.label(), 0, total));
                     }
                 }
-                None => crate::depot_debug::log("postbox: listing failed"),
+                None => {
+                    crate::depot_debug::log("postbox: listing failed");
+                    self.failure =
+                        Some(tr("Die Liste der Dokumente konnte nicht gelesen werden.").into());
+                }
             },
             Ok(Phase::ConfirmPayee(_)) => {
                 crate::depot_debug::log("postbox: unexpected payee check")
             }
-            Err(e) => crate::depot_debug::log(&format!(
-                "postbox: login failed ({})",
-                e.to_string().chars().take(60).collect::<String>()
-            )),
+            Err(e) => {
+                crate::depot_debug::log(&format!(
+                    "postbox: login failed ({})",
+                    e.to_string().chars().take(60).collect::<String>()
+                ));
+                self.failure = Some(e.to_string().chars().take(300).collect());
+            }
         }
         self.start_fints(ctx).await
     }
@@ -183,9 +240,30 @@ impl FintsWithPostbox {
         let started = Instant::now();
         let mut n = 0;
         while *next < entries.len() && n < BATCH_DOCS && started.elapsed() < BATCH_TIME {
-            match self.rest.download(&entries[*next]).await {
-                Some(d) => self.docs.push(d),
-                None => self.docs.extend(self.rest.stub(&entries[*next])),
+            // every download marks the document read at the bank: none after a cancel
+            if ctx.cancelled.is_set() {
+                crate::depot_debug::log("postbox: cancelled, no further download");
+                return Ok(progress(&self.rest.label(), *next, entries.len()));
+            }
+            // A stored document is skipped: its download would mark it read again. Its stub
+            // stays so the stored copy still gets its account in `fetch`.
+            let stub = self.rest.stub(&entries[*next]);
+            if stub
+                .as_ref()
+                .is_some_and(|d| self.rest.is_known(&d.source_url))
+            {
+                if let Some(mut d) = stub {
+                    self.skipped.insert(d.source_url.clone());
+                    if let Some(bytes) = self.rest.stored_bytes(&d.source_url) {
+                        d.bytes = bytes.to_vec();
+                    }
+                    self.docs.push(d);
+                }
+            } else {
+                match self.rest.download(ctx, &entries[*next]).await {
+                    Some(d) => self.docs.push(d),
+                    None => self.docs.extend(stub),
+                }
             }
             *next += 1;
             n += 1;
@@ -193,16 +271,50 @@ impl FintsWithPostbox {
         if *next < entries.len() {
             return Ok(progress(&self.rest.label(), *next, entries.len()));
         }
+        let loaded = self
+            .docs
+            .iter()
+            .filter(|d| !d.bytes.is_empty() || self.skipped.contains(&d.source_url))
+            .count();
         crate::depot_debug::log(&format!(
-            "postbox: {} of {} documents downloaded",
-            self.docs.iter().filter(|d| !d.bytes.is_empty()).count(),
+            "postbox: {loaded} of {} documents downloaded",
             entries.len()
         ));
+        if loaded < entries.len() {
+            // the window must not move past what is missing: storing the result counts the
+            // tries per document and gives up after `POSTBOX_TRIES`
+            self.fetched = false;
+            self.failed = self
+                .docs
+                .iter()
+                .filter(|d| {
+                    d.bytes.is_empty()
+                        && !d.source_url.is_empty()
+                        && !self.skipped.contains(&d.source_url)
+                })
+                .map(|d| d.source_url.clone())
+                .collect();
+            self.failure = Some(trf(
+                "{0} von {1} Dokumenten nicht geladen. Nach {2} Fehlversuchen lässt GiroCrab ein Dokument aus, dann bitte im Online-Banking laden.",
+                &[
+                    &(entries.len() - loaded),
+                    &entries.len(),
+                    &super::persist::POSTBOX_TRIES,
+                ],
+            ));
+        }
         self.start_fints(ctx).await
     }
 
     async fn start_fints(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
+        if ctx.cancelled.is_set() {
+            return Err(crate::error::CoreError::SessionClosed);
+        }
         self.rest.finish(ctx).await;
+        // the logout is a request of its own: a cancel may have come meanwhile
+        if ctx.cancelled.is_set() {
+            return Err(crate::error::CoreError::SessionClosed);
+        }
         self.stage = Stage::Fints;
         self.fints.begin(ctx).await
     }
@@ -229,6 +341,8 @@ fn progress(label: &str, done: usize, total: usize) -> Phase {
 impl BankConnector for FintsWithPostbox {
     async fn begin(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
         self.stage = Stage::Rest;
+        self.failure = None;
+        self.failed.clear();
         let rest = self.rest.begin(ctx).await;
         self.after_rest(ctx, rest).await
     }
@@ -270,6 +384,11 @@ impl BankConnector for FintsWithPostbox {
                 d.account_ref = a.external_ref.clone();
                 matched += 1;
             }
+            // stored bytes only served to find the account: a copy the user deleted
+            // during the sync must not come back
+            if self.skipped.contains(&d.source_url) {
+                d.bytes.clear();
+            }
         }
         crate::depot_debug::log(&format!(
             "postbox: {matched} of {} documents got an account",
@@ -277,6 +396,12 @@ impl BankConnector for FintsWithPostbox {
         ));
         out.documents.extend(docs);
         out.postbox_fetched = self.fetched;
+        out.postbox_partial = self.rest.listing_incomplete();
+        out.postbox_failed = std::mem::take(&mut self.failed);
+        if let Some(why) = self.failure.take() {
+            out.warnings
+                .push(trf("{0}: {1}", &[&self.rest.label(), &why]));
+        }
         Ok(out)
     }
 
@@ -391,6 +516,51 @@ pub(crate) fn assign_account<'a>(
     text: &str,
     accounts: &[&'a RemoteAccount],
 ) -> Option<&'a RemoteAccount> {
+    let named = named_accounts(text, accounts);
+    let hits: Vec<&'a RemoteAccount> = named.iter().map(|(a, _)| *a).collect();
+    let lower = title.to_lowercase();
+    if SECURITIES_WORDS.iter().any(|w| lower.contains(w)) {
+        let depots: Vec<&'a RemoteAccount> = hits
+            .iter()
+            .copied()
+            .filter(|a| a.kind == AccountKind::Brokerage)
+            .collect();
+        let all_depots: Vec<&'a RemoteAccount> = accounts
+            .iter()
+            .copied()
+            .filter(|a| a.kind == AccountKind::Brokerage)
+            .collect();
+        match (depots.as_slice(), all_depots.as_slice()) {
+            ([depot], _) | ([], [depot]) => return Some(depot),
+            // several depots named: a securities document is none of the cash accounts'
+            ([_, _, ..], _) => return None,
+            _ => {}
+        }
+    }
+    let others: Vec<&'a RemoteAccount> = hits
+        .into_iter()
+        .filter(|a| a.kind != AccountKind::Brokerage)
+        .collect();
+    let iban_hits: Vec<_> = others
+        .iter()
+        .filter(|a| {
+            named
+                .iter()
+                .any(|(n, by_iban)| *by_iban && std::ptr::eq(*n, **a))
+        })
+        .collect();
+    match (iban_hits.as_slice(), others.as_slice()) {
+        ([one], _) => Some(one),
+        (_, [one]) => Some(one),
+        _ => None,
+    }
+}
+
+/// The accounts `text` names by IBAN or account number; `true` = named by IBAN.
+pub(crate) fn named_accounts<'a>(
+    text: &str,
+    accounts: &[&'a RemoteAccount],
+) -> Vec<(&'a RemoteAccount, bool)> {
     let compact: String = text
         .chars()
         .filter(|c| !c.is_whitespace())
@@ -414,38 +584,14 @@ pub(crate) fn assign_account<'a>(
         let digits = digits.trim_start_matches('0');
         digits.len() >= 6 && numbers.contains(&digits)
     };
-    let hits: Vec<&'a RemoteAccount> = accounts
+    accounts
         .iter()
         .copied()
-        .filter(|a| by_iban(a) || by_number(a))
-        .collect();
-    let lower = title.to_lowercase();
-    if SECURITIES_WORDS.iter().any(|w| lower.contains(w)) {
-        let depots: Vec<&'a RemoteAccount> = hits
-            .iter()
-            .copied()
-            .filter(|a| a.kind == AccountKind::Brokerage)
-            .collect();
-        let all_depots: Vec<&'a RemoteAccount> = accounts
-            .iter()
-            .copied()
-            .filter(|a| a.kind == AccountKind::Brokerage)
-            .collect();
-        match (depots.as_slice(), all_depots.as_slice()) {
-            ([depot], _) | ([], [depot]) => return Some(depot),
-            _ => {}
-        }
-    }
-    let others: Vec<&'a RemoteAccount> = hits
-        .into_iter()
-        .filter(|a| a.kind != AccountKind::Brokerage)
-        .collect();
-    let iban_hits: Vec<_> = others.iter().filter(|a| by_iban(a)).collect();
-    match (iban_hits.as_slice(), others.as_slice()) {
-        ([one], _) => Some(one),
-        (_, [one]) => Some(one),
-        _ => None,
-    }
+        .filter_map(|a| {
+            let iban = by_iban(a);
+            (iban || by_number(a)).then_some((a, iban))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -634,6 +780,16 @@ mod tests {
         polls: u32,
         login_fails: bool,
         docs: Option<Vec<RemoteDocument>>,
+        /// Cancel during this download index (to test the final-download race).
+        cancel_at: Option<usize>,
+        /// Cancel during the logout.
+        cancel_on_finish: bool,
+        /// Keys already stored for this login: no repeated download.
+        known: HashSet<String>,
+        /// Stored PDF bytes of unassigned documents, for account assignment.
+        stored_bytes: HashMap<String, Vec<u8>>,
+        /// Listing returned entries but was incomplete (one sub-source failed).
+        incomplete: bool,
     }
 
     #[async_trait]
@@ -661,8 +817,15 @@ mod tests {
             let n = self.docs.as_ref()?.len();
             Some((0..n).map(|i| serde_json::json!({ "i": i })).collect())
         }
-        async fn download(&mut self, entry: &Value) -> Option<RemoteDocument> {
+        async fn download(
+            &mut self,
+            ctx: &ConnectContext,
+            entry: &Value,
+        ) -> Option<RemoteDocument> {
             let i = entry["i"].as_u64()? as usize;
+            if self.cancel_at == Some(i) {
+                ctx.cancelled.set();
+            }
             self.docs
                 .as_ref()?
                 .get(i)
@@ -675,8 +838,20 @@ mod tests {
             d.bytes.clear();
             Some(d)
         }
-        async fn finish(&mut self, _: &ConnectContext) {
+        fn is_known(&self, source_url: &str) -> bool {
+            self.known.contains(source_url)
+        }
+        fn stored_bytes(&self, source_url: &str) -> Option<&[u8]> {
+            self.stored_bytes.get(source_url).map(Vec::as_slice)
+        }
+        fn listing_incomplete(&self) -> bool {
+            self.incomplete
+        }
+        async fn finish(&mut self, ctx: &ConnectContext) {
             self.log.lock().unwrap().push("rest finish");
+            if self.cancel_on_finish {
+                ctx.cancelled.set();
+            }
         }
     }
 
@@ -691,6 +866,7 @@ mod tests {
             bytes: crate::documents::simple_pdf(&[text.to_string()]),
             source_url: format!("comdirect:postbox:{title}"),
             date: "2026-11-10".into(),
+            delivered: String::new(),
         }
     }
 
@@ -698,13 +874,27 @@ mod tests {
         login_fails: bool,
         docs: Option<Vec<RemoteDocument>>,
     ) -> (FintsWithPostbox, Arc<Mutex<Vec<&'static str>>>) {
+        wrapped_with(login_fails, docs, |_| {})
+    }
+
+    fn wrapped_with(
+        login_fails: bool,
+        docs: Option<Vec<RemoteDocument>>,
+        configure: impl FnOnce(&mut Rest),
+    ) -> (FintsWithPostbox, Arc<Mutex<Vec<&'static str>>>) {
         let log = Arc::new(Mutex::new(Vec::new()));
-        let rest = Rest {
+        let mut rest = Rest {
             log: log.clone(),
             polls: 0,
             login_fails,
             docs,
+            cancel_at: None,
+            cancel_on_finish: false,
+            known: HashSet::new(),
+            stored_bytes: HashMap::new(),
+            incomplete: false,
         };
+        configure(&mut rest);
         let w = FintsWithPostbox::with_source(
             Box::new(Fints {
                 log: log.clone(),
@@ -804,6 +994,13 @@ mod tests {
         let out = w.fetch(&c).await.unwrap();
         assert!(!out.postbox_fetched, "the PostBox stays due");
         assert!(out.documents.is_empty());
+        // the reason reaches the sync's warnings, not only the debug log
+        assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+        assert!(
+            out.warnings[0].contains("invalid client"),
+            "{}",
+            out.warnings[0]
+        );
         assert_eq!(out.accounts.len(), 4);
         assert_eq!(
             *log.lock().unwrap(),
@@ -860,6 +1057,142 @@ mod tests {
             out.documents[1].account_ref, "",
             "no hint and two Girokonten: no account"
         );
+        // the missing document keeps the PostBox due, and the sync says so
+        assert!(!out.postbox_fetched, "the window must not move past it");
+        assert_eq!(
+            out.postbox_failed,
+            ["comdirect:postbox:Fehler Steuermitteilung"]
+        );
+        assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+        assert!(out.warnings[0].contains("1 von 2"), "{}", out.warnings[0]);
+    }
+
+    #[tokio::test]
+    async fn no_download_after_a_cancel() {
+        let (mut w, log) = wrapped(false, Some(vec![doc("Finanzreport", "x")]));
+        let c = ctx(&[]);
+        w.begin(&c).await.unwrap();
+        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+        c.cancelled.set();
+        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+        assert!(w.docs.is_empty(), "nothing was downloaded");
+        assert!(!log.lock().unwrap().contains(&"fints begin"));
+    }
+
+    #[tokio::test]
+    async fn cancel_during_the_last_download_does_not_start_fints() {
+        let (mut w, log) = wrapped_with(false, Some(vec![doc("Kontoauszug", "x")]), |r| {
+            r.cancel_at = Some(0)
+        });
+        let c = ctx(&[]);
+        w.begin(&c).await.unwrap();
+        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+        assert!(matches!(
+            w.respond(&c, ChallengeResponse::Poll).await,
+            Err(crate::error::CoreError::SessionClosed)
+        ));
+        assert!(
+            !log.lock().unwrap().contains(&"fints begin"),
+            "no FinTS login after a cancel"
+        );
+        // finish performs the single REST logout; start_fints did not call it twice
+        w.finish(&c).await;
+        assert_eq!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|s| **s == "rest finish")
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn cancel_during_the_logout_does_not_start_fints() {
+        let (mut w, log) = wrapped_with(false, Some(Vec::new()), |r| r.cancel_on_finish = true);
+        let c = ctx(&[]);
+        w.begin(&c).await.unwrap();
+        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+        assert!(matches!(
+            w.respond(&c, ChallengeResponse::Poll).await,
+            Err(crate::error::CoreError::SessionClosed)
+        ));
+        w.finish(&c).await;
+        let log = log.lock().unwrap();
+        assert!(!log.contains(&"fints begin") && !log.contains(&"fints finish"));
+    }
+
+    #[tokio::test]
+    async fn stored_documents_are_not_downloaded_again_while_one_download_fails() {
+        let stored = doc("Kontoauszug", "IBAN DE75 2004 1155 0765 4321 00");
+        let new = doc("Finanzreport", "x");
+        let failed = doc("Fehler Steuermitteilung", "nicht geladen");
+        let (mut w, _) = wrapped_with(
+            false,
+            Some(vec![stored.clone(), new.clone(), failed.clone()]),
+            |r| {
+                r.known.insert(stored.source_url.clone());
+                r.stored_bytes
+                    .insert(stored.source_url.clone(), stored.bytes.clone());
+            },
+        );
+        let c = ctx(&[]);
+        w.begin(&c).await.unwrap();
+        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+        let out = w.fetch(&c).await.unwrap();
+        // the stored copy is skipped (no bank download) but gets its account from its bytes
+        assert_eq!(out.documents[0].source_url, stored.source_url);
+        assert!(
+            out.documents[0].bytes.is_empty(),
+            "a copy deleted meanwhile must not come back"
+        );
+        assert_eq!(out.documents[0].account_ref, JOINT_IBAN);
+        assert_eq!(out.documents[1].source_url, new.source_url);
+        assert!(!out.documents[1].bytes.is_empty());
+        assert!(
+            !out.postbox_fetched,
+            "the failed document keeps the PostBox due"
+        );
+        assert_eq!(out.postbox_failed, [failed.source_url]);
+        assert!(out.warnings[0].contains("1 von 3"), "{:?}", out.warnings);
+    }
+
+    #[tokio::test]
+    async fn stored_documents_of_an_earlier_batch_do_not_count_as_failed() {
+        let docs: Vec<_> = (0..BATCH_DOCS + 5)
+            .map(|i| doc(&format!("Finanzreport {i}"), "x"))
+            .collect();
+        let known: HashSet<String> = docs.iter().map(|d| d.source_url.clone()).collect();
+        let (mut w, _) = wrapped_with(false, Some(docs), |r| r.known = known);
+        let c = ctx(&[]);
+        w.begin(&c).await.unwrap();
+        for _ in 0..4 {
+            w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+        }
+        let out = w.fetch(&c).await.unwrap();
+        assert!(out.postbox_fetched, "{:?}", out.warnings);
+        assert!(out.postbox_failed.is_empty() && out.warnings.is_empty());
+    }
+
+    #[tokio::test]
+    async fn incomplete_listing_keeps_the_postbox_due_while_still_downloading() {
+        let (mut w, _) = wrapped_with(false, Some(vec![doc("Finanzreport", "x")]), |r| {
+            r.incomplete = true
+        });
+        let c = ctx(&[]);
+        w.begin(&c).await.unwrap();
+        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+        w.respond(&c, ChallengeResponse::Poll).await.unwrap();
+        let out = w.fetch(&c).await.unwrap();
+        assert_eq!(out.documents.len(), 1, "successful entries are kept");
+        assert!(!out.postbox_fetched, "the omitted part must be retried");
+        assert!(out.postbox_partial);
+        assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
     }
 
     #[tokio::test]

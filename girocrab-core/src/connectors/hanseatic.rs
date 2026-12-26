@@ -968,6 +968,7 @@ impl HanseaticConnector {
                 bytes,
                 source_url: format!("hanseatic:postbox:{}", m.id),
                 date: m.date.clone(),
+                delivered: String::new(),
             });
         }
         Ok(out)

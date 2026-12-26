@@ -9,9 +9,13 @@ import androidx.compose.foundation.background
 
 import android.app.LocaleManager
 import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.res.Configuration
+import android.content.res.Resources
 import android.os.Build
 import android.os.SystemClock
 import android.os.Bundle
+import java.util.Locale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import android.os.LocaleList
@@ -20,6 +24,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.filled.Delete
@@ -37,19 +43,25 @@ import de.girocrab.app.ui.screens.AddBankDialog
 import de.girocrab.app.ui.screens.connector
 import de.girocrab.app.ui.screens.AnalyticsScreen
 import de.girocrab.app.ui.screens.BookingDetailSheet
+import de.girocrab.app.ui.screens.FileImportSheet
+import de.girocrab.app.ui.screens.MAX_FILE_IMPORT_BYTES
 import de.girocrab.app.ui.screens.ManualBookingRequest
 import de.girocrab.app.ui.screens.ManualBookingSheet
+import de.girocrab.app.ui.screens.OfflineAccountSheet
 import de.girocrab.app.ui.screens.ImportPasswordDialog
 import de.girocrab.app.ui.screens.RestoreKeyDialog
 import de.girocrab.app.ui.screens.BookingStreamScreen
 import de.girocrab.app.ui.screens.CategoryManagerDialog
+import de.girocrab.app.ui.screens.DocumentsScreen
 import de.girocrab.app.ui.screens.PaymentsScreen
 import de.girocrab.app.ui.screens.RuleEditorDialog
 import de.girocrab.app.ui.screens.SettingsScreen
 import de.girocrab.app.ui.screens.SyncLogSheet
 import de.girocrab.app.ui.screens.TagManagerDialog
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.activity.viewModels
@@ -72,6 +84,8 @@ import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -89,6 +103,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -103,11 +118,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.girocrab.app.model.Account
+import de.girocrab.app.model.AnnouncementCenter
 import de.girocrab.app.model.AppViewModel
+import de.girocrab.app.model.LanguageChoice
+import de.girocrab.app.model.OfflineAccountDraftScope
+import de.girocrab.app.model.OfflineAccountVaultIdentity
+import de.girocrab.app.ui.screens.OfflineAccountKindOption
 import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.Scope
+import de.girocrab.app.model.manualBookingSessionKey
+import de.girocrab.app.model.nextManualBookingSession
+import de.girocrab.app.model.safeDocumentFileName
 import de.girocrab.app.security.AndroidCipherPrompt
+import de.girocrab.app.security.DebitFile
 import de.girocrab.app.security.ImportResult
+import de.girocrab.app.security.ManagedVault
 import de.girocrab.app.security.NativeVaultOpener
 import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.UnlockResult
@@ -115,6 +140,8 @@ import de.girocrab.app.security.VaultKeyStore
 import de.girocrab.app.security.VaultImporter
 import de.girocrab.app.security.VaultUnlocker
 import de.girocrab.app.ui.screens.BiometricLockScreen
+import de.girocrab.app.ui.screens.AnnouncementsBanner
+import de.girocrab.app.ui.screens.MergeVaultDialogs
 import de.girocrab.app.ui.screens.DemoBanner
 import de.girocrab.app.ui.screens.EmptyVaultCard
 import de.girocrab.app.ui.theme.GiroCrabTheme
@@ -133,7 +160,38 @@ enum class MainTab(val label: String, val icon: ImageVector) {
 
 /** FragmentActivity (not ComponentActivity) because BiometricPrompt requires it. */
 class MainActivity : FragmentActivity() {
-    private val vm: AppViewModel by viewModels()
+    private val vm: AppViewModel by viewModels {
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                AppViewModel(
+                    hasLocalVault = VaultUnlocker.hasLocalVault(applicationContext.filesDir),
+                    initialLanguage = storedLanguage(applicationContext),
+                    announcementCenter = AnnouncementCenter(applicationContext),
+                    vaultInstanceId = { OfflineAccountVaultIdentity.current(applicationContext) },
+                ) as T
+        }
+    }
+
+    /**
+     * Die Sprachwahl liegt in den App-Einstellungen (wie iOS `AppleLanguages` im eigenen
+     * Defaults-Bereich) und wird beim Aufbau der Activity auf die Ressourcen angewandt.
+     */
+    override fun attachBaseContext(newBase: Context) {
+        val choice = storedLanguage(newBase)
+        if (choice == LanguageChoice.SYSTEM) {
+            // API 33+: switching back to System recreates the activity without resetting the
+            // process-wide default set by an earlier explicit choice; clear it here.
+            Locale.setDefault(newBase.resources.configuration.locales[0])
+            super.attachBaseContext(newBase)
+            return
+        }
+        val locale = Locale.forLanguageTag(choice)
+        Locale.setDefault(locale)
+        val config = Configuration(newBase.resources.configuration)
+        config.setLocale(locale)
+        super.attachBaseContext(newBase.createConfigurationContext(config))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -155,9 +213,34 @@ class MainActivity : FragmentActivity() {
                             launchBackupPicker { restoreLauncher.launch(arrayOf("*/*")) }
                         }
                     },
+                    onImportFile = {
+                        launchFileImportPicker {
+                            fileImportLauncher.launch(
+                                arrayOf(
+                                    "text/*",
+                                    "application/xml",
+                                    "text/csv",
+                                    "text/comma-separated-values",
+                                    "*/*",
+                                ),
+                            )
+                        }
+                    },
+                    onMergeVault = {
+                        if (vm.prepareMerge()) launchMergePicker { mergeLauncher.launch(arrayOf("*/*")) }
+                    },
+                    onExportVault = { vault ->
+                        vm.prepareVaultExport(vault)?.let { name ->
+                            launchVaultExportPicker { vaultExportLauncher.launch(name) }
+                        }
+                    },
+                    onExportCollectionFile = ::exportCollectionFile,
                     backupBusy = backup.busy,
                 )
-                GiroCrabIntro(skip = intent?.getBooleanExtra("skip_intro", false) == true)
+                GiroCrabIntro(
+                    skip = intent?.getBooleanExtra("skip_intro", false) == true,
+                    window = window,
+                )
                 backup.restoreFileName?.let { name ->
                     ImportPasswordDialog(
                         fileName = name,
@@ -188,6 +271,32 @@ class MainActivity : FragmentActivity() {
         vm.stageBackupRestore(uri, applicationContext)
     }
 
+    private val vaultExportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        vm.finishVaultExport(uri, applicationContext)
+    }
+
+    private val fileImportLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        vm.stageFileImport(uri, applicationContext)
+    }
+
+    private val mergeLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        vm.stageMergeDocument(uri, applicationContext)
+    }
+
+    private val collectionExportLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/xml")) { uri ->
+        // The file lives in the ViewModel: a recreated activity still resolves what was exported.
+        vm.finishCollectionExport(uri, applicationContext, vm.takePendingCollectionExport())
+    }
+
+    private fun exportCollectionFile(file: DebitFile) {
+        if (!vm.prepareCollectionExport(file)) return
+        try {
+            collectionExportLauncher.launch(file.fileName)
+        } catch (_: ActivityNotFoundException) {
+            vm.collectionExportPickerUnavailable()
+        }
+    }
+
     private fun launchBackupPicker(launch: () -> Unit) {
         try {
             launch()
@@ -196,9 +305,47 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun launchVaultExportPicker(launch: () -> Unit) {
+        try {
+            launch()
+        } catch (_: ActivityNotFoundException) {
+            vm.vaultExportPickerUnavailable()
+        }
+    }
+
+    private fun launchFileImportPicker(launch: () -> Unit) {
+        try {
+            launch()
+        } catch (_: ActivityNotFoundException) {
+            vm.fileImportPickerUnavailable()
+        }
+    }
+
+    private fun launchMergePicker(launch: () -> Unit) {
+        try {
+            launch()
+        } catch (_: ActivityNotFoundException) {
+            vm.mergePickerUnavailable()
+        }
+    }
+
     private fun applyLanguage(code: String) {
+        val choice = LanguageChoice.normalize(code)
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(LANGUAGE_KEY, choice).apply()
         if (Build.VERSION.SDK_INT >= 33) {
-            getSystemService(LocaleManager::class.java)?.applicationLocales = LocaleList.forLanguageTags(code)
+            val locales = if (choice == LanguageChoice.SYSTEM) LocaleList.getEmptyLocaleList()
+            else LocaleList.forLanguageTags(choice)
+            getSystemService(LocaleManager::class.java)?.applicationLocales = locales
+        } else {
+            // attachBaseContext applies the stored choice on the next instance.
+            if (choice != LanguageChoice.SYSTEM) {
+                Locale.setDefault(Locale.forLanguageTag(choice))
+            } else {
+                // resources.configuration still carries the previous attachBaseContext override;
+                // the system resources reflect the device locale that "System" means here.
+                Locale.setDefault(Resources.getSystem().configuration.locales[0])
+            }
+            recreate()
         }
     }
 
@@ -210,6 +357,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onStart() {
         super.onStart()
+        // Beim Start und bei jeder Rückkehr: die Systemsprache kann sich geändert haben oder
+        // ein Gültigkeitszeitraum abgelaufen sein; materialisierte Texte neu auflösen.
+        vm.refreshAnnouncements()
         // Rückkehr aus dem Hintergrund: nach der Frist sperrt das ViewModel die Oberfläche,
         // innerhalb der Frist bleibt sie offen (kurzer Wechsel in die Bank-App und zurück).
         vm.appCameToForeground(SystemClock.elapsedRealtime())
@@ -222,6 +372,25 @@ class MainActivity : FragmentActivity() {
         // Gesperrt wird erst, wenn die Rückkehr nach der Frist kommt (appCameToForeground).
         if (!isChangingConfigurations) vm.appWentToBackground(SystemClock.elapsedRealtime())
     }
+
+    private companion object {
+        const val PREFS = "girocrab_preferences"
+        const val LANGUAGE_KEY = "language"
+
+        fun storedLanguage(context: Context): String {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (prefs.contains(LANGUAGE_KEY)) {
+                return LanguageChoice.normalize(prefs.getString(LANGUAGE_KEY, LanguageChoice.SYSTEM))
+            }
+            // Before the SharedPreferences key existed, API 33+ stored the choice only in the
+            // framework LocaleManager; migrate it so a previous explicit language is not lost.
+            val frameworkLanguage = if (Build.VERSION.SDK_INT >= 33) {
+                val locales = context.getSystemService(LocaleManager::class.java)?.applicationLocales
+                if (locales != null && !locales.isEmpty) locales[0]?.language else null
+            } else null
+            return LanguageChoice.normalize(frameworkLanguage)
+        }
+    }
 }
 
 @Composable
@@ -231,16 +400,80 @@ fun GiroCrabRoot(
     onLanguage: (String) -> Unit = {},
     onExportBackup: (String) -> Unit = {},
     onRestoreBackup: () -> Unit = {},
+    onImportFile: () -> Unit = {},
+    onMergeVault: () -> Unit = {},
+    onExportVault: (ManagedVault) -> Unit = {},
+    onExportCollectionFile: (DebitFile) -> Unit = {},
     backupBusy: Boolean = false,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val visible by vm.visibleBookings.collectAsStateWithLifecycle()
+    // Nach einem Prozessneustart ist dem ViewModel der Cache-Ordner unbekannt, bis die erste
+    // Vorschau öffnet; so räumt er Reste früherer Prozesse beim Start und Sperren ab.
+    val appContext = LocalContext.current.applicationContext
+    LaunchedEffect(Unit) { vm.attachCacheDir(appContext.cacheDir) }
+    val fileImport by vm.fileImport.collectAsStateWithLifecycle()
+    val merge by vm.merge.collectAsStateWithLifecycle()
+    val vaultManagement by vm.vaults.collectAsStateWithLifecycle()
+    val offlineAccountCreation by vm.offlineAccountCreation.collectAsStateWithLifecycle()
     var detail by remember { mutableStateOf<Booking?>(null) }
+    // Die gewählte Buchung kann sich durch einen Kern-Write (Domain, Kategorie …) ändern: lies
+    // den aktuellen Stand aus dem Snapshot, statt am alten Objekt zu kleben.
+    val openBooking = detail?.let { selected ->
+        state.data.bookings.firstOrNull { it.id == selected.id } ?: selected
+    }
+    // 4.8a/b: Händler-Historie und Logo der offenen Buchung kommen aus dem Kern; beim Schließen
+    // beide leeren. `analyticsEpoch` und `merchantSettingsRevision` steigen nach Schreibzugriffen,
+    // damit eine geänderte Domain sofort neu gelesen und geladen wird.
+    LaunchedEffect(
+        openBooking?.id,
+        openBooking?.merchantKey,
+        openBooking?.merchantDomain,
+        state.vaultState,
+        state.analyticsEpoch,
+        state.merchantSettingsRevision,
+    ) {
+        val booking = openBooking
+        if (booking == null) {
+            vm.clearMerchantHistory()
+            vm.clearMerchantLogo()
+        } else {
+            vm.loadMerchantHistory(booking)
+            vm.loadMerchantLogo(booking.merchantDomain)
+        }
+    }
+    // 4.5: die Serienliste steht nicht im Snapshot. Sie muss auch beim Öffnen der Buchungsdetails
+    // da sein, damit die Karte den Ist-Turnus zeigt und nicht „nicht erkannt".
+    LaunchedEffect(detail?.id, state.vaultState, state.recurringEpoch) {
+        if (detail != null && state.vaultState == VaultState.Own) vm.loadRecurring()
+    }
     var showSyncLog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
     var showGroups by remember { mutableStateOf(false) }
     // 4.5b: der offene Editor für eine manuelle Buchung (neu oder bearbeiten); null = zu.
     var manualBooking by remember { mutableStateOf<ManualBookingRequest?>(null) }
+    var showNewOfflineAccount by rememberSaveable { mutableStateOf(false) }
+    // The sheet's draft is kept in the holder while the lock hides it. Closing it on purpose
+    // (cancel or create) must drop that draft; only the temporary lock keeps it.
+    var discardOfflineAccountDraft by remember { mutableStateOf(false) }
+    // Saveable vault identity of the draft in the holder. Unlike the unsaved vaultSession, it is
+    // the same for the same vault after process death and different for a replacement vault:
+    // rotation and same-vault restore keep the visible draft, a different vault cannot read it.
+    var offlineDraftVaultKey by rememberSaveable { mutableStateOf<String?>(null) }
+    // Saved with the draft: the fingerprint of an accepted submission whose result may have been
+    // committed by a previous process that died before the completion observer could run, plus
+    // the offline account ids present when the submission started so an older identical account
+    // cannot be mistaken for this creation.
+    var pendingOfflineSubmission by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingOfflineBaselineIds by rememberSaveable(
+        stateSaver = listSaver(save = { it.toList() }, restore = { it.toSet() }),
+    ) { mutableStateOf(emptySet<Long>()) }
+    // Live-submission ownership lives in the ViewModel so Activity recreation cannot lose it,
+    // while process death resets it and lets the restored marker be reconciled against the vault.
+    val offlineAccountSubmitting by vm.offlineAccountSubmitting.collectAsStateWithLifecycle()
+    // True when a restored submission cannot be confirmed in the loaded vault snapshot: block
+    // editing and "Anlegen" until the user dismisses the sheet.
+    var offlineSubmissionUncertain by remember { mutableStateOf(false) }
     // Saveable: a process kill in the background must not lose which dialog was open — the
     // user returns from a password safe into the same flow (#2886 report). The dialog CONTENT
     // state (steps, query) is kept by the holder below, not by the process.
@@ -249,6 +482,22 @@ fun GiroCrabRoot(
     val scaffoldStateHolder = rememberSaveableStateHolder()
     val accountEditStateHolder = rememberSaveableStateHolder()
     val manualBookingStateHolder = rememberSaveableStateHolder()
+    val offlineAccountStateHolder = rememberSaveableStateHolder()
+    val fileImportStateHolder = rememberSaveableStateHolder()
+    // Session-Zähler und -Schlüssel überleben die Activity-Neuerstellung: sonst könnte nach
+    // Recreation dieselbe Nummer vergeben und der alte Entwurf aus dem SaveableStateHolder
+    // wiederhergestellt werden (#3670 review).
+    var manualBookingSession by rememberSaveable { mutableStateOf(0) }
+    var manualBookingKey by rememberSaveable { mutableStateOf(manualBookingSessionKey(0)) }
+    val openManualBooking: (ManualBookingRequest) -> Unit = { request ->
+        manualBookingSession = nextManualBookingSession(manualBookingSession)
+        manualBookingKey = manualBookingSessionKey(manualBookingSession)
+        manualBooking = request
+    }
+    val closeManualBooking: () -> Unit = {
+        manualBookingStateHolder.removeState(manualBookingKey)
+        manualBooking = null
+    }
     var tab by rememberSaveable { mutableStateOf(MainTab.Bookings) }
     var tabHistory by rememberSaveable(
         stateSaver = listSaver(
@@ -262,17 +511,32 @@ fun GiroCrabRoot(
             tab = next
         }
     }
+    val popTab: () -> Boolean = {
+        val popped = TabBackStack.pop(tabHistory, tab)
+        if (popped != null) {
+            tab = popped.first
+            tabHistory = popped.second
+            true
+        } else {
+            false
+        }
+    }
     // Aktiver Tab im „Mehr"-Screen; hier gehalten, damit ein Wechsel des Haupt-Tabs ihn bewahrt.
     var settingsTab by rememberSaveable { mutableStateOf(0) }
+    // 4.1a: „Belege & Postbox“ als Unterseite von „Mehr“.
+    var showDocuments by rememberSaveable { mutableStateOf(false) }
     var lockPreview by rememberSaveable { mutableStateOf(false) }
 
     val locked =
         (state.vaultState == VaultState.Locked && !state.loading) || state.backgroundLocked || lockPreview
     BackHandler(enabled = lockPreview) { lockPreview = false }
     BackHandler(enabled = !locked && TabBackStack.pop(tabHistory, tab) != null) {
-        val popped = TabBackStack.pop(tabHistory, tab) ?: return@BackHandler
-        tab = popped.first
-        tabHistory = popped.second
+        popTab()
+    }
+    // „Belege & Postbox“ ist eine Unterseite von „Mehr“: System-Back führt zurück zu den
+    // Einstellungen, statt die Activity zu schließen (gleiche Wirkung wie der „Zurück“-Knopf).
+    BackHandler(enabled = !locked && !lockPreview && tab == MainTab.More && showDocuments) {
+        showDocuments = false
     }
     // The content stays composed under the lock overlay now, so FLAG_SECURE has to cover the
     // locked window as well — otherwise the recents thumbnail shows real bookings.
@@ -280,6 +544,87 @@ fun GiroCrabRoot(
     // Die wiederkehrenden Zahlungen kommen aus dem Kern; erst beim Öffnen des Zahlungs-Tabs lesen.
     LaunchedEffect(tab, state.vaultState, state.recurringEpoch) {
         if (tab == MainTab.Payments && state.vaultState == VaultState.Own) vm.loadRecurring()
+    }
+    // 4.1a: Das Ungelesen-Abzeichen am Einstieg „Mehr“ kommt aus dem Kern, nur im eigenen Tresor.
+    // `analyticsEpoch` steigt auch nach einem Bank-Schreibzugriff, der neue ungelesene PDFs
+    // ablegen kann, ohne den Tresorzustand zu ändern (#3670 review).
+    LaunchedEffect(state.vaultState, state.analyticsEpoch) {
+        if (state.vaultState == VaultState.Own) vm.loadDocumentBadge()
+    }
+    // A vault adoption must not inherit another vault's sheet visibility or draft. On process death
+    // the ViewModel starts at session 0 with no vault key, so the restored holder stays untouched
+    // until unlock: the same vault keeps its draft, a replacement vault drops the old key.
+    LaunchedEffect(state.vaultSession, state.currentVaultKey) {
+        val dropped = OfflineAccountDraftScope.keysToDropOnAdoption(
+            state.vaultSession, state.currentVaultKey, offlineDraftVaultKey,
+        )
+        if (dropped.isNotEmpty()) {
+            dropped.forEach(offlineAccountStateHolder::removeState)
+            showNewOfflineAccount = false
+            discardOfflineAccountDraft = false
+            pendingOfflineSubmission = null
+            pendingOfflineBaselineIds = emptySet()
+            offlineSubmissionUncertain = false
+            vm.cancelOfflineAccountCreation()
+        }
+        if (state.vaultSession > 0) offlineDraftVaultKey = state.currentVaultKey
+    }
+    // Creation completion lives in the ViewModel: after Activity recreation the current
+    // composition observes it and closes its restored sheet / drops its saved draft.
+    LaunchedEffect(offlineAccountCreation?.token) {
+        val creation = offlineAccountCreation ?: return@LaunchedEffect
+        if (creation.success && showNewOfflineAccount) {
+            showNewOfflineAccount = false
+            discardOfflineAccountDraft = true
+        }
+        pendingOfflineSubmission = null
+        pendingOfflineBaselineIds = emptySet()
+        offlineSubmissionUncertain = false
+        vm.consumeOfflineAccountCreation(creation.token)
+    }
+    // A process death between the core commit and the completion callback leaves a pending
+    // marker with the restored sheet. Reconcile it against the loaded vault only when no live
+    // ViewModel operation owns the marker: if an account created by this submission is already
+    // there, close the sheet and drop the draft; otherwise block a second "Anlegen".
+    LaunchedEffect(
+        pendingOfflineSubmission, pendingOfflineBaselineIds, offlineAccountSubmitting,
+        showNewOfflineAccount,
+        state.loading, state.vaultState, state.currentVaultKey, state.data.accounts,
+    ) {
+        val marker = pendingOfflineSubmission
+        if (marker == null || offlineAccountSubmitting || !showNewOfflineAccount ||
+            state.loading || state.vaultState != VaultState.Own || state.currentVaultKey == null
+        ) return@LaunchedEffect
+        val baseline = pendingOfflineBaselineIds
+        val candidates = state.data.accounts.filter { it.connectionId == null }.mapNotNull { acc ->
+            acc.id.toLongOrNull()?.let { id ->
+                OfflineAccountDraftScope.PendingAccount(
+                    id = id,
+                    name = acc.name,
+                    coreKind = OfflineAccountKindOption.entries
+                        .firstOrNull { it.appKind == acc.kind }?.coreKind.orEmpty(),
+                    currency = acc.currency,
+                    balanceCents = acc.balanceCents,
+                )
+            }
+        }
+        if (OfflineAccountDraftScope.committedSubmissionExists(candidates, marker, baseline)) {
+            pendingOfflineSubmission = null
+            pendingOfflineBaselineIds = emptySet()
+            offlineSubmissionUncertain = false
+            showNewOfflineAccount = false
+            discardOfflineAccountDraft = true
+        } else {
+            offlineSubmissionUncertain = true
+        }
+    }
+    // Runs after the provider has left the composition and saved its state, so the removal
+    // cannot be overwritten by that disposal.
+    SideEffect {
+        if (discardOfflineAccountDraft) {
+            offlineAccountStateHolder.removeState(OfflineAccountDraftScope.key(state.currentVaultKey))
+            discardOfflineAccountDraft = false
+        }
     }
 
     // The unlocker owns the Keystore cipher: without an authenticated prompt nothing is unwrapped.
@@ -299,7 +644,11 @@ fun GiroCrabRoot(
     var demoEscape by remember { mutableStateOf(false) }
     // Tresor anlegen (#1428): angeboten, sobald der Entsperren-Versuch „nichts eingerichtet“
     // meldete. Vorher nicht — auf einem Gerät mit Tresor ist der Punkt nur Verwirrung.
-    var offerSetup by remember { mutableStateOf(false) }
+    var offerSetup by rememberSaveable { mutableStateOf(false) }
+    // „Konto anlegen“ im Demo auf einem frischen Gerät: kein Entsperren ohne Tresor, sondern
+    // direkt der Anlege-Weg mit Hinweis und Rückweg in die Demo (iOS: allowCreate beim ersten Unlock).
+    // Beide Flags überleben Activity-Rekreation wie der pending Key im ViewModel (#1472).
+    var setupMode by rememberSaveable { mutableStateOf(false) }
     var keyRestoreAvailable by remember { mutableStateOf(false) }
     var showRestoreKey by remember { mutableStateOf(false) }
     // Der pending key liegt im ViewModel (#1472): Activity-Rekreation darf den Dialog nicht
@@ -313,6 +662,9 @@ fun GiroCrabRoot(
                 opener = NativeVaultOpener(),
                 prompt = AndroidCipherPrompt(activity),
                 filesDir = activity.filesDir,
+                // Executed before storeWrapped: no window in which a committed replacement vault
+                // still shares the previous vault's draft identity after a process death.
+                onBeforeCommit = { OfflineAccountVaultIdentity.rotateOnReplacement(context.applicationContext) },
             )
         }
     }
@@ -359,6 +711,61 @@ fun GiroCrabRoot(
         }
     }
 
+    // 4.1b: SAF-Import für Dokumente. Die gewählte Datei wird wie beim Backup in `cacheDir`
+    // zwischengespeichert; das ViewModel liest die Bytes im IO-Thread und legt sie im Kern ab.
+    val documentImportGeneration = remember { java.util.concurrent.atomic.AtomicInteger(0) }
+    val pickDocument = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val mine = documentImportGeneration.incrementAndGet()
+        scope.launch {
+            val target = runCatching { File.createTempFile("beleg-", ".import", context.cacheDir) }
+                .getOrElse {
+                    vm.setNotice("Im Zwischenspeicher ließ sich keine Datei anlegen.")
+                    return@launch
+                }
+            var handedOff = false
+            try {
+                val name = withContext(Dispatchers.IO) { documentName(context, uri) }
+                val copied = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            target.outputStream().use { output ->
+                                val buffer = ByteArray(16 * 1024)
+                                var total = 0L
+                                while (true) {
+                                    // `runCatching` fängt CancellationException ab: ohne expliziten
+                                    // Abbruch läse eine Rotation die Datei bis zum Limit weiter,
+                                    // und das `finally` könnte die Zwischendatei nicht löschen.
+                                    if (!isActive) throw CancellationException()
+                                    val count = input.read(buffer)
+                                    if (!isActive) throw CancellationException()
+                                    if (count < 0) break
+                                    total += count
+                                    if (total > MAX_FILE_IMPORT_BYTES) {
+                                        throw IllegalArgumentException("Die Datei ist zu groß (maximal 25 MB).")
+                                    }
+                                    output.write(buffer, 0, count)
+                                }
+                            }
+                        } ?: error("no stream")
+                    }.onFailure { if (it is CancellationException) throw it }
+                }
+                // Another selection was made while this one copied: its result wins, this one goes.
+                if (mine != documentImportGeneration.get()) return@launch
+                if (copied.isSuccess) {
+                    handedOff = true
+                    vm.importDocument(name, target.path)
+                } else if (copied.exceptionOrNull() is IllegalArgumentException) {
+                    vm.setNotice("Die Datei ist zu groß (maximal 25 MB).")
+                } else {
+                    vm.setNotice("Die gewählte Datei ließ sich nicht lesen.")
+                }
+            } finally {
+                if (!handedOff) target.delete()
+            }
+        }
+    }
+
     if (state.loading && state.vaultState == VaultState.Locked) {
         Box(Modifier.fillMaxSize())
         return
@@ -375,18 +782,28 @@ fun GiroCrabRoot(
     val snackbarHostState = remember { SnackbarHostState() }
     // #1430 rule: a rejected write has to be VISIBLE. While locked the snackbar would run
     // 4 s unseen and clear the error, so only show and clear it when unlocked; the message
-    // then appears right after the unlock.
-    LaunchedEffect(state.error, locked) {
-        if (locked) return@LaunchedEffect
+    // then appears right after the unlock. While the account editor is open, its own error
+    // text stays visible inside the sheet instead of disappearing behind the modal (#3670 review).
+    // Likewise the offline account sheet shows creation errors in-sheet instead of a snackbar.
+    LaunchedEffect(state.error, locked, editingAccount, showNewOfflineAccount) {
+        if (locked || editingAccount != null || showNewOfflineAccount) return@LaunchedEffect
         val message = state.error ?: return@LaunchedEffect
         // Fehler bleiben stehen, bis man sie schließt: ein Abruf, der beim PIN-Eintrag scheitert,
         // verschwand sonst nach Sekunden — der Nutzer sah „keine Fehlermeldung" (#2848).
         snackbarHostState.showSnackbar(message, withDismissAction = true, duration = SnackbarDuration.Indefinite)
         vm.clearError()
     }
-    LaunchedEffect(state.notice, locked) {
+    LaunchedEffect(state.notice, state.noticeDomain, state.privacyMode, locked) {
         if (locked) return@LaunchedEffect
-        val message = state.notice ?: return@LaunchedEffect
+        val notice = state.notice ?: return@LaunchedEffect
+        // Der Datenschutzmodus kann sich noch ändern, während der Hinweis queued oder sichtbar
+        // ist: deshalb erst beim Anzeigen verdecken, nicht nur beim Speichern (CodeRabbit #3741).
+        val domain = state.noticeDomain
+        val message = if (state.privacyMode && !domain.isNullOrEmpty()) {
+            notice.replace(domain, "••••••")
+        } else {
+            notice
+        }
         snackbarHostState.showSnackbar(message, withDismissAction = true)
         vm.clearNotice()
     }
@@ -406,6 +823,24 @@ fun GiroCrabRoot(
 
     // Bei aktiver Mehrfachauswahl führt Zurück zum Verlassen der Auswahl statt aus der App.
     BackHandler(enabled = state.selectedBookingIds.isNotEmpty()) { vm.clearSelection() }
+    // Jeder erfolgreiche Tresor-Zugang (Setup, Import, Key-Restore, Entsperren) räumt den
+    // Einrichtungszustand — sonst zeigt ein späterer Lock-Screen fälschlich „Eigenes Konto anlegen“.
+    LaunchedEffect(locked) {
+        if (!locked) {
+            setupMode = false
+            offerSetup = false
+        }
+    }
+    // „Konto anlegen“-Setup nur auf einem tatsächlich frischen Gerät (auch nach Prozess-Tod mit
+    // rememberSaveable); einmal pro Eintritt in den Lock-Screen prüfen, nicht je Recomposition.
+    val freshDevice = remember(locked, setupMode, offerSetup, context) { isFreshVaultDevice(context) }
+    // Aus dem „Konto anlegen“-Einstieg führt auch die System-Zurück-Taste in die Demo zurück.
+    BackHandler(enabled = locked && setupMode && freshDevice && !lockPreview && !state.backgroundLocked) {
+        setupMode = false
+        offerSetup = false
+        unlockMessage = null
+        vm.showDemo()
+    }
 
     // While locked the lock overlay must not end up below a window-based dialog: the whole
     // scaffold leaves the composition and the saved state restores it on unlock.
@@ -421,8 +856,16 @@ fun GiroCrabRoot(
                 MainTab.entries.filter { it != MainTab.Portfolio }.forEach { t ->
                     NavigationBarItem(
                         selected = tab == t || (t == MainTab.Accounts && tab == MainTab.Portfolio),
-                        onClick = { navigateTo(t) },
-                        icon = { Icon(t.icon, contentDescription = t.label) },
+                        onClick = { navigateTo(t); if (t != MainTab.More) showDocuments = false },
+                        icon = {
+                            if (t == MainTab.More && state.unseenDocuments > 0) {
+                                BadgedBox(
+                                    badge = { Badge { Text(state.unseenDocuments.toString()) } },
+                                ) { Icon(t.icon, contentDescription = t.label) }
+                            } else {
+                                Icon(t.icon, contentDescription = t.label)
+                            }
+                        },
                         label = { Text(t.label, fontSize = 11.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                     )
                 }
@@ -438,7 +881,16 @@ fun GiroCrabRoot(
             if (state.demoActive) {
                 DemoBanner(
                     vaultMayHoldRealData = state.vaultMayHoldRealData,
-                    onCreateOwnAccount = { vm.showOwnVault() },
+                    onCreateOwnAccount = {
+                        // On a fresh device there is nothing to unlock: go straight to the setup
+                        // screen with an explanation and a way back to the demo, instead of a
+                        // generic lock screen whose "Entsperren" button has no function.
+                        setupMode = isFreshVaultDevice(context)
+                        offerSetup = setupMode
+                        unlockMessage = null
+                        demoEscape = false
+                        vm.showOwnVault()
+                    },
                     onBackToOwnVault = vm::showOwnVault,
                     onTestLockScreen = { lockPreview = true },
                 )
@@ -457,7 +909,13 @@ fun GiroCrabRoot(
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
                     else -> when (tab) {
-                        MainTab.Bookings -> BookingStreamScreen(
+                        MainTab.Bookings -> Column(Modifier.fillMaxSize()) {
+                          AnnouncementsBanner(
+                            announcements = state.announcements,
+                            dismissedIds = state.dismissedAnnouncementIds,
+                            onDismiss = vm::dismissAnnouncement,
+                          )
+                          BookingStreamScreen(
                             state = state,
                             bookings = visible,
                             onSearch = vm::setSearch,
@@ -474,7 +932,24 @@ fun GiroCrabRoot(
                             onToggleSelection = vm::toggleBookingSelection,
                             onClearSelection = vm::clearSelection,
                             onApplySuggestion = vm::setCategory,
-                        )
+                            onSetCategory = vm::setCategoryForBookings,
+                            onClearScope = vm::selectAll,
+                            onBackToAccounts = {
+                                var hist = tabHistory
+                                var cur = tab
+                                var dest: MainTab? = null
+                                while (dest == null) {
+                                    val popped = TabBackStack.pop(hist, cur) ?: break
+                                    hist = popped.second
+                                    cur = popped.first
+                                    if (cur == MainTab.Accounts) dest = cur
+                                }
+                                tab = dest ?: MainTab.Accounts
+                                tabHistory = hist
+                            },
+                            modifier = Modifier.weight(1f),
+                          )
+                        }
                         MainTab.Accounts -> Column(Modifier.fillMaxSize()) {
                           // Das Abruf-Ergebnis steht als eigene, benannte Karte oben — nicht
                           // beziehungslos unter der Kontenliste. Im Privatsphäre-Modus bleibt es
@@ -512,7 +987,11 @@ fun GiroCrabRoot(
                             onSelectAccount = { vm.selectAccount(it); navigateTo(MainTab.Bookings) },
                             onSync = { vm.startAccountSync(it.id) },
                             onEditAccount = { editingAccount = it },
-                            onNewManualBooking = { accountId -> manualBooking = ManualBookingRequest(accountId) },
+                            onNewManualBooking = { accountId -> openManualBooking(ManualBookingRequest(accountId)) },
+                            onNewOfflineAccount = {
+                                offlineDraftVaultKey = state.currentVaultKey
+                                showNewOfflineAccount = true
+                            },
                             onOpenWealth = {
                                 // Vermögen ist eine tresorweite Seite (wie „Vermögen“ in der iOS-Sidebar):
                                 // der zuletzt gewählte Kontofilter darf die Summen nicht auf ein Konto verzerren.
@@ -520,6 +999,7 @@ fun GiroCrabRoot(
                                 navigateTo(MainTab.Portfolio)
                             },
                             onOpenGroups = { showGroups = true },
+                            onImportFile = onImportFile,
                           )
                         }
                         MainTab.Analytics -> AnalyticsScreen(state, vm, onShowBookings = { navigateTo(MainTab.Bookings) })
@@ -532,11 +1012,32 @@ fun GiroCrabRoot(
                             state = state,
                             onIgnoreRecurring = vm::ignoreRecurring,
                             onResetRecurring = vm::resetRecurring,
+                            onSetRecurringInterval = vm::setRecurringInterval,
                             onSubmitTransfer = vm::startTransfer,
                             onSubmitTransferCode = vm::submitTransferCode,
                             onConfirmTransferPayee = vm::confirmTransferPayee,
                             onCancelTransfer = vm::cancelTransfer,
                             onDismissTransfer = vm::dismissTransfer,
+                            onClearError = vm::clearError,
+                            onLoadTransferTemplates = vm::loadTransferTemplates,
+                            onSaveTransferTemplate = vm::saveTransferTemplate,
+                            onDeleteTransferTemplate = vm::deleteTransferTemplate,
+                            onSubmitStandingOrder = vm::startStandingOrder,
+                            onSubmitBatchTransfer = { draft, pin -> vm.startBatchTransfer(draft, pin) },
+                            onBatchDraftChange = vm::updateBatchDraft,
+                            onCloseBatch = vm::clearBatchDraft,
+                            onOpenCollection = { vm.openCollection() },
+                            onCloseCollection = vm::closeCollection,
+                            onSelectCollectionAccount = vm::selectCollectionAccount,
+                            onSaveCreditorId = vm::saveCreditorId,
+                            onEditCollectionLines = vm::updateCollectionLines,
+                            onChangeCollectionDue = vm::updateCollectionDraftDue,
+                            onBuildCollection = vm::buildCollectionFiles,
+                            onSubmitCollection = vm::submitCollection,
+                            onMarkCollected = vm::markCollectedFiles,
+                            onClearCollectionFiles = vm::clearCollectionFiles,
+                            onExportCollectionFile = onExportCollectionFile,
+                            onAcknowledgeCollectionUnknown = vm::acknowledgeCollectionUnknown,
                             onPasteClipboard = {
                                 runCatching {
                                     context.getSystemService(android.content.ClipboardManager::class.java)
@@ -555,7 +1056,24 @@ fun GiroCrabRoot(
                             onScope = { id -> if (id == null) vm.selectAll() else vm.selectAccount(id) },
                           )
                         }
-                        MainTab.More -> SettingsScreen(
+                        MainTab.More -> if (showDocuments) {
+                            DocumentsScreen(
+                                state = state,
+                                onLoad = vm::loadDocuments,
+                                onMarkSeen = vm::markDocumentsSeen,
+                                onMarkAllSeen = vm::markAllDocumentsSeen,
+                                onOpen = { vm.openDocument(context, it) },
+                                onBack = { showDocuments = false },
+                                onImport = {
+                                    runCatching { pickDocument.launch("*/*") }
+                                        .onFailure { vm.setNotice("Keine Dateiauswahl verfügbar.") }
+                                },
+                                onLinkDocuments = vm::linkDocuments,
+                                onUnlinkDocuments = vm::unlinkDocuments,
+                                onSetAccount = vm::setDocumentsAccount,
+                                onDeleteDocuments = vm::deleteDocuments,
+                            )
+                        } else SettingsScreen(
                             state = state,
                             settingsTab = settingsTab,
                             onSettingsTab = { settingsTab = it },
@@ -566,10 +1084,20 @@ fun GiroCrabRoot(
                             onCommitFintsProductId = vm::commitFintsProductId,
                             onExportBackup = onExportBackup,
                             onRestoreBackup = onRestoreBackup,
+                            onImportFile = onImportFile,
+                            onMergeVault = onMergeVault,
+                            onToggleAnnouncements = vm::setAnnouncementsEnabled,
+                            onDismissAnnouncement = vm::dismissAnnouncement,
                             onStartQuietSync = vm::startQuietSyncAll,
                             onOpenSyncLog = { showSyncLog = true },
                             onSaveSetting = vm::setVaultSetting,
                             onRevealSetting = { key -> vm.revealSetting(key) },
+                            vaultManagement = vaultManagement,
+                            onLoadVaults = { vm.loadVaults() },
+                            onClearVaultCreateError = vm::clearVaultCreateError,
+                            onCreateVault = { name -> vm.createVault(name) },
+                            onDeleteVault = { vault -> vm.deleteVault(vault) },
+                            onExportVault = onExportVault,
                             merchantEnabled = state.merchantEnabled,
                             merchantBuiltin = state.merchantBuiltin,
                             merchantCustomNames = state.merchantCustomNames,
@@ -603,6 +1131,7 @@ fun GiroCrabRoot(
                                 vm.selectAll()
                                 navigateTo(MainTab.Portfolio)
                             },
+                            onOpenDocuments = { showDocuments = true },
                         )
                     }
                 }
@@ -628,39 +1157,120 @@ fun GiroCrabRoot(
     // ModalBottomSheet opens its own window, which would draw ABOVE the lock overlay — gate it
     // like the AlertDialogs; `detail` stays set, so the sheet returns right after the unlock.
     if (!locked) {
-        detail?.let {
+        openBooking?.let { current ->
             BookingDetailSheet(
-                it, state, vm,
+                current, state, vm,
                 onDismiss = { detail = null },
                 onEditManualBooking = { booking ->
-                    manualBooking = ManualBookingRequest(booking.accountId, booking)
+                    openManualBooking(ManualBookingRequest(booking.accountId, booking))
                     detail = null
                 },
             )
         }
         manualBooking?.let { request ->
-            manualBookingStateHolder.SaveableStateProvider("manual-booking") {
+            manualBookingStateHolder.SaveableStateProvider(manualBookingKey) {
                 key(request.booking?.id ?: request.accountId) {
                     ManualBookingSheet(
                         request = request,
                         state = state,
-                        onDismiss = { manualBooking = null },
+                        onDismiss = {
+                            closeManualBooking()
+                        },
                         onClearError = vm::clearError,
                         onSave = { accountId, bookingId, date, cents, counterparty, purpose, categoryId, note ->
                             vm.saveManualBooking(
                                 accountId, bookingId, date, cents, counterparty, purpose, categoryId, note,
                             )
-                            manualBooking = null
+                            closeManualBooking()
                         },
                         onDelete = { id ->
                             vm.deleteManualBooking(id)
-                            manualBooking = null
+                            closeManualBooking()
                         },
                     )
                 }
             }
         }
+        if (showNewOfflineAccount && state.vaultState == VaultState.Own &&
+            state.currentVaultKey != null && offlineDraftVaultKey == state.currentVaultKey
+        ) {
+            val sheetKey = OfflineAccountDraftScope.key(state.currentVaultKey)
+            offlineAccountStateHolder.SaveableStateProvider(sheetKey) {
+                OfflineAccountSheet(
+                    masked = state.privacyMode,
+                    saving = state.saving || offlineAccountSubmitting || offlineSubmissionUncertain,
+                    error = if (offlineSubmissionUncertain) {
+                        "Die letzte Anlage konnte nach einem Neustart nicht bestätigt werden. " +
+                            "Bitte prüfen, ob das Konto bereits existiert, und das Formular schließen."
+                    } else state.error,
+                    onClearError = {
+                        if (offlineSubmissionUncertain) {
+                            vm.cancelOfflineAccountCreation()
+                            pendingOfflineSubmission = null
+                            pendingOfflineBaselineIds = emptySet()
+                            offlineSubmissionUncertain = false
+                            showNewOfflineAccount = false
+                            discardOfflineAccountDraft = true
+                        } else vm.clearError()
+                    },
+                    onCreate = { submission ->
+                        val submitToken = vm.beginOfflineAccountCreation() ?: return@OfflineAccountSheet
+                        pendingOfflineBaselineIds = state.offlineAccountIds +
+                            state.data.accounts.filter { it.connectionId == null }
+                                .mapNotNull { it.id.toLongOrNull() }
+                        pendingOfflineSubmission = OfflineAccountDraftScope.PendingSubmission(
+                            name = submission.name,
+                            coreKind = submission.kind.coreKind,
+                            currency = submission.currency,
+                            openingCents = submission.openingCents,
+                            note = submission.note,
+                            loanOriginalCents = submission.loanOriginalCents,
+                        ).marker()
+                        vm.createOfflineAccount(
+                            name = submission.name,
+                            coreKind = submission.kind.coreKind,
+                            currency = submission.currency,
+                            openingCents = submission.openingCents,
+                            note = submission.note,
+                            loanOriginalCents = submission.loanOriginalCents,
+                            onResult = { success ->
+                                vm.finishOfflineAccountCreation(submitToken, success)
+                            },
+                        )
+                    },
+                    onDismiss = {
+                        vm.cancelOfflineAccountCreation()
+                        pendingOfflineSubmission = null
+                        pendingOfflineBaselineIds = emptySet()
+                        offlineSubmissionUncertain = false
+                        showNewOfflineAccount = false
+                        discardOfflineAccountDraft = true
+                    },
+                )
+            }
+        }
         if (showSyncLog) SyncLogSheet(state = state, vm = vm, onDismiss = { showSyncLog = false })
+        MergeVaultDialogs(
+            state = merge,
+            privacyMode = state.privacyMode,
+            onConfirm = vm::confirmMerge,
+            onSubmitKey = vm::submitMergeKey,
+            onCancel = vm::cancelMerge,
+        )
+        if (fileImport.open) {
+            fileImportStateHolder.SaveableStateProvider("file-import") {
+                FileImportSheet(
+                    importState = fileImport,
+                    accounts = state.data.accounts,
+                    privacyMode = state.privacyMode,
+                    onSelectTarget = vm::selectFileImportTarget,
+                    onConfirmImport = { preserveCategories, preserveNotes ->
+                        vm.runFileImport(preserveCategories, preserveNotes)
+                    },
+                    onDismiss = vm::dismissFileImport,
+                )
+            }
+        }
         if (showGroups) {
             AccountGroupsSheet(
                 state = state,
@@ -683,7 +1293,12 @@ fun GiroCrabRoot(
                     AccountEditSheet(
                         account = acc,
                         privacyMode = state.privacyMode,
-                        onDismiss = { editingAccount = null },
+                        error = state.error,
+                        onClearError = vm::clearError,
+                        onDismiss = {
+                            accountEditStateHolder.removeState("account-edit")
+                            editingAccount = null
+                        },
                         onSave = { draft -> vm.saveAccountAll(acc, draft) },
                         onCorrect = { cents -> vm.correctOfflineBalance(acc, cents) },
                     )
@@ -740,9 +1355,12 @@ fun GiroCrabRoot(
             }
         }
         if (locked) {
+        val gatedSetupMode = setupMode && !lockPreview && !state.backgroundLocked && freshDevice
         BiometricLockScreen(
             previewMode = lockPreview,
             message = unlockMessage,
+            setupMode = gatedSetupMode,
+            autoPrompt = !gatedSetupMode,
             onUnlockRequest = {
                 val request = unlocker
                 when {
@@ -781,12 +1399,20 @@ fun GiroCrabRoot(
                 }
 
             },
-            onBackToDemo = { if (lockPreview) lockPreview = false else vm.showDemo() },
+            onBackToDemo = {
+                if (lockPreview) lockPreview = false
+                else {
+                    setupMode = false
+                    offerSetup = false
+                    unlockMessage = null
+                    vm.showDemo()
+                }
+            },
             demoEscape = demoEscape,
             onImportRequest = if (lockPreview || state.backgroundLocked) null else {{
                 pickBackup.launch(arrayOf("*/*"))
             }},
-            onSetupRequest = if (lockPreview || state.backgroundLocked || !offerSetup) null else {{
+            onSetupRequest = if (lockPreview || state.backgroundLocked || !offerSetup || !freshDevice) null else {{
                 val request = unlocker
                 if (request == null) {
                     unlockMessage = "Einrichten ist auf diesem Gerät nicht verfügbar."
@@ -796,6 +1422,7 @@ fun GiroCrabRoot(
                         val opened = result as? UnlockResult.Opened
                         unlockMessage = if (opened != null) {
                             offerSetup = false
+                            setupMode = false
                             // Erst NACH der Übernahme setzen: adoptOwnSnapshot ruft closeOwnVault,
                             // und das löscht den pending Key (#3465 review).
                             val newKey = opened.recoveryKey
@@ -836,6 +1463,12 @@ fun GiroCrabRoot(
                                 } else {
                                     describeImport(result)
                                 }
+                            } catch (e: Throwable) {
+                                // An adoption error must never escape the main-thread handler with
+                                // an unadopted imported handle still open.
+                                if (result is ImportResult.Imported) runCatching { result.vault.close() }
+                                unlockMessage = "Sicherung eingespielt, Tresor konnte nicht übernommen werden " +
+                                    "(${e.javaClass.simpleName}: ${e.message})."
                             } finally {
                                 demoEscape = result is ImportResult.Imported
                                 file.delete()
@@ -849,10 +1482,8 @@ fun GiroCrabRoot(
                 },
             )
         }
-        }
-        // Wie die anderen Dialoge: hinter dem Lockoverlay darf der Schlüssel nicht erreichbar
-        // sein (CodeRabbit #3465). Der pending key bleibt erhalten und erscheint nach dem Unlock.
-        if (!locked) {
+        // Schlüssel-Wiederherstellung gehört auf den Lock-Screen: bei lokalem Tresor startet
+        // die App im Locked-Zustand, sonst sieht man nach KeyInvalidated keinen Dialog.
         if (showRestoreKey) {
             RestoreKeyDialog(
                 onDismiss = { showRestoreKey = false },
@@ -875,6 +1506,10 @@ fun GiroCrabRoot(
                 },
             )
         }
+        }
+        // Wie die anderen Dialoge: hinter dem Lockoverlay darf der Schlüssel nicht erreichbar
+        // sein (CodeRabbit #3465). Der pending key bleibt erhalten und erscheint nach dem Unlock.
+        if (!locked) {
             state.recoveryKey?.let { key ->
                 RecoveryKeyDialog(
                     key = key,
@@ -1017,7 +1652,7 @@ private fun RulesListDialog(state: de.girocrab.app.model.AppUiState, vm: AppView
 
 /** Startup overlay: adaptive light/dark (system dark mode or 19:00-07:00), hero crab springs in, fades out after ~950 ms (`skip_intro` disables it). */
 @Composable
-private fun GiroCrabIntro(skip: Boolean) {
+private fun GiroCrabIntro(skip: Boolean, window: android.view.Window) {
     var show by rememberSaveable { mutableStateOf(!skip) }
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -1028,7 +1663,19 @@ private fun GiroCrabIntro(skip: Boolean) {
         }
     }
     val hour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
-    val dark = androidx.compose.foundation.isSystemInDarkTheme() || hour >= 19 || hour < 7
+    val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val dark = systemDark || hour >= 19 || hour < 7
+    androidx.compose.runtime.DisposableEffect(window, show, dark, systemDark) {
+        val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+        if (show) {
+            controller.isAppearanceLightStatusBars = !dark
+        }
+        onDispose {
+            if (show) {
+                controller.isAppearanceLightStatusBars = !systemDark
+            }
+        }
+    }
     val bg = androidx.compose.ui.graphics.Color(if (dark) 0xFF000000 else 0xFFF2F2F7)
     val fg = androidx.compose.ui.graphics.Color(if (dark) 0xFFF9FAFB else 0xFF111827)
     val sub = androidx.compose.ui.graphics.Color(if (dark) 0xFF9CA3AF else 0xFF6B7280)
@@ -1080,6 +1727,18 @@ private fun GiroCrabIntro(skip: Boolean) {
     }
 }
 
+/** Ein frisches Gerät hat weder einen umwickelten Schlüssel noch eine Tresordatei (#1428/#1459). */
+private fun isFreshVaultDevice(context: Context): Boolean {
+    val keyNotSetUp = runCatching {
+        VaultKeyStore(VaultKeyStore.defaultFile(context.filesDir)).state() == VaultKeyStore.State.NotSetUp
+    }.getOrDefault(false)
+    val noVaultFile = runCatching {
+        val file = File(NativeVaultOpener().defaultVaultPath(context.filesDir))
+        !file.isFile || file.length() == 0L
+    }.getOrDefault(false)
+    return keyNotSetUp && noVaultFile
+}
+
 /**
  * Reads the vault into the snapshot the screens show (#1429, 3.1) and hands the handle to the
  * ViewModel, which keeps it for the unlocked session and closes it on lock (#1880). A failure
@@ -1089,7 +1748,7 @@ private fun GiroCrabIntro(skip: Boolean) {
 private fun adoptOwnSnapshot(vm: AppViewModel, vault: OwnVault, failure: String): String? = try {
     vm.adoptOwnVault(vault.snapshot(), vault)
     null
-} catch (e: Exception) {
+} catch (e: Throwable) {
     runCatching { vault.close() }
     "$failure (${e.javaClass.simpleName}: ${e.message})."
 }
@@ -1144,4 +1803,25 @@ private fun describe(result: UnlockResult): String? = when (result) {
     UnlockResult.SoftReleased -> null
     UnlockResult.Unavailable -> "Entsperren ist auf diesem Gerät nicht verfügbar."
     is UnlockResult.Refused -> result.message ?: "Entsperren abgebrochen."
+}
+
+/** Anzeigename einer SAF-Datei; ohne Spalte bleibt der letzte Pfadteil. */
+private fun documentName(context: android.content.Context, uri: android.net.Uri): String {
+    runCatching {
+        context.contentResolver.query(
+            uri,
+            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) {
+                    cursor.getString(index)?.takeIf { it.isNotBlank() }?.let { return safeDocumentFileName(it) }
+                }
+            }
+        }
+    }
+    return safeDocumentFileName(uri.lastPathSegment)
 }

@@ -9,6 +9,7 @@ import GiroCrabCore
 /// The access token is shown once, only its hash is stored.
 struct ExternalAccessSettings: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.privacyModeRedaction) private var privacyMode
     @State private var confirmRevoke = false
     /// The bundled MCP helper, looked up when the pane appears (not on every redraw).
     @State private var helper: URL?
@@ -81,8 +82,8 @@ struct ExternalAccessSettings: View {
                 ForEach(group.accounts, id: \.id) { account in
                     Toggle(isOn: accountBinding(account.id)) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(account.name)
-                            Text(group.name).appFont(.caption).foregroundStyle(.secondary)
+                            Text(account.name).sensitive()
+                            Text(group.name).appFont(.caption).foregroundStyle(.secondary).sensitive(.labels)
                         }
                     }
                 }
@@ -117,15 +118,26 @@ struct ExternalAccessSettings: View {
         } header: { Text("Änderungen").appSectionHeader() }
     }
 
+    /// Secrets must not be copied while privacy mode hides them or the vault is
+    /// locked (.coderabbit.yaml: GiroCrabApp privacy rule). Any privacy scope counts,
+    /// `--privacy` / `--redact` included.
+    private var privacyOn: Bool { !privacyMode.isEmpty }
+    private var secretActionsOff: Bool {
+        SecretClipboard.actionsBlocked(privacyEnabled: privacyOn, isUnlocked: model.isUnlocked)
+    }
+
     private var tokenSection: some View {
         Section {
             if let newToken = model.localApiNewToken {
                 LabeledContent("Neuer Schlüssel") {
                     HStack {
-                        Text(newToken).appFont(.caption, design: .monospaced).textSelection(.enabled)
+                        SecretText(text: newToken).appFont(.caption, design: .monospaced)
                             .lineLimit(1).truncationMode(.middle)
-                        Button("Kopieren", systemImage: "doc.on.doc") { VaultKeyManager.copyToPasteboard(newToken) }
+                        Button("Kopieren", systemImage: "doc.on.doc") {
+                            SecretClipboard.copy(newToken, privacyEnabled: privacyOn, isUnlocked: model.isUnlocked)
+                        }
                             .labelStyle(.iconOnly)
+                            .disabled(secretActionsOff)
                     }
                 }
                 Text("Der Schlüssel wird nur jetzt angezeigt. Tragen Sie ihn im Programm ein, das zugreifen soll. Kopiert bleibt er 60 Sekunden in der Zwischenablage.")
@@ -186,9 +198,8 @@ struct ExternalAccessSettings: View {
                 }
                 let token = model.localApiNewToken
                 let config = AppModel.localApiClientConfig(helper: helper, token: token)
-                Text(config)
+                SecretText(text: config, hasSecret: token != nil)
                     .appFont(.caption, design: .monospaced)
-                    .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if token == nil {
                     Text("Den Schlüssel sehen Sie nur direkt nach dem Erzeugen: Ersetzen Sie „gcapi_…“ durch Ihren Schlüssel, oder erzeugen Sie einen neuen, dann steht er bereits im Eintrag.")
@@ -197,8 +208,13 @@ struct ExternalAccessSettings: View {
                 HStack {
                     Button("Eintrag kopieren") {
                         // With the key in it: cleared from the clipboard after 60 s.
-                        if token != nil { VaultKeyManager.copyToPasteboard(config) } else { copyToPasteboard(config) }
+                        if token != nil {
+                            SecretClipboard.copy(config, privacyEnabled: privacyOn, isUnlocked: model.isUnlocked)
+                        } else {
+                            copyToPasteboard(config)
+                        }
                     }
+                    .disabled(token != nil && secretActionsOff)
                     Button("Programmpfad kopieren") { copyToPasteboard(helper.path) }
                     Button("Verbindung testen") { startCheck(helper) }
                         .disabled(check == .running)

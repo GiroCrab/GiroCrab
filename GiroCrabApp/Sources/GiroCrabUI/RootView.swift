@@ -749,7 +749,7 @@ struct MainSplitView: View {
             set: { showsAccounts = $0 }
         )) { accountsSheet }
         .capturableSheet(isPresented: Binding(
-            get: { !usesInspectorColumn && model.showBookingSheet && hasDetailSelection },
+            get: { bookingSheetShown },
             // Only a dismissal by the user ends it: when the window gets wide
             // enough the sheet gives way to the column and returns with the
             // same booking once the window is narrow again.
@@ -770,6 +770,7 @@ struct MainSplitView: View {
             // The presentation can retain the dark launch appearance while
             // the booking list has already switched to its effective scheme.
             .preferredColorScheme(colorScheme)
+            .modifier(SplitCategoryQuestion())
             .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
             .presentationDragIndicator(.visible)
         }
@@ -965,6 +966,9 @@ struct MainSplitView: View {
         }
     }
 
+    /// The detail is open as a sheet (iPhone, narrow iPad window).
+    private var bookingSheetShown: Bool { !usesInspectorColumn && model.showBookingSheet && hasDetailSelection }
+
     /// The list in the booking column has a selection the detail sheet can show.
     private var hasDetailSelection: Bool {
         switch model.mainColumn {
@@ -1128,7 +1132,8 @@ struct MainSplitView: View {
         .overlay {
             // the transfer sheet closes on sending; until the bank answers (a TAN request, the name check)
             // nothing else would show that the app is working
-            if model.transferBusy && !model.showTransferSheet && !model.showBatchSheet && !model.showStandingSheet {
+            if model.transferBusy && !model.showTransferSheet && !model.showBatchSheet && !model.showStandingSheet
+                && !model.showCollectionSheet {  // a collection's click that still waits: nothing was sent yet
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
                     Text("Auftrag wird an die Bank übermittelt …").appFont(.callout)
@@ -1218,24 +1223,11 @@ struct MainSplitView: View {
                 Text(String(format: String(localized: "Der Auftrag hat die Bank erreicht, aber die Antwort ist nicht eindeutig. Die Überweisung wurde möglicherweise bereits ausgeführt.\n\nBitte prüfen Sie zuerst Ihr Konto (Umsätze oder Online-Banking), bevor Sie sie erneut senden. In GiroCrab ist sie als „Status unklar“ vorgemerkt.\n\nReferenz (EndToEnd-ID): %@\nBank: %@"), u.endToEndId, u.reason))
             }
         }
-        // a split booking gets no category of its own (#1662)
-        // `presenting`: the alert clears the binding before the button runs, the request comes along
-        .alert("Aufteilung entfernen?", isPresented: Binding(get: { model.splitCategoryRequest != nil }, set: { if !$0 { model.splitCategoryRequest = nil } }),
-               presenting: model.splitCategoryRequest) { request in
-            Button("Aufteilung entfernen", role: .destructive) { model.confirmSplitCategory(request) }
-            Button("Abbrechen", role: .cancel) { model.splitCategoryRequest = nil }
-        } message: { r in
-            let name = model.categories.first { $0.id == r.categoryID }?.name ?? ""
-            if r.hasPartLoanLinks {
-                Text(r.bookings.count == 1
-                    ? String(format: String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird die Aufteilung samt Darlehenszuordnung entfernt."), name)
-                    : String(format: String(localized: "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien und Darlehenszuordnungen. Mit der Kategorie „%@“ wird ihre Aufteilung samt Darlehenszuordnung entfernt."), r.splitCount, r.bookings.count, name))
-            } else {
-                Text(r.bookings.count == 1
-                    ? String(format: String(localized: "Die Buchung ist aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird die Aufteilung entfernt."), name)
-                    : String(format: String(localized: "%lld von %lld Buchungen sind aufgeteilt, ihre Teile haben eigene Kategorien. Mit der Kategorie „%@“ wird ihre Aufteilung entfernt."), r.splitCount, r.bookings.count, name))
-            }
-        }
+        #if os(iOS)
+        .modifier(SplitCategoryQuestion(active: !bookingSheetShown))
+        #else
+        .modifier(SplitCategoryQuestion())
+        #endif
         .alert("Stornierung nicht bestätigt", isPresented: Binding(get: { model.transferCancelNotice != nil }, set: { if !$0 { model.transferCancelNotice = nil } })) {
             Button("Status erneut prüfen") { model.recheckTransferCancel() }
             Button("Schließen", role: .cancel) { model.transferCancelNotice = nil }
@@ -1384,6 +1376,19 @@ enum ToolbarSearch {
         guard let window, let sender = request.object as? NSWindow else { return false }
         return sender === window
     }
+
+    /// Ends text editing in every window before a state change removes the main toolbar (lock, reset).
+    /// With a toolbar search field still focused, AppKit ends its input session inside `NSWindow.setToolbar`
+    /// and waits there for the input method, spinning the run loop; SwiftUI then updates the same
+    /// toolbar a second time and AppKit throws (KVO observer removed twice: crash on ⌃⌘L while searching).
+    @MainActor
+    static func endEditing() {
+        // `NSApp` is nil in unit tests, which run without an application.
+        guard let app = NSApp else { return }
+        for window in app.windows where window.firstResponder is NSText {
+            window.makeFirstResponder(nil)
+        }
+    }
 }
 
 /// Toolbar search of the booking list (macOS), a capsule in the style of `PillSearchField`:
@@ -1401,6 +1406,7 @@ struct ToolbarSearchField: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(Theme.tertiary)
                 .accessibilityHidden(true)
+                .allowsHitTesting(false) // clicks go to the backdrop
             TextField("Suchen (Händler, Tag, IBAN) …", text: $text)
                 .textFieldStyle(.plain)
                 .focused($focused)
@@ -1433,6 +1439,7 @@ struct ToolbarSearchField: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
         .frame(width: 208 * textScale)
+        .background { SearchFieldBackdrop { focused = true }.accessibilityHidden(true) }
         .modifier(SearchCapsule())
         .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.focusRequest)) { _ in
             ToolbarSearch.fieldHandled = true
@@ -1498,6 +1505,29 @@ private struct SearchHostReader: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+/// Behind the content of `ToolbarSearchField`: a click beside its text line focuses the field and does not drag the
+/// window, as in a system search field. Marks the area whose double-clicks `ToolbarAccessoryController` keeps.
+struct SearchFieldBackdrop: NSViewRepresentable {
+    let focus: () -> Void
+
+    final class Backdrop: NSView {
+        var focus: () -> Void = {}
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func mouseDown(with event: NSEvent) { focus() }
+    }
+
+    func makeNSView(context: Context) -> Backdrop { Backdrop() }
+    func updateNSView(_ view: Backdrop, context: Context) { view.focus = focus }
+
+    /// Whether `event` is over the visible part of a search field somewhere below `root`.
+    @MainActor
+    static func contains(_ event: NSEvent, in root: NSView) -> Bool {
+        if root is NSClipView, !root.bounds.contains(root.convert(event.locationInWindow, from: nil)) { return false }
+        if root is Backdrop { return root.bounds.contains(root.convert(event.locationInWindow, from: nil)) }
+        return root.subviews.contains { contains(event, in: $0) }
+    }
 }
 
 /// The search field's surface when hosted in the toolbar row or the fallback overlay.

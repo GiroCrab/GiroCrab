@@ -66,9 +66,11 @@ Die Tabellen unten werden aus dem Konnektor-Katalog erzeugt (`scripts/sync_docs.
 | [Go & Grow](goandgrow-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
 | Hanseatic Bank | Direkt-API (inoffiziell) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht |
 | ING | FinTS 3.0 | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht [#313](https://github.com/GiroCrab/GiroCrab/issues/313) |
+| [ING (Post-Box, inoffiziell)](ing-postbox.md) | Direkt-API (inoffiziell) | – | – | – | – | – | – | ✓ | 🧪 Test gesucht [#1465](https://github.com/GiroCrab/GiroCrab/issues/1465) |
 | ING Business | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht [#721](https://github.com/GiroCrab/GiroCrab/issues/721) |
 | Interactive Brokers (IBKR) | Offizielle API | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Test gesucht |
 | [Kontist](kontist-connector.md) | Offizielle API | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
+| [LBS Süd (Bausparen)](lbs-sued-connector.md) | Browser-Portal (inoffiziell) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht |
 | [Miles & More Kreditkarte (Deutsche Bank)](miles-and-more-connector.md) | FinTS 3.0 | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
 | [Monefit SmartSaver](monefit-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht |
 | N26 | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
@@ -77,7 +79,7 @@ Die Tabellen unten werden aus dem Konnektor-Katalog erzeugt (`scripts/sync_docs.
 | Opel Direktbank | Direkt-API (inoffiziell) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Test gesucht |
 | PayPal | Offizielle API | ✓ | ✓ | – | – | – | – | – | ⚠️ Mit Einschränkungen [#156](https://github.com/GiroCrab/GiroCrab/issues/156) |
 | PayPal (DE) | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | ✅ Verifiziert |
-| [quirion](quirion-connector.md) | Browser-Portal (inoffiziell) | ✓ | ✓ | ✓ | – | – | – | ✓ | ✅ Verifiziert |
+| [quirion](quirion-connector.md) | Browser-Portal (inoffiziell) | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✅ Verifiziert |
 | [Raisin / WeltSparen](raisin-connector.md) | Browser-Portal (inoffiziell) | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Test gesucht [#2364](https://github.com/GiroCrab/GiroCrab/issues/2364) |
 | Revolut | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | 🧪 Test gesucht [#289](https://github.com/GiroCrab/GiroCrab/issues/289) |
 | [Scalable Capital](scalable-capital-connector.md) | Direkt-API (inoffiziell) | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Test gesucht [#45](https://github.com/GiroCrab/GiroCrab/issues/45) |
@@ -136,9 +138,11 @@ Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-
 | [Go & Grow](goandgrow-connector.md) | Direct API (unofficial) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
 | Hanseatic Bank | Direct API (unofficial) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted |
 | ING | FinTS 3.0 | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted [#313](https://github.com/GiroCrab/GiroCrab/issues/313) |
+| [ING (Post-Box, unofficial)](ing-postbox.md) | Direct API (unofficial) | – | – | – | – | – | – | ✓ | 🧪 Testing wanted [#1465](https://github.com/GiroCrab/GiroCrab/issues/1465) |
 | ING Business | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted [#721](https://github.com/GiroCrab/GiroCrab/issues/721) |
 | Interactive Brokers (IBKR) | Official API | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Testing wanted |
 | [Kontist](kontist-connector.md) | Official API | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
+| [LBS Süd (Bausparen)](lbs-sued-connector.md) | Browser portal (unofficial) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted |
 | [Miles & More Kreditkarte (Deutsche Bank)](miles-and-more-connector.md) | FinTS 3.0 | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
 | [Monefit SmartSaver](monefit-connector.md) | Direct API (unofficial) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted |
 | N26 | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
@@ -147,7 +151,7 @@ Weitere deutsche Banken mit FinTS 3.0 (PIN/TAN) lassen sich über BLZ und FinTS-
 | Opel Direktbank | Direct API (unofficial) | ✓ | ✓ | – | – | – | – | ✓ | 🧪 Testing wanted |
 | PayPal | Official API | ✓ | ✓ | – | – | – | – | – | ⚠️ Limited [#156](https://github.com/GiroCrab/GiroCrab/issues/156) |
 | PayPal (DE) | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | ✅ Verified |
-| [quirion](quirion-connector.md) | Browser portal (unofficial) | ✓ | ✓ | ✓ | – | – | – | ✓ | ✅ Verified |
+| [quirion](quirion-connector.md) | Browser portal (unofficial) | ✓ | ✓ | ✓ | ✓ | – | – | ✓ | ✅ Verified |
 | [Raisin / WeltSparen](raisin-connector.md) | Browser portal (unofficial) | ✓ | ✓ | ✓ | – | – | – | – | 🧪 Testing wanted [#2364](https://github.com/GiroCrab/GiroCrab/issues/2364) |
 | Revolut | PSD2 (Enable Banking) | ✓ | ✓ | – | – | – | – | – | 🧪 Testing wanted [#289](https://github.com/GiroCrab/GiroCrab/issues/289) |
 | [Scalable Capital](scalable-capital-connector.md) | Direct API (unofficial) | ✓ | ✓ | ✓ | ✓ | – | – | – | 🧪 Testing wanted [#45](https://github.com/GiroCrab/GiroCrab/issues/45) |

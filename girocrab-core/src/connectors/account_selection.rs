@@ -426,6 +426,29 @@ pub(super) fn skipped_refs(db: &Connection, connection_id: i64) -> CoreResult<Ve
     Ok(refs)
 }
 
+/// Whether the selection of a login leaves out a depot (switched off, not chosen yet or deleted)
+/// that is no account in the vault. Only its reference and name tell that it is one: the selection
+/// does not keep the kind of an account.
+pub(super) fn hides_depot(db: &Connection, connection_id: i64) -> CoreResult<bool> {
+    let mut stored = db.prepare(
+        "SELECT EXISTS(SELECT 1 FROM accounts
+                        WHERE connection_id = ?1 AND external_ref = ?2 AND deleted_ms IS NULL)",
+    )?;
+    for c in load(db, connection_id)? {
+        let depot = [&c.account_ref, &c.name]
+            .iter()
+            .map(|s| s.to_lowercase())
+            .any(|s| s.contains("depot") || s.contains("wertpapier"));
+        if (!c.enabled || c.pending)
+            && depot
+            && !stored.query_row(params![connection_id, c.account_ref], |r| r.get(0))?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Deferred browser captures retain the identity of the login that produced them.
 pub(crate) struct DeferredAccountFetch {
     pub kind: ConnectorKind,
@@ -499,6 +522,12 @@ impl Vault {
         connection_id: i64,
         enabled_refs: Vec<String>,
     ) -> CoreResult<()> {
+        // The lock precedes both vault and cache locks. A fresh DAB capture
+        // cannot commit between removing and replaying an older capture.
+        let _capture = self
+            .dab_capture_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut rows = self.connection_account_choices(connection_id)?;
         if enabled_refs
             .iter()
@@ -570,17 +599,39 @@ impl Vault {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&connection_id);
-        for DeferredAccountFetch {
-            kind,
-            incarnation,
-            data,
-        } in deferred.into_iter().flatten()
-        {
-            if let Some(incarnation) = incarnation {
-                crate::banking_gate::check_connector("dab")?;
-                super::store_dab_fetch(&self, connection_id, incarnation, data)?;
+        let mut entries = deferred.into_iter().flatten();
+        while let Some(entry) = entries.next() {
+            if let Some(incarnation) = entry.incarnation {
+                let result = super::persist::store_dab_fetch_locked(
+                    &self,
+                    connection_id,
+                    incarnation,
+                    entry.data.clone(),
+                );
+                if let Err(error) = result {
+                    // Replay succeeded for the earlier entries, so keep only
+                    // the failed and unattempted captures of the live login.
+                    let db = self.db()?;
+                    let mut remaining = Vec::new();
+                    for entry in std::iter::once(entry).chain(entries) {
+                        if let Some(token) = entry.incarnation
+                            && super::dab::live_incarnation(&db, connection_id, token)?
+                        {
+                            remaining.push(entry);
+                        }
+                    }
+                    if !remaining.is_empty() {
+                        self.pending_account_fetches
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .entry(connection_id)
+                            .or_default()
+                            .extend(remaining);
+                    }
+                    return Err(error);
+                }
             } else {
-                super::store_fetch(&self, kind, connection_id, data)?;
+                super::store_fetch(&self, entry.kind, connection_id, entry.data)?;
             }
         }
         self.checkpoint()?;

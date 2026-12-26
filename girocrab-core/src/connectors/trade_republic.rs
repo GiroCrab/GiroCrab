@@ -39,7 +39,7 @@ use super::{
 use crate::asset_classification::{AssetClass, ClassificationValues, InstrumentKind};
 use crate::error::{CoreError, CoreResult};
 use crate::i18n::{tr, trf};
-use crate::models::{AccountKind, Holding};
+use crate::models::{AccountKind, Holding, SecurityDirection};
 use crate::money::{json_number_to_cents_rounded, parse_cents, parse_cents_rounded};
 use crate::secret::{SecretJson, SecretString};
 
@@ -697,31 +697,99 @@ fn is_trade_kind(kind_text: &str) -> bool {
     .any(|k| kind_text.contains(k))
 }
 
+/// Buy, sell, distribution or tax. `kind_text` is `<subtitle> <event type> <title>` in lower case
+/// and the title is mostly the name of the security, which may hold any of the words ("Dividend"
+/// in a fund's name, "sell" in "Russell"): the event decides, the title only when the event
+/// says nothing.
+fn trade_direction(kind_text: &str, title: &str) -> Option<SecurityDirection> {
+    // sell before buy: "Verkauf" contains "kauf"
+    let named = |k: &str| {
+        let has = |words: &[&str]| words.iter().any(|w| k.contains(w));
+        if has(&["dividend", "ausschüttung"]) {
+            Some(SecurityDirection::Dividend)
+        } else if has(&["verkauf", "sell"]) {
+            Some(SecurityDirection::Sell)
+        } else if has(&["kauf", "sparplan", "savings_plan", "buy"]) {
+            Some(SecurityDirection::Buy)
+        } else {
+            None
+        }
+    };
+    if kind_text.contains("vorabpauschale") {
+        return Some(SecurityDirection::Tax);
+    }
+    kind_text
+        .trim()
+        .strip_suffix(title.trim().to_lowercase().as_str())
+        .and_then(named)
+        .or_else(|| named(kind_text))
+}
+
+/// The securities value behind a cash amount, when the detail screen names no price.
+fn value_of_cash(direction: SecurityDirection, cash: i64, fees: i64, taxes: i64) -> i64 {
+    match direction {
+        SecurityDirection::Buy => (cash - fees - taxes).max(0),
+        SecurityDirection::Sell => cash + fees + taxes,
+        _ => cash + taxes,
+    }
+}
+
+/// Stored trades whose direction came from a word in the security's name get the one a fetch
+/// gives them today: up to 0.9.4 every trade of a fund with "Dividend" in its name was a
+/// distribution. A value that was worked out from the cash booking follows the direction.
+pub(super) fn repair_directions(conn: &rusqlite::Connection, connection_id: i64) -> CoreResult<()> {
+    let mut rows = conn.prepare(
+        "SELECT s.id, s.direction, s.booking_text, s.name, s.quantity, s.value_cents,
+                s.price_cents, s.fees_cents, s.taxes_cents, ABS(t.amount_cents)
+           FROM security_transactions s
+           JOIN accounts a ON a.id = s.account_id
+           LEFT JOIN transactions t ON t.id = s.cash_transaction_id AND t.deleted_ms IS NULL
+          WHERE a.connection_id = ?1 AND s.deleted_ms IS NULL
+            AND s.direction IN ('dividend', 'buy', 'sell')",
+    )?;
+    let mut rows = rows.query([connection_id])?;
+    let mut repaired = Vec::new();
+    while let Some(r) = rows.next()? {
+        let old: String = r.get(1)?;
+        let direction = match trade_direction(&r.get::<_, String>(2)?, &r.get::<_, String>(3)?) {
+            Some(d) if d.as_str() != old && d != SecurityDirection::Tax => d,
+            _ => continue,
+        };
+        let old = SecurityDirection::from_db(&old);
+        let quantity: f64 = r.get(4)?;
+        let (mut value, mut price): (i64, i64) = (r.get(5)?, r.get(6)?);
+        let (fees, taxes): (i64, i64) = (r.get(7)?, r.get(8)?);
+        if let Some(cash) = r.get::<_, Option<i64>>(9)?
+            && value == value_of_cash(old, cash, fees, taxes)
+        {
+            value = value_of_cash(direction, cash, fees, taxes);
+            if quantity > 0.0 {
+                price = (value as f64 / quantity).round() as i64;
+            }
+        }
+        repaired.push((r.get::<_, i64>(0)?, direction, value, price));
+    }
+    for (id, direction, value, price) in repaired {
+        conn.execute(
+            "UPDATE security_transactions
+                SET direction = ?2, value_cents = ?3, price_cents = ?4, changed_ms = ?5
+              WHERE id = ?1",
+            rusqlite::params![id, direction.as_str(), value, price, crate::dates::now_ms()],
+        )?;
+    }
+    Ok(())
+}
+
 /// The securities side of a trade row (#314). Direction from the row's text
-/// (sell before buy: "Verkauf" contains "kauf"), ISIN, units, price, fees and
+/// ([`trade_direction`]), ISIN, units, price, fees and
 /// taxes from the detail screen. Without ISIN or direction there is no
 /// securities transaction. Value: units × price, else the cash amount
 /// without fees and taxes. Best effort: the screen is not a documented API.
 /// A Vorabpauschale is a tax charged on a fund that paid nothing out (#3575):
-/// it is checked before dividends and its value is the charge alone.
+/// its value is the charge alone.
 fn trade_security(row: &TradeRow, detail: &Value) -> Option<super::RemoteSecurityTransaction> {
-    use crate::models::{SecurityDirection, SecurityTransaction};
-    let k = &row.kind_text;
-    let direction = if k.contains("vorabpauschale") {
-        SecurityDirection::Tax
-    } else if k.contains("dividend") || k.contains("ausschüttung") {
-        SecurityDirection::Dividend
-    } else if k.contains("verkauf") || k.contains("sell") {
-        SecurityDirection::Sell
-    } else if k.contains("kauf")
-        || k.contains("sparplan")
-        || k.contains("savings_plan")
-        || k.contains("buy")
-    {
-        SecurityDirection::Buy
-    } else {
-        return None;
-    };
+    use crate::models::SecurityTransaction;
+    let direction = trade_direction(&row.kind_text, &row.title)?;
     let d = parse_trade_detail(&row.icon, detail);
     let isin = d.isin?;
     let fees = d.fees_cents.unwrap_or(0);
@@ -754,11 +822,7 @@ fn trade_security(row: &TradeRow, detail: &Value) -> Option<super::RemoteSecurit
         .price_cents
         .filter(|_| quantity > 0.0)
         .map(|p| (p as f64 * quantity).round() as i64);
-    let value = by_price.unwrap_or(match direction {
-        SecurityDirection::Buy => (cash - fees - taxes).max(0),
-        SecurityDirection::Sell => cash + fees + taxes,
-        _ => cash + taxes,
-    });
+    let value = by_price.unwrap_or_else(|| value_of_cash(direction, cash, fees, taxes));
     let price_cents = d.price_cents.unwrap_or(if quantity > 0.0 {
         (value as f64 / quantity).round() as i64
     } else {
@@ -2488,6 +2552,7 @@ impl BankConnector for TradeRepublicConnector {
                             bytes: Vec::new(),
                             source_url: url.split('?').next().unwrap_or(&url).to_string(),
                             date: candidate.date.clone(),
+                            delivered: String::new(),
                         });
                         continue;
                     }
@@ -2535,6 +2600,7 @@ impl BankConnector for TradeRepublicConnector {
                         bytes: bytes.to_vec(),
                         source_url: stable,
                         date: doc_date,
+                        delivered: String::new(),
                     });
                 }
             }
@@ -2797,10 +2863,12 @@ fn saveback_offset_window(booking_date: &str) -> (String, String) {
 /// - an existing active positive offset with the same amount and currency in
 ///   `[booking_date - 4d, booking_date + 2d]` (e.g. an imported `mm-…` credit,
 ///   a manual adjustment, or a booking mentioning Saveback).
+///
+/// Returns the ids of the credits it added.
 pub(crate) fn ensure_saveback_credits(
     tx: &rusqlite::Connection,
     cash_account_id: i64,
-) -> CoreResult<u32> {
+) -> CoreResult<Vec<i64>> {
     use rusqlite::{OptionalExtension, params};
     use std::collections::HashSet;
 
@@ -2857,7 +2925,7 @@ pub(crate) fn ensure_saveback_credits(
     drop(stmt);
 
     if purchases.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
 
     let mut exists_stmt = tx
@@ -2943,7 +3011,7 @@ pub(crate) fn ensure_saveback_credits(
     let matched_purchases: HashSet<usize> = assigned_offset.values().copied().collect();
 
     // Phase 3: insert a synthetic credit only for purchases left unassigned.
-    let mut added = 0u32;
+    let mut added = Vec::new();
     for (idx, (p, credit_cents, credit_ext_id)) in pending.into_iter().enumerate() {
         if matched_purchases.contains(&idx) {
             continue;
@@ -2964,7 +3032,7 @@ pub(crate) fn ensure_saveback_credits(
             p.checked,
             checked_ms,
         ])?;
-        added += 1;
+        added.push(tx.last_insert_rowid());
     }
 
     Ok(added)
@@ -3077,6 +3145,7 @@ mod tests {
                 source_url: "https://example.invalid/beleg.pdf".into(),
                 date: candidate.date,
                 bytes: crate::documents::simple_pdf(&["Wertpapierabrechnung".into()]),
+                delivered: String::new(),
             }],
             ..Default::default()
         };
@@ -3227,6 +3296,180 @@ mod tests {
         // no ISIN anywhere: not a securities transaction
         assert!(trade_security(&row("kauf", -100), &json!({"sections": []})).is_none());
         assert!(trade_security(&row("zinsen", 100), &d2).is_none());
+    }
+
+    /// A row as the timeline pass builds it: `<subtitle> <event type> <title>`, in lower case.
+    fn timeline_row(id: &str, subtitle: &str, event: &str, title: &str, amount: i64) -> TradeRow {
+        TradeRow {
+            id: id.into(),
+            title: title.into(),
+            ..row(
+                &format!("{subtitle} {event} {title}").to_lowercase(),
+                amount,
+            )
+        }
+    }
+
+    #[test]
+    fn a_word_in_the_name_of_the_security_does_not_decide_the_direction() {
+        use crate::models::SecurityDirection as D;
+        let units = detail(json!([{"title": "Aktien", "detail": {"text": "10"}}]));
+        let etf = "Muster Global Dividend (Dist)";
+        for (subtitle, event, title, amount, direction, value) in [
+            // the screen names 1,00 € fees and 0,50 € tax
+            (
+                "Verkaufsorder",
+                "ORDER_EXECUTED",
+                etf,
+                99_850,
+                D::Sell,
+                100_000,
+            ),
+            (
+                "Kauforder",
+                "ORDER_EXECUTED",
+                etf,
+                -100_150,
+                D::Buy,
+                100_000,
+            ),
+            (
+                "Sparplan ausgeführt",
+                "SAVINGS_PLAN_EXECUTED",
+                etf,
+                -2_650,
+                D::Buy,
+                2_500,
+            ),
+            ("Ausschüttung", "CREDIT", etf, 1_000, D::Dividend, 1_050),
+            // "Russell" contains "sell"
+            (
+                "Kauforder",
+                "ORDER_EXECUTED",
+                "Muster Russell 2000",
+                -100_150,
+                D::Buy,
+                100_000,
+            ),
+            // the event says nothing: the title may
+            (
+                "",
+                "CREDIT",
+                "Dividende Muster AG",
+                1_000,
+                D::Dividend,
+                1_050,
+            ),
+        ] {
+            let t = trade_security(
+                &timeline_row("evt-1", subtitle, event, title, amount),
+                &units,
+            )
+            .unwrap()
+            .transaction;
+            assert_eq!(
+                (t.direction, t.value_cents),
+                (direction, value),
+                "{subtitle} {title}"
+            );
+        }
+    }
+
+    #[test]
+    fn stored_trades_of_a_dividend_fund_stop_being_distributions_without_a_fetch() {
+        use super::super::{derive_stored_activities, store_fetch};
+        use crate::{models::ConnectorKind, vault::Vault};
+        let dir = crate::test_support::TempDir::new("girocrab-tr-directions");
+        let path = dir.join("v.db").to_string_lossy().into_owned();
+        let v = Vault::open(path, vec![7u8; 32]).unwrap();
+        let kind = ConnectorKind::TradeRepublic;
+        let conn = v
+            .add_bank_connection(kind, String::new(), "login".into())
+            .unwrap();
+        let account = |external_ref: &str, kind| RemoteAccount {
+            external_ref: external_ref.into(),
+            name: external_ref.into(),
+            kind,
+            currency: "EUR".into(),
+            owner: String::new(),
+            iban: String::new(),
+            account_number: String::new(),
+            balance_cents: 0,
+            balance_date: "2026-11-05".into(),
+        };
+        let etf = "Muster Global Dividend (Dist)";
+        let rows = [
+            timeline_row("sell", "Verkaufsorder", "ORDER_EXECUTED", etf, 99_850),
+            timeline_row("priced", "Verkaufsorder", "ORDER_EXECUTED", etf, 99_850),
+            timeline_row(
+                "plan",
+                "Sparplan ausgeführt",
+                "SAVINGS_PLAN_EXECUTED",
+                etf,
+                -2_650,
+            ),
+            timeline_row("paid", "Ausschüttung", "CREDIT", etf, 1_000),
+        ];
+        let units = detail(json!([{"title": "Aktien", "detail": {"text": "10"}}]));
+        let fetch = FetchResult {
+            accounts: vec![
+                account("tr:cash", AccountKind::Cash),
+                account(DEPOT_REF, AccountKind::Brokerage),
+            ],
+            transactions: rows
+                .iter()
+                .map(|r| RemoteTransaction {
+                    account_ref: "tr:cash".into(),
+                    external_id: r.id.clone(),
+                    booking_date: r.date.clone(),
+                    amount_cents: r.amount_cents,
+                    currency: "EUR".into(),
+                    ..Default::default()
+                })
+                .collect(),
+            security_transactions: rows
+                .iter()
+                .map(|r| trade_security(r, &units).unwrap())
+                .collect(),
+            ..Default::default()
+        };
+        store_fetch(&v, kind, conn, fetch).unwrap();
+
+        // what 0.9.4 stored: everything a distribution, worth the cash amount plus the tax
+        // ("priced": the screen named a price, the value is units x price)
+        let db = v.db().unwrap();
+        db.execute_batch(
+            "UPDATE security_transactions SET direction = 'dividend', changed_ms = 1;
+             UPDATE security_transactions SET value_cents = 99900, price_cents = 9990
+              WHERE external_id = 'sell';
+             UPDATE security_transactions SET value_cents = 2700, price_cents = 270
+              WHERE external_id = 'plan';
+             UPDATE settings SET value = '1' WHERE key = 'activities.version';",
+        )
+        .unwrap();
+        derive_stored_activities(&db).unwrap();
+
+        let stored: Vec<(String, String, i64, i64, bool)> = db
+            .prepare(
+                "SELECT external_id, direction, value_cents, price_cents, changed_ms > 1
+                   FROM security_transactions WHERE deleted_ms IS NULL ORDER BY external_id",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            stored,
+            vec![
+                ("paid".into(), "dividend".into(), 1_050, 105, false),
+                ("plan".into(), "buy".into(), 2_500, 250, true),
+                ("priced".into(), "sell".into(), 100_000, 10_000, true),
+                ("sell".into(), "sell".into(), 100_000, 10_000, true),
+            ]
+        );
     }
 
     #[test]

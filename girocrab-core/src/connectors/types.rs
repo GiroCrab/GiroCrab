@@ -300,10 +300,15 @@ pub struct ConnectContext {
     /// Per-account start (account external ref → YYYY-MM-DD): the account's
     /// own newest booking minus 10 days. Accounts not listed use `since`.
     pub since_by_account: HashMap<String, String>,
+    /// Account external ref → day (YYYY-MM-DD) of its last stored fetch. Accounts
+    /// not listed: unknown.
+    pub last_fetch_by_account: HashMap<String, String>,
     /// This sync runs the login's pending full fetch (#1043): `since` was set
     /// by the period the user chose. Only then may a connector try a start
     /// date the bank refuses again with a shorter one: in an ordinary sync
-    /// the bookings between would be skipped for good.
+    /// the bookings between would be skipped for good. Exception: the bank
+    /// says that the date is too far back, and the sync warns of a possible
+    /// gap (Volkswagen Bank, [`last_fetch_by_account`](Self::last_fetch_by_account)).
     pub full_fetch: bool,
     /// Lower date bound while a finite Enable Banking history fetch is pending.
     pub bounded_history_from: Option<String>,
@@ -628,10 +633,14 @@ pub struct FetchResult {
     /// Bank entries delivered as a cash account and a depot (#2997).
     pub depot_splits: Vec<super::depot_split::DepotSplit>,
     /// Accounts (external refs) whose balance could not be read this time: the
-    /// reported `balance_cents` is a placeholder and the stored balance stays.
+    /// reported `balance_cents` is a placeholder and the stored balance stays,
+    /// with its currency if the account carries an empty one.
     pub balances_unknown: Vec<String>,
     /// Explicit bank-reported balances, including zero; never derive a replacement.
     pub balances_reported: Vec<String>,
+    /// The login may have more depots than `accounts` lists (their list could not be read): a
+    /// single fetched one does not show that the only imported depot is the same.
+    pub depots_incomplete: bool,
     /// Credit line (cents, positive) of accounts (external ref) whose issuer reports one (#1143).
     pub credit_limits: Vec<(String, i64)>,
     /// Amount the bank reports as still available (cents) of accounts (external ref) (#2626).
@@ -647,12 +656,15 @@ pub struct FetchResult {
     /// including the ones that have none.
     pub standing_orders_fetched: Vec<String>,
     /// Scheduled transfers (Terminüberweisungen, HKCSB) the bank reported; they are matched with
-    /// the stored ones of each account in `scheduled_transfers_fetched`.
+    /// the stored ones of each account in `scheduled_transfers_fetched`. Those of an account not
+    /// in it (list incomplete) only add or update stored orders (#3660).
     pub scheduled_transfers: Vec<RemoteScheduledTransfer>,
     /// Accounts (external refs) whose scheduled transfers were fetched completely.
     pub scheduled_transfers_fetched: Vec<String>,
     /// Updated connector state to persist.
     pub state: Option<SecretJson>,
+    /// The fetch started with a TAN device name the user entered; `state` holds it (#3714).
+    pub tan_medium_entered: bool,
     /// Keep stored balances and add newly imported bookings to them
     /// (for sources that don't report a balance).
     pub adjust_balances: bool,
@@ -670,6 +682,12 @@ pub struct FetchResult {
     /// The comdirect PostBox next to a FinTS login was fetched (#838): its
     /// last fetch date moves on.
     pub postbox_fetched: bool,
+    /// `source_url` of PostBox documents that were listed but could not be downloaded
+    /// (`postbox_fetched` is false then): their tries are counted per login.
+    pub postbox_failed: Vec<String>,
+    /// The PostBox listing had to leave something out: the documents above are stored,
+    /// and the PostBox stays due.
+    pub postbox_partial: bool,
     /// external_id prefix of provisional bookings (card holds) this fetch
     /// lists completely: stored ones missing from it are removed.
     pub hold_prefix: Option<String>,
@@ -847,6 +865,17 @@ pub trait BankConnector: Send {
             message: tr("Für diese Bank werden Daueraufträge nicht unterstützt.").into(),
         })
     }
+    /// Change or delete a scheduled transfer (HKCSA/HKCSL). Same session rules as
+    /// `send_transfer`.
+    async fn send_scheduled_transfer(
+        &mut self,
+        _ctx: &ConnectContext,
+        _job: &ScheduledTransferJob,
+    ) -> CoreResult<Phase> {
+        Err(CoreError::InvalidInput {
+            message: tr("Für diese Bank werden Terminüberweisungen nicht geändert.").into(),
+        })
+    }
     /// Submit a direct debit collection (SEPA-Lastschrift, HKDSE/HKDME/…).
     /// Same session rules as `send_transfer`.
     async fn send_direct_debit(
@@ -863,6 +892,10 @@ pub trait BankConnector: Send {
     /// Default: executed as a regular transfer.
     fn transfer_result(&self) -> TransferResult {
         TransferResult::default()
+    }
+    /// The order number the bank gave a changed scheduled transfer, when it said so.
+    fn new_order_id(&self) -> Option<String> {
+        None
     }
     /// true once the order itself was handed to the bank. A connection error
     /// after that point means the result is unknown, not "not executed".
@@ -945,6 +978,28 @@ pub struct RemoteScheduledTransfer {
     pub execution_date: String,
     pub can_change: bool,
     pub can_delete: bool,
+}
+
+/// A scheduled transfer to change or delete at the bank (HKCSA / HKCSL). The data is what goes
+/// into the order: the new values for `Change`, the stored ones for `Delete`.
+#[derive(Debug, Clone)]
+pub struct ScheduledTransferJob {
+    pub action: crate::models::ScheduledTransferAction,
+    /// `planned_transfers.id` of the order, to mirror the result locally.
+    pub row_id: i64,
+    pub source_iban: String,
+    pub source_owner: String,
+    /// The bank's order id.
+    pub order_id: String,
+    /// The EndToEndId of the order; empty when the bank has none of this app's.
+    pub end_to_end_id: String,
+    pub recipient_name: String,
+    pub recipient_iban: String,
+    pub recipient_bic: Option<String>,
+    pub amount_cents: i64,
+    pub purpose: String,
+    /// `YYYY-MM-DD`.
+    pub execution_date: String,
 }
 
 /// A standing order to create, change or delete at the bank (#496). The data

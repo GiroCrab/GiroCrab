@@ -33,7 +33,8 @@ extension AppModel {
             guard let self, self.vault === vault, self.sharesEnableBankingKey else { return }
             // read only now: a key saved here meanwhile is what gets compared
             let here = self.vaultEnableBankingApp()
-            self.applyEnableBankingKey(EnableBankingKeySync.reconcile(vault: here, store: stored), here: here, vault: vault)
+            let synced = (try? vault.getSetting(key: EnableBankingKeySync.syncedSetting)) ?? nil
+            self.applyEnableBankingKey(EnableBankingKeySync.reconcile(vault: here, store: stored, synced: synced), here: here, vault: vault)
             // after the default: taking over a new one pins the logins first (#962)
             self.syncEnableBankingLogins(.open)
         }
@@ -43,11 +44,13 @@ extension AppModel {
         enableBankingKeyLog.info("open: \(String(describing: action).prefix(8), privacy: .public)")
         switch action {
         case .none:
-            break
+            // vault and store agree
+            if let here, here.isComplete { markEnableBankingKeyShared(here, vault: vault) }
         case .adopt(let app):
             do {
                 try vault.setSetting(key: "enablebanking.application_id", value: app.applicationID)
                 try vault.setSetting(key: "enablebanking.private_key_pem", value: app.pem)
+                markEnableBankingKeyShared(app, vault: vault)
                 reloadSettings()
                 if !AppDefaults.store.bool(forKey: EnableBankingKeySync.noticeSuppressedKey) {
                     // logins with their own application (#824) keep it
@@ -57,28 +60,38 @@ extension AppModel {
                 }
             } catch {
                 Self.debugLog("enablebanking key adopt failed: \(error)")
+                AppLog.recordInBackground(.keySyncFailed(cause: .of(error)))
             }
         case .upload(let app):
-            uploadEnableBankingKey(app)
+            uploadEnableBankingKey(app, vault: vault)
         }
+    }
+
+    /// Remembers that the store holds `app` (see `EnableBankingKeySync.reconcile`).
+    private func markEnableBankingKeyShared(_ app: EnableBankingApp, vault: Vault) {
+        let mark = EnableBankingKeySync.fingerprint(app)
+        guard ((try? vault.getSetting(key: EnableBankingKeySync.syncedSetting)) ?? nil) != mark else { return }
+        try? vault.setSetting(key: EnableBankingKeySync.syncedSetting, value: mark)
     }
 
     /// After one of the two settings was saved here: share the new state (no
     /// reconcile – the store still holds the old key and must not win).
     func enableBankingSettingSaved(_ key: String) {
-        guard Self.enableBankingKeySettings.contains(key), sharesEnableBankingKey,
+        guard Self.enableBankingKeySettings.contains(key), sharesEnableBankingKey, let vault,
               let app = vaultEnableBankingApp(), app.isComplete else { return }
-        uploadEnableBankingKey(app)
+        uploadEnableBankingKey(app, vault: vault)
         // a new default pinned the logins to the old one (#962)
         syncEnableBankingLogins(.shareOnly)
     }
 
-    private func uploadEnableBankingKey(_ app: EnableBankingApp) {
+    private func uploadEnableBankingKey(_ app: EnableBankingApp, vault: Vault) {
         do {
             try enableBankingKeyStore.save(app)
+            markEnableBankingKeyShared(app, vault: vault)
         } catch {
             // no iCloud Keychain here: the setting itself is stored anyway
             Self.debugLog("enablebanking key upload failed: \(error)")
+            AppLog.recordInBackground(.keySyncFailed(cause: .of(error)))
         }
     }
 }

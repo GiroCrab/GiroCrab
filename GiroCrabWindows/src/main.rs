@@ -67,7 +67,7 @@ use girocrab_core::{
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use zeroize::Zeroizing;
 
-use daily::{Filter, Row, StatusFilter};
+use daily::{Filter, Row, StatusFilter, limit_lines};
 use nav::Target;
 
 mod view_prefs;
@@ -1526,6 +1526,10 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
         return Ok("Keine Bankverbindung eingerichtet.".into());
     }
     let rt = tokio_runtime()?;
+    // Before bank contact: the current policy (the demo bank contacts nobody).
+    if !demo {
+        policy::refresh(VERSION);
+    }
     let (mut done, mut imported, mut partial, mut problems) = (0u32, 0u32, 0u32, vec![]);
     for c in connections.iter().filter(|c| !c.all_accounts_archived) {
         if policy::apply(VERSION).all {
@@ -1542,7 +1546,6 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
         }
         if sync_flow::auth_for(c.connector) == sync_flow::Auth::FileImport {
             let result = import_export_file(&vault, c.id, &c.display_name);
-            log_file_import(&vault, c.id, &result);
             match result {
                 Ok(Some(s)) => {
                     done += 1;
@@ -1860,6 +1863,81 @@ fn add_bank(
         r.name,
         sync_flow::added_hint(file_import)
     ))
+}
+
+mod rah10_ui;
+
+fn clear_rah10_keys(win: &MainWindow) {
+    win.set_rah10_keys_needed(false);
+    win.set_rah10_keys_confirmed(false);
+    win.set_rah10_bank_keys(ModelRc::new(VecModel::from(Vec::<Rah10BankKey>::new())));
+}
+
+/// Anonymous first-key request for the selected RAH-10 keyfile, guarded like bank add.
+/// The fetched candidates are untrusted until the user confirms both fingerprints.
+fn start_rah10_bank_key_fetch(
+    weak: slint::Weak<MainWindow>,
+    vault: Arc<Vault>,
+    password: String,
+    add_generation: &'static std::sync::atomic::AtomicU64,
+) {
+    let generation = add_generation.load(Ordering::SeqCst);
+    if let Some(win) = weak.upgrade() {
+        if policy::apply(VERSION).all {
+            win.set_add_status("Gesperrt: Diese Version darf keine Bank hinzufügen.".into());
+            return;
+        }
+        win.set_add_busy(true);
+        win.set_add_status("Öffentliche Bankschlüssel werden abgerufen …".into());
+    }
+    let selected = rah10_ui::selected();
+    let pick = selected.as_ref().map(|(pick, _)| *pick);
+    let attempt = rah10_ui::begin_fetch();
+    std::thread::spawn(move || {
+        let (result, cause) = run_guarded_traced(ADD_BANK_TIMEOUT, move || {
+            rah10_ui::fetch_bank_keys(vault, password, selected, attempt, || {
+                // Before bank contact: the current policy, not only the one known at startup.
+                if policy::refresh(VERSION).all {
+                    return Err("Gesperrt: Diese Version darf keine Bank hinzufügen.".into());
+                }
+                Ok(())
+            })
+        });
+        if cause.is_some() {
+            rah10_ui::cancel_fetch(); // timed out: the worker may still be running
+        }
+        let result = match (result, cause) {
+            (Err(_), Some(cause)) => Err(rah10_ui::fetch_guard_error_text(
+                cause,
+                ADD_BANK_TIMEOUT.as_secs(),
+            )),
+            (result, _) => result,
+        };
+        let _ = weak.upgrade_in_event_loop(move |win| {
+            if add_generation.load(Ordering::SeqCst) != generation {
+                return; // locked meanwhile: stale completion
+            }
+            win.set_add_busy(false);
+            if rah10_ui::selected().map(|(pick, _)| pick) != pick {
+                return; // another file meanwhile
+            }
+            match result {
+                Ok(rows) => {
+                    win.set_rah10_bank_keys(ModelRc::new(VecModel::from(
+                        rows.into_iter()
+                            .map(|r| Rah10BankKey {
+                                title: r.title.into(),
+                                fingerprint: r.fingerprint.into(),
+                            })
+                            .collect::<Vec<_>>(),
+                    )));
+                    win.set_rah10_keys_confirmed(false);
+                    win.set_add_status("".into());
+                }
+                Err(e) => win.set_add_status(e.into()),
+            }
+        });
+    });
 }
 
 fn tokio_runtime() -> Result<tokio::runtime::Runtime, String> {
@@ -2241,6 +2319,7 @@ fn apply_transfer_rule(win: &MainWindow, index: i32) {
 /// and masked in privacy mode; no state is kept.
 fn wire_transfer_bank(win: &MainWindow) {
     let weak = win.as_weak();
+    win.on_limit_lines(|text, max| daily::limit_lines(text.as_str(), max.max(0) as usize).into());
     win.on_transfer_iban_edited(move |iban| {
         if let Some(win) = weak.upgrade() {
             let line = daily::iban_bank_line(iban.as_str(), privacy_on(&win));
@@ -2328,8 +2407,22 @@ fn pick_import_file() -> Option<PathBuf> {
     std::env::var_os("GIROCRAB_IMPORT_FILE").map(PathBuf::from)
 }
 
+/// Reads the picked export. The core logs only what it is handed, so a file that cannot be
+/// read is noted in the Abrufprotokoll here.
+fn read_export_logged(vault: &Vault, id: i64, path: &std::path::Path) -> Result<Vec<u8>, String> {
+    sync_flow::read_export(path).inspect_err(|e| {
+        let _ = vault.log_sync(
+            Some(id),
+            SyncLogSource::Manual,
+            SyncLogOutcome::Error,
+            e.clone(),
+            0,
+        );
+    })
+}
+
 /// File-import connection (Finpension, #975), called from the sync worker: the user picks the
-/// export, the core imports it into connection `id`. `Ok(None)` = dialog cancelled (skipped).
+/// export, the core imports it into connection `id` and logs it. `Ok(None)` = dialog cancelled (skipped).
 fn import_export_file(
     vault: &Arc<Vault>,
     id: i64,
@@ -2338,26 +2431,12 @@ fn import_export_file(
     let Some(path) = pick_export_file(bank) else {
         return Ok(None);
     };
-    let bytes = sync_flow::read_export(&path)?;
+    let bytes = read_export_logged(vault, id, &path)?;
     vault
         .clone()
         .import_finpension_export(id, bytes)
         .map(Some)
         .map_err(|e| sync_flow::import_error_text(&e.to_string()))
-}
-
-/// Sync-history entry of a file import; a cancelled pick (`Ok(None)`) leaves none.
-fn log_file_import(
-    vault: &Vault,
-    id: i64,
-    result: &Result<Option<girocrab_core::connectors::SyncSummary>, String>,
-) {
-    let (outcome, message, imported) = match result {
-        Ok(Some(s)) => (SyncLogOutcome::Ok, String::new(), s.transactions_imported),
-        Ok(None) => return,
-        Err(e) => (SyncLogOutcome::Error, e.clone(), 0),
-    };
-    let _ = vault.log_sync(Some(id), SyncLogSource::Manual, outcome, message, imported);
 }
 
 /// Native file dialog for a bank export (Windows). Elsewhere (development builds) there is none.
@@ -2494,7 +2573,12 @@ fn run_transfer(
     bank: &str,
     ui: &DialogBridge,
 ) -> Result<String, String> {
-    if policy::apply(VERSION).all {
+    let block = if demo {
+        policy::apply(VERSION)
+    } else {
+        policy::refresh(VERSION)
+    };
+    if block.all {
         return Err(
             "Überweisung gesperrt: Diese Version ist durch die Sicherheitssperre gesperrt.".into(),
         );
@@ -2700,6 +2784,14 @@ fn main() -> Result<(), slint::PlatformError> {
         &format!("start v{VERSION} tresor={}", vault_path_for_log()),
     );
     views_ui::purge_stale_documents();
+    // Banking policy: kept next to the vault, checked in the background at start (the
+    // demo vault contacts no bank and no server).
+    policy::init(&vault_path());
+    if !vault_key::bypassed() {
+        std::thread::spawn(|| {
+            policy::refresh(VERSION);
+        });
+    }
     let screenshot = screenshot_path_from_args(std::env::args().skip(1));
     if screenshot.is_some() && std::env::var_os("SLINT_BACKEND").is_none() {
         // Software rendering: the isolated window texture is capturable (Metal is not).
@@ -3054,6 +3146,156 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
     {
+        let weak = win.as_weak();
+        win.on_rah10_reset(move || {
+            rah10_ui::forget_selection();
+            if let Some(win) = weak.upgrade() {
+                win.set_rah10_mode(false);
+                win.set_rah10_file_label("".into());
+                clear_rah10_keys(&win);
+                win.set_add_status("".into());
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        win.on_rah10_pick_file(move || {
+            let (weak, generation) = (weak.clone(), rah10_ui::generation());
+            std::thread::spawn(move || {
+                let Some(path) = rah10_ui::pick_keyfile() else {
+                    return;
+                };
+                let Some(pick) = rah10_ui::begin_pick(generation) else {
+                    return;
+                };
+                // No label while the file is read: "Hinzufügen" stays disabled.
+                let _ = weak.upgrade_in_event_loop(move |win| {
+                    if rah10_ui::is_current(generation, pick) {
+                        win.set_rah10_file_label("".into());
+                        clear_rah10_keys(&win);
+                    }
+                });
+                let Some(result) = rah10_ui::select(path, generation, pick) else {
+                    return;
+                };
+                let _ = weak.upgrade_in_event_loop(move |win| {
+                    // Reset or newer pick after `select` returned: this result is outdated.
+                    if !rah10_ui::is_current(generation, pick) {
+                        return;
+                    }
+                    match result {
+                        Ok(label) => {
+                            win.set_rah10_file_label(label.into());
+                            win.set_add_status("".into());
+                        }
+                        Err(e) => {
+                            win.set_rah10_file_label("".into());
+                            win.set_add_status(e.into());
+                        }
+                    }
+                });
+            });
+        });
+    }
+    win.on_rah10_cancel_fetch(rah10_ui::cancel_fetch);
+    {
+        let (weak, vault) = (win.as_weak(), vault.clone());
+        win.on_rah10_fetch_bank_keys(move |password| {
+            let Some(v) = vault.lock().unwrap().clone() else {
+                return;
+            };
+            start_rah10_bank_key_fetch(weak.clone(), v, password.to_string(), &ADD_GENERATION);
+        });
+    }
+    {
+        let weak = win.as_weak();
+        win.on_rah10_check_keys(move |sign, encrypt| {
+            if let Some(win) = weak.upgrade() {
+                win.set_rah10_keys_confirmed(rah10_ui::keys_confirmed(&sign, &encrypt));
+            }
+        });
+    }
+    {
+        win.on_rah10_open_key_source(|| {
+            if let Err(e) = sync_flow::open_in_browser(rah10_ui::key_source_url()) {
+                crate::diag::warn("rah10-setup", &e);
+            }
+        });
+    }
+    {
+        let (weak, vault) = (win.as_weak(), vault.clone());
+        win.on_rah10_add(move |password, sign, encrypt| {
+            let (Some(win), Some(v)) = (weak.upgrade(), vault.lock().unwrap().clone()) else {
+                return;
+            };
+            if policy::apply(VERSION).all {
+                win.set_add_status("Gesperrt: Diese Version darf keine Bank hinzufügen.".into());
+                return;
+            }
+            win.set_add_busy(true);
+            win.set_add_status("Schlüsseldatei wird geprüft …".into());
+            let weak = win.as_weak();
+            let password = password.to_string();
+            let expected = vec![sign.to_string(), encrypt.to_string()];
+            let needs_confirmed_keys =
+                win.get_rah10_keys_needed() && win.get_rah10_keys_confirmed();
+            let generation = ADD_GENERATION.load(Ordering::SeqCst);
+            let worker_vault = v.clone();
+            let selected = rah10_ui::selected();
+            let submitted = selected.as_ref().map(|(pick, _)| *pick);
+            let worker_password = password.clone();
+            std::thread::spawn(move || {
+                let (result, cause) = run_guarded_traced(ADD_BANK_TIMEOUT, move || {
+                    if needs_confirmed_keys {
+                        rah10_ui::add_with_bank_keys(
+                            &worker_vault,
+                            worker_password,
+                            selected,
+                            expected,
+                        )
+                    } else {
+                        rah10_ui::add(&worker_vault, worker_password, selected)
+                    }
+                });
+                let result = match (result, cause) {
+                    (Err(_), Some(cause)) => Err(rah10_ui::guard_error_text(
+                        cause,
+                        ADD_BANK_TIMEOUT.as_secs(),
+                    )),
+                    (result, _) => result,
+                };
+                let _ = weak.upgrade_in_event_loop(move |win| {
+                    if ADD_GENERATION.load(Ordering::SeqCst) != generation {
+                        return; // locked meanwhile: stale completion
+                    }
+                    win.set_add_busy(false);
+                    match result {
+                        Ok(rah10_ui::AddOutcome::NeedsBankKeys) => {
+                            // Cancelled or reopened meanwhile: no request to the bank.
+                            if !win.get_add_open()
+                                || rah10_ui::selected().map(|(pick, _)| pick) != submitted
+                            {
+                                return;
+                            }
+                            clear_rah10_keys(&win);
+                            win.set_rah10_keys_needed(true);
+                            win.set_add_status("".into());
+                            start_rah10_bank_key_fetch(win.as_weak(), v, password, &ADD_GENERATION);
+                        }
+                        Ok(rah10_ui::AddOutcome::Added(msg)) => {
+                            let sel = Some(win.get_selected() as i64).filter(|s| *s >= 0);
+                            views_ui::invalidate_planned_count();
+                            show(&win, &v, sel);
+                            win.set_sync_status(msg.into());
+                            win.set_add_open(false);
+                        }
+                        Err(e) => win.set_add_status(e.into()),
+                    }
+                });
+            });
+        });
+    }
+    {
         let (weak, vault, demo_active, bridge) = (
             win.as_weak(),
             vault.clone(),
@@ -3274,7 +3516,7 @@ fn main() -> Result<(), slint::PlatformError> {
             ADD_GENERATION.fetch_add(1, Ordering::SeqCst);
             win.set_add_open(false);
             win.set_add_busy(false);
-            win.set_add_status("".into());
+            win.invoke_rah10_reset(); // also clears the add status
             win.set_add_period(history_ui::MAX_INDEX);
             *vault.lock().unwrap() = None;
             bug_report_ui::reset(&win);
@@ -3442,6 +3684,12 @@ fn main() -> Result<(), slint::PlatformError> {
             let current = transfer_fields(&win);
             match girocode::paste_into(&current, clipboard.as_str()) {
                 Ok(f) => {
+                    // Normalize inserted line breaks so pasted text cannot exceed the
+                    // visible line limit: recipient max 2 lines, purpose max 4 lines
+                    // (#2777 review). Excess breaks become spaces.
+                    let name = limit_lines(&f.name, 2);
+                    let purpose = limit_lines(&f.purpose, 4);
+                    let f = girocode::Fields { name, purpose, ..f };
                     set_transfer_fields(&win, &f);
                     // `transfer-iban-edited` fires for user edits only, so refresh the bank line here.
                     if !win.get_tr_recipient_locked() {
@@ -4139,45 +4387,15 @@ mod tests {
     }
 
     #[test]
-    fn file_import_is_logged_except_cancelled() {
-        use girocrab_core::connectors::SyncSummary;
-        use girocrab_core::sync_log::SyncLogFilter;
-        let db = TempDb::new("fileimp");
+    fn an_unreadable_export_is_logged() {
+        let db = TempDb::new("unreadable-export");
         let vault = Vault::open(db.path_string(), vec![5; 32]).unwrap();
-        let summary = SyncSummary {
-            accounts_updated: 1,
-            transactions_imported: 3,
-            transactions_categorized: 0,
-            transactions_skipped_archived: 0,
-            new_accounts: vec![],
-            revoked_accounts: vec![],
-            postbox_documents: None,
-            warnings: vec![],
-            hints: vec![],
-            documents_imported: 0,
-            security_transactions: 0,
-            holdings: 0,
-            history_incomplete: false,
-            history_remaining: 0,
-            history_total: 0,
-            documents_off: false,
-            approval_skipped: false,
-        };
-        log_file_import(&vault, 1, &Ok(None));
-        let none = SyncLogFilter::default();
-        assert!(vault.list_sync_log(none.clone()).unwrap().is_empty());
-        log_file_import(&vault, 1, &Ok(Some(summary)));
-        log_file_import(&vault, 1, &Err("kaputt".into()));
-        let log = vault.list_sync_log(none).unwrap();
-        assert_eq!(log.len(), 2);
-        assert!(
-            log.iter()
-                .any(|e| e.outcome == SyncLogOutcome::Ok && e.imported == 3)
-        );
-        assert!(
-            log.iter()
-                .any(|e| e.outcome == SyncLogOutcome::Error && e.message == "kaputt")
-        );
+        let missing = db.0.with_extension("missing");
+        let error = read_export_logged(&vault, 1, &missing).unwrap_err();
+        let log = vault.list_sync_log(Default::default()).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].outcome, SyncLogOutcome::Error);
+        assert_eq!(log[0].message, error);
     }
 
     #[test]

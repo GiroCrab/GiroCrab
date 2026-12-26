@@ -199,6 +199,8 @@ import GiroCrabCore
         #expect(DepotValueHistory.axisDigits([-5, 0, 5, 10]) == 0)
         #expect(DepotValueHistory.axisDigits([0.5, 1, 1.5]) == 1)
         #expect(DepotValueHistory.axisDigits([0.25, 0.5, 0.75]) == 2)
+        #expect(DepotValueHistory.axisDigits([0.0998, 0.1, 0.1002]) == 4, "a price of a few cents")
+        #expect(DepotValueHistory.axisDigits([0.000001, 0.0000015, 0.000002]) == 7, "a coin worth almost nothing")
         #expect(DepotValueHistory.axisDigits([3]) == 0)
     }
 

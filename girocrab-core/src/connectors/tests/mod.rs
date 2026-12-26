@@ -464,6 +464,7 @@ fn history_bookings_arrive_checked_and_stored_documents_get_linked() {
         bytes: bytes.to_vec(),
         source_url: "https://example.invalid/doc/1".into(),
         date: "2024-05-02".into(),
+        delivered: String::new(),
     };
     // first the PDF alone (its booking is older than the sync window of that time)
     let first = FetchResult {
@@ -938,6 +939,75 @@ fn archived_psd2_account_is_not_reported_as_revoked() {
     let st = v.connection_status(conn).unwrap();
     assert_eq!(st.revoked_account_count, 0);
     std::fs::remove_file(p).ok();
+}
+
+#[test]
+fn an_account_archived_during_its_fetch_does_not_count_as_read() {
+    let p_dir = crate::test_support::TempDir::new("girocrab-listed");
+    let p = p_dir.join("v.db");
+    let v = Vault::open(p.to_string_lossy().to_string(), vec![3u8; 32]).unwrap();
+    let conn = v
+        .add_bank_connection(
+            ConnectorKind::FinTsGeneric,
+            "50010517".into(),
+            "login".into(),
+        )
+        .unwrap();
+    let acc = |r: &str| RemoteAccount {
+        external_ref: r.into(),
+        name: r.into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: r.into(),
+        currency: "EUR".into(),
+        kind: AccountKind::Checking,
+        balance_cents: 0,
+        balance_date: "2026-11-10".into(),
+    };
+    let period = serde_json::json!({"from": "2026-01-01", "on": "2026-11-10"});
+    let fetch = || {
+        FetchResult {
+        accounts: vec![acc("alt"), acc("neu")],
+        state: Some(
+            serde_json::json!({"system_id": "1", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {}, "tan_required": {}, "listed": {"alt": period, "neu": period}})
+                .into(),
+        ),
+        ..Default::default()
+    }
+    };
+    let read = || {
+        let state: crate::secret::SecretJson = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT state_json FROM bank_connections WHERE id = ?1",
+                [conn],
+                |r| r.get(0),
+            )
+            .unwrap();
+        state.with_value(|s| {
+            let mut refs: Vec<String> = s["listed"].as_object().unwrap().keys().cloned().collect();
+            refs.sort();
+            refs
+        })
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, conn, fetch()).unwrap();
+    assert_eq!(read(), ["alt", "neu"]);
+    let accounts = v.list_accounts().unwrap();
+    let old = accounts.iter().find(|a| a.name == "alt").unwrap();
+    v.set_account_archived(old.id, true).unwrap();
+    store_fetch(&v, ConnectorKind::FinTsGeneric, conn, fetch()).unwrap();
+    assert_eq!(read(), ["neu"]);
+    // switched off, but not archived yet: the choice is saved first
+    v.clone()
+        .set_connection_account_choices(conn, vec!["alt".into()])
+        .unwrap();
+    v.db()
+        .unwrap()
+        .execute("UPDATE accounts SET archived_unix = NULL", [])
+        .unwrap();
+    store_fetch(&v, ConnectorKind::FinTsGeneric, conn, fetch()).unwrap();
+    assert_eq!(read(), ["alt"]);
 }
 
 #[test]
@@ -3840,6 +3910,74 @@ fn amounts_above_the_sepa_limit_are_rejected_before_the_tan() {
 }
 
 #[test]
+fn transfer_line_breaks_become_spaces() {
+    assert_eq!(
+        super::persist::one_line_text("Rechnung 4711\r\nKunde 12\nDanke\n"),
+        "Rechnung 4711 Kunde 12 Danke"
+    );
+    assert_eq!(
+        super::persist::one_line_text(" Müller\r\nGmbH\n"),
+        "Müller GmbH"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn transfer_name_and_purpose_line_breaks_are_stored_one_line() {
+    let (v, path) = demo_vault();
+    let acc = v
+        .list_accounts()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.name == "Musterbank Girokonto" && a.connection_id.is_some())
+        .unwrap();
+    let s = v
+        .clone()
+        .begin_transfer(
+            SepaTransferRequest {
+                account_id: acc.id,
+                recipient_name: "Müller\nGmbH".into(),
+                recipient_iban: "DE89370400440532013000".into(),
+                recipient_bic: None,
+                amount_cents: 1_250,
+                purpose: "Rechnung\r\n42\nDanke".into(),
+                instant: false,
+                execution_date: None,
+            },
+            "pin".into(),
+            true,
+        )
+        .unwrap();
+    let mut step = s.start().await.unwrap();
+    while matches!(
+        step,
+        TransferStep::NeedsChallenge { .. } | TransferStep::StillWaiting { .. }
+    ) {
+        step = s.poll().await.unwrap();
+    }
+    assert!(matches!(step, TransferStep::Finished { .. }), "{step:?}");
+    let page = v
+        .list_transactions(BookingFilter {
+            account_ids: vec![acc.id],
+            category_id: None,
+            include_subcategories: false,
+            uncategorized_only: false,
+            search: Some("Müller GmbH".into()),
+            date_from: None,
+            date_to: None,
+            limit: 10,
+            offset: 0,
+            scope: BookingScope::All,
+            merchant_key: None,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(page.transactions.len(), 1);
+    assert_eq!(page.transactions[0].counterparty, "Müller GmbH");
+    assert_eq!(page.transactions[0].purpose, "Rechnung 42 Danke");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn savings_transfer_only_goes_to_an_own_active_checking_account() {
     let (v, path) = demo_vault();
     let accounts = v.list_accounts().unwrap();
@@ -4212,17 +4350,23 @@ mod batch_transfer;
 mod body_limit;
 mod content_id;
 mod direct_debit;
+mod distribution_credits;
 mod document_matching;
 mod easybank_listing;
 mod fetch_prompt;
 mod history;
 mod hold_takeover;
 mod import_takeover;
+mod import_twins;
 mod payment_method;
 mod postbox;
 pub(crate) mod redirects;
+mod reversal_refs;
+mod rules_on_fetch;
 mod scalable_activities;
 mod scalable_day_change;
+mod scheduled_confirmed;
+mod scheduled_transfer;
 mod standing_order;
 mod statements_auto;
 mod sync_session_retry;
@@ -4310,6 +4454,7 @@ fn fetch_with_document() -> FetchResult {
             bytes: b"%PDF-1.4 x".to_vec(),
             source_url: "tr:doc:1".into(),
             date: "2026-11-01".into(),
+            delivered: String::new(),
         }],
         ..Default::default()
     }
