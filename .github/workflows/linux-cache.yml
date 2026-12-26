@@ -34,8 +34,8 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
-  # Job name, `env`, container and the steps up to the Rust cache must match the job `debian` of
-  # ci.yml: the key contains the first two, and the cache only fits the same paths.
+  # Job name, `env`, container, packages and the Rust cache must match the job `debian` of ci.yml:
+  # the key contains the first two, and the cache only fits the same paths.
   debian:
     # Caches of other branches would be invisible to PRs.
     if: github.ref == 'refs/heads/main'
@@ -65,8 +65,15 @@ jobs:
         with:
           persist-credentials: false
       - name: Rust toolchain
+        env:
+          version: 1.29.4
+          sha256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          curl --proto '=https' --tlsv1.2 -sSfo /tmp/rustup-init \
+            "https://static.rust-lang.org/rustup/archive/$version/x86_64-unknown-linux-gnu/rustup-init"
+          echo "$sha256  /tmp/rustup-init" | sha256sum -c -
+          chmod +x /tmp/rustup-init
+          /tmp/rustup-init -y --profile minimal --default-toolchain none
           "$HOME/.cargo/bin/rustup" toolchain install  # version: rust-toolchain.toml
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
