@@ -1,6 +1,8 @@
 package de.girocrab.app.security
 
+import de.girocrab.app.model.OfflineAccountDraftScope
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
 
@@ -37,5 +39,23 @@ class VaultImporterCommitOrderTest {
         assertEquals(listOf("rotate"), steps)
         assertFalse("the wrapped key must not be published", steps.contains("storeWrapped"))
         assertEquals("vault instance id not persisted", thrown?.message)
+    }
+
+    @Test
+    fun processDeathRightAfterStoringTheWrappedKeyNeverReusesTheOldDraftScope() {
+        val canonicalPath = "/data/user/0/de.girocrab.app/files/vault.db"
+        var persistedIdentity = "old-instance"
+        val draftKey = OfflineAccountDraftScope.instanceKey(canonicalPath, persistedIdentity)
+
+        // The process dies right after the wrapped key is stored, before the caller adopts the vault.
+        runCatching {
+            commitReplacementVault(
+                beforeCommit = { persistedIdentity = "replacement-instance" },
+                storeWrapped = { throw IllegalStateException("process death") },
+            )
+        }
+
+        // The restarted process derives the scope from the persisted identity at the same path.
+        assertNotEquals(draftKey, OfflineAccountDraftScope.instanceKey(canonicalPath, persistedIdentity))
     }
 }
