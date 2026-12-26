@@ -6132,6 +6132,15 @@ QtObject {
     function exportVaultKey(done) { coreAsync("export_key", {}, done) }
     /// Clipboard that forgets the key after 60 s (VaultKeyManager.copyToPasteboard).
     function copySecret(text) { run(() => core("copy_secret", { text: text })) }
+    /// SecretClipboard.actionsBlocked: a secret on screen (access key, MCP entry with key, suggested backup
+    /// password) is covered and cannot be selected or copied in any privacy mode or while locked.
+    readonly property bool secretsBlocked: effectiveRedaction !== 0 || !isUnlocked
+    /// SecretClipboard.copy: false when blocked.
+    function copyShownSecret(text) {
+        if (secretsBlocked) return false
+        copySecret(text)
+        return true
+    }
     /// Restores / adopts a key: rekeys the open vault, or checks it against the locked vault file.
     function importVaultKey(text, done, failed) {
         coreAsync("import_key", { text: text }, () => {

@@ -32,6 +32,8 @@ Sheet {
         password.text = p; repeated.text = p; suggestion = p; copied = false
     }
     Timer { id: copiedReset; interval: 60000; onTriggered: sheet.copied = false }
+    // a lock closes the sheet: nothing of the vault stays on screen
+    Connections { target: AppModel; function onIsUnlockedChanged() { if (!AppModel.isUnlocked && !sheet.restoring) sheet.close() } }
 
     ColumnLayout {
         width: sheet.availableWidth
@@ -71,11 +73,12 @@ Sheet {
             Layout.fillWidth: true
             Text { text: sheet.suggestion; font.family: "monospace"; font.pixelSize: Theme.body + 1; color: Theme.text
                    Layout.fillWidth: true; elide: Text.ElideRight
-                   Sensitive {} }   // a password in clear text
+                   Sensitive { amounts: true } }   // a password in clear text: hidden in every privacy mode
             IconButton {
                 symbol: sheet.copied ? "checkmark" : "doc.on.doc"
                 text: sheet.copied ? qsTr("Kopiert") : qsTr("Kopieren"); tint: Theme.accent
-                onClicked: { AppModel.copySecret(sheet.suggestion); sheet.copied = true; copiedReset.restart() }
+                enabled: !AppModel.secretsBlocked
+                onClicked: if (AppModel.copyShownSecret(sheet.suggestion)) { sheet.copied = true; copiedReset.restart() }
             }
         }
         Text {
