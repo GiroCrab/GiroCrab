@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import org.junit.Assert.assertTrue
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.girocrab.app.model.Account
 import de.girocrab.app.model.AccountKind
@@ -57,7 +58,7 @@ class DepotUiTest {
     )
 
     private fun holding() = DepotHolding(
-        isin = "DE0000000009",
+        isin = "DE0000000004",
         wkn = "MUSTER",
         name = "Muster ETF",
         quantity = 10.0,
@@ -77,7 +78,7 @@ class DepotUiTest {
         id = id,
         accountId = 7L,
         bookingDate = date,
-        isin = "DE0000000009",
+        isin = "DE0000000004",
         name = "Muster ETF",
         direction = direction,
         quantity = 1.0,
@@ -100,7 +101,7 @@ class DepotUiTest {
         ),
         valuePositions = listOf(
             ValuePosition(
-                position = "DE0000000009",
+                position = "DE0000000004",
                 name = "Muster ETF",
                 currency = "EUR",
                 firstDate = "2026-12-01",
@@ -251,7 +252,7 @@ class DepotUiTest {
 
         assertEquals(1, opened.size)
         assertEquals(7L, opened.single().first)
-        assertEquals("DE0000000009", opened.single().second.position)
+        assertEquals("DE0000000004", opened.single().second.position)
     }
 
     @Test
@@ -264,7 +265,7 @@ class DepotUiTest {
             depotRead = read(),
             positionHistory = PositionHistoryState(
                 accountId = 7L,
-                position = "DE0000000009",
+                position = "DE0000000004",
                 name = "Muster ETF",
                 currency = "EUR",
                 points = listOf(
@@ -297,9 +298,11 @@ class DepotUiTest {
         render(state)
 
         compose.waitForIdle()
-        compose.onNodeWithText("•••••").assertExists()
+        // Scroll to the lazy holding row before asserting that no identifier leaks there.
+        compose.onNodeWithTag("depot-positions").performScrollToNode(hasText("•••••"))
+        assertTrue(compose.onAllNodesWithText("•••••").fetchSemanticsNodes().isNotEmpty())
         compose.onAllNodesWithText("Muster ETF", substring = true).assertCountEquals(0)
-        compose.onAllNodesWithText("DE0000000009", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("DE0000000004", substring = true).assertCountEquals(0)
         compose.onAllNodesWithText("MUSTER", substring = true).assertCountEquals(0)
         compose.onAllNodesWithText("2026-12-01", substring = true).assertCountEquals(0)
 
@@ -314,6 +317,26 @@ class DepotUiTest {
         compose.waitForIdle()
         compose.onAllNodesWithText("2026-12-01", substring = true).assertCountEquals(0)
         compose.onAllNodesWithText("2026-12-03", substring = true).assertCountEquals(0)
-        compose.onNodeWithText("•••••").assertExists()
+        assertTrue(compose.onAllNodesWithText("•••••").fetchSemanticsNodes().isNotEmpty())
+    }
+
+    /** Unmasked control: the same fixture must show identifiers and Verlauf dates when privacy is off. */
+    @Test
+    fun unmaskedControlShowsIdentifiersAndVerlaufDates() {
+        val state = AppUiState(
+            vaultState = VaultState.Own,
+            data = VaultSnapshot(accounts = listOf(account())),
+            scope = Scope.OneAccount("7"),
+            privacyMode = false,
+            depotRead = read(),
+        )
+        render(state)
+        compose.waitForIdle()
+        compose.onAllNodesWithText("DE0000000004", substring = true).assertCountEquals(1)
+        compose.onAllNodesWithText("MUSTER", substring = true).assertCountEquals(1)
+        compose.onNodeWithText("Verlauf").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("2026-12-01", substring = true).assertCountEquals(1)
+        compose.onAllNodesWithText("2026-12-03", substring = true).assertCountEquals(1)
     }
 }

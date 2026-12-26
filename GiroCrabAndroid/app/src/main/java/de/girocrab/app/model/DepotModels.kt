@@ -373,7 +373,7 @@ object DepotMetrics {
         for (h in holdings) {
             val g = HoldingFigures.gain(h) ?: continue
             f = f.copy(
-                amountCents = f.amountCents + if (g.reported || g.costCents > 0L) g.cents else 0L,
+                amountCents = f.amountCents + if (g.costCents > 0L) g.cents else 0L,
                 baseCents = f.baseCents + maxOf(g.costCents, 0L),
                 covered = f.covered + 1,
                 calculated = f.calculated + if (g.reported) 0 else 1,

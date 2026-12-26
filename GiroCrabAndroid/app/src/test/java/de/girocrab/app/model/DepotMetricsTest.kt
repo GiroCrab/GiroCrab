@@ -258,6 +258,16 @@ class DepotMetricsTest {
     }
 
     @Test
+    fun unrealizedKeepsZeroCostReportedGainOutOfAmountAndBase() {
+        val h = holding(value = 5_000L, reportedGain = 5_000L)
+        assertEquals(0L, HoldingFigures.gain(h)!!.costCents)
+        val f = DepotMetrics.unrealized(listOf(h))!!
+        assertEquals(0L, f.amountCents)
+        assertEquals(0L, f.baseCents)
+        assertEquals(1, f.covered)
+    }
+
+    @Test
     fun unrealizedIgnoresGainsWithoutAPositiveCostBasis() {
         val h = holding(value = 0L, reportedGain = 5_000L)
         assertEquals(-5_000L, HoldingFigures.gain(h)!!.costCents)
