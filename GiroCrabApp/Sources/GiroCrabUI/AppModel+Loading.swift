@@ -424,17 +424,21 @@ extension AppModel {
         return true
     }
 
-    /// Loads the list far enough back to contain `day` (plus some older context).
-    func loadBookings(through day: String) {
-        guard let vault, let total = page?.totalCount, UInt32(bookings.count) < total else { return }
-        if let oldest = dayGroups.last?.date, day >= oldest { return }
+    /// Loads the list in the background far enough back to contain `day` (plus some older context),
+    /// then runs `done`. False: it is loaded already, or nothing can be fetched now.
+    private func loadBookings(through day: String, then done: @escaping @MainActor () -> Void) -> Bool {
+        guard let vault, hasMoreBookings, var f = shownListFilter else { return false }
+        // loaded, with a screenful of older rows below it: without them it cannot reach the top edge
+        if let row = bookings.suffix(50).first, row.bookingDate < day { return false }
         // count the bookings from that day on
-        var f = currentFilter
         if f.dateFrom.map({ $0 < day }) ?? true { f.dateFrom = day }
-        if let newer = try? vault.countTransactions(filter: f) {
-            listLimit = max(listLimit, newer + 200)
-            reloadBookings()
-        }
+        guard let newer = try? vault.countTransactions(filter: f) else { return false }
+        let missing = max(0, Int(newer) - loadedMatchingCount)
+        guard appendBookings(limit: UInt32(missing + 200), then: { _ in done() }) else { return false }
+        // their load is cancelled, its completion never clears the flags
+        pendingEndMove = false
+        isSelectingAllBookings = false
+        return true
     }
 
     /// Raises the list limit to everything matching the current filter.
@@ -999,6 +1003,7 @@ extension AppModel {
         }
         // a failed reload ends a ⌘A waiting for it (#1696); on success `publish` has taken it
         selectAllAfterReload = false
+        if loadMoreTask == nil { pendingDayJump = nil }
         // a failed load published nothing: the switch is over (#1808)
         viewSwitchPending = false
         reloadSelectionKPIs()
@@ -1031,6 +1036,11 @@ extension AppModel {
     /// inspector after an edit moved it out of the filter). `held`: the held bookings
     /// read in the same load; a read taken since the load started stays (#2710).
     func publish(_ p: BookingPage, filter: BookingFilter, held: HeldRead) {
+        // a waiting day belongs to the list wanted at the click; more rows or balances are still that list
+        if var list = pendingDayJump?.list {
+            (list.limit, list.offset, list.withBalances) = (filter.limit, filter.offset, filter.withBalances)
+            if list != filter { pendingDayJump = nil }
+        }
         shownListFilter = filter
         if let found = held.found, held.generation == heldReadGeneration {
             applyHeldBookings(ids: held.ids, found: found)
@@ -1038,7 +1048,7 @@ extension AppModel {
             heldReadGeneration &+= 1
         }
         // taken first: the fallback selection below would otherwise cancel it
-        let selectAll = selectAllAfterReload
+        let (selectAll, jump) = (selectAllAfterReload, pendingDayJump)
         selectAllAfterReload = false
         page = p
         if viewSwitchPending {
@@ -1069,7 +1079,7 @@ extension AppModel {
         }
         viewSwitchPending = false
         pruneMultiSelection()
-        if selectAll { selectAllShownBookings() }
+        if selectAll { selectAllShownBookings() } else if let jump { goToDay(jump.day, in: jump.list) }
     }
 
     /// Running balances (#577) fit only a selection of accounts (one account, a
@@ -1190,6 +1200,7 @@ extension AppModel {
                 guard !Task.isCancelled, let self else { return }
                 // no new list: a ⌘A waiting for it ends with the error (#1696)
                 self.selectAllAfterReload = false
+                self.pendingDayJump = nil
                 self.errorMessage = describe(error)
             }
         }
@@ -1450,10 +1461,23 @@ extension AppModel {
     var newBookingSections: [NewBookingsSection] { NewBookings.sections(bookings: bookings, accounts: allAccounts, keeping: lingeringBookingID) }
 
     /// Jump to `date` in the booking stream: that day, or the nearest earlier
-    /// day with bookings (the balance of a quiet day comes from there).
-    func jumpToDay(_ date: Date) {
-        let day = DateText.iso(date)
-        loadBookings(through: day)
+    /// day with bookings (the balance of a quiet day comes from there). A day further back than the
+    /// loaded pages follows once they are in, unless the user did something else meanwhile.
+    func jumpToDay(_ date: Date) { goToDay(DateText.iso(date), in: listFilter) }
+
+    private func goToDay(_ day: String, in list: BookingFilter) {
+        pendingDayJump = (day, list)
+        let loading = loadBookings(through: day) { [weak self] in
+            guard let self, self.pendingDayJump?.day == day, !self.isReloadingList else { return }
+            self.scrollToLoadedDay(day)
+        }
+        // a new list on its way replaces the fetched bookings again: `publish` goes on from there
+        if loading || isReloadingList && dayGroups.last.map({ $0.date > day }) ?? true { return }
+        scrollToLoadedDay(day)
+    }
+
+    private func scrollToLoadedDay(_ day: String) {
+        pendingDayJump = nil
         let groups = dayGroups // newest first
         guard let target = groups.first(where: { $0.date <= day }) ?? groups.last else { return }
         scrollToDay = DayJump(day: target.date)
