@@ -130,6 +130,7 @@ ColumnLayout {
             DepotCSVButton {
                 visible: av.exportName !== ""
                 titled: av.wide
+                hasPeriod: true
                 fileName: av.exportName
                 csv: () => DepotCSV.activities(av.rows, av.currency)
             }

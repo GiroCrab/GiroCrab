@@ -14,6 +14,8 @@ Button {
     property var csv: null
     /// Without room the button keeps only its icon.
     property bool titled: true
+    /// The table has a period to choose (activities); the positions have none.
+    property bool hasPeriod: false
     property string pending: ""
 
     text: titled ? qsTr("Als CSV exportieren …") : ""
@@ -23,7 +25,8 @@ Button {
     enabled: AppModel.exportAllowed
     Accessible.name: qsTr("Als CSV exportieren")
     ToolTip.visible: hovered; ToolTip.delay: 600
-    ToolTip.text: qsTr("Exportiert, was die Tabelle gerade zeigt (Suche, Zeitraum und Filter)")
+    ToolTip.text: hasPeriod ? qsTr("Exportiert, was die Tabelle gerade zeigt (Suche, Zeitraum und Filter)")
+                            : qsTr("Exportiert, was die Tabelle gerade zeigt (Suche und Filter)")
     onClicked: {
         if (!AppModel.exportAllowed || !csv) return
         pending = csv()
