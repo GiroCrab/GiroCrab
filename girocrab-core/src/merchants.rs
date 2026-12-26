@@ -1207,6 +1207,12 @@ impl CustomEntry {
             })
             .max_by_key(|n| n.chars().count())
             .map(String::as_str)
+            // the listed words lack "=zurich": the copy replaces its original there too
+            .or_else(|| {
+                let whole = |n: &&&str| n.starts_with('=') && needle_in(text, n);
+                let name = self.base?.needles.iter().find(whole)?.strip_prefix('=')?;
+                (name.chars().count() >= min_len).then_some(name)
+            })
     }
 
     /// Length of [`matched_in`](Self::matched_in), the measure among own merchants.

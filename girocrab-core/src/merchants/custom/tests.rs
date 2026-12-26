@@ -740,4 +740,8 @@ fn a_copy_of_a_place_named_insurer_still_finds_it() {
     let life = book(&v, life, "", "", "2026-01-04", -100);
     assert_eq!(booking(&v, life).merchant.name, "Police");
     assert_ne!(booking(&v, hotel).merchant.name, "Police");
+    for cp in ["Zurich", "ZURICH AG"] {
+        let bare = book(&v, cp, "", "", "2026-01-05", -100);
+        assert_eq!(booking(&v, bare).merchant.name, "Police", "{cp}");
+    }
 }
