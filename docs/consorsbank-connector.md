@@ -162,7 +162,10 @@ portal's Online-Archiv. `connectors/consorsbank_archive.rs` fetches them next to
 FinTS login, through the same wrapper as the comdirect Postbox
 (`comdirect_postbox::FintsWithPostbox`, #838): switch "Online-Archiv abrufen" in the
 connection, at most once a week during a manual sync, plus "Online-Archiv jetzt
-abrufen". It never creates accounts or bookings; a failure only skips the documents.
+abrufen". FinTS runs first; the portal login follows only once it is done, so a PIN that
+FinTS refuses is not sent a second time (#3718). It never creates accounts or bookings; a
+failure, an app approval that does not come within five minutes, or a skipped approval or
+TAN only skips the documents.
 
 The interface is the portal's internal JSON API, observed in the browser (not
 documented by the bank, may change at any time):

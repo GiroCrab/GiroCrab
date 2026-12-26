@@ -217,7 +217,7 @@ struct TwoFactorSheet: View {
                 if active.canSkipOrder {
                     // HIG: not in the button row, which keeps at most three buttons;
                     // in "Alle abrufen" a fourth one there was cut off to "TA…"
-                    Button("TAN auslassen") { consent = nil; code = ""; model.skipOrder() }
+                    Button(Self.skipLabel(c.kind)) { consent = nil; code = ""; model.skipOrder() }
                         #if os(macOS)
                         .buttonStyle(.link)
                         #else
@@ -247,6 +247,16 @@ struct TwoFactorSheet: View {
             .fixedSize(horizontal: false, vertical: !showsConsentPage)
             // the bank's own page needs the room of a browser window
             .macFrame(minWidth: showsConsentPage ? 868 : 400, idealWidth: showsConsentPage ? 928 : 420)
+    }
+
+    /// What leaving out this question leaves out: a typed TAN, an approval in the bank's app
+    /// or the rest of a download (#3718).
+    static func skipLabel(_ kind: ChallengeKind) -> LocalizedStringKey {
+        switch kind {
+        case .decoupledPush: "Freigabe auslassen"
+        case .progress: "Dokumente auslassen"
+        default: "TAN auslassen"
+        }
     }
 
     /// Sends the code / pasted address – once: Return reaches both the field

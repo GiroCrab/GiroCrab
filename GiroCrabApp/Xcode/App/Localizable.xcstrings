@@ -16280,6 +16280,17 @@
         }
       }
     },
+    "Dokumente auslassen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skip the documents"
+          }
+        }
+      }
+    },
     "Dokumente automatisch in einen Ordner sichern" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -20011,6 +20022,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Available"
+          }
+        }
+      }
+    },
+    "Freigabe auslassen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skip this approval"
           }
         }
       }

@@ -15,7 +15,8 @@ standardmäßig ausgeschaltet.
    Abruf abwarten. Die Anmeldung in der ING App freigeben.
 
 Danach lädt GiroCrab die Post-Box höchstens einmal pro Woche mit. Jeder Abruf braucht eine eigene Freigabe, zusätzlich
-zu der für FinTS.
+zu der für FinTS. Zuerst ruft GiroCrab Umsätze und Salden per FinTS ab, danach fragt es nach der Freigabe für die
+Post-Box. Bleibt sie fünf Minuten aus oder lassen Sie sie aus, fehlen nur die Dokumente.
 
 ## Was geladen wird
 

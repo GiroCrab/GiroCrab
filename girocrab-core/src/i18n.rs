@@ -1367,8 +1367,18 @@ fn english(de: &str) -> Option<&'static str> {
         "ING: Die Seite der Post-Box wurde nicht erkannt." => {
             "ING: the Post-Box page was not recognised."
         }
-        "Freigabe erhalten. {0} von {1} Dokumenten geladen, danach folgt der Abruf der Konten." => {
-            "Approved. {0} of {1} documents loaded, then the accounts are fetched."
+        "Freigabe erhalten. {0} von {1} Dokumenten geladen." => {
+            "Approved. {0} of {1} documents loaded."
+        }
+        "Umsätze und Salden sind schon abgerufen. Wenn Sie diese Freigabe auslassen, fehlen nur die Dokumente. Abbrechen verwirft den ganzen Abruf." => {
+            "Bookings and balances are already fetched. If you skip this approval, only the documents are missing. Cancelling discards the whole fetch."
+        }
+        "Die Freigabe ist abgelaufen." => "The approval has expired.",
+        "Freigabe ausgelassen, die Dokumente wurden nicht geladen." => {
+            "Approval skipped, the documents were not loaded."
+        }
+        "{0} von {1} Dokumenten geladen, der Rest wurde ausgelassen." => {
+            "{0} of {1} documents loaded, the rest was skipped."
         }
         "Die Postbox lässt sich nur für comdirect-Zugänge per FinTS zusätzlich abrufen." => {
             "The Postbox can only be fetched additionally for comdirect logins via FinTS."
