@@ -778,6 +778,9 @@ struct StreamHeaderCard: View {
         switch item {
         case .categorySums: categorySumsControl
         case .period: periodMenu
+        #if os(macOS)
+        case .direction: DirectionPicker(allTitle: String(localized: "Alle")).controlSize(.small)
+        #endif
         case .filters: bookingFilterMenu
         case .tags:
             if model.showsTagFilter {
@@ -803,6 +806,18 @@ struct StreamHeaderCard: View {
         }
     }
 
+    /// „Eingänge / Ausgänge“ stands beside the filter menu, which then leaves the direction to it.
+    private var showsDirectionControl: Bool {
+        #if os(macOS)
+        BookingHeaderLayoutStore.shared.layout.isShown(.direction)
+        #else
+        false
+        #endif
+    }
+
+    /// The direction the filter menu names on its label.
+    private var menuDirection: BookingDirection { showsDirectionControl ? .all : model.directionFilter }
+
     @ViewBuilder
     private var bookingFilterMenu: some View {
         @Bindable var model = model
@@ -816,12 +831,14 @@ struct StreamHeaderCard: View {
                 .pickerStyle(.inline)
                 .labelsHidden()
             }
-            Section("Buchungsart") {
-                Picker("Buchungsart", selection: $model.interactiveDirectionFilter) {
-                    ForEach(BookingDirection.ordered) { Text($0.title).tag($0) }
+            if !showsDirectionControl {
+                Section("Buchungsart") {
+                    Picker("Buchungsart", selection: $model.interactiveDirectionFilter) {
+                        ForEach(BookingDirection.ordered) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
                 }
-                .pickerStyle(.inline)
-                .labelsHidden()
             }
             if model.showsSubcategoryFilter {
                 Section {
@@ -840,20 +857,20 @@ struct StreamHeaderCard: View {
             }
             #else
             Label {
-                if model.statusFilter == .all && model.directionFilter == .all {
+                if model.statusFilter == .all && menuDirection == .all {
                     Text("Filter")
                 } else {
-                    Text(model.filterTitle)
+                    Text(model.filterTitle(direction: menuDirection))
                 }
             } icon: {
-                Image(systemName: model.filterSymbol)
+                Image(systemName: model.filterSymbol(direction: menuDirection))
             }
             .lineLimit(1).fixedSize(horizontal: true, vertical: false)
             #endif
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .filterPill(active: model.statusFilter != .all || model.directionFilter != .all || (model.showsSubcategoryFilter && !model.includeSubcategories))
+        .filterPill(active: model.statusFilter != .all || menuDirection != .all || (model.showsSubcategoryFilter && !model.includeSubcategories))
         .help("Buchungen filtern")
     }
 

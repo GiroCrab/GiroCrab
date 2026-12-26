@@ -4,7 +4,12 @@ import Observation
 /// The order of the controls in the booking-list header. Hidden controls retain their position.
 struct BookingHeaderLayout: Equatable, Codable {
     enum Item: String, CaseIterable {
-        case categorySums, period, filters, tags, accounts, amount, uncategorized, unchecked
+        case categorySums, period
+        #if os(macOS)
+        /// „Eingänge / Ausgänge“: off until chosen; while it shows, the toolbar leaves its own out.
+        case direction
+        #endif
+        case filters, tags, accounts, amount, uncategorized, unchecked
         #if os(iOS)
         case search, reset
         #endif
@@ -36,7 +41,13 @@ struct BookingHeaderLayout: Equatable, Codable {
 
     private var order = [Item.categorySums.rawValue, Row.separator("standard").id]
         + Item.allCases.dropFirst().map(\.rawValue)
-    private var hidden: Set<String> = []
+    private var hidden: Set<String> = Set(offByDefault.map(\.rawValue))
+
+    #if os(macOS)
+    private static let offByDefault: [Item] = [.direction]
+    #else
+    private static let offByDefault: [Item] = []
+    #endif
 
     // Older layouts drew the first separator as part of the category control.
     // Once migrated, an explicitly empty set of separators must stay empty.
@@ -52,6 +63,13 @@ struct BookingHeaderLayout: Equatable, Codable {
         if !saved.contains(.hasSeparateDividers), isShown(category), let index = order.firstIndex(of: category.rawValue) {
             order.insert(Row.separator("standard").id, at: index + 1)
         }
+        #if os(macOS)
+        // a layout saved before the control existed: off, at its standard place
+        if !order.contains(Item.direction.rawValue) {
+            order.insert(Item.direction.rawValue, at: order.firstIndex(of: Item.period.rawValue).map { $0 + 1 } ?? order.endIndex)
+            hidden.insert(Item.direction.rawValue)
+        }
+        #endif
     }
 
     var rows: [Row] {

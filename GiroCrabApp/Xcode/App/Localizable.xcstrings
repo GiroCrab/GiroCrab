@@ -17668,6 +17668,23 @@
         }
       }
     },
+    "Eingänge / Ausgänge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eingänge / Ausgänge"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Incoming / Outgoing"
+          }
+        }
+      }
+    },
     "Eingänge oder Ausgänge zeigen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24223,6 +24240,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Search Help"
+          }
+        }
+      }
+    },
+    "In der Kopfleiste" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In der Kopfleiste"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In the header"
           }
         }
       }

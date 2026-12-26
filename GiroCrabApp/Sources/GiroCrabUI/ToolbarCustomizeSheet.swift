@@ -6,6 +6,8 @@ struct ToolbarCustomizeSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.textScale) private var textScale
     @Bindable private var store = ToolbarLayoutStore.shared
+    /// The header shows „Eingänge / Ausgänge“, so the toolbar leaves it out.
+    private var directionInHeader: Bool { BookingHeaderLayoutStore.shared.layout.isShown(.direction) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -19,6 +21,10 @@ struct ToolbarCustomizeSheet: View {
                             Toggle(isOn: $entry.shown) {
                                 ToolbarItemLabel(item: item)
                                     .foregroundStyle(entry.shown ? Theme.text : Theme.secondary)
+                            }
+                            .disabled(item == .direction && directionInHeader)
+                            if item == .direction && directionInHeader {
+                                Text("In der Kopfleiste").appFont(.caption).foregroundStyle(Theme.secondary)
                             }
                         } else if let space = entry.space {
                             Label {

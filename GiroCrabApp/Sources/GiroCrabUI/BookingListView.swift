@@ -2893,8 +2893,11 @@ private struct MacMainToolbar: View {
 
     private var entries: [ToolbarLayout.Entry] {
         let showsBookings = model.mainColumn == .bookings && model.presentation == .bookings
+        // the header has the same control: not twice
+        let directionInHeader = BookingHeaderLayoutStore.shared.layout.isShown(.direction)
         return layout.entries.filter {
             $0.shown && (showsBookings || ($0.item != .direction && $0.item != .search))
+                && !($0.item == .direction && directionInHeader)
         }
     }
 
@@ -2994,22 +2997,20 @@ private struct ScopeToolbarControl: View {
 
 /// „Alle Umsätze | Eingänge | Ausgänge“ (Golden Gate, #1866): the direction filter of the booking list as
 /// native segments (Liquid Glass on macOS 26+). Shares `directionFilter` with the header's filter menu.
-private struct DirectionToolbarControl: View {
+/// In the toolbar, or in the booking header with „Alle“ as the short first segment (`BookingHeaderLayout`).
+struct DirectionPicker: View {
     @Environment(AppModel.self) private var model
+    var allTitle = BookingDirection.all.segmentTitle
 
     var body: some View {
-        if model.mainColumn == .bookings && model.presentation == .bookings {
-            @Bindable var model = model
-            Picker("Buchungsart", selection: $model.interactiveDirectionFilter) {
-                ForEach(BookingDirection.ordered) { Text($0.segmentTitle).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            .help("Eingänge oder Ausgänge zeigen")
-        } else {
-            Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
+        @Bindable var model = model
+        Picker("Buchungsart", selection: $model.interactiveDirectionFilter) {
+            ForEach(BookingDirection.ordered) { Text($0 == .all ? allTitle : $0.segmentTitle).tag($0) }
         }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .help("Eingänge oder Ausgänge zeigen")
     }
 }
 
@@ -3020,7 +3021,7 @@ private struct MainToolbarItem: View {
     var body: some View {
         switch item {
         case .scope: ScopeToolbarControl()
-        case .direction: DirectionToolbarControl()
+        case .direction: DirectionPicker()
         case .search:
             @Bindable var model = model
             // Too little room for the field: a button that opens it over the list (#3225).
