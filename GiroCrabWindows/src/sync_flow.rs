@@ -12,6 +12,7 @@ use girocrab_core::{Challenge, ChallengeKind, ConnectorKind, CoreError, SyncStep
 use zeroize::Zeroizing;
 
 /// Upper bound for one bank dialog (push approval, TAN entry).
+/// For the whole login; during the fetch each question has this time for itself (#3718).
 const DIALOG_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const TIMEOUT: &str = "Zeitüberschreitung: Der Abruf wurde abgebrochen.";
 
@@ -366,36 +367,35 @@ fn run_steps<S: Stepper, U: Ui>(
     attempt: &crate::log_trace::Attempt,
     now: impl Fn() -> Instant,
 ) -> Result<SyncSummary, String> {
-    let deadline = now() + DIALOG_TIMEOUT;
+    let mut deadline = now() + DIALOG_TIMEOUT;
     let mut polls = 0u32;
-    let mut poll = |challenge: Challenge| {
-        wait_and_poll(session, ui, challenge, deadline, &now, |secs| {
+    let mut poll = |challenge: Challenge, deadline: Instant| {
+        wait_and_poll(session, ui, challenge, deadline, &now, attempt, |secs| {
             polls += 1;
             attempt.info(&format!("step=poll poll={polls} interval_s={secs}"));
         })
     };
     let mut step = session.start().map_err(|e| e.to_string())?;
     loop {
-        if now() >= deadline && !matches!(step, SyncStep::Finished { .. }) {
+        if session.is_fetching() {
+            deadline = now() + DIALOG_TIMEOUT;
+        } else if now() >= deadline {
             attempt.warn("step=deadline");
-            // what is fetched already gets stored, only the open question is left out (#3718)
-            if session.is_fetching() {
-                step = session.skip().map_err(|e| e.to_string())?;
-                continue;
-            }
             session.cancel();
             return Err(TIMEOUT.into());
         }
         step = match step {
             SyncStep::Finished { summary } => return Ok(summary),
-            SyncStep::StillWaiting { challenge } => poll(challenge)?,
+            SyncStep::StillWaiting { challenge } => poll(challenge, deadline)?,
             SyncStep::NeedsChallenge { challenge } => {
                 attempt.info(&format!(
                     "step=challenge kind={}",
                     kind_name(&challenge.kind)
                 ));
                 match challenge.kind {
-                    ChallengeKind::DecoupledPush | ChallengeKind::Progress => poll(challenge)?,
+                    ChallengeKind::DecoupledPush | ChallengeKind::Progress => {
+                        poll(challenge, deadline)?
+                    }
                     ChallengeKind::Code | ChallengeKind::ImageCode => {
                         submit(session, ui, &challenge)?
                     }
@@ -432,6 +432,7 @@ fn wait_and_poll<S: Stepper, U: Ui>(
     mut challenge: Challenge,
     deadline: Instant,
     now: &impl Fn() -> Instant,
+    attempt: &crate::log_trace::Attempt,
     mut trace: impl FnMut(u64),
 ) -> Result<SyncStep, String> {
     let mut expires = deadline;
@@ -450,8 +451,9 @@ fn wait_and_poll<S: Stepper, U: Ui>(
         }
         if now() >= expires {
             if fetching {
-                // the caller leaves the question out
-                return Ok(SyncStep::StillWaiting { challenge });
+                // what is fetched already gets stored, only this question is left out (#3718)
+                attempt.warn("step=deadline");
+                return session.skip().map_err(|e| e.to_string());
             }
             session.cancel();
             return Err(if expires == deadline {
@@ -932,44 +934,62 @@ mod tests {
         }
     }
 
+    /// A question that stays open for the whole dialog timeout: 20 waits of 30 seconds.
+    fn unanswered(kind: ChallengeKind) -> Vec<Result<SyncStep, CoreError>> {
+        let mut c = challenge(kind, None);
+        c.poll_interval_seconds = 30;
+        (0..20)
+            .map(|_| {
+                Ok(SyncStep::StillWaiting {
+                    challenge: c.clone(),
+                })
+            })
+            .collect()
+    }
+
     #[test]
     fn dialog_timeout_during_the_fetch_leaves_out_only_the_open_question() {
         for kind in [ChallengeKind::DecoupledPush, ChallengeKind::Progress] {
-            let ui = waiting_ui();
-            let mut push = challenge(kind, None);
-            push.poll_interval_seconds = 30;
-            let mut steps: Vec<_> = (0..20)
-                .map(|_| {
-                    Ok(SyncStep::StillWaiting {
-                        challenge: push.clone(),
-                    })
-                })
-                .collect();
-            // the fetch goes on after the skip and asks once more
+            let ui = FakeUi {
+                codes: RefCell::new([Some("123456")].into()),
+                ..waiting_ui()
+            };
+            let mut steps = unanswered(kind);
+            // the fetch goes on after the skip: later questions reach the user
             steps.push(need(ChallengeKind::Code, None));
+            steps.push(need(ChallengeKind::DecoupledPush, None));
             steps.push(done());
             let session = FakeSession::with(steps);
             session.fetching.set(true);
             drive(&session, &ui).unwrap();
             let log = session.log.borrow();
-            assert_eq!(log.iter().filter(|c| *c == "poll").count(), 19);
-            assert_eq!(log[20..], ["skip", "skip"]);
+            assert_eq!(log.iter().filter(|c| *c == "poll").count(), 20);
+            assert_eq!(log[20..], ["skip", "code:123456", "poll"]);
         }
+    }
+
+    #[test]
+    fn every_question_of_the_fetch_has_its_own_time() {
+        let ui = waiting_ui();
+        let mut steps = unanswered(ChallengeKind::DecoupledPush);
+        steps.pop();
+        // approved after nine and a half minutes, then the fetch asks for the next approval
+        let mut next = challenge(ChallengeKind::DecoupledPush, None);
+        next.title = "Postbox".into();
+        next.poll_interval_seconds = 30;
+        steps.push(Ok(SyncStep::NeedsChallenge { challenge: next }));
+        steps.push(done());
+        let session = FakeSession::with(steps);
+        session.fetching.set(true);
+        drive(&session, &ui).unwrap();
+        assert!(!session.log.borrow().iter().any(|c| c == "skip"));
+        assert_eq!(ui.elapsed.get(), DIALOG_TIMEOUT);
     }
 
     #[test]
     fn dialog_timeout_during_the_login_cancels() {
         let ui = waiting_ui();
-        let mut push = challenge(ChallengeKind::DecoupledPush, None);
-        push.poll_interval_seconds = 30;
-        let steps = (0..20)
-            .map(|_| {
-                Ok(SyncStep::StillWaiting {
-                    challenge: push.clone(),
-                })
-            })
-            .collect();
-        let session = FakeSession::with(steps);
+        let session = FakeSession::with(unanswered(ChallengeKind::DecoupledPush));
         assert_eq!(drive(&session, &ui).unwrap_err(), TIMEOUT);
         assert_eq!(session.log.borrow().last().unwrap(), "cancel");
     }
