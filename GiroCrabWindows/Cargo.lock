@@ -2091,7 +2091,7 @@ name = "girocrab-pipe"
 version = "0.9.4"
 dependencies = [
  "tokio",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
