@@ -63,7 +63,7 @@ frühe Alpha-Versionen.
 - 🧮 **Darlehen, Regeln & Tags (#3376, #3510, #2773, #3886):** Raten, Zinsen, Tilgung und Sondertilgungen für Bank- und Offline-Darlehen, Gesamttilgung für mehrere Darlehen, Regeln für Umbuchungen an der Gegenbuchung, Tags je Teil einer Splitbuchung und Summen über mehrere ausgewählte Konten.
 - 🖥️ **macOS & iOS (#590, #3933, #3876, #2171, #2957):** Belege verlinken statt im Tresor speichern, Bereiche der Seitenleiste ausblenden, Tag-Filter auf iPhone und iPad, App-Protokoll in „Problem melden“ und ein schnellerer Abruf.
 - 🐧 **Linux, Windows & Android:** Vermögensverläufe auf Linux und Windows; Windows mit Schlüsseldatei-Einrichtung (RAH-10) und lokaler Analyse; Android mit Tresorverwaltung, Überweisungsvorlagen und Daueraufträgen, Datei-Import, Tags und Kategorien.
-- 🔒 **Sicherheit & Korrekturen (#3784, #3804, #3830, #3941):** Keine Schlüsselkopien im Speicher, Privatmodus sperrt das Kopieren von Geheimnissen, Sicherungen ersetzen die vorherige erst, wenn sie vollständig sind, dazu zahlreiche Korrekturen bei Import und FinTS.
+- 🔒 **Sicherheit & Korrekturen (#3784, #3804, #3830, #3941):** Keine unüberschriebenen Hex-Zwischenkopien des Tresorschlüssels im Speicher, Privatmodus sperrt das Kopieren von Geheimnissen, eine vorhandene Sicherung bleibt nach Möglichkeit erhalten, bis die neue vollständig ist, dazu zahlreiche Korrekturen bei Import und FinTS.
 
 Ältere Versionen: [docs/release-notes.md](docs/release-notes.md#-deutsch)
 
@@ -224,7 +224,7 @@ Windows and Android.
 - 🧮 **Loans, rules & tags (#3376, #3510, #2773, #3886):** Instalments, interest, repayment and extra repayments for bank and offline loans, total repayment across several loans, rules that recognise transfers by their counter booking, tags per part of a split and totals across several selected accounts.
 - 🖥️ **macOS & iOS (#590, #3933, #3876, #2171, #2957):** Link receipts instead of storing them in the vault, hide sidebar sections, tag filter on iPhone and iPad, app log in “Report a problem” and a faster fetch.
 - 🐧 **Linux, Windows & Android:** Wealth history on Linux and Windows; Windows with key file setup (RAH-10) and local analysis; Android with vault management, transfer templates and standing orders, file import, tags and categories.
-- 🔒 **Security & fixes (#3784, #3804, #3830, #3941):** No key copies left in memory, privacy mode blocks copying secrets, a backup replaces the previous one only once complete, plus many import and FinTS fixes.
+- 🔒 **Security & fixes (#3784, #3804, #3830, #3941):** No unwiped intermediate hex copies of the vault key left in memory, privacy mode blocks copying secrets, an existing backup is kept, where possible, until the new one is complete, plus many import and FinTS fixes.
 
 Older versions: [docs/release-notes.md](docs/release-notes.md#-english)
 
