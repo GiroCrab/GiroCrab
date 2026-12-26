@@ -752,6 +752,14 @@ public final class AppModel {
     var categoriesCollapsed: Bool = AppDefaults.store.bool(forKey: "sidebar.categoriesCollapsed") {
         didSet { AppDefaults.store.set(categoriesCollapsed, forKey: "sidebar.categoriesCollapsed") }
     }
+    /// Parts of the Mac sidebar switched off (`SidebarPart`).
+    var hiddenSidebarParts: Set<SidebarPart> = SidebarPart.loadHidden() {
+        didSet {
+            SidebarPart.saveHidden(hiddenSidebarParts)
+            // without its field a search would keep accounts out of the list unseen
+            if hiddenSidebarParts.contains(.accountTools) { sidebarAccountSearch = "" }
+        }
+    }
     var collapsedUserGroups: Set<String> = Set(AppDefaults.store.stringArray(forKey: "sidebar.collapsedUserGroups") ?? []) {
         didSet { AppDefaults.store.set(Array(collapsedUserGroups), forKey: "sidebar.collapsedUserGroups") }
     }

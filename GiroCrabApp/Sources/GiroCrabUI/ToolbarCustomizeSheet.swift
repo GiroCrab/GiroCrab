@@ -148,6 +148,8 @@ struct MainToolbarCommands: Commands {
                 .disabled(!model.isUnlocked)
             Button("Kopfleiste anpassen …") { openWindow(id: BookingHeaderCustomizeWindow.id) }
                 .disabled(!model.isUnlocked)
+            Menu("Seitenleiste anpassen") { SidebarOptionsMenu(model: model) }
+                .disabled(!model.isUnlocked)
         }
     }
 }
