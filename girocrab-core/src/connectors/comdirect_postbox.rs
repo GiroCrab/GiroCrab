@@ -7,7 +7,7 @@
 //! still inside `fetch`, it logs in to the REST API (same login name and PIN,
 //! client id and secret from the settings, one session approval asked for
 //! through [`FetchPrompt`], ADR 0002) and downloads the PostBox PDFs. So a PIN
-//! that FinTS refuses never reaches the web login, where it would count as a
+//! that FinTS refuses never reaches the web login, where it could count as a
 //! second failed try (#3718).
 //!
 //! The downloads run in short batches, each announced with a
@@ -117,8 +117,9 @@ impl PostboxSource for ComdirectConnector {
 const BATCH_DOCS: usize = 20;
 const BATCH_TIME: Duration = Duration::from_millis(1500);
 
-/// How long the web login waits for its approval. The app sets no limit during a fetch, and
-/// the bookings are only stored once this part is over.
+/// How long the web login waits for its approval in the bank's app. The app sets no limit during
+/// a fetch, and the bookings are only stored once this part is over. A TAN to type has no limit:
+/// like any TAN of a fetch it waits for the user, who enters it or leaves it out.
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub(crate) struct FintsWithPostbox {
@@ -288,6 +289,7 @@ impl FintsWithPostbox {
         got: &mut Loaded,
     ) -> bool {
         let mut next = 0;
+        let mut skipped = false;
         while next < entries.len() {
             match prompt
                 .ask(progress(&self.rest.label(), next, entries.len()))
@@ -295,10 +297,7 @@ impl FintsWithPostbox {
             {
                 Ok(PromptAnswer::Skip) => {
                     got.partial = true;
-                    got.warnings.push(trf(
-                        "{0} von {1} Dokumenten geladen, der Rest wurde ausgelassen.",
-                        &[&next, &entries.len()],
-                    ));
+                    skipped = true;
                     break;
                 }
                 Ok(_) => {}
@@ -331,6 +330,12 @@ impl FintsWithPostbox {
             next - missing,
             entries.len()
         ));
+        if skipped {
+            got.warnings.push(trf(
+                "{0} von {1} Dokumenten geladen, der Rest wurde ausgelassen.",
+                &[&(next - missing), &entries.len()],
+            ));
+        }
         if missing > 0 {
             // the window must not move past what is missing: storing the result counts the
             // tries per document and gives up after `POSTBOX_TRIES`
@@ -1191,6 +1196,27 @@ mod tests {
         assert!(out.postbox_failed.is_empty(), "the others were not tried");
         assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
         assert!(out.warnings[0].contains("20 von 45"), "{:?}", out.warnings);
+    }
+
+    #[tokio::test]
+    async fn skipping_the_downloads_does_not_count_a_failed_one_as_loaded() {
+        let mut docs: Vec<_> = (0..45)
+            .map(|i| doc(&format!("Information {i}"), "Neue Bedingungen"))
+            .collect();
+        docs[3] = doc("Fehler Steuermitteilung", "nicht geladen");
+        let (mut w, _) = wrapped(false, Some(docs));
+        let (out, _) = sync(&mut w, &mut ctx(&[]), |q| {
+            if q.message.contains("20 von 45") {
+                PromptAnswer::Skip
+            } else {
+                PromptAnswer::Poll
+            }
+        })
+        .await;
+        assert_eq!(out.warnings.len(), 2, "{:?}", out.warnings);
+        assert!(out.warnings[0].contains("19 von 45"), "{:?}", out.warnings);
+        assert!(out.warnings[1].contains("1 von 45"), "{:?}", out.warnings);
+        assert_eq!(out.postbox_failed.len(), 1);
     }
 
     #[tokio::test]
