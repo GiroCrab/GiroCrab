@@ -133,6 +133,8 @@ struct ToolbarLayout: Codable, Equatable {
         return layout
     }
 
+    func isShown(_ item: Item) -> Bool { entries.contains { $0.item == item && $0.shown } }
+
     var hasStandardArrangement: Bool { entries == Self.standard.entries }
 
     /// One-time takeover: when GiroCrab has no layout of its own yet, converts AppKit's saved layout of the former

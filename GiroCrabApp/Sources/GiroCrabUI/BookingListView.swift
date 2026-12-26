@@ -2889,17 +2889,19 @@ struct MacWindowToolbar: View {
 private struct MacMainToolbar: View {
     @Environment(AppModel.self) private var model
     @Environment(\.textScale) private var textScale
+    @AppStorage(PrivacyMode.enabledKey) private var privacyMode = false
     let layout: ToolbarLayout
 
     private var entries: [ToolbarLayout.Entry] {
         let showsBookings = model.mainColumn == .bookings && model.presentation == .bookings
         // the header has the same control: not twice
         let directionInHeader = BookingHeaderLayoutStore.shared.layout.isShown(.direction)
+        let inEffect = model.toolbarItemsInEffect(privacy: privacyMode)
         return layout.entries.filter { entry in
-            guard entry.shown else { return false }
+            guard entry.shown || entry.item.map(inEffect.contains) == true else { return false }
             switch entry.item {
             // also over „Geplant“, „Lastschriften“ and „Abos“; Sachwerte have no booking scopes
-            case .scope: return !model.hasViewTabs && model.presentation == .bookings
+            case .scope: return !model.hasViewTabs && model.presentation == .bookings && (entry.shown || showsBookings)
             case .search: return showsBookings
             case .direction: return showsBookings && !directionInHeader
             case .viewTabs: return model.hasViewTabs

@@ -12,6 +12,14 @@ Der Seitenleisten-Schalter sitzt fest neben den Fenstertasten, in derselben Zeil
 
 Im Standard stehen flexible Zwischenräume auf beiden Seiten der Filter. Bei ausreichend Platz liegt die Mitte des Filterblocks in der Mitte der Symbolleiste. Sobald die Bedienelemente ihre Mindestbreite benötigen, lässt sich die Leiste horizontal scrollen. ⌘F bringt die Suche in der Buchungsliste in den sichtbaren Bereich oder öffnet sie unter der Symbolleiste, wenn der Such-Eintrag ausgeblendet ist.
 
+## Was wirkt, bleibt zu sehen
+
+Ein ausgeblendetes Element erscheint an seinem Platz, solange es etwas bewirkt, und verschwindet danach wieder (`ControlsInEffect.swift`). Das gilt für gesetzte Filter der Kopfleiste, eine offene Analyse, den Ansichtsfilter außerhalb von „Alle Buchungen“, die Umschalter von Depot, Vermögen und Belegen außerhalb der ersten Ansicht, eine Suche und den Privatmodus. Wer nichts ausgeblendet hat, bemerkt davon nichts.
+
+Ist die ganze Symbolleiste ausgeblendet, gilt das nur für die Suche: Ihr Feld steht dann über der Liste, solange ein Suchtext wirkt. Ansichtsfilter, Umschalter und Privatmodus zeigen sich erst mit der Leiste wieder.
+
+Tags, Konten, Betrag und „Ohne Kategorie“ stehen im Menü **Filter** unter **Weitere Filter**, solange ihr eigener Knopf ausgeblendet ist. Ist auch **Filter** ausgeblendet, lassen sie sich erst nach dem Wiedereinblenden setzen; ein bereits gesetzter Filter bleibt auch dann zu sehen.
+
 ## Vor, Zurück und Diagramm
 
 Beim Überfahren der Symbole mit der Maus erscheint der Funktionshinweis auch bei deaktivierten Schaltflächen.

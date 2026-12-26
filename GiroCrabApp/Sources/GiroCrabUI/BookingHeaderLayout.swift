@@ -77,8 +77,14 @@ struct BookingHeaderLayout: Equatable, Codable {
         return (order.compactMap(Row.init) + Item.allCases.map(Row.item)).filter { seen.insert($0).inserted }
     }
 
-    var visibleRows: [Row] {
-        rows.filter { !hidden.contains($0.id) }
+    var visibleRows: [Row] { visibleRows(inEffect: []) }
+
+    /// `inEffect`: hidden controls that show anyway, at their place (`AppModel.headerItemsInEffect`).
+    func visibleRows(inEffect: Set<Item>) -> [Row] {
+        rows.filter { row in
+            if case .item(let item) = row, inEffect.contains(item) { return true }
+            return !hidden.contains(row.id)
+        }
     }
 
     func isShown(_ item: Item) -> Bool { !hidden.contains(item.rawValue) }

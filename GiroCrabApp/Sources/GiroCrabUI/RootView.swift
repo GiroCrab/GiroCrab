@@ -1469,13 +1469,16 @@ struct ToolbarSearchField: View {
 }
 
 /// ⌘F while the toolbar search field is not on screen (overflow of a narrow window, #3225):
-/// shows the same field as an overlay at the top of the list and focuses it.
+/// shows the same field as an overlay at the top of the list and focuses it. It also shows while a search is active
+/// and the whole toolbar is hidden.
 struct ToolbarSearchFallback: ViewModifier {
     @Binding var text: String
     let showsLiteralSearch: Bool
     let searchLiterally: () -> Void
     @State private var shown = false
     @State private var host = SearchHostView()
+
+    private var toolbarShown: Bool { ToolbarLayoutStore.shared.layout.toolbarShown }
 
     func body(content: Content) -> some View {
         content
@@ -1499,6 +1502,9 @@ struct ToolbarSearchFallback: ViewModifier {
                     .padding(8)
                 }
             }
+            // nothing filters unseen, also while the whole toolbar is hidden
+            .onChange(of: !toolbarShown && !text.isEmpty, initial: true) { _, unseen in if unseen { shown = true } }
+            .onChange(of: toolbarShown) { _, visible in if visible { shown = false } }
             .onReceive(NotificationCenter.default.publisher(for: ToolbarSearch.fallbackRequest)) { request in
                 guard ToolbarSearch.isRequest(request, from: host.view?.window) else { return }
                 shown = true
