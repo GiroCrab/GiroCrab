@@ -2522,7 +2522,7 @@ vault_methods! {
     // Offline-Darlehen mit manueller Tilgung (#1981)
     create_offline_loan(name, currency, original_cents, remaining_cents)
     // Tagesgeldzinsen (#1785)
-    list_savings_accounts()
+    list_savings_accounts() create_savings_account(name, currency, opening_cents, setup)
     mirror_offline_loan_payment(booking_id, account_id, principal_cents)
     // --- Geplante Zahlungen (AppModel+Planned, PlannedPaymentsView) ---
     list_planned_payments(from, to, account_ids) planned_payment_totals(from, to, account_ids)
@@ -5060,6 +5060,29 @@ mod tests {
         super::book_savings_interest(&v, &args).unwrap();
         let all = json!({ "vault_identity": identity, "account_id": null });
         assert_eq!(super::book_savings_interest(&v, &all).unwrap(), json!(0));
+
+        // "Neues Offline-Konto" with interest from a past day: its due credits are booked
+        let create = |setup: &Value| {
+            let a = json!({ "name": "Tagesgeld", "currency": "EUR", "opening_cents": 1_000_000,
+                            "setup": setup });
+            dispatch_vault(&v, "create_savings_account", &a).unwrap()
+        };
+        let created = create(&json!({ "rate_ppm": 35_000, "interval": "Monthly",
+                                      "start_date": setup["start_date"] }))
+        .unwrap();
+        let all = list();
+        let info = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["account_id"] == created)
+            .unwrap();
+        assert!(info["status"]["credited_count"].as_i64().unwrap() > 0);
+        assert!(
+            create(&json!({ "rate_ppm": 2_000_000, "interval": "Monthly",
+                               "start_date": "2026-01-01" }))
+            .is_err()
+        );
         drop(v);
         let _ = std::fs::remove_file(&path);
     }

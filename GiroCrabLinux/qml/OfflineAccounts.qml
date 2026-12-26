@@ -117,15 +117,18 @@ QtObject {
 
     /// "Neues Offline-Konto …" with its account note (#980). A loan (#1981) keeps the original
     /// amount (`originalLoanCents`) and starts at the remaining debt (`openingCents`, positive).
-    function createOfflineAccount(name, note, openingCents, kind, originalLoanCents) {
+    /// `savingsSetup` (#1785): a savings account with automatic interest; the core books what is due.
+    function createOfflineAccount(name, note, openingCents, kind, originalLoanCents, savingsSetup) {
         runInOwnVault(() => {
             const id = AppModel.run(() => originalLoanCents !== undefined && originalLoanCents !== null
                 ? AppModel.core("create_offline_loan", { name: name, currency: "EUR", original_cents: originalLoanCents, remaining_cents: openingCents })
+                : savingsSetup ? AppModel.core("create_savings_account", { name: name, currency: "EUR", opening_cents: openingCents, setup: savingsSetup })
                 : AppModel.core("create_offline_account", { name: name, kind: kind || "Cash", currency: "EUR", opening_cents: openingCents }))
             if (id === undefined) return
             // the note is a field of the account (#980): set before the one reload
             if (note.trim() !== "") AppModel.run(() => { AppModel.core("set_account_note", { account_id: id, note: note.trim() }); return true })
             AppModel.reloadAccounts(() => { AppModel.sidebarSelection = "account:" + id })
+            if (savingsSetup) reloadAfterManualChange()   // interest credits of past periods
         })
     }
 
