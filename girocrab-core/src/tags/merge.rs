@@ -220,7 +220,7 @@ pub(crate) fn merge_part_tags(
         let own = a.get(e).max(b.get(e));
         let of_whole = a.get("").max(b.get(""));
         let state = match (own, of_whole) {
-            (Some(own), Some(all)) if all.0 > own.0 => all.clone(),
+            (Some(own), Some(all)) if all > own => all.clone(),
             (Some(own), _) => own.clone(),
             (None, Some(all)) => all.clone(),
             // Neither allocation fit the corrected amount. There is no explicit

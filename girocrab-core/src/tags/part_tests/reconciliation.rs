@@ -1,5 +1,7 @@
 //! Two devices independently upgrade a split booking from before schema 68.
 use super::{BookingFilter, Connection, TempDir, Vault, part_names, totals};
+use crate::tags::merge::{EntryTags, entry_tags, merge_part_tags};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 const KEY: [u8; 32] = [0x47; 32];
@@ -272,8 +274,13 @@ fn deleting_a_part_wins_over_a_later_tag_edit_on_that_part() {
     );
 }
 
-#[test]
-fn three_devices_agree_in_every_merge_order() {
+/// Three copies, changed by `legacy[i]` before and by `edit` after the upgrade, merged in every
+/// order.
+fn three_devices(
+    legacy: [&str; 3],
+    edit: impl Fn(&[std::sync::Arc<Vault>]),
+    verify: impl Fn(&Vault),
+) {
     let orders = [
         [0, 1, 2],
         [0, 2, 1],
@@ -287,18 +294,11 @@ fn three_devices_agree_in_every_merge_order() {
         let v: Vec<_> = (0..3)
             .map(|i| {
                 let path = dir.join(&format!("{i}.db"));
-                legacy_copy(&path, "");
+                legacy_copy(&path, legacy[i]);
                 Vault::open(path.to_string_lossy().into(), KEY.to_vec()).unwrap()
             })
             .collect();
-        keep_first(&v[0], &v[0]);
-        pin(&v[0], "second", 200);
-        v[1].set_part_tags(BOOKING, "first".into(), vec![WORK])
-            .unwrap();
-        pin(&v[1], "first", 300);
-        v[2].set_part_tags(BOOKING, "second".into(), vec![TRIP, WORK])
-            .unwrap();
-        pin(&v[2], "second", 150);
+        edit(&v);
         for _ in 0..2 {
             for i in order {
                 for j in order.into_iter().filter(|&j| j != i) {
@@ -307,8 +307,70 @@ fn three_devices_agree_in_every_merge_order() {
                 }
             }
         }
-        for v in &v {
-            check(v, [vec!["Sync-Arbeit"], vec![]], &[(WORK, -7000)]);
-        }
+        v.iter().for_each(|v| verify(v));
     }
+}
+
+#[test]
+fn three_devices_agree_in_every_merge_order() {
+    three_devices(
+        [""; 3],
+        |v| {
+            keep_first(&v[0], &v[0]);
+            pin(&v[0], "second", 200);
+            v[1].set_part_tags(BOOKING, "first".into(), vec![WORK])
+                .unwrap();
+            pin(&v[1], "first", 300);
+            v[2].set_part_tags(BOOKING, "second".into(), vec![TRIP, WORK])
+                .unwrap();
+            pin(&v[2], "second", 150);
+        },
+        |v| check(v, [vec!["Sync-Arbeit"], vec![]], &[(WORK, -7000)]),
+    );
+}
+
+#[test]
+fn later_edits_of_two_replaced_parts_change_nothing_in_any_merge_order() {
+    let replace = format!(
+        "{RESIZE} UPDATE transaction_splits SET uuid='new-' || uuid WHERE transaction_id=70001;"
+    );
+    three_devices(
+        [&replace, "", ""],
+        |v| {
+            v[1].set_part_tags(BOOKING, "first".into(), vec![TRIP, WORK])
+                .unwrap();
+            pin(&v[1], "first", 300);
+            v[2].set_part_tags(BOOKING, "second".into(), vec![WORK])
+                .unwrap();
+            pin(&v[2], "second", 400);
+        },
+        |v| {
+            check(
+                v,
+                [vec!["Sync-Urlaub"], vec!["Sync-Urlaub"]],
+                &[(TRIP, -10000)],
+            )
+        },
+    );
+}
+
+#[test]
+fn equal_stamps_of_a_part_and_the_whole_booking_do_not_depend_on_the_order() {
+    let state = |entry: &str, ms: i64, tag: &str| {
+        EntryTags::from([(entry.to_string(), (ms, BTreeSet::from([tag.to_string()])))])
+    };
+    let parts = ["p".to_string()];
+    let merge = |a: &EntryTags, b: &EntryTags| {
+        let (tags, tags_ms, part_ms) = merge_part_tags(a, b, &parts, 200);
+        entry_tags(&parts, &tags, tags_ms, &part_ms)
+    };
+    let (whole, part, older) = (
+        state("", 200, "z"),
+        state("p", 200, "a"),
+        state("p", 100, "a"),
+    );
+    let direct = merge(&whole, &part);
+    assert_eq!(direct, state("p", 200, "z"));
+    assert_eq!(direct, merge(&part, &whole));
+    assert_eq!(direct, merge(&merge(&whole, &older), &part));
 }
