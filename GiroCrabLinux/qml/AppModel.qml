@@ -623,6 +623,7 @@ QtObject {
     }
     /// A different vault is in front (or none): answers still on their way belong to the old one.
     function vaultSwitched() {
+        cancelOrderStart()   // the click was made for the vault before
         vaultGeneration++
         // a report the core still builds belongs to the previous vault: it is dropped with its
         // notice (printReport drops its answer)
@@ -5565,12 +5566,12 @@ QtObject {
         function onVaultStateChanged() { if (model.vaultState === "open") model.resumePaymentLink() }
         function onSyncingConnectionIDChanged() { if (model.syncingConnectionID === null) model.resumePaymentLink() }
         function onActiveTransferChanged() { if (model.activeTransfer === null) model.resumePaymentLink() }
-        function onShowTransferSheetChanged() { if (!model.showTransferSheet) model.resumePaymentLink() }
+        function onShowTransferSheetChanged() { if (!model.showTransferSheet) { model.cancelOrderStart(); model.resumePaymentLink() } }
     }
     property Connections paymentLinkResumeOrders: Connections {
         target: Payments
-        function onShowBatchSheetChanged() { if (!Payments.showBatchSheet) model.resumePaymentLink() }
-        function onShowStandingSheetChanged() { if (!Payments.showStandingSheet) model.resumePaymentLink() }
+        function onShowBatchSheetChanged() { if (!Payments.showBatchSheet) { model.cancelOrderStart(); model.resumePaymentLink() } }
+        function onShowStandingSheetChanged() { if (!Payments.showStandingSheet) { model.cancelOrderStart(); model.resumePaymentLink() } }
     }
 
     /// AppModel+Batch.swift: any own account other than a sender can receive an Umbuchung.
@@ -5607,15 +5608,47 @@ QtObject {
     function knownRecipients(query) { return core("list_known_recipients", { query: query }) }
     function setRecipientHidden(iban, hidden) { run(() => core("set_recipient_hidden", { iban: iban, hidden: hidden })) }
 
-    function startTransfer() {
+    /// AppModel+Transfer.swift › startOrder (#3854): a click on „freigeben“ waits here for the banking
+    /// policy, busy and one at a time: { approved, action } or null. Dropping it drops order and PIN.
+    property var waitingOrder: null
+    readonly property bool orderStartWaiting: waitingOrder !== null
+    /// An order is with the bank: the sheets stay open. A click that only waits can still be cancelled.
+    readonly property bool orderRunning: transferBusy && waitingOrder === null
+    /// `approved()` describes what the click approves: if it differs once the check is back, nothing is
+    /// sent and `changed(message)` says so. `action` gets copies made at the click, never the drafts.
+    function startOrder(approved, action, changed) {
+        if (waitingOrder !== null || activeTransfer !== null) return
+        const click = { approved: approved(), action: action }
+        waitingOrder = click
+        transferBusy = true
         withFreshBankingPolicy(() => {
-            const gate = bankingGateForAccount(transferDraft.account_id)
-            if (gate) { transferError = gate.message; return }
-            startTransferChecked()
+            // cancelled meanwhile: nothing to start, and a later click is not this one's to end
+            if (waitingOrder !== click) return
+            waitingOrder = null
+            transferBusy = false   // the order sets it again when it goes out
+            if (approved() === click.approved) click.action()
+            else changed(qsTr("Die Angaben haben sich während der Prüfung geändert. Es wurde nichts gesendet. Bitte prüfen und erneut freigeben."))
         })
     }
-    function startTransferChecked() {
-        const d = transferDraft
+    /// Ends a click that still waits: „Zurück“, a closed sheet, a lock or another vault.
+    function cancelOrderStart() {
+        if (waitingOrder === null) return
+        // the check still on its way holds this click: PIN and order go now, not with its answer
+        waitingOrder.approved = null
+        waitingOrder.action = null
+        waitingOrder = null
+        transferBusy = false
+    }
+
+    function startTransfer() {
+        const draft = transferDraft   // setDraft replaces it, this copy stays
+        startOrder(() => JSON.stringify(transferDraft), () => {
+            const gate = bankingGateForAccount(draft.account_id)
+            if (gate) { transferError = gate.message; return }
+            startTransferChecked(draft)
+        }, message => { transferError = message })
+    }
+    function startTransferChecked(d) {
         const accID = d.account_id
         if (accID === null || !canSendTransfer(accID)) return
         const account = accountsByID[accID]
@@ -5784,6 +5817,7 @@ QtObject {
     }
     function settleTransferCancel(session, outcome, confirmedMessage) {
         transferCancelsPending = Math.max(0, transferCancelsPending - 1)
+        cancelOrderStart()   // the result of an earlier order: a waiting click may be the same payment
         if (outcome === null || outcome === undefined || outcome === "Cancelled") {
             transferCancelNotice = null
             if (confirmedMessage) { transferError = confirmedMessage; showTransferSheet = true }
@@ -5863,6 +5897,7 @@ QtObject {
     }
     /// endBankDialogsForLock (transfer part): no session keeps running, no PIN stays in memory.
     function endTransferForLock() {
+        cancelOrderStart()
         pollTimer.stop()
         const t = activeTransfer
         if (t !== null) activeChallenge = null

@@ -99,7 +99,7 @@ Sheet {
     sheetWidth: 560
     padding: 0
     // Esc closes the recipient list first; in the review it goes back to the form (it closes from there).
-    closePolicy: AppModel.transferBusy || suggestions.length > 0 || showsReview ? Popup.NoAutoClose : Popup.CloseOnEscape
+    closePolicy: AppModel.orderRunning || suggestions.length > 0 || showsReview ? Popup.NoAutoClose : Popup.CloseOnEscape
     onAboutToShow: {
         // a new presentation starts like a new SwiftUI view: form, no Umbuchung
         const demoStep = demoReviewShown ? "" : AppModel.demoSheet // screenshots
@@ -190,7 +190,7 @@ Sheet {
     }
     function setExecutionMode(mode) { AppModel.setDraft({ instant: mode === "instant", scheduled: mode === "scheduled" }) }
     function goToReview() { AppModel.transferError = ""; confirming = true }
-    function goBack() { confirming = false; giroCodeChosen = false }
+    function goBack() { AppModel.cancelOrderStart(); confirming = false; giroCodeChosen = false }
     /// Nothing typed or prefilled yet (template, link, booking and Umbuchung count as filled).
     function draftIsEmpty() {
         return !ownTransfer && [draft.name, draft.iban, draft.amountText, draft.purpose].every(f => f.trim() === "")
@@ -347,6 +347,7 @@ Sheet {
             Layout.fillWidth: true
             readonly property real chrome: head.implicitHeight + 28 + (kindPicker.visible ? kindPicker.implicitHeight + 10 : 0)
                                            + messages.implicitHeight + buttonRow.implicitHeight + 30
+                                           + (waiting.visible ? waiting.implicitHeight + 8 : 0)
             readonly property real body: sheet.confirming ? (sheet.showsGiroCode ? giroCode.implicitHeight : review.implicitHeight) : form.implicitHeight
             // The sheet takes what the form needs (#879), at most what the window offers, and
             // grows within a step, never shrinks (#881).
@@ -763,6 +764,7 @@ Sheet {
 
         Rectangle { Layout.fillWidth: true; height: 1; color: Theme.border }
 
+        OrderStartWaitingLine { id: waiting }
         // MARK: buttons
         RowLayout {
             id: buttonRow
@@ -825,7 +827,7 @@ Sheet {
     // review: Esc goes back to the form (.keyboardShortcut(.cancelAction) on „Zurück“)
     Shortcut {
         sequence: "Escape"
-        enabled: sheet.visible && sheet.showsReview && !AppModel.transferBusy && !templatesButton.dialogOpen
+        enabled: sheet.visible && sheet.showsReview && !AppModel.orderRunning && !templatesButton.dialogOpen
         onActivated: sheet.goBack()
     }
 

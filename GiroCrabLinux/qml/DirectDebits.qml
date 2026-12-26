@@ -295,15 +295,17 @@ QtObject {
     function submitCollection(due, b2bConfirmed, pin) {
         if (!account || !collectionFiles.length) return
         const acc = account.id
-        debitRun = { accountID: acc, items: collectionItems(), due: Fmt.iso(due), remaining: collectionFiles.slice(),
-                     total: collectionFiles.length, batchBooking: true, b2bConfirmed: b2bConfirmed, pin: pin }
+        const run = { accountID: acc, items: collectionItems(), due: Fmt.iso(due), remaining: collectionFiles.slice(),
+                      total: collectionFiles.length, batchBooking: true, b2bConfirmed: b2bConfirmed, pin: pin }
         error = ""
-        AppModel.withFreshBankingPolicy(() => {
+        AppModel.startOrder(() => JSON.stringify([account ? account.id : null, collectionItems(), Fmt.iso(collectionDue), collectionFiles]), () => {
             const gate = AppModel.bankingGateForAccount(acc)
-            if (gate) { error = gate.message; debitRun = null; return }
+            if (gate) { error = gate.message; return }
+            debitRun = run
             startNextGroup()
-        })
+        }, message => { error = message })
     }
+    onShowCollectionSheetChanged: if (!showCollectionSheet) AppModel.cancelOrderStart()
     function startNextGroup() {
         const run = debitRun
         if (!run || !run.remaining.length) return

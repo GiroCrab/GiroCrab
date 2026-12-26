@@ -190,17 +190,16 @@ QtObject {
     }
 
     function startBatch() {
-        AppModel.withFreshBankingPolicy(() => {
-            const gate = AppModel.bankingGateForAccount(batchDraft.account_id)
+        const draft = batchDraft, rows = batchRowList(), date = batchExecutionDateISO()
+        AppModel.startOrder(() => JSON.stringify([batchDraft, batchRowList()]), () => {
+            const gate = AppModel.bankingGateForAccount(draft.account_id)
             if (gate) { AppModel.transferError = gate.message; return }
-            startBatchChecked()
-        })
+            startBatchChecked(draft, rows, date)
+        }, message => { AppModel.transferError = message })
     }
-    function startBatchChecked() {
-        const d = batchDraft
+    function startBatchChecked(d, rows, executionDate) {
         const target = sessionTarget(d.account_id, d.pin)
         if (!target) return
-        const rows = batchRowList()
         const payments = []
         for (const r of rows) {
             let cents
@@ -209,7 +208,7 @@ QtObject {
             payments.push({ name: r.name, iban: r.iban, bic: bic === "" ? null : bic, amount_cents: cents, purpose: r.purpose })
         }
         const request = { account_id: d.account_id, payments: payments, batch_booking: !d.singleBookings,
-                          execution_date: batchExecutionDateISO() }
+                          execution_date: executionDate }
         let session
         try { session = AppModel.core("begin_batch_transfer", { request: request, secret: AppModel.isDemo ? "demo" : d.pin, demo: AppModel.isDemo }) }
         catch (e) { AppModel.transferError = e.message; return }
@@ -631,14 +630,14 @@ QtObject {
         AppModel.transferError = ""
     }
     function startStandingOrder() {
-        AppModel.withFreshBankingPolicy(() => {
-            const gate = AppModel.bankingGateForAccount(standingDraft.account_id)
+        const draft = copyDraft(standingDraft)
+        AppModel.startOrder(() => JSON.stringify(standingDraft), () => {
+            const gate = AppModel.bankingGateForAccount(draft.account_id)
             if (gate) { AppModel.transferError = gate.message; return }
-            startStandingOrderChecked()
-        })
+            startStandingOrderChecked(draft)
+        }, message => { AppModel.transferError = message })
     }
-    function startStandingOrderChecked() {
-        const d = standingDraft
+    function startStandingOrderChecked(d) {
         const request = standingRequest(d)
         if (!request) return
         const target = sessionTarget(d.account_id, d.pin)
