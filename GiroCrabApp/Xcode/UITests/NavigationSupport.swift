@@ -41,12 +41,24 @@ extension XCTestCase {
     /// `reachedEnd`: false, wenn `maxSwipes` ausgeschöpft wurde, ohne dass der Inhalt stillstand.
     @discardableResult
     func scrollToEnd(of scrollView: XCUIElement, maxSwipes: Int = 60) -> (moved: Int, reachedEnd: Bool) {
-        func state() -> String { scrollView.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: "|") }
+        // Eine Momentaufnahme je Wisch statt einer Abfrage je Text der Liste
+        func labels(_ element: XCUIElementSnapshot) -> [String] {
+            (element.elementType == .staticText ? [element.label] : []) + element.children.flatMap(labels)
+        }
+        func state() -> String {
+            do { return labels(try scrollView.snapshot()).joined(separator: "|") }
+            catch { XCTFail("keine Momentaufnahme: \(error)"); return "" }
+        }
         var moved = 0
         var last = state()
         for _ in 0..<maxSwipes {
             scrollView.swipeUp(velocity: .fast)
-            let now = state()
+            var now = state()
+            // Der Simulator verschluckt gelegentlich einen Wisch: erst ein zweiter ohne Wirkung heißt Ende
+            if now == last {
+                scrollView.swipeUp(velocity: .fast)
+                now = state()
+            }
             if now == last { return (moved, true) }
             moved += 1
             last = now
