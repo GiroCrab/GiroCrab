@@ -394,6 +394,40 @@ final class BookingPagingTests: XCTestCase {
         XCTAssertFalse(model.hasMoreBookings)
     }
 
+    /// Ende pressed again while it loads keeps its load instead of starting over.
+    func testEndPressedAgainKeepsItsLoad() async throws {
+        let all = try allMatching()
+        loadFirstPage(of: 20)
+        let firstPage = model.bookings.count
+        model.moveSelectionToEnd()
+        let load = try XCTUnwrap(model.loadMoreTask)
+        model.moveSelectionToEnd()
+        XCTAssertEqual(model.loadMoreTask, load)
+        try await awaitCount(above: firstPage)
+        XCTAssertEqual(model.selectedBookingID, all.last?.id)
+    }
+
+    /// A click in the balance chart while Ende loads the rest is the newer wish: the list goes to that
+    /// day, and Ende works again afterwards.
+    func testAJumpToADayDuringEndSupersedesIt() async throws {
+        let all = try allMatching()
+        let far = all[60].bookingDate // not loaded yet, and its load leaves bookings for the second Ende
+        loadFirstPage(of: 20)
+        let firstPage = model.bookings.count
+        let before = model.selectedBookingID
+        model.moveSelectionToEnd()
+        model.jumpToDay(try XCTUnwrap(DateText.date(far)))
+        try await awaitCount(above: firstPage)
+        try await awaitJump()
+        XCTAssertEqual(model.scrollToDay?.day, far)
+        XCTAssertEqual(model.selectedBookingID, before)
+        let loaded = model.bookings.count
+        XCTAssertTrue(model.hasMoreBookings, "control")
+        model.moveSelectionToEnd()
+        try await awaitCount(above: loaded)
+        XCTAssertEqual(model.selectedBookingID, all.last?.id)
+    }
+
     /// ⌘A while Ende loads the rest takes over the load: Ende no longer waits for it, so reaching
     /// the end still loads the rest when ⌘A's own load does not bring it (#2461).
     func testSelectAllDuringEndTakesOverItsLoad() async throws {
@@ -527,6 +561,7 @@ final class BookingPagingTests: XCTestCase {
             ("merchant", { self.model.focusMerchant(of: merchant) }),
             ("vault", { self.model.useVault(StubVault(copying: self.model.vault!), demo: true) }),
             ("select all", { self.model.selectAllBookings(); self.model.startSelectionLoad(keepingShown: true) }),
+            ("Ende", { self.model.moveSelectionToEnd(); self.model.startSelectionLoad(keepingShown: true) }),
         ]
         for (name, change) in changes {
             model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))

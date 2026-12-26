@@ -929,6 +929,8 @@ extension AppModel {
     func moveSelectionToEnd() {
         // a new list on its way drops the page anyway
         guard hasMoreBookings, !isReloadingList else { moveSelection(Int.max); return }
+        guard !pendingEndMove else { return } // pressed again: the rest is loading already
+        pendingDayJump = nil // the newer wish wins, also across a reload
         // the selection is about to move on: the row it leaves is not checked meanwhile
         autoReviewTask?.cancel()
         autoReviewTask = nil
