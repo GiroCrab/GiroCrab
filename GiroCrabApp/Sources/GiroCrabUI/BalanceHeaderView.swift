@@ -287,7 +287,13 @@ struct StreamHeaderCard: View {
         #endif
     }
 
-    private var headerChartHeight: CGFloat { chartAreaHeight }
+    private var headerChartHeight: CGFloat {
+        #if os(iOS)
+        ChartArea.balanceHeight(chartAreaHeight, largerAxes: usesLargerBalanceAxes, compact: sizeClass == .compact)
+        #else
+        chartAreaHeight
+        #endif
+    }
 
     /// The days the balance bars are built from: a folder of only depots draws its value days
     /// (`DepotGroupChart`), everything else the balance history. Nil while a depot folder draws no
@@ -1169,6 +1175,9 @@ struct KPI: View {
 struct BalanceChart: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
     /// On the list's slate header band the balance is drawn in white, like chalk on a board.
     @Environment(\.onHeaderBand) private var onBand
     @Environment(\.headerBandFill) private var bandFill
@@ -1269,7 +1278,18 @@ struct BalanceChart: View {
     }
 
     private var showsReadoutAbovePlot: Bool {
-        usesLargerAxisLabels && dynamicTypeSize >= .accessibility4
+        #if os(iOS)
+        let compact = sizeClass == .compact
+        #else
+        let compact = false
+        #endif
+        return Self.readoutAbovePlot(largerAxes: usesLargerAxisLabels, compact: compact, size: dynamicTypeSize)
+    }
+
+    /// The readout is taller than the plot at accessibility text sizes and would cover the chart
+    /// type buttons below it: on a compact width it moves above the plot from the first of them (#3955).
+    static func readoutAbovePlot(largerAxes: Bool, compact: Bool, size: DynamicTypeSize) -> Bool {
+        largerAxes && (size >= .accessibility4 || compact && size.isAccessibilitySize)
     }
 
     @ViewBuilder private var readoutAbovePlot: some View {

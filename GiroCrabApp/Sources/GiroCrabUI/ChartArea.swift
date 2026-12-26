@@ -17,6 +17,12 @@ enum ChartArea {
     static func fits(windowHeight: CGFloat, textScale: CGFloat) -> Bool {
         windowHeight / 2 - reserved * textScale >= minHeight
     }
+
+    /// Balance chart with larger axis labels on a compact width (#3955): half the window leaves too
+    /// little for the curve and both amounts, and the header scrolls with the bookings anyway.
+    static func balanceHeight(_ height: CGFloat, largerAxes: Bool, compact: Bool) -> CGFloat {
+        largerAxes && compact ? 160 : height
+    }
 }
 
 extension EnvironmentValues {
