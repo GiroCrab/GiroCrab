@@ -8,6 +8,21 @@ extension UserDefaults {
 }
 
 enum ViewLayout {
+    /// The iPhone list is spaced tighter than the iPad's and the Mac's (#3062). The idiom, not the
+    /// size class: a narrow iPad window keeps the iPad spacing.
+    @MainActor static var isPhone: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
+    }
+
+    /// Top and bottom padding of a day header in the booking list.
+    static func dayHeaderPadding(_ density: BookingDensity, phone: Bool) -> CGFloat {
+        phone || density == .compact ? 3 : 6
+    }
+
     /// KPI row and cashflow card above the booking list. The header chart has
     /// its own switch, budgets have theirs (GitHub #1760).
     static let statisticsKey = "showStatistics"
