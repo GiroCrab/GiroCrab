@@ -209,38 +209,55 @@ def explicit_route(body, routes):
         return None
     headings = {'bank / konnektor', 'bank / adapter', 'bank / connector'}
     values, field, fence = [], False, None
-    in_comment = False
+    in_comment, list_indents = False, []
     for line in body.splitlines():
-        # HTML comments inside code fences are literal examples, not HTML.
-        # Outside fences, remove complete comments and track multiline spans.
-        if fence is None and (in_comment or not re.match(r'^\s*(`{3,}|~{3,})', line)):
-            visible = ''
-            while line:
-                if in_comment:
-                    end = line.find('-->')
-                    if end == -1:
-                        break
-                    line, in_comment = line[end + 3:], False
-                else:
-                    start = line.find('<!--')
-                    if start == -1:
-                        visible += line
-                        break
-                    visible += line[:start]
-                    line, in_comment = line[start + 4:], True
-            line = visible
-        line = line.strip()
-        match = re.match(r'^(`{3,}|~{3,})', line)
-        if match:
-            marker = match[1]
-            if fence is None:
-                fence = marker
-            elif marker[0] == fence[0] and len(marker) >= len(fence):
-                fence = None
-            field = False
-            continue
+        # Only top-level fields count. Track list indentation so fenced code
+        # inside a list is ignored without swallowing a following root field.
+        indent = len(line) - len(line.lstrip(' '))
+        if line.strip():
+            while list_indents and indent < list_indents[-1]:
+                if fence and fence[1] == list_indents[-1]:
+                    fence = None  # The containing list ended.
+                list_indents.pop()
+        base = list_indents[-1] if list_indents else 0
         if fence:
+            marker, offset = fence
+            if re.fullmatch(r' {0,3}' + re.escape(marker[0]) + '{' + str(len(marker)) + r',}[ \t]*', line[offset:]):
+                fence = None
             continue
+        if not in_comment:
+            # A list marker may introduce a nested fence on its own line.
+            bullet = re.match(r'^ {0,3}(?:[-+*]|[0-9]{1,9}[.)]) +', line[base:])
+            if bullet:
+                base += bullet.end()
+                list_indents.append(base)
+                field = False
+            if indent >= base + 4 or line.startswith('\t'):
+                continue  # Indented code, not a visible field or HTML comment.
+            opener = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line[base:])
+            if opener and (opener[1][0] == '~' or '`' not in opener[2]):
+                fence = (opener[1], base)
+                field = False
+                continue
+        # Outside code, strip HTML comments without interpreting their text.
+        visible = ''
+        while line:
+            if in_comment:
+                end = line.find('-->')
+                if end == -1:
+                    break
+                line, in_comment = line[end + 3:], False
+            else:
+                start = line.find('<!--')
+                if start == -1:
+                    visible += line
+                    break
+                visible += line[:start]
+                line, in_comment = line[start + 4:], True
+        line = visible
+        if list_indents or len(line) - len(line.lstrip(' ')) >= 4:
+            continue
+        line = line.strip()
         if line.startswith('### '):
             field = line[4:].strip().casefold() in headings
             continue
