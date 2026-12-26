@@ -22,6 +22,8 @@ extension AppModel {
     /// Another vault (unlock, lock, demo): nothing visited before belongs to it.
     func resetNavigationHistory() {
         navigationHistory = NavigationHistory(current: viewLocation)
+        distributionReturn = nil
+        activityReveal = nil
     }
 
     /// Whether the account, group or category of a visited view is still there.
@@ -37,6 +39,12 @@ extension AppModel {
         }
     }
 
+    /// The tab bar led back to a view (iPhone, narrow iPad window: no ‹ ›): the year and month a jump left
+    /// there are picked again, unless the view was opened again since.
+    func pickDistributionsAgain() {
+        distributionReturn = navigationHistory.backStack.last { $0 == viewLocation }?.distributionPick
+    }
+
     var canGoBack: Bool { isUnlocked && navigationHistory.canMove(back: true, where: exists) }
     var canGoForward: Bool { isUnlocked && navigationHistory.canMove(back: false, where: exists) }
 
@@ -47,6 +55,7 @@ extension AppModel {
         guard isUnlocked, let target = navigationHistory.move(back: back, where: exists) else { return }
         isNavigatingHistory = true
         defer { isNavigatingHistory = false }
+        distributionReturn = target.distributionPick
         if let tab = target.depotTab { depotTab = tab }
         if let scope = target.wealthScope {
             wealthScope = scope

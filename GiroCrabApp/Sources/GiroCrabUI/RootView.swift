@@ -823,6 +823,7 @@ struct MainSplitView: View {
         model.interactiveSidebarSelection = previous.flatMap {
             model.exists(ViewLocation(item: $0)) ? $0 : nil
         } ?? area.initialDestination
+        model.pickDistributionsAgain()
     }
 
     @ViewBuilder

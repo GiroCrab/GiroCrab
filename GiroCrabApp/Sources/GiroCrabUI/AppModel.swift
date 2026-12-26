@@ -66,6 +66,10 @@ public final class AppModel {
     @ObservationIgnored var visaPortalWriteGate = VisaPortalWriteGate()
     /// Securities depot view: inventory or activities (toolbar on macOS, header on iOS).
     var depotTab: DepotTab = .positions { didSet { if oldValue != depotTab { noteNavigation() } } }
+    /// The activity `revealActivity` asked for, until its depot shows it.
+    var activityReveal: RowReveal?
+    /// What „Zurück“ picks again in the distributions, until they show it.
+    var distributionReturn: DistributionPick?
     /// Manual loans (GitHub #36), see ManualLoansUI.swift.
     @ObservationIgnored let loanStore = ManualLoanStore()
     /// Automatic interest for offline savings accounts (#1785), see SavingsInterestUI.swift.

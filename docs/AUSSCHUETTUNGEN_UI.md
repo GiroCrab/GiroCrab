@@ -114,6 +114,10 @@ und Vermögen gleich und unabhängig vom Depot-Zeitraum.
    nächsten liegt, höchstens 30 Tage daneben; Buchungen eines Tages in einem Depot zählen zusammen; sonst „–“),
    Zahlen rechtsbündig. Schmal und auf dem iPhone auch quer je Zahlung eine Fläche mit denselben Angaben
    umbrechend unter dem Namen. Alle Währungen, jeder Betrag in seiner eigenen.
+   Die Zeile selbst reagiert nicht auf Klicks. Der Pfeil ganz rechts (wie in den Aktivitäten) und das Kontextmenü
+   „Aktivität im Depot zeigen“ öffnen das Depot der Zahlung auf „Aktivitäten“ (`AppModel.revealActivity`): Art, Jahr,
+   Suche und Zeitraum werden nur gelöst, wenn sie die Zeile verdecken, sie rückt in die Mitte und ist kurz getönt.
+   „Buchung zeigen“ steht nur bei verknüpfter Buchung im Menü. „Zurück“ führt zu demselben Jahr und Monat, auf dem iPhone der Tab „Vermögen“.
 4. **Nach Wertpapier**: Logo (wie in der Positionsliste, 30 pt), Netto im gewählten Jahr bzw. allen Jahren, Anzahl mit Rhythmus („Bisher 3 Zahlungen
    (quartalsweise)“, „Bisher“ nur solange im Zeitraum noch gebucht werden kann; Rhythmus aus allen bisherigen
    Zahlungen, am Stichtag keiner), letzte Zahlung mit Stück und Betrag je Stück und die „Positionsrendite (12 M)“
