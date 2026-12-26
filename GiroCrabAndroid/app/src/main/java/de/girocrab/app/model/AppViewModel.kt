@@ -3102,7 +3102,7 @@ class AppViewModel(
             val flow = try {
                 vault.selectionFlow(ids, from, to)
             } catch (e: Exception) {
-                // Kein Fehlerbanner: die Ansicht fällt auf die lokale Summe zurück; ein
+                // Kein Fehlerbanner: die Ansicht sagt, dass die Summen fehlen; ein
                 // abgebrochener/alternativer Handle darf keine alten Werte publizieren.
                 null
             }
