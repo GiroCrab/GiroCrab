@@ -344,3 +344,26 @@ fn an_identifier_named_like_a_secret_label_does_not_uncover_the_value() {
         assert!(!s.contains("s3cr3t") && !s.contains(id), "{s}");
     }
 }
+
+#[test]
+fn an_unreadable_customer_id_does_not_drop_the_row() {
+    let v = vault("unreadable-customer-id");
+    let id = connection(&v, "Bank", "max.muster");
+    {
+        let db = v.db().unwrap();
+        db.execute(
+            "INSERT INTO settings(key, value) VALUES (?1, X'00')",
+            [crate::connectors::fints::customer_id_key(id)],
+        )
+        .unwrap();
+        let entry = (
+            Some(id),
+            SyncLogSource::Manual,
+            SyncLogOutcome::Error,
+            "Login max.muster abgelehnt",
+            0,
+        );
+        store_now(&db, entry).unwrap();
+    }
+    assert_eq!(all(&v)[0].message, "Login ••• abgelehnt");
+}

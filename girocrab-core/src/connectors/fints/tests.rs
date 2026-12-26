@@ -71,7 +71,7 @@ async fn bank_without_fints_says_so_unless_an_address_is_set() {
     ));
 }
 
-fn test_ctx() -> ConnectContext {
+pub(super) fn test_ctx() -> ConnectContext {
     ConnectContext {
         connection_id: 1,
         login_name: "user:1".into(),

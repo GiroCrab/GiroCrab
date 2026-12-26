@@ -487,6 +487,8 @@ impl FinTsConnector {
             .rah
             .as_ref()
             .map(|r| r.identity.customer_id.as_str())
+            // A key file may carry no customer ID: the entered one then counts.
+            .filter(|c| !c.is_empty())
             .or(Some(entered.trim()))
             .filter(|c| !c.is_empty())
             .unwrap_or(&ctx.login_name);

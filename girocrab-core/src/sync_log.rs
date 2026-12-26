@@ -414,7 +414,9 @@ fn store(
     let mut ids = vec![zeroize::Zeroizing::new(login)];
     if let Some(id) = connection_id {
         let key = crate::connectors::fints::customer_id_key(id);
-        ids.extend(crate::vault::Vault::setting_inner(db, &key)?.map(zeroize::Zeroizing::new));
+        // An unreadable ID must not cost the whole row; the IDs in `used` stay masked.
+        let stored = crate::vault::Vault::setting_inner(db, &key).ok().flatten();
+        ids.extend(stored.map(zeroize::Zeroizing::new));
     }
     let mut ids: Vec<&str> = ids.iter().map(|v| v.as_str()).collect();
     ids.extend_from_slice(used);
