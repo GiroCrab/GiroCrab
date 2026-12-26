@@ -8,12 +8,15 @@ import org.junit.Test
 import java.time.LocalDate
 
 class StreamTotalsTest {
-    private val transfer = listOf(5000L, -5000L).mapIndexed { index, amount ->
-        Booking(
-            id = "b$index", accountId = "a$index", bookingDate = LocalDate.of(2026, 1, 1),
-            amountCents = amount, counterparty = "Eigenkonto", purpose = "Umbuchung",
-        )
-    }
+    private fun booking(account: String, amount: Long, name: String, purpose: String) = Booking(
+        id = "$account$amount", accountId = account, bookingDate = LocalDate.of(2026, 1, 1),
+        amountCents = amount, counterparty = name, purpose = purpose,
+    )
+
+    private val transfer = listOf(
+        booking("a0", 5000L, "Eigenkonto", "Umbuchung"),
+        booking("a1", -5000L, "Eigenkonto", "Umbuchung"),
+    )
 
     @Test fun ownVaultNeverSubstitutesRawSums() {
         assertNull(streamTotals(transfer, demo = false, core = null))
@@ -22,6 +25,10 @@ class StreamTotalsTest {
     }
 
     @Test fun demoUsesLocalAmounts() {
-        assertEquals(FlowTotals(5000L, 5000L), streamTotals(transfer, demo = true, core = null))
+        val bookings = listOf(
+            booking("a0", 5000L, "Arbeitgeber", "Gehalt"),
+            booking("a0", -2000L, "Supermarkt", "Einkauf"),
+        )
+        assertEquals(FlowTotals(5000L, 2000L), streamTotals(bookings, demo = true, core = null))
     }
 }
