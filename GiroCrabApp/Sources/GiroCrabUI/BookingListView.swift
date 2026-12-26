@@ -780,10 +780,11 @@ struct DayCardRow: View {
         LoanAssignMenu(model: model, booking: b, hidesWhenUnavailable: true)
         OfflineBookingMenu(model: model, booking: b)
         Divider()
-        Button("Nach „\(b.counterparty.isEmpty ? b.merchantName : b.counterparty)“ suchen", systemImage: "magnifyingglass") {
+        // disabled too: the click would write the name into the search field
+        Button("Nach „\(redaction.masking(b.counterparty.isEmpty ? b.merchantName : b.counterparty))“ suchen", systemImage: "magnifyingglass") {
             model.searchText = b.counterparty.isEmpty ? b.merchantName : b.counterparty
         }
-        .disabled(b.counterparty.isEmpty && b.merchantName.isEmpty)
+        .disabled(b.counterparty.isEmpty && b.merchantName.isEmpty || redaction.contains(.personal))
         Button("Neue Überweisung aus Buchung …", systemImage: "paperplane") { model.openTransfer(from: b) }
             .disabled(!model.canTransfer)
         Button("Als Dauerauftrag anlegen …", systemImage: "repeat") { model.newStandingOrder(from: b) }
