@@ -1153,7 +1153,7 @@ struct SyncFolderSection: View {
 /// in it, which looks as if nothing could be chosen (#3957).
 private struct FolderPickHint: View {
     var body: some View {
-        Text("In der Ordnerauswahl: Öffnen Sie den Ordner (meist „GiroCrab“ in iCloud Drive) und tippen Sie oben rechts auf „Öffnen“. Die Dateien darin sind ausgegraut, das ist normal.")
+        Text("In der Ordnerauswahl: Öffnen Sie den Ordner (meist „\(AppVariant.folderName)“ in iCloud Drive) und tippen Sie oben rechts auf „Öffnen“. Die Dateien darin sind ausgegraut, das ist normal.")
             .appFont(.caption).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
