@@ -294,8 +294,8 @@ struct ModelErrorAlert: ViewModifier {
     @Environment(AppModel.self) private var model
     let enabled: Bool
     private struct Message: Equatable { let title: String, text: String }
-    /// The error on screen; the model holds the one to show. Closing it must not take the next one along
-    /// ("Erneut versuchen" that fails at once).
+    /// The error on screen; the model holds the latest. Closing it must not take a later one along ("Erneut versuchen"
+    /// that fails at once): that one follows. An open alert is never swapped: AppKit can crash when code closes one.
     @State private var shown: Message?
     @State private var closed: ContinuousClock.Instant?
 
@@ -306,24 +306,26 @@ struct ModelErrorAlert: ViewModifier {
 
     private func close() { shown = nil; closed = .now }
 
+    private func act(on message: Message, _ action: () -> Void) { if message == waiting { action() } }
+
     func body(content: Content) -> some View {
-        content.alert(shown?.title ?? "", isPresented: Binding(get: { shown != nil }, set: { if !$0 { close() } }), presenting: shown) { _ in
+        content.alert(shown?.title ?? "", isPresented: Binding(get: { shown != nil }, set: { if !$0 { close() } }), presenting: shown) { message in
             if let retry = model.errorRetry {
-                Button("Erneut versuchen") { model.errorOnClose = nil; model.errorMessage = nil; retry() }
+                Button("Erneut versuchen") { act(on: message) { model.errorOnClose = nil; model.errorMessage = nil; retry() } }
             }
             ForEach(Array(model.errorAlternatives.enumerated()), id: \.offset) { _, alt in
-                Button(alt.title) { model.errorOnClose = nil; model.errorMessage = nil; alt.action() }
+                Button(alt.title) { act(on: message) { model.errorOnClose = nil; model.errorMessage = nil; alt.action() } }
             }
             if let close = model.errorCloseTitle {
-                Button(close, role: .cancel) { model.errorMessage = nil }
+                Button(close, role: .cancel) { act(on: message) { model.errorMessage = nil } }
             } else {
-                Button("OK", role: .cancel) { model.errorMessage = nil }
+                Button("OK", role: .cancel) { act(on: message) { model.errorMessage = nil } }
             }
         } message: { message in
             Text(message.text)
         }
         .task(id: [shown, waiting]) {
-            if shown != nil { if shown != waiting { close() }; return }
+            if shown != nil { if waiting == nil { close() }; return }
             guard waiting != nil else { return }
             // iOS drops an alert asked for while the last one still closes. macOS only has to see it gone once.
             #if os(iOS)

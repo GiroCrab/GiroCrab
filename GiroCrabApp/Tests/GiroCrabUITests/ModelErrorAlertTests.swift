@@ -60,7 +60,7 @@ final class ModelErrorAlertTests: XCTestCase {
         try await waitUntilClosed()
     }
 
-    /// An error the closing button brings up (the next login of "Alle abrufen"), and one that replaces an open one.
+    /// An error the closing button brings up (the next login of "Alle abrufen"), and one that arrives while another is open: it follows.
     func testTheNextErrorShows() async throws {
         model.showError("Abruf", "erster")
         model.errorOnClose = { self.model.showError("Abruf", "zweiter") }
@@ -68,6 +68,9 @@ final class ModelErrorAlertTests: XCTestCase {
         try press("OK")
         try await waitFor("zweiter")
         model.showError("Übertragung", "dritter")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(text.contains("zweiter"), "the open one stays: \(text)")
+        try press("OK")
         try await waitFor("dritter")
         XCTAssertTrue(text.contains("Übertragung"), text)
         try press("OK")
