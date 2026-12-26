@@ -23,17 +23,13 @@ struct AccountSettingsView: View {
     @State private var bankLabel = ""
     @State private var openingText = ""
     @State private var archived = false
-    @State private var login = ""
-    @State private var advanziaSettings = AdvanziaConnectionSettingsState()
+    @State private var showUsedCreditDraft = false
+    @AppStorage(ViewLayout.usedCreditAccountsKey) private var usedCreditAccounts = ""
     @State private var showIcons = false
     @State private var confirmDelete = false
     /// The account when the sheet opened: what a sync changes meanwhile is no edit here (#980).
     @State private var original: Account?
     private var account: Account? { model.account(for: accountID) }
-    private var advanziaConnection: BankConnection? {
-        guard let a = account, a.connector == .advanzia, let id = a.connectionId else { return nil }
-        return model.connections.first { $0.id == id }
-    }
     /// The Startsaldo only exists for accounts whose balance is computed from the bookings.
     private var showsOpeningBalance: Bool {
         guard let a = account else { return false }
@@ -56,7 +52,6 @@ struct AccountSettingsView: View {
         !name.trimmingCharacters(in: .whitespaces).isEmpty
             && openingValid
             && (!offersIBAN || ibanValid)
-            && !(advanziaConnection != nil && (advanziaSettings.busy || !advanziaSettings.loaded))
     }
 
     /// Where "Symbol & Farbe" opens. iPadOS: beside the button, like on a sidebar row; above it the
@@ -125,6 +120,7 @@ struct AccountSettingsView: View {
                                 }
                                 Text("Die Bank liefert für dieses Konto keine IBAN. Mit IBAN steht es bei Umbuchungen als Ziel zur Wahl.")
                                     .appFont(.caption).foregroundStyle(Theme.tertiary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                     } else {
@@ -141,9 +137,10 @@ struct AccountSettingsView: View {
                         TextField("Eigener Name", text: $bankLabel, prompt: Text(verbatim: account.bankName.isEmpty ? String(localized: "z. B. Haushalt") : account.bankName))
                             .sensitive()
                     }
-                    if advanziaConnection != nil {
-                        TextField("Advanzia-Benutzername", text: $login).autocorrectionDisabled().sensitive()
-                        AdvanziaConnectionFields(state: advanziaSettings)
+                    if account.supportsUsedCredit {
+                        SettingsInfoRow("Beanspruchten Kreditrahmen anzeigen", help: Text("Zeigt den beanspruchten Kreditrahmen einschließlich Vormerkungen in der Seitenleiste, im Kontokopf, in aktuellen Summen und im heutigen Saldoverlauf. Gebuchte Salden, frühere Saldenverläufe und Auswertungen bleiben unverändert.")) {
+                            Toggle("Beanspruchten Kreditrahmen anzeigen", isOn: $showUsedCreditDraft)
+                        }
                     }
                     LabeledContent("Konto-Notiz") {
                         VStack(alignment: .leading, spacing: 4) {
@@ -174,19 +171,13 @@ struct AccountSettingsView: View {
                 }
                 Spacer()
                 Button("Abbrechen", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Sichern", action: saveAndFinish)
+                Button("Sichern", action: save)
                     .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
                     .disabled(!canSave)
             }
         }
         .padding(22)
-        .macFrame(width: advanziaConnection == nil ? 440 : 560)
-        .task {
-            if let c = advanziaConnection {
-                login = c.loginName
-                await advanziaSettings.load(connectionID: c.id, model: model)
-            }
-        }
+        .macFrame(width: 440)
         .onAppear(perform: load)
         .confirmationDialog(
             account.map(AccountDeletionPrompt.title) ?? Text(verbatim: ""),
@@ -207,6 +198,7 @@ struct AccountSettingsView: View {
     private func load() {
         guard original == nil, let a = account else { return }
         original = a
+        showUsedCreditDraft = UsedCreditDisplay.ids(usedCreditAccounts).contains(a.id)
         name = a.name
         owner = a.owner
         iban = formatIBAN(a.iban)
@@ -239,17 +231,6 @@ struct AccountSettingsView: View {
 
     // MARK: - Save
 
-    private func saveAndFinish() {
-        if let c = advanziaConnection {
-            Task {
-                guard await advanziaSettings.save(connection: c, name: c.displayName, login: login, model: model) != nil else { return }
-                save()
-            }
-        } else {
-            save()
-        }
-    }
-
     private func save() {
         guard let a = account else { dismiss(); return }
         let o = original ?? a
@@ -275,6 +256,11 @@ struct AccountSettingsView: View {
                 model.errorMessage = describe(error)
                 return
             }
+        }
+        if a.supportsUsedCredit {
+            var ids = UsedCreditDisplay.ids(usedCreditAccounts)
+            if showUsedCreditDraft { ids.insert(a.id) } else { ids.remove(a.id) }
+            usedCreditAccounts = UsedCreditDisplay.encode(ids)
         }
         // last: archiving reloads everything
         if archived != o.isArchived { model.setAccountArchived(a, archived) }

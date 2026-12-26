@@ -40,6 +40,7 @@ function makeBookingExport(savedJson = "") {
     vm.runInContext(`
         function defaults() {${bodyAfter("function defaults()", bookingExportQml)}}
         function load() {${bodyAfter("function load()", bookingExportQml)}}
+        function asPrintOptions(o) {${bodyAfter("function asPrintOptions(o)", bookingExportQml)}}
         function hasNonDefaultContent(o) {${bodyAfter("function hasNonDefaultContent(o)", bookingExportQml)}}
         function loadCsv(accountIDs, preset, bookingIDs, o, done, failed, countOnly) {${bodyAfter("function loadCsv(", bookingExportQml)}}
     `, ctx);
@@ -57,6 +58,26 @@ test("old saved options default showValueDate and showBank to false and ignore s
 
     assert.equal(ctx.hasNonDefaultContent(Object.assign({}, ctx.defaults(), { showValueDate: true })), true);
     assert.equal(ctx.hasNonDefaultContent(Object.assign({}, ctx.defaults(), { showBank: true })), true);
+});
+
+test("period balances are shown for legacy preferences and hidden independently of daily balances", () => {
+    const { ctx } = makeBookingExport(JSON.stringify({ format: "pdf" }));
+    const options = ctx.load();
+    assert.equal(options.showPeriodBalances, true);
+    assert.equal(ctx.asPrintOptions(options).hide_period_balances, false);
+    options.showPeriodBalances = false;
+    options.showDailyBalance = true;
+    assert.equal(ctx.hasNonDefaultContent(options), true);
+    assert.equal(ctx.asPrintOptions(options).hide_period_balances, true);
+    assert.equal(ctx.asPrintOptions(options).show_daily_balance, true);
+    ctx.Fmt = { reportFormat: () => ({}), iso: () => "2026-12-20" };
+    ctx.Qt = { locale: () => "de-DE" };
+    vm.runInContext(`function printRequest(filter, bookingIds, options, title, periodLabel, notes, logoUrl) {${bodyAfter("function printRequest(", appModelQml)}}`, ctx);
+    const request = ctx.printRequest({}, [1], ctx.asPrintOptions(options), "Giro", "", [], null);
+    assert.equal(request.options.hide_period_balances, true);
+    assert.equal(request.options.show_daily_balance, true);
+    const restored = makeBookingExport(JSON.stringify(options)).ctx.load();
+    assert.equal(restored.showPeriodBalances, false);
 });
 
 test("loadCsv maps value_date and bank independently (catches swapped switches)", () => {
@@ -158,6 +179,7 @@ test("archived accounts are grouped under Archiviert, masked with Sensitive, and
         when: true,
         labels: false,
         amounts: false,
+        tagName: false,
         parent: { paintedWidth: 80 },
         AppModel: { effectiveRedaction, redactPersonal: 1, redactAmounts: 2, redactLabels: 4 },
     }));

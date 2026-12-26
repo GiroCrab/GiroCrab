@@ -5,6 +5,60 @@ import GiroCrabCore
 /// Applies a display-only difference to existing booked totals. Callers supply the
 /// accounts already counted by the original total, including the group's own-sum rule.
 enum UsedCreditDisplay {
+    static func ids(_ raw: String) -> Set<Int64> {
+        Set(raw.split(separator: ",").compactMap { Int64($0) })
+    }
+
+    static func encode(_ ids: Set<Int64>) -> String {
+        ids.sorted().map(String.init).joined(separator: ",")
+    }
+
+    // Consume the old switch on the first successful load, even if no Visa exists.
+    static func migrateAmazonVisa(accounts: @autoclosure () -> [Account], defaults: UserDefaults) {
+        let legacy = ViewLayout.legacyAmazonVisaUsedCreditKey
+        guard defaults.object(forKey: legacy) != nil else { return }
+        if defaults.bool(forKey: legacy) {
+            let key = ViewLayout.usedCreditAccountsKey
+            var selected = ids(defaults.string(forKey: key) ?? "")
+            for account in accounts() where account.connector == .amazonVisa && account.supportsUsedCredit {
+                selected.insert(account.id)
+            }
+            defaults.set(encode(selected), forKey: key)
+        }
+        defaults.removeObject(forKey: legacy)
+    }
+
+    // A restore can reuse account IDs. Flush both preferences before Core can
+    // replace the database, even if the app never returns from the restore.
+    static func withVaultReplacement(defaults: UserDefaults, restore: () throws -> Void) throws {
+        let cards = ViewLayout.usedCreditAccountsKey
+        let legacy = ViewLayout.legacyAmazonVisaUsedCreditKey
+        let previous = defaults.object(forKey: cards)
+        let oldSwitch = defaults.object(forKey: legacy)
+        guard previous != nil || oldSwitch != nil else { return try restore() }
+        defaults.removeObject(forKey: cards)
+        defaults.removeObject(forKey: legacy)
+        func undo() {
+            defaults.set(previous, forKey: cards)
+            defaults.set(oldSwitch, forKey: legacy)
+        }
+        guard defaults.synchronize() else {
+            undo()
+            throw CocoaError(.fileWriteUnknown)
+        }
+        do {
+            try restore()
+        } catch {
+            // Invalid input and unsupported schemas are rejected before the copy.
+            // A database error can occur after replacement, so leave IDs cleared.
+            switch error {
+            case CoreError.InvalidInput, CoreError.SchemaTooNew: undo()
+            default: break
+            }
+            throw error
+        }
+    }
+
     /// The issuer figures and the booked contribution used by one history request.
     /// A later account refresh (or a change of group membership) must not correct an older series.
     struct HistorySnapshot: Equatable, Sendable {
@@ -12,6 +66,8 @@ enum UsedCreditDisplay {
             let id: Int64
             let booked: Int64
             let used: Int64
+            /// Core only supplies Amazon Visa observations; Advanzia uses the Swift-side entry.
+            let advanzia: Bool
         }
 
         let ids: [Int64]
@@ -30,34 +86,50 @@ enum UsedCreditDisplay {
             let activeAccounts = selectedAccounts.filter { !$0.isArchived }
             activeIDs = activeAccounts.map(\.id).sorted()
             complete = selectedAccounts.count == selected.count && Set(selectedAccounts.map(\.id)) == selected
-            // Core supplies the exact day contribution. A derived balance's date can be
-            // the date of its last booking, not the date of the issuer figures.
+            // Core supplies the exact contribution for derived Visa balances.
+            // Advanzia needs a bank-reported balance for this day.
             entries = activeAccounts.compactMap { account -> Entry? in
-                guard account.currency == currency,
-                      account.kind == .creditCard,
-                      account.balanceDerived || account.balanceDate == date,
-                      let used = account.usedCreditForDisplay(enabled: true) else { return nil }
-                return Entry(id: account.id, booked: account.balanceCents, used: used)
+                guard account.currency == currency, account.supportsUsedCredit,
+                      account.balanceDerived ? account.connector == .amazonVisa : account.balanceDate == date,
+                      let used = account.issuerUsedCredit else { return nil }
+                return Entry(id: account.id, booked: account.balanceCents, used: used,
+                             advanzia: account.connector == .advanzia)
             }.sorted { $0.id < $1.id }
         }
 
-        func display(_ points: [DailyBalance], current: HistorySnapshot, enabled: Bool,
+        func matchesSelection(_ other: HistorySnapshot) -> Bool {
+            complete && other.complete && ids == other.ids && activeIDs == other.activeIDs
+                && currency == other.currency && date == other.date
+        }
+
+        func display(_ points: [DailyBalance], current: HistorySnapshot, enabled: Set<Int64>,
                      core: BalanceHistoryWithVisa) -> [DailyBalance] {
-            // Validate card observations and membership against the same Core read as the
-            // series. Other accounts may legitimately have a different as-of-today balance.
-            let contributions = core.contributions.sorted { $0.accountId < $1.accountId }
-            // Core alone knows which issuer observations are fresh. An omitted card
-            // keeps its booked contribution; every returned entry must match exactly.
-            let confirmedIDs = Set(contributions.map(\.accountId))
-            let confirmed = contributions.map { Entry(id: $0.accountId, booked: $0.bookedCents, used: $0.usedCents) }
-            guard enabled, complete, self == current, let last = points.last, last.date == date,
-                  core.activeAccountIds.sorted() == activeIDs,
-                  confirmedIDs.count == contributions.count,
-                  confirmed == entries.filter({ confirmedIDs.contains($0.id) })
-            else { return points }
+            // Validate membership for the whole series, but only compare issuer data
+            // for cards whose contribution we are actually replacing.
+            guard matchesSelection(current), let last = points.last, last.date == date,
+                  core.activeAccountIds.sorted() == activeIDs else { return points }
+            // A stale or duplicate Visa contribution invalidates only that card.
+            let selected = core.contributions.filter { enabled.contains($0.accountId) }
+            let byID = Dictionary(grouping: selected, by: \.accountId)
+            let contributions = selected.filter { item in
+                let observed = Entry(id: item.accountId, booked: item.bookedCents,
+                                     used: item.usedCents, advanzia: false)
+                return byID[item.accountId]?.count == 1
+                    && entries.contains(observed) && current.entries.contains(observed)
+            }.sorted { $0.accountId < $1.accountId }
+            // Core contributes Amazon Visa observations only. Selected Advanzia cards with
+            // a same-day issuer observation adjust today's point by their own booked balance.
+            // An account refresh can precede the new chart. Skip any card whose
+            // booked balance or issuer amount has changed since this series loaded.
+            let advanzia = entries.filter {
+                $0.advanzia && enabled.contains($0.id) && current.entries.contains($0)
+            }
+            let adjustments = contributions.map { ($0.usedCents, $0.contributionCents) }
+                + advanzia.map { ($0.used, $0.booked) }
+            guard !adjustments.isEmpty else { return points }
             var cents = last.balanceCents
-            for entry in contributions {
-                guard let delta = UsedCreditDisplay.adjustment(used: entry.usedCents, booked: entry.contributionCents) else { continue }
+            for (used, booked) in adjustments {
+                guard let delta = UsedCreditDisplay.adjustment(used: used, booked: booked) else { continue }
                 let (next, overflow) = cents.addingReportingOverflow(delta)
                 guard !overflow else { return points }
                 cents = next
@@ -71,7 +143,7 @@ enum UsedCreditDisplay {
         let context: HistorySnapshot
         let core: BalanceHistoryWithVisa
 
-        func display(_ points: [DailyBalance], current: HistorySnapshot, enabled: Bool) -> [DailyBalance] {
+        func display(_ points: [DailyBalance], current: HistorySnapshot, enabled: Set<Int64>) -> [DailyBalance] {
             context.display(points, current: current, enabled: enabled, core: core)
         }
     }
@@ -83,8 +155,7 @@ enum UsedCreditDisplay {
         return overflow ? nil : delta
     }
 
-    static func adjust(_ cents: Int64, currency: String = "EUR", accounts: [Account], enabled: Bool) -> Int64 {
-        guard enabled else { return cents }
+    static func adjust(_ cents: Int64, currency: String = "EUR", accounts: [Account], enabled: Set<Int64>) -> Int64 {
         func code(_ value: String) -> String { value.isEmpty ? "EUR" : value.uppercased() }
         var result = cents
         for account in accounts where code(account.currency) == code(currency) {
@@ -121,20 +192,29 @@ extension Account {
         (kind == .order && !inTotal) ? abs(balanceCents) : balanceCents
     }
 
-    /// The optional Amazon Visa display amount is shared by the sidebar and the account header.
-    func usedCreditForDisplay(enabled: Bool) -> Int64? {
-        guard kind == .creditCard else { return nil }
-        return CardAvailability.usedForDisplay(enabled: enabled, connector: connector,
+    var supportsUsedCredit: Bool {
+        kind == .creditCard && (connector == .advanzia || connector == .amazonVisa)
+    }
+
+    func usedCreditForDisplay(enabled: Set<Int64>) -> Int64? {
+        enabled.contains(id) ? issuerUsedCredit : nil
+    }
+
+    // Capture all issuer values so toggling a card can reuse the loaded history.
+    fileprivate var issuerUsedCredit: Int64? {
+        guard supportsUsedCredit else { return nil }
+        if connector == .advanzia && balanceDate != DateText.iso(Date()) { return nil }
+        return CardAvailability.usedForDisplay(enabled: true, connector: connector,
                                                available: availableCreditCents, limit: creditLimitCents)
     }
 
     /// The card row shows positive used credit; sums use its signed debt instead.
-    func sidebarBalanceCents(showUsedCredit: Bool) -> Int64 {
+    func sidebarBalanceCents(showUsedCredit: Set<Int64>) -> Int64 {
         usedCreditForDisplay(enabled: showUsedCredit) ?? displayBalanceCents
     }
 
     /// Display only: debt is negative in totals, unlike the card row's used-credit label.
-    func usedCreditAdjustment(enabled: Bool) -> Int64? {
+    func usedCreditAdjustment(enabled: Set<Int64>) -> Int64? {
         guard !isArchived, let used = usedCreditForDisplay(enabled: enabled) else { return nil }
         return UsedCreditDisplay.adjustment(used: used, booked: balanceCents)
     }
@@ -554,10 +634,9 @@ extension AppModel {
     }
 
     /// Keep the core's currency totals and membership; only substitute the display difference.
-    func displayUserGroupBalances(_ group: UserGroup, enabled: Bool) -> [CurrencyAmount] {
+    func displayUserGroupBalances(_ group: UserGroup, enabled: Set<Int64>) -> [CurrencyAmount] {
         let totals = group.balances.isEmpty
             ? [CurrencyAmount(currency: "EUR", cents: group.balanceCents)] : group.balances
-        guard enabled else { return totals }
         // The group total and its member amounts come from the same Core read.
         let accounts = userGroupBalanceAccounts(group.uuid)
         return totals.map { CurrencyAmount(currency: $0.currency,

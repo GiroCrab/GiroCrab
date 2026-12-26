@@ -1,0 +1,34 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 250000
+        }
+      ],
+      "bookings": []
+    },
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 250000
+        }
+      ],
+      "bookings": []
+    },
+    {
+      "accounts": [
+        {
+          "name": "Giro",
+          "kind": "checking",
+          "balance_cents": 240000
+        }
+      ],
+      "bookings": []
+    }
+  ]
+}

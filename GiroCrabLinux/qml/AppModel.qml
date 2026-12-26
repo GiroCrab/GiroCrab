@@ -446,7 +446,7 @@ QtObject {
     readonly property var scopes: [
         { id: "All", title: qsTr("Alle Buchungen"), shortTitle: qsTr("Alle") },
         { id: "Everyday", title: qsTr("Alltag & Konsum"), shortTitle: qsTr("Alltag") },
-        { id: "Investments", title: qsTr("Sparpläne & Perks"), shortTitle: qsTr("Sparpläne") }]
+        { id: "Investments", title: qsTr("Sparpläne & Investitionen"), shortTitle: qsTr("Sparpläne") }]
     readonly property var statusFilters: [
         { id: "all", title: qsTr("Alle") }, { id: "new", title: qsTr("Neu") }, { id: "checked", title: qsTr("Geprüft") }]
     readonly property var directions: [
@@ -2451,7 +2451,7 @@ QtObject {
     }
     readonly property bool isMultiSelection: Object.keys(selectedBookingIDs).length > 1
     readonly property var flowLabels: ({ Consumption: qsTr("Konsum"), Income: qsTr("Einnahme"), Investment: qsTr("Investment"),
-                                         Perk: qsTr("Perk"), Transfer: qsTr("Umbuchung"), Loan: qsTr("Darlehen") })
+                                         Transfer: qsTr("Umbuchung"), Loan: qsTr("Darlehen") })
     readonly property var intervalLabels: ({ Monthly: qsTr("Monatlich"), Quarterly: qsTr("Vierteljährlich"), HalfYearly: qsTr("Halbjährlich"),
                                              Yearly: qsTr("Jährlich"), Custom: qsTr("Individuell") })
 
@@ -5136,7 +5136,8 @@ QtObject {
                        show_current_balance: !!options.show_current_balance,
                        show_daily_balance: !!options.show_daily_balance, first_line_only: !!options.first_line_only,
                        direction: enums[options.direction] || "All", newest_first: !!options.newest_first,
-                       logo: enums[options.logo] || "Off", statement_style: !!options.statement_style },
+                       logo: enums[options.logo] || "Off", statement_style: !!options.statement_style,
+                       hide_period_balances: !!options.hide_period_balances },
             paper: { width_mm: 210, height_mm: 297 },
             format: Fmt.reportFormat(),
             title: title, period_label: periodLabel, filter_notes: notes,
@@ -5931,6 +5932,8 @@ QtObject {
     readonly property int redactLabels: 2
     /// `.amounts` (#719): money, balances, sums, shares, chart axis values and readouts.
     readonly property int redactAmounts: 4
+    /// Tag names: the core decides how private they are (privacy.rs, #3760).
+    readonly property int redactTagNames: coreOrNull("privacy_level", { data: "TagName" }) === "Label" ? redactLabels : redactPersonal
     property int reportRedaction: 0
     /// (developer) `--redact` / `--redact=labels`: main window drawn as in the screenshot;
     /// `--privacy[=all]` (LaunchOptions.swift): as in privacy mode (amounts, with `=all` personal data too).

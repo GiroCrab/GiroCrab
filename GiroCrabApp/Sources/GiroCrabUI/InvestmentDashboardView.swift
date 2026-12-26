@@ -2,9 +2,8 @@ import SwiftUI
 import Charts
 import GiroCrabCore
 
-/// "Sparpläne & Perks": savings-plan execution grid, Trade Republic perks,
-/// and consumption vs. investment per month. Investments never count as
-/// "Konsumausgaben".
+/// "Sparpläne & Investitionen": savings-plan execution grid and consumption
+/// vs. investment per month. Investments never count as "Konsumausgaben".
 struct InvestmentDashboardView: View {
     @Environment(AppModel.self) private var model
 
@@ -17,19 +16,10 @@ struct InvestmentDashboardView: View {
                     Text("\(active) aktive Sparpläne").appFont(.caption).foregroundStyle(Theme.secondary)
                 }
                 PlanGrid(dashboard: d, showsTotal: !totalInBand)
-                if d.hasPerks {
-                    PerksCard(dashboard: d)
-                }
                 Text("Investment-Buchungen").appFont(.subheadline, weight: .semibold).foregroundStyle(Theme.secondary).padding(.top, 4)
             }
         }
     }
-}
-
-extension InvestmentDashboard {
-    /// Saveback or Round up bookings exist (#735). Without them the perks card and
-    /// its KPIs stay hidden, e.g. for users who never connected such an account.
-    var hasPerks: Bool { savebackCount > 0 || roundupCount > 0 }
 }
 
 struct PlanGrid: View {
@@ -128,39 +118,6 @@ struct PlanGrid: View {
             parts.append(String(localized: "am \(p.dayOfMonth).", comment: "Savings plan execution day of month"))
         }
         return parts.joined(separator: " · ")
-    }
-}
-
-struct PerksCard: View {
-    let dashboard: InvestmentDashboard
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("Trade Republic Perks", systemImage: "gift").appFont(.subheadline, weight: .semibold)
-                Spacer()
-                Text("diesen Monat \(Money.format(dashboard.perksThisMonthCents))").sensitive(.amounts).appFont(.caption).foregroundStyle(Theme.secondary)
-            }
-            HStack(alignment: .top, spacing: 12) {
-                perk(title: "1 % Saveback", value: dashboard.savebackEarnedCents, count: dashboard.savebackCount,
-                     text: "Bonus auf Kartenzahlungen, automatisch in den Sparplan investiert.")
-                perk(title: "Round up", value: dashboard.roundupInvestedCents, count: dashboard.roundupCount,
-                     text: "Aufgerundete Cent-Beträge jeder Kartenzahlung, monatlich investiert.")
-            }
-        }
-        .card()
-    }
-
-    private func perk(title: LocalizedStringKey, value: Int64, count: UInt32, text: LocalizedStringKey) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).appFont(.caption, weight: .medium).foregroundStyle(Theme.secondary)
-            Text(Money.format(value)).appFont(.title3, weight: .semibold, monospacedDigit: true).foregroundStyle(Theme.invest).sensitive(.amounts)
-            Text("\(count) Ausführungen").appFont(.caption2).foregroundStyle(Theme.tertiary)
-            Text(text).appFont(.caption2).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Theme.canvas))
     }
 }
 

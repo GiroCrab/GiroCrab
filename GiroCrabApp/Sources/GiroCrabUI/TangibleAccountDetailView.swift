@@ -384,7 +384,7 @@ struct TangibleAssetsList: View {
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             .contextMenu {
                 if let c = classified.first(where: { $0.assetItemId == item.id })?.classification {
-                    Button("Klassifizierung bearbeiten", systemImage: "pencil") {
+                    Button("Stammdaten bearbeiten", systemImage: "pencil") {
                         editingClassification = ClassificationEditRequest(name: item.setup.name, classification: c)
                     }
                 }

@@ -108,6 +108,18 @@ first case that needs it, and described here.
 | GVC, purpose code, booking text, end-to-end id layout | keep |
 | Credentials, sessions, TANs | never |
 
+`scripts/lint-bankdata-fixtures.sh` (CI) checks the part a machine can see:
+- no IBAN of a country in the IBAN registry with a valid check digit, except German
+  test IBANs (bank code `99999999`) and two published example IBANs named in the
+  script; found in every text, also in lower case and split by spaces, tabs or line
+  breaks, but not with other separators (`DE02-1203-…`) or glued to letters before it;
+- no key that names credentials;
+- no file in a case folder other than `case.json` and `expected.json` (files ignored
+  by git aside).
+
+A green lint does not make a case anonymous: names, account numbers, amounts and
+dates still need the review described below.
+
 Further rules:
 
 - **Anonymise all fetches of a case the same way.** Otherwise the same booking

@@ -31,7 +31,7 @@ gleich anfühlen:
 4. **Positionen | Aktivitäten | Sparpläne** (nur Wertpapierdepots; ⌘1, ⌘2, ⌘3): eine sortierbare Positionstabelle
    (`DepotPositionsTable`), die Aktivitätenliste (`DepotActivitiesView`) bzw. die Sparpläne (`plansTab`: aus den
    Sparplan-Käufen der Aktivitäten erkannt (Text „Sparplan“ oder der englische Ereigniscode `savings_plan`), im Raster
-   von „Sparpläne & Perks“; `Vault.depot_savings_plans`). Es zählen nur Ausführungen in der Währung des Depots, es wird
+   von „Sparpläne & Investitionen“; `Vault.depot_savings_plans`). Es zählen nur Ausführungen in der Währung des Depots, es wird
    nichts umgerechnet; das Raster zeigt die Beträge in dieser Währung.
    Der Reiter hat einen eigenen Kopf (`DepotPlansChart` in `DepotPlansHeader.swift`) statt Wertverlauf und Kennzahlen:
    Name, Bank/Status und Depotwert wie sonst, darunter „… eingezahlt“ im Zeitraum, eine gedämpfte Zeile mit monatlicher
@@ -47,14 +47,34 @@ gleich anfühlen:
    Liste mit Rate und Anteil je aktivem Plan, gleiche Farben wie im Kopf) passen (12, 9 oder 6; schmal steht die Karte
    darunter, auf dem iPhone 4 Monate), zuerst die neuesten. Hat der Zeitraum mehr Monate, blättern Pfeile darin
    (`DepotPlans.page`), und die Zeile darüber nennt die gezeigten Monate und den Zeitraum („Juli 26 – Dez. 26 von
-   Jan. 25 – Dez. 26“); ein neuer Zeitraum beginnt wieder bei den neuesten. Anders als „Sparpläne & Perks“
-   (kontoübergreifend aus den Buchungen der Geldkonten, mit Perks) zeigt der Reiter nur dieses Depot, aus seinen
-   Wertpapier-Aktivitäten. Eine Position mit Wertverlauf hat einen
-   Diagramm-Knopf, der den Tageswert der Position zeigt (`PositionHistorySheet`); Positionen, die nicht mehr im
+   Jan. 25 – Dez. 26“); ein neuer Zeitraum beginnt wieder bei den neuesten. Anders als „Sparpläne & Investitionen“
+   (kontoübergreifend aus den Buchungen der Geldkonten) zeigt der Reiter nur dieses Depot, aus seinen
+   Wertpapier-Aktivitäten. Jedes Wertpapier (nicht Guthaben und selbst benannte Sachwerte) hat einen
+   Diagramm-Knopf, auch ohne bekannten Wert oder Kurs („Kursverlauf anzeigen“, `PriceHistorySheet`): die bekannten Kurse des Wertpapiers im
+   Zeitraum der Chips als Linie in der Akzentfarbe, Käufe und Verkäufe als Marken (`PriceSeriesChart`). Über dem Diagramm
+   steht der letzte Kurs, unter dem Zeiger der Kurs und der Handel dieses Tages. Nach mehr als sieben Tagen ohne Kurs bricht
+   die Linie ab, ein einzelner Kurs ist ein Punkt. Währungen teilen sich keine Achse: Gibt es Kurse in mehreren, wählt der
+   Nutzer eine (vorausgewählt: die häufigste im Zeitraum); ein Handel in anderer Währung steht ohne Kurs am unteren Rand.
+   Ohne ISIN (auch Crypto) gibt es weder Marken noch Import, ein Hinweis sagt das. „Max“ beginnt beim ersten Kurs der gezeigten Währung, eine Zeile
+   nennt ältere Käufe und Verkäufe. Ein Klick auf „Kauf“ oder „Verkauf“ in der Legende blendet die Marken aus und ein, solange
+   das Fenster offen ist; die Achsen bleiben dabei gleich. Einen Wertverlauf je Position gibt es nicht
+   (ADR 0015). Darunter stehen für Positionen mit ISIN eine Zeile zu den importierten Kursen (Tage, Zeitraum, Währung; auch Tage, an denen ein Kurs von Hand gilt)
+   und die Knöpfe „Kurse importieren …“ und, sobald Kurse gespeichert sind, „Gespeicherte Kurse (n) …“ (`StoredPricesSheet`: einen
+   Kurs von Hand überschreiben oder löschen, oder nach einer Rückfrage mit der Anzahl der Tage alle importierten löschen, die für alle Depots mit dem Wertpapier gilt). Der Import (`PriceImportSheet`) führt durch drei Schritte: (1) das gespeicherte
+   Tickersymbol, (2) „Kursseite bei Yahoo öffnen“ (nur mit Symbol; öffnet nur den Browser, mit dem kürzesten Zeitraum aus 1, 2,
+   5, 10 und 30 Jahren, der die Position seit dem ersten Kauf oder Depotstand abdeckt, ohne bekannten Beginn 1 Jahr
+   (`PricePageRange`). Eine kleine Auswahl bietet stattdessen „Maximal (30 Jahre)“ an; sie wird nicht gespeichert. `max` nie:
+   Dafür liefert die Seite Monatskurse, die der Import ablehnt), (3) „Aus Zwischenablage einfügen“ (⌘V; gelesen wird sie nur auf diesen Klick oder ⌘V) oder
+   „Datei wählen …“, auch ohne Symbol. Sind Daten eingelesen, weichen die Schritte der Vorschau, „Andere Daten …“ holt sie zurück.
+   Ein Import ergänzt die importierten Kurse oder ersetzt sie; fallen dabei Tage weg, nennt eine Rückfrage deren Anzahl. Übernommen werden die Daten und die Währung der gezeigten Vorschau (`PriceImportDraft`); sind die wegfallenden Tage inzwischen andere, zeigt sie den neuen Stand, statt zu löschen. Im Privatmodus sind Übernehmen, Speichern und Löschen gesperrt. Beide
+   Fenster sind so hoch wie ihr Inhalt und scrollen erst, wenn der Bildschirm nicht reicht (`FittingScrollView`). Positionen, die nicht mehr im
    Bestand sind, aber einen Verlauf haben, stehen eingeklappt unter „Verkaufte Positionen“.
-   Im Einzeldepot ist der Stift einer Wertpapierzeile ein Menü: „Klassifizierung bearbeiten“ und „Einstandskurs
+   Im Einzeldepot ist der Stift einer Wertpapierzeile ein Menü: „Stammdaten bearbeiten“ und „Einstandskurs
    bearbeiten …“ (auch im Kontextmenü, #1987). Der Dialog (`PurchasePriceSheet`) setzt den Einstandskurs pro Stück in
    Kontowährung, bei Anleihen in Prozent des Nennwerts; ein leeres Feld entfernt ihn. Ein Abruf ohne Einstandskurs (FinTS) behält ihn (#1812), ein Kurs der Bank hat Vorrang.
+   „Stammdaten bearbeiten“ (`AssetClassificationSheet`) hat für Wertpapiere mit ISIN das Feld „Tickersymbol“; das
+   Symbol steht in der Positionsliste hinter der ISIN, „Tickersymbol kopieren“ und „Bei Yahoo Finance öffnen“ (`SecurityPageMenuItem`, öffnet nur den Browser)
+   im Kontextmenü.
    Ein Crypto-Bestand (#1836, `CryptoHoldingsUI.swift`, angelegt über Ablage › „Neuer Crypto-Bestand …“) ist ein Depot
    ohne Bank: über der Tabelle stehen „Position hinzufügen …“ und „Kurse aktualisieren“, der Stift und das Kontextmenü
    jeder Zeile bieten „Position bearbeiten …“ und „Position löschen …“ (statt „Einstandskurs bearbeiten …“: der
@@ -144,6 +164,10 @@ darunter eine Summenzeile. Überschriften sortieren; die Sortierung gilt je Ansi
 Vor dem Namen steht eine Kachel (`PositionLogoIcon`): das Logo des ETF-Emittenten oder Unternehmens, wenn unter Einstellungen › Darstellung › Logos ein Anbieter gewählt ist und das Verzeichnis die Position kennt, sonst das Symbol ihrer Klasse. Ohne Anbieter oder bei ausgeschaltetem „Logos in der Depotansicht“ gibt es keine Kachel (`LOGOS_UI.md`).
 Die Tabelle ist in Depot, Sachwerte-Konto und `Vermögen` dieselbe Komponente. In `Vermögen › Wertpapiere` steht unter jeder Position, in welchem Depot sie liegt (`depotLabel`); die Depotliste darüber springt per Klick (Chevron) ins Depot.
 
+Im **Sachwerte-Konto** auf dem Mac folgt die ausgewählte Zeile dem Kopfband wie in der Buchungsliste.
+Der Streifen links bleibt auch in der schmalen Ansicht mit aufgeklappten Details sichtbar.
+Gewinne und Verluste behalten ihr Vorzeichen. Ehemalige Positionen sind nur außerhalb der Auswahl abgedimmt.
+
 **ISIN kopieren:** neben der Kennung jeder Zeile, im Kontextmenü (auch bei den Aktivitäten) und in der aufgeklappten
 Zeile (`IsinCopy.swift`). Wie jedes Kopieren von Beständen gesperrt, solange der Privatmodus an ist.
 
@@ -204,7 +228,7 @@ der Depotansicht (`depotPeriodRange`).
 Sheet „Datenlage …“ (nur macOS, ein Diagnosewerkzeug für den Desktop; `.capturableSheet`), erreichbar über die Aktionszeile des Depotkopfs (`DepotDetailView`) und über den
 Titelbereich von Vermögen › Wertpapiere (`WealthView`, alle Depots). Es zeigt je Depot (aufklappbar, bei einem Depot
 offen): den Depotwert je Quelle (Abruf, Import, zusammen) als Mini-Zeitstrahl, Lücken als Liste, die Positionen im
-Bestand, „Im Bestand ohne Verlauf“ und „Verlauf ohne Bestand“ (verkauft oder nicht mehr gemeldet). Alle Zeitstrahlen
+Bestand, „Im Bestand ohne Wertverlauf“ und „Wertverlauf ohne Bestand“ (verkauft oder nicht mehr gemeldet). Alle Zeitstrahlen
 teilen eine Achse (frühester erster Tag bis heute, `CoverageAxis`), Segmente sind die Abschnitte, Marken die Lücken;
 Positionen in anderer Währung haben eine eigene Farbe. Die Lückenregel steht nur im Kern (`docs/DEPOT_DATENMODELL.md`),
 die Ansicht rechnet nichts nach. Depot- und Positionsnamen sind `.sensitive()`. Der Core-Aufruf läuft über

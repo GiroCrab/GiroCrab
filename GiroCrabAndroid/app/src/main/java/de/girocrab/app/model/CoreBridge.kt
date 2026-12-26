@@ -3,7 +3,6 @@ package de.girocrab.app.model
 import de.girocrab.app.security.NativeVaultOpener
 import de.girocrab.app.security.OwnVault
 import java.time.LocalDate
-import org.json.JSONObject
 import kotlin.random.Random
 
 /**
@@ -79,21 +78,6 @@ object CorePaymentParser {
 }
 
 /** Realistic German demo data across 7 banks. Deterministic (seeded). */
-object AnnouncementLoader {
-    /** Parses `policy/announcements.json` (bundled as a Java resource). Signature verification is the caller's job. */
-    fun load(today: LocalDate = LocalDate.now(), lang: String = "de", version: String = "0.8.5"): List<Announcement> = runCatching {
-        val raw = AnnouncementLoader::class.java.classLoader?.getResourceAsStream("announcements.json")
-            ?.bufferedReader()?.use { it.readText() } ?: return emptyList()
-        val arr = JSONObject(raw).getJSONArray("announcements")
-        fun JSONObject.text(k: String): String = optJSONObject(k)?.let { it.optString(lang).ifBlank { it.optString("en") } } ?: optString(k)
-        (0 until arr.length()).map { arr.getJSONObject(it) }.mapNotNull { o ->
-            val until = o.optString("until").takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-            if (until != null && until.isBefore(today)) return@mapNotNull null
-            Announcement(o.getString("id"), o.text("title"), o.text("body").ifBlank { o.text("summary") }, today, o.optString("link").takeIf { it.isNotBlank() })
-        }
-    }.getOrDefault(emptyList())
-}
-
 object DemoData {
     private fun cat(id: String, name: String, color: Long, icon: String, budget: Long? = null, parent: String? = null) =
         Category(id, name, parent, color, icon, budget)
@@ -162,7 +146,7 @@ object DemoData {
         fun add(acc: String, date: LocalDate, cents: Long, who: String, purpose: String, cat: String? = null, tags: Set<String> = emptySet()) {
             val i = n++
             bookings += Booking(
-                "b$i", acc, date, amountCents = cents, counterparty = who, purpose = purpose, categoryId = cat, tagIds = tags,
+                "b$i", acc, date, amountCents = cents, counterparty = who, merchantName = who, purpose = purpose, categoryId = cat, tagIds = tags,
                 checked = !(date.isAfter(today.minusDays(20)) && i % 3 == 0),
                 documentCount = if (cat == "c_ins" || cat == "c_shop" || cat == "c_travel") 1 else 0,
             )
@@ -261,9 +245,6 @@ object DemoData {
                 TangibleAsset("ta1", "Fahrrad (E-Bike)", 180_000, today.minusYears(1), "Kaufbeleg im Ordner"),
                 TangibleAsset("ta2", "Pkw", 1_450_000, today.minusYears(3)),
             ),
-            announcements = AnnouncementLoader.load(today).ifEmpty {
-                listOf(Announcement("n1", "Willkommen bei GiroCrab", "Du siehst Demodaten. Verbinde eine Bank oder öffne deinen Tresor, um echte Umsätze zu nutzen.", today))
-            },
         )
     }
 }

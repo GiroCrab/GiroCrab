@@ -66,7 +66,7 @@ fn with_ui<R>(f: impl FnOnce(&mut Ui) -> R) -> R {
     UI.with(|u| f(&mut u.borrow_mut()))
 }
 
-fn vault_now() -> Option<Arc<Vault>> {
+pub(super) fn vault_now() -> Option<Arc<Vault>> {
     SLOT.with(|s| s.borrow().as_ref().and_then(|s| s.lock().unwrap().clone()))
 }
 
@@ -163,7 +163,7 @@ fn finish_job(win: &MainWindow) {
 }
 
 /// Runs `work` on a worker thread; `done` and errors are shown on the UI thread.
-fn spawn<T: Send + 'static>(
+pub(super) fn spawn<T: Send + 'static>(
     win: &MainWindow,
     busy_text: &'static str,
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -327,6 +327,7 @@ pub fn wire(win: &MainWindow, slot: VaultSlot) {
     wire_export(win);
     wire_backup(win);
     wire_settings(win);
+    crate::analysis_ui::wire(win);
     wire_log(win);
     wire_news(win);
 }
@@ -398,10 +399,12 @@ fn wire_open(win: &MainWindow) {
         let gs = win.global::<SettingsImportState>();
         gs.set_restore_armed(false);
         gs.set_clear_armed(false);
+        crate::analysis_ui::clear(&win);
         match tab {
             3 => load_settings(&win, &v),
             4 => load_log(&win, &v),
             5 => refresh_news(&win, &v),
+            6 => crate::analysis_ui::load(&win),
             _ => {}
         }
     });
@@ -761,6 +764,7 @@ fn request_dialog_load(win: &MainWindow, scope: Option<ExportScope>, initial_tab
         return;
     }
     let gs = win.global::<SettingsImportState>();
+    crate::analysis_ui::clear(win);
     gs.set_tab(initial_tab);
     gs.set_open(true);
     let generation = with_ui(|u| {
@@ -1063,6 +1067,12 @@ fn wire_backup(win: &MainWindow) {
                     &["girocrab", "db", "sqlite"],
                 )
                 .ok_or("Wiederherstellung abgebrochen.".to_string())?;
+                // A restore keeps the device's local scope, but can reassign account IDs.
+                if v.local_api_scope().map_err(|e| e.to_string())?.enabled {
+                    return Err(
+                        "Bitte zuerst unter „Analyse“ den lokalen Zugriff ausschalten.".into(),
+                    );
+                }
                 v.restore_backup(path.display().to_string(), pw)
                     .map_err(|e| e.to_string())?;
                 Ok("Sicherung wiederhergestellt.".to_string())
@@ -1670,10 +1680,10 @@ fn wire_news(win: &MainWindow) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{write_new, write_new_with};
 
-    fn test_window() -> super::MainWindow {
+    pub(crate) fn test_window() -> super::MainWindow {
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         use slint::platform::{Platform, WindowAdapter};
 

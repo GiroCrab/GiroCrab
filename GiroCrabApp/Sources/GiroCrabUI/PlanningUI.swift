@@ -1098,11 +1098,18 @@ struct SplitSheet: View {
     private var amountWidth: CGFloat { 120 * textScale }
 
     @ViewBuilder private func categoryPicker(_ p: Binding<Part>) -> some View {
-        Picker("Kategorie", selection: p.categoryID) {
-            Text(model.uncategorizedLabel).tag(Int64?.none)
-            ForEach(model.categories, id: \.id) { c in Text(c.path).tag(Int64?.some(c.id)) }
+        Group {
+            #if os(macOS)
+            SplitCategoryPicker(selection: p.categoryID)
+            #else
+            Picker("Kategorie", selection: p.categoryID) {
+                Text(model.uncategorizedLabel).tag(Int64?.none)
+                ForEach(model.categories, id: \.id) { c in Text(c.path).tag(Int64?.some(c.id)) }
+            }
+            .labelsHidden()
+            #endif
         }
-        .labelsHidden().frame(maxWidth: stacked ? .infinity : 190, alignment: .leading)
+        .frame(maxWidth: stacked ? .infinity : 190, alignment: .leading)
         .sensitive(.labels)
     }
 
@@ -1315,6 +1322,175 @@ struct SplitSheet: View {
         .disabled(!loaded)
     }
 }
+
+/// Matching rule of the split dialog's category filter (#3807): a contiguous substring
+/// of the full path, ignoring case and diacritics.
+enum SplitCategoryFilter {
+    static func matches(path: String, query: String) -> Bool {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return true }
+        return path.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    }
+}
+
+#if os(macOS)
+/// Category picker of the split dialog (#3807): the popover opens with the search field
+/// focused; typing filters all categories by their full path while the list stays visible.
+private struct SplitCategoryPicker: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.textScale) private var textScale
+    @Binding var selection: Int64?
+    @State private var open = false
+    @State private var query = ""
+    @FocusState private var searchFocused: Bool
+
+    /// `Category.id` is positive; this synthetic id lets the unfiltered scroll view
+    /// scroll to "Ohne Kategorie" like any other row.
+    private static let uncategorizedID: Int64 = -1
+
+    private var selected: GiroCrabCore.Category? {
+        guard let id = selection else { return nil }
+        return model.categories.first { $0.id == id }
+    }
+
+    private var hits: [GiroCrabCore.Category] {
+        model.categories.filter { SplitCategoryFilter.matches(path: $0.path, query: query) }
+    }
+
+    private var uncategorizedMatches: Bool {
+        SplitCategoryFilter.matches(path: model.uncategorizedLabel, query: query)
+    }
+
+    var body: some View {
+        let hits = self.hits
+        let visibleCount = hits.count + (uncategorizedMatches ? 1 : 0)
+        let selectedID = selection ?? Self.uncategorizedID
+        Button {
+            query = ""
+            open = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: selected?.sfSymbol ?? "questionmark.folder")
+                    .foregroundStyle(selected.map { Color.readable(hex: $0.colorHex) } ?? Theme.warning)
+                    .frame(width: 16 * textScale)
+                    .accessibilityHidden(true)
+                Text(selected?.path ?? model.uncategorizedLabel)
+                    .lineLimit(1)
+                    .sensitive(.labels)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.down")
+                    .appFont(.caption2)
+                    .foregroundStyle(Theme.secondary)
+                    .accessibilityHidden(true)
+            }
+            .appFont(.callout)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.systemSurface))
+            .overlay {
+                RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.border, lineWidth: 1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Kategorie"))
+        .accessibilityValue(Text(selected?.path ?? model.uncategorizedLabel))
+        .capturablePopover(isPresented: $open, arrowEdge: .bottom) {
+            popover(hits: hits, visibleCount: visibleCount, selectedID: selectedID)
+        }
+    }
+
+    private func popover(hits: [GiroCrabCore.Category], visibleCount: Int, selectedID: Int64) -> some View {
+        VStack(spacing: 0) {
+            PillSearchField(placeholder: "Kategorie suchen …", text: $query, focused: $searchFocused)
+                .sensitive(.labels)
+                .onKeyPress(.escape) {
+                    handleEscape()
+                    return .handled
+                }
+                .padding(10)
+            Divider()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        if uncategorizedMatches {
+                            row(title: model.uncategorizedLabel, symbol: "questionmark.folder",
+                                color: Theme.warning, selected: selection == nil, id: nil)
+                                .id(Self.uncategorizedID)
+                        }
+                        ForEach(hits, id: \.id) { c in
+                            row(title: c.path, symbol: c.sfSymbol, color: Color.readable(hex: c.colorHex),
+                                selected: selection == c.id, id: c.id)
+                                .id(c.id)
+                        }
+                        if visibleCount == 0 {
+                            Text("Keine Treffer")
+                                .appFont(.callout)
+                                .foregroundStyle(Theme.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 28)
+                        }
+                    }
+                    .padding(6)
+                }
+                .frame(width: 340 * textScale,
+                       height: min(360 * textScale, max(84, 12 + CGFloat(visibleCount) * 28 * textScale)))
+                .onAppear {
+                    DispatchQueue.main.async { searchFocused = true }
+                    proxy.scrollTo(selectedID, anchor: .center)
+                }
+            }
+        }
+        .onExitCommand { handleEscape() }
+        .onDisappear { query = "" }
+    }
+
+    private func handleEscape() {
+        if query.isEmpty {
+            open = false
+        } else {
+            query = ""
+        }
+    }
+
+    private func row(title: String, symbol: String, color: Color, selected: Bool, id: Int64?) -> some View {
+        Button {
+            selection = id
+            open = false
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: symbol)
+                    .foregroundStyle(color)
+                    .frame(width: 16 * textScale)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .foregroundStyle(color)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .sensitive(.labels)
+                Spacer(minLength: 4)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(Theme.accent)
+                        .accessibilityHidden(true)
+                }
+            }
+            .appFont(.callout)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: 5).fill(Theme.accent.opacity(0.14))
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+#endif
 
 // MARK: - Transfer templates
 

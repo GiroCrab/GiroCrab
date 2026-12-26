@@ -1,3 +1,4 @@
+mod rule_results;
 mod stored_files;
 
 use std::sync::Arc;
@@ -6675,6 +6676,38 @@ fn loan_conditions_of_an_unfolded_twin_reach_the_bank_account_in_a_merge() {
         v.loan_conditions(bank).unwrap().interest_rate_ppm,
         Some(20_000)
     );
+}
+
+#[test]
+fn a_twin_hands_its_loan_search_expression_to_the_bank_account() {
+    let (a, bank, dir) = fold_loan_twin("twin-match-rule", None, None);
+    let rows = "SELECT count(*) FROM loan_match_rules";
+    assert_eq!(n(&a, rows), 0);
+    let b = open(&dir, "b.db");
+    let twin = giro(&b, comdirect(&b), MM_GIRO, &["mm-1", "mm-2"]);
+    exec(
+        &b,
+        &format!("UPDATE accounts SET kind = 'loan' WHERE id = {twin}"),
+    );
+    b.set_loan_match_expr(twin, "Autobank".into()).unwrap();
+    // merged into the folded device: the row lands on the bank account
+    merge(&a, &b);
+    assert_eq!(a.loan_match_expr(bank).unwrap(), "Autobank");
+    assert_eq!(n(&a, rows), 1);
+    // folded on its own device: the twin hands the row over
+    let c = open(&dir, "c.db");
+    let cc = comdirect(&c);
+    let bank_c = giro(&c, cc, "API1", &["mm-1", "mm-2"]);
+    let twin = giro(&c, cc, MM_GIRO, &["mm-1", "mm-2"]);
+    exec(
+        &c,
+        &format!("UPDATE accounts SET kind = 'loan' WHERE id IN ({bank_c}, {twin})"),
+    );
+    c.set_loan_match_expr(twin, "Autobank".into()).unwrap();
+    drop(c);
+    let c = open(&dir, "c.db");
+    assert_eq!(c.loan_match_expr(bank_c).unwrap(), "Autobank");
+    assert_eq!(n(&c, rows), 1);
 }
 
 #[test]

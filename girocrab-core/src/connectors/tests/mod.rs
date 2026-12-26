@@ -464,6 +464,7 @@ fn history_bookings_arrive_checked_and_stored_documents_get_linked() {
         bytes: bytes.to_vec(),
         source_url: "https://example.invalid/doc/1".into(),
         date: "2024-05-02".into(),
+        delivered: String::new(),
     };
     // first the PDF alone (its booking is older than the sync window of that time)
     let first = FetchResult {
@@ -938,6 +939,75 @@ fn archived_psd2_account_is_not_reported_as_revoked() {
     let st = v.connection_status(conn).unwrap();
     assert_eq!(st.revoked_account_count, 0);
     std::fs::remove_file(p).ok();
+}
+
+#[test]
+fn an_account_archived_during_its_fetch_does_not_count_as_read() {
+    let p_dir = crate::test_support::TempDir::new("girocrab-listed");
+    let p = p_dir.join("v.db");
+    let v = Vault::open(p.to_string_lossy().to_string(), vec![3u8; 32]).unwrap();
+    let conn = v
+        .add_bank_connection(
+            ConnectorKind::FinTsGeneric,
+            "50010517".into(),
+            "login".into(),
+        )
+        .unwrap();
+    let acc = |r: &str| RemoteAccount {
+        external_ref: r.into(),
+        name: r.into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: r.into(),
+        currency: "EUR".into(),
+        kind: AccountKind::Checking,
+        balance_cents: 0,
+        balance_date: "2026-11-10".into(),
+    };
+    let period = serde_json::json!({"from": "2026-01-01", "on": "2026-11-10"});
+    let fetch = || {
+        FetchResult {
+        accounts: vec![acc("alt"), acc("neu")],
+        state: Some(
+            serde_json::json!({"system_id": "1", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {}, "tan_required": {}, "listed": {"alt": period, "neu": period}})
+                .into(),
+        ),
+        ..Default::default()
+    }
+    };
+    let read = || {
+        let state: crate::secret::SecretJson = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT state_json FROM bank_connections WHERE id = ?1",
+                [conn],
+                |r| r.get(0),
+            )
+            .unwrap();
+        state.with_value(|s| {
+            let mut refs: Vec<String> = s["listed"].as_object().unwrap().keys().cloned().collect();
+            refs.sort();
+            refs
+        })
+    };
+    store_fetch(&v, ConnectorKind::FinTsGeneric, conn, fetch()).unwrap();
+    assert_eq!(read(), ["alt", "neu"]);
+    let accounts = v.list_accounts().unwrap();
+    let old = accounts.iter().find(|a| a.name == "alt").unwrap();
+    v.set_account_archived(old.id, true).unwrap();
+    store_fetch(&v, ConnectorKind::FinTsGeneric, conn, fetch()).unwrap();
+    assert_eq!(read(), ["neu"]);
+    // switched off, but not archived yet: the choice is saved first
+    v.clone()
+        .set_connection_account_choices(conn, vec!["alt".into()])
+        .unwrap();
+    v.db()
+        .unwrap()
+        .execute("UPDATE accounts SET archived_unix = NULL", [])
+        .unwrap();
+    store_fetch(&v, ConnectorKind::FinTsGeneric, conn, fetch()).unwrap();
+    assert_eq!(read(), ["alt"]);
 }
 
 #[test]
@@ -4212,6 +4282,7 @@ mod batch_transfer;
 mod body_limit;
 mod content_id;
 mod direct_debit;
+mod distribution_credits;
 mod document_matching;
 mod easybank_listing;
 mod fetch_prompt;
@@ -4221,8 +4292,11 @@ mod import_takeover;
 mod payment_method;
 mod postbox;
 pub(crate) mod redirects;
+mod reversal_refs;
 mod scalable_activities;
 mod scalable_day_change;
+mod scheduled_confirmed;
+mod scheduled_transfer;
 mod standing_order;
 mod statements_auto;
 mod sync_session_retry;
@@ -4310,6 +4384,7 @@ fn fetch_with_document() -> FetchResult {
             bytes: b"%PDF-1.4 x".to_vec(),
             source_url: "tr:doc:1".into(),
             date: "2026-11-01".into(),
+            delivered: String::new(),
         }],
         ..Default::default()
     }

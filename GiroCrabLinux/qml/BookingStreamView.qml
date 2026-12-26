@@ -408,13 +408,13 @@ Rectangle {
                     visible: stream.emptyVault
                     Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                 }
-                // BookingListView.swift: MerchantLogoTipView (#33), not in "Sparpläne & Perks"
+                // BookingListView.swift: MerchantLogoTipView (#33), not in "Sparpläne & Investitionen"
                 MerchantLogoTip {
                     id: logoTip
                     visible: MerchantLogos.tipEligible && !stream.emptyVault && AppModel.scope !== "Investments"
                     Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                 }
-                // Built only in "Sparpläne & Perks" (it is hidden everywhere else).
+                // Built only in "Sparpläne & Investitionen" (it is hidden everywhere else).
                 Loader {
                     id: investments
                     active: AppModel.scope === "Investments" && AppModel.dashboard !== null

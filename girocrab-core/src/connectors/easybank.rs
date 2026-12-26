@@ -1017,6 +1017,7 @@ fn statement_document(
         source_url: format!("easybank:statement:{number}:{date}"),
         bytes,
         date: date.into(),
+        delivered: String::new(),
     }
 }
 

@@ -57,6 +57,8 @@ struct PrintOptions: Codable, Equatable {
     var logo: PrintLogo = .header
     /// Kontoauszug-Export: German dates/amounts, IBAN in the header (not persisted for print).
     var statementStyle = false
+    /// Statement-only option, not persisted in print preferences.
+    var hidePeriodBalances = false
 
     private static let key = "print.options"
 
@@ -382,6 +384,7 @@ extension PrintOptions {
         return PrintReportOptions(
             showCategory: showCategory, showNote: showNote, showTotals: showTotals, groupByAccount: groupByAccount,
             showCurrentBalance: showCurrentBalance, showDailyBalance: showDailyBalance, firstLineOnly: firstLineOnly,
-            direction: direction, newestFirst: newestFirst, logo: logo, statementStyle: statementStyle)
+            direction: direction, newestFirst: newestFirst, logo: logo, statementStyle: statementStyle,
+            hidePeriodBalances: hidePeriodBalances)
     }
 }

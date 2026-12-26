@@ -20,4 +20,16 @@ final class PortalDownloadsTests: XCTestCase {
         XCTAssertFalse(taken("data:application/pdf;base64,JVBERi0="))
         XCTAssertFalse(PortalDownloads.fromPortal(nil, domains: norisbank))
     }
+
+    /// Website data of a deleted portal login is found by the record's domain, which
+    /// WebKit shortens to the registrable one.
+    func testPortalRecordsAreFoundByTheirDomain() {
+        let hosts = ["www.schwaebisch-hall.de", "login.schwaebisch-hall.de", "openbankpay.com"]
+        XCTAssertTrue(portalRecord("schwaebisch-hall.de", belongsTo: hosts))
+        XCTAssertTrue(portalRecord("www.schwaebisch-hall.de", belongsTo: hosts))
+        XCTAssertTrue(portalRecord("kunden.openbankpay.com", belongsTo: hosts))
+        XCTAssertFalse(portalRecord("hall.de", belongsTo: hosts))
+        XCTAssertFalse(portalRecord("de", belongsTo: hosts))
+        XCTAssertFalse(portalRecord("example.com", belongsTo: hosts))
+    }
 }

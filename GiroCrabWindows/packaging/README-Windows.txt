@@ -3,6 +3,11 @@ GiroCrab für Windows
 
 Start: girocrab.exe doppelt anklicken (keine Installation nötig).
 
+Optionaler MCP-Zugriff: Lass girocrab-mcp.exe neben girocrab.exe. Der MCP-Client startet
+den Adapter. Wähle unter Einstellungen > Analyse die Konten und Felder aus, erzeuge
+einen Schlüssel und kopiere die MCP-Konfiguration in den Client. Sie enthält den Schlüssel
+im Klartext. Teile sie nicht. Anleitung: https://github.com/GiroCrab/GiroCrab/blob/main/docs/local-api.md#windows
+
 Beim ersten Start legt GiroCrab einen verschlüsselten Tresor an. Der Schlüssel liegt in der
 Windows-Anmeldeinformationsverwaltung (Credential Manager) deines Benutzerkontos, der Tresor
 selbst unter %LOCALAPPDATA%\GiroCrab\vault.sqlite. PIN und TAN werden nie gespeichert.
@@ -40,5 +45,7 @@ GiroCrab for Windows: run girocrab.exe, no installation needed. The encrypted va
 %LOCALAPPDATA%\GiroCrab, its key in the Windows Credential Manager. This build is unsigned:
 SmartScreen may warn on first start ("More info" > "Run anyway"); verify the SHA-256 checksum
 from the release notes first.
+Optional MCP access: keep girocrab-mcp.exe next to girocrab.exe. Configure access under
+Settings > Analysis. Keep the copied configuration private, as it contains your access key.
 Troubleshooting: the log sits next to the vault (%LOCALAPPDATA%\GiroCrab\girocrab.log); attach it
 and VERSION.txt to a report. Set GIROCRAB_LOG=debug for more detail (girocrab.exe 2>&1 | more).

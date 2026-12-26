@@ -21,11 +21,17 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -35,7 +41,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
@@ -57,7 +66,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -78,12 +89,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -93,8 +106,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.Announcement
 import de.girocrab.app.model.AppViewModel
+import de.girocrab.app.model.LanguageChoice
+import de.girocrab.app.model.MergeUiState
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.BankConnection
+import de.girocrab.app.model.VaultManagementState
+import de.girocrab.app.security.ManagedVault
 import de.girocrab.app.model.TanChoice
 import de.girocrab.app.model.TanMethod
 import de.girocrab.app.security.ChallengeKind
@@ -108,6 +125,7 @@ import de.girocrab.app.model.Rule
 import de.girocrab.app.model.RuleField
 import de.girocrab.app.model.VaultSetting
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 // ---------------------------------------------------------------------------------------------
@@ -248,6 +266,11 @@ fun AddBankDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier
+            .padding(horizontal = 16.dp, vertical = 24.dp)
+            .widthIn(max = 560.dp)
+            .fillMaxWidth(),
         title = { Text("Bank hinzufügen") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -478,6 +501,11 @@ fun RuleEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier
+            .padding(horizontal = 16.dp, vertical = 24.dp)
+            .widthIn(max = 560.dp)
+            .fillMaxWidth(),
         title = { Text(if (initial == null) "Neue Regel" else "Regel bearbeiten") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -488,7 +516,7 @@ fun RuleEditorDialog(
                 EnumDropdown("Feld", field, RuleField.entries) { field = it }
                 // Expression is the core's own search language; the app cannot evaluate it, but the
                 // core can, so a rule that came with one stays editable.
-                EnumDropdown("Vergleich", kind, MatchKind.entries.filter { it != MatchKind.Expression }) { kind = it }
+                EnumDropdown("Vergleich", kind, listOf(MatchKind.Keyword, MatchKind.Regex)) { kind = it }
                 OutlinedTextField(pattern, { pattern = it }, label = { Text("Muster") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 if (kind == MatchKind.Keyword) {
                     Text(
@@ -601,22 +629,71 @@ private fun <T : Enum<T>> EnumDropdown(label: String, value: T, options: List<T>
 // Tag & category managers
 // ---------------------------------------------------------------------------------------------
 
+/** Copies with the entries at [a] and [b] swapped; out-of-range indices leave the list as is. */
+private fun List<String>.swapped(a: Int, b: Int): List<String> {
+    if (a !in indices || b !in indices || a == b) return this
+    return toMutableList().also {
+        val tmp = it[a]
+        it[a] = it[b]
+        it[b] = tmp
+    }
+}
+
+/**
+ * Copies with the entry at [from] removed and re-inserted at index [to]. Unlike [swapped], tags
+ * hidden by a filter between the moved tag and its visible neighbour keep their relative order;
+ * only the moved tag changes position. Out-of-range indices leave the list as is.
+ */
+private fun List<String>.moved(from: Int, to: Int): List<String> {
+    if (from !in indices || to !in indices || from == to) return this
+    return toMutableList().also { list ->
+        val item = list.removeAt(from)
+        list.add(to, item)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TagManagerDialog(
     state: AppUiState,
     onAdd: (String) -> Unit,
     onDelete: (String) -> Unit,
+    onRename: (String, String) -> Unit,
+    onMerge: (String, String) -> Unit,
+    onColor: (String, Long) -> Unit,
+    onReorder: (List<String>) -> Unit,
+    onClearError: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
     var onlyNoRule by remember { mutableStateOf(false) }
+    var renameFor by remember { mutableStateOf<String?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var colorFor by remember { mutableStateOf<String?>(null) }
+    var mergeFrom by remember { mutableStateOf<String?>(null) }
     val shown = state.data.tags.filter { t -> !onlyNoRule || state.data.rules.none { t.id in it.tagIds } }
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier
+            .padding(horizontal = 16.dp, vertical = 24.dp)
+            .widthIn(max = 560.dp)
+            .fillMaxWidth(),
         title = { Text("Tags verwalten") },
         text = {
-            Column {
-                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (state.error != null) {
+                    Text(
+                        state.error.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton(onClick = onClearError) { Text("Meldung schließen") }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OutlinedTextField(name, { name = it }, label = { Text("Neuer Tag") }, singleLine = true, modifier = Modifier.weight(1f))
                     TextButton(enabled = name.isNotBlank(), onClick = { onAdd(name.trim()); name = "" }) { Text("Erstellen") }
                 }
@@ -626,23 +703,148 @@ fun TagManagerDialog(
                         val uses = state.data.bookings.count { t.id in it.tagIds }
                         val ruleCount = state.data.rules.count { t.id in it.tagIds }
                         val ruleText = if (ruleCount == 0) "Ohne Regel" else if (ruleCount == 1) "1 Regel" else "$ruleCount Regeln"
-                        ListItem(
-                            leadingContent = { Box(Modifier.size(14.dp).background(Color(t.colorHex), CircleShape)) },
-                            headlineContent = { Text("#${t.name}") },
-                            supportingContent = { Text("${if (uses == 1) "1 Buchung" else "$uses Buchungen"} · $ruleText") },
-                            trailingContent = {
-                                IconButton(onClick = { onDelete(t.id) }) { Icon(Icons.Default.Delete, "Löschen") }
-                            },
-                        )
+                        // Die volle Tag-Liste ist die Schreibreihenfolge des Kerns (#4.6a). Bewegt
+                        // wird zum sichtbaren Nachbarn (Filter „Ohne Regel“ blendet Tags aus),
+                        // nicht zum flachen Nachbarn der vollen Liste. Entfernen und Einfügen
+                        // erhält die Reihenfolge der ausgeblendeten Tags; ein Tausch würde sie
+                        // gegenüber dem Nachbarn mit umsortieren.
+                        val allIds = state.data.tags.map { it.id }
+                        val visibleIndex = shown.indexOfFirst { it.id == t.id }
+                        val upNeighbour = shown.getOrNull(visibleIndex - 1)?.id
+                        val downNeighbour = shown.getOrNull(visibleIndex + 1)?.id
+                        val canReorder = state.vaultState == VaultState.Own
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(Modifier.size(12.dp).background(Color(t.colorHex), CircleShape))
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "#${t.name}",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        "${if (uses == 1) "1 Buchung" else "$uses Buchungen"} · $ruleText",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                IconButton(
+                                    enabled = canReorder && upNeighbour != null,
+                                    onClick = {
+                                        val from = allIds.indexOf(t.id)
+                                        val to = upNeighbour?.let { allIds.indexOf(it) } ?: -1
+                                        if (from >= 0 && to >= 0) onReorder(allIds.moved(from, to))
+                                    },
+                                ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben", modifier = Modifier.size(20.dp)) }
+                                IconButton(
+                                    enabled = canReorder && downNeighbour != null,
+                                    onClick = {
+                                        val from = allIds.indexOf(t.id)
+                                        val to = downNeighbour?.let { allIds.indexOf(it) } ?: -1
+                                        if (from >= 0 && to >= 0) onReorder(allIds.moved(from, to))
+                                    },
+                                ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten", modifier = Modifier.size(20.dp)) }
+                                IconButton(
+                                    onClick = { onDelete(t.id) },
+                                ) { Icon(Icons.Default.Delete, "Löschen", modifier = Modifier.size(18.dp)) }
+                            }
+                            FlowRow(
+                                Modifier.padding(start = 22.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                TextButton(
+                                    onClick = { renameFor = t.id; renameText = t.name },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text("Umbenennen") }
+                                TextButton(
+                                    onClick = { colorFor = t.id },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text("Farbe") }
+                                TextButton(
+                                    onClick = { mergeFrom = if (mergeFrom == t.id) null else t.id },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text(if (mergeFrom == t.id) "Abbrechen" else "Verschmelzen") }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        }
                     }
                 }
-                Text("Regeln können Tags vergeben (Kategorie: Keine (nur Tags)).", style = MaterialTheme.typography.bodySmall)
+                mergeFrom?.let { source ->
+                    val sourceName = state.data.tags.firstOrNull { it.id == source }?.name.orEmpty()
+                    Text("„#$sourceName“ zusammenführen in:", style = MaterialTheme.typography.bodySmall)
+                    Row(Modifier.horizontalScrollCompat(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        state.data.tags.filter { it.id != source }.forEach { target ->
+                            FilterChip(
+                                selected = false,
+                                onClick = { onMerge(source, target.id); mergeFrom = null },
+                                label = { Text("#${target.name}") },
+                            )
+                        }
+                    }
+                }
+                Text("Regeln können Tags vergeben (Kategorie: Keine (nur Tags)).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Fertig") } },
     )
+    renameFor?.let { id ->
+        AlertDialog(
+            onDismissRequest = { renameFor = null },
+            title = { Text("Tag umbenennen") },
+            text = {
+                OutlinedTextField(
+                    renameText, { renameText = it },
+                    label = { Text("Neuer Name") }, singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onRename(id, renameText.trim())
+                    renameFor = null
+                }) { Text("Speichern") }
+            },
+            dismissButton = { TextButton(onClick = { renameFor = null }) { Text("Abbrechen") } },
+        )
+    }
+    colorFor?.let { id ->
+        AlertDialog(
+            onDismissRequest = { colorFor = null },
+            title = { Text("Tag-Farbe") },
+            text = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        0xFF1976D2L to "Blau", 0xFF388E3CL to "Grün", 0xFFD32F2FL to "Rot",
+                        0xFFF57C00L to "Orange", 0xFF7B1FA2L to "Violett", 0xFF607D8BL to "Grau",
+                    ).forEach { (c, label) ->
+                        Box(
+                            Modifier.size(36.dp)
+                                .background(Color(c), CircleShape)
+                                .clickable { onColor(id, c); colorFor = null }
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "Farbe $label"
+                                },
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { colorFor = null }) { Text("Fertig") } },
+        )
+    }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CategoryManagerDialog(
     state: AppUiState,
@@ -650,42 +852,114 @@ fun CategoryManagerDialog(
     onDelete: (String) -> Unit,
     onRoles: (Category) -> List<CategoryRoleChoice>?,
     onSetRole: (String, CategoryRole?) -> Unit,
+    onReorder: (String?, List<String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var name by remember { mutableStateOf("") }
     var parent by remember { mutableStateOf<String?>(null) }
+    var parentMenuOpen by remember { mutableStateOf(false) }
     var roleFor by remember { mutableStateOf<Category?>(null) }
     val roots = state.data.categories.filter { it.parentId == null }
+    val parentIsStale = parent != null && roots.none { it.id == parent }
+    val selectedParentLabel = if (parent == null) "Oberste Ebene" else roots.firstOrNull { it.id == parent }?.name ?: "Gelöschte Kategorie"
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier
+            .padding(horizontal = 16.dp, vertical = 24.dp)
+            .widthIn(max = 560.dp)
+            .fillMaxWidth(),
         title = { Text("Kategorien verwalten") },
         text = {
-            Column {
-                OutlinedTextField(name, { name = it }, label = { Text("Neue Kategorie") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(Modifier.horizontalScrollCompat(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = parent == null, onClick = { parent = null }, label = { Text("Oberkategorie") })
-                    roots.forEach { c -> FilterChip(selected = parent == c.id, onClick = { parent = c.id }, label = { Text("in ${c.name}") }) }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(name, { name = it }, label = { Text("Neue Kategorie") }, singleLine = true, modifier = Modifier.weight(1f))
+                    TextButton(enabled = name.isNotBlank() && !parentIsStale, onClick = { onAdd(name, parent); name = "" }) { Text("Hinzufügen") }
                 }
-                TextButton(enabled = name.isNotBlank(), onClick = { onAdd(name, parent); name = "" }) { Text("Hinzufügen") }
+                ExposedDropdownMenuBox(
+                    expanded = parentMenuOpen,
+                    onExpandedChange = { parentMenuOpen = it },
+                ) {
+                    OutlinedTextField(
+                        value = selectedParentLabel,
+                        onValueChange = {},
+                        readOnly = true,
+                        singleLine = true,
+                        label = { Text("Übergeordnete Kategorie") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(parentMenuOpen) },
+                        modifier = Modifier
+                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth(),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = parentMenuOpen,
+                        onDismissRequest = { parentMenuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Oberste Ebene") },
+                            onClick = { parent = null; parentMenuOpen = false },
+                        )
+                        roots.forEach { c ->
+                            DropdownMenuItem(
+                                text = { Text(c.name) },
+                                onClick = { parent = c.id; parentMenuOpen = false },
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                 LazyColumn(Modifier.weight(1f, fill = false)) {
                     val ordered = roots.flatMap { r -> listOf(r to 0) + state.data.categories.filter { it.parentId == r.id }.map { it to 1 } }
                     items(ordered, key = { it.first.id }) { (c, depth) ->
-                        ListItem(
-                            modifier = Modifier.padding(start = (depth * 20).dp),
-                            leadingContent = { Box(Modifier.size(14.dp).background(Color(c.colorHex), CircleShape)) },
-                            headlineContent = { Text(c.name) },
-                            trailingContent = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    // Rollen gibt es nur mit Kern-Handle: im Demo-Modus kämen die
-                                    // Beschriftungen aus Kotlin statt aus dem Kern, und schreiben
-                                    // ließe sich dort nichts (#931).
-                                    if (state.vaultState == VaultState.Own) {
-                                        TextButton(onClick = { roleFor = c }) { Text("Rolle") }
-                                    }
-                                    IconButton(onClick = { onDelete(c.id) }) { Icon(Icons.Default.Delete, "Löschen") }
-                                }
-                            },
-                        )
+                        // Nur die Geschwister: der Parent bleibt beim Tauschen unverändert (#4.6a).
+                        val siblings = state.data.categories.filter { it.parentId == c.parentId }.map { it.id }
+                        val siblingIndex = siblings.indexOf(c.id)
+                        Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = (depth * 16).dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(12.dp).background(Color(c.colorHex), CircleShape))
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                c.name,
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            IconButton(
+                                enabled = state.vaultState == VaultState.Own && siblingIndex > 0,
+                                onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex - 1)) },
+                            ) { Icon(Icons.Default.KeyboardArrowUp, "Nach oben", modifier = Modifier.size(20.dp)) }
+                            IconButton(
+                                enabled = state.vaultState == VaultState.Own &&
+                                    siblingIndex in 0 until siblings.lastIndex,
+                                onClick = { onReorder(c.parentId, siblings.swapped(siblingIndex, siblingIndex + 1)) },
+                            ) { Icon(Icons.Default.KeyboardArrowDown, "Nach unten", modifier = Modifier.size(20.dp)) }
+                            // Rollen gibt es nur mit Kern-Handle: im Demo-Modus kämen die
+                            // Beschriftungen aus Kotlin statt aus dem Kern, und schreiben
+                            // ließe sich dort nichts (#931).
+                            if (state.vaultState == VaultState.Own) {
+                                TextButton(
+                                    onClick = { roleFor = c },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text("Rolle") }
+                            }
+                            IconButton(
+                                onClick = {
+                                    onDelete(c.id)
+                                    if (parent == c.id) parent = null
+                                },
+                            ) { Icon(Icons.Default.Delete, "Löschen", modifier = Modifier.size(18.dp)) }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        }
                     }
                 }
             }
@@ -733,28 +1007,162 @@ fun CategoryManagerDialog(
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Announcements come from the signed `policy/announcements.json`. [announcements] must already
- * be signature-verified by the caller; unverified content is never passed in.
+ * One quiet banner for the first verified announcement the user has not dismissed yet.
+ * Everything shown here was signature-verified by [de.girocrab.app.model.AnnouncementCenter];
+ * unverified content is never passed in.
  */
 @Composable
-fun AnnouncementsBanner(announcements: List<Announcement>, modifier: Modifier = Modifier) {
-    var open by remember { mutableStateOf<Announcement?>(null) }
-    val latest = announcements.maxByOrNull { it.date } ?: return
+fun AnnouncementsBanner(
+    announcements: List<Announcement>,
+    dismissedIds: Set<String>,
+    onDismiss: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val a = announcements.firstOrNull { it.id !in dismissedIds } ?: return
+    val context = LocalContext.current
+    var open by remember(a.id) { mutableStateOf(false) }
     Card(
-        modifier.fillMaxWidth().clickable { open = latest },
+        modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
     ) {
-        Column(Modifier.padding(12.dp)) {
-            Text(latest.title, style = MaterialTheme.typography.titleSmall)
-            Text(latest.date.format(DateTimeFormatter.ISO_LOCAL_DATE), style = MaterialTheme.typography.bodySmall)
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                Modifier.weight(1f).clickable { open = true }.padding(end = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(a.title, style = MaterialTheme.typography.titleSmall)
+                val text = a.summary.ifBlank { a.body }
+                if (text.isNotBlank()) {
+                    Text(text, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            IconButton(onClick = { onDismiss(a.id) }) {
+                Icon(Icons.Default.Close, contentDescription = "Mitteilung ausblenden")
+            }
         }
     }
-    open?.let { a ->
+    if (open) {
         AlertDialog(
-            onDismissRequest = { open = null },
+            onDismissRequest = { open = false },
             title = { Text(a.title) },
-            text = { Text(a.body) },
-            confirmButton = { TextButton(onClick = { open = null }) { Text("Schließen") } },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val body = a.body.ifBlank { a.summary }
+                    if (body.isNotBlank()) Text(body)
+                    a.url?.let { url ->
+                        TextButton(onClick = {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        }) { Text("Mehr erfahren") }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { open = false }) { Text("OK") } },
+        )
+    }
+}
+
+/**
+ * Block 4.8: Bestätigung, Schlüsselabfrage und Ergebnis des Zusammenführens eines anderen
+ * Tresors. Der ViewModel-Zustand trägt die Zwischenkopie; Abbrechen verwirft sie.
+ */
+@Composable
+fun MergeVaultDialogs(
+    state: MergeUiState,
+    onConfirm: () -> Unit,
+    onSubmitKey: (String) -> Unit,
+    onCancel: () -> Unit,
+    privacyMode: Boolean = false,
+) {
+    val error = state.error
+    val fileName = state.fileName
+    val shownFileName = if (privacyMode) "••••" else fileName.orEmpty()
+    if (!state.keyNeeded && state.result != null) {
+        AlertDialog(
+            onDismissRequest = onCancel,
+            title = { Text("Zusammengeführt") },
+            text = { Text(state.result) },
+            confirmButton = { TextButton(onClick = onCancel) { Text("OK") } },
+        )
+        return
+    }
+    if (state.keyNeeded) {
+        var key by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = onCancel,
+            title = { Text("Schlüssel des anderen Tresors") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "„$shownFileName\" wurde mit einem anderen Geräteschlüssel verschlüsselt. " +
+                            "Gib den Base64-Schlüssel dieses Geräts ein.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = key,
+                        onValueChange = { key = it },
+                        label = { Text("Base64-Schlüssel") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (error != null) {
+                        Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        // Den Schlüssel nicht im Textfeld stehen lassen (auch nach Fehlversuch).
+                        val submittedKey = key
+                        key = ""
+                        onSubmitKey(submittedKey)
+                    },
+                    enabled = key.isNotBlank() && !state.busy,
+                ) {
+                    Text("Zusammenführen")
+                }
+            },
+            dismissButton = { TextButton(onClick = onCancel, enabled = !state.busy) { Text("Abbrechen") } },
+        )
+        return
+    }
+    if (!state.keyNeeded && fileName != null) {
+        AlertDialog(
+            onDismissRequest = onCancel,
+            title = { Text("Tresor zusammenführen?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "„$shownFileName\" wird in diesen Tresor übernommen. Fehlende Konten, Buchungen und " +
+                            "Regeln werden ergänzt; Löschungen aus der anderen Tresordatei werden ebenfalls " +
+                            "übernommen und können auch hier vorhandene Einträge entfernen.",
+                    )
+                    if (state.busy) {
+                        Text("Zusammenführen läuft …", style = MaterialTheme.typography.bodySmall)
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    if (error != null) {
+                        Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = onConfirm, enabled = !state.busy) { Text("Zusammenführen") }
+            },
+            dismissButton = { TextButton(onClick = onCancel, enabled = !state.busy) { Text("Abbrechen") } },
+        )
+        return
+    }
+    if (error != null && fileName == null && state.result == null && !state.busy) {
+        AlertDialog(
+            onDismissRequest = onCancel,
+            title = { Text("Zusammenführen") },
+            text = { Text(error) },
+            confirmButton = { TextButton(onClick = onCancel) { Text("OK") } },
         )
     }
 }
@@ -912,6 +1320,9 @@ fun SettingsScreen(
     onCommitFintsProductId: () -> Unit = {},
     onExportBackup: (String) -> Unit,
     onRestoreBackup: () -> Unit,
+    onImportFile: () -> Unit = {},
+    /** Block 4.8: weitere Tresordatei wählen und zusammenführen (iOS `SyncFolder.merge`). */
+    onMergeVault: () -> Unit = {},
     onOpenRules: () -> Unit,
     onOpenTags: () -> Unit,
     onOpenCategories: () -> Unit,
@@ -936,8 +1347,20 @@ fun SettingsScreen(
     onCancelSync: () -> Unit = {},
     onDismissSync: () -> Unit = {},
     onOpenPortfolio: () -> Unit = {},
+    onOpenSyncLog: () -> Unit = {},
+    /** 4.1a: Einstieg in „Belege & Postbox“ (Unterseite von „Mehr“). */
+    onOpenDocuments: () -> Unit = {},
     onSaveSetting: (key: String, value: String) -> Unit = { _, _ -> },
     onRevealSetting: suspend (key: String) -> String = { "" },
+    /** Benannte Tresore im App-Ordner (#1472): laden, anlegen, löschen, als `.girocrab` exportieren. */
+    vaultManagement: VaultManagementState = VaultManagementState(),
+    onLoadVaults: () -> Unit = {},
+    /** Clears a create-dialog error from an earlier attempt when the dialog is reopened. */
+    onClearVaultCreateError: () -> Unit = {},
+    /** Creates a vault and returns the running job so the dialog can wait for the core's answer. */
+    onCreateVault: (String) -> Job? = { null },
+    onDeleteVault: (ManagedVault) -> Unit = {},
+    onExportVault: (ManagedVault) -> Unit = {},
     /** Einstellungen › Händler: Mitgelieferte und eigene Händler, gelesen aus dem Kern. */
     merchantEnabled: Boolean = false,
     merchantBuiltin: List<CoreBuiltinMerchant> = emptyList(),
@@ -946,22 +1369,59 @@ fun SettingsScreen(
     onLoadMerchants: () -> Unit = {},
     onToggleMerchant: (Boolean) -> Unit = {},
     onToggleBuiltinMerchant: (String, Boolean) -> Unit = { _, _ -> },
-    verifiedAnnouncements: List<Announcement> = state.data.announcements,
+    verifiedAnnouncements: List<Announcement> = state.announcements,
+    announcementsEnabled: Boolean = state.announcementsEnabled,
+    onToggleAnnouncements: (Boolean) -> Unit = {},
+    onDismissAnnouncement: (String) -> Unit = {},
     /** True while the core writes or reads a backup; the section shows it instead of a progress lie. */
     backupBusy: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        AnnouncementsBanner(verifiedAnnouncements)
-
         // Händlerliste beim Öffnen des Tabs und nach einem Tresorwechsel aus dem Kern lesen —
         // auch wenn der Tab über eine Rotation hinweg offen bleibt.
         LaunchedEffect(settingsTab, state.vaultState) {
             if (settingsTab == 3) onLoadMerchants()
+            if (settingsTab == 5 && state.vaultState == VaultState.Own) onLoadVaults()
         }
 
 
         var bankToDelete by remember { mutableStateOf<BankConnection?>(null) }
+        var vaultToDelete by remember { mutableStateOf<ManagedVault?>(null) }
+        var showCreateVault by remember { mutableStateOf(false) }
+        var newVaultName by remember { mutableStateOf("") }
+        // The create dialog waits for the core's answer: a duplicate or invalid name must keep
+        // the dialog and the typed input visible with the error instead of closing on the click.
+        var createJob by remember { mutableStateOf<Job?>(null) }
+        var createResultReady by remember { mutableStateOf(false) }
+        LaunchedEffect(createJob) {
+            val job = createJob ?: return@LaunchedEffect
+            job.join()
+            // Let the collected vault-management state reach this composition first.
+            withFrameNanos { }
+            createJob = null
+            createResultReady = true
+        }
+        LaunchedEffect(
+            createResultReady, showCreateVault,
+            vaultManagement.busy, vaultManagement.loading, vaultManagement.createError,
+        ) {
+            if (!createResultReady) return@LaunchedEffect
+            if (!showCreateVault) {
+                createResultReady = false
+                return@LaunchedEffect
+            }
+            if (vaultManagement.busy || vaultManagement.loading) return@LaunchedEffect
+            createResultReady = false
+            // Only the create action decides the dialog; a failed follow-up list reload must not
+            // keep it open and invite a duplicate-name retry.
+            if (vaultManagement.createError == null) {
+                showCreateVault = false
+                newVaultName = ""
+            }
+        }
+        // A list load and a vault action exclude each other; the UI mirrors that lock.
+        val vaultActionLocked = vaultManagement.busy || vaultManagement.loading
         var bankToEdit by remember { mutableStateOf<BankConnection?>(null) }
         var editName by remember { mutableStateOf("") }
         var editLogin by remember { mutableStateOf("") }
@@ -972,7 +1432,7 @@ fun SettingsScreen(
         // Der Zustand liegt beim Aufrufer (MainActivity), damit ein Wechsel des Haupt-Tabs den
         // gewählten Einstellungen-Tab bewahrt (CodeRabbit-Review #3224).
         ScrollableTabRow(selectedTabIndex = settingsTab, edgePadding = 0.dp) {
-            listOf("Allgemein", "Darstellung", "Banken", "Händler", "Sicherheit").forEachIndexed { i, title ->
+            listOf("Allgemein", "Darstellung", "Banken", "Händler", "Sicherheit", "Tresore").forEachIndexed { i, title ->
                 Tab(selected = settingsTab == i, onClick = { onSettingsTab(i) }, text = { Text(title, maxLines = 1) })
             }
         }
@@ -985,19 +1445,69 @@ fun SettingsScreen(
             SettingsSection("Allgemein") {
                 Text("Sprache", style = MaterialTheme.typography.labelMedium)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf("de" to "Deutsch", "en" to "English").forEachIndexed { i, (code, label) ->
+                    val labels = mapOf(
+                        LanguageChoice.SYSTEM to "System",
+                        LanguageChoice.GERMAN to "Deutsch",
+                        LanguageChoice.ENGLISH to "English",
+                    )
+                    LanguageChoice.CHOICES.forEachIndexed { i, code ->
                         SegmentedButton(
                             selected = state.language == code, onClick = { onLanguage(code) },
-                            shape = SegmentedButtonDefaults.itemShape(i, 2),
-                        ) { Text(label) }
+                            shape = SegmentedButtonDefaults.itemShape(i, LanguageChoice.CHOICES.size),
+                        ) { Text(labels[code] ?: code, maxLines = 1) }
                     }
+                }
+                Text(
+                    "Die Wahl wird gespeichert und sofort auf die App angewandt; „System\" folgt Android.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Mitteilungen")
+                        Text(
+                            "Signierte Projektneuigkeiten prüfen und als Banner zeigen. Abschalten stoppt " +
+                                "die Abfrage; Sicherheitssperren bleiben unabhängig davon.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Switch(checked = announcementsEnabled, onCheckedChange = onToggleAnnouncements)
                 }
             }
             SettingsSection("Verwalten") {
                 ListItem(headlineContent = { Text("Depot / Vermögen") }, modifier = Modifier.clickable(onClick = onOpenPortfolio))
+                DocumentsEntryRow(unseen = state.unseenDocuments, onClick = onOpenDocuments)
                 ListItem(headlineContent = { Text("Regeln (${state.data.rules.size})") }, modifier = Modifier.clickable(onClick = onOpenRules))
                 ListItem(headlineContent = { Text("Kategorien (${state.data.categories.size})") }, modifier = Modifier.clickable(onClick = onOpenCategories))
                 ListItem(headlineContent = { Text("Tags (${state.data.tags.size})") }, modifier = Modifier.clickable(onClick = onOpenTags))
+            }
+            SettingsSection("Hilfe") {
+                ListItem(
+                    headlineContent = { Text("Abrufprotokoll") },
+                    supportingContent = { Text("Abrufe, Fehler und bereinigte Meldungen aus diesem Tresor.") },
+                    modifier = Modifier.clickable(onClick = onOpenSyncLog),
+                )
+            }
+            if (verifiedAnnouncements.isNotEmpty()) {
+                SettingsSection("Mitteilungen") {
+                    verifiedAnnouncements.forEach { a ->
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .semantics(mergeDescendants = true) {}
+                                .padding(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(a.title, style = MaterialTheme.typography.titleSmall)
+                            val text = a.body.ifBlank { a.summary }
+                            if (text.isNotBlank()) {
+                                Text(text, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
             }
             }
             1 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1305,7 +1815,168 @@ fun SettingsScreen(
                 Text("Hinweis: Beim Wiederherstellen auf einem neuen Gerät werden Geräteeinstellungen (Privatsphäre, FinTS-ID, Sync-Ordner) nicht übernommen und müssen neu gesetzt werden.", style = MaterialTheme.typography.bodySmall)
                 if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
             }
+            SettingsSection("Tresor zusammenführen") {
+                Text(
+                    "Fehlende Konten, Buchungen, Regeln und Kategorien aus einer anderen Tresordatei " +
+                        "übernehmen (z. B. dem Sync-Ordner eines zweiten Geräts). Löschungen aus der " +
+                        "anderen Datei werden ebenfalls übernommen und können auch hier vorhandene " +
+                        "Einträge entfernen; vorhandene Buchungen behalten den neueren Stand.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedButton(
+                    onClick = onMergeVault,
+                    enabled = !state.demoActive && !backupBusy,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Tresordatei auswählen")
+                }
+                if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
             }
+            SettingsSection("Buchungen aus Datei importieren") {
+                Text(
+                    "Historische Buchungen aus CSV, XML, CAMT oder MT940 in ein bestehendes Konto oder ein neues Archivkonto importieren.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedButton(
+                    onClick = onImportFile,
+                    enabled = !state.demoActive && !backupBusy,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Buchungen aus Datei importieren")
+                }
+                if (state.demoActive) Text("Im Demo-Modus nicht verfügbar.", style = MaterialTheme.typography.bodySmall)
+            }
+            }
+            5 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SettingsSection("Tresore") {
+                    Text(
+                        "Benannte Tresore liegen im App-Ordner und werden über den Kern verwaltet. Der geöffnete Tresor bleibt unverändert; „Exportieren“ kopiert eine .girocrab-Datei an einen selbst gewählten Ort.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Button(
+                        onClick = {
+                            onClearVaultCreateError()
+                            newVaultName = ""
+                            showCreateVault = true
+                        },
+                        enabled = state.vaultState == VaultState.Own && !state.demoActive && !vaultActionLocked,
+                    ) { Text("Neuen Tresor anlegen") }
+                    vaultManagement.error?.let { message ->
+                        Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    if (vaultManagement.loading) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("Tresore werden gelesen …", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (vaultManagement.vaults.isEmpty() && !vaultManagement.loading) {
+                        Text("Noch keine benannten Tresore.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    vaultManagement.vaults.forEach { vault ->
+                        val active = vault.path == vaultManagement.activePath
+                        ListItem(
+                            headlineContent = { Text(vault.name) },
+                            supportingContent = {
+                                Text(
+                                    if (active) "Geöffneter Tresor" else "Tresordatei ${vault.path.substringAfterLast('/')}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            },
+                            trailingContent = {
+                                Column(horizontalAlignment = Alignment.End) {
+                                    TextButton(
+                                        onClick = { onExportVault(vault) },
+                                        enabled = state.vaultState == VaultState.Own && !state.demoActive && !vaultActionLocked,
+                                    ) { Text("Exportieren") }
+                                    TextButton(
+                                        onClick = { vaultToDelete = vault },
+                                        enabled = !active && state.vaultState == VaultState.Own && !state.demoActive && !vaultActionLocked,
+                                    ) { Text("Löschen") }
+                                }
+                            },
+                        )
+                    }
+                    if (state.demoActive || state.vaultState != VaultState.Own) {
+                        Text(
+                            "Die Tresorverwaltung braucht einen geöffneten eigenen Tresor; in der Demo ist sie nicht verfügbar.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showCreateVault) {
+            AlertDialog(
+                onDismissRequest = { if (!vaultActionLocked && createJob == null) showCreateVault = false },
+                title = { Text("Neuen Tresor anlegen") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = newVaultName,
+                            onValueChange = { newVaultName = it },
+                            label = { Text("Name") },
+                            singleLine = true,
+                            enabled = !vaultActionLocked,
+                            supportingText = {
+                                Text("Der Kern prüft den Namen und lehnt leere, zu lange oder doppelte Namen ab.")
+                            },
+                        )
+                        vaultManagement.createError?.let { message ->
+                            Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                        if (createJob != null || vaultActionLocked) {
+                            Text("Tresor wird angelegt …", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val requestedName = newVaultName.trim()
+                            val job = onCreateVault(requestedName)
+                            // Keep the dialog open; the effect closes it only after a successful
+                            // core answer. A synchronous rejection leaves the error visible here.
+                            if (job != null) createJob = job
+                        },
+                        enabled = newVaultName.isNotBlank() && !vaultActionLocked && createJob == null,
+                    ) { Text("Anlegen") }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showCreateVault = false },
+                        enabled = !vaultActionLocked && createJob == null,
+                    ) { Text("Abbrechen") }
+                },
+            )
+        }
+
+        vaultToDelete?.let { pendingVault ->
+            AlertDialog(
+                onDismissRequest = { if (!vaultActionLocked) vaultToDelete = null },
+                title = { Text("Tresor löschen?") },
+                text = {
+                    Text(
+                        "„${pendingVault.name}“ und seine Sidecar-Dateien werden aus dem App-Ordner gelöscht. " +
+                            "Das lässt sich nicht rückgängig machen.",
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onDeleteVault(pendingVault)
+                            vaultToDelete = null
+                        },
+                        enabled = !vaultActionLocked,
+                    ) { Text("Löschen") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { vaultToDelete = null }, enabled = !vaultActionLocked) {
+                        Text("Abbrechen")
+                    }
+                },
+            )
         }
 
         state.tanChoice?.let { choice ->

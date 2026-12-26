@@ -357,7 +357,7 @@ Sheet {
                 text: row.modelData.name
                 font.pixelSize: Theme.body; color: Theme.text
                 wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
-                Sensitive {}
+                Sensitive { tagName: true }
             }
             // TagRuleCount (#580): how many rules add the tag; the tooltip names them. „–“ = none yet.
             Text {

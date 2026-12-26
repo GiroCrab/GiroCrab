@@ -77,7 +77,16 @@ In Kompakt scrollen ↑ und ↓ nur so weit, bis die Auswahl sichtbar ist. Ist d
 | Gerade Zeile | `Theme.row` (weiß / dunkles Blau) |
 | Ungerade Zeile | `Theme.rowAlternate` (hellgrau / etwas helleres Blau); gezählt wird über die ganze Liste |
 | Vorgemerkt (noch nicht gebucht) | Schrägstreifen (`PendingHatch`, `Theme.pendingStripe`) über der Zeilenfarbe, in allen drei Dichten mit 35 % Deckkraft. Uhr, gestricheltes Signet und Betragsrahmen bleiben sichtbar. |
-| Ausgewählt | `Theme.selection` darüber |
+| Ausgewählt | Mac: deckende Fläche und 4 pt breite Markierung links wie in der Seitenleiste (`ListSelectionFill`). iOS: `Theme.selection` darüber. |
+
+Auf dem Mac verwendet „Akzent“ die auf Kontrast geprüfte Farbe des Kopfbands. Bei „Dezent“ werden
+14 % der zugehörigen Schriftfarbe beigemischt. So ergibt „Schiefer · Dezent“ in Hell `#C9D3E0` mit
+Anthrazit, in Dunkel `#36445F` mit heller Schrift. Der Name und die Summe bei „Alle Konten“ verwenden
+dieselbe Vordergrundfarbe. Negative Beträge behalten ihr Vorzeichen.
+
+Kategorie- und Symbolfarben werden in der Helligkeit an die Auswahl angepasst. Tags erhalten eine
+eigene deckende Fläche, Bildlogos behalten ihre Farben. `RowTextTests` prüft die Farbpaare für
+alle vier Farbstile in Hell und Dunkel sowie mit „Kontrast erhöhen“.
 
 ### Saldo
 

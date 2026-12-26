@@ -1,0 +1,50 @@
+name: Issue Milestone
+
+# Sorts issues into milestones by label, so the milestone pages need no upkeep by hand:
+# `severity: critical` = blocker for v1.0.0, `post-1.0` = milestone Post-1.0 (critical wins).
+# SECURITY: issue text is never used; the label name reaches the script only via `env:`.
+on:
+  issues:
+    types: [labeled, unlabeled]
+
+permissions:
+  issues: write
+
+concurrency:
+  group: issue-milestone-${{ github.event.issue.number }}
+
+jobs:
+  milestone:
+    if: >-
+      github.event.label.name == 'severity: critical' || github.event.label.name == 'post-1.0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
+      CHANGED_LABEL: ${{ github.event.label.name }}
+    steps:
+      - name: Set milestone from labels
+        run: |
+          set -euo pipefail
+          # Read the current state, not the event: several labels may change at once.
+          issue=$(gh issue view "$ISSUE_NUMBER" --json labels,milestone)
+          has() { jq -e --arg l "$1" 'any(.labels[]; .name == $l)' <<<"$issue" >/dev/null; }
+          current=$(jq -r '.milestone.title // ""' <<<"$issue")
+          if has 'severity: critical'; then
+            want='v1.0.0'
+          elif has 'post-1.0'; then
+            want='Post-1.0'
+          elif { [ "$CHANGED_LABEL" = 'severity: critical' ] && [ "$current" = 'v1.0.0' ]; } ||
+               { [ "$CHANGED_LABEL" = 'post-1.0' ] && [ "$current" = 'Post-1.0' ]; }; then
+            want=''
+          else
+            exit 0
+          fi
+          [ "$want" = "$current" ] && exit 0
+          if [ -n "$want" ]; then
+            gh issue edit "$ISSUE_NUMBER" --milestone "$want"
+          else
+            gh issue edit "$ISSUE_NUMBER" --remove-milestone
+          fi

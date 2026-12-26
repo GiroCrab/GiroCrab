@@ -91,9 +91,21 @@ fn reason_text(reply: &BankReply) -> String {
 /// before the user approved anything. Errors here mean the bank refused the
 /// order before executing it, unless the reply also confirms the order
 /// segment (contradictory: unknown).
+#[cfg(test)]
 pub(super) fn classify_submit_reply(
     reply: &BankReply,
     instant: bool,
+    order_seg: u32,
+) -> OrderReply {
+    classify_submit_reply_for(reply, instant, false, order_seg)
+}
+
+/// `classify_submit_reply` with the kind of order: `debit` for a group of a
+/// direct-debit collection run.
+pub(super) fn classify_submit_reply_for(
+    reply: &BankReply,
+    instant: bool,
+    debit: bool,
     order_seg: u32,
 ) -> OrderReply {
     let errs = reply.errors();
@@ -107,12 +119,29 @@ pub(super) fn classify_submit_reply(
     if order_confirmed {
         return OrderReply::Unknown(reason_text(reply));
     }
-    if !instant || errs.iter().any(|e| is_auth_error(&e.0)) {
+    if errs.iter().any(|e| is_auth_error(&e.0)) {
+        return OrderReply::Rejected;
+    }
+    // An approval already under way (3955/3956) next to a message-level error:
+    // the bank may have taken the order, so its state is unknown. Not for a
+    // direct-debit group: a refusal stops the collection run, which keeps its
+    // files so the user can reconcile this group and resume the unsent ones;
+    // "unknown" would make the clients discard the whole run.
+    if !debit && (reply.has("3955") || reply.has("3956")) {
+        return OrderReply::Unknown(reason_text(reply));
+    }
+    if !instant {
         return OrderReply::Rejected;
     }
     // Dialog aborted: without SCA an instant order may already be executed.
     if reply.has("9800") {
         return OrderReply::Unknown(reason_text(reply));
+    }
+    // Only message-level codes (9010, 9050): the bank refused the message, not
+    // the instant order as such (Postbank: "TAN-Gerät nicht bekannt"). A regular
+    // transfer would fail the same way, so it is not offered.
+    if errs.iter().all(|e| is_generic_error(&e.0)) {
+        return OrderReply::Rejected;
     }
     OrderReply::InstantDeclined(reason_text(reply))
 }
@@ -220,15 +249,234 @@ pub(super) fn reports_no_deviation(reply: &BankReply) -> bool {
     reply.has("3091") && !reply.has("3945") && !reply.has("3090")
 }
 
+/// VOP result codes, worst first.
+const VOP_CODES: [&str; 5] = ["RVNM", "RVMC", "RVNA", "PDNG", "RCVC"];
+
 /// VOP result code from HIVPP: the single-transaction result (EVPE) and the
-/// codes in the payment status report; the worst one wins.
+/// results stated in the payment status report; the worst one wins. Whatever
+/// cannot be read with certainty counts at least as "could not be checked",
+/// never as a match. A match is only taken from an exact EVPE value or from a
+/// status element of a well-formed report.
 pub(super) fn vop_result_code(h: &Segment) -> String {
-    let evpe = h.get(6, 4).trim().to_string();
+    let evpe = h.get(6, 4).trim().to_ascii_uppercase();
+    let mut candidates: Vec<String> = Vec::new();
+    if VOP_CODES.contains(&evpe.as_str()) {
+        candidates.push(evpe);
+    } else if !evpe.is_empty() {
+        candidates.push("RVNA".into());
+    }
     let report = h
         .binary(5)
         .map(crate::text::decode_bank_bytes)
         .unwrap_or_default();
-    worst_vop_code(&[&evpe, &report])
+    if !report.trim().is_empty() {
+        match report_statuses(&report) {
+            Some(read) => {
+                if !read.certain {
+                    candidates.push("RVNA".into());
+                }
+                candidates.extend(read.codes);
+            }
+            // No status at all: a negative code anywhere still counts, a
+            // match never; without one the report counts as "not checked".
+            None => {
+                let negative: Vec<String> = VOP_CODES[..4]
+                    .iter()
+                    .filter(|c| report.contains(*c))
+                    .map(|c| c.to_string())
+                    .collect();
+                if negative.is_empty() && candidates.is_empty() {
+                    candidates.push("RVNA".into());
+                }
+                candidates.extend(negative);
+            }
+        }
+    }
+    let refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
+    worst_vop_code(&refs)
+}
+
+/// True while the bank still reports the name check as pending: PDNG in EVPE
+/// or in the report, and no negative result stated. Decides whether polling
+/// goes on, independently of whether the report could prove a match: an
+/// incomplete report must not end the wait for the bank's final result.
+pub(super) fn vop_pending(h: &Segment) -> bool {
+    let mut codes: Vec<String> = Vec::new();
+    let evpe = h.get(6, 4).trim().to_ascii_uppercase();
+    if !evpe.is_empty() {
+        codes.push(evpe);
+    }
+    let report = h
+        .binary(5)
+        .map(crate::text::decode_bank_bytes)
+        .unwrap_or_default();
+    if !report.trim().is_empty()
+        && let Some(read) = report_statuses(&report)
+    {
+        codes.extend(read.codes);
+    }
+    codes.iter().any(|c| c == "PDNG")
+        && !codes
+            .iter()
+            .any(|c| matches!(c.as_str(), "RVNM" | "RVMC" | "RVNA"))
+}
+
+/// What a status report states about its transactions.
+pub(super) struct ReportStatuses {
+    /// Known result codes from `TxSts`, `GrpSts`/`PmtInfSts` and from the
+    /// per-status statistics with a count above zero.
+    pub(super) codes: Vec<String>,
+    /// False if the report could not be parsed, a status element was empty,
+    /// unknown or not plain text, or fewer transactions carry a status than
+    /// the report announces: then the report must not count as a match.
+    pub(super) certain: bool,
+}
+
+fn report_child<'a, 'i>(n: roxmltree::Node<'a, 'i>, name: &str) -> Option<roxmltree::Node<'a, 'i>> {
+    n.children()
+        .find(|c| c.is_element() && c.tag_name().name() == name)
+}
+
+/// Status vocabulary of pain.002 that is not a name-check result (group and
+/// payment information status).
+const PAIN002_STATUSES: [&str; 13] = [
+    "ACCP", "ACSC", "ACSP", "ACTC", "ACWC", "ACWP", "ACFC", "PATC", "PART", "RCVD", "RJCT", "CANC",
+    "PDNG",
+];
+
+/// The results a pain.002 status report states, read with an XML parser:
+/// every `TxSts`, the group and payment information status, and the
+/// per-status statistics (`NbOfTxsPerSts`) where their count is above zero.
+/// The statistics list every status, also with count zero, and `AddtlInf`
+/// explains the codes in words; those are not results (Postbank, December
+/// 2026: a match was read as "no match" because of them). Comments do not
+/// count, CDATA and character references are resolved by the parser.
+/// `None`: the report has neither a status nor statistics.
+pub(super) fn report_statuses(report: &str) -> Option<ReportStatuses> {
+    let body = report.trim_start_matches('\u{feff}').trim_start();
+    let body = if body.starts_with("<?xml") {
+        body.find("?>").map_or("", |p| &body[p + 2..])
+    } else {
+        body
+    };
+    // A wrapper element lets several top-level elements parse; a document
+    // that was complete stays complete inside it.
+    let wrapped = format!("<r>{body}</r>");
+    let Ok(doc) = roxmltree::Document::parse(&wrapped) else {
+        // Truncated or not well-formed: never a match; a negative code still counts.
+        let codes = VOP_CODES[..4]
+            .iter()
+            .filter(|c| report.contains(*c))
+            .map(|c| c.to_string())
+            .collect();
+        return Some(ReportStatuses {
+            codes,
+            certain: false,
+        });
+    };
+    let text_of = |n: roxmltree::Node| -> Option<String> {
+        if n.children().any(|c| c.is_element()) {
+            return None;
+        }
+        let t: String = n
+            .children()
+            .filter(|c| c.is_text())
+            .filter_map(|c| c.text())
+            .collect();
+        Some(t.trim().to_ascii_uppercase())
+    };
+    let mut codes: Vec<String> = Vec::new();
+    let mut certain = true;
+    let mut any = false;
+    let mut tx = 0usize;
+    // A result stated for the transaction itself (TxSts) or for its group or
+    // payment block with a name-check code; statistics alone are aggregate
+    // evidence and never waive the payer's review.
+    let mut definite = false;
+    let add = |codes: &mut Vec<String>, c: &str| {
+        if !codes.iter().any(|x| x == c) {
+            codes.push(c.to_string());
+        }
+    };
+    for n in doc.descendants().filter(|n| n.is_element()) {
+        match n.tag_name().name() {
+            "TxSts" => {
+                any = true;
+                tx += 1;
+                match text_of(n) {
+                    Some(v) if VOP_CODES.contains(&v.as_str()) => {
+                        definite = true;
+                        add(&mut codes, &v)
+                    }
+                    _ => certain = false,
+                }
+            }
+            "GrpSts" | "PmtInfSts" => {
+                any = true;
+                match text_of(n) {
+                    Some(v) if VOP_CODES.contains(&v.as_str()) => {
+                        definite = true;
+                        add(&mut codes, &v)
+                    }
+                    Some(v) if PAIN002_STATUSES.contains(&v.as_str()) => {}
+                    _ => certain = false,
+                }
+            }
+            "NbOfTxsPerSts" => {
+                any = true;
+                let count = report_child(n, "DtldNbOfTxs")
+                    .and_then(text_of)
+                    .and_then(|v| v.parse::<u64>().ok());
+                let status = report_child(n, "DtldSts")
+                    .and_then(text_of)
+                    .unwrap_or_default();
+                // Zero counts are listed for every status and say nothing; a
+                // counted status that is unknown, empty or unreadable leaves
+                // a result open.
+                match count {
+                    Some(0) => {}
+                    Some(_) if VOP_CODES.contains(&status.as_str()) => add(&mut codes, &status),
+                    _ => certain = false,
+                }
+            }
+            "OrgnlNbOfTxs" if text_of(n).and_then(|v| v.parse::<usize>().ok()).is_none() => {
+                certain = false;
+            }
+            _ => {}
+        }
+    }
+    if !any {
+        return None;
+    }
+    // Fewer transaction statuses than transactions announced: a result is
+    // missing. Each payment block is compared with its own count, the group
+    // count with all statuses, so a surplus in one block cannot hide a gap in
+    // another.
+    if tx > 0 {
+        let is_tx = |d: &roxmltree::Node| d.is_element() && d.tag_name().name() == "TxSts";
+        for n in doc
+            .descendants()
+            .filter(|n| n.is_element() && n.tag_name().name() == "OrgnlNbOfTxs")
+        {
+            let Some(announced) = text_of(n).and_then(|v| v.parse::<usize>().ok()) else {
+                continue;
+            };
+            let present = match n.parent_element() {
+                Some(p) if p.tag_name().name() == "OrgnlPmtInfAndSts" => {
+                    p.descendants().filter(is_tx).count()
+                }
+                _ => tx,
+            };
+            if present < announced {
+                certain = false;
+            }
+        }
+    }
+    // Statistics alone, a neutral group status or no result code at all: not certain.
+    if !definite {
+        certain = false;
+    }
+    Some(ReportStatuses { codes, certain })
 }
 
 impl BankReply {
@@ -437,12 +685,54 @@ impl FinTsConnector {
             }
         };
         self.order = Some(transfer_order(job, &acc, seg_id, version)?);
-        let needs_vop =
+        self.submit_order(ctx, seg_id).await
+    }
+
+    /// Sends the order set in `self.order`. When the bank lists `seg_id` among the orders its
+    /// name check (VoP) covers, HKVPP goes in front of it. For any other order it is sent plain;
+    /// a bank that refuses it for want of the name check anyway ([`Self::wants_name_check`], the
+    /// bank did not execute it) is asked again with the name check in front. Used by transfers,
+    /// scheduled transfers and standing orders alike.
+    pub(super) async fn submit_order(
+        &mut self,
+        ctx: &ConnectContext,
+        seg_id: &str,
+    ) -> CoreResult<Phase> {
+        let covered =
             !self.st.vop_format.is_empty() && self.st.vop_orders.iter().any(|o| o == seg_id);
-        if !needs_vop {
+        if !covered {
             let reply = self.send_order(ctx, Vop::None).await?;
-            return self.finish_submit(&reply);
+            if !self.wants_name_check(&reply) {
+                return self.finish_submit(&reply);
+            }
+            // certainly not executed (9076): nothing to undo, the order is sent again
+            self.order_submitted = false;
         }
+        self.submit_with_name_check(ctx).await
+    }
+
+    /// The bank refused the order message with 9076 on the order itself and says that the name
+    /// check is missing ("Namensabgleich erforderlich", seen at the Berliner Sparkasse for
+    /// HKCSA and HKCDE, which it does not list in HIVPPS). Only when the bank offers the check.
+    fn wants_name_check(&self, reply: &BankReply) -> bool {
+        !self.st.vop_format.is_empty()
+            && reply.codes.iter().any(|(code, seg, text, params)| {
+                // a colon in the bank's text splits it into the text and "parameters"
+                let text = format!("{text} {}", params.join(" ")).to_lowercase();
+                code == "9076"
+                    && *seg == Some(self.order_seg_no)
+                    && [
+                        "namensabgleich",
+                        "empfängerprüfung",
+                        "verification of payee",
+                    ]
+                    .iter()
+                    .any(|k| text.contains(k))
+            })
+    }
+
+    /// HKVPP + order, then the user's confirmation or the approval.
+    async fn submit_with_name_check(&mut self, ctx: &ConnectContext) -> CoreResult<Phase> {
         let (reply, polled) = self.check_payee(ctx).await?;
         if let Some(early) = self.reject_or_stop(&reply)? {
             return Ok(early);
@@ -515,6 +805,7 @@ impl FinTsConnector {
         self.transferring = true;
         self.result = TransferResult::default();
         self.order_submitted = false;
+        self.new_order_id = None;
         self.order = None;
         self.vop_id = None;
         self.vop_with_tan = false;
@@ -642,7 +933,7 @@ impl FinTsConnector {
             let code = vop_result_code(h);
             let polling = h.binary(3).map(|b| b.to_vec());
             if !reply.errors().is_empty()
-                || !(code.is_empty() || code == "PDNG")
+                || !(code.is_empty() || code == "PDNG" || vop_pending(h))
                 || polling.is_none()
             {
                 break;
@@ -688,7 +979,8 @@ impl FinTsConnector {
             "RVNM" => PayeeMatch::NoMatch,
             _ => PayeeMatch::NotPossible,
         };
-        if result == PayeeMatch::Match && !reply.has("3945") {
+        // 3090 asks to check the result: then the user sees it, also for a match.
+        if result == PayeeMatch::Match && !reply.has("3945") && !reply.has("3090") {
             // 3091: the bank needs no HKVPA; the challenge is simply answered.
             self.vop_with_tan = self.vop_id.is_some() && !reply.has("3091");
             return None;
@@ -748,7 +1040,11 @@ impl FinTsConnector {
     /// are returned as errors.
     pub(super) fn reject_or_stop(&mut self, reply: &BankReply) -> CoreResult<Option<Phase>> {
         let instant = self.order.as_ref().is_some_and(|o| o.instant);
-        match classify_submit_reply(reply, instant, self.order_seg_no) {
+        let debit = self
+            .order
+            .as_ref()
+            .is_some_and(|o| o.debit_layout.is_some());
+        match classify_submit_reply_for(reply, instant, debit, self.order_seg_no) {
             OrderReply::Accepted => Ok(None),
             OrderReply::Rejected => {
                 self.rejected(reply)?;
@@ -774,6 +1070,7 @@ impl FinTsConnector {
         if let Some(p) = self.challenge_from(reply)? {
             return Ok(p);
         }
+        self.note_new_order_id(reply);
         let instant = self.order.as_ref().is_some_and(|o| o.instant);
         self.result = TransferResult::Executed { instant };
         Ok(Phase::Ready)
@@ -818,6 +1115,7 @@ impl FinTsConnector {
         let instant = self.order.as_ref().is_some_and(|o| o.instant);
         match classify_approval_reply(&reply, instant) {
             OrderReply::Accepted => {
+                self.note_new_order_id(&reply);
                 self.result = TransferResult::Executed { instant };
             }
             OrderReply::Rejected => {

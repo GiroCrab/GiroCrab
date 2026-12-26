@@ -47,6 +47,19 @@ struct IsinCopyMenuItem: View {
     }
 }
 
+/// Copies the ticker symbol stored for the ISIN; nothing where there is none.
+struct TickerCopyMenuItem: View {
+    @Environment(AppModel.self) private var model
+    let isin: String
+
+    var body: some View {
+        if let ticker = model.ticker(for: isin) {
+            Button("Tickersymbol kopieren", systemImage: "chart.line.uptrend.xyaxis") { model.copyHoldings(ticker) }
+                .disabled(!model.exportAllowed)
+        }
+    }
+}
+
 /// The labelled identifier line of an unfolded row: the ISIN with its copy button, else the WKN.
 struct IdentifierDetailLine: View {
     let isin: String

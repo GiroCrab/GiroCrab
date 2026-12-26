@@ -10,6 +10,8 @@ Bitte keine öffentlichen Issues für Schwachstellen. Nutze auf GitHub „Securi
 (privater Security Advisory) im Repository `GiroCrab/GiroCrab`. Bitte keine echten Finanzdaten, IBANs oder
 Zugangsdaten mitschicken.
 
+Wir streben eine erste Rückmeldung innerhalb von 7 Kalendertagen nach Eingang der Meldung an.
+
 ### Architektur im Überblick
 
 GiroCrab ist eine lokale Anwendung: Ein Rust-Kern (`girocrab-core`) hält alle Daten, die Oberflächen
@@ -26,7 +28,7 @@ werden, steht im [Verification Plan](docs/verification-plan.md), der Vorschlag f
 | Geheimnisse im Speicher | Der Rust-Kern hält Schlüssel und Geheimnisse an den vorgesehenen Stellen in `Zeroizing`-Containern, die beim Freigeben überschrieben werden. Für Zeichenketten der Oberflächen und der WebViews gilt das nicht. |
 | Netzwerk | Verbindungen zu Banken nutzen **TLS mit Zertifikatsprüfung**, ohne Option zum Abschalten. Ausnahme: ein eigener Bitcoin-Core-Knoten, per `http` nur auf dem eigenen Rechner. Weiterleitungen siehe „Netzwerk“. |
 | Oberfläche | `.sensitive()` verdeckt Personenbezogenes, Beträge und Bezeichnungen (Datenschutzmodus, Fehlerbericht-Screenshots). Texte für öffentliche Fehlerberichte laufen durch `sanitize_report_text`. |
-| Lokale Schnittstelle | Nur macOS, standardmäßig aus, nur lesend. Siehe „Lokale Schnittstelle“. |
+| Lokale Schnittstelle | macOS, Linux und Windows. Standardmäßig aus, Änderungen nur nach gesonderter Freigabe. Siehe „Lokale Schnittstelle“. |
 | Updates | macOS-Direktdownload: signierter Feed, signiertes Disk-Image und Developer-ID-Prüfung, siehe [`docs/auto-updates.md`](docs/auto-updates.md) und [`docs/release-integrity.md`](docs/release-integrity.md). Windows: nur ein Hinweis, der Download öffnet sich im Browser und ist nicht signiert ([`docs/windows.md`](docs/windows.md)). |
 
 ### Schlüssel
@@ -78,6 +80,7 @@ Neben den Endpunkten, die du selbst einrichtest, kann GiroCrab diese Adressen ab
 | `api.frankfurter.dev` | Goldpreis | nur mit automatisch bewerteten Sachwerten; übertragen werden Metall und Zeitraum |
 | `api.kraken.com` | Bitcoin-Kurs | nur mit Bitcoin-Core-Konto |
 | `icons.duckduckgo.com` oder `www.google.com` | Händler-Logos | nur nach Auswahl (Standard: aus); übertragen wird die Händler-Domain |
+| `api.openfigi.com` (Bloomberg), `query1`/`query2.finance.yahoo.com` | Tickersymbol eines Wertpapiers | nur auf Klick auf „Ermitteln“; übertragen werden die ISIN und die gefundenen Ticker, nie Beträge oder Bestände |
 
 Wie bei jeder Verbindung sieht das Ziel deine IP-Adresse.
 
@@ -98,10 +101,15 @@ Rust-Kern und unterliegt nicht dessen Lints.
 
 ### Lokale Schnittstelle
 
-[`docs/local-api.md`](docs/local-api.md): Unix-Socket ohne Netzwerkport (Ordner `0700`, Socket `0600`, andere Benutzer werden
-abgewiesen), nur bei entsperrtem Tresor. Vom Zugangsschlüssel wird nur der Hash gespeichert. Konten und Felder werden
-einzeln freigegeben; IBANs und Notizen sind standardmäßig aus. Ein Programm mit Zugriff (z. B. ein KI-Assistent) kann
-die freigegebenen Daten an Dritte weitergeben.
+Die [lokale Schnittstelle](docs/local-api.md) öffnet keinen Netzwerkport. macOS und Linux verwenden
+einen Unix-Socket (Ordner `0700`, Socket `0600`). Unter Windows beschränkt die Zugriffssteuerung der
+Named Pipe den Zugriff auf das eigene Benutzerkonto. Der Adapter prüft vor dem Senden des Schlüssels
+die Benutzer-SID des Servers.
+
+Der eigene Tresor muss entsperrt sein. GiroCrab speichert nur den Hash des Zugangsschlüssels.
+Die kopierte MCP-Konfiguration enthält den neuen Schlüssel im Klartext. Konten und Felder werden
+einzeln freigegeben. IBANs und Notizen sind standardmäßig aus. Ein Programm mit Zugriff (z. B. ein
+KI-Assistent) kann die freigegebenen Daten an Dritte weitergeben.
 
 ### Was das Gerät verlässt
 
@@ -143,6 +151,8 @@ Eingesetzte Bibliotheken und Lizenzen: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NO
 Please do not open public issues for vulnerabilities. Use GitHub “Security › Report a vulnerability” (private
 security advisory) in `GiroCrab/GiroCrab`. Do not include real financial data, IBANs or credentials.
 
+We aim to provide an initial response within 7 calendar days of receiving the report.
+
 ### Architecture overview
 
 GiroCrab is a local application: a Rust core (`girocrab-core`) holds all data; the UIs (SwiftUI, Qt, Slint, …) display
@@ -159,7 +169,7 @@ summary).
 | Secrets in memory | The Rust core holds keys and secrets in `Zeroizing` containers where intended, overwritten on drop. This does not apply to strings of the UIs and web views. |
 | Network | Bank connections use **TLS with certificate validation**, with no opt-out. Exception: your own Bitcoin Core node, over `http` on the same computer only. For redirects see “Network”. |
 | UI | `.sensitive()` covers personal data, amounts and labels (privacy mode, bug-report screenshots). Text for public bug reports passes through `sanitize_report_text`. |
-| Local interface | macOS only, off by default, read-only. See “Local interface”. |
+| Local interface | macOS, Linux and Windows. Off by default. Write access requires separate permission. See “Local interface”. |
 | Updates | macOS direct download: signed feed, signed disk image and Developer ID check, see [`docs/auto-updates.md`](docs/auto-updates.md) and [`docs/release-integrity.md`](docs/release-integrity.md) (German). Windows: a notice only; the download opens in the browser and is not signed ([`docs/windows.md`](docs/windows.md), German). |
 
 ### Keys
@@ -210,6 +220,7 @@ Besides the endpoints you set up yourself, GiroCrab can contact:
 | `api.frankfurter.dev` | gold price | only with automatically valued tangible assets; sends the metal and date range |
 | `api.kraken.com` | Bitcoin price | only with a Bitcoin Core account |
 | `icons.duckduckgo.com` or `www.google.com` | merchant logos | only if chosen (default: off); sends the merchant domain |
+| `api.openfigi.com` (Bloomberg), `query1`/`query2.finance.yahoo.com` | ticker symbol of a security | only on a click on “Ermitteln”; sends the ISIN and the tickers found, never amounts or holdings |
 
 As with any connection, the target sees your IP address.
 
@@ -230,10 +241,15 @@ covered by its lints.
 
 ### Local interface
 
-[`docs/local-api.md`](docs/local-api.md) (German): a Unix socket with no network port (folder `0700`, socket `0600`, other
-users are refused), only while the vault is unlocked. Only a hash of the access key is stored. Accounts and fields are
-shared individually; IBANs and notes are off by default. A program with access (e.g. an AI assistant) can pass the
-shared data on to third parties.
+The [local interface](docs/local-api.md) (German) opens no network port. macOS and Linux use a Unix
+socket (directory `0700`, socket `0600`). On Windows, the named pipe restricts access to the current
+user account. Before sending the access key, the adapter checks that the server process runs under
+the same user SID.
+
+The personal vault must be unlocked. GiroCrab stores only a hash of the access key. The copied MCP
+configuration contains the newly generated key in plain text. Accounts and fields are shared
+individually. IBANs and notes are off by default. A program with access (e.g. an AI assistant) can
+pass shared data on to third parties.
 
 ### What leaves the device
 

@@ -66,6 +66,9 @@ qrcode = { version = "0.15", default-features = false }
 k256 = { version = "0.14", default-features = false, features = ["arithmetic"] }
 ripemd = "0.2"
 rust_decimal = { version = "1.43.0", default-features = false, features = ["std"] }
+# XML parser for the payee check status report (pain.002) and the payment
+# invariant tests (#947). Pure Rust, no dependencies.
+roxmltree = "0.21"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -81,6 +84,4 @@ jiff = { version = "1.0.1", features = ["tzdb-bundle-always"] }
 jni = "0.22"
 
 [dev-dependencies]
-# Independent XML parser for the payment invariant tests (#947); tests only.
-roxmltree = "0.21"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }

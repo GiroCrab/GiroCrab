@@ -690,6 +690,8 @@ fn is_trade_kind(kind_text: &str) -> bool {
         "dividende",
         "dividend",
         "ausschüttung",
+        // a tax on a fund that paid nothing out (#3575), often without a trade word (#3661)
+        "vorabpauschale",
     ]
     .iter()
     .any(|k| kind_text.contains(k))
@@ -700,10 +702,14 @@ fn is_trade_kind(kind_text: &str) -> bool {
 /// taxes from the detail screen. Without ISIN or direction there is no
 /// securities transaction. Value: units × price, else the cash amount
 /// without fees and taxes. Best effort: the screen is not a documented API.
+/// A Vorabpauschale is a tax charged on a fund that paid nothing out (#3575):
+/// it is checked before dividends and its value is the charge alone.
 fn trade_security(row: &TradeRow, detail: &Value) -> Option<super::RemoteSecurityTransaction> {
     use crate::models::{SecurityDirection, SecurityTransaction};
     let k = &row.kind_text;
-    let direction = if k.contains("dividend") || k.contains("ausschüttung") {
+    let direction = if k.contains("vorabpauschale") {
+        SecurityDirection::Tax
+    } else if k.contains("dividend") || k.contains("ausschüttung") {
         SecurityDirection::Dividend
     } else if k.contains("verkauf") || k.contains("sell") {
         SecurityDirection::Sell
@@ -721,6 +727,28 @@ fn trade_security(row: &TradeRow, detail: &Value) -> Option<super::RemoteSecurit
     let fees = d.fees_cents.unwrap_or(0);
     let taxes = d.taxes_cents.unwrap_or(0);
     let cash = row.amount_cents.abs();
+    if direction == SecurityDirection::Tax {
+        // covered by the allowance: nothing was charged, nothing to book
+        return (cash != 0).then(|| super::RemoteSecurityTransaction {
+            account_ref: "tr:depot".into(),
+            external_id: row.id.clone(),
+            cash_external_id: row.id.clone(),
+            transaction: SecurityTransaction {
+                booking_date: row.date.clone(),
+                isin,
+                name: row.title.clone(),
+                direction,
+                currency: if row.currency.is_empty() {
+                    "EUR".into()
+                } else {
+                    row.currency.clone()
+                },
+                value_cents: cash,
+                booking_text: row.kind_text.trim().to_string(),
+                ..Default::default()
+            },
+        });
+    }
     let quantity = d.quantity.unwrap_or(0.0);
     let by_price = d
         .price_cents
@@ -2460,6 +2488,7 @@ impl BankConnector for TradeRepublicConnector {
                             bytes: Vec::new(),
                             source_url: url.split('?').next().unwrap_or(&url).to_string(),
                             date: candidate.date.clone(),
+                            delivered: String::new(),
                         });
                         continue;
                     }
@@ -2507,6 +2536,7 @@ impl BankConnector for TradeRepublicConnector {
                         bytes: bytes.to_vec(),
                         source_url: stable,
                         date: doc_date,
+                        delivered: String::new(),
                     });
                 }
             }
@@ -3049,6 +3079,7 @@ mod tests {
                 source_url: "https://example.invalid/beleg.pdf".into(),
                 date: candidate.date,
                 bytes: crate::documents::simple_pdf(&["Wertpapierabrechnung".into()]),
+                delivered: String::new(),
             }],
             ..Default::default()
         };
@@ -3199,6 +3230,76 @@ mod tests {
         // no ISIN anywhere: not a securities transaction
         assert!(trade_security(&row("kauf", -100), &json!({"sections": []})).is_none());
         assert!(trade_security(&row("zinsen", 100), &d2).is_none());
+    }
+
+    #[test]
+    fn a_vorabpauschale_is_a_tax_and_no_distribution() {
+        use crate::models::SecurityDirection;
+        // the detail screen names the charge as "Steuer" too (0,50 € in `detail`)
+        let charged = row("vorabpauschale ausschüttung msci world", -50);
+        let t = trade_security(&charged, &detail(json!([])))
+            .unwrap()
+            .transaction;
+        assert_eq!(t.direction, SecurityDirection::Tax);
+        // the charge once, not charge plus tax
+        assert_eq!((t.value_cents, t.taxes_cents, t.fees_cents), (50, 0, 0));
+        assert_eq!(t.isin, "US0378331005");
+        // covered by the allowance: nothing charged, no securities transaction
+        let free = row("vorabpauschale ausschüttung msci world", 0);
+        assert!(trade_security(&free, &detail(json!([]))).is_none());
+        // a real distribution with tax withheld stays gross = net + tax
+        let div = trade_security(&row("ausschüttung msci world", 1_000), &detail(json!([])))
+            .unwrap()
+            .transaction;
+        assert_eq!(div.direction, SecurityDirection::Dividend);
+        assert_eq!((div.value_cents, div.taxes_cents), (1_050, 50));
+    }
+
+    #[test]
+    fn a_vorabpauschale_without_a_trade_word_is_stored_as_a_tax() {
+        use super::super::store_fetch;
+        use crate::{models::ConnectorKind, vault::Vault};
+        // the whole path (#3661): the filter of the timeline pass, the detail screen, the stored row
+        let kind_text = "vorabpauschale steuer msci world";
+        assert!(is_trade_kind(kind_text), "the timeline pass drops the row");
+        let st = trade_security(&row(kind_text, -50), &detail(json!([]))).unwrap();
+
+        let dir = crate::test_support::TempDir::new("girocrab-tr-vorabpauschale");
+        let v = Vault::open(
+            dir.join("v.db").to_string_lossy().into_owned(),
+            vec![7u8; 32],
+        )
+        .unwrap();
+        let kind = ConnectorKind::TradeRepublic;
+        let conn = v
+            .add_bank_connection(kind, String::new(), "login".into())
+            .unwrap();
+        let fetch = FetchResult {
+            accounts: vec![RemoteAccount {
+                external_ref: DEPOT_REF.into(),
+                name: "Depot".into(),
+                kind: AccountKind::Brokerage,
+                currency: "EUR".into(),
+                owner: String::new(),
+                iban: String::new(),
+                account_number: String::new(),
+                balance_cents: 0,
+                balance_date: "2026-11-05".into(),
+            }],
+            security_transactions: vec![st],
+            ..Default::default()
+        };
+        store_fetch(&v, kind, conn, fetch).unwrap();
+        let stored: (String, i64, String) = v
+            .db()
+            .unwrap()
+            .query_row(
+                "SELECT direction, value_cents, isin FROM security_transactions",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(stored, ("tax".into(), 50, "US0378331005".into()));
     }
 
     #[test]
@@ -4452,7 +4553,7 @@ mod tests {
             ]
         );
 
-        // Synthetic credit classifies as Perk (Saveback) through the normal persistence + listing path
+        // Without a category, the positive synthetic credit follows direction (#3247).
         let page = v
             .list_transactions(crate::models::BookingFilter::default())
             .unwrap();
@@ -4461,7 +4562,7 @@ mod tests {
             .iter()
             .find(|b| b.amount_cents == 547 && b.counterparty == "Trade Republic")
             .expect("synthetic Saveback credit listed");
-        assert_eq!(credit.flow, FlowKind::Perk);
+        assert_eq!(credit.flow, FlowKind::Income);
 
         // Soft-deleting the synthetic credit keeps it deleted on future syncs
         v.db()

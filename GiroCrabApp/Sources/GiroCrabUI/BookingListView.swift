@@ -888,7 +888,7 @@ private struct BookingNoteIndicator: View {
                     SpiralNotebook()
                         .stroke(style: StrokeStyle(lineWidth: 1.15, lineCap: .round))
                         .frame(width: 13 * textScale, height: 14 * textScale)
-                        .foregroundStyle(Theme.secondary)
+                        .foregroundStyle(RowText.symbol)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .contentShape(Rectangle())
                 }
@@ -981,6 +981,7 @@ struct BookingRow: View {
     }
     #if os(macOS)
     @Environment(\.compactBookingWidth) private var compactBookingWidth
+    @Environment(\.listSelectionPalette) private var palette
 
     private var ledgerColumns: BookingLedgerColumns {
         BookingLedgerColumns(width: compactBookingWidth, scale: textScale)
@@ -1110,7 +1111,7 @@ struct BookingRow: View {
 
     var body: some View {
         #if os(macOS)
-        // the row's secondary texts and symbols turn white on the solid selection (`RowText`, #2594)
+        // Text, symbols and badges share the selection state in every row density.
         Group {
             if isLedger && !showsDetails {
                 ledgerBody
@@ -1132,26 +1133,21 @@ struct BookingRow: View {
     /// The standard row stays two lines tall even when selected.
     private var ledgerBody: some View {
         let sel = isSelected
-        let sub: Color = sel ? .white.opacity(0.88) : Theme.secondary
         return HStack(alignment: .center, spacing: 12) {
             rowSignet
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
                     HStack(spacing: 6) {
                         BookingRowText(booking.merchant.name.isEmpty ? booking.bookingText : booking.merchant.name,
-                                       prominent: true, tint: sel ? .white : nil, onSingleClick: onTextSingleClick)
+                                       prominent: true, onSingleClick: onTextSingleClick)
                             .layoutPriority(1)
-                        statusIcons(sel: sel)
-                        if model.showsAccountMarkers {
-                            AccountChip(label: model.accountShortLabel(booking.accountId),
-                                        color: sel ? .white : model.accountColor(booking.accountId),
-                                        symbol: model.accountSymbol(booking.accountId), compact: compactChip)
-                        }
+                        statusIcons
+                        accountChip
                     }
                     .bookingNoteOccupied()
                     Spacer(minLength: 0)
                     if booking.shownCents != nil {
-                        wholeAmountLabel(tint: sub)
+                        wholeAmountLabel(tint: RowText.secondary)
                     }
                 }
                 HStack(spacing: ledgerColumns.gap) {
@@ -1165,13 +1161,13 @@ struct BookingRow: View {
                             // one line of purpose (the inspector shows the rest), else what identifies
                             // the booking instead (order items, counter account, payment method)
                             if amazonRef == nil, !visiblePurpose.isEmpty {
-                                BookingRowText(visiblePurpose, tint: sel ? sub : nil, onSingleClick: onTextSingleClick)
+                                BookingRowText(visiblePurpose, onSingleClick: onTextSingleClick)
                                     .layoutPriority(1)
                             } else {
                                 secondaryMeta
                             }
                             ViewThatFits(in: .horizontal) {
-                                BookingTagPills(tags: booking.tags, onSelection: sel)
+                                BookingTagPills(tags: booking.tags)
                                 Color.clear.frame(width: 0, height: 0)
                             }
                         }
@@ -1184,14 +1180,16 @@ struct BookingRow: View {
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .trailing, spacing: 1) {
                 if let ref = amazonRef {
+                    let refund = sel ? palette.positive : Theme.inflow
+                    let charge = sel ? palette.primary : Theme.charge
                     Text(ref.isRefund ? Money.signed(booking.amountCents, currency: booking.currency) : Money.format(-abs(booking.amountCents), currency: booking.currency))
                         .sensitive(.amounts)
                         .appFont(.body, weight: .semibold, monospacedDigit: true)
-                        .foregroundStyle(sel ? .white : ref.isRefund ? Theme.inflow : Theme.charge)
+                        .foregroundStyle(ref.isRefund ? refund : charge)
                         .help(ref.isRefund ? "Gutschrift (Erstattung)" : "Bestellung")
                         .accessibilityLabel(Text(verbatim: "\(ref.isRefund ? String(localized: "Erstattung") : String(localized: "Belastung")): \(redaction.masking(Money.format(abs(booking.amountCents), currency: booking.currency), .amounts))"))
                 } else {
-                    AmountLabel(cents: booking.shownCents ?? booking.amountCents, currency: booking.currency, badge: false, onSelection: sel)
+                    AmountLabel(cents: booking.shownCents ?? booking.amountCents, currency: booking.currency, badge: false)
                         .help(balance.map { String(localized: "Saldo nach dieser Buchung: \(redaction.masking($0.text, .amounts))") } ?? "")
                 }
                 HStack(spacing: 4) {
@@ -1199,10 +1197,10 @@ struct BookingRow: View {
                     Text(verbatim: "•••").appFont(.caption2, weight: .bold).hidden()
                         .overlay {
                             if sel || isHovered {
-                                BookingActionsMenu(booking: booking, tint: sel ? sub : Theme.tertiary)
+                                BookingActionsMenu(booking: booking, tint: sel ? palette.primary : Theme.tertiary)
                             }
                         }
-                    rowIndicators(sel: sel)
+                    rowIndicators()
                 }
             }
             .modifier(BookingAmountColumn())
@@ -1226,7 +1224,7 @@ struct BookingRow: View {
                     .appFont(.callout, weight: .medium)
                     .lineLimit(1)
             }
-            .foregroundStyle(RowText.secondary)
+            .foregroundStyle(RowText.symbol)
             .bookingNoteOccupied()
         } else {
             BookingCategoryLabel(booking: booking, showsPath: density == .spacious,
@@ -1261,7 +1259,7 @@ struct BookingRow: View {
         .padding(.trailing, 8)
     }
 
-    private func rowIndicators(sel: Bool, reserveEmptySlots: Bool = true) -> some View {
+    private func rowIndicators(reserveEmptySlots: Bool = true) -> some View {
         HStack(spacing: 4) {
             if reserveEmptySlots || !booking.note.isEmpty {
                 BookingNoteIndicator(booking: booking)
@@ -1270,7 +1268,7 @@ struct BookingRow: View {
             if density.showsDatedDayHeaders && !hasDatedDayHeader {
                 Text(DateText.medium(booking.bookingDate))
                     .appFont(.caption2, monospacedDigit: true)
-                    .foregroundStyle(sel ? .white.opacity(0.88) : Theme.secondary)
+                    .foregroundStyle(RowText.secondary)
                     .lineLimit(1).fixedSize()
             }
         }
@@ -1283,7 +1281,7 @@ struct BookingRow: View {
             if booking.isPending {
                 Image(systemName: "clock")
                     .appFont(.caption, weight: .semibold)
-                    .foregroundStyle(isSelected ? .white : Theme.warning)
+                    .foregroundStyle(isSelected ? palette.readable(hex: Theme.warningSpec.light) : Theme.warning)
                     .help("Vorgemerkt – noch nicht gebucht")
                     .accessibilityLabel("Vorgemerkt")
             }
@@ -1293,25 +1291,24 @@ struct BookingRow: View {
 
     /// Recurring, receipt, split and refund stay beside the merchant they describe.
     @ViewBuilder
-    private func statusIcons(sel: Bool) -> some View {
-        let tint: Color = sel ? .white.opacity(0.88) : Theme.secondary
+    private var statusIcons: some View {
         if model.recurringSeries(for: booking) != nil {
             Image(systemName: "repeat")
                 .appFont(.caption2, weight: .semibold)
-                .foregroundStyle(tint)
+                .foregroundStyle(RowText.symbol)
                 .help("Wiederkehrende Buchung")
                 .accessibilityLabel("Wiederkehrend")
         }
         if booking.documentCount > 0 {
             Image(systemName: "paperclip")
                 .appFont(.caption2, weight: .semibold)
-                .foregroundStyle(tint)
+                .foregroundStyle(RowText.symbol)
                 .help("\(booking.documentCount) Beleg(e) – Leertaste für Vorschau")
         }
         if booking.splitCount > 0 && !showsCategoryChip {
             Image(systemName: "arrow.triangle.branch")
                 .appFont(.caption2, weight: .semibold)
-                .foregroundStyle(tint)
+                .foregroundStyle(RowText.symbol)
                 .help("Aufgeteilt in \(Int(booking.splitCount)) Teile")
                 .accessibilityLabel("Aufgeteilt in \(Int(booking.splitCount)) Teile")
         }
@@ -1330,20 +1327,20 @@ struct BookingRow: View {
             if shown {
                 Image(systemName: "checkmark.circle")
                     .appFont(.caption, weight: .semibold)
-                    .foregroundStyle(sel ? .white : Theme.inflow)
+                    .foregroundStyle(sel ? palette.positive : Theme.inflow)
             } else if !booking.checked {
                 if hoveringCheck {
                     Image(systemName: "checkmark.circle")
                         .appFont(.body)
-                        .foregroundStyle(sel ? .white : Theme.accent)
+                        .foregroundStyle(sel ? palette.primary : Theme.accent)
                 } else {
-                    Circle().fill(sel ? Color.white : Theme.accent)
+                    Circle().fill(sel ? palette.primary : Theme.accent)
                         .frame(width: 8 * textScale, height: 8 * textScale)
                 }
             } else {
                 Circle()
-                    .strokeBorder(sel ? Color.white : Theme.secondary, lineWidth: 1)
-                    .opacity(0.4)
+                    .strokeBorder(RowText.symbol, lineWidth: 1)
+                    .opacity(sel ? 1 : 0.4)
                     .frame(width: 11 * textScale, height: 11 * textScale)
             }
         }
@@ -1384,9 +1381,11 @@ struct BookingRow: View {
         #if os(macOS)
         let gap = BookingLedgerColumns.statusGap
         let showNewDot = false
+        let dimSignet = booking.isPending && !isSelected
         #else
         let gap: CGFloat = 0
         let showNewDot = !booking.checked
+        let dimSignet = booking.isPending
         #endif
         return HStack(spacing: gap) {
             #if os(macOS)
@@ -1394,11 +1393,15 @@ struct BookingRow: View {
             #endif
             MerchantSignet(merchant: booking.merchant, categorySymbol: booking.categorySymbol,
                            size: rowSignetSize, showNewDot: showNewDot)
-                .opacity(booking.isPending ? 0.7 : 1)
+                .opacity(dimSignet ? 0.7 : 1)
                 .overlay {
                     if booking.isPending {
                         RoundedRectangle(cornerRadius: rowSignetSize * (isLedger ? textScale * 0.22 : 0.28), style: .continuous)
-                            .strokeBorder(Theme.secondary, style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+                            .strokeBorder(RowText.symbol, style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+                            #if os(macOS)
+                            // Keep the dashes on the selection, outside even a white bitmap tile.
+                            .padding(isSelected ? -2 : 0)
+                            #endif
                     }
                 }
                 .bookingNoteOccupied()
@@ -1408,7 +1411,7 @@ struct BookingRow: View {
     private var splitMarker: some View {
         Image(systemName: "arrow.triangle.branch")
             .appFont(.caption, weight: .semibold)
-            .foregroundStyle(RowText.secondary)
+            .foregroundStyle(RowText.symbol)
             .help("Aufgeteilt in \(Int(booking.splitCount)) Teile")
             .accessibilityLabel("Aufgeteilt in \(Int(booking.splitCount)) Teile")
     }
@@ -1444,7 +1447,7 @@ struct BookingRow: View {
                         Image(systemName: "doc.text.fill")
                             .appFont(.caption)
                             #if os(macOS)
-                            .foregroundStyle(isSelected ? Color.white : Theme.accent.opacity(0.8))
+                            .foregroundStyle(isSelected ? palette.primary : Theme.accent.opacity(0.8))
                             #else
                             .foregroundStyle(Theme.accent.opacity(0.8))
                             #endif
@@ -1453,7 +1456,7 @@ struct BookingRow: View {
                     if model.recurringSeries(for: booking) != nil {
                         Image(systemName: "repeat")
                             .appFont(.caption, weight: .semibold)
-                            .foregroundStyle(RowText.secondary)
+                            .foregroundStyle(RowText.symbol)
                             .help("Wiederkehrende Buchung")
                             .accessibilityLabel("Wiederkehrend")
                     }
@@ -1508,7 +1511,7 @@ struct BookingRow: View {
             #if os(macOS)
             if density == .compact {
                 compactMetadata
-                rowIndicators(sel: isSelected, reserveEmptySlots: !compactColumns.packsTrailingColumns)
+                rowIndicators(reserveEmptySlots: !compactColumns.packsTrailingColumns)
             }
             #else
             Spacer(minLength: isSingleLine ? 0 : 8)
@@ -1576,7 +1579,7 @@ struct BookingRow: View {
                         #endif
                         .overlay {
                             if booking.isPending {
-                                Capsule().strokeBorder(Theme.secondary, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                                Capsule().strokeBorder(RowText.symbol, style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                             }
                         }
                     #if !os(macOS)
@@ -1592,7 +1595,7 @@ struct BookingRow: View {
                 #endif
                 #if os(macOS)
                 if isLedger {
-                    rowIndicators(sel: isSelected)
+                    rowIndicators()
                         .padding(.trailing, 8)
                     if booking.shownCents != nil {
                         wholeAmountLabel(tint: RowText.tertiary)
@@ -1960,14 +1963,13 @@ private extension LabeledContentStyle where Self == InlineSumStyle {
 /// Compact booking rows also observe the active selection to expand their details.
 private struct RowSelectionBackground: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.surfaceStyle) private var surfaceStyle
+    @Environment(\.listSelectionPalette) private var palette
     let id: Booking.ID
 
     var body: some View {
         if model.selectedBookingIDs.contains(id) {
             #if os(macOS)
-            // solid selection (Golden Gate): the row's text turns white (`BookingRow.isSelected`)
-            Theme.surfaces(surfaceStyle).rowSelection.color
+            ListSelectionFill(palette: palette)
             #else
             Theme.selection
             #endif
@@ -2162,7 +2164,6 @@ struct BookingCategoryLabel: View {
     var showsPath = false
     /// Booking rows on the Mac: a quiet rounded pill (`tag(none:)`) instead of the inline label.
     var asTag = false
-    /// The pill on a selected (solid) row: white on a white tint.
     var onSelection = false
     var iconOnly = false
     /// Compact uses the same badge height for the full label and its symbol fallback.
@@ -2170,13 +2171,18 @@ struct BookingCategoryLabel: View {
     var ledgerIconWidth: CGFloat? = nil
     @Environment(AppModel.self) private var model
     @Environment(\.reportRedaction) private var redaction
+    @Environment(\.listSelectionPalette) private var palette
     #if os(macOS)
     @State private var showsPicker = false
     #endif
 
+    private func categoryInk(none: Bool, hex: String) -> Color {
+        if onSelection { return palette.readable(hex: none ? Theme.warningSpec.light : hex) }
+        return none ? Theme.warning : Color.readable(hex: hex)
+    }
+
     var body: some View {
         let none = booking.categoryName.isEmpty
-        let color = none ? Theme.warning : Color.readable(hex: booking.categoryColorHex)
         HStack(spacing: 3) {
             #if os(macOS)
             // A tap target, not a `Button`: SwiftUI registers every button for keyboard focus, and
@@ -2190,7 +2196,7 @@ struct BookingCategoryLabel: View {
                         label(none: none)
                         Image(systemName: "chevron.down").appFont(.caption2).accessibilityHidden(true)
                     }
-                    .foregroundStyle(onSelection ? .white : color)
+                    .foregroundStyle(categoryInk(none: none, hex: booking.categoryColorHex))
                 }
             }
             .contentShape(Rectangle())
@@ -2205,7 +2211,7 @@ struct BookingCategoryLabel: View {
             }
             .onChange(of: booking.id) { showsPicker = false }
             #else
-            label(none: none).foregroundStyle(color)
+            label(none: none).foregroundStyle(categoryInk(none: none, hex: booking.categoryColorHex))
             #endif
             if none && !asTag { BookingSuggestionHint(booking: booking) }
         }
@@ -2217,7 +2223,7 @@ struct BookingCategoryLabel: View {
         let name = none ? model.uncategorizedLabel : booking.categoryName
         let hex = booking.categoryColorHex.isEmpty ? "#64748B" : booking.categoryColorHex
         let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
-        let ink: Color = onSelection ? .white : none ? Theme.warning : Color.readable(hex: hex)
+        let ink = categoryInk(none: none, hex: hex)
         return HStack(alignment: .center, spacing: 4) {
             if compactScale != nil || iconOnly || (!none && !booking.categorySymbol.isEmpty) {
                 let icon = none ? "questionmark.folder" :
@@ -2247,9 +2253,9 @@ struct BookingCategoryLabel: View {
         .frame(height: compactScale.map { 20 * $0 })
         .background {
             if none {
-                shape.strokeBorder(onSelection ? Color.white : Theme.warning, style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                shape.strokeBorder(ink, style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
             } else {
-                shape.fill(onSelection ? Color.white.opacity(0.22) : Color(hex: hex).opacity(0.13))
+                shape.fill(onSelection ? palette.tagFill : Color(hex: hex).opacity(0.13))
             }
         }
         .accessibilityElement(children: .ignore)
@@ -2277,7 +2283,8 @@ struct BookingCategoryLabel: View {
 /// Tags of a booking row as quiet "#name" pills (6 pt radius); up to two, then „+n“.
 private struct BookingTagPills: View {
     let tags: [BookingTag]
-    var onSelection = false
+    @Environment(\.onSelectedBookingRow) private var onSelection
+    @Environment(\.listSelectionPalette) private var palette
     @Environment(\.textScale) private var textScale
     /// A tooltip can't carry `.sensitive()`: no names in it while a bug report is taken.
     @Environment(\.reportRedaction) private var redaction
@@ -2294,16 +2301,16 @@ private struct BookingTagPills: View {
                         .frame(maxWidth: 110 * textScale, alignment: .leading)
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(onSelection ? Color.white.opacity(0.18) : Self.pillFill))
-                        .help(redaction.contains(.personal) ? "" : t.name)
+                            .fill(onSelection ? palette.tagFill : Self.pillFill))
+                        .help(redaction.contains(.tagNames) ? "" : t.name)
                 }
                 if tags.count > 2 {
                     TagOverflowBadge(tags: tags)
                 }
             }
-            .foregroundStyle(onSelection ? Color.white.opacity(0.88) : Theme.secondary)
+            .foregroundStyle(onSelection ? palette.primary : Theme.secondary)
             .fixedSize()
-            .sensitive()
+            .sensitive(.tagNames)
             .accessibilityElement(children: .combine)
             .accessibilityLabel(Text("Tags: \(tags.map(\.name).joined(separator: ", "))"))
         }
@@ -2338,21 +2345,24 @@ struct AccountChip: View {
     let label: String
     let color: Color
     var symbol = "building.columns"
+    @Environment(\.onSelectedBookingRow) private var onSelection
+    @Environment(\.listSelectionPalette) private var palette
     /// Narrow rows: just the symbol (the category keeps the room). Otherwise the label shows
     /// whenever the whole chip fits the room the row offers.
     var compact = false
 
     var body: some View {
+        let ink = onSelection ? palette.primary : color
         AccountChipLayout {
-            Capsule().fill(color.opacity(0.12))
+            Capsule().fill(onSelection ? palette.tagFill : color.opacity(0.12))
             Image(systemName: symbol)
                 .appFont(.caption, weight: .semibold)
-                .foregroundStyle(color)
+                .foregroundStyle(ink)
             if !compact {
                 Text(label)
                     .sensitive()
                     .appFont(.subheadline, weight: .medium)
-                    .foregroundStyle(color)
+                    .foregroundStyle(ink)
                     .lineLimit(1)
             }
         }
@@ -2549,31 +2559,36 @@ struct AmountLabel: View {
     var currency: String = "EUR"
     /// Mac booking rows (Golden Gate): a plain green "+" amount without the capsule.
     var badge = true
-    /// On a selected (solid) row: white.
-    var onSelection = false
     @Environment(\.negativeAmountStyle) private var negativeStyle
     @Environment(\.onSelectedBookingRow) private var onSelectedRow
+    @Environment(\.listSelectionPalette) private var palette
 
     private var code: String { currency.isEmpty ? "EUR" : currency.uppercased() }
+
+    private var amountInk: Color {
+        if !onSelectedRow { return cents == 0 ? Theme.outflow : negativeStyle.ink(cents) }
+        if cents <= 0 { return palette.primary }
+        return negativeStyle == .contrast ? palette.readable(hex: negativeStyle.positiveSpec.light) : palette.positive
+    }
 
     var body: some View {
         if !badge {
             Text(cents > 0 ? Money.signed(cents, currency: code) : Money.format(cents, currency: code))
                 .sensitive(.amounts)
                 .appFont(.body, weight: .semibold, monospacedDigit: true)
-                .foregroundStyle(onSelection || onSelectedRow ? Color.white : cents > 0 ? negativeStyle.positiveColor : cents < 0 ? negativeStyle.color : Theme.outflow)
+                .foregroundStyle(amountInk)
         } else if cents > 0 {
             Text(Money.signed(cents, currency: code))
                 .sensitive(.amounts)
                 .appFont(.body, weight: .semibold, monospacedDigit: true)
-                .foregroundStyle(negativeStyle.positiveColor)
+                .foregroundStyle(amountInk)
                 .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(Capsule().fill(negativeStyle.positiveBadge))
+                .background(Capsule().fill(onSelectedRow ? palette.tagFill : negativeStyle.positiveBadge))
         } else {
             Text(Money.format(cents, currency: code))
                 .sensitive(.amounts)
                 .appFont(.body, weight: .medium, monospacedDigit: true)
-                .foregroundStyle(onSelectedRow ? Color.white : cents < 0 ? negativeStyle.color : Theme.outflow)
+                .foregroundStyle(amountInk)
         }
     }
 }
@@ -3043,6 +3058,8 @@ enum ClickModifiers {
 /// amount (#1662), in an opened row and in the detail view. Linux: SplitPartList.qml.
 struct SplitPartList: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.onSelectedBookingRow) private var onSelection
+    @Environment(\.listSelectionPalette) private var palette
     let booking: Booking
     #if os(macOS)
     var columns: BookingLedgerColumns? = nil
@@ -3095,7 +3112,7 @@ struct SplitPartList: View {
             Text(Money.format(part.amountCents, currency: booking.currency))
                 .sensitive(.amounts)
                 .appFont(.callout, monospacedDigit: true)
-                .foregroundStyle(RowText.secondary)
+                .foregroundStyle(onSelection ? palette.primary : Theme.secondary)
                 .fixedSize()
         }
         #if os(macOS)
@@ -3106,12 +3123,15 @@ struct SplitPartList: View {
     @ViewBuilder
     private func partCategory(_ part: BookingPart, iconWidth: CGFloat? = nil) -> some View {
         let named = part.categoryId != nil
+        let ink = onSelection
+            ? (named ? palette.readable(hex: part.categoryColorHex) : palette.primary)
+            : (named ? Color.readable(hex: part.categoryColorHex) : Theme.tertiary)
         Image(systemName: named
             ? (part.categorySymbol.isEmpty ? SymbolCatalog.defaultCategorySymbol : part.categorySymbol)
             : "questionmark.folder")
             .appFont(.caption)
             .frame(width: iconWidth)
-            .foregroundStyle(named ? AnyShapeStyle(Color.readable(hex: part.categoryColorHex)) : AnyShapeStyle(RowText.tertiary))
+            .foregroundStyle(ink)
         Group {
             if named {
                 Text(part.categoryName).sensitive(.labels)
@@ -3143,10 +3163,10 @@ struct SplitPartList: View {
                     .appFont(.caption)
                     .lineLimit(1)
             }
-            .foregroundStyle(RowText.secondary)
+            .foregroundStyle(RowText.symbol)
             .padding(.horizontal, 6)
             .padding(.vertical, 1)
-            .background(Capsule().fill(Theme.secondary.opacity(0.12)))
+            .background(Capsule().fill(onSelection ? palette.tagFill : Theme.secondary.opacity(0.12)))
         }
     }
 }

@@ -49,13 +49,27 @@ struct ColorLookPreview: View {
     }
 
     private func sidebar(_ surfaces: SurfacePalette) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        #if os(macOS)
+        let selection = ListSelectionPalette.resolve(look, scheme: appearance, contrast: contrast)
+        let ink = selection.primary
+        #else
+        let ink = Color.white
+        #endif
+        return VStack(alignment: .leading, spacing: 2) {
             ForEach([("Alle Konten", true), ("Girokonto", false), ("Depot", false)], id: \.0) { name, selected in
                 Text(LocalizedStringKey(name)).appFont(.caption2).lineLimit(1)
-                    .foregroundStyle(selected ? Color.white : Theme.text)
+                    .foregroundStyle(selected ? ink : Theme.text)
                     .padding(.horizontal, 6).padding(.vertical, 3)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(selected ? surfaces.rowSelection.color : .clear, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .background {
+                        if selected {
+                            #if os(macOS)
+                            ListSelectionFill(palette: selection).clipShape(RoundedRectangle(cornerRadius: 4))
+                            #else
+                            RoundedRectangle(cornerRadius: 4).fill(surfaces.rowSelection.color)
+                            #endif
+                        }
+                    }
             }
             Spacer(minLength: 0)
         }

@@ -114,6 +114,15 @@ pub(super) fn store_prices(conn: &Connection, quotes: &[Quote]) -> CoreResult<u3
     Ok(fresh.len() as u32)
 }
 
+/// Today's EUR price of `symbol` for a connector that reports crypto holdings
+/// (e.g. Ethereum addresses); `None` when the price source does not know the ticker.
+pub(crate) async fn eur_spot(symbol: &str) -> CoreResult<Option<f64>> {
+    Ok(match fetch_spot(&client()?, symbol).await? {
+        Spot::Price(p) => Some(p),
+        Spot::Unknown => None,
+    })
+}
+
 pub(super) fn client() -> CoreResult<reqwest::Client> {
     Ok(crate::connectors::client_builder(std::time::Duration::from_secs(15)).build()?)
 }

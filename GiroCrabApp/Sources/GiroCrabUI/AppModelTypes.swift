@@ -436,7 +436,7 @@ extension BookingScope {
         switch self {
         case .all: return String(localized: "Alle Buchungen")
         case .everyday: return String(localized: "Alltag & Konsum")
-        case .investments: return String(localized: "Sparpläne & Perks")
+        case .investments: return String(localized: "Sparpläne & Investitionen")
         }
     }
     /// Short labels for narrow (compact) screens.

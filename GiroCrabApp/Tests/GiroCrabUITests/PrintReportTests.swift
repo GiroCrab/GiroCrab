@@ -1,4 +1,3 @@
-// test: serial-defaults
 import GiroCrabCore
 import JavaScriptCore
 import SwiftUI
@@ -503,15 +502,17 @@ final class PrintReportTests: XCTestCase {
         let d = PrintOptions().core
         XCTAssertEqual(d, PrintReportOptions(showCategory: true, showNote: true, showTotals: true, groupByAccount: false,
                                              showCurrentBalance: true, showDailyBalance: false, firstLineOnly: false,
-                                             direction: .all, newestFirst: true, logo: .header, statementStyle: false))
+                                             direction: .all, newestFirst: true, logo: .header, statementStyle: false,
+                                             hidePeriodBalances: false))
         var o = PrintOptions()
         o.showCategory = false; o.showNote = false; o.showTotals = false; o.groupByAccount = true
         o.showCurrentBalance = false; o.showDailyBalance = true; o.firstLineOnly = true
         o.direction = .income; o.newestFirst = false; o.logo = .watermark; o.statementStyle = true
+        o.hidePeriodBalances = true
         XCTAssertEqual(o.core, PrintReportOptions(showCategory: false, showNote: false, showTotals: false,
                                                   groupByAccount: true, showCurrentBalance: false, showDailyBalance: true,
                                                   firstLineOnly: true, direction: .income, newestFirst: false,
-                                                  logo: .watermark, statementStyle: true))
+                                                  logo: .watermark, statementStyle: true, hidePeriodBalances: true))
         o.direction = .expenses; o.logo = .off
         XCTAssertEqual(o.core.direction, .expenses)
         XCTAssertEqual(o.core.logo, .off)

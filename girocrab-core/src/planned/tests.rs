@@ -134,7 +134,7 @@ fn all_booked(v: &Vault) -> std::collections::HashSet<i64> {
 /// holds the vault lock, so `all_booked` must not run while its guard is alive.
 fn settle(v: &Vault, account: i64) {
     let fetched = all_booked(v);
-    super::drop_booked(&v.db().unwrap(), account, &fetched).unwrap();
+    super::drop_booked(&v.db().unwrap(), account, &fetched, &Default::default()).unwrap();
 }
 
 fn book(v: &Vault, acc: i64, ext: &str, date: &str, cents: i64, iban: &str) {
@@ -265,10 +265,16 @@ fn one_booking_does_not_settle_a_second_order_in_a_later_fetch() {
         .unwrap();
     book(&v, a, "x1", "2999-01-10", -700, "DE89370400440532013000");
     let fetched = all_booked(&v);
-    super::drop_booked(&v.db().unwrap(), a, &fetched).unwrap();
+    super::drop_booked(&v.db().unwrap(), a, &fetched, &Default::default()).unwrap();
     assert_eq!(v.count_planned_payments().unwrap(), 1);
     // the next fetch inserts no new booking
-    super::drop_booked(&v.db().unwrap(), a, &Default::default()).unwrap();
+    super::drop_booked(
+        &v.db().unwrap(),
+        a,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(v.count_planned_payments().unwrap(), 1);
 }
 
@@ -615,4 +621,463 @@ fn merge_from_an_other_without_settled_column_keeps_rows_open() {
     drop(db);
     assert_eq!(settled_count(&v), 0);
     assert_eq!(v.count_planned_payments().unwrap(), 2);
+}
+
+// --- scheduled transfers the bank reports (HKCSB) ---
+
+fn remote(
+    order_id: &str,
+    e2e: &str,
+    date: &str,
+    cents: i64,
+) -> crate::connectors::RemoteScheduledTransfer {
+    crate::connectors::RemoteScheduledTransfer {
+        account_ref: "x".into(),
+        order_id: order_id.into(),
+        end_to_end_id: e2e.into(),
+        recipient_name: "Vermieter".into(),
+        recipient_iban: "DE89370400440532013000".into(),
+        amount_cents: cents,
+        purpose: "Miete".into(),
+        execution_date: date.into(),
+        can_change: true,
+        can_delete: true,
+    }
+}
+
+fn reconcile(v: &Vault, acc: i64, orders: &[crate::connectors::RemoteScheduledTransfer]) {
+    let refs: Vec<_> = orders.iter().collect();
+    super::reconcile_scheduled(&v.db().unwrap(), acc, &refs).unwrap();
+}
+
+fn bank_ids(v: &Vault, acc: i64) -> Vec<String> {
+    let db = v.db().unwrap();
+    let mut q = db
+        .prepare(
+            "SELECT bank_order_id FROM planned_transfers
+             WHERE account_id = ?1 AND settled_ms IS NULL ORDER BY id",
+        )
+        .unwrap();
+    q.query_map([acc], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn an_order_placed_elsewhere_shows_up() {
+    let v = vault("planned-remote-new");
+    let a = account(&v, "Giro");
+    reconcile(&v, a, &[remote("B1", "", "2999-01-15", 85_000)]);
+    let rows = v.list_planned_payments(None, None, vec![]).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].amount_cents, rows[0].date.as_str()),
+        (-85_000, "2999-01-15")
+    );
+    assert_eq!(v.count_planned_payments().unwrap(), 1);
+    assert_eq!(bank_ids(&v, a), ["B1"]);
+}
+
+#[test]
+fn an_order_of_this_app_is_numbered_not_duplicated() {
+    let v = vault("planned-remote-adopt");
+    let a = account(&v, "Giro");
+    v.record_planned_transfer(a, &job("E1", Some("2999-01-15"), 85_000))
+        .unwrap();
+    // the bank's pain.001 carries no usable EndToEndId: date, IBAN and amount decide
+    reconcile(&v, a, &[remote("B1", "", "2999-01-15", 85_000)]);
+    assert_eq!(v.count_planned_payments().unwrap(), 1);
+    assert_eq!(bank_ids(&v, a), ["B1"]);
+    // and the same again changes nothing
+    reconcile(&v, a, &[remote("B1", "", "2999-01-15", 85_000)]);
+    assert_eq!(v.count_planned_payments().unwrap(), 1);
+}
+
+#[test]
+fn the_end_to_end_id_matches_even_when_the_order_was_changed_elsewhere() {
+    let v = vault("planned-remote-e2e");
+    let a = account(&v, "Giro");
+    v.record_planned_transfer(a, &job("E1", Some("2999-01-15"), 85_000))
+        .unwrap();
+    reconcile(&v, a, &[remote("B1", "E1", "2999-02-01", 90_000)]);
+    let rows = v.list_planned_payments(None, None, vec![]).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].amount_cents, rows[0].date.as_str()),
+        (-90_000, "2999-02-01")
+    );
+}
+
+#[test]
+fn a_change_at_the_bank_is_followed_by_the_order_id() {
+    let v = vault("planned-remote-change");
+    let a = account(&v, "Giro");
+    reconcile(&v, a, &[remote("B1", "", "2999-01-15", 85_000)]);
+    reconcile(&v, a, &[remote("B1", "", "2999-03-01", 70_000)]);
+    let rows = v.list_planned_payments(None, None, vec![]).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].amount_cents, rows[0].date.as_str()),
+        (-70_000, "2999-03-01")
+    );
+}
+
+#[test]
+fn an_order_the_bank_no_longer_lists_is_settled() {
+    let v = vault("planned-remote-gone");
+    let a = account(&v, "Giro");
+    reconcile(
+        &v,
+        a,
+        &[
+            remote("B1", "", "2999-01-15", 85_000),
+            remote("B2", "", "2999-01-20", 1_000),
+        ],
+    );
+    reconcile(&v, a, &[remote("B2", "", "2999-01-20", 1_000)]);
+    assert_eq!(bank_ids(&v, a), ["B2"]);
+    assert_eq!(v.count_planned_payments().unwrap(), 1);
+    // an empty complete list removes the numbered rest
+    reconcile(&v, a, &[]);
+    assert_eq!(v.count_planned_payments().unwrap(), 0);
+}
+
+#[test]
+fn an_order_without_a_bank_number_is_not_removed_by_a_fetch() {
+    let v = vault("planned-remote-unnumbered");
+    let a = account(&v, "Giro");
+    v.record_planned_transfer(a, &job("E1", Some("2999-01-15"), 85_000))
+        .unwrap();
+    reconcile(&v, a, &[]);
+    assert_eq!(v.count_planned_payments().unwrap(), 1);
+}
+
+#[test]
+fn equal_orders_are_numbered_one_each_and_other_accounts_stay_untouched() {
+    let v = vault("planned-remote-equal");
+    let a = account(&v, "Giro");
+    let b = account(&v, "Zweit");
+    v.record_planned_transfer(a, &job("E1", Some("2999-01-15"), 500))
+        .unwrap();
+    v.record_planned_transfer(a, &job("E2", Some("2999-01-15"), 500))
+        .unwrap();
+    v.record_planned_transfer(b, &job("E3", Some("2999-01-15"), 500))
+        .unwrap();
+    reconcile(
+        &v,
+        a,
+        &[
+            remote("B1", "", "2999-01-15", 500),
+            remote("B2", "", "2999-01-15", 500),
+        ],
+    );
+    assert_eq!(bank_ids(&v, a), ["B1", "B2"]);
+    assert_eq!(bank_ids(&v, b), [""]);
+    assert_eq!(v.count_planned_payments().unwrap(), 3);
+}
+
+#[test]
+fn collections_are_not_touched_by_the_scheduled_transfer_fetch() {
+    let v = vault("planned-remote-debit");
+    let a = account(&v, "Giro");
+    Vault::insert_planned_debit(
+        &v.db().unwrap(),
+        a,
+        "D1",
+        "2999-01-15",
+        "Debtor",
+        "DE89 3704 0044 0532 0130 00",
+        500,
+        "Beitrag",
+    )
+    .unwrap();
+    reconcile(&v, a, &[]);
+    assert_eq!(v.count_planned_payments().unwrap(), 1);
+}
+
+// --- vault merge with the scheduled transfers of the bank (step 74) ---
+
+fn rows_total(v: &Vault) -> i64 {
+    v.db()
+        .unwrap()
+        .query_row("SELECT count(*) FROM planned_transfers", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Two vaults that both fetched the bank orders `B1` and `B2`; in `a` a later fetch no longer
+/// lists `B1` (deleted or executed), `b` still shows it open.
+fn pair_where_a_lost_b1(tag: &str) -> (Arc<Vault>, Arc<Vault>) {
+    let a = vault(&format!("{tag}-a"));
+    let b = vault(&format!("{tag}-b"));
+    let both = [
+        remote("B1", "", "2999-01-15", 85_000),
+        remote("B2", "", "2999-01-20", 1_000),
+    ];
+    let accounts: Vec<i64> = [&a, &b]
+        .into_iter()
+        .map(|v| {
+            let acc = account(v, "Giro");
+            reconcile(v, acc, &both);
+            acc
+        })
+        .collect();
+    reconcile(&a, accounts[0], &[remote("B2", "", "2999-01-20", 1_000)]);
+    b.checkpoint().unwrap();
+    a.checkpoint().unwrap();
+    (a, b)
+}
+
+#[test]
+fn an_order_the_bank_dropped_does_not_come_back_from_the_other_vault() {
+    let (a, b) = pair_where_a_lost_b1("planned-merge-dropped-a");
+    let acc = account_id(&a);
+    // `a` settled it (the row stays, #1900); `b` still has it open and is merged in
+    assert_eq!((rows_total(&a), settled_count(&a)), (2, 1));
+    a.merge_peer_snapshot(b.file_path()).unwrap();
+    assert_eq!(bank_ids(&a, acc), ["B2"]);
+    assert_eq!((rows_total(&a), settled_count(&a)), (2, 1));
+    assert_eq!(a.count_planned_payments().unwrap(), 1);
+    assert_eq!(a.list_scheduled_transfers(vec![]).unwrap().len(), 1);
+}
+
+#[test]
+fn an_order_the_bank_dropped_is_settled_in_the_other_vault_too() {
+    let (a, b) = pair_where_a_lost_b1("planned-merge-dropped-b");
+    let acc = account_id(&b);
+    assert_eq!(b.count_planned_payments().unwrap(), 2);
+    b.merge_peer_snapshot(a.file_path()).unwrap();
+    assert_eq!(bank_ids(&b, acc), ["B2"]);
+    assert_eq!((rows_total(&b), settled_count(&b)), (2, 1));
+    assert_eq!(b.count_planned_payments().unwrap(), 1);
+}
+
+#[test]
+fn merging_twice_does_not_bring_a_dropped_order_back() {
+    let (a, b) = pair_where_a_lost_b1("planned-merge-dropped-twice");
+    a.merge_peer_snapshot(b.file_path()).unwrap();
+    // the next fetch of `a` still does not list it; a second merge changes nothing either
+    reconcile(&a, account_id(&a), &[remote("B2", "", "2999-01-20", 1_000)]);
+    a.merge_peer_snapshot(b.file_path()).unwrap();
+    assert_eq!(a.count_planned_payments().unwrap(), 1);
+    assert_eq!((rows_total(&a), settled_count(&a)), (2, 1));
+}
+
+fn account_id(v: &Vault) -> i64 {
+    v.db()
+        .unwrap()
+        .query_row("SELECT min(id) FROM accounts", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn an_order_only_the_other_vault_has_arrives_with_its_number_and_rights() {
+    let a = vault("planned-merge-new-a");
+    let b = vault("planned-merge-new-b");
+    let (acc_a, acc_b) = (account(&a, "Giro"), account(&b, "Giro"));
+    let mut order = remote("B7", "", "2999-04-01", 12_300);
+    order.can_delete = false;
+    reconcile(&b, acc_b, &[order]);
+    b.checkpoint().unwrap();
+    a.merge_peer_snapshot(b.file_path()).unwrap();
+    // without its number the order could neither be changed nor deleted, nor be settled later
+    assert_eq!(bank_ids(&a, acc_a), ["B7"]);
+    let listed = a.list_scheduled_transfers(vec![]).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (
+            listed[0].order_id.as_str(),
+            listed[0].can_change,
+            listed[0].can_delete
+        ),
+        ("B7", true, false)
+    );
+    // and a later complete fetch without it settles the merged row
+    reconcile(&a, acc_a, &[]);
+    assert_eq!(a.count_planned_payments().unwrap(), 0);
+}
+
+#[test]
+fn an_unnumbered_order_gets_the_number_from_the_other_vault_and_never_loses_it() {
+    // `a` placed E1 and has not fetched yet; `b` fetched and numbered it
+    let (a, b) = merge_pair("planned-merge-number");
+    let (acc_a, acc_b) = (account_id(&a), account_id(&b));
+    reconcile(&b, acc_b, &[remote("B1", "", "2999-01-15", 900)]);
+    b.checkpoint().unwrap();
+    a.checkpoint().unwrap();
+    a.merge_peer_snapshot(b.file_path()).unwrap();
+    assert_eq!(bank_ids(&a, acc_a), ["B1"]);
+    assert_eq!(rows_total(&a), 1);
+    assert!(a.list_scheduled_transfers(vec![]).unwrap()[0].can_delete);
+    // the other direction: the unnumbered side must not blank the number out
+    let (a2, b2) = merge_pair("planned-merge-number-back");
+    let acc_b2 = account_id(&b2);
+    reconcile(&b2, acc_b2, &[remote("B1", "", "2999-01-15", 900)]);
+    a2.checkpoint().unwrap();
+    b2.merge_peer_snapshot(a2.file_path()).unwrap();
+    assert_eq!(bank_ids(&b2, acc_b2), ["B1"]);
+    assert!(b2.list_scheduled_transfers(vec![]).unwrap()[0].can_change);
+}
+
+#[test]
+fn the_same_bank_order_under_two_ids_is_merged_into_one_row() {
+    // `a` placed E1 and the bank numbered it; `b` fetched the same order as "bank-B1"
+    let a = vault("planned-merge-twoids-a");
+    let b = vault("planned-merge-twoids-b");
+    let (acc_a, acc_b) = (account(&a, "Giro"), account(&b, "Giro"));
+    a.record_planned_transfer(acc_a, &job("E1", Some("2999-01-15"), 900))
+        .unwrap();
+    reconcile(&a, acc_a, &[remote("B1", "", "2999-01-15", 900)]);
+    reconcile(&b, acc_b, &[remote("B1", "", "2999-01-15", 900)]);
+    b.checkpoint().unwrap();
+    a.merge_peer_snapshot(b.file_path()).unwrap();
+    assert_eq!(
+        (rows_total(&a), a.count_planned_payments().unwrap()),
+        (1, 1)
+    );
+    // and it stays one order when it is settled on either side
+    reconcile(&a, acc_a, &[]);
+    a.merge_peer_snapshot(b.file_path()).unwrap();
+    assert_eq!(
+        (rows_total(&a), a.count_planned_payments().unwrap()),
+        (1, 0)
+    );
+}
+
+#[test]
+fn merge_from_a_vault_of_schema_71_keeps_numbers_and_leaves_rows_open() {
+    let v = vault("planned-merge-v71");
+    let acc = account(&v, "Giro");
+    reconcile(&v, acc, &[remote("B1", "", "2999-01-15", 900)]);
+    let db = v.db().unwrap();
+    // `other` written before step 74: no bank_order_id, can_change, can_delete
+    db.execute_batch(
+        "ATTACH ':memory:' AS other;
+         CREATE TABLE other.planned_transfers (
+            id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL,
+            end_to_end_id TEXT NOT NULL UNIQUE, execution_date TEXT NOT NULL,
+            recipient_name TEXT NOT NULL DEFAULT '', recipient_iban TEXT NOT NULL DEFAULT '',
+            amount_cents INTEGER NOT NULL, purpose TEXT NOT NULL DEFAULT '',
+            created_ms INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL DEFAULT 'transfer',
+            settled_ms INTEGER);
+         INSERT INTO other.planned_transfers(account_id, end_to_end_id, execution_date, amount_cents)
+            VALUES (1, 'bank-B1', '2999-01-15', 900), (1, 'E9', '2999-03-01', 50);",
+    )
+    .unwrap();
+    let map = std::collections::HashMap::from([(1i64, acc)]);
+    super::merge_attached(&db, &map).unwrap();
+    drop(db);
+    assert_eq!(bank_ids(&v, acc), ["B1", ""]);
+    assert_eq!(settled_count(&v), 0);
+}
+
+// --- orders placed here and not confirmed by the bank yet ---
+
+fn open_unnumbered(v: &Vault, acc: i64) -> i64 {
+    v.db()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM planned_transfers
+             WHERE account_id = ?1 AND end_to_end_id = 'E1' AND bank_order_id = ''
+               AND settled_ms IS NULL",
+            [acc],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_local_order_the_bank_has_not_confirmed_survives_every_fetch() {
+    let v = vault("planned-unconfirmed-fetch");
+    let a = account(&v, "Giro");
+    v.record_planned_transfer(a, &job("E1", Some("2999-01-15"), 85_000))
+        .unwrap();
+    // a complete list with only other orders: different amount, date and payee
+    reconcile(&v, a, &[remote("B9", "", "2999-02-01", 1_000)]);
+    assert_eq!(open_unnumbered(&v, a), 1);
+    assert_eq!(v.count_planned_payments().unwrap(), 2);
+    // an empty one, and the same again
+    reconcile(&v, a, &[]);
+    reconcile(&v, a, &[]);
+    assert_eq!(open_unnumbered(&v, a), 1);
+    // another account's list never touches it
+    let other = account(&v, "Zweit");
+    reconcile(&v, other, &[remote("B1", "", "2999-01-15", 85_000)]);
+    assert_eq!(open_unnumbered(&v, a), 1);
+    // the numbered order that is gone was settled; the unconfirmed one is still listed
+    assert_eq!(
+        v.list_planned_payments(None, Some("2999-01-31".into()), vec![a])
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_local_order_the_bank_has_not_confirmed_survives_a_vault_merge() {
+    let (a, b) = merge_pair("planned-unconfirmed-merge");
+    let acc = account_id(&a);
+    // `b` fetched in the meantime and the bank does not know E1 (yet)
+    reconcile(&b, account_id(&b), &[remote("B9", "", "2999-02-01", 1_000)]);
+    b.checkpoint().unwrap();
+    a.checkpoint().unwrap();
+    a.merge_peer_snapshot(b.file_path()).unwrap();
+    assert_eq!(open_unnumbered(&a, acc), 1);
+    assert_eq!(a.count_planned_payments().unwrap(), 2);
+    b.merge_peer_snapshot(a.file_path()).unwrap();
+    assert_eq!(open_unnumbered(&b, account_id(&b)), 1);
+    assert_eq!(b.count_planned_payments().unwrap(), 2);
+}
+
+#[test]
+fn an_incomplete_list_updates_the_orders_read_and_settles_nothing() {
+    use crate::connectors::{FetchResult, RemoteAccount, store_fetch};
+    use crate::models::{AccountKind, ConnectorKind};
+    // #3660: the bank delivers 4712 again but cannot be read completely; 4711 stays open
+    let v = vault("planned-remote-partial");
+    let kind = ConnectorKind::FinTsGeneric;
+    let conn = v
+        .add_bank_connection(kind, String::new(), "login".into())
+        .unwrap();
+    let giro = || RemoteAccount {
+        external_ref: "x".into(),
+        name: "Giro".into(),
+        kind: AccountKind::Checking,
+        currency: "EUR".into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: String::new(),
+        balance_cents: 0,
+        balance_date: "2026-12-01".into(),
+    };
+    let complete = FetchResult {
+        accounts: vec![giro()],
+        scheduled_transfers: vec![
+            remote("4711", "", "2999-01-15", 50_000),
+            remote("4712", "", "2999-02-15", 60_000),
+        ],
+        scheduled_transfers_fetched: vec!["x".into()],
+        ..Default::default()
+    };
+    store_fetch(&v, kind, conn, complete).unwrap();
+    let partial = FetchResult {
+        accounts: vec![giro()],
+        scheduled_transfers: vec![remote("4712", "", "2999-02-15", 65_000)],
+        ..Default::default()
+    };
+    store_fetch(&v, kind, conn, partial).unwrap();
+    let mut rows: Vec<(String, i64)> = v
+        .list_planned_payments(None, None, vec![])
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.date, p.amount_cents))
+        .collect();
+    rows.sort();
+    assert_eq!(
+        rows,
+        [
+            ("2999-01-15".to_string(), -50_000),
+            ("2999-02-15".to_string(), -65_000)
+        ]
+    );
 }

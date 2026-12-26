@@ -3,6 +3,8 @@
 //! bookings of the selected account and bank sync (FinTS PIN/TAN dialog, PSD2 browser redirect).
 
 mod amount_filter;
+mod analysis_server;
+mod analysis_ui;
 mod analytics;
 mod announcements;
 mod assets_loans;
@@ -899,29 +901,7 @@ fn render_booking_rows(win: &MainWindow) {
         (days, insp, idx)
     });
     win.set_days(ModelRc::new(VecModel::from(days)));
-    // Marks only ever cover bookings in the visible list: an account, filter or search change
-    // drops the rest, so the count, the sums and the batch actions use the same selection.
-    win.set_marked_count(with_state(|st| {
-        let visible: std::collections::HashSet<i64> = st
-            .shown
-            .iter()
-            .filter_map(|&i| st.rows.get(i))
-            .map(|r| r.id)
-            .collect();
-        prune_marked(&mut st.marked, &visible);
-        st.marked.len()
-    }) as i32);
-    // Sums of the ticked bookings from the cached rows (#878): no new `list_transactions`.
-    let summary = with_state(|st| {
-        daily::selection_summary(st.rows.iter().filter(|r| st.marked.contains(&r.id)))
-    });
-    let texts = daily::selection_texts(&summary, privacy, money);
-    win.set_selection_summary_visible(summary.count >= 2);
-    win.set_selection_count_text(texts.count.into());
-    win.set_selection_income(texts.income.into());
-    win.set_selection_expense(texts.expense.into());
-    win.set_selection_balance(texts.balance.into());
-    win.set_selection_extra(texts.extra.into());
+    render_selection_summary(win, privacy);
     match inspector {
         Some((i, row, logo, recurring, parts)) => {
             // The note box keeps unsaved typing while the same booking stays selected.
@@ -963,6 +943,32 @@ fn render_booking_rows(win: &MainWindow) {
         }
         None => clear_inspector(win),
     }
+}
+
+fn render_selection_summary(win: &MainWindow, privacy: bool) {
+    // Marks only ever cover bookings in the visible list: an account, filter or search change
+    // drops the rest, so the count, the sums and the batch actions use the same selection.
+    win.set_marked_count(with_state(|st| {
+        let visible: std::collections::HashSet<i64> = st
+            .shown
+            .iter()
+            .filter_map(|&i| st.rows.get(i))
+            .map(|r| r.id)
+            .collect();
+        prune_marked(&mut st.marked, &visible);
+        st.marked.len()
+    }) as i32);
+    // Sums of the ticked bookings from the cached rows (#878): no new `list_transactions`.
+    let summary = with_state(|st| {
+        daily::selection_summary(st.rows.iter().filter(|r| st.marked.contains(&r.id)))
+    });
+    let texts = daily::selection_texts(&summary, privacy, money);
+    win.set_selection_summary_visible(summary.count >= 2);
+    win.set_selection_count_text(texts.count.into());
+    win.set_selection_income(texts.income.into());
+    win.set_selection_expense(texts.expense.into());
+    win.set_selection_balance(texts.balance.into());
+    win.set_selection_extra(texts.extra.into());
 }
 
 /// Hiding the inspector alone keeps the last booking's amounts and part notes in Slint.
@@ -1520,6 +1526,10 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
         return Ok("Keine Bankverbindung eingerichtet.".into());
     }
     let rt = tokio_runtime()?;
+    // Before bank contact: the current policy (the demo bank contacts nobody).
+    if !demo {
+        policy::refresh(VERSION);
+    }
     let (mut done, mut imported, mut partial, mut problems) = (0u32, 0u32, 0u32, vec![]);
     for c in connections.iter().filter(|c| !c.all_accounts_archived) {
         if policy::apply(VERSION).all {
@@ -1536,7 +1546,6 @@ fn run_sync(vault: Arc<Vault>, demo: bool, ui: &DialogBridge) -> Result<String, 
         }
         if sync_flow::auth_for(c.connector) == sync_flow::Auth::FileImport {
             let result = import_export_file(&vault, c.id, &c.display_name);
-            log_file_import(&vault, c.id, &result);
             match result {
                 Ok(Some(s)) => {
                     done += 1;
@@ -2322,8 +2331,22 @@ fn pick_import_file() -> Option<PathBuf> {
     std::env::var_os("GIROCRAB_IMPORT_FILE").map(PathBuf::from)
 }
 
+/// Reads the picked export. The core logs only what it is handed, so a file that cannot be
+/// read is noted in the Abrufprotokoll here.
+fn read_export_logged(vault: &Vault, id: i64, path: &std::path::Path) -> Result<Vec<u8>, String> {
+    sync_flow::read_export(path).inspect_err(|e| {
+        let _ = vault.log_sync(
+            Some(id),
+            SyncLogSource::Manual,
+            SyncLogOutcome::Error,
+            e.clone(),
+            0,
+        );
+    })
+}
+
 /// File-import connection (Finpension, #975), called from the sync worker: the user picks the
-/// export, the core imports it into connection `id`. `Ok(None)` = dialog cancelled (skipped).
+/// export, the core imports it into connection `id` and logs it. `Ok(None)` = dialog cancelled (skipped).
 fn import_export_file(
     vault: &Arc<Vault>,
     id: i64,
@@ -2332,26 +2355,12 @@ fn import_export_file(
     let Some(path) = pick_export_file(bank) else {
         return Ok(None);
     };
-    let bytes = sync_flow::read_export(&path)?;
+    let bytes = read_export_logged(vault, id, &path)?;
     vault
         .clone()
         .import_finpension_export(id, bytes)
         .map(Some)
         .map_err(|e| sync_flow::import_error_text(&e.to_string()))
-}
-
-/// Sync-history entry of a file import; a cancelled pick (`Ok(None)`) leaves none.
-fn log_file_import(
-    vault: &Vault,
-    id: i64,
-    result: &Result<Option<girocrab_core::connectors::SyncSummary>, String>,
-) {
-    let (outcome, message, imported) = match result {
-        Ok(Some(s)) => (SyncLogOutcome::Ok, String::new(), s.transactions_imported),
-        Ok(None) => return,
-        Err(e) => (SyncLogOutcome::Error, e.clone(), 0),
-    };
-    let _ = vault.log_sync(Some(id), SyncLogSource::Manual, outcome, message, imported);
 }
 
 /// Native file dialog for a bank export (Windows). Elsewhere (development builds) there is none.
@@ -2488,7 +2497,12 @@ fn run_transfer(
     bank: &str,
     ui: &DialogBridge,
 ) -> Result<String, String> {
-    if policy::apply(VERSION).all {
+    let block = if demo {
+        policy::apply(VERSION)
+    } else {
+        policy::refresh(VERSION)
+    };
+    if block.all {
         return Err(
             "Überweisung gesperrt: Diese Version ist durch die Sicherheitssperre gesperrt.".into(),
         );
@@ -2694,6 +2708,14 @@ fn main() -> Result<(), slint::PlatformError> {
         &format!("start v{VERSION} tresor={}", vault_path_for_log()),
     );
     views_ui::purge_stale_documents();
+    // Banking policy: kept next to the vault, checked in the background at start (the
+    // demo vault contacts no bank and no server).
+    policy::init(&vault_path());
+    if !vault_key::bypassed() {
+        std::thread::spawn(|| {
+            policy::refresh(VERSION);
+        });
+    }
     let screenshot = screenshot_path_from_args(std::env::args().skip(1));
     if screenshot.is_some() && std::env::var_os("SLINT_BACKEND").is_none() {
         // Software rendering: the isolated window texture is capturable (Metal is not).
@@ -2769,6 +2791,10 @@ fn main() -> Result<(), slint::PlatformError> {
         let pending_transfer = pending_transfer.clone();
         move |demo: bool| {
             let Some(win) = weak.upgrade() else { return };
+            // End access before opening (and possibly seeding) a different vault.
+            analysis_server::stop();
+            analysis_ui::clear_clipboard();
+            analysis_ui::clear(&win);
             policy::apply(VERSION);
             match open_vault(demo) {
                 Ok(v) => {
@@ -2804,7 +2830,19 @@ fn main() -> Result<(), slint::PlatformError> {
                         apply_transfer_prefill(&win, &p);
                     }
                 }
-                Err(e) => win.set_message(e.into()),
+                Err(e) => {
+                    // The next unlock must still target the vault we kept.
+                    vault_key::set_demo(*demo_active.lock().unwrap());
+                    win.set_message(e.into());
+                }
+            }
+            // A failed switch leaves the old session active. Recheck its grants
+            // just as on a successful unlock, never those of the attempted target.
+            if win.get_unlocked()
+                && !win.get_demo_active()
+                && let Some(v) = vault.lock().unwrap().clone().filter(is_current)
+            {
+                analysis_server::resume(&win, v);
             }
         }
     };
@@ -3095,7 +3133,13 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             if privacy_on(&win) {
                 category_edit::cancel(&win);
+                analysis_ui::clear_clipboard();
+                analysis_ui::clear(&win);
                 settings_import_ui::clear_import_names(&win);
+            } else if win.global::<SettingsImportState>().get_open()
+                && win.global::<SettingsImportState>().get_tab() == 6
+            {
+                analysis_ui::load(&win);
             }
             let Some(v) = vault.lock().unwrap().clone() else {
                 return;
@@ -3238,6 +3282,9 @@ fn main() -> Result<(), slint::PlatformError> {
             category_edit::cancel(&win);
             win.set_category_busy(false);
             SESSION.store(0, Ordering::SeqCst);
+            analysis_server::stop();
+            analysis_ui::clear_clipboard();
+            analysis_ui::clear(&win);
             win.set_busy(false);
             refunds_ui::reset(&win);
             ADD_GENERATION.fetch_add(1, Ordering::SeqCst);
@@ -3566,7 +3613,11 @@ fn main() -> Result<(), slint::PlatformError> {
     if demo_mode {
         open(true);
     }
-    win.run()
+    let result = win.run();
+    analysis_server::stop();
+    analysis_ui::clear_clipboard();
+    analysis_ui::clear(&win);
+    result
 }
 
 /// Drops marks of bookings that are no longer visible (account, filter or search changed).
@@ -3608,7 +3659,8 @@ fn wire_batch_actions(win: &MainWindow, vault: Arc<Mutex<Option<Arc<Vault>>>>) {
                     st.marked.insert(id as i64);
                 }
             });
-            render_booking_rows(&win);
+            // Slint updates the row in place. Replacing the list would drop keyboard focus.
+            render_selection_summary(&win, privacy_on(&win));
         });
     }
     {
@@ -4103,45 +4155,15 @@ mod tests {
     }
 
     #[test]
-    fn file_import_is_logged_except_cancelled() {
-        use girocrab_core::connectors::SyncSummary;
-        use girocrab_core::sync_log::SyncLogFilter;
-        let db = TempDb::new("fileimp");
+    fn an_unreadable_export_is_logged() {
+        let db = TempDb::new("unreadable-export");
         let vault = Vault::open(db.path_string(), vec![5; 32]).unwrap();
-        let summary = SyncSummary {
-            accounts_updated: 1,
-            transactions_imported: 3,
-            transactions_categorized: 0,
-            transactions_skipped_archived: 0,
-            new_accounts: vec![],
-            revoked_accounts: vec![],
-            postbox_documents: None,
-            warnings: vec![],
-            hints: vec![],
-            documents_imported: 0,
-            security_transactions: 0,
-            holdings: 0,
-            history_incomplete: false,
-            history_remaining: 0,
-            history_total: 0,
-            documents_off: false,
-            approval_skipped: false,
-        };
-        log_file_import(&vault, 1, &Ok(None));
-        let none = SyncLogFilter::default();
-        assert!(vault.list_sync_log(none.clone()).unwrap().is_empty());
-        log_file_import(&vault, 1, &Ok(Some(summary)));
-        log_file_import(&vault, 1, &Err("kaputt".into()));
-        let log = vault.list_sync_log(none).unwrap();
-        assert_eq!(log.len(), 2);
-        assert!(
-            log.iter()
-                .any(|e| e.outcome == SyncLogOutcome::Ok && e.imported == 3)
-        );
-        assert!(
-            log.iter()
-                .any(|e| e.outcome == SyncLogOutcome::Error && e.message == "kaputt")
-        );
+        let missing = db.0.with_extension("missing");
+        let error = read_export_logged(&vault, 1, &missing).unwrap_err();
+        let log = vault.list_sync_log(Default::default()).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].outcome, SyncLogOutcome::Error);
+        assert_eq!(log[0].message, error);
     }
 
     #[test]

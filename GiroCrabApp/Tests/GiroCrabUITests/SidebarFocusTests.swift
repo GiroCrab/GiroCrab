@@ -1,5 +1,4 @@
-// test: serial-defaults
-// (the main window's `@AppStorage` values; and waiting for the focus needs a machine that is not busy)
+// test: serial-defaults (timing: waiting for the focus needs a machine that is not busy)
 #if os(macOS)
 import AppKit
 import SwiftUI
@@ -120,6 +119,28 @@ final class SidebarFocusTests: XCTestCase {
 
     func test_all_accounts_after_wealth_leave_focus_in_sidebar() async throws {
         try await assertSidebarKeepsFocus(from: .wealth, to: .allAccounts)
+    }
+
+    /// Switching the visual highlight must leave the native List selection in sync.
+    func test_sidebar_highlight_follows_native_selection_across_focus_changes() async throws {
+        let wealth = model.sidebarRowSelection(for: .wealth)
+        let news = model.sidebarRowSelection(for: .newBookings)
+        try await show(.wealth)
+        try await focusSidebar()
+        try await wait(for: "selected wealth row") { self.sidebar.selectedRow >= 0 && wealth.isSelected }
+        let previous = sidebar.selectedRow
+        try await show(.newBookings)
+        try await wait(for: "selected new bookings row") {
+            self.sidebar.selectedRow >= 0 && self.sidebar.selectedRow != previous && news.isSelected
+        }
+        let current = sidebar.selectedRow
+        XCTAssertFalse(wealth.isSelected)
+        XCTAssertTrue(sidebarHasFocus)
+        XCTAssertEqual(sidebar.selectionHighlightStyle, .none, "The native accent would cover the custom fill")
+        window.makeFirstResponder(nil)
+        try await wait(for: "no sidebar focus") { !self.model.sidebarHasKeyboardFocus }
+        XCTAssertEqual(sidebar.selectedRow, current)
+        XCTAssertTrue(news.isSelected)
     }
 
     /// A list opened from elsewhere (a tile in „Vermögen“, the palette) still takes the focus.

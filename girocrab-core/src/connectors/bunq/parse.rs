@@ -340,6 +340,7 @@ pub(super) fn receipt_document(
         bytes,
         source_url,
         date: date.to_string(),
+        delivered: String::new(),
     }
 }
 
@@ -361,6 +362,7 @@ pub(super) fn statement_document(
         bytes,
         source_url: format!("bunq:statement:{account_id}:{month}"),
         date: crate::dates::iso(last),
+        delivered: String::new(),
     }
 }
 

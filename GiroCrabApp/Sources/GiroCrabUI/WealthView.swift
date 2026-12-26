@@ -1860,7 +1860,7 @@ struct WealthView: View {
                         }
                         Divider()
                         // every open position in one pass: the sheet steps through them
-                        let open = ClassificationEditRequest(entries: group.unclassified ? rows.map { .init(name: $0.name, classification: $0.classification) } : [])
+                        let open = ClassificationEditRequest(entries: group.unclassified ? rows.map { .init(name: $0.name, classification: $0.classification, currency: $0.currency) } : [])
                         if !open.entries.isEmpty {
                             HStack {
                                 Text(open.entries.count == 1
@@ -1885,10 +1885,10 @@ struct WealthView: View {
                                 Text(row.valueKnown ? Money.format(row.cents) : "–").sensitive(.amounts).monospacedDigit()
                                     .help(row.valueKnown ? "" : String(localized: "Keine historischen Daten"))
                                 if row.classification.securityKey != nil {
-                                    Button { editingClassification = ClassificationEditRequest(name: row.name, classification: row.classification) } label: {
+                                    Button { editingClassification = ClassificationEditRequest(name: row.name, classification: row.classification, currency: row.currency) } label: {
                                         Image(systemName: "pencil")
-                                    }.buttonStyle(.borderless).help("Klassifizierung bearbeiten")
-                                        .accessibilityLabel("Klassifizierung bearbeiten")
+                                    }.buttonStyle(.borderless).help("Stammdaten bearbeiten")
+                                        .accessibilityLabel("Stammdaten bearbeiten")
                                 }
                             }
                         }
@@ -2051,9 +2051,13 @@ struct WealthView: View {
             securityTransactions = transactions
             // (developer) `--demo-sheet classification`: the assign queue of the open positions
             if model.options.demoSheetName == "classification", editingClassification == nil {
-                let open = ClassificationEditRequest(entries: assets.values.flatMap { $0 }
-                    .filter { $0.classification.assetClass == .unclassified }
-                    .map { .init(name: $0.holding.name, classification: $0.classification) })
+                let open = ClassificationEditRequest(entries: assets.flatMap { id, items in
+                    items.filter { $0.classification.assetClass == .unclassified }.map { item in
+                        let account = model.accountsByID[id]?.currency
+                        return .init(name: item.holding.name, classification: item.classification,
+                                     currency: account.map { item.holding.nativeCurrency(accountCurrency: $0) ?? $0 })
+                    }
+                })
                 if !open.entries.isEmpty { editingClassification = open }
             }
         }

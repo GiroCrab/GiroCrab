@@ -131,6 +131,12 @@ pub struct ApiAccount {
     pub currency: String,
     pub balance_cents: i64,
     pub balance_date: String,
+    /// Card limit from the provider, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credit_limit_cents: Option<i64>,
+    /// Remaining credit reported by the provider. No derived fallback.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_credit_cents: Option<i64>,
     pub archived: bool,
     /// Last successful sync of the account (Unix seconds): the later of its bank
     /// connection's sync and its own single-account fetch (#1716).
@@ -177,7 +183,7 @@ pub struct ApiTransaction {
     pub tags: Vec<String>,
     /// Recognised merchant ("" = none).
     pub merchant: String,
-    /// `consumption`, `income`, `investment`, `perk`, `transfer`, `loan`; `split` for a
+    /// `consumption`, `income`, `investment`, `transfer`, `loan`; `split` for a
     /// split booking, whose parts each carry their own (#1662).
     pub flow: String,
     pub payment_method: String,
@@ -679,6 +685,8 @@ impl Vault {
                 currency: a.currency,
                 balance_cents: a.balance_cents,
                 balance_date: a.balance_date,
+                credit_limit_cents: a.credit_limit_cents,
+                available_credit_cents: a.available_credit_cents,
                 archived: a.archived_unix.is_some(),
                 last_sync_unix: a
                     .connection_id
@@ -1016,7 +1024,6 @@ fn flow_str(flow: FlowKind) -> &'static str {
         FlowKind::Consumption => "consumption",
         FlowKind::Income => "income",
         FlowKind::Investment => "investment",
-        FlowKind::Perk => "perk",
         FlowKind::Transfer => "transfer",
         FlowKind::Loan => "loan",
     }

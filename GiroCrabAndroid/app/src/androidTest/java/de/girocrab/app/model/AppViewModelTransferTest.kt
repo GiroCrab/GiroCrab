@@ -6,13 +6,17 @@ import de.girocrab.app.security.OwnVault
 import de.girocrab.app.security.SyncRun
 import de.girocrab.app.security.PayeeCheck
 import de.girocrab.app.security.PayeeMatch
+import de.girocrab.app.security.StandingOrderAction
+import de.girocrab.app.security.StandingOrderRequest
 import de.girocrab.app.security.TransferCancel
 import de.girocrab.app.security.TransferChallenge
 import de.girocrab.app.security.TransferOutcome
 import de.girocrab.app.security.TransferRequest
 import de.girocrab.app.security.TransferRun
 import de.girocrab.app.security.TransferStep
+import de.girocrab.app.security.TransferTemplate
 import de.girocrab.app.ui.screens.SepaTransferDraft
+import de.girocrab.app.ui.screens.StandingOrderDraft
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -21,6 +25,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.time.LocalDate
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -388,6 +393,148 @@ class AppViewModelTransferTest {
         assertEquals("no code reached the core", emptyList<String>(), vault.codes)
     }
 
+    @Test
+    fun transferTemplatesSaveListAndDeleteThroughTheCore() {
+        val vm = AppViewModel()
+        val vault = TransferVault(steps = emptyList())
+        vm.adoptOwnVault(snapshotWithAccount(), vault)
+
+        vm.saveTransferTemplate(
+            TransferTemplate(
+                id = 0,
+                name = "Miete",
+                recipientName = "Vermieter GmbH",
+                recipientIban = "DE89370400440532013000",
+                recipientBic = "",
+                defaultAmountCents = 85000,
+                defaultPurpose = "Miete",
+            ),
+        )
+        awaitWrite(vm)
+
+        assertEquals("die Vorlage ging an den Kern", 1, vault.templateSaves.size)
+        val saved = vm.state.value.transferTemplates.single()
+        assertEquals("Miete", saved.name)
+        assertEquals(1L, saved.id)
+
+        vm.loadTransferTemplates()
+        awaitTemplates(vm)
+        assertEquals(listOf("Miete"), vm.state.value.transferTemplates.map { it.name })
+
+        vm.deleteTransferTemplate(saved.id)
+        awaitWrite(vm)
+        assertEquals(listOf(1L), vault.templateDeletes)
+        assertTrue("die Liste ist nach dem Löschen leer", vm.state.value.transferTemplates.isEmpty())
+    }
+
+    @Test
+    fun aTemplateWriteErrorIsVisibleAndLeavesTheListUntouched() {
+        val vm = AppViewModel()
+        val vault = TransferVault(
+            steps = emptyList(),
+            templateError = IllegalStateException("Die Empfänger-IBAN ist ungültig."),
+        )
+        vm.adoptOwnVault(snapshotWithAccount(), vault)
+
+        vm.saveTransferTemplate(
+            TransferTemplate(0, "Kaputt", "Niemand", "DE00370400440532013000", "", null, ""),
+        )
+        awaitWrite(vm)
+
+        val error = vm.state.value.error
+        assertNotNull("der Kernfehler muss sichtbar sein", error)
+        assertTrue("unerwartet: $error", error!!.contains("Die Empfänger-IBAN ist ungültig."))
+        assertTrue("nichts wurde in die Liste übernommen", vm.state.value.transferTemplates.isEmpty())
+    }
+
+    @Test
+    fun privacyModeKeepsTemplatesAndStandingOrdersReadOnly() {
+        val vm = AppViewModel()
+        val vault = TransferVault(steps = emptyList())
+        vm.adoptOwnVault(snapshotWithAccount(), vault)
+        vm.togglePrivacy()
+
+        vm.saveTransferTemplate(TransferTemplate(0, "Miete", "Vermieter", "DE89370400440532013000", "", null, ""))
+        vm.deleteTransferTemplate(1)
+        vm.startStandingOrder(standingDraft(), "1234")
+
+        assertTrue("keine Vorlage geschrieben", vault.templateSaves.isEmpty())
+        assertTrue("keine Vorlage gelöscht", vault.templateDeletes.isEmpty())
+        assertTrue("kein Dauerauftrag gestartet", vault.standingBegins.isEmpty())
+        val error = vm.state.value.error
+        assertNotNull("der Datenschutzmodus muss sich erklären", error)
+        assertTrue("unerwartet: $error", error!!.contains("Datenschutzmodus"))
+    }
+
+    @Test
+    fun aStandingOrderRunsThroughTheSameTanRail() {
+        val vm = AppViewModel()
+        val vault = TransferVault(
+            steps = listOf(
+                TransferStep.NeedsChallenge(challenge(ChallengeKind.CODE)),
+                TransferStep.Finished(TransferOutcome(instant = false, endToEndId = "GC-SO", recordError = null)),
+            ),
+        )
+        vm.adoptOwnVault(snapshotWithAccount(), vault)
+
+        vm.startStandingOrder(standingDraft(), "1234")
+        await(vm)
+
+        val request = vault.standingBegins.single()
+        assertEquals(1L, request.accountId)
+        assertEquals(StandingOrderAction.CREATE, request.action)
+        assertNull(request.orderRowId)
+        assertEquals("Vermieter GmbH", request.recipientName)
+        assertEquals("DE89370400440532013000", request.recipientIban)
+        assertEquals("COBADEFFXXX", request.recipientBic)
+        assertEquals(85000L, request.amountCents)
+        assertEquals("Miete", request.purpose)
+        assertEquals("2026-12-15", request.firstDate)
+        assertNull(request.lastDate)
+        assertEquals("M", request.timeUnit)
+        assertEquals(1, request.interval)
+        assertEquals(15, request.execDay)
+        assertEquals("1234", vault.standingSecrets.single())
+        assertTrue("der Lauf ist als Dauerauftrag markiert", vm.state.value.transferIsStanding)
+        assertNotNull("die Bank fragt nach dem Code", vm.state.value.transferChallenge)
+
+        vm.submitTransferCode("654321")
+        await(vm)
+        assertEquals(listOf("654321"), vault.codes)
+        assertEquals("Dauerauftrag angelegt", vm.state.value.transferDone)
+        assertFalse("die Kennzeichnung endet mit dem Lauf", vm.state.value.transferIsStanding)
+    }
+
+    @Test
+    fun aRefusedStandingOrderKeepsTheCoreMessage() {
+        val vm = AppViewModel()
+        val vault = TransferVault(
+            steps = emptyList(),
+            standingError = IllegalStateException("Die Empfänger-IBAN ist ungültig."),
+        )
+        vm.adoptOwnVault(snapshotWithAccount(), vault)
+
+        vm.startStandingOrder(standingDraft(), "1234")
+        await(vm)
+
+        assertFalse(vm.state.value.transferIsStanding)
+        assertEquals(
+            "Dauerauftrag fehlgeschlagen: Die Empfänger-IBAN ist ungültig.",
+            vm.state.value.error,
+        )
+    }
+
+    @Test
+    fun aStandingOrderIsRefusedWithoutTheOwnVault() {
+        val vm = AppViewModel()
+        vm.startStandingOrder(standingDraft(), "1234")
+
+        assertEquals(
+            "Daueraufträge lassen sich nur im eigenen Tresor anlegen.",
+            vm.state.value.error,
+        )
+    }
+
     // ---- fixtures --------------------------------------------------------------------------
 
     private fun snapshotWithAccount() = VaultSnapshot(
@@ -417,6 +564,20 @@ class AppViewModelTransferTest {
         executionDate = null,
     )
 
+    private fun standingDraft() = StandingOrderDraft(
+        accountId = "1",
+        recipient = "Vermieter GmbH",
+        iban = "DE89370400440532013000",
+        bic = "COBADEFFXXX",
+        amountCents = 85000,
+        purpose = "Miete",
+        firstDate = LocalDate.of(2026, 12, 15),
+        lastDate = null,
+        unit = "M",
+        interval = 1,
+        execDay = 15,
+    )
+
     private fun challenge(
         kind: ChallengeKind,
         pollSeconds: UInt = 1u,
@@ -443,10 +604,18 @@ class AppViewModelTransferTest {
         private val recipients: List<CoreKnownRecipient> = emptyList(),
         private val recipientGate: CountDownLatch? = null,
         private val recipientError: Exception? = null,
+        private val templateError: Exception? = null,
+        private val standingError: Exception? = null,
     ) : OwnVault {
 
         val begins = mutableListOf<TransferRequest>()
         val secrets = mutableListOf<String>()
+        val standingBegins = mutableListOf<StandingOrderRequest>()
+        val standingSecrets = mutableListOf<String>()
+        val templates = mutableListOf<TransferTemplate>()
+        val templateSaves = mutableListOf<TransferTemplate>()
+        val templateDeletes = mutableListOf<Long>()
+        private var nextTemplateId = 1L
         val codes = mutableListOf<String>()
         var reloads = 0
         /** #2536 review: der Test hält den Lesevorgang an, um Modiwechsel und Lock dazwischen zu legen. */
@@ -463,11 +632,45 @@ class AppViewModelTransferTest {
         var closes = 0
         private var index = 0
 
+        override fun listVaults(): List<de.girocrab.app.security.ManagedVault> = emptyList()
+        override fun createVault(name: String): de.girocrab.app.security.ManagedVault =
+            throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
+        override fun deleteVault(id: String): Unit =
+            throw UnsupportedOperationException("Tresorverwaltung läuft hier nicht über den Kern")
+
         override fun beginTransfer(request: TransferRequest, secret: String, demo: Boolean): TransferRun {
             begins += request
             secrets += secret
             beginError?.let { throw it }
             return Run()
+        }
+
+        override fun beginStandingOrder(
+            request: StandingOrderRequest,
+            secret: String,
+            demo: Boolean,
+        ): TransferRun {
+            standingBegins += request
+            standingSecrets += secret
+            standingError?.let { throw it }
+            return Run()
+        }
+
+        override fun listTransferTemplates(): List<TransferTemplate> = templates.toList()
+
+        override fun saveTransferTemplate(template: TransferTemplate): Long {
+            templateSaves += template
+            templateError?.let { throw it }
+            val id = if (template.id == 0L) nextTemplateId++ else template.id
+            val saved = template.copy(id = id)
+            templates.removeAll { it.id == id }
+            templates += saved
+            return id
+        }
+
+        override fun deleteTransferTemplate(id: Long) {
+            templateDeletes += id
+            templates.removeAll { it.id == id }
         }
 
         override fun beginSync(connectionId: Long, secret: String, demo: Boolean): SyncRun =
@@ -482,6 +685,10 @@ class AppViewModelTransferTest {
             reloads++
             return VaultSnapshot()
         }
+
+        // 4.8b: Händler-Domain und Logo sind nicht Teil der Transfertests.
+        override fun setMerchantDomain(merchantKey: String, domain: String?): String? = null
+        override suspend fun fetchLogo(domain: String): ByteArray? = null
 
         // Splits haben ihren eigenen Test (`AppViewModelWriteTest`).
         override fun setTransactionSplits(
@@ -557,9 +764,21 @@ class AppViewModelTransferTest {
             return recipients
         }
         override fun seedDemoData(): Int = unused("seedDemoData")
+        override fun markBookingRecurring(
+            bookingId: Long,
+            interval: RecurrenceInterval,
+            customDates: List<String>,
+        ) = unused("markBookingRecurring")
         override fun setTransactionCategory(bookingId: Long, categoryId: Long?) = unused("setTransactionCategory")
         override fun updateTransactionNote(bookingId: Long, note: String) = unused("updateTransactionNote")
         override fun setTransactionChecked(bookingId: Long, checked: Boolean) = unused("setTransactionChecked")
+        override fun updateTransactionText(bookingId: Long, counterparty: String, purpose: String) =
+            unused("updateTransactionText")
+        override fun setCheckedForIds(ids: List<Long>, checked: Boolean) = unused("setCheckedForIds")
+        override fun setCheckedForFilter(
+            filter: uniffi.girocrab_core.BookingFilter,
+            checked: Boolean,
+        ): List<Long> = unused("setCheckedForFilter")
         override fun setBookingTags(bookingId: Long, tagIds: List<Long>) = unused("setBookingTags")
         override fun createTag(name: String, colorHex: String) = unused("createTag")
         override fun deleteTag(tagId: Long) = unused("deleteTag")
@@ -589,6 +808,15 @@ class AppViewModelTransferTest {
 
         override fun setCategoryBudget(categoryId: Long, budgetCents: Long?) = unused("setCategoryBudget")
 
+        // 3.4 (#3148): Budgetfortschritt und KPI-Shares haben ihren Test in AppViewModelWriteTest;
+        // der Screen-Effekt liest den Fortschritt beim Öffnen, deshalb hier harmlos leer.
+        override fun listCategoryBudgetProgress(
+            year: Int,
+            month: Int,
+        ): List<de.girocrab.app.model.CoreCategoryBudgetProgress> = emptyList()
+
+        override fun bookingKpiShares(ids: List<Long>): List<de.girocrab.app.model.CoreKpiShare> = emptyList()
+
         override fun close() = Unit
     }
 
@@ -608,6 +836,15 @@ class AppViewModelTransferTest {
             Thread.sleep(10)
         }
         throw AssertionError("the write did not finish within $timeoutMs ms")
+    }
+
+    private fun awaitTemplates(vm: AppViewModel, timeoutMs: Long = 5_000) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (vm.lastTemplates?.isCompleted == true) return
+            Thread.sleep(10)
+        }
+        throw AssertionError("the template read did not finish within $timeoutMs ms")
     }
     /**
      * #2401: die Empfängerliste kommt aus dem Kern (Buchungen **und** Daueraufträge), nicht mehr aus

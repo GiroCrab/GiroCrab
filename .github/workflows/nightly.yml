@@ -72,6 +72,9 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install  # version: rust-toolchain.toml
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # read-only: keeps the 10 GB quota for the caches PRs use
+          save-if: false
       - name: Build app bundle (ad-hoc signed)
         run: ./package-macos-app.sh
       - name: Launch smoke test
@@ -102,7 +105,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: GiroCrabWindows
-      - run: cargo build --release --locked --manifest-path GiroCrabWindows/Cargo.toml
+          # read-only: keeps the 10 GB quota for the caches PRs use
+          save-if: false
+      - name: Build
+        env:
+          GIROCRAB_FINTS_PRODUCT_ID: ${{ github.repository == 'GiroCrab/GiroCrab' && secrets.FINTS_PRODUCT_ID || '' }}
+        run: cargo build --release --locked --manifest-path GiroCrabWindows/Cargo.toml
       - name: Package installer
         shell: pwsh
         env:

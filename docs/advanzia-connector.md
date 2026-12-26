@@ -40,6 +40,21 @@ derzeit in der macOS-/iOS-App verfügbar, die Linux-Oberfläche führt weiterhin
 nur das Kreditkartenportal. Der Konnektor bleibt in der Bankmatrix als
 `TestingWanted` gekennzeichnet.
 
+## Einstellungen und Kreditrahmen
+
+Benutzername, Passwortspeicherung, Portal und Freigabeverfahren werden unter
+**Einstellungen › Banken** am Advanzia-Zugang gepflegt. Dort lässt sich auch die
+gespeicherte Web-Sitzung löschen. Das gilt für Kreditkarte und Tagesgeld.
+
+In den Kontoeinstellungen einer einzelnen Advanzia-Kreditkarte lässt sich
+**Beanspruchten Kreditrahmen anzeigen** aktivieren. Der Betrag kann offene
+Autorisierungen enthalten. Fehlende oder ältere Bankwerte lassen den offiziellen
+Saldo in der Anzeige stehen. Limit und Verfügbarkeit müssen aus demselben
+vollständigen Abruf stammen. Fehlt das Limit im Abruf, kann das zuletzt bekannte
+Limit gespeichert bleiben. Die Verfügbarkeit für den Abgleich fehlt bis zum
+nächsten vollständigen Abruf. Die lokale API liefert die zugrunde liegenden
+Bankwerte unabhängig von der Anzeigeoption (siehe [lokale API](local-api.md)).
+
 ## Architektur und Sicherheitsgrenzen
 
 `connectors/advanzia.rs` stellt einen Browseradapter für `BankConnector` bereit.
@@ -104,10 +119,52 @@ gelöschte Vormerkung bleibt gelöscht. Bereits vorhandene Löschmarkierungen oh
 Herkunftsangabe bleiben ebenfalls erhalten. Der gemeldete Kartensaldo bleibt in
 allen diesen Fällen maßgeblich.
 
-Endgültige Buchungen werden unabhängig davon anhand ihrer Bankreferenz
-importiert. Kategorie, Notiz, Prüfmarkierung und Tags einer Vormerkung werden
-dabei nicht auf eine Buchung übertragen. Die normalen Regeln gelten für neu
-gebuchte Umsätze.
+GiroCrab importiert endgültige Buchungen anhand ihrer Bankreferenz. Nur beim
+ersten Import einer Buchung ordnet GiroCrab ihr automatisch eine passende
+Vormerkung zu und übernimmt deren manuell gesetzte Kategorie und Notiz.
+Trifft die Vormerkung erst danach ein, holt GiroCrab diese Zuordnung bei
+späteren Abrufen nicht automatisch nach.
+
+Auf derselben Karte müssen Verwendungszweck, Betrag, Währung und
+Transaktionsdatum übereinstimmen. Ist der Verwendungszweck leer oder besteht
+er nur aus Leerzeichen, gibt es weder eine automatische Zuordnung noch einen
+Vorschlag zur manuellen Bestätigung. Beim Vergleich ignoriert GiroCrab die
+Groß- und Kleinschreibung für A bis Z. Das Paar muss unter den bereits
+gespeicherten Umsätzen eindeutig sein. Advanzia bestätigt die Zuordnung
+nicht durch eine gemeinsame Referenz. Trifft später eine weitere identische
+Zahlung ein, kann sich die ursprüngliche Zuordnung als falsch erweisen.
+
+Die Übernahme kann stattfinden, während die Vormerkung noch als offen gemeldet
+wird. Sobald die Kategorie tatsächlich übernommen wurde, wird sie an der
+Vormerkung entfernt. Ihre Notiz bleibt. Bereits auf der Buchung gesetzte
+manuelle Angaben haben Vorrang. Weitere Buchungen mit denselben Merkmalen
+werden regulär importiert und erhalten keine Angaben aus der Vormerkung.
+Prüfmarkierungen und Tags bleiben am jeweiligen Eintrag.
+
+Der Tresor speichert die Zuordnung unabhängig von späteren Textkorrekturen.
+Bei der Tresorsynchronisierung hat eine direkte Änderung oder Löschung von
+Kategorie oder Notiz auf der Buchung Vorrang. Eine auf einem zweiten Gerät
+geänderte Kategorie der Vormerkung wird nur übernommen, solange die Kategorie
+der Buchung noch vom Abgleich verwaltet wird. Andernfalls bleibt die Änderung
+an der Vormerkung erhalten. Spätere Änderungen der Notiz an der Vormerkung
+werden bei einer bestehenden Zuordnung nicht auf die Buchung übertragen.
+
+Haben zwei Tresorkopien widersprüchliche Paare
+zugeordnet, nimmt der Abgleich nur seine eigenen, unbearbeiteten Änderungen
+zurück. Unterschiedliche Advanzia-Bankkennungen bleiben auch beim
+Tresor-Merge getrennte Umsätze.
+
+Beim Synchronisieren zählt die neueste manuelle Änderung der Kategorie an der
+Vormerkung. Wurde sie ausdrücklich gelöscht, entfernt GiroCrab die unveränderte
+automatische Kopie auf der Buchung, auch wenn eine Regel die Vormerkung inzwischen
+wieder kategorisiert hat. Eine direkt an der Buchung gesetzte Kategorie bleibt erhalten.
+
+Ist die Vormerkung bereits bei einem früheren Abruf verschwunden, findet keine
+automatische Übernahme statt. Im Buchungsinspektor kannst du die Zuordnung
+auch nach dem Import der Buchung bestätigen, wenn GiroCrab eine eindeutig
+passende, ausgeblendete Vormerkung vorschlägt. Bei der Bestätigung übernimmt
+GiroCrab Kategorie und Notiz, soweit die Angaben auf der Buchung noch
+unbearbeitet sind. Manuell verworfene Vormerkungen sind davon ausgeschlossen.
 
 ## PDF-Monatsabrechnungen (#1975)
 

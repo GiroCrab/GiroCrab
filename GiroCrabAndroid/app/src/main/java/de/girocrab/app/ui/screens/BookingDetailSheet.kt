@@ -3,12 +3,16 @@ package de.girocrab.app.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,11 +32,13 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -54,11 +60,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -67,10 +77,18 @@ import androidx.compose.ui.unit.dp
 import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.AppViewModel
 import de.girocrab.app.model.Booking
+import de.girocrab.app.model.MerchantHistory
+import de.girocrab.app.model.MerchantHistoryState
+import de.girocrab.app.model.MerchantLogoState
+import de.girocrab.app.model.MerchantTally
+import de.girocrab.app.model.RecurrenceInterval
 import de.girocrab.app.model.TransferCause
+import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.Category
 import de.girocrab.app.model.SplitPart
 import de.girocrab.app.model.ownAccountFor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
@@ -129,14 +147,33 @@ fun BookingDetailSheet(
     state: AppUiState,
     vm: AppViewModel,
     onDismiss: () -> Unit,
+    onEditManualBooking: ((Booking) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val ctx = LocalContext.current
     val masked = state.privacyMode
     val account = state.data.accounts.firstOrNull { it.id == booking.accountId }
+    // 4.8b: nur ein Logo zeigen, das zur aktuellen Domain dieser Buchung gehört.
+    val bookingLogo = state.merchantLogo?.takeIf { it.domain == booking.merchantDomain.trim() }
     val sepa = remember(booking.purpose) { parseSepaFields(booking.purpose) }
+    // Der Sheet-Aufrufer kann den ursprünglich geöffneten Stand halten; nach einer
+    // Textkorrektur zählt der aktuelle Snapshot (CodeRabbit #3738).
+    val currentBooking = state.data.bookings.firstOrNull { it.id == booking.id } ?: booking
+    val recurringSeries = remember(
+        currentBooking.id,
+        currentBooking.recurrenceKey,
+        currentBooking.amountCents,
+        state.recurring,
+    ) { recurringSeriesFor(currentBooking, state.recurring) }
     // #3148: eine Kategorie auf einer Splitbuchung entfernt die Teile. Erst nachfragen.
     var pendingSplitCategory by remember(booking.id) { mutableStateOf<PendingSplitCategory?>(null) }
+    // 4.5a: Gegenpartei/Verwendungszweck korrigieren (iOS `TextEditButton`).
+    var textEditing by remember(booking.id) { mutableStateOf(false) }
+    var draftCounterparty by remember(booking.id) { mutableStateOf(booking.counterparty) }
+    var draftPurpose by remember(booking.id) { mutableStateOf(booking.purpose) }
+    // 4.5b: Bearbeiten/Löschen nur für Offline-Konten, nicht archiviert (iOS `isManuallyEditable`).
+    var confirmDelete by remember(booking.id) { mutableStateOf(false) }
+    val manuallyEditable = vm.isManuallyEditable(booking)
     val chooseCategory: (String?) -> Unit = { id ->
         // Die Sheet-Buchung ist der Ursprungsstand; nach dem Speichern einer Aufteilung steht
         // der aktuelle Stand im ViewModel (#3471 review).
@@ -192,14 +229,14 @@ fun BookingDetailSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        if (masked) "•" else booking.counterparty.trim().take(1).uppercase().ifBlank { "?" },
+                        if (masked) "•" else bookingInitial(booking),
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
             Column {
                 Text(
-                    if (masked) "••••••" else booking.counterparty.ifBlank { "Unbekannt" },
+                    if (masked) "••••••" else bookingDetailTitle(booking),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -218,6 +255,20 @@ fun BookingDetailSheet(
             }
             }
 
+            // 4.8b: Domain des Händlers samt Logo (iOS `MerchantDomainRow`), auch zum Setzen und
+            // Entfernen einer manuellen Zuordnung; im Privatmodus maskiert.
+            if (booking.merchantKey.isNotBlank() || booking.merchantDomain.isNotBlank()) {
+                MerchantDomainRow(
+                    domain = booking.merchantDomain,
+                    domainSource = booking.merchantDomainSource,
+                    isPerson = booking.merchantIsPerson,
+                    logo = bookingLogo,
+                    masked = masked,
+                    editable = state.vaultState == VaultState.Own && booking.merchantKey.isNotBlank(),
+                    onSetDomain = { vm.setMerchantDomain(booking.merchantKey, it) },
+                )
+            }
+
             // Geprüft
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
@@ -226,6 +277,40 @@ fun BookingDetailSheet(
                     label = { Text(if (booking.checked) "Geprüft" else "Als geprüft markieren") },
                     leadingIcon = { Icon(Icons.Filled.Check, null, Modifier.size(16.dp)) },
                 )
+            }
+            if (manuallyEditable) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onEditManualBooking?.invoke(booking) },
+                        enabled = onEditManualBooking != null,
+                    ) {
+                        Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Buchung bearbeiten")
+                    }
+                    OutlinedButton(onClick = { confirmDelete = true }) {
+                        Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(6.dp))
+                        Text("Löschen")
+                    }
+                }
+                if (confirmDelete) {
+                    AlertDialog(
+                        onDismissRequest = { confirmDelete = false },
+                        title = { Text("Buchung löschen?") },
+                        text = { Text("Die Buchung wird gelöscht; der Kontosaldo wird neu berechnet.") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                confirmDelete = false
+                                vm.deleteManualBooking(booking.id)
+                                onDismiss()
+                            }) { Text("Löschen") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmDelete = false }) { Text("Abbrechen") }
+                        },
+                    )
+                }
             }
             transferCause?.let { cause ->
                 TransferBanner(
@@ -267,19 +352,80 @@ fun BookingDetailSheet(
                     DetailRow("Buchungsdatum", booking.bookingDate.format(LongDate))
                     DetailRow("Valuta", booking.valueDate.format(LongDate))
                     DetailRow("Buchungsart", if (booking.amountCents >= 0) "Gutschrift" else "Lastschrift / Zahlung")
+                    if (booking.counterparty.isNotBlank() && booking.counterparty != bookingDetailTitle(booking)) {
+                        DetailRow("Gegenpartei", booking.counterparty, masked)
+                    }
                     (sepa.endToEnd ?: booking.reference)?.let { DetailRow("End-to-End-Referenz", it, masked) }
                     sepa.mandate?.let { DetailRow("Mandatsreferenz", it, masked) }
                     sepa.creditorId?.let { DetailRow("Gläubiger-ID", it, masked) }
                 }
             }
 
+            // 4.5: als wiederkehrend markieren / Turnus ändern (iOS `RecurringCard`).
+            RecurringCard(
+                booking = currentBooking,
+                series = recurringSeries,
+                masked = masked,
+                onSetInterval = { vm.markBookingRecurring(currentBooking.id, it) },
+                onSaveCustomDates = { dates ->
+                    vm.markBookingRecurring(currentBooking.id, RecurrenceInterval.Custom, dates)
+                },
+                onReset = vm::resetRecurring,
+                onIgnore = vm::ignoreRecurring,
+                pending = state.recurringPending,
+                recurringError = state.recurringError,
+            )
+
             Column {
-                Text("Verwendungszweck", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Verwendungszweck",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    IconButton(onClick = {
+                        draftCounterparty = booking.counterparty
+                        draftPurpose = booking.purpose
+                        textEditing = true
+                    }) {
+                        Icon(Icons.Filled.Edit, contentDescription = "Text bearbeiten")
+                    }
+                }
                 Text(
                     if (masked) "••••••••••••" else sepa.purpose.ifBlank { "–" },
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
+
+            // iOS `RawDataCard` (BookingDetailView.swift): der Buchungstext ist eine zusätzliche
+            // lesende Zeile, nie ein eigenes Eingabefeld — korrigiert werden Gegenpartei und Zweck.
+            if (booking.bookingText.isNotBlank()) {
+                Column {
+                    Text(
+                        "Buchungstext",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        if (masked) "••••••••••••" else booking.bookingText,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+
+            // 4.8a: Händler-Historie aus dem Kern (`merchant_history`) statt lokaler Zählung.
+            state.merchantHistory
+                ?.takeIf { it.bookingId == booking.id && it.merchantKey == booking.merchantKey }
+                ?.let { historyState ->
+                    MerchantHistorySection(
+                        state = historyState,
+                        booking = booking,
+                        masked = masked,
+                        accountCurrency = state.data.accounts.firstOrNull { it.id == booking.accountId }?.currency
+                            ?: booking.currency,
+                    )
+                }
 
             HorizontalDivider()
 
@@ -321,6 +467,48 @@ fun BookingDetailSheet(
                 )
             }
 
+            if (textEditing) {
+                AlertDialog(
+                    onDismissRequest = { textEditing = false },
+                    title = { Text("Text bearbeiten") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Gegenpartei",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = if (masked) "••••••" else draftCounterparty,
+                                onValueChange = { if (!masked) draftCounterparty = it },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                "Verwendungszweck",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = if (masked) "••••••" else draftPurpose,
+                                onValueChange = { if (!masked) draftPurpose = it },
+                                minLines = 3,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            vm.updateTransactionText(booking.id, draftCounterparty, draftPurpose)
+                            textEditing = false
+                        }) { Text("Speichern") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { textEditing = false }) { Text("Abbrechen") }
+                    },
+                )
+            }
+
             HorizontalDivider()
 
             // Nach dem Ersetzen einer Aufteilung müssen die gemerkten Entwurfszeilen weg;
@@ -339,29 +527,285 @@ fun BookingDetailSheet(
     }
 }
 
-/** #832: suggest a category from earlier bookings of the same merchant / similar text. */
+/** #664/#832: category suggestion from core history (`suggest_categories`), 1-tap apply. */
 @Composable
-private fun CategorySuggestion(booking: Booking, state: AppUiState, onApply: (String) -> Unit) {
-    if (booking.categoryId != null) return
-    val all = state.data.bookings
-    val cp = booking.counterparty.trim().lowercase()
-    val sameMerchant = if (cp.isEmpty()) emptyList() else
-        all.filter { it.id != booking.id && it.categoryId != null && it.counterparty.trim().lowercase() == cp }
-    val (pool, reason) = if (sameMerchant.isNotEmpty()) {
-        sameMerchant to "Wie ${sameMerchant.size} frühere Buchungen dieses Händlers"
-    } else {
-        val words = booking.purpose.lowercase().split(Regex("\\W+")).filter { it.length >= 4 }.toSet()
-        val similar = if (words.isEmpty()) emptyList() else all.filter { o ->
-            o.id != booking.id && o.categoryId != null &&
-                o.purpose.lowercase().split(Regex("\\W+")).any { it in words }
-        }
-        similar to "Wie ${similar.size} Buchungen mit ähnlichem Text"
-    }
-    val best = pool.groupingBy { it.categoryId!! }.eachCount().maxByOrNull { it.value }?.key ?: return
-    val name = state.data.categories.firstOrNull { it.id == best }?.name ?: return
+fun CategorySuggestion(booking: Booking, state: AppUiState, onApply: (String) -> Unit) {
+    if (booking.categoryId != null || booking.splits.isNotEmpty()) return
+    val suggestion = state.categorySuggestions[booking.id] ?: return
+    val name = state.data.categories.firstOrNull { it.id == suggestion.categoryId }?.name ?: return
     Column {
-        AssistChip(onClick = { onApply(best) }, label = { Text("⟲ Vorschlag übernehmen: $name") })
-        Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        AssistChip(onClick = { onApply(suggestion.categoryId) }, label = { Text("⟲ Vorschlag übernehmen: $name") })
+        Text(suggestion.reasonText(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+private fun merchantDomainSourceLabel(source: String): String = when (source) {
+    "dictionary" -> "Wörterbuch"
+    "company" -> "Firmenname"
+    "person" -> "Privatperson"
+    "override" -> "manuell"
+    else -> "erkannt"
+}
+
+/**
+ * 4.8b: Dekodiert ein Logo für die 28-dp-Zeile. Zuerst werden nur die Maße gelesen; unplausible
+ * Maße (> 4096 px) werden verworfen und größere Bilder vor dem Dekodieren herunterskaliert
+ * (`inSampleSize`), damit ein kleines komprimiertes Bild keinen riesigen Bitmap erzeugen kann
+ * (#928).
+ */
+private fun decodeLogoBitmap(data: ByteArray): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+    val width = bounds.outWidth
+    val height = bounds.outHeight
+    if (width <= 0 || height <= 0 || width > 4096 || height > 4096) return null
+    var sample = 1
+    while (width / sample > 128 || height / sample > 128) sample *= 2
+    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(data, 0, data.size, options)?.asImageBitmap()
+}
+
+/**
+ * 4.8b: Domain-Zeile des Händlers (iOS `MerchantDomainRow`): zeigt Domain und Quelle, das
+ * geladene Logo, und erlaubt das Setzen oder Entfernen der manuellen Zuordnung (`setMerchantDomain`).
+ * [masked] verdeckt Domain und Logo wie überall im Datenschutzmodus; ein Logofehler bleibt sichtbar.
+ */
+@Composable
+fun MerchantDomainRow(
+    domain: String,
+    domainSource: String = "",
+    isPerson: Boolean = false,
+    logo: MerchantLogoState? = null,
+    masked: Boolean = false,
+    editable: Boolean = true,
+    onSetDomain: (String?) -> Unit = {},
+) {
+    var editing by remember(domain) { mutableStateOf(false) }
+    var text by remember(domain) { mutableStateOf(domain) }
+    // Dekodieren läuft auf `Dispatchers.Default` und höchstens in Anzeigegröße: ein großes oder
+    // präpariertes Bild darf weder den Frame blockieren noch einen Riesen-Bitmap allozieren
+    // (#928, #938).
+    // Das Ergebnis trägt die Byte-Identität mit, für die es dekodiert wurde: `produceState`
+    // merkt sich seinen Wert ohne den Key (Compose 1.8.3), daher würde während eines
+    // Domain-/Logo-Wechsels sonst kurz das alte Bild unter der neuen Domain erscheinen (#957).
+    val decodedLogo by produceState<Pair<ByteArray, ImageBitmap?>?>(initialValue = null, logo) {
+        value = null
+        val data = logo?.bytes ?: return@produceState
+        val bitmap = withContext(Dispatchers.Default) {
+            runCatching { decodeLogoBitmap(data) }.getOrNull()
+        }
+        value = data to bitmap
+    }
+    val logoBitmap = decodedLogo
+        ?.takeIf { it.first === logo?.bytes }
+        ?.second
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (editing) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OutlinedTextField(
+                    value = if (masked) "••••••" else text,
+                    onValueChange = { if (!masked) text = it },
+                    singleLine = true,
+                    enabled = !masked,
+                    placeholder = { Text("z. B. enbw.com") },
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = {
+                    if (!masked) {
+                        onSetDomain(text.trim().ifEmpty { null })
+                        editing = false
+                    }
+                }) { Text("Logo laden") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (domainSource == "override") {
+                    TextButton(
+                        onClick = {
+                            if (!masked) {
+                                onSetDomain(null)
+                                editing = false
+                            }
+                        },
+                        enabled = !masked,
+                    ) { Text("Automatische Erkennung wiederherstellen") }
+                }
+                TextButton(onClick = { editing = false }) { Text("Abbrechen") }
+            }
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val bitmap = logoBitmap
+                if (bitmap != null && !masked) {
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = if (masked) null else "Logo $domain",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.White)
+                            .padding(3.dp),
+                    )
+                } else {
+                    Icon(
+                        Icons.Filled.Language,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = when {
+                        // Im Datenschutzmodus darf auch die Person-Kennzeichnung einer leeren
+                        // Domain nicht verraten, wie die Gegenpartei eingeordnet ist (#977).
+                        masked -> "••••••"
+                        domain.isBlank() ->
+                            if (isPerson) "Privatperson – kein Logo" else "Domain festlegen"
+                        else -> domain
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (!masked && domain.isNotBlank()) {
+                    Text(
+                        "· ${merchantDomainSourceLabel(domainSource)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (editable) {
+                    IconButton(
+                        onClick = {
+                            text = domain
+                            editing = true
+                        },
+                        enabled = !masked,
+                    ) {
+                        Icon(
+                            Icons.Filled.Edit,
+                            contentDescription = "Domain bearbeiten",
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+        if (logo?.loading == true) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                )
+                Text(
+                    "Logo wird geladen …",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        logo?.error?.let { message ->
+            Text(
+                if (masked) "••••••••" else message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+}
+
+/**
+ * 4.8a: Händler-Historie aus dem Kern (`MerchantHistoryCard` in iOS): Anzahl, Summe, Ø Betrag und
+ * Zeitraum über alle Konten; hat das eigene Konto weniger Buchungen, steht es zusätzlich darunter.
+ * Beträge maskiert [masked] wie anderswo im Datenschutzmodus.
+ */
+@Composable
+fun MerchantHistoryCard(
+    history: MerchantHistory,
+    masked: Boolean,
+    accountCurrency: String = "EUR",
+    merchantDomain: String = "",
+) {
+    val all = history.all
+    val own = history.account
+    // `history.all` rechnet der Kern in EUR; `history.account` in der Kontowährung.
+    // Bei fremder Kontowährung ist `own` eine eigene, nicht verschachtelte Menge und darf
+    // trotz gleicher/kleinerer Zahl stehen.
+    val showOwn = own.count > 0 &&
+        (own.count < all.count || !accountCurrency.equals("EUR", ignoreCase = true))
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Händler-Historie", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            if (all.name.isNotBlank()) {
+                Text(if (masked) "••••••" else all.name, style = MaterialTheme.typography.bodyMedium)
+            }
+            if (merchantDomain.isNotBlank()) {
+                Text(
+                    if (masked) "••••••" else merchantDomain,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            // `history.all` rechnet der Kern in EUR; `history.account` in der Kontowährung.
+            HistoryRows("Alle Konten", all, masked, "EUR")
+            if (showOwn) {
+                HorizontalDivider()
+                HistoryRows("Dieses Konto", own, masked, accountCurrency)
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryRows(label: String, stats: MerchantTally, masked: Boolean, currency: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        DetailRow("Buchungen", "${stats.count}×")
+        DetailRow("Summe", formatMoney(stats.totalCents, currency, masked))
+        DetailRow("Ø Betrag", formatMoney(stats.averageCents, currency, masked))
+        DetailRow("Zeitraum", merchantHistoryPeriod(stats))
+    }
+}
+
+@Composable
+private fun MerchantHistorySection(
+    state: MerchantHistoryState,
+    booking: Booking,
+    masked: Boolean,
+    accountCurrency: String,
+) {
+    val history = state.history
+    when {
+        history != null -> MerchantHistoryCard(
+            history = history,
+            masked = masked,
+            accountCurrency = accountCurrency,
+            merchantDomain = booking.merchantDomain,
+        )
+        state.error != null -> Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Händler-Historie", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (masked) "••••••••" else state.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+        }
+        state.loading -> Text(
+            "Händler-Historie wird geladen …",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        // Ohne Kern (Demo) oder ohne Händlerschlüssel bleibt die Stelle leer — keine erfundene Historie.
     }
 }
 

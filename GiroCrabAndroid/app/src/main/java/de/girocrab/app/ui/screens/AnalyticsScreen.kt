@@ -2,6 +2,7 @@ package de.girocrab.app.ui.screens
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +47,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.fillMaxSize
 import de.girocrab.app.ui.theme.GiroColors
 import de.girocrab.app.ui.theme.LocalGiroColors
+import de.girocrab.app.ui.theme.amountTextStyle
+import de.girocrab.app.ui.theme.tabular
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -54,6 +57,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import de.girocrab.app.model.AppUiState
+import de.girocrab.app.model.VaultState
 import de.girocrab.app.model.AppViewModel
 import de.girocrab.app.model.Booking
 import de.girocrab.app.model.BookingFilter
@@ -67,6 +71,9 @@ import kotlin.math.abs
 // 1:1 with Swift Theme (Formatting.swift): inflow / outflow / accent, see de.girocrab.app.ui.theme.GiroColors.
 private val IncomeColor: Color @Composable get() = LocalGiroColors.current.positive
 private val ExpenseColor: Color @Composable get() = LocalGiroColors.current.outflow
+private val NegativeColor: Color @Composable get() = LocalGiroColors.current.negative
+private val WarningColor: Color @Composable get() =
+    if (isSystemInDarkTheme()) Color(0xFFF59E0B) else Color(0xFFA84D08)
 private val NetColor: Color @Composable get() = LocalGiroColors.current.accent
 
 private data class MonthFlow(val month: YearMonth, val incomeCents: Long, val expenseCents: Long) {
@@ -81,6 +88,13 @@ private data class CategoryShare(
     val budgetCents: Long? = null,
 )
 
+private data class BudgetRow(
+    val id: String,
+    val name: String,
+    val budgetCents: Long,
+    val spentCents: Long,
+)
+
 /**
  * Anzeige im Budget-Dropdown: der Hierarchiepfad trennt gleichnamige Blätter
  * („Reisen › Essen" vs. „Zuhause › Essen"; CodeRabbit #3189 review), sonst der Name.
@@ -88,12 +102,12 @@ private data class CategoryShare(
 private val de.girocrab.app.model.Category.displayPath: String
     get() = path.ifBlank { name }
 
+/** Nettosumme aus `tag_totals` des Kerns — Einnahme/Ausgabe je Tag wäre eine zweite Wahrheit. */
 private data class TagStat(
     val id: String,
     val name: String,
     val color: Color,
-    val incomeCents: Long,
-    val expenseCents: Long,
+    val netCents: Long,
     val count: Int,
 )
 
@@ -117,9 +131,11 @@ private fun shortEur(cents: Long): String {
     return if (v >= 1000) String.format(Locale.GERMANY, "%.1fk", v / 1000.0) else v.toString()
 }
 
-private val IosPalette = listOf(0xFF007AFF, 0xFF5856D6, 0xFF34C759, 0xFFFF9500, 0xFFAF52DE, 0xFF5AC8FA).map { Color(it) }
+private val LightChartPalette = listOf(0xFF2563EB, 0xFF5856D6, 0xFF047655, 0xFFD97706, 0xFF9333EA, 0xFF0284C7).map { Color(it) }
+private val DarkChartPalette = listOf(0xFF60A5FA, 0xFF818CF8, 0xFF34D399, 0xFFFBBF24, 0xFFC084FC, 0xFF38BDF8).map { Color(it) }
 private fun parseColor(hex: Long) = Color(hex)
-private fun paletteColor(i: Int) = IosPalette[i % IosPalette.size]
+private fun paletteColor(i: Int, darkTheme: Boolean) =
+    (if (darkTheme) DarkChartPalette else LightChartPalette)[i % LightChartPalette.size]
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -132,6 +148,7 @@ fun AnalyticsScreen(
 ) {
     var months by rememberSaveable { mutableIntStateOf(6) }
     val hide = state.privacyMode
+    val darkTheme = isSystemInDarkTheme()
 
     val today = remember { LocalDate.now() }
     val periodStart = remember(months) { YearMonth.from(today).minusMonths((months - 1).toLong()).atDay(1) }
@@ -168,7 +185,7 @@ fun AnalyticsScreen(
     // Der Demo-Zweig zuerst (# CodeRabbit #3189 review); `id == ""` sind die unkategorisierten
     // Ausgaben und verhalten sich im Drill-down wie `null`.
     val categories = remember(
-        inPeriod, state.data.categories, state.analyticsCategoryAmounts, state.demoActive,
+        inPeriod, state.data.categories, state.analyticsCategoryAmounts, state.demoActive, darkTheme,
     ) {
         if (state.demoActive) {
             val byId = state.data.categories.associateBy { it.id }
@@ -184,7 +201,7 @@ fun AnalyticsScreen(
             sums.map { (id, cents) ->
                 val c = id?.let { byId[it] }
                 CategoryShare(id, c?.name ?: "Ohne Kategorie", Color.Gray, cents, c?.monthlyBudgetCents)
-            }.sortedByDescending { it.cents }.mapIndexed { i, s -> s.copy(color = paletteColor(i)) }
+            }.sortedByDescending { it.cents }.mapIndexed { i, s -> s.copy(color = paletteColor(i, darkTheme)) }
         } else if (state.analyticsCategoryAmounts.isNotEmpty()) {
             state.analyticsCategoryAmounts.map { c ->
                 CategoryShare(
@@ -197,16 +214,28 @@ fun AnalyticsScreen(
         }
     }
 
-    val tags = remember(inPeriod, state.data.tags) {
-        state.data.tags.mapNotNull { t ->
-            val bs = inPeriod.filter { t.id in it.tagIds }
-            if (bs.isEmpty()) null else TagStat(
-                t.id, t.name, parseColor(t.colorHex),
-                bs.filter { it.amountCents > 0 }.sumOf { it.amountCents },
-                -bs.filter { it.amountCents < 0 }.sumOf { it.amountCents },
-                bs.size,
-            )
-        }.sortedByDescending { it.expenseCents + it.incomeCents }
+    val tags = remember(inPeriod, state.data.tags, state.analyticsTagTotals, state.vaultState) {
+        val byId = state.data.tags.associateBy { it.id.toLongOrNull() }
+        val fromCore = state.analyticsTagTotals.mapNotNull { row ->
+            // Der Summen-Eintrag ohne Tag hat keine id und ist hier nicht anklickbar.
+            val id = row.tagId ?: return@mapNotNull null
+            val tag = byId[id] ?: return@mapNotNull null
+            TagStat(tag.id, tag.name, parseColor(tag.colorHex), row.netCents, row.count)
+        }
+        if (state.vaultState == VaultState.Own) {
+            // Auch während des Ladens keine lokale Summe zeigen: das wäre eine zweite Wahrheit
+            // (CodeRabbit #3469). Ein abgeschlossener leerer Kern-Status bleibt leer.
+            fromCore.sortedByDescending { kotlin.math.abs(it.netCents) }
+        } else {
+            // Demo: der Kern hat keine Buchungen, die lokale Summe bleibt der einzige Pfad.
+            state.data.tags.mapNotNull { t ->
+                val bs = inPeriod.filter { t.id in it.tagIds }
+                if (bs.isEmpty()) null else TagStat(
+                    t.id, t.name, parseColor(t.colorHex),
+                    bs.sumOf { it.amountCents }, bs.size,
+                )
+            }.sortedByDescending { kotlin.math.abs(it.netCents) }
+        }
     }
 
     LazyColumn(
@@ -350,19 +379,57 @@ fun AnalyticsScreen(
                         "Sparquote diesen Monat: " + (if (hide) "•••" else "%.0f %%".format(Locale.GERMANY, rate)),
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    categories.filter { it.budgetCents != null }.sortedBy { it.name }.forEach { c ->
-                        val limit = c.budgetCents ?: return@forEach
-                        // Monatsaggregat aus dem Kern statt Periodensumme (# CodeRabbit #3189 review).
-                        val used = state.analyticsBudgetUsage[c.id] ?: 0L
+                    // Own: tresorweite Kernwerte (list_category_budget_progress) — wie iOS bewusst
+                    // ohne Kontoauswahl; Demo: weiter die lokale Monatsrechnung.
+                    val budgetRows: List<BudgetRow> = if (state.demoActive) {
+                        categories.filter { it.budgetCents != null }.sortedBy { it.name }.map { c ->
+                            BudgetRow(
+                                id = c.id.orEmpty(),
+                                name = c.name,
+                                budgetCents = c.budgetCents ?: 0L,
+                                spentCents = state.analyticsBudgetUsage[c.id] ?: 0L,
+                            )
+                        }
+                    } else {
+                        state.analyticsBudgetProgress.map { p ->
+                            BudgetRow(
+                                id = p.categoryId.toString(),
+                                name = p.name,
+                                budgetCents = p.budgetCents,
+                                spentCents = p.spentCents,
+                            )
+                        }
+                    }
+                    if (!state.demoActive) {
+                        Text(
+                            "Budgets gelten für alle Konten",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    budgetRows.forEach { row ->
+                        val limit = row.budgetCents
+                        val used = row.spentCents
                         val frac = if (limit > 0) used.toFloat() / limit else 0f
-                        val col = if (frac > 1f) ExpenseColor else if (frac > 0.85f) Color(0xFFFF9500) else IncomeColor
+                        val col = if (frac > 1f) NegativeColor else if (frac > 0.85f) WarningColor else IncomeColor
                         Column(Modifier.clickable {
-                            editing = c.id; addingBudget = false; selectedCategoryId = c.id
+                            editing = row.id; addingBudget = false; selectedCategoryId = row.id
                             categoryMissing = false; editText = (limit / 100).toString()
                         }) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(c.name, style = MaterialTheme.typography.bodyMedium)
-                                Text("${formatEur(used, hide)} / ${formatEur(limit, hide)}", style = MaterialTheme.typography.bodySmall, color = col)
+                                Text(
+                                    row.name,
+                                    Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "${formatEur(used, hide)} / ${formatEur(limit, hide)}",
+                                    style = MaterialTheme.typography.bodySmall.tabular(),
+                                    color = col,
+                                )
                             }
                             ShareBar(frac, col)
                         }
@@ -472,13 +539,18 @@ fun AnalyticsScreen(
                 Column(Modifier.padding(16.dp), verticalArrangement = spacedBy(10.dp)) {
                     Text("Auswertung nach Tags", style = MaterialTheme.typography.titleMedium)
                     if (tags.isEmpty()) {
-                        Text("Keine getaggten Buchungen im Zeitraum", style = MaterialTheme.typography.bodyMedium)
+                        if (state.vaultState == VaultState.Own && state.analyticsLoading) {
+                            Text("Tag-Summen werden geladen …", style = MaterialTheme.typography.bodyMedium)
+                        } else {
+                            Text("Keine getaggten Buchungen im Zeitraum", style = MaterialTheme.typography.bodyMedium)
+                        }
                     } else {
-                        val totalIn = tags.sumOf { it.incomeCents }
-                        val totalOut = tags.sumOf { it.expenseCents }
+                        val net = tags.sumOf { it.netCents }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            SummaryCell("Einnahmen", formatEur(totalIn, hide), IncomeColor)
-                            SummaryCell("Ausgaben", formatEur(-totalOut, hide), ExpenseColor)
+                            SummaryCell(
+                                "Summe", formatEur(net, hide),
+                                if (net < 0) ExpenseColor else IncomeColor,
+                            )
                             SummaryCell("Buchungen", tags.sumOf { it.count }.toString(), MaterialTheme.colorScheme.onSurface)
                         }
                     }
@@ -486,12 +558,15 @@ fun AnalyticsScreen(
             }
         }
         items(tags, key = { it.id }) { t ->
-            val totalOut = tags.sumOf { it.expenseCents }
+            val totalAbs = tags.sumOf { kotlin.math.abs(it.netCents) }
             Card(
                 Modifier.fillMaxWidth().clickable {
                     vm.setFilter(BookingFilter(tagId = t.id, from = periodStart))
                     onShowBookings()
                 },
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -504,13 +579,18 @@ fun AnalyticsScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text("${t.count} Buchungen", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            "${t.count} Buchungen",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                    ShareBar(if (totalOut > 0) t.expenseCents.toFloat() / totalOut else 0f, t.color)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("+ ${formatEur(t.incomeCents, hide)}", color = IncomeColor, style = MaterialTheme.typography.bodySmall)
-                        Text(formatEur(-t.expenseCents, hide), color = ExpenseColor, style = MaterialTheme.typography.bodySmall)
-                    }
+                    ShareBar(if (totalAbs > 0) kotlin.math.abs(t.netCents).toFloat() / totalAbs else 0f, t.color)
+                    Text(
+                        formatEur(t.netCents, hide),
+                        color = if (t.netCents < 0) ExpenseColor else IncomeColor,
+                        style = amountTextStyle(MaterialTheme.typography.bodySmall),
+                    )
                 }
             }
         }
@@ -520,8 +600,18 @@ fun AnalyticsScreen(
 @Composable
 private fun SummaryCell(label: String, value: String, color: Color) {
     Column {
-        Text(label, style = MaterialTheme.typography.labelSmall)
-        Text(value, color = color, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            value,
+            color = color,
+            style = amountTextStyle(MaterialTheme.typography.titleSmall),
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
@@ -530,7 +620,7 @@ private fun LegendDot(color: Color, label: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(8.dp).background(color, CircleShape))
         Spacer(Modifier.width(4.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -552,9 +642,20 @@ private fun ShareRow(name: String, color: Color, fraction: Float, amount: String
             Box(Modifier.size(10.dp).background(color, CircleShape))
             Spacer(Modifier.width(8.dp))
             Text(name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${(fraction * 100).toInt()} %", style = MaterialTheme.typography.labelMedium)
+            Text(
+                "${(fraction * 100).toInt()} %",
+                style = MaterialTheme.typography.labelMedium.tabular(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+            )
             Spacer(Modifier.width(12.dp))
-            Text(amount, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+            Text(
+                amount,
+                style = amountTextStyle(MaterialTheme.typography.bodyMedium),
+                maxLines = 1,
+                softWrap = false,
+            )
         }
         ShareBar(fraction, color)
     }
@@ -576,7 +677,11 @@ private fun CashflowChart(data: List<MonthFlow>, hide: Boolean) {
     Column {
         Canvas(Modifier.fillMaxWidth().height(180.dp)) {
             if (hide || data.isEmpty()) {
-                drawRect(axis.copy(alpha = 0.3f), size = size)
+                drawRoundRect(
+                    axis.copy(alpha = 0.25f),
+                    size = size,
+                    cornerRadius = CornerRadius(8.dp.toPx()),
+                )
                 return@Canvas
             }
             val range = (maxVal - minNet).toFloat()

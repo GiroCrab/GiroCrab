@@ -25,7 +25,7 @@ extension EnvironmentValues {
     /// Resolved band colour for chart overlays that need to blend into the band.
     @Entry var headerBandFill: Color? = nil
     /// The view is part of a booking row that sits on the solid selection colour (macOS, #2594).
-    /// `RowText` turns white by it.
+    /// `RowText` resolves against the selection of the current colour style.
     @Entry var onSelectedBookingRow = false
 }
 

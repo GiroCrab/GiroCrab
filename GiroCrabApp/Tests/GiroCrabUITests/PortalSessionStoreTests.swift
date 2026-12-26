@@ -115,6 +115,36 @@ final class PortalSessionStoreTests: XCTestCase {
         XCTAssertFalse(storedID(b).isEmpty)
     }
 
+    /// The shared browser store is the user's own: removing a demo login signs nobody out.
+    /// With real data the session goes with the last login of its portal.
+    func testTheSharedSessionGoesWithTheLastRealLoginOnly() throws {
+        clearBankingBlock()  // the policy check cannot reach the network in a test run
+        defer { clearBankingBlock() }
+        let vault = try XCTUnwrap(model.vault)
+        let first = try vault.addBankConnection(connector: .schwaebischHall, displayName: "", loginName: "eins")
+        let second = try vault.addBankConnection(connector: .schwaebischHall, displayName: "", loginName: "zwei")
+        model.connections = try vault.listBankConnections()
+        let wasDemo = model.demoActive
+        defer { model.demoActive = wasDemo }
+
+        model.demoActive = false
+        XCTAssertNil(model.portalSignedOut(byRemoving: first), "the other login still uses it")
+        model.connections.removeAll { $0.id == first }
+        XCTAssertEqual(model.portalSignedOut(byRemoving: second), .schwaebischHall)
+        model.demoActive = true
+        XCTAssertNil(model.portalSignedOut(byRemoving: second))
+    }
+
+    /// A sign-in still open would write the session back after it was removed.
+    func testRemovingALoginClosesItsSignIn() throws {
+        let a = model.connections[0], b = model.connections[1]
+        model.webLoginConnection = b
+        model.removeConnection(a.id)
+        XCTAssertEqual(model.webLoginConnection?.id, b.id)
+        model.removeConnection(b.id)
+        XCTAssertNil(model.webLoginConnection)
+    }
+
     func testAStoreStillInUseStaysListedForLater() async throws {
         let a = model.connections[0]
         let storeA = try await store(a)

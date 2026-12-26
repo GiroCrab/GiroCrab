@@ -26,6 +26,7 @@ colors:
   invest-dark: "#5EC79F"
   loan: "#5A697E"
   loan-dark: "#94A3B8"
+  icon-plate: "#2A364B"
 typography:
   large-title:
     fontFamily: "SF Pro Rounded, system-ui"
@@ -111,8 +112,17 @@ für jede Variante. Ein neues Text-Token gehört in `Theme.textSpecs`, sonst pr�
 ### Primary
 
 Akzent: das App-Blau aus dem Asset-Katalog (`AccentColor`). Wählt jemand in den Systemeinstellungen einen
-anderen Akzent, gilt dieser. Auswahlflächen (`Theme.selection`) sind der Akzent mit geringer Deckkraft;
-ausgewählte Buchungszeilen auf dem Mac sind voll gefüllt (`SurfacePalette.rowSelection`, Text weiß).
+anderen Akzent, gilt dieser. `Theme.selection` zeigt diesen Akzent mit geringer Deckkraft.
+Auf dem Mac verwenden dauerhaft ausgewählte Zeilen wie in Buchungsliste, Hauptseitenleiste,
+„Geplant“ und Mandatsliste die gemeinsame `ListSelectionPalette` mit `ListSelectionFill`.
+Die Zeile liest die Palette aus `@Environment(\.listSelectionPalette)`. Damit folgt sie dem
+aktuellen Farbstil, dem Hell- oder Dunkelmodus und „Kontrast erhöhen“ unabhängig von der Zeilendichte.
+Bei „Akzent“ übernimmt die Auswahl das Kopfband, bei „Dezent“ wird dessen Farbe in Richtung
+der Schriftfarbe abgestuft. Ein schmaler Streifen links kennzeichnet die Auswahl zusätzlich.
+Die Schrift richtet sich nach der tatsächlichen Auswahlfläche. Das gilt auch für Summen,
+Symbole und hinterlegte Beschriftungen. Für einen neuen Farbstil werden Kontraste zentral an
+der Palette geprüft. Verwende für Statusfarben auf der Auswahl `readable(hex:)` und erhalte
+die Bedeutung zusätzlich durch Text oder Symbol.
 
 ### Neutral
 
@@ -216,6 +226,10 @@ würde hier eine inhaltliche Prüfung nahelegen.
 
 Wird eine Verbesserung am Muster akzeptiert, prüfe, welche anderen Ansichten davon profitieren und wie
 sich das Muster dort sinnvoll anpassen lässt.
+
+Bei einer dauerhaften Zeilenauswahl wie in Buchungsliste und Seitenleiste bleiben die Spalten an
+ihrem Platz. Prüfe Kontraste auch auf den Flächen innerhalb der Zeile. Auswahl, Tastaturfokus und
+fachliche Merkmale wie „Geprüft“ bleiben unterscheidbar.
 
 ### Flat Sections
 

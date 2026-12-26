@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 // InvestmentDashboardView.swift › PlanGrid: one row per savings plan with a dot per month (filled: run)
-// and its monthly rate, the sum of the active plans below. In „Sparpläne & Perks“ and in Depot › Sparpläne (#3019).
+// and its monthly rate, the sum of the active plans below. In „Sparpläne & Investitionen“ and in Depot › Sparpläne (#3019).
 Card {
     id: grid
     /// InvestmentDashboard (or the depot's plans, their months cut to one page).

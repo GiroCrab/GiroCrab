@@ -222,7 +222,8 @@ impl ComdirectConnector {
         .ok()?;
         let mut entries = listed.items;
         entries.retain(|d| {
-            let date = postbox_date(d);
+            // the window is about delivery: a report delivered in it counts, whatever its date
+            let date = delivery_date(d);
             d["mimeType"].as_str().unwrap_or("application/pdf") == "application/pdf"
                 && !d["advertisement"].as_bool().unwrap_or(false)
                 && (date.is_empty() || date.as_str() >= since)
@@ -287,17 +288,65 @@ pub(crate) fn postbox_stub(d: &Value) -> Option<crate::documents::RemoteDocument
         bytes: Vec::new(),
         source_url: format!("comdirect:postbox:{id}"),
         date,
+        delivered: delivery_date(d),
     })
 }
 
-/// Creation date (`YYYY-MM-DD`) of a PostBox entry, empty if unknown.
+/// Date (`YYYY-MM-DD`) of a PostBox entry, empty if unknown: the reporting date a title names
+/// ("Finanzreport Nr. 11 per 01.12.2026"), else the day comdirect delivered it (`dateCreation`),
+/// which for a Finanzreport is days later and may fall into the next month or year.
 fn postbox_date(d: &Value) -> String {
+    d["name"]
+        .as_str()
+        .and_then(date_named_in_title)
+        .unwrap_or_else(|| delivery_date(d))
+}
+
+/// The day comdirect delivered a PostBox entry (`YYYY-MM-DD`), empty if unknown.
+fn delivery_date(d: &Value) -> String {
     d["dateCreation"]
         .as_str()
         .unwrap_or("")
         .chars()
         .take(10)
         .collect()
+}
+
+/// `per DD.MM.YYYY` in a PostBox title as `YYYY-MM-DD`, if it is a real date.
+fn date_named_in_title(title: &str) -> Option<String> {
+    let mut from = 0;
+    while let Some(i) = title[from..].find("per ") {
+        let rest = &title[from + i + 4..];
+        from += i + 4;
+        // "per" as a word of its own ("Super 01.01.2020" names no date)
+        if title[..from - 4]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric)
+        {
+            continue;
+        }
+        let candidate: String = rest.chars().take(10).collect();
+        // no further digit after the year ("01.12.20260")
+        if rest.chars().nth(10).is_some_and(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let parts: Vec<&str> = candidate.split('.').collect();
+        if let [d, m, y] = parts.as_slice()
+            && d.len() == 2
+            && m.len() == 2
+            && y.len() == 4
+            && [d, m, y]
+                .iter()
+                .all(|p| p.chars().all(|c| c.is_ascii_digit()))
+        {
+            let iso = format!("{y}-{m}-{d}");
+            if crate::dates::parse_iso(&iso).is_some() {
+                return Some(iso);
+            }
+        }
+    }
+    None
 }
 
 impl Default for ComdirectConnector {
@@ -950,9 +999,17 @@ pub(crate) fn parse_security_transactions(
                 "SELL" => SecurityDirection::Sell,
                 _ => SecurityDirection::Other,
             };
-            let booking_date = s(&t["bookingDate"]["date"]);
-            let settlement = s(&t["settlementDate"]["dateTime"]);
-            let settlement_date = settlement.get(..10).unwrap_or_default().to_string();
+            // an object by the API's description, a plain day in the other lists of the bank
+            let day = |v: &Value| {
+                let text = [v, &v["date"], &v["dateTime"]]
+                    .iter()
+                    .find_map(|v| v.as_str());
+                text.and_then(|d| d.get(..10))
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let booking_date = day(&t["bookingDate"]);
+            let settlement_date = day(&t["settlementDate"]);
             let isin = s(&ins["isin"]);
             let price_cents = amount(&t["executionPrice"]).unwrap_or(0);
             let external_id = match s(&t["transactionId"]) {
@@ -1076,7 +1133,7 @@ mod tests {
              "transactionDirection": "IN", "transactionType": "BUY",
              "fxRate": {"bid": {"value": "1,1752 USD (1 EUR)"}}},
             {"transactionId": "T2", "bookingStatus": "BOOKED",
-             "bookingDate": {"date": "2026-11-06"},
+             "bookingDate": "2026-11-06",
              "quantity": {"value": "10"}, "instrument": {"isin": "DE0001"},
              "transactionValue": {"value": "50.00", "unit": "EUR"},
              "transactionType": "TRANSFER_IN"},
@@ -1105,6 +1162,7 @@ mod tests {
         assert_eq!(t.fx_rate, Some(1.1752));
         assert_eq!(r[1].transaction.direction, SecurityDirection::Other);
         assert_eq!(r[1].transaction.booking_text, "TRANSFER_IN");
+        assert_eq!(r[1].transaction.booking_date, "2026-11-06", "a plain day");
     }
 
     #[test]
@@ -1417,5 +1475,120 @@ mod tests {
             merchant("Beispielladen Musterstadt comdirect Visa-Debitkarte 12:34:56, Ref 1"),
             None
         );
+    }
+
+    #[test]
+    fn a_postbox_title_with_a_reporting_date_dates_the_document() {
+        let entry = |name: &str| serde_json::json!({"documentId": "D1", "name": name, "dateCreation": "2026-12-07T10:15:00+01:00"});
+        let report = crate::connectors::comdirect::postbox_stub(&entry(
+            "Finanzreport Nr. 11 per 01.12.2026",
+        ))
+        .unwrap();
+        assert_eq!(report.date, "2026-12-01");
+        assert_eq!(
+            report.file_name,
+            "2026-12-01_Finanzreport_Nr._11_per_01.12.2026.pdf"
+        );
+        // a report for the year's end delivered in January keeps its year
+        assert_eq!(
+            crate::connectors::comdirect::postbox_stub(&entry(
+                "Finanzreport Nr. 12 per 31.12.2025"
+            ))
+            .unwrap()
+            .date,
+            "2025-12-31"
+        );
+        // no or no valid date in the title: the day of delivery
+        assert_eq!(
+            crate::connectors::comdirect::postbox_stub(&entry("Information zu Ihrem Konto"))
+                .unwrap()
+                .date,
+            "2026-12-07"
+        );
+        assert_eq!(
+            crate::connectors::comdirect::postbox_stub(&entry("Abrechnung per 31.02.2026"))
+                .unwrap()
+                .date,
+            "2026-12-07"
+        );
+        assert_eq!(
+            crate::connectors::comdirect::postbox_stub(&entry("Super 01.01.2020"))
+                .unwrap()
+                .date,
+            "2026-12-07"
+        );
+        assert_eq!(
+            crate::connectors::comdirect::postbox_stub(&entry("Ausweis Super 01.01.2020"))
+                .unwrap()
+                .date,
+            "2026-12-07"
+        );
+        assert_eq!(
+            crate::connectors::comdirect::postbox_stub(&entry("Abrechnung per 01.12.20260"))
+                .unwrap()
+                .date,
+            "2026-12-07"
+        );
+        assert_eq!(
+            crate::connectors::comdirect::postbox_stub(&entry("Abrechnung (per 30.11.2026)"))
+                .unwrap()
+                .date,
+            "2026-11-30"
+        );
+        assert_eq!(
+            crate::connectors::comdirect::postbox_stub(&entry("Kapital per Ende"))
+                .unwrap()
+                .date,
+            "2026-12-07"
+        );
+    }
+
+    /// The date in the title dates the document, the day of delivery decides whether it is unread: a
+    /// statement as of two months ago that comdirect delivers today is new.
+    #[test]
+    fn a_document_delivered_today_is_unread_whatever_date_its_title_names() {
+        use crate::connectors::{FetchResult, store_fetch};
+        let dir = crate::test_support::TempDir::new("girocrab-postbox-unread");
+        let path = dir.join("v.db").to_string_lossy().to_string();
+        let v = crate::vault::Vault::open(path, vec![7u8; 32]).unwrap();
+        let c = {
+            let db = v.db().unwrap();
+            db.execute(
+                "INSERT INTO bank_connections(connector, display_name, login_name) VALUES ('fints:20041155', 'comdirect', 'x')",
+                [],
+            )
+            .unwrap();
+            db.last_insert_rowid()
+        };
+        let ago = |n| crate::dates::today() - crate::dates::days(n);
+        let entry = |id: &str, reported: jiff::civil::Date, delivered: jiff::civil::Date| {
+            let title = format!("Ertragsaufstellung per {}", reported.strftime("%d.%m.%Y"));
+            let mut d = super::postbox_stub(&serde_json::json!({
+                "documentId": id, "name": title, "dateCreation": format!("{delivered}T08:00:00+01:00"),
+            }))
+            .unwrap();
+            d.bytes = format!("%PDF-1.4 {id}").into_bytes();
+            d
+        };
+        let data = FetchResult {
+            documents: vec![
+                entry("new", ago(60), ago(0)),
+                entry("old", ago(90), ago(60)),
+            ],
+            postbox_fetched: true,
+            ..Default::default()
+        };
+        store_fetch(&v, crate::models::ConnectorKind::FinTsGeneric, c, data).unwrap();
+        let db = v.db().unwrap();
+        let stored = |id: &str| -> (String, bool) {
+            db.query_row(
+                "SELECT doc_date, seen_at IS NOT NULL FROM booking_documents WHERE source_url = ?1",
+                [format!("comdirect:postbox:{id}")],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(stored("new"), (ago(60).to_string(), false));
+        assert_eq!(stored("old"), (ago(90).to_string(), true));
     }
 }

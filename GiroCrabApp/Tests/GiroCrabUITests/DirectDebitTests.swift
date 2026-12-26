@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 import GiroCrabCore
 @testable import GiroCrabUI
 
@@ -37,6 +38,32 @@ final class DirectDebitTests: XCTestCase {
         XCTAssertEqual(model.openMandateReturns.first?.reasonCode, "AC04")
         XCTAssertEqual(model.openMandateReturns.first?.amountCents, -1_250)
     }
+
+    #if os(macOS)
+    func testInactiveMandateSelectionKeepsTheReturnWarningLegible() async throws {
+        for look in AppColorLook.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                for contrast in [ColorSchemeContrast.standard, .increased] {
+                    let palette = ListSelectionPalette.resolve(look, scheme: scheme, contrast: contrast)
+                    let row = PaymentRowStyle(selected: true, palette: palette, active: false, hasOpenReturn: true)
+                    XCTAssertEqual(row.rowOpacity, 1)
+                    XCTAssertTrue(row.showsInactiveReturn)
+                    let warning = try XCTUnwrap(row.returnWarning.hexRGB)
+                    let background = try XCTUnwrap(palette.fill.hexRGB)
+                    XCTAssertGreaterThanOrEqual(ReadableColor.contrast(warning, background),
+                                                contrast == .increased ? 7 : 4.5, "\(look) \(scheme) \(contrast)")
+                    let unselected = PaymentRowStyle(selected: false, palette: palette, active: false, hasOpenReturn: true)
+                    XCTAssertEqual(unselected.rowOpacity, 1)
+                    XCTAssertEqual(unselected.returnWarning, Theme.negative)
+                    XCTAssertTrue(unselected.showsInactiveReturn)
+                    let inactive = PaymentRowStyle(selected: false, palette: palette, active: false)
+                    XCTAssertEqual(inactive.rowOpacity, 0.65)
+                    XCTAssertFalse(inactive.showsInactiveReturn)
+                }
+            }
+        }
+    }
+    #endif
 
     func testSavingADraftAddsAMandateAndRejectsBadInput() async throws {
         await model.reloadMandates()

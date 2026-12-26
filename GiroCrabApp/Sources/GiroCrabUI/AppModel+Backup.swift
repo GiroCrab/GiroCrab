@@ -34,28 +34,36 @@ extension AppModel {
         }
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("GiroCrab-Wiederherstellung-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: copy) }
+        let logProblem: String?
         do {
-            try await trackBackupWork {
-                try await Self.offMain {
+            logProblem = try await trackBackupWork {
+                try await Self.offMain { () throws -> String? in
                     let scoped = url.startAccessingSecurityScopedResource()
                     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                     try FileManager.default.copyItem(at: url, to: copy)
-                    try v.restoreBackup(backupPath: copy.path, password: password)
+                    try UsedCreditDisplay.withVaultReplacement(defaults: AppDefaults.store) {
+                        try v.restoreBackup(backupPath: copy.path, password: password)
+                    }
+                    return AppLog.clearShared()
                 }
             }
         } catch {
             toast = describe(error)
             return false
         }
+        // Discard any changes made while the restore was in progress.
+        AppDefaults.store.removeObject(forKey: ViewLayout.usedCreditAccountsKey)
+        AppDefaults.store.removeObject(forKey: ViewLayout.legacyAmazonVisaUsedCreditKey)
         // also from the demo an empty vault shows on a new device
         useVault(v, demo: false)
         // The restored state wins in the merge (#1090) and goes to the other
         // devices with the next sync; say so instead of syncing silently, but
         // only once that sync has started (it waits for one still running).
-        toast = String(localized: "Tresor aus der Sicherung wiederhergestellt")
+        let withLogProblem = { (text: String) in [text, logProblem].compactMap { $0 }.joined(separator: "\n") }
+        showToast(withLogProblem(String(localized: "Tresor aus der Sicherung wiederhergestellt")))
         Task {
             await syncRestoredVault { [weak self] in
-                self?.toast = String(localized: "Tresor aus der Sicherung wiederhergestellt. Der Stand wird mit Ihren anderen Geräten abgeglichen; das Ergebnis sehen Sie unter Einstellungen › Sicherheit › Abgleich zwischen Geräten.")
+                self?.showToast(withLogProblem(String(localized: "Tresor aus der Sicherung wiederhergestellt. Der Stand wird mit Ihren anderen Geräten abgeglichen; das Ergebnis sehen Sie unter Einstellungen › Sicherheit › Abgleich zwischen Geräten.")))
             }
         }
         return true

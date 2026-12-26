@@ -1,4 +1,3 @@
-// test: serial-defaults
 import XCTest
 import PDFKit
 @testable import GiroCrabUI
@@ -209,6 +208,19 @@ final class BookingExportTests: XCTestCase {
         XCTAssertEqual(p.logo, .off)
         XCTAssertFalse(p.showDailyBalance)
         XCTAssertFalse(p.showCurrentBalance)
+    }
+
+    func testPeriodBalancesPersistAndReachPDFRequest() throws {
+        var o = ExportOptions()
+        XCTAssertTrue(o.showPeriodBalances)
+        XCTAssertFalse(o.asPrintOptions.core.hidePeriodBalances)
+        o.showPeriodBalances = false
+        XCTAssertTrue(o.hasNonDefaultContent)
+        XCTAssertTrue(o.asPrintOptions.core.hidePeriodBalances)
+        let encoded = try JSONEncoder().encode(o)
+        XCTAssertFalse(try JSONDecoder().decode(ExportOptions.self, from: encoded).showPeriodBalances)
+        let legacy = try JSONDecoder().decode(ExportOptions.self, from: Data(#"{"format":"pdf"}"#.utf8))
+        XCTAssertTrue(legacy.showPeriodBalances)
     }
 
     func testDefaultFilenameUsesAccountAndDateRange() {

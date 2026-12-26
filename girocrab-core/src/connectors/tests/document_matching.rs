@@ -83,6 +83,7 @@ fn tr_document(
         bytes,
         source_url: format!("https://example.invalid/{source}"),
         date: date.into(),
+        delivered: String::new(),
     }
 }
 
@@ -502,6 +503,7 @@ fn cd_document(
         bytes,
         source_url: format!("comdirect:postbox:{source}"),
         date: date.into(),
+        delivered: String::new(),
     }
 }
 

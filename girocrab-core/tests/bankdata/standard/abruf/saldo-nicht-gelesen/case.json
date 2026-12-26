@@ -1,0 +1,45 @@
+{
+  "connector": "fints",
+  "description": "Der Saldo eines Girokontos lässt sich bei einem Abruf nicht lesen (z. B. Saldenabfrage abgelehnt): Der Konnektor meldet ihn mit 0 und in `balances_unknown`. Erwartet: Der gespeicherte Saldo bleibt und wird nicht 0; beim nächsten Abruf mit gelesenem Saldo gilt der neue. Keine echten Daten.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 250000,
+          "balance_date": "2026-12-01"
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 0,
+          "balance_date": ""
+        }
+      ],
+      "balances_unknown": [
+        "ACC"
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 240000,
+          "balance_date": "2026-12-03"
+        }
+      ]
+    }
+  ]
+}

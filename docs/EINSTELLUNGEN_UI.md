@@ -1,4 +1,6 @@
-# Einstellungen auf Mac, iPhone und iPad
+# Einstellungen
+
+## Reiter auf Mac, iPhone und iPad
 
 | Reiter | Einstellungen |
 | --- | --- |
@@ -12,6 +14,17 @@
 | Updates (Mac) | Projektmitteilungen und, wenn in der App-Version verfügbar, die Suche nach Software-Updates. |
 
 Das Info-Symbol steht direkt hinter dem Namen der Einstellung. Auf dem Mac erscheint die Erklärung beim Darüberfahren. Per Tastatur oder Klick lässt sich der Hinweis öffnen, auf iPhone und iPad per Antippen. Warnungen und Fehlermeldungen stehen weiterhin direkt bei der betroffenen Einstellung.
+
+## Analyse unter Windows
+
+Im Dialog **Import, Export & Einstellungen** steuern Sie unter **Analyse**, welche Daten lokale Programme aus Ihrem entsperrten Tresor abrufen dürfen. Der Zugriff ist zunächst aus. In der Demo ist er gesperrt. Der Privatmodus blendet die Freigaben aus, lässt den Zugriff aber unverändert.
+
+1. Schalten Sie den lokalen Zugriff ein. Wählen Sie Konten und zusätzliche Felder aus. Kategorien sind auch ohne freigegebenes Konto sichtbar. Neue Konten bleiben privat.
+2. Erlauben Sie Änderungen nur bei Bedarf. Für Kategorien und Tags, Aufteilungen und das Anlegen von Regeln gibt es getrennte Schalter. Regeln benötigen die IBAN-Freigabe. Zahlungen sind ausgeschlossen.
+3. Erzeugen Sie einen Schlüssel und kopieren Sie ihn vor dem Verlassen des Reiters. Wenn `girocrab-mcp.exe` neben der App liegt, können Sie auch die MCP-Konfiguration kopieren. Sie enthält den neuen Schlüssel im Klartext und später nur einen Platzhalter. Ein externes Programm kann die freigegebenen Daten an Cloud-Dienste senden.
+4. **Verbindung testen** prüft die lokale Schnittstelle und, solange der neue Schlüssel vorliegt, auch den Schlüssel.
+
+Beim Sperren des Tresors endet der Zugriff bis zum nächsten Entsperren. **Widerrufen** macht den Schlüssel ungültig. Schalten Sie den Zugriff vor einer Wiederherstellung aus. Beim erneuten Einschalten müssen Sie Konten und Schreibrechte neu freigeben und einen neuen Schlüssel erzeugen.
 
 ## Dock & Menüleiste auf dem Mac
 

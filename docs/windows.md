@@ -10,7 +10,11 @@ Aus den [Releases](https://github.com/GiroCrab/GiroCrab/releases) gibt es zwei P
 | Datei | Inhalt |
 | --- | --- |
 | `girocrab-windows-x86_64-setup.exe` | Installer: Startmenü-Eintrag, optional Desktop-Verknüpfung, Deinstallation über „Apps & Features“. Installiert ohne Administratorrechte nach `%LOCALAPPDATA%\Programs\GiroCrab` (auf Wunsch für alle Benutzer). |
-| `girocrab-windows-x86_64.zip` | Portabel: `girocrab.exe`, `THIRD_PARTY_NOTICES.md`, `README-Windows.txt`. Entpacken und starten. |
+| `girocrab-windows-x86_64.zip` | Portabel: `girocrab.exe`, `girocrab-mcp.exe`, `VERSION.txt`, `THIRD_PARTY_NOTICES.md`, `README-Windows.txt`. Vollständig entpacken und `girocrab.exe` starten. |
+
+Beide Pakete legen den MCP-Adapter `girocrab-mcp.exe` neben die App. Der Zugriff ist standardmäßig
+aus. Unter [Import, Export & Einstellungen › Analyse](local-api.md#windows) kannst du ihn
+einrichten. Verschiebst du den portablen Ordner, aktualisiere den Programmpfad im MCP-Client.
 
 `SHA256SUMS.txt` enthält die Prüfsummen; in PowerShell:
 `Get-FileHash .\girocrab-windows-x86_64-setup.exe -Algorithm SHA256`.
@@ -80,6 +84,8 @@ Auf Windows, nach `cargo build --release --manifest-path GiroCrabWindows/Cargo.t
 pwsh scripts/package-windows.ps1     # schreibt dist/: zip, Installer, SHA256SUMS.txt
 ```
 
+Das Skript baut den MCP-Adapter und legt ihn neben die App in `GiroCrabWindows/target/release/`.
 Der Installer benötigt [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`iscc`); das Skript
-installiert es bei Bedarf über Chocolatey. CI baut die Pakete bei jedem Pull Request
-(`windows-app`) und hängt sie bei einem Tag `v*` an den Release-Entwurf (`release.yml`).
+installiert es bei Bedarf über Chocolatey. Der CI-Job `windows-app` baut die Pakete bei
+ausgewählten Änderungen, etwa an der App und dem Paketskript zusammen. Der Release-Workflow
+(`release.yml`) hängt sie bei einem Tag `v*` an den Release-Entwurf.

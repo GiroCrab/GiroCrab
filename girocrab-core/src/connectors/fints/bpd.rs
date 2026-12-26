@@ -18,6 +18,9 @@ pub(crate) const IMPLEMENTED: &[(&str, &[u32])] = &[
     ("HKCUM", &[1]),
     ("HKIPZ", &[1]),
     ("HKCSE", &[1]),
+    ("HKCSB", &[1]),
+    ("HKCSA", &[1]),
+    ("HKCSL", &[1]),
     ("HKCCM", &[1]),
     ("HKCDB", &[1, 2]),
     ("HKCDE", &[1]),
@@ -291,7 +294,13 @@ impl FinTsConnector {
     /// `.09` whenever advertised, else `.03`; nothing advertised (or only formats we
     /// cannot produce) falls back to `.03`.
     pub(super) fn pain_version(&self, code: &str) -> Option<sepa::PainVersion> {
-        let formats = self.st.pain_formats.get(code);
+        // reading, changing and deleting scheduled transfers advertise no formats of their own:
+        // the ones of HKCSE
+        let formats = self.st.pain_formats.get(code).or_else(|| {
+            matches!(code, "HKCSB" | "HKCSA" | "HKCSL")
+                .then(|| self.st.pain_formats.get("HKCSE"))
+                .flatten()
+        });
         if code == "HKIPZ" {
             return sepa::PainVersion::pick(formats.map(Vec::as_slice).unwrap_or(&[]));
         }
@@ -592,6 +601,9 @@ impl FinTsConnector {
             ("HICCSS", "HKCCS"),
             ("HIIPZS", "HKIPZ"),
             ("HICSES", "HKCSE"),
+            ("HICSBS", "HKCSB"),
+            ("HICSAS", "HKCSA"),
+            ("HICSLS", "HKCSL"),
             ("HICCMS", "HKCCM"),
             ("HICUMS", "HKCUM"),
             ("HICDBS", "HKCDB"),
@@ -622,7 +634,8 @@ impl FinTsConnector {
                     let t = v.text();
                     let targets: &[&str] = if t.contains("pain.001.") {
                         &[
-                            "HKCCS", "HKCUM", "HKCSE", "HKCCM", "HKCDE", "HKCDN", "HKCDL", "HKCDB",
+                            "HKCCS", "HKCUM", "HKCSE", "HKCSB", "HKCSA", "HKCSL", "HKCCM", "HKCDE",
+                            "HKCDN", "HKCDL", "HKCDB",
                         ]
                     } else if t.contains("pain.008.") {
                         &["HKDSE", "HKDME", "HKDSC", "HKDMC", "HKBSE", "HKBME"]
@@ -738,47 +751,11 @@ impl FinTsConnector {
                         &self.st.tan_methods,
                     )
                 };
-                self.use_tan_function(pick, &names);
-            }
-        } else if reply.has("3075") && self.st.sec_func.is_empty() {
-            // No 3920, but the bank wants strong authentication (3075; Deutsche Bank Miles &
-            // More, #1023): the two-step functions of HITANS are its offer. One-step, the bank
-            // refuses every order with 9960. An entered TAN medium points to the functions
-            // that take its name (BestSign there, not photoTAN).
-            let offered = Self::hitans_functions(reply);
-            let names = self.tan_method_names(reply);
-            let single = Self::single_process_methods(reply);
-            let codes: Vec<String> = offered.iter().map(|(c, _)| c.clone()).collect();
-            let with_medium: Vec<String> = offered
-                .iter()
-                .filter(|(_, medium)| *medium)
-                .map(|(c, _)| c.clone())
-                .collect();
-            let pool = if self.st.tan_medium.is_empty() || with_medium.is_empty() {
-                &codes
-            } else {
-                &with_medium
-            };
-            let usable: Vec<String> = pool
-                .iter()
-                .filter(|c| !single.contains(*c))
-                .cloned()
-                .collect();
-            if !codes.is_empty() {
-                self.st.tan_functions = codes
-                    .iter()
-                    .map(|c| (c.clone(), names.get(c).cloned().unwrap_or_default()))
-                    .collect();
-                let pick = if codes.contains(&self.tan_function_override) {
-                    self.tan_function_override.clone()
-                } else {
-                    choose_tan_function(
-                        if usable.is_empty() { pool } else { &usable },
-                        &names,
-                        &self.st.tan_methods,
-                    )
-                };
-                self.use_tan_function(pick, &names);
+                self.st.tan_function_chosen = pick == self.tan_function_override;
+                self.st.tan_method_name = names.get(&pick).cloned().unwrap_or_default();
+                self.st.sec_func = pick;
+                // a new function: the bank may take HKTAN in the init again (#1641)
+                self.st.init_without_hktan = false;
             }
         }
         if let (Some(hitab), true) = (reply.first("HITAB"), self.tan_medium_override.is_empty()) {
@@ -795,43 +772,6 @@ impl FinTsConnector {
                 }
             }
         }
-    }
-
-    /// Takes `pick` as the two-step function of this login; `tan_function_chosen` when it is the
-    /// user's choice (#2047).
-    fn use_tan_function(&mut self, pick: String, names: &HashMap<String, String>) {
-        self.st.tan_function_chosen = pick == self.tan_function_override;
-        self.st.tan_method_name = names.get(&pick).cloned().unwrap_or_default();
-        self.st.sec_func = pick;
-        // a new function: the bank may take HKTAN in the init again (#1641)
-        self.st.init_without_hktan = false;
-    }
-
-    /// The two-step functions of HITANS in the bank's order, each with whether it needs the
-    /// name of the TAN medium (+18 in v6 and v7: 2 = required).
-    fn hitans_functions(reply: &BankReply) -> Vec<(String, bool)> {
-        let mut out: Vec<(String, bool)> = Vec::new();
-        for s in reply.all("HITANS") {
-            let Some(el) = s.elements.get(4) else {
-                continue;
-            };
-            let t: Vec<&str> = el.iter().map(|v| v.text()).collect();
-            for i in 0..t.len().saturating_sub(1) {
-                if !(t[i].len() == 3
-                    && t[i].starts_with('9')
-                    && t[i] != "999"
-                    && (t[i + 1] == "1" || t[i + 1] == "2"))
-                {
-                    continue;
-                }
-                let medium = t.get(i + 18) == Some(&"2");
-                match out.iter_mut().find(|(c, _)| c == t[i]) {
-                    Some(known) => known.1 |= medium,
-                    None => out.push((t[i].to_string(), medium)),
-                }
-            }
-        }
-        out
     }
 
     /// TAN functions whose HITANS entry has process variant 1 (code, process, …).

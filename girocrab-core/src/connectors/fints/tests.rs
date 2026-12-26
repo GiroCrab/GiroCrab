@@ -519,6 +519,56 @@ async fn sync_dialog_ends_with_the_new_system_id_and_sends_no_hktab() {
     }
 }
 
+/// Names HKTAN with the TAN medium it carries, other segments by name.
+fn tan_medium_label(s: &syntax::Segment) -> String {
+    match s.id() {
+        "HKTAN" => format!("HKTAN {}", s.get(11, 0)),
+        id => id.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn an_emptied_tan_medium_field_stops_sending_the_name() {
+    // every fetch copies the entered name into the state, where it outlived the setting (#3714)
+    for (emptied, sent) in [(false, "HKTAN Altes Telefon"), (true, "HKTAN ")] {
+        let (url, seen) = mock_bank_with(vec![ACCEPT], tan_medium_label);
+        let dir = crate::test_support::TempDir::new("girocrab-3714");
+        let v = crate::vault::Vault::open(
+            dir.join("v.db").to_string_lossy().to_string(),
+            vec![5u8; 32],
+        )
+        .unwrap();
+        let id = v
+            .add_fints_connection(
+                "50010517".into(),
+                "https://bank.example/fints".into(),
+                "Bank".into(),
+                "login".into(),
+                "Altes Telefon".into(),
+            )
+            .unwrap();
+        for (key, value) in [
+            ("fints.url.50010517", url.as_str()),
+            ("fints.product_id", "TESTPRODUCT"),
+            ("fints.product_id_mode", "own"),
+        ] {
+            v.set_setting(key.into(), value.into()).unwrap();
+        }
+        let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "Altes Telefon", "versions": {}, "tan_required": {}});
+        crate::vault::connections::store_state(&v.db().unwrap(), id, &state.into()).unwrap();
+        if emptied {
+            v.set_setting(format!("fints.tan_medium.{id}"), String::new())
+                .unwrap();
+        }
+        let sync = v.clone().begin_sync(id, "12345".into(), false).unwrap();
+        let _ = sync.start().await;
+        let seen = seen.lock().unwrap();
+        // the login keeps its system ID, so it is not synchronised again
+        assert!(!seen[0].contains(&"HKSYN".to_string()), "{seen:?}");
+        assert!(seen[0].contains(&sent.to_string()), "{emptied}: {seen:?}");
+    }
+}
+
 #[test]
 fn step_trace_names_the_dialog_id_state_but_never_the_id() {
     assert_eq!(dialog::dialog_trace("0", "DIALOG1"), "new");
@@ -1234,34 +1284,21 @@ fn automatic_after_a_chosen_process_variant_one_method_picks_another() {
     assert_eq!(next.st.sec_func, "907");
 }
 
-/// Deutsche Bank Miles & More (#1023): the init replies carry no 3920, only 3075 and HITANS with
-/// 902/903 photoTAN and 920/921 BestSign; only BestSign takes the name of a TAN medium.
+/// Deutsche Bank Miles & More at the bank's general address (#1023): the init replies carry no
+/// 3920, only 3075 and HITANS with 902/903 photoTAN and 920/921 BestSign; only BestSign takes the
+/// name of a TAN medium.
 const MM_INIT: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0020::Auftrag ausgeführt.+3075::Starke Authentifizierung erforderlich.'HITANS:3:6:4+1+1+1+N:N:0:902:2:MS1.0.0:::photoTAN-Verfahren:7:1:Freigabe durch photoTAN:999:N:1:N:0:2:N:J:00:0:N:8:920:2:BestSign:BestSign::BestSign:6:2:BestSign:999:N:1:N:0:2:N:J:00:2:N:9'HITANS:4:7:4+1+1+1+N:N:0:903:2:photoTAN-Push:Decoupled::photoTAN-Push:::photoTAN-Push:999:N:1:N:0:2:N:J:00:0:N:8:60:5:5:N:J:921:2:BestSign-Push:Decoupled::BestSign-Push:::BestSign-Push:999:N:1:N:0:2:N:J:00:2:N:9:60:5:5:N:J'";
 
+/// HITANS lists the bank's TAN methods, not the ones it allows this user (3920): without 3920 the
+/// login takes none of them, even when the bank asks for strong authentication (3075). The missing
+/// 3920 of #1023 came from the wrong address.
 #[test]
-fn without_3920_strong_authentication_logs_in_with_a_hitans_function() {
+fn without_3920_hitans_offers_no_tan_method() {
     let mut c = FinTsConnector::new("50070439");
     c.st.tan_medium = "Telefon".into();
     c.learn_bpd(&reply(MM_INIT.as_bytes()));
-    // not one-step: the bank refuses that with 9960 "Kein aktives TAN Verfahren ermittelt"
-    assert_eq!(c.sec(), "921");
-    assert_eq!(c.st.tan_method_name, "BestSign-Push");
-    // the user can choose among them (#2047)
-    let offered: Vec<&str> = c.st.tan_functions.iter().map(|(c, _)| c.as_str()).collect();
-    assert_eq!(offered, ["902", "920", "903", "921"]);
-}
-
-#[test]
-fn hitans_functions_without_3920_only_when_strong_authentication_is_asked_for() {
-    // without a TAN medium every function is a candidate: an app approval first
-    let mut c = FinTsConnector::new("50070439");
-    c.learn_bpd(&reply(MM_INIT.as_bytes()));
-    assert_eq!(c.sec(), "903");
-    // without 3075 the login stays as it was
-    let mut quiet = FinTsConnector::new("50070439");
-    quiet.learn_bpd(&reply(MM_INIT.replace("+3075::", "+3060::").as_bytes()));
-    assert_eq!(quiet.sec(), "999");
-    assert!(quiet.st.tan_functions.is_empty());
+    assert_eq!(c.sec(), "999");
+    assert!(c.st.tan_functions.is_empty());
 }
 
 #[test]
@@ -1279,29 +1316,22 @@ fn a_function_from_3920_is_kept_by_a_later_reply_without_it() {
     );
 }
 
-#[test]
-fn the_users_choice_among_hitans_functions_is_taken() {
-    let mut c = FinTsConnector::new("50070439");
-    c.st.tan_medium = "Telefon".into();
-    c.tan_function_override = "903".into();
-    c.learn_bpd(&reply(MM_INIT.as_bytes()));
-    assert_eq!(c.sec(), "903");
-    assert!(c.st.tan_function_chosen);
-}
-
-/// #1023: the login learned the bank's TAN methods, then the fetch failed (9960). The methods
-/// stay, so the user can choose another one in the connection settings (#2047).
+/// #1023: the login learned the bank's TAN methods, then the fetch failed. The methods stay, so
+/// the user can choose another one in the connection settings (#2047).
 #[test]
 fn a_failed_fetch_keeps_the_tan_methods_the_login_learned() {
     let mut c = FinTsConnector::new("50070439");
     c.st.tan_medium = "Telefon".into();
-    c.learn_bpd(&reply(MM_INIT.as_bytes()));
+    c.learn_bpd(&reply(
+        format!("{MM_INIT}HIRMS:5:2:4+3920::Zugelassene Zwei-Schritt-Verfahren:920:921'")
+            .as_bytes(),
+    ));
     let state = c.state_after_failed_fetch().expect("TAN methods learned");
     let offered: Vec<String> = offered_tan_functions(&state)
         .into_iter()
         .map(|(code, _)| code)
         .collect();
-    assert_eq!(offered, ["902", "920", "903", "921"]);
+    assert_eq!(offered, ["920", "921"]);
     // the next fetch starts from that state, with BestSign (920) chosen in the settings
     let kept: FinTsState = state.decode().unwrap();
     let mut next = FinTsConnector::new("50070439");
@@ -1951,6 +1981,11 @@ fn submit_reply_declines_instant_only_when_order_was_refused() {
     };
     assert!(why.starts_with("9210 "), "{why}");
     assert!(!why.contains("9050"), "{why}");
+    // Only message-level codes: refused as a message, a regular transfer is not offered.
+    let r = reply(
+        b"HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9010::TAN-Ger\xe4t nicht bekannt.'",
+    );
+    assert_eq!(classify_submit_reply(&r, true, 3), OrderReply::Rejected);
     // Same reply for a regular order -> plain error.
     assert_eq!(classify_submit_reply(&r, false, 3), OrderReply::Rejected);
     // Accepted, TAN required.
@@ -2352,6 +2387,216 @@ fn bank_notice_loses_html_tags_but_keeps_plain_angle_brackets() {
     );
 }
 
+/// Result code of a HIVPP whose only content is this status report.
+fn code_of(report: &str) -> String {
+    let seg = format!(
+        "HIVPP:5:1:3+@4@ABCD+++urn+@{}@{}++Hinweis'",
+        report.len(),
+        report
+    );
+    vop_result_code(reply(seg.as_bytes()).first("HIVPP").unwrap())
+}
+
+#[test]
+fn vop_report_statistics_and_legend_are_not_results() {
+    // Shape of Postbank's report (December 2026): the transaction matched, but
+    // the statistics list every status with its count and AddtlInf explains them.
+    let report = "<Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:pain.002.001.10\"><CstmrPmtStsRpt>\
+<OrgnlGrpInfAndSts><NbOfTxsPerSts><DtldNbOfTxs>1</DtldNbOfTxs><DtldSts>RCVC</DtldSts></NbOfTxsPerSts>\
+<NbOfTxsPerSts><DtldNbOfTxs>0</DtldNbOfTxs><DtldSts>RVMC</DtldSts></NbOfTxsPerSts>\
+<NbOfTxsPerSts><DtldNbOfTxs>0</DtldNbOfTxs><DtldSts>RVNM</DtldSts></NbOfTxsPerSts>\
+<NbOfTxsPerSts><DtldNbOfTxs>0</DtldNbOfTxs><DtldSts>RVNA</DtldSts></NbOfTxsPerSts>\
+<StsRsnInf><AddtlInf>RVNM</AddtlInf><AddtlInf>Bei RVMC oder RVNA bitte pruefen</AddtlInf></StsRsnInf></OrgnlGrpInfAndSts>\
+<OrgnlPmtInfAndSts><TxInfAndSts><TxSts>RCVC</TxSts></TxInfAndSts></OrgnlPmtInfAndSts></CstmrPmtStsRpt></Document>";
+    let read = report_statuses(report).unwrap();
+    assert_eq!(read.codes, vec!["RCVC".to_string()]);
+    assert!(read.certain);
+    let seg = format!(
+        "HIVPP:5:1:3+@4@ABCD+++urn+@{}@{}++Hinweis'",
+        report.len(),
+        report
+    );
+    let r = reply(seg.as_bytes());
+    assert_eq!(vop_result_code(r.first("HIVPP").unwrap()), "RCVC");
+    // A mismatch among several transactions still wins, also with a namespace prefix.
+    let read = report_statuses(
+        "<p:TxSts xmlns:p=\"urn:x\">RCVC</p:TxSts><p:TxSts xmlns:p=\"urn:x\"> RVNM </p:TxSts>",
+    )
+    .unwrap();
+    assert_eq!(read.codes, vec!["RCVC".to_string(), "RVNM".to_string()]);
+    assert!(read.certain);
+    // No transaction status: the group status counts.
+    let read = report_statuses("<GrpSts>RVMC</GrpSts><DtldSts>RVNM</DtldSts>").unwrap();
+    assert_eq!(read.codes, vec!["RVMC".to_string()]);
+    // A group status that contradicts a transaction status counts as well.
+    assert_eq!(code_of("<GrpSts>RVNM</GrpSts><TxSts>RCVC</TxSts>"), "RVNM");
+    // Forms a plain search would miss must not turn into a match.
+    assert_eq!(
+        code_of("<TxSts>RCVC</TxSts><TxSts><![CDATA[RVNM]]></TxSts>"),
+        "RVNM"
+    );
+    assert_eq!(
+        code_of("<TxSts>RCVC</TxSts><TxSts xmlns=\"urn:x\">RVNM</TxSts>"),
+        "RVNM"
+    );
+    assert_eq!(
+        code_of("<TxSts>RCVC</TxSts><p_1:TxSts>RVNM</p_1:TxSts>"),
+        "RVNM"
+    );
+    assert_eq!(code_of("<TxSts>RCVC</TxSts><TxSts >rvnm</TxSts >"), "RVNM");
+    // A character reference is read as what it stands for.
+    assert_eq!(
+        code_of("<TxSts>RCVC</TxSts><TxSts>RV&#78;M</TxSts>"),
+        "RVNM"
+    );
+    // Empty or unknown: not checked, never a match.
+    assert_eq!(code_of("<TxSts>RCVC</TxSts><TxSts></TxSts>"), "RVNA");
+    assert_eq!(code_of("<TxSts>RCVC</TxSts><TxSts/>"), "RVNA");
+    assert_eq!(code_of("<TxSts>NOT_RCVC</TxSts>"), "RVNA");
+    // A commented-out status is no status.
+    assert_eq!(
+        code_of("<GrpSts>RVNM</GrpSts><!-- <TxSts>RCVC</TxSts> -->"),
+        "RVNM"
+    );
+    assert_eq!(code_of("<TxSts>RCVC</TxSts>"), "RCVC");
+    // Nothing recognisable: a negative code anywhere counts, a match never.
+    let seg = "HIVPP:5:1:3+@4@ABCD++++@13@xx RVNM RCVC '";
+    assert_eq!(
+        vop_result_code(reply(seg.as_bytes()).first("HIVPP").unwrap()),
+        "RVNM"
+    );
+    let seg = "HIVPP:5:1:3+@4@ABCD++++@11@RCVC passt '";
+    assert_eq!(
+        vop_result_code(reply(seg.as_bytes()).first("HIVPP").unwrap()),
+        "RVNA"
+    );
+}
+
+#[test]
+fn vop_report_is_parsed_not_searched() {
+    // CDATA with "<!--" inside must not hide what follows.
+    assert_eq!(
+        code_of(
+            "<GrpSts>RCVC</GrpSts><AddtlInf><![CDATA[Hinweis <!--]]></AddtlInf><TxSts>RVNM</TxSts>"
+        ),
+        "RVNM"
+    );
+    // Truncated report: never a match.
+    assert_eq!(
+        code_of(
+            "<Document><CstmrPmtStsRpt><OrgnlPmtInfAndSts><TxInfAndSts><TxSts>RCVC</TxSts></TxInfAndSts><TxInfAndSts><TxSt"
+        ),
+        "RVNA"
+    );
+    // Character references are resolved: the group status really is RVNM.
+    assert_eq!(
+        code_of("<GrpSts>RV&#78;M</GrpSts><TxSts>RCVC</TxSts>"),
+        "RVNM"
+    );
+    // An empty or unknown group status is not a match.
+    assert_eq!(code_of("<GrpSts></GrpSts><TxSts>RCVC</TxSts>"), "RVNA");
+    assert_eq!(code_of("<GrpSts>XYZW</GrpSts><TxSts>RCVC</TxSts>"), "RVNA");
+    // Ordinary pain.002 vocabulary in the group status is no reason for doubt.
+    assert_eq!(code_of("<GrpSts>ACCP</GrpSts><TxSts>RCVC</TxSts>"), "RCVC");
+    // Free text, comments and zero-count statistics are not results.
+    assert_eq!(
+        code_of("<TxSts>RVNA</TxSts><AddtlInf>RCVC bedeutet Treffer</AddtlInf>"),
+        "RVNA"
+    );
+    assert_eq!(
+        code_of("<!-- <TxSts>RCVC</TxSts> --><GrpSts>PART</GrpSts>"),
+        "RVNA"
+    );
+    // Statistics that count a mismatch: it wins over a single matched transaction.
+    assert_eq!(
+        code_of(
+            "<OrgnlNbOfTxs>2</OrgnlNbOfTxs><NbOfTxsPerSts><DtldNbOfTxs>1</DtldNbOfTxs><DtldSts>RVNM</DtldSts></NbOfTxsPerSts><TxInfAndSts><TxSts>RCVC</TxSts></TxInfAndSts>"
+        ),
+        "RVNM"
+    );
+    // Fewer statuses than announced transactions: not certain.
+    assert_eq!(
+        code_of("<OrgnlNbOfTxs>2</OrgnlNbOfTxs><TxSts>RCVC</TxSts>"),
+        "RVNA"
+    );
+    // A counted status that is unknown or empty leaves a result open.
+    assert_eq!(
+        code_of(
+            "<TxSts>RCVC</TxSts><NbOfTxsPerSts><DtldNbOfTxs>1</DtldNbOfTxs><DtldSts>XYZW</DtldSts></NbOfTxsPerSts>"
+        ),
+        "RVNA"
+    );
+    assert_eq!(
+        code_of(
+            "<TxSts>RCVC</TxSts><NbOfTxsPerSts><DtldNbOfTxs>1</DtldNbOfTxs><DtldSts></DtldSts></NbOfTxsPerSts>"
+        ),
+        "RVNA"
+    );
+    // ... with count zero it says nothing.
+    assert_eq!(
+        code_of(
+            "<TxSts>RCVC</TxSts><NbOfTxsPerSts><DtldNbOfTxs>0</DtldNbOfTxs><DtldSts>XYZW</DtldSts></NbOfTxsPerSts>"
+        ),
+        "RCVC"
+    );
+    // Each payment block is compared with its own count: a surplus in one
+    // block does not hide a missing status in another.
+    assert_eq!(
+        code_of(
+            "<OrgnlPmtInfAndSts><OrgnlNbOfTxs>2</OrgnlNbOfTxs><TxInfAndSts><TxSts>RCVC</TxSts></TxInfAndSts></OrgnlPmtInfAndSts>\
+<OrgnlPmtInfAndSts><OrgnlNbOfTxs>1</OrgnlNbOfTxs><TxInfAndSts><TxSts>RCVC</TxSts></TxInfAndSts></OrgnlPmtInfAndSts>"
+        ),
+        "RVNA"
+    );
+    assert_eq!(
+        code_of(
+            "<OrgnlPmtInfAndSts><OrgnlNbOfTxs>1</OrgnlNbOfTxs><TxInfAndSts><TxSts>RCVC</TxSts></TxInfAndSts><TxInfAndSts><TxSts>RCVC</TxSts></TxInfAndSts></OrgnlPmtInfAndSts>\
+<OrgnlPmtInfAndSts><OrgnlNbOfTxs>1</OrgnlNbOfTxs></OrgnlPmtInfAndSts>"
+        ),
+        "RVNA"
+    );
+    assert_eq!(
+        code_of(
+            "<OrgnlGrpInfAndSts><OrgnlNbOfTxs>1</OrgnlNbOfTxs></OrgnlGrpInfAndSts><OrgnlPmtInfAndSts><OrgnlNbOfTxs>1</OrgnlNbOfTxs><TxInfAndSts><TxSts>RCVC</TxSts></TxInfAndSts></OrgnlPmtInfAndSts>"
+        ),
+        "RCVC"
+    );
+    // Statistics with a neutral group status and no transaction status: aggregate
+    // evidence only, never a match.
+    assert_eq!(
+        code_of(
+            "<OrgnlGrpInfAndSts><OrgnlNbOfTxs>1</OrgnlNbOfTxs><GrpSts>ACCP</GrpSts><NbOfTxsPerSts><DtldNbOfTxs>1</DtldNbOfTxs><DtldSts>RCVC</DtldSts></NbOfTxsPerSts></OrgnlGrpInfAndSts>"
+        ),
+        "RVNA"
+    );
+    // EVPE counts only as an exact code.
+    let seg = "HIVPP:5:1:3+@4@ABCD+++++DE89370400440532013000::::NOT_RCVC'";
+    assert_eq!(
+        vop_result_code(reply(seg.as_bytes()).first("HIVPP").unwrap()),
+        "RVNA"
+    );
+}
+
+#[test]
+fn submit_reply_with_pending_approval_is_unknown() {
+    // 9050 next to "please approve": the bank may have taken the order.
+    let r = reply(b"HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:5+3955::Auftrag empfangen - Bitte freigeben.'");
+    assert!(matches!(
+        classify_submit_reply(&r, true, 4),
+        OrderReply::Unknown(_)
+    ));
+    assert!(matches!(
+        classify_submit_reply(&r, false, 4),
+        OrderReply::Unknown(_)
+    ));
+    // A direct-debit group keeps the refusal: the collection run stops and
+    // keeps its files to resume the unsent groups.
+    assert_eq!(
+        classify_submit_reply_for(&r, false, true, 4),
+        OrderReply::Rejected
+    );
+}
+
 #[test]
 fn evaluates_vop_results() {
     // Close match: bank reports the holder's name and a notice.
@@ -2458,6 +2703,52 @@ fn a_missing_result_with_3945_or_3090_still_asks_the_user() {
     let check = c.evaluate_payee(&with_3090).unwrap();
     assert_eq!(check.result, PayeeMatch::NotPossible);
     assert_eq!(check.notice.as_deref(), Some("Bitte pruefen"));
+}
+
+#[test]
+fn a_match_with_3090_still_asks_the_user() {
+    // 3090 asks to check the result: the user sees it, also when the report
+    // states a match (here written with a character reference).
+    let report = "<TxSts>RC&#86;C</TxSts>";
+    let raw = format!(
+        "HIRMG:2:2+3060::Hinweise.'HIRMS:3:2:3+3090::Ergebnis Namensabgleich pruefen.'HIVPP:5:1:3+@8@VOPID123+++urn+@{}@{}++Bitte pruefen'",
+        report.len(),
+        report
+    );
+    let r = reply(raw.as_bytes());
+    let mut c = FinTsConnector::new("20041111");
+    order_for(&mut c);
+    let check = c.evaluate_payee(&r).unwrap();
+    assert_eq!(check.result, PayeeMatch::Match);
+    assert_eq!(check.notice.as_deref(), Some("Bitte pruefen"));
+}
+
+#[test]
+fn a_pending_result_keeps_polling_even_if_the_report_is_incomplete() {
+    // PDNG stated, one of two announced statuses missing: the result code is
+    // RVNA (never a match), but the bank is still working on it.
+    let report = "<OrgnlNbOfTxs>2</OrgnlNbOfTxs><TxSts>PDNG</TxSts>";
+    let raw = format!(
+        "HIVPP:5:1:3+@8@VOPID123++@4@POLL+urn+@{}@{}'",
+        report.len(),
+        report
+    );
+    let r = reply(raw.as_bytes());
+    let h = r.first("HIVPP").unwrap();
+    assert_eq!(vop_result_code(h), "RVNA");
+    assert!(vop_pending(h));
+    // A negative result ends the wait.
+    let report = "<TxSts>PDNG</TxSts><TxSts>RVNM</TxSts>";
+    let raw = format!(
+        "HIVPP:5:1:3+@8@VOPID123++@4@POLL+urn+@{}@{}'",
+        report.len(),
+        report
+    );
+    let r = reply(raw.as_bytes());
+    assert!(!vop_pending(r.first("HIVPP").unwrap()));
+    // No PDNG: nothing to wait for.
+    let r = reply(b"HIVPP:5:1:3+@8@VOPID123+++++DE89370400440532013000::::RCVC'");
+    assert!(!vop_pending(r.first("HIVPP").unwrap()));
 }
 
 #[test]
@@ -3058,6 +3349,122 @@ async fn each_account_asks_for_its_bookings_from_its_own_start() {
         .collect();
     let from = |d: &str| format!("HKCAZ from={}", d.replace('-', ""));
     assert_eq!(requests, [from(&dormant), from(&current)]);
+}
+
+/// Two fetches of [`IBAN_A`], the second with the state the first one left: the start date
+/// (HKCAZ) of each. `reply`: the bank's answer; `first`, `second`: how each fetch asks.
+async fn starts_of_two_fetches(
+    reply: &'static str,
+    first: ConnectContext,
+    second: ConnectContext,
+) -> [String; 2] {
+    let mut state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+    let mut starts = Vec::new();
+    for ctx in [first, second] {
+        let (url, seen) = mock_bank_with(vec![reply], hkcaz_with_start);
+        let mut c = two_step_connector(&url, state);
+        c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Sparkonto", &["HKCAZ"])];
+        let result = c.fetch(&ctx).await.unwrap();
+        state = result
+            .state
+            .unwrap()
+            .with_value(|v| serde_json::to_value(v).unwrap());
+        let seen = seen.lock().unwrap();
+        let from = seen
+            .iter()
+            .flatten()
+            .find_map(|i| i.strip_prefix("HKCAZ from="));
+        starts.push(from.unwrap().to_string());
+    }
+    starts.try_into().unwrap()
+}
+
+fn from_days_ago(n: i64) -> ConnectContext {
+    ConnectContext {
+        since: days_ago(n),
+        since_by_account: [(IBAN_A.to_string(), days_ago(n))].into(),
+        ..test_ctx()
+    }
+}
+
+fn compact(n: i64) -> String {
+    days_ago(n).replace('-', "")
+}
+
+#[tokio::test]
+async fn a_quiet_account_read_once_asks_only_for_the_days_without_a_tan() {
+    // VR-Bank: the last booking is the quarter's closing 84 days ago, so the account starts
+    // 94 days back and the bank wants an approval, at every sync until the next booking.
+    let starts = starts_of_two_fetches(ACCEPT, from_days_ago(94), from_days_ago(94)).await;
+    assert_eq!(starts, [compact(94), compact(90)]);
+    // a start within the 90 days stays
+    let starts = starts_of_two_fetches(ACCEPT, from_days_ago(94), from_days_ago(20)).await;
+    assert_eq!(starts, [compact(94), compact(20)]);
+}
+
+#[tokio::test]
+async fn bookings_never_read_are_still_asked_for() {
+    // the first fetch reached back less far than the account's start
+    let starts = starts_of_two_fetches(ACCEPT, from_days_ago(90), from_days_ago(400)).await;
+    assert_eq!(starts[1], compact(400));
+    // the user asks for the whole history again
+    let full = ConnectContext {
+        full_fetch: true,
+        ..from_days_ago(400)
+    };
+    let starts = starts_of_two_fetches(ACCEPT, from_days_ago(400), full).await;
+    assert_eq!(starts[1], compact(400));
+    // the bank delivered only a part (3997)
+    const PARTIAL: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:3+3997::Teilweise ausgefuehrt'";
+    let starts = starts_of_two_fetches(PARTIAL, from_days_ago(400), from_days_ago(400)).await;
+    assert_eq!(starts[1], compact(400));
+    // a booking without a readable amount was left out
+    let unreadable = reply_with_binary(
+        "HICAZ:3:1:3+K+F+",
+        "<Document><Ntry><Amt Ccy=\"EUR\">?</Amt><CdtDbtInd>CRDT</CdtDbtInd></Ntry></Document>",
+    );
+    let starts = starts_of_two_fetches(unreadable, from_days_ago(400), from_days_ago(400)).await;
+    assert_eq!(starts[1], compact(400));
+    // an account switched off: its bookings were not stored
+    let off = ConnectContext {
+        skipped_accounts: [IBAN_A.to_string()].into(),
+        ..from_days_ago(400)
+    };
+    let starts = starts_of_two_fetches(ACCEPT, off, from_days_ago(400)).await;
+    assert_eq!(starts[1], compact(400));
+    // an account that is no longer stored starts anew
+    let gone = ConnectContext {
+        since: days_ago(400),
+        ..test_ctx()
+    };
+    let starts = starts_of_two_fetches(ACCEPT, from_days_ago(400), gone).await;
+    assert_eq!(starts[1], compact(400));
+}
+
+#[tokio::test]
+async fn a_partial_reply_is_reported_for_its_own_account_only() {
+    const PARTIAL: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:3+3997::Teilweise ausgefuehrt'";
+    const PARTIAL_PAGE: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:3+3997::Teilweise ausgefuehrt+3040::Fortsetzung:next'";
+    const REFUSED: &str =
+        "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::ok'HIRMS:3:2:3+9010::Abgelehnt'";
+    let warnings = async |tx: &str, replies: Vec<&'static str>| {
+        let (url, _) = mock_bank(replies);
+        let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {tx: [if tx == "HKKAZ" { 7 } else { 1 }]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+        let mut c = two_step_connector(&url, state);
+        c.upd = vec![
+            upd_acc("0532013000", "", IBAN_A, "Sparkonto", &[tx]),
+            upd_acc("0000202051", "", IBAN_B, "Girokonto", &[tx]),
+        ];
+        c.fetch(&from_days_ago(30)).await.unwrap().warnings
+    };
+    // camt says it like MT940
+    let camt = warnings("HKCAZ", vec![PARTIAL, ACCEPT]).await;
+    assert_eq!(camt.len(), 1, "{camt:?}");
+    assert!(camt[0].starts_with(IBAN_A) && camt[0].contains("3997"));
+    // the first account fails after a partial page: nothing about the second one
+    let mt940 = warnings("HKKAZ", vec![PARTIAL_PAGE, REFUSED, ACCEPT]).await;
+    assert_eq!(mt940.len(), 1, "{mt940:?}");
+    assert!(mt940[0].starts_with(IBAN_A) && !mt940[0].contains("3997"));
 }
 
 #[test]
@@ -5325,4 +5732,90 @@ async fn sparkasse_postfach_only_quiet_without_trust_cookie_reports_skipped_and_
     assert!(r.documents.is_empty());
     assert!(r.approval_skipped);
     assert!(!r.hints.is_empty());
+}
+
+// --- name check (VoP) for scheduled transfers and standing orders ---
+
+/// Berliner Sparkasse: HKCSA and HKCDE are refused with 9076 when no HKVPP is in front.
+const NAME_CHECK_REQUIRED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Die Nachricht enthält Fehler.'HIRMS:3:2:3+9076::Die Bank hat die Überweisung abgelehnt: Namensabgleich erforderlich. Bitte Software-Update prüfen.'";
+const SCA_REQUIRED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Die Nachricht enthält Fehler.'HIRMS:3:2:3+9076::Starke Kundenauthentifizierung erforderlich.'";
+const VOP_FORMAT: &str = "urn:iso:std:iso:20022:tech:xsd:pain.002.001.14";
+
+/// A connector with an open dialog and a prepared order `seg_id`; `listed` = the bank names the
+/// order in HIVPPS.
+async fn connector_with_order(
+    url: &str,
+    seg_id: &'static str,
+    vop: Option<(&[&str], &str)>,
+) -> FinTsConnector {
+    let state = state_with_functions("913", &[("913", "chipTAN QR")]);
+    let mut c = two_step_connector(url, state);
+    assert!(matches!(
+        c.open_dialog(&test_ctx()).await.unwrap(),
+        Phase::Ready
+    ));
+    order_for(&mut c);
+    c.order.as_mut().unwrap().seg_id = seg_id;
+    if let Some((orders, format)) = vop {
+        c.st.vop_format = format.into();
+        c.st.vop_orders = orders.iter().map(|s| s.to_string()).collect();
+    }
+    c
+}
+
+fn position(ids: &[String], seg: &str) -> Option<usize> {
+    ids.iter().position(|i| i == seg)
+}
+
+/// HKVPP is in the message and comes before the order (`None < Some` would pass without it).
+fn name_check_in_front(ids: &[String], order: &str) -> bool {
+    matches!((position(ids, "HKVPP"), position(ids, order)), (Some(a), Some(b)) if a < b)
+}
+
+#[tokio::test]
+async fn an_order_the_bank_lists_for_the_name_check_goes_behind_hkvpp() {
+    for seg in ["HKCDE", "HKCSA"] {
+        let (url, seen) = mock_bank(vec![ACCEPT]);
+        let mut c = connector_with_order(&url, seg, Some((&[seg], VOP_FORMAT))).await;
+        let phase = c.submit_order(&test_ctx(), seg).await.unwrap();
+        assert!(matches!(phase, Phase::Ready));
+        let seen = seen.lock().unwrap();
+        // dialog init, then one message: HKVPP in front of the order, never the order alone
+        assert_eq!(seen.len(), 2, "{seg}");
+        assert!(name_check_in_front(&seen[1], seg), "{seg}: {:?}", seen[1]);
+    }
+}
+
+#[tokio::test]
+async fn an_unlisted_order_the_bank_refuses_for_want_of_the_name_check_is_sent_again_with_it() {
+    for seg in ["HKCDE", "HKCSA"] {
+        // HIVPPS names only HKCCS, as at the Berliner Sparkasse
+        let (url, seen) = mock_bank(vec![ACCEPT, NAME_CHECK_REQUIRED, ACCEPT]);
+        let mut c = connector_with_order(&url, seg, Some((&["HKCCS"], VOP_FORMAT))).await;
+        let phase = c.submit_order(&test_ctx(), seg).await.unwrap();
+        assert!(matches!(phase, Phase::Ready), "{seg}");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3, "{seg}: {seen:?}");
+        assert!(position(&seen[1], "HKVPP").is_none() && position(&seen[1], seg).is_some());
+        assert!(name_check_in_front(&seen[2], seg), "{seg}: {:?}", seen[2]);
+    }
+}
+
+#[tokio::test]
+async fn other_refusals_are_not_sent_again() {
+    // 9076 for another reason (strong authentication), and the right words but no name check
+    // offered by the bank: both end with the bank's error after the one message
+    for (reply, vop) in [
+        (SCA_REQUIRED, Some((&["HKCCS"][..], VOP_FORMAT))),
+        (NAME_CHECK_REQUIRED, None),
+    ] {
+        let (url, seen) = mock_bank(vec![ACCEPT, reply, ACCEPT]);
+        let mut c = connector_with_order(&url, "HKCSA", vop).await;
+        let err = c.submit_order(&test_ctx(), "HKCSA").await.unwrap_err();
+        assert!(
+            matches!(err, CoreError::Bank { ref code, .. } if code == "9050"),
+            "{err:?}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 2, "{reply}");
+    }
 }

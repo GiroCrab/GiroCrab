@@ -15,7 +15,8 @@ pub struct LoanPaymentMonth {
     pub expected_cents: Option<i64>,
     /// Sum of the linked payments of the month (positive = paid; a refund reduces it).
     pub paid_cents: i64,
-    /// `paid_cents` minus `expected_cents` (negative = paid too little).
+    /// `paid_cents` minus `expected_cents` (negative = paid too little); `None` for the current
+    /// month while less than `expected_cents` is paid, as the payment may still come.
     pub difference_cents: Option<i64>,
     /// Linked bookings of the month.
     pub payment_count: u32,
@@ -48,7 +49,9 @@ fn by_month(
                 month: format!("{:04}-{:02}", i.div_euclid(12), i.rem_euclid(12) + 1),
                 expected_cents: expected,
                 paid_cents,
-                difference_cents: expected.map(|e| paid_cents - e),
+                difference_cents: expected
+                    .map(|e| paid_cents - e)
+                    .filter(|&d| i != index(today) || d >= 0),
                 payment_count,
             }
         })
@@ -115,12 +118,24 @@ mod tests {
                 ("2025-11", 300_00, Some(0), 1),
                 ("2025-12", 0, Some(-300_00), 0),
                 ("2026-01", 610_00, Some(310_00), 2),
-                ("2026-02", 0, Some(-300_00), 0),
+                ("2026-02", 0, None, 0),
             ]
         );
         assert!(by_month(&[], Some(300_00), today).is_empty());
         let open = by_month(&bookings[..1], None, parse_iso("2025-11-30").unwrap());
         assert_eq!(month(&open[0]), ("2025-11", 300_00, None, 1));
+    }
+
+    #[test]
+    fn the_current_month_shows_no_shortfall_yet() {
+        let today = parse_iso("2026-02-10").unwrap();
+        let current = |amount: i64| {
+            let bookings = [("2026-02-02".to_string(), amount)];
+            by_month(&bookings, Some(300_00), today)[0].difference_cents
+        };
+        assert_eq!(current(-299_99), None);
+        assert_eq!(current(-300_00), Some(0));
+        assert_eq!(current(-350_00), Some(50_00));
     }
 
     #[test]

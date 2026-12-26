@@ -292,7 +292,7 @@ Card {
             KPI { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1
                   title: qsTr("Konsumausgaben"); subtitle: AppModel.periodSubtitle; value: AppModel.isLoadingSelection ? "–" : Fmt.money(-AppModel.consumptionThisMonth); tint: Theme.outflow }
             KPI { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1
-                  title: qsTr("Investiert"); subtitle: qsTr("Sparpläne & Perks"); value: AppModel.isLoadingSelection ? "–" : Fmt.money(AppModel.investedThisMonth); tint: Theme.invest }
+                  title: qsTr("Investiert"); subtitle: qsTr("Sparpläne & Investitionen"); value: AppModel.isLoadingSelection ? "–" : Fmt.money(AppModel.investedThisMonth); tint: Theme.invest }
             KPI { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1
                   title: qsTr("Einnahmen"); subtitle: AppModel.periodSubtitle; value: AppModel.isLoadingSelection ? "–" : Fmt.money(AppModel.incomeThisMonth); tint: Theme.inflow }
             KPI { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 1

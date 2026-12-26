@@ -1,5 +1,6 @@
 import XCTest
 #if os(macOS)
+import AppKit
 import SwiftUI
 #endif
 @testable import GiroCrabUI
@@ -73,11 +74,78 @@ final class SidebarValueColumnsTests: XCTestCase {
     /// Compact is one line per account: the name truncates, the amount never moves below it (#3502).
     func testCompactSidebarKeepsOneLineAtAnyWidth() {
         for scale: CGFloat in [1, 1.15, 1.3] {
-            XCTAssertFalse(SidebarValueColumns(sidebarWidth: 240 * scale, valueWidth: 140 * scale,
-                                               textScale: scale, density: .compact).stacked)
+            XCTAssertFalse(SidebarValueColumns(compactMaxCount: 1_000, textScale: scale).stacked)
         }
         XCTAssertEqual(SidebarDensity.compact.nameLineLimit, 1)
         XCTAssertEqual(SidebarDensity.spacious.nameLineLimit, 2)
+    }
+
+    func testCompactCountSlotGrowsOnlyAt100And1000() throws {
+        for size in AppTextSize.allCases {
+            func width(_ count: Int) throws -> CGFloat {
+                try XCTUnwrap(SidebarValueColumns(compactMaxCount: count, textScale: size.scale).countWidth)
+            }
+            let two = try width(99), three = try width(999), capped = try width(1_000)
+            for count in [0, 1, 9, 10, 98] { XCTAssertEqual(try width(count), two) }
+            XCTAssertEqual(try width(100), three)
+            XCTAssertGreaterThan(three, two)
+            XCTAssertGreaterThan(capped, three)
+            XCTAssertEqual(try width(12_345), capped)
+            for count in [99, 999, 1_000] {
+                let columns = SidebarValueColumns(compactMaxCount: count, textScale: size.scale)
+                let badge = NewCountBadge(count: count)
+                    .environment(\.sidebarValueColumns, columns).appTextSize(size)
+                XCTAssertEqual(try width(count), NSHostingView(rootView: badge).fittingSize.width, accuracy: 1)
+            }
+        }
+    }
+
+    func testCompactBalancesAlignWithAndWithoutBadgeAndLeaveCategoriesAlone() throws {
+        // Only the amount paints pixels. Its position must match even when the count changes.
+        func pixels(_ row: some View, maxCount: Int) throws -> Data {
+            let columns = SidebarValueColumns(compactMaxCount: maxCount, textScale: 1)
+            let view = row.environment(\.sidebarValueColumns, columns).frame(width: 240, height: 24)
+            let image = try XCTUnwrap(ImageRenderer(content: view).cgImage)
+            return try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        }
+        let amount = Color.black.frame(width: 66, height: 12)
+        let total = SidebarValueRow { Color.clear } amount: { amount }
+        let category = SidebarValueRow(reservesCount: false) { Color.clear } amount: { amount }
+        XCTAssertEqual(try pixels(total, maxCount: 0), try pixels(total, maxCount: 99))
+        for largest in [0, 99, 100, 1_000] {
+            let expected = try pixels(total, maxCount: largest)
+            XCTAssertNotEqual(expected, try pixels(category, maxCount: largest))
+            for count in [0, 1, 13, 99, 100, 1_000] where count <= largest {
+                let row = SidebarValueRow(hasAmount: true, hasCount: count > 0) {
+                    Color.clear
+                } amount: {
+                    amount
+                } count: {
+                    NewCountBadge(count: count).hidden()
+                }
+                XCTAssertEqual(try pixels(row, maxCount: largest), expected, "count = \(count)")
+            }
+        }
+    }
+
+    func testCompactCountContrastOnBothSidebarStyles() {
+        for style in AppSurfaceStyle.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                var environment = EnvironmentValues()
+                environment.surfaceStyle = style
+                environment.colorScheme = scheme
+                for accent in [Theme.accent, .yellow, .white, .black, .blue] {
+                    for contrast in [ColorSchemeContrast.standard, .increased] {
+                        let colors = CompactCountStyle.colors(accent: accent, contrast: contrast, in: environment)
+                        let a = TileInk.luminance(of: colors.ink, in: environment)
+                        let b = TileInk.luminance(of: colors.fill, in: environment)
+                        let ratio = (max(a, b) + 0.05) / (min(a, b) + 0.05)
+                        XCTAssertGreaterThanOrEqual(ratio, contrast == .increased ? 7 : 4.5)
+                        XCTAssertEqual(colors.fill.resolve(in: environment).opacity, 1, accuracy: 0.001)
+                    }
+                }
+            }
+        }
     }
 
     func testOnlyTheBadgeBesideAnAmountCountsTowardsItsWidth() {

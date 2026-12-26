@@ -11,6 +11,7 @@ import { SettingsImportState, SiRow, SettingsImportPanel } from "settings_import
 import { AmountFilterButton, AmountFilterRow } from "amount_filter.slint";
 export { GroupsState }
 export { SettingsImportState, SiRow }
+export { AnalysisState, AnalysisAction, AnalysisAccount } from "settings_import_dialog.slint";
 export { UpdateState } from "updates.slint";
 export { AssetsState }
 export { MandatesState, MdRow }
@@ -329,8 +330,8 @@ component SegButton inherits Rectangle {
     border-radius: 4px;
     // Focus ring for keyboard operation (Tab, then Enter or Space).
     border-width: fs.has-focus ? 2px : 0px;
-    border-color: #0a84ff;
-    background: checked ? #FFFFFF : ta.has-hover ? Theme.text.with-alpha(0.07) : transparent;
+    border-color: Theme.text;
+    background: checked ? Theme.selected : ta.has-hover ? Theme.text.with-alpha(0.07) : transparent;
     horizontal-stretch: 1;
     fs := FocusScope {
         focus-on-tab-navigation: true;
@@ -344,7 +345,7 @@ component SegButton inherits Rectangle {
         }
     }
     ta := TouchArea { clicked => { root.clicked(); } }
-    Text { text: root.text; color: checked ? #1a1a1a : #3a3a3a; font-size: 11px; font-weight: checked ? 700 : 500; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+    Text { text: root.text; color: checked ? Theme.text : Theme.muted; font-size: 11px; font-weight: checked ? 700 : 500; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
 }
 
 component KpiCard inherits Rectangle {
@@ -457,11 +458,22 @@ component TableLine inherits Rectangle {
         clicked => { root.clicked(); }
         double-clicked => { root.double-clicked(); }
     }
+    // Keep the unread dot in the existing gutter so titles stay aligned with the header.
+    if data.unread: Rectangle {
+        x: 3px; y: (parent.height - self.height) / 2;
+        width: 8px; height: 8px; border-radius: 4px;
+        background: Theme.dark ? Theme.accent.brighter(0.3) : Theme.accent;
+    }
     HorizontalLayout {
         padding-left: 14px;
         padding-right: 14px;
         spacing: 10px;
-        Text { text: data.c0; color: Theme.text; font-size: 12px; font-weight: data.unread ? 800 : 600; horizontal-stretch: 3; vertical-alignment: center; overflow: elide; }
+        Text {
+            text: data.c0;
+            accessible-label: data.unread ? "Ungelesen, " + self.text : self.text;
+            color: Theme.text; font-size: 12px; font-weight: data.unread ? 800 : 600;
+            horizontal-stretch: 3; vertical-alignment: center; overflow: elide;
+        }
         Text { text: data.c1; color: Theme.muted; font-size: 12px; horizontal-stretch: 2; vertical-alignment: center; overflow: elide; }
         Text { text: data.c2; color: Theme.text; font-size: 12px; horizontal-stretch: 2; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
         Text { text: data.c3; color: Theme.text; font-size: 12px; horizontal-stretch: 2; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
@@ -517,8 +529,8 @@ component MerchantAvatar inherits Rectangle {
 
 component BookingLine inherits Rectangle {
     in property <BookingRow> b;
+    in-out property <bool> marked;
     in property <bool> active;
-    in property <bool> multi-select-active;
     in property <bool> compact: false;
     in property <bool> show-balance: true;
     callback clicked();
@@ -532,26 +544,22 @@ component BookingLine inherits Rectangle {
     if active: Rectangle { x: 0px; width: 3px; height: parent.height - 16px; y: 8px; border-radius: 1.5px; background: #2563eb; }
     ta := TouchArea { clicked => { root.clicked(); } }
     if show-detail: Text {
-        x: 62px; y: parent.height - 20px; width: parent.width - 74px; height: 16px;
+        x: summary.x + merchant-column.x; y: parent.height - 20px;
+        width: max(0px, parent.width - self.x - summary.padding-right); height: 16px;
         text: b.expand-detail; color: Theme.muted; font-size: 11px; overflow: elide; wrap: no-wrap;
     }
-    HorizontalLayout {
+    summary := HorizontalLayout {
         y: 0px;
         height: root.compact ? 36px : 56px;
         padding-left: 8px;
         padding-right: 12px;
         spacing: 10px;
-        // multi-select box
-        if root.multi-select-active || b.marked: Rectangle {
+        // The first mark must be reachable before the batch action bar appears.
+        CheckBox {
             width: 18px;
-            Rectangle {
-                width: 14px; height: 14px; y: (parent.height - self.height) / 2;
-                border-radius: 3px; border-width: 1.5px;
-                border-color: b.marked ? Theme.accent : Theme.muted.with-alpha(0.6);
-                background: b.marked ? Theme.accent : transparent;
-                Text { text: b.marked ? "✓" : ""; color: #ffffff; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-            }
-            TouchArea { clicked => { root.toggle-mark(); } }
+            accessible-label: b.counterparty == "" ? "Buchung auswählen" : "Buchung auswählen, " + b.counterparty;
+            checked <=> root.marked;
+            toggled => { root.toggle-mark(); }
         }
         // unchecked dot: click toggles checked
         Rectangle {
@@ -571,7 +579,7 @@ component BookingLine inherits Rectangle {
             monogram: b.monogram;
             tint: b.tint;
         }
-        VerticalLayout {
+        merchant-column := VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             spacing: root.compact ? 0px : 3px;
@@ -639,7 +647,6 @@ component BookingLine inherits Rectangle {
 component DayCard inherits Rectangle {
     in property <DayGroup> day;
     in property <int> selected-booking;
-    in property <bool> multi-select-active;
     in property <bool> compact: false;
     in property <bool> show-balance: true;
     callback select(int);
@@ -664,9 +671,9 @@ component DayCard inherits Rectangle {
         }
         for b in day.rows: BookingLine {
             b: b;
+            marked <=> b.marked;
             show-balance: root.show-balance;
             active: root.selected-booking == b.id;
-            multi-select-active: root.multi-select-active;
             compact: root.compact;
             clicked => { root.select(b.id); }
             toggle-checked => { root.toggle-checked(b.id); }
@@ -1612,8 +1619,8 @@ export component MainWindow inherits Window {
                                 height: 28px;
                                 border-radius: 4px;
                                 border-width: 1px;
-                                border-color: #EAEAEA;
-                                background: #EAEAEA;
+                                border-color: Theme.control-border;
+                                background: Theme.surface;
                                 HorizontalLayout {
                                     padding: 2px;
                                     spacing: 0px;
@@ -1999,7 +2006,6 @@ export component MainWindow inherits Window {
                             DayCard {
                                 day: d;
                                 selected-booking: root.selected-booking;
-                                multi-select-active: root.marked-count > 0;
                                 compact: root.compact-rows;
                                 show-balance: root.show-balance;
                                 select(id) => { root.select-booking(id); }
@@ -2772,7 +2778,7 @@ export component MainWindow inherits Window {
                     if !root.tan-push && root.tan-mode != "confirm": LineEdit {
                         text <=> root.tan-text;
                         input-type: root.tan-mode == "pin" ? InputType.password : InputType.text;
-                        placeholder-text: root.tan-mode == "pin" ? "PIN" : root.tan-mode == "redirect" ? "Adresse oder Code aus dem Browser einfügen" : "TAN";
+                        placeholder-text: root.tan-mode == "pin" ? "PIN" : root.tan-mode == "redirect" ? "Adresse aus dem Browser einfügen" : "TAN";
                         accepted(t) => { root.tan-submit(t); root.tan-text = ""; }
                     }
                     HorizontalLayout {

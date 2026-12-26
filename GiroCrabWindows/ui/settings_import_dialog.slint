@@ -8,9 +8,34 @@ import { UpdatesSection } from "updates.slint";
 
 export struct SiRow { title: string, detail: string }
 
+// Einstellungen › Analyse (docs/EINSTELLUNGEN_UI.md). No key or hash in the UI model.
+export enum AnalysisAction { load, access, account, counterparty, purpose, numbers, notes, edits, splits, rules, generate, revoke }
+export struct AnalysisAccount { id: string, name: string, shared: bool }
+export global AnalysisState {
+    in property <bool> ready;
+    in-out property <bool> active;
+    in-out property <[AnalysisAccount]> accounts;
+    in property <bool> running;
+    in-out property <bool> counterparty;
+    in-out property <bool> purpose;
+    in-out property <bool> numbers;
+    in-out property <bool> notes;
+    in-out property <bool> edits;
+    in-out property <bool> splits;
+    in-out property <bool> rules;
+    in property <bool> has-key;
+    in property <bool> fresh;
+    in property <string> status;
+    in property <string> result;
+    callback update(AnalysisAction, bool, string);
+    callback copy(bool);
+    callback test-connection();
+    callback forget();
+}
+
 export global SettingsImportState {
     in-out property <bool> open: false;
-    // 0 = Import, 1 = Export, 2 = Sicherung, 3 = Einstellungen, 4 = Abrufprotokoll, 5 = Mitteilungen
+    // 0 = Import, 1 = Export, 2 = Sicherung, 3 = Einstellungen, 4 = Abrufprotokoll, 5 = Mitteilungen, 6 = Analyse
     in-out property <int> tab: 0;
     in property <string> status;
     in property <bool> busy: false;
@@ -184,6 +209,96 @@ component Rows inherits Rectangle {
     }
 }
 
+component Permission inherits CheckBox {
+    in property <AnalysisAction> action;
+    enabled: !SettingsImportState.busy;
+    toggled => { AnalysisState.update(root.action, self.checked, ""); }
+}
+
+component AnalysisPanel inherits VerticalLayout {
+    in property <color> ink;
+    in property <color> muted;
+    in property <color> line;
+    private property <bool> idle: !SettingsImportState.busy;
+    alignment: start;
+    spacing: 8px;
+    if AnalysisState.ready: Permission {
+        text: "Lokalen Zugriff für externe Programme erlauben";
+        checked <=> AnalysisState.active; action: AnalysisAction.access;
+    }
+    Text { text: AnalysisState.status; color: root.ink; font-size: 13px; font-weight: 600; wrap: word-wrap; }
+    Info { ink: root.muted; text: "Der Zugriff gilt nur bei entsperrtem Tresor. Programme können freigegebene Daten an Cloud-Dienste senden. Ausschalten widerruft den Schlüssel."; }
+    if AnalysisState.ready && AnalysisState.active: VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 24px;
+            VerticalLayout {
+                width: 56%;
+                spacing: 8px;
+                Text { text: "Konten"; color: root.ink; font-weight: 600; }
+                Rectangle {
+                    border-width: 1px; border-radius: 8px; border-color: root.line; clip: true;
+                    height: 116px;
+                    if AnalysisState.accounts.length == 0: Text { text: "Keine Konten vorhanden"; color: root.muted; horizontal-alignment: center; vertical-alignment: center; }
+                    ListView {
+                        x: 8px; y: 6px; width: parent.width - 16px; height: parent.height - 12px;
+                        for a in AnalysisState.accounts: CheckBox {
+                            height: 26px;
+                            text: a.name; checked <=> a.shared; enabled: root.idle;
+                            toggled => { AnalysisState.update(AnalysisAction.account, self.checked, a.id); }
+                        }
+                    }
+                }
+                Info { ink: root.muted; text: "Datum, Beträge und Salden sind enthalten. Kategorien sind auch ohne Konto sichtbar. Neue Konten bleiben privat."; }
+            }
+            VerticalLayout {
+                alignment: start; spacing: 10px;
+                Text { text: "Zusätzliche Felder"; color: root.ink; font-weight: 600; }
+                Permission { text: "Empfänger und Auftraggeber"; checked <=> AnalysisState.counterparty; action: AnalysisAction.counterparty; }
+                Permission { text: "Verwendungszweck und Buchungstext"; checked <=> AnalysisState.purpose; action: AnalysisAction.purpose; }
+                Permission { text: "IBANs und Kontonummern"; checked <=> AnalysisState.numbers; action: AnalysisAction.numbers; }
+                Permission { text: "Notizen"; checked <=> AnalysisState.notes; action: AnalysisAction.notes; }
+            }
+        }
+        Text { text: "Änderungen für freigegebene Konten erlauben"; color: root.ink; font-weight: 600; }
+        HorizontalLayout {
+            spacing: 10px;
+            Permission { text: "Kategorien und Tags ändern"; checked <=> AnalysisState.edits; action: AnalysisAction.edits; }
+            Permission { text: "Aufteilungen ändern"; checked <=> AnalysisState.splits; action: AnalysisAction.splits; }
+            Permission { text: "Regeln anlegen"; checked <=> AnalysisState.rules; action: AnalysisAction.rules; enabled: root.idle && AnalysisState.numbers; }
+        }
+        Info { ink: root.muted; text: "Regeln benötigen die IBAN-Freigabe und können Buchungen direkt zuordnen. Zahlungen sind ausgeschlossen."; }
+        Rectangle { height: 1px; background: root.line; }
+        Info { ink: root.muted; text: AnalysisState.fresh ? "Jetzt kopieren. Beim Verlassen des Reiters wird der Schlüssel verworfen. Die Konfiguration enthält ihn im Klartext." :
+            AnalysisState.has-key ? "Die Konfiguration enthält einen Platzhalter. Ersetzen macht den bisherigen Schlüssel sofort ungültig." :
+            "Erzeugen Sie einen Schlüssel und kopieren Sie ihn vor dem Verlassen dieses Reiters."; }
+        HorizontalLayout {
+            private property <bool> replacing: false;
+            private property <bool> revoking: false;
+            spacing: 6px; alignment: start;
+            if !self.revoking: Button {
+                text: !AnalysisState.has-key ? "Schlüssel erzeugen" : parent.replacing ? "Wirklich ersetzen" : "Schlüssel ersetzen";
+                primary: !AnalysisState.has-key; enabled: root.idle;
+                clicked => {
+                    if (!AnalysisState.has-key || parent.replacing) {
+                        parent.replacing = false;
+                        AnalysisState.update(AnalysisAction.generate, true, "");
+                    } else { parent.replacing = true; }
+                }
+            }
+            if AnalysisState.has-key && !self.replacing: Button {
+                text: parent.revoking ? "Wirklich widerrufen" : "Widerrufen"; enabled: root.idle;
+                clicked => { if (parent.revoking) { AnalysisState.update(AnalysisAction.revoke, false, ""); } parent.revoking = !parent.revoking; }
+            }
+            if self.revoking || self.replacing: Button { text: "Abbrechen"; clicked => { parent.revoking = false; parent.replacing = false; } }
+            if AnalysisState.fresh && !self.revoking && !self.replacing: Button { text: "Schlüssel kopieren"; enabled: root.idle; clicked => { AnalysisState.copy(false); } }
+            if AnalysisState.has-key && !self.revoking && !self.replacing: Button { text: "MCP-Konfiguration kopieren"; enabled: root.idle; clicked => { AnalysisState.copy(true); } }
+            if AnalysisState.has-key && !self.revoking && !self.replacing: Button { text: "Verbindung testen"; enabled: root.idle && AnalysisState.running; clicked => { AnalysisState.test-connection(); } }
+        }
+    }
+    if AnalysisState.result != "": Text { text: AnalysisState.result; color: root.ink; wrap: word-wrap; }
+}
+
 export component SettingsImportPanel inherits VerticalLayout {
     in property <bool> privacy;
     in property <color> ink;
@@ -200,8 +315,15 @@ export component SettingsImportPanel inherits VerticalLayout {
         Tab { text: "Export"; active: SettingsImportState.tab == 1; accent: root.accent; ink: root.ink; clicked => { SettingsImportState.tab = 1; SettingsImportState.tab-changed(1); } }
         Tab { text: "Sicherung"; active: SettingsImportState.tab == 2; accent: root.accent; ink: root.ink; clicked => { SettingsImportState.tab = 2; SettingsImportState.tab-changed(2); } }
         Tab { text: "Einstellungen"; active: SettingsImportState.tab == 3; accent: root.accent; ink: root.ink; clicked => { SettingsImportState.tab = 3; SettingsImportState.tab-changed(3); } }
+        Tab { text: "Analyse"; active: SettingsImportState.tab == 6; accent: root.accent; ink: root.ink; clicked => { if (SettingsImportState.tab != 6 || !AnalysisState.ready) { SettingsImportState.tab = 6; SettingsImportState.tab-changed(6); } } }
         Tab { text: "Mitteilungen"; active: SettingsImportState.tab == 5; accent: root.accent; ink: root.ink; clicked => { SettingsImportState.tab = 5; SettingsImportState.tab-changed(5); } }
         Tab { text: "Abrufprotokoll"; active: SettingsImportState.tab == 4; accent: root.accent; ink: root.ink; clicked => { SettingsImportState.tab = 4; SettingsImportState.tab-changed(4); } }
+    }
+
+    if SettingsImportState.tab == 6: ScrollView {
+        preferred-height: AnalysisState.active && AnalysisState.ready && !root.privacy ? 450px : 120px;
+        if !root.privacy: AnalysisPanel { ink: root.ink; muted: root.muted; line: root.line; padding-right: 10px; }
+        if root.privacy: Info { ink: root.muted; text: "Im Privatmodus sind die Freigaben ausgeblendet."; }
     }
 
     // ---- 0: import
@@ -438,5 +560,5 @@ export component SettingsImportPanel inherits VerticalLayout {
             ? SettingsImportState.status : SettingsImportState.db-progress-named;
         color: root.negative; font-size: 12px; wrap: word-wrap;
     }
-    HorizontalLayout { alignment: end; Button { text: "Schließen"; clicked => { root.close(); } } }
+    HorizontalLayout { alignment: end; Button { text: "Schließen"; clicked => { AnalysisState.forget(); root.close(); } } }
 }

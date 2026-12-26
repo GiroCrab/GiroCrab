@@ -3,6 +3,9 @@ import GiroCrabCore
 #if canImport(UserNotifications)
 @preconcurrency import UserNotifications
 #endif
+#if os(macOS)
+import CoreGraphics
+#endif
 
 /// PSD2 (Enable Banking) consents: expiry display, scheduled background
 /// syncs while the app runs, and a notification before a consent expires.
@@ -131,6 +134,9 @@ extension AppModel {
     func startAutoSync() {
         autoSyncTask?.cancel()
         guard !isDemo else { return }
+        #if os(macOS)
+        observeScreenLock()
+        #endif
         autoSyncTask = Task { [weak self] in
             // let the launch / unlock settle first
             try? await Task.sleep(nanoseconds: 60 * 1_000_000_000)
@@ -147,12 +153,44 @@ extension AppModel {
         autoSyncTask = nil
     }
 
+    /// Lock state of the Mac's screen (#3641). While locked the schedule only
+    /// skips; the unlock starts it anew, so a fetch missed meanwhile is caught
+    /// up once after the settling minute, not once per missed slot.
+    func screenLockChanged(locked: Bool) {
+        guard locked != screenLocked else { return }
+        screenLocked = locked
+        if !locked, autoSyncTask != nil { startAutoSync() }
+    }
+
+    #if os(macOS)
+    /// The distributed lock notifications: posted for every lock (menu, hot
+    /// corner, ⌃⌘Q, lid), also while the display stays on, unlike
+    /// `NSWorkspace.screensDidSleepNotification` (display sleep) or
+    /// `sessionDidResignActiveNotification` (only fast user switching).
+    /// Delivered immediately: AppKit holds distributed notifications back while
+    /// the app is inactive, which it is behind the lock screen. After the
+    /// registration the current state is read once (a lock before the first
+    /// schedule start, e.g. while the vault loads).
+    private func observeScreenLock() {
+        guard screenLockObservers.isEmpty else { return }
+        let center = DistributedNotificationCenter.default()
+        screenLockObservers = [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)].map { name, locked in
+            let observer = ScreenLockObserver { [weak self] in self?.screenLockChanged(locked: locked) }
+            center.addObserver(observer, selector: #selector(ScreenLockObserver.fire), name: Notification.Name(name),
+                               object: nil, suspensionBehavior: .deliverImmediately)
+            return observer
+        }
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        if session?["CGSSessionScreenIsLocked"] as? Bool == true { screenLockChanged(locked: true) }
+    }
+    #endif
+
     /// Starts at most one quiet sync when nothing else is going on.
     func autoSyncTick(now: Date = Date()) {
         guard let initialVault = vault, canStartScheduledBankSync else { return }
         // Preserve the legacy periodic refresh of gold prices.
         if inheritedAutoSyncHours > 0 || hasScheduledBankSync { refreshAssetPrices() }
-        guard let due = connections.first(where: { isScheduledSyncDue($0, now: now) }) else { return }
+        guard let due = connections.first(where: { isScheduledSyncDue($0, now: now, beforePolicyCheck: true) }) else { return }
         withFreshBankingPolicy { [self] in
             // The vault or the settings may have changed while the policy refreshed.
             guard vault === initialVault, canStartScheduledBankSync,
@@ -173,12 +211,15 @@ extension AppModel {
             && afterSettingsDismiss == nil
     }
 
-    private func isScheduledSyncDue(_ connection: BankConnection, now: Date) -> Bool {
+    /// `beforePolicyCheck`: a block for want of an online check does not count yet, since
+    /// the check that follows can lift it.
+    private func isScheduledSyncDue(_ connection: BankConnection, now: Date, beforePolicyCheck: Bool = false) -> Bool {
+        let gate = bankingGate(for: connection)
         guard !connection.allAccountsArchived, supportsSyncSchedule(connection),
-              bankingGate(for: connection) == nil else { return false }
+              gate == nil || (beforePolicyCheck && gate?.reason == .checkUnavailable) else { return false }
         let hours = syncSchedule(connection.id)
         let attempt = AppDefaults.store.double(forKey: AutoSync.attemptKey(connection.id))
-        guard AutoSync.decide(hours: hours, isUnlocked: true, lastSyncUnix: connection.lastSyncUnix,
+        guard AutoSync.decide(hours: hours, isUnlocked: !screenLocked, lastSyncUnix: connection.lastSyncUnix,
                               lastAttemptUnix: attempt > 0 ? Int64(attempt) : nil, now: now) == .run else { return false }
         // The last scheduled fetch of this login failed on a demanded approval
         // (FinTS TAN / app approval, #1997): retrying at every interval would
@@ -257,3 +298,12 @@ extension AppModel {
         return parts
     }
 }
+
+#if os(macOS)
+/// Target of a selector-based observer (only that API takes a suspension behaviour).
+private final class ScreenLockObserver: NSObject {
+    private let action: @MainActor () -> Void
+    init(_ action: @escaping @MainActor () -> Void) { self.action = action }
+    @objc func fire() { Task { @MainActor [action] in action() } }
+}
+#endif

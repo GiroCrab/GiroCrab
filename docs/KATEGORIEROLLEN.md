@@ -69,11 +69,7 @@ Prüfe zuerst diese Fälle in der angegebenen Reihenfolge. Der erste Treffer zä
 1. **Mit einem Darlehen verknüpft?** Die Buchung zählt zum Darlehen. Ist dieses
    in der Ansicht ausgeblendet, erscheint die Zahlung dort als Umbuchung.
 2. **Rolle Neutral?** Die Buchung zählt als Umbuchung.
-3. **Vorteil wie Saveback oder Round up?** Eine eigene Vorteilsbuchung wird
-   gesondert erfasst. Ein Abgang erhöht die Ausgaben, ein Eingang bleibt aus
-   beiden Summen heraus. Ein bloßer Hinweis auf den Bonus beim Einkauf reicht
-   dafür nicht.
-4. **Geldanlage erkannt?** Zum Beispiel können die Rolle Investment, ein
+3. **Geldanlage erkannt?** Zum Beispiel können die Rolle Investment, ein
    erkannter ETF oder „Wertpapierkauf“ im Buchungstext den Ausschlag geben.
 
 Für die übrigen Buchungen gilt dieser Entscheidungsweg.

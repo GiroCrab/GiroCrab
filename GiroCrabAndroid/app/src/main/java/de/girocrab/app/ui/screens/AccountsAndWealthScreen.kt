@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
 import de.girocrab.app.ui.theme.GiroColors
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
@@ -27,10 +29,12 @@ import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EventRepeat
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FiberNew
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Money
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.RequestQuote
@@ -38,6 +42,7 @@ import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Wallet
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
@@ -77,6 +82,8 @@ import de.girocrab.app.model.AppUiState
 import de.girocrab.app.model.Booking
 import de.girocrab.app.model.Holding
 import de.girocrab.app.model.ConnectorKind
+import de.girocrab.app.model.Scope
+import de.girocrab.app.model.manualBookingAccounts
 import de.girocrab.app.model.primaryCurrency
 import java.text.NumberFormat
 import java.util.Currency
@@ -106,21 +113,27 @@ fun formatMoney(cents: Long, currency: String = "EUR", masked: Boolean = false):
 fun accountKindLabel(k: AccountKind) = when (k) {
     AccountKind.Giro -> "Girokonto"
     AccountKind.Savings -> "Sparkonto"
+    AccountKind.TimeDeposit -> "Festgeld"
+    AccountKind.BuildingSavings -> "Bausparen"
     AccountKind.CreditCard -> "Kreditkarte"
     AccountKind.Depot -> "Depot"
     AccountKind.Loan -> "Kredit"
     AccountKind.Wallet -> "Wallet"
     AccountKind.Cash -> "Bargeld"
+    AccountKind.Order -> "Bestellkonto"
 }
 
 fun accountKindIcon(k: AccountKind): ImageVector = when (k) {
     AccountKind.Giro -> Icons.Default.AccountBalance
     AccountKind.Savings -> Icons.Default.Savings
+    AccountKind.TimeDeposit -> Icons.Default.Savings
+    AccountKind.BuildingSavings -> Icons.Default.Savings
     AccountKind.CreditCard -> Icons.Default.CreditCard
     AccountKind.Depot -> Icons.Default.ShowChart
     AccountKind.Loan -> Icons.Default.RequestQuote
     AccountKind.Wallet -> Icons.Default.Wallet
     AccountKind.Cash -> Icons.Default.Money
+    AccountKind.Order -> Icons.Default.Wallet
 }
 
 /** Pure composition of the net worth figures, kept out of the UI for testability. */
@@ -142,9 +155,9 @@ data class WealthBreakdown(
 
 fun wealthBreakdown(s: AppUiState): WealthBreakdown {
     val d = s.data
-    // `includeInTotal` is the core's own flag: an account excluded there must not appear in any
-    // overall sum, however visible it is in the list.
-    val visible = d.accounts.filterNot { it.hidden || !it.includeInTotal }
+    // `effectiveInTotal` ist der wirksame Wert aus Gruppe/Archiv und eigenem Schalter.
+    // Der eigene Schalter bleibt in `includeInTotal` und wird nur im Bearbeitungs-Sheet benutzt.
+    val visible = d.accounts.filterNot { it.hidden || !it.effectiveInTotal }
     // No conversion anywhere in the vault: a total across currencies would have no unit.
     val currency = d.primaryCurrency()
     val counted = visible.filter { it.currency.ifBlank { "EUR" } == currency }
@@ -166,7 +179,10 @@ fun wealthBreakdown(s: AppUiState): WealthBreakdown {
     val cards = sumOf(AccountKind.CreditCard)
     val loanAccounts = sumOf(AccountKind.Loan)
     return WealthBreakdown(
-        cash = sumOf(AccountKind.Giro, AccountKind.Savings, AccountKind.Wallet, AccountKind.Cash),
+        cash = sumOf(
+            AccountKind.Giro, AccountKind.Savings, AccountKind.TimeDeposit,
+            AccountKind.BuildingSavings, AccountKind.Wallet, AccountKind.Cash, AccountKind.Order,
+        ),
         depot = if (depotFromHoldings > 0) depotFromHoldings else depotAccounts,
         tangibles = d.assets
             .filter { it.accountId.isBlank() || it.accountId in countedIds }
@@ -178,6 +194,59 @@ fun wealthBreakdown(s: AppUiState): WealthBreakdown {
     )
 }
 
+/** Pure partition of non-hidden accounts for the Konten screen, kept out of Compose for testability. */
+data class AccountsListPartition(
+    val groups: List<Pair<AccountGroup, List<Account>>>,
+    val orphans: List<Account>,
+    val archivedCount: Int,
+)
+
+/**
+ * Filters non-hidden accounts for display in the Konten screen:
+ * - Always excludes `hidden` accounts.
+ * - Excludes `archived` accounts unless [showArchived] is true.
+ * - Omits groups that contain no visible accounts after filtering (e.g. archive-only groups while hidden).
+ */
+fun partitionVisibleAccounts(
+    accounts: List<Account>,
+    groups: List<AccountGroup>,
+    showArchived: Boolean,
+): AccountsListPartition {
+    val nonHidden = accounts.filterNot { it.hidden }
+    val archivedCount = nonHidden.count { it.archived }
+    val visible = if (showArchived) nonHidden else nonHidden.filterNot { it.archived }
+    val grouped = groups.mapNotNull { g ->
+        val accs = visible.filter { it.groupId == g.id }
+        if (accs.isEmpty()) null else g to accs
+    }
+    val groupIds = groups.map { it.id }.toSet()
+    val orphans = visible.filter { it.groupId !in groupIds }
+    return AccountsListPartition(
+        groups = grouped,
+        orphans = orphans,
+        archivedCount = archivedCount,
+    )
+}
+
+/** Group header balance total: archived accounts never contribute (matching iOS). */
+fun groupBalanceCents(accounts: List<Account>): Long =
+    accounts.filterNot { it.archived }.sumOf { it.balanceCents }
+
+/** Currency of a group header total, or null when active accounts mix currencies (no fake EUR sum). */
+fun groupBalanceCurrency(accounts: List<Account>): String? {
+    val currencies = accounts.filterNot { it.archived }
+        .map { it.currency.trim().uppercase().ifBlank { "EUR" } }
+    val currency = currencies.firstOrNull() ?: return null
+    return if (currencies.all { it == currency }) currency else null
+}
+
+/** Whether the per-account Sync action is available for [account] in [group]. */
+fun canSyncAccount(account: Account, group: AccountGroup?): Boolean =
+    !account.archived &&
+        group != null &&
+        group.connector != ConnectorKind.Manual &&
+        group.connector != ConnectorKind.Import
+
 @Composable
 fun AccountsAndWealthScreen(
     state: AppUiState,
@@ -185,12 +254,23 @@ fun AccountsAndWealthScreen(
     onSelectGroup: (String) -> Unit = {},
     onSelectAccount: (String) -> Unit = {},
     onSync: (Account) -> Unit = {},
+    onEditAccount: (Account) -> Unit = {},
+    onNewManualBooking: (String?) -> Unit = {},
     onOpenWealth: () -> Unit = {},
+    onOpenGroups: () -> Unit = {},
+    onImportFile: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val masked = state.privacyMode
     val wealth = remember(state.data) { wealthBreakdown(state) }
     val collapsed = remember { mutableStateOf(setOf<String>()) }
+    var showArchived by rememberSaveable { mutableStateOf(false) }
+    val offlineAccounts = remember(state.data.accounts, state.offlineAccountIds) {
+        manualBookingAccounts(state.data, state.offlineAccountIds)
+    }
+    val partition = remember(state.data.accounts, state.data.groups, showArchived) {
+        partitionVisibleAccounts(state.data.accounts, state.data.groups, showArchived)
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxWidth(),
@@ -219,32 +299,127 @@ fun AccountsAndWealthScreen(
             }
         }
 
-        item { SectionTitle("Konten") }
-        val visibleAccounts = state.data.accounts.filterNot { it.hidden }
-        val groups = state.data.groups
-        items(groups, key = { it.id }) { g ->
-            val accs = visibleAccounts.filter { it.groupId == g.id }
-            if (accs.isNotEmpty()) {
-                AccountGroupSection(
-                    group = g,
-                    accounts = accs,
-                    open = g.id !in collapsed.value,
-                    badges = badges,
-                    masked = masked,
-                    onToggle = {
-                        collapsed.value = if (g.id in collapsed.value) collapsed.value - g.id else collapsed.value + g.id
-                    },
-                    onSelectGroup = { onSelectGroup(g.id) },
-                    onSelectAccount = onSelectAccount,
-                    onSync = onSync,
-                )
+        item {
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onOpenGroups).padding(horizontal = 4.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.size(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Kontogruppen", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        "Gruppen anlegen, umbenennen und Konten zuordnen",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+
+        if (!state.demoActive) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClick = onImportFile).padding(horizontal = 4.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.UploadFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.size(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Buchungen aus Datei importieren", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                        Text(
+                            "CSV, XML, CAMT oder MT940",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        item { SectionTitle("Konten") }
+        // 4.5b: Ohne Offline-Konten gibt es keinen Einstieg — kein Dialog, der am Kern scheitert.
+        if (offlineAccounts.isNotEmpty()) {
+            item {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = {
+                            val selected = (state.scope as? Scope.OneAccount)?.accountId
+                            onNewManualBooking(selected?.takeIf { id -> offlineAccounts.any { it.id == id } })
+                        })
+                        .padding(horizontal = 4.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.size(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Neue Buchung", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (masked) "••••" else "Für ein Offline-Konto erfassen",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+        items(partition.groups, key = { it.first.id }) { (g, accs) ->
+            AccountGroupSection(
+                group = g,
+                accounts = accs,
+                open = g.id !in collapsed.value,
+                badges = badges,
+                masked = masked,
+                onToggle = {
+                    collapsed.value = if (g.id in collapsed.value) collapsed.value - g.id else collapsed.value + g.id
+                },
+                onSelectGroup = { onSelectGroup(g.id) },
+                onSelectAccount = onSelectAccount,
+                onSync = onSync,
+                onEditAccount = onEditAccount,
+            )
+        }
         // Accounts whose group is unknown must never disappear.
-        val orphans = visibleAccounts.filter { a -> groups.none { it.id == a.groupId } }
-        if (orphans.isNotEmpty()) {
-            items(orphans, key = { "orphan-${it.id}" }) { a ->
-                AccountRow(a, null, badges, masked, { onSelectAccount(a.id) }, { onSync(a) })
+        if (partition.orphans.isNotEmpty()) {
+            items(partition.orphans, key = { "orphan-${it.id}" }) { a ->
+                AccountRow(a, null, badges, masked, { onSelectAccount(a.id) }, { onSync(a) }, { onEditAccount(a) })
+            }
+        }
+        if (partition.archivedCount > 0) {
+            item(key = "archived-toggle") {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { showArchived = !showArchived }
+                        .padding(horizontal = 4.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Default.Archive,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.size(12.dp))
+                    Text(
+                        text = if (showArchived) {
+                            "Archivierte Konten ausblenden"
+                        } else {
+                            "Archivierte Konten anzeigen (${partition.archivedCount})"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        if (showArchived) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
@@ -266,6 +441,7 @@ private fun AccountGroupSection(
     onSelectGroup: () -> Unit,
     onSelectAccount: (String) -> Unit,
     onSync: (Account) -> Unit,
+    onEditAccount: (Account) -> Unit,
 ) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(1.dp)) {
@@ -278,15 +454,18 @@ private fun AccountGroupSection(
                 Spacer(Modifier.size(8.dp))
                 Text(group.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f).clickable(onClick = onSelectGroup), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(formatMoney(accounts.sumOf { it.balanceCents }, masked = masked),
-                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val totalCurrency = groupBalanceCurrency(accounts)
+                if (totalCurrency != null) {
+                    Text(formatMoney(groupBalanceCents(accounts), currency = totalCurrency, masked = masked),
+                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Icon(if (open) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                     contentDescription = if (open) "Gruppe einklappen" else "Gruppe ausklappen")
             }
             AnimatedVisibility(open) {
                 Column {
                     accounts.forEach { a ->
-                        AccountRow(a, group, badges, masked, { onSelectAccount(a.id) }, { onSync(a) })
+                        AccountRow(a, group, badges, masked, { onSelectAccount(a.id) }, { onSync(a) }, { onEditAccount(a) })
                     }
                 }
             }
@@ -302,48 +481,71 @@ private fun AccountRow(
     masked: Boolean,
     onClick: () -> Unit,
     onSync: () -> Unit,
+    onEdit: () -> Unit,
 ) {
-    val tint = Color(group?.colorHex ?: 0xFF607D8B)
+    // Die Konto-Marke trägt die gespeicherte Kontofarbe; die Gruppe behält ihre eigene Farbe.
+    val isArchived = account.archived
+    val mutedAlpha = if (isArchived) 0.6f else 1f
+    val tint = Color(account.colorHex)
     val unread = badges.unreadByAccount[account.id] ?: 0
     val docs = badges.documentsByAccount[account.id] ?: 0
     // Subtitle `Kind · Bank · Holder` (#587); holder falls back to the group name.
     val subtitle = listOfNotNull(
+        if (isArchived) "Archiviert" else null,
         accountKindLabel(account.kind),
         account.bankName.takeIf { it.isNotBlank() },
         account.holder.takeIf { it.isNotBlank() } ?: group?.name?.takeIf { it.isNotBlank() },
     ).joinToString(" · ")
-    val canSync = group != null && group.connector != ConnectorKind.Manual && group.connector != ConnectorKind.Import
+    val canSync = canSyncAccount(account, group)
 
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BadgedBox(badge = { if (unread > 0) Badge { Text(unread.toString()) } }) {
+        BadgedBox(
+            badge = { if (unread > 0) Badge { Text(unread.toString()) } },
+            modifier = Modifier.alpha(mutedAlpha),
+        ) {
             Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center) {
                 Icon(accountKindIcon(account.kind), contentDescription = null, tint = tint)
             }
         }
         Spacer(Modifier.size(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(account.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (masked) "••••" else subtitle, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f).alpha(mutedAlpha)) {
+            Text(
+                account.name,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (isArchived) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                if (masked) (if (isArchived) "Archiviert" else "••••") else subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         if (docs > 0) {
             Icon(Icons.Default.Description, contentDescription = "$docs Belege", modifier = Modifier.size(16.dp).alpha(0.6f))
             Text(docs.toString(), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(start = 2.dp, end = 8.dp))
         }
-        val negative = account.balanceCents < 0
-        Text(
-            formatMoney(account.balanceCents, account.currency, masked),
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            color = if (negative) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-        )
+        // Archived accounts show no balance (matching iOS SidebarView.swift #667).
+        if (!isArchived) {
+            val negative = account.balanceCents < 0
+            Text(
+                formatMoney(account.balanceCents, account.currency, masked),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = if (negative) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+            )
+        }
         if (canSync) {
             IconButton(onClick = onSync) { Icon(Icons.Default.Sync, contentDescription = "Abrufen") }
         }
+        IconButton(onClick = onEdit) { Icon(Icons.Default.Edit, contentDescription = "Konto bearbeiten") }
     }
 }
 

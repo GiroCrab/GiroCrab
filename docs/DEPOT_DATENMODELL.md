@@ -13,6 +13,8 @@ accounts (kind = 'brokerage')
   └── depot_values             Wert des Depots je Tag und Quelle (abgeleitet)
 
 security_classifications       Nutzerwahl je Wertpapier (security_key), unabhängig vom Konto
+security_symbols               Tickersymbol je ISIN (Schritt 76), unabhängig vom Konto
+security_prices                Tageskurse je ISIN und Quelle (Schritt 77), unabhängig vom Konto
 ```
 
 Sachwerte (`kind` mit `assets::is_tangible`) haben ein eigenes Modell: `asset_items`, `asset_quantities`,
@@ -57,6 +59,23 @@ Umsätze eines Depots, getrennt von den Geldbuchungen (`transactions`).
 - `quantity`, `price_cents`, `currency`, `value_cents`, `fees_cents`, `taxes_cents`, `accrued_interest_cents`,
   `fx_rate` (NULL = keine Fremdwährung), `booking_text`.
 - `cash_transaction_id` verweist (`ON DELETE SET NULL`) auf die zugehörige Geldbuchung (`link_cash_bookings`).
+- **Aus einer Kontobuchung abgeleitete Ausschüttungen** (`external_id` beginnt mit `ertrag:`): Manche Banken melden
+  eine Ausschüttung nur als Gutschrift auf dem Verrechnungskonto. `connectors/distribution_credits.rs` liest sie bei
+  jedem Abruf aus allen gespeicherten Buchungen des Zugangs, bisher nur für comdirect (REST und FinTS). Regeln gibt es
+  nur für Banken mit belegtem Wortlaut. Die Kennung besteht aus WKN, Ertragstag, Nettobetrag, Währung und einem
+  Fingerabdruck des Verrechnungskontos (`sync_merge::account_mark`, aus der IBAN gebildet, ohne sie zu nennen). Sie
+  ist deshalb bei jedem Abrufweg und auf jedem Gerät gleich. Wird die IBAN erst später bekannt, geht die Zeile mit
+  ihrem Depot auf die neue Kennung über. Zwei gleiche Gutschriften auf demselben Konto zählen als eine. Bleibt offen,
+  zu welchem Depot die Zahlung gehört, entsteht keine Zeile. Hat der Zugang mehrere Depots, muss die genannte
+  Stückzahl zum Ertragstag dort belegt sein: durch vollständige Umsätze oder durch einen Bestand, der höchstens 14
+  Tage entfernt gemeldet wurde, ohne Umsatz des Wertpapiers dazwischen. Eine vorhandene Ausschüttung mit gleichem
+  Wertpapier, Nettobetrag und Tag geht vor und wird mit der Gutschrift verknüpft.
+- **Aus Kontobuchungen abgeleitete Aktivitäten von quirion** (`external_id` beginnt mit `umsatz:`): Käufe, Verkäufe,
+  Ausschüttungen, Steuern und Honorar, siehe `docs/quirion-connector.md`.
+- Beide Ableitungen laufen bei jedem Abruf und einmal je Regelstand beim Öffnen oder Wiederherstellen des Tresors
+  (`connectors::derive_stored_activities`, Einstellung `activities.version`).
+- Endet `booking_text` mit „ (netto)“ (`NET_ONLY_SUFFIX`), nennt die Bank nur den ausgezahlten Betrag: `value_cents`
+  ist dann netto, Brutto und Steuer sind unbekannt.
 - Abgleich: `changed_ms` (neuester Stand gewinnt), `deleted_ms` als weiches Löschen. Indizes auf
   `(account_id, booking_date, deleted_ms)` und `(isin, deleted_ms)`.
 - Aus ihr lässt sich die **Menge zu einem Tag** zurückrechnen (Käufe/Verkäufe), soweit der Umsatzverlauf reicht.
@@ -77,8 +96,72 @@ aktuelle Gesamtwert des Kontos. Die historischen Werte stehen getrennt davon in 
 | Daten | Schreibt | Liest |
 |---|---|---|
 | `holdings` | `connectors/persist.rs` (`store_fetch`), Datenbank-Importer (`importers/`) | Depotansicht, Vermögen, Klassifizierung |
-| `security_transactions` | `connectors/persist.rs` (`security_transactions::upsert` beim Abruf); ein Import schreibt keine Umsätze | Aktivitäten im Depot, Kennzahlen |
+| `security_transactions` | `connectors/persist.rs` (`security_transactions::upsert` beim Abruf), `connectors/distribution_credits.rs`, `connectors/quirion/activities.rs`; ein Import schreibt keine Umsätze | Aktivitäten im Depot, Kennzahlen |
 | `security_classifications` | `set_asset_class_override`, `set_instrument_override` (Kontextmenü) | Zusammensetzung (`classified_assets`) |
+
+## Tickersymbole (`security_symbols`, Schritt 76)
+
+`security_symbols(isin, symbol, exchange, currency, source, changed_ms)`, Schlüssel `isin`: je Wertpapier ein Symbol, für
+alle Depots des Tresors. Ein Abruf ersetzt Positionen, diese Tabelle fasst er nicht an. Von Hand eingetragene Symbole haben
+`source = user`; `exchange` und `currency` bleiben dabei leer. Ein entferntes Symbol steht als leerer `symbol` in der Zeile,
+damit das Entfernen die anderen Geräte erreicht. Beim Abgleich gewinnt je ISIN die neuere Änderung (`changed_ms`); bei gleicher Zeitmarke entscheiden Symbol, Quelle, Börse
+und Währung (der größere Wert), ein Entfernen verliert also den Gleichstand.
+Pflege: „Stammdaten bearbeiten“. Sachwerte und direkt gehaltene Coins haben kein Symbol.
+
+„Ermitteln“ (`security_symbols/lookup.rs`, nur auf Klick): OpenFIGI nennt die Börsenplätze zur ISIN, Ticker plus
+Börsen-Suffix ergibt das Symbol, und der Chart bei Yahoo Finance muss die Währung der Position bestätigen (höchstens zwei
+Anfragen). Sonst fragt die App die Yahoo-Suche (höchstens drei weitere Anfragen); dort zählt nur ein Treffer, dessen Name
+dieselben unterscheidenden Wörter hat wie der der Position. Weiterleitungen und Wiederholungen sind abgeschaltet. Verlangt wird die Währung der
+angeklickten Position (Handelswährung, sonst Kontowährung); ist keine bekannt, wird nichts angefragt. Der Treffer ist ein
+Vorschlag im Feld, bei belegtem Feld erst nach Rückfrage. Erst „Speichern“ schreibt ihn (`source = auto` mit Börse und
+Währung); ein inzwischen von Hand geändertes oder entferntes Symbol bleibt. Gesendet werden die ISIN und die gefundenen
+Ticker, nie Namen, Beträge oder Bestände.
+
+## Tageskurse eines Wertpapiers (`security_prices`, Schritt 77)
+
+Kurse sind andere Daten als der Wertverlauf unten und füllen dessen Lücken nicht: [ADR 0015](adr/0015-price-series-vs-value-history.md).
+Gespeichert werden nur Kurse aus einem **manuellen** Import je Position; die App ruft dafür nichts ab.
+
+- **Tabelle:** `security_prices(key, date, price_micros, currency, source, units_date, imported_ms)`, Schlüssel
+  `(key, date, source)`. `key` ist die ISIN, `price_micros` der Kurs in Millionstel der Währungseinheit, `units_date` der Tag, in
+  dessen Stückelung der Kurs gilt (Chart-Antwort: `meta.regularMarketTime`; CSV: leer). Zehn Jahre Tageskurse eines Wertpapiers
+  brauchen etwa 180 kB.
+- **Quellen und Vorrang** je Tag: `manual` > `import` > `service` > `bank`. Der Dateiimport schreibt `import`,
+  ein von Hand eingetragener Kurs (`edit.rs`) `manual`; er gilt deshalb auch nach dem nächsten Import weiter.
+  Bankkurse stehen am Ende, weil sie nach einem Split nicht umgerechnet werden.
+- **Korrigieren und löschen:** Ein erneuter Import ersetzt den Kurs des Tages in seiner Quelle. Löschen in
+  der App betrifft alle gespeicherten Kurse des Tages, auch den von Hand eingetragenen; „Alle importierten Kurse löschen“
+  (`delete_imported_prices`) nur die der Quelle `import`. Ein gelöschter Kurs bleibt als
+  Zeile mit `price_micros = 0`, damit die Löschung andere Geräte erreicht. Im Abgleich gewinnt der neuere `imported_ms`, bei
+  Gleichstand der größere Kurs, dann Währung und `units_date`. Grenzen davon: Geht die Uhr eines Geräts vor, kann dessen älterer
+  Kurs eine spätere Löschung auf einem anderen Gerät überstimmen; und eine Korrektur von Hand, die beim Löschen noch nicht
+  abgeglichen war, bleibt erhalten.
+- **Bestätigter Umfang:** Beim Ersetzen der Reihe und bei „Alle importierten Kurse löschen“ gibt die App mit, was die Rückfrage
+  gezählt hat: die Tage, deren importierter Kurs wegfällt. Sind es inzwischen andere, etwa nach einem Abgleich, schreibt der Core
+  nichts, und die App zeigt den neuen Umfang. Geprüft werden nur diese Tage: Ein inzwischen abgeglichener Kurs eines anderen
+  Tages wird beim Übernehmen durch den Kurs der Datei ersetzt.
+- **CSV** (`security_prices/csv.rs`): `Datum;Kurs(;Währung)` oder die Historie eines Kursportals (`Close` zählt, nicht `Adj Close`).
+  `a/b/JJJJ` wird nur gelesen, wenn die Datei Tag oder Monat beweist. Ob `1.234` Tausender enthält, entscheiden die übrigen Kurse
+  der Datei; geben sie keinen Hinweis, wird die Datei abgelehnt.
+- **Chart-Antwort** (`chart_json.rs`, als Datei gesichertes JSON): nur mit `dataGranularity` = `1d`; es gilt der Tag an der Börse
+  (`exchangeTimezoneName`, sonst wird die Datei abgelehnt). `GBp`, `ZAc` und
+  `ILA` werden in die Hauptwährung umgerechnet. Der letzte Kurs kann von einem noch offenen Handelstag stammen; der nächste Import
+  ersetzt ihn.
+- **Währung:** aus der Datei oder vom Nutzer gewählt, nie geraten und nie umgerechnet (#569). Weicht sie von der Währung der
+  Position ab, meldet die Vorschau das; der Import bleibt möglich.
+- **Aktiensplits:** Kursportale rechnen alte Kurse nach einem Split um. Weichen alle gemeinsamen Tage (mindestens zwei) um denselben
+  Faktor von 1,4 oder mehr ab, lehnt der Import die Datei ab und die Vorschau meldet `other_units`. Mit `replacing` ersetzt sie
+  die ganze importierte Reihe; Tage ohne Kurs in der Datei werden gelöscht, deshalb darf sie dafür keine fehlerhaften Zeilen
+  enthalten (`faulty` in der Vorschau sagt das vorab). Kurse der Quelle `manual` bleiben.
+- **Symbol:** Die Vorschau nennt das Symbol der Datei zum Vergleich, gespeichert wird es nicht.
+- **Kursreihe** (`security_prices/series.rs`, `Vault::security_price_series`): je Tag und Währung höchstens ein Kurs. Ein
+  gespeicherter Kurs gewinnt. Vor dem ersten und nach dem letzten geladenen Kurs (`import`, `service`) derselben Währung
+  ergänzen Bankkurse (`bank`) die Tage, dazwischen nicht: Portale rechnen alte Kurse nach einem Split um, die Bank nicht. Ein
+  Kurs der Quelle `manual` verdrängt den Bankkurs nur an seinem Tag. Bankkurs = Wert ÷ Stückzahl der Position aus
+  `depot_observations`, nur Abrufe mit Stückzahl, bei mehreren am Tag der letzte. Bankkurse werden bei jeder Abfrage berechnet
+  und nicht in `security_prices` gespeichert. Gelöschte Konten zählen nicht, Tage ohne Kurs fehlen in der Reihe.
+- **Käufe und Verkäufe** (`Vault::security_trade_marks`) gehören nicht zur Reihe: je Tag, Richtung und Währung eine Marke mit dem
+  Durchschnittskurs (Bruttowert ÷ Stückzahl) über alle Depots.
 
 ## Wertverlauf eines Depots (`depot_observations` → `depot_values`, Schritt 28)
 
@@ -86,7 +169,7 @@ aktuelle Gesamtwert des Kontos. Die historischen Werte stehen getrennt davon in 
 keine Kurse je Stück (außer Menge und Kurs eines Abrufs), keine berechneten Werte. Ein Depot hat keine Buchungen, über
 die man den Wert zurückrechnen könnte, und die angebundenen Banken melden nur den aktuellen Wert. Der Verlauf entsteht
 deshalb aus Punkten: je Abruf der gemeldete Depotwert mit seinem Stichtag, dazu die Historie eines Datenbank-Imports.
-Eine Kursquelle gibt es nicht und ist nicht geplant (ein Verlauf aus Kursen bräuchte Kursserien je Handelsplatz und
+Eine automatische Kursquelle gibt es nicht und ist nicht geplant (ein Verlauf aus Kursen bräuchte Kursserien je Handelsplatz und
 Währung, die Menge je Tag und eine Weitergabe von Kennungen an Dritte; Ausnahme: das Nachladen von Krypto-Kursen, unten).
 
 Zwei Schichten (`girocrab-core/src/depot_values.rs`, `depot_values/`):
@@ -194,8 +277,8 @@ depot_values(
   Zuwachs in die Summe springt.
 - `Vault::depot_value_positions(account_id)`: Positionen mit Verlauf, verkaufte eingeschlossen (`held`), mit erstem und
   letztem Tag. `Vault::position_value_history(account_id, position)`: Tageswert einer Position aus `depot_observations`
-  ab ihrem ersten Wert, bis heute oder bis zum Verkauf (`PositionHistorySheet`). Eine Reihe in anderer Währung wird in
-  ihrer eigenen gezeigt.
+  ab ihrem ersten Wert, bis heute oder bis zum Verkauf. Eine Reihe in anderer Währung wird in ihrer eigenen gezeigt. Die
+  Apple-App zeigt je Position statt dessen den Kursverlauf (`PriceHistorySheet`, ADR 0015), Linux und Windows noch diesen Wert.
 
 **Datenlage** (`Vault::depot_history_coverage(account_ids)`, `depot_values/coverage.rs`): welche Tage ein Depot und jede
 Position als Wert haben, als Abschnitte (`spans`) und Lücken (`gaps`), nicht als Tagespunkte. Reine Leseabfrage auf
@@ -224,4 +307,5 @@ der Datenlage als „Berechnet“ getrennt gezeigt. Positionsverläufe entstehen
 **Demo** (`--demo-seed`): Das Welt-Depot hat ein Jahr lückenloser Abruf-Werte mit Positionen und einer vor 60 Tagen
 verkauften Position, einer drei Wochen nicht gemeldeten Position und einer importierten Reihe in USD, das Einzeltitel-Depot
 beginnt erst vor 120 Tagen (Teilsumme in der Summe, eine Position ohne Verlauf), das Krypto-Depot hat wenige Lücken von ein
-bis sieben Tagen und eine ältere importierte Strecke, an deren Überlappung der Abruf gewinnt.
+bis sieben Tagen und eine ältere importierte Strecke, an deren Überlappung der Abruf gewinnt. Die Abrufe von Welt- und Einzeltitel-Depot nennen auch die Stückzahl, daraus
+entstehen die Bankkurse des Kursverlaufs.

@@ -2,7 +2,7 @@ import SwiftUI
 import XCTest
 @testable import GiroCrabUI
 
-/// Secondary texts and symbols of a booking row on the solid selection colour (#2594).
+/// Secondary texts, tags and symbols on the actual selection, including subdued bands.
 final class RowTextTests: XCTestCase {
     private func resolved(_ style: RowText, selected: Bool) -> Color {
         var environment = EnvironmentValues()
@@ -10,11 +10,23 @@ final class RowTextTests: XCTestCase {
         return style.resolve(in: environment)
     }
 
-    func testSelectedRowTurnsEveryRowTextWhite() {
+    func testSelectedTextFollowsTheBandInTheSameWindow() throws {
+        var environment = EnvironmentValues()
+        environment.onSelectedBookingRow = true
+        environment.colorScheme = .light
+        environment.surfaceStyle = .tinted
+        environment.headerStyle = .subdued
+        let subdued = environment.listSelectionPalette
+        XCTAssertEqual(subdued.fill.hexRGB, "#C9D3E0")
+        XCTAssertEqual(RowText.text.resolve(in: environment).hexRGB, "#202B36")
+        XCTAssertEqual(RowText.symbol.resolve(in: environment), subdued.primary)
+        environment.headerStyle = .accent
+        let accent = environment.listSelectionPalette
+        XCTAssertNotEqual(accent.fill, subdued.fill)
+        XCTAssertEqual(RowText.text.resolve(in: environment).hexRGB, "#FFFFFF")
         for style in [RowText.secondary, RowText.tertiary] {
-            XCTAssertEqual(resolved(style, selected: true), RowText.selectedSecondary)
+            XCTAssertEqual(style.resolve(in: environment), accent.secondary)
         }
-        XCTAssertEqual(resolved(RowText.text, selected: true), .white)
     }
 
     func testOtherRowsKeepTheThemeColours() {
@@ -32,33 +44,29 @@ final class RowTextTests: XCTestCase {
         }
     }
 
-    /// The row sits on an opaque fill: the colour the row really draws (resolved from `RowText`), mixed
-    /// with that fill, must reach AA on both styles, light and dark.
-    func testSelectedSecondaryReachesAAOnTheSelectionFill() throws {
-        let foreground = try Self.srgb(resolved(RowText.secondary, selected: true))
-        for style in AppSurfaceStyle.allCases {
-            let fill = Theme.surfaces(style).rowSelection
-            for hex in [fill.light, fill.dark] {
-                let mixed = Self.mix(foreground, over: hex)
-                XCTAssertGreaterThanOrEqual(ReadableColor.contrast(mixed, hex), 4.5, "\(style) \(hex)")
+    func testSelectionContrastAcrossAllLooksAndBackgrounds() throws {
+        for look in AppColorLook.allCases {
+            for scheme in [ColorScheme.light, .dark] {
+                for contrast in [ColorSchemeContrast.standard, .increased] {
+                    let palette = ListSelectionPalette.resolve(look, scheme: scheme, contrast: contrast)
+                    let row = try XCTUnwrap(palette.fill.hexRGB)
+                    let tag = try XCTUnwrap(palette.tagFill.hexRGB)
+                    let marker = try XCTUnwrap(palette.marker.hexRGB)
+                    let minimum = contrast == .increased ? 7.0 : 4.5
+                    let context = "\(look) \(scheme) \(contrast)"
+                    XCTAssertGreaterThanOrEqual(ReadableColor.contrast(marker, row), 3, context)
+                    let categories = ["#B5474F", "#EEEE00", "#000000", "#FFFFFF", "#556DEE", "#757575", ""]
+                    let colours = [palette.primary, palette.secondary, palette.positive]
+                        + categories.map { palette.readable(hex: $0) }
+                    for colour in colours {
+                        let ink = try XCTUnwrap(colour.hexRGB)
+                        for surface in [row, tag] {
+                            XCTAssertGreaterThanOrEqual(ReadableColor.contrast(ink, surface), minimum,
+                                                        "\(context) \(ink) on \(surface)")
+                        }
+                    }
+                }
             }
         }
-    }
-
-    /// Red, green, blue and alpha (0…1) of a colour in sRGB.
-    private static func srgb(_ color: Color) throws -> [Double] {
-        let resolved = color.resolve(in: EnvironmentValues()).cgColor
-        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
-        let converted = try XCTUnwrap(resolved.converted(to: space, intent: .defaultIntent, options: nil))
-        return try XCTUnwrap(converted.components).map(Double.init)
-    }
-
-    private static func mix(_ foreground: [Double], over hex: String) -> String {
-        let digits = hex.replacingOccurrences(of: "#", with: "")
-        let value = UInt32(digits, radix: 16) ?? 0
-        let background = [16, 8, 0].map { Double((value >> UInt32($0)) & 0xFF) / 255 }
-        let alpha = foreground[3]
-        let mixed = (0..<3).map { Int(((alpha * foreground[$0] + (1 - alpha) * background[$0]) * 255).rounded()) }
-        return String(format: "#%02X%02X%02X", mixed[0], mixed[1], mixed[2])
     }
 }

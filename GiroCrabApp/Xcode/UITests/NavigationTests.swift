@@ -9,7 +9,7 @@ final class NavigationTests: XCTestCase {
     }
 
     func testEverydayBand() { assertTitle("Alltag & Konsum", in: "alltag") }
-    func testSavingsPlanBand() { assertTitle("Sparpläne & Perks", in: "sparplaene") }
+    func testSavingsPlanBand() { assertTitle("Sparpläne & Investitionen", in: "sparplaene") }
     func testWealthOpens() { assertWealthTitle("Vermögen, Alles", in: "vermoegen") }
     func testWealthCashBand() { assertWealthTitle("Vermögen, Cash", in: "vermoegen-cash") }
     func testWealthSecuritiesBand() { assertWealthTitle("Vermögen, Wertpapiere", in: "vermoegen-wertpapiere") }
@@ -199,7 +199,7 @@ final class NavigationTests: XCTestCase {
         segments.buttons.element(boundBy: 1).tap()
         XCTAssertTrue(app.staticTexts["Alltag & Konsum"].firstMatch.waitForExistence(timeout: 10), "Alltag öffnet sich nicht")
         segments.buttons.element(boundBy: 2).tap()
-        XCTAssertTrue(app.staticTexts["Sparpläne & Perks"].firstMatch.waitForExistence(timeout: 10), "Sparpläne öffnen sich nicht")
+        XCTAssertTrue(app.staticTexts["Sparpläne & Investitionen"].firstMatch.waitForExistence(timeout: 10), "Sparpläne öffnen sich nicht")
         segments.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.staticTexts["Alle Konten"].firstMatch.waitForExistence(timeout: 10))
     }
@@ -247,6 +247,44 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Lastschriften"].firstMatch.waitForExistence(timeout: 10))
         bookings.tap()
         XCTAssertTrue(app.staticTexts["Alle Konten"].firstMatch.waitForExistence(timeout: 10))
+    }
+
+    /// Wiederwahl des aktuellen Eintrags im Seitenleisten-Sheet schließt es ebenfalls.
+    func testReselectingCurrentEntryClosesTheSheet() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp(view: "vermoegen")
+        XCTAssertTrue(app.staticTexts["wealth.band.title"].waitForExistence(timeout: 10))
+        showSidebar(in: app)
+        app.staticTexts["Vermögen"].firstMatch.tap()
+        let gone = NSPredicate(format: "exists == false")
+        expectation(for: gone, evaluatedWith: app.staticTexts["Neue Umsätze"].firstMatch)
+        waitForExpectations(timeout: 10)
+    }
+
+    /// iPad drehen mit offenen Belegen: Suchbegriff bleibt erhalten (die Ansicht wird unter neuem Parent gebaut).
+    func testIPadRotationKeepsDocumentsSearch() throws {
+        try XCTSkipUnless(isPad, "Layoutwechsel nur auf dem iPad")
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launchApp(view: "belege")
+        let search = app.buttons.matching(NSPredicate(format: "label IN %@", ["Suche", "Suchen", "Search"])).firstMatch
+        let field = app.searchFields.firstMatch
+        if !field.exists || !field.isHittable {
+            XCTAssertTrue(search.waitForExistence(timeout: 10))
+            search.tap()
+        } else {
+            field.tap()
+        }
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.typeText("Rechnung")
+        XCTAssertTrue(app.searchFields.matching(NSPredicate(format: "value == %@", "Rechnung")).firstMatch
+            .waitForExistence(timeout: 10))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(app.staticTexts["Neue Umsätze"].firstMatch.waitForExistence(timeout: 10), "Seitenleiste steht nicht")
+        // Quer sitzt die Suche zugeklappt in der Symbolleiste: aufklappen, dann steht der Begriff im Feld.
+        let kept = app.searchFields.matching(NSPredicate(format: "value == %@", "Rechnung")).firstMatch
+        if !kept.exists, search.waitForExistence(timeout: 5) { search.tap() }
+        XCTAssertTrue(kept.waitForExistence(timeout: 10), "Suchbegriff ging beim Drehen verloren")
     }
 
     func testToolbarSearchFocusesInPortrait() {

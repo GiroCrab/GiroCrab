@@ -97,6 +97,9 @@ pub struct PrintReportOptions {
     /// Statement export ("Umsatzliste"): German dates and amounts, owner and IBAN in
     /// the header, opening and closing balance, no totals.
     pub statement_style: bool,
+    /// Omit the opening and closing balances from a statement (independent of daily balances).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub hide_period_balances: bool,
 }
 
 impl Default for PrintReportOptions {
@@ -113,6 +116,7 @@ impl Default for PrintReportOptions {
             newest_first: true,
             logo: PrintReportLogo::Header,
             statement_style: false,
+            hide_period_balances: false,
         }
     }
 }

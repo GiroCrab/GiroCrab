@@ -11,7 +11,7 @@
 //!  * Tier 3 – the UI falls back to the category's SF Symbol.
 //!
 //! The module also classifies every booking into a `FlowKind`, so ETF savings
-//! plans, Saveback and Round up never count as consumption ("Konsumausgaben").
+//! plans and investments never count as consumption ("Konsumausgaben").
 //!
 //! The user can switch the recognition off, switch off single bundled merchants
 //! and add own ones (#1373, Einstellungen › Händler): [`MerchantRules`] applies
@@ -99,8 +99,6 @@ pub enum FlowKind {
     Income,
     /// ETF / crypto / stock savings plans and purchases.
     Investment,
-    /// Trade Republic Saveback and Round up.
-    Perk,
     /// Between own accounts, card settlements, top-ups.
     Transfer,
     /// Loan instalments / repayments (Darlehen).
@@ -1753,66 +1751,6 @@ pub(crate) fn classify_by_kind(
     .0
 }
 
-/// Trade Republic writes the perk a card payment earned into its purpose —
-/// "Saveback · 1%: 0,49 €", "Saveback: 0,10 €", "Round up: 0,45 €" — a rate
-/// annotation on the paying transaction, not the perk booking itself
-/// (#2561). Only TR's words get annotation handling; how other banks label
-/// their perks is unknown, so [`OTHER_PERK_WORDS`] keep the plain match.
-const TR_PERK_WORDS: &[&str] = &["saveback", "round up"];
-
-/// Perk words beyond Trade Republic's (#2561): plain substring match, no
-/// annotation handling.
-const OTHER_PERK_WORDS: &[&str] = &["roundup", "round-up", "aufrunden"];
-
-/// True if `s` begins with a money amount — `0,32`, `1%`, `-0,10`, `€ 5` —
-/// so a `:`/`·` after a perk keyword is a rate annotation ("Saveback · 1%:
-/// 0,49 €"), not a label ("Saveback · Ausgeführt") (#2561). A digit-led
-/// token counts only when its number ends at an amount boundary (space,
-/// `%`, currency, end of text): `21Shares` is an ETF name, not an amount.
-fn starts_amountish(s: &str) -> bool {
-    let mut it = s.trim_start().chars();
-    match it.next() {
-        Some('€' | '$' | '£') => true,
-        Some('+' | '-' | '−') => it
-            .next()
-            .is_some_and(|c| c.is_ascii_digit() || matches!(c, '€' | '$' | '£')),
-        Some(c) if c.is_ascii_digit() => {
-            let tail = it.as_str();
-            let n = tail
-                .chars()
-                .take_while(|c| c.is_ascii_digit() || matches!(c, ',' | '.'))
-                .count();
-            match tail[n..].chars().next() {
-                None => true,
-                Some(c) => c.is_whitespace() || matches!(c, '%' | '€' | '$' | '£'),
-            }
-        }
-        _ => false,
-    }
-}
-
-/// True if `t` ([`normalise`]d) names a Trade Republic perk booking itself,
-/// not a card payment that merely earned one: a keyword directly followed
-/// by `:`/`·` and an amount is TR's rate annotation on the earning payment
-/// ("Saveback · 1%: 0,49 €", "Saveback: 0,10 €", "Round up: 0,45 €")
-/// (#2561). A bare keyword or one followed by a label stays a perk
-/// ("Saveback · Ausgeführt", "Saveback: Core MSCI World").
-fn has_perk_keyword(t: &str, words: &[&str]) -> bool {
-    words.iter().any(|w| {
-        let mut rest = t;
-        while let Some(i) = rest.find(w) {
-            let mut tail = rest[i + w.len()..].trim_start().chars();
-            let annotation =
-                matches!(tail.next(), Some('·' | ':')) && starts_amountish(tail.as_str());
-            if !annotation {
-                return true;
-            }
-            rest = &rest[i + w.len()..];
-        }
-        false
-    })
-}
-
 /// [`classify_by_kind`] plus the reason a booking was read as a transfer (#2211).
 ///
 /// The reason names the mechanism, the front ends translate it. `None` for every
@@ -1837,17 +1775,30 @@ pub(crate) fn classify_with_reason(
 /// Facts shared by all parts of a booking, independent of amounts and categories.
 #[derive(Clone, Copy)]
 pub(crate) struct TextSignals {
-    perk: bool,
-    perk_note: bool,
     investment: bool,
+    /// Standalone Saveback / Round-up execution field (e.g. Trade Republic
+    /// `"Saveback"`, `"Round up"`, `"benefits_saveback_execution"`). Counts as
+    /// `FlowKind::Investment` only on debits (`amount_cents < 0`), never on
+    /// positive Saveback credits (`FlowKind::Income`) and never on card payments
+    /// carrying a Saveback/Round-up rate note (`"Saveback · 1%: 0,25 €"`).
+    saveback_roundup_execution: bool,
     loan: bool,
     transfer: Option<TransferReason>,
 }
 
+fn is_standalone_saveback_or_roundup(field: &str) -> bool {
+    let s = field.trim();
+    s.eq_ignore_ascii_case("saveback")
+        || s.eq_ignore_ascii_case("round up")
+        || s.eq_ignore_ascii_case("round-up")
+        || s.eq_ignore_ascii_case("roundup")
+        || s.eq_ignore_ascii_case("aufrunden")
+        || s.eq_ignore_ascii_case("benefits_saveback_execution")
+        || s.eq_ignore_ascii_case("benefits_spare_change_execution")
+}
+
 pub(crate) fn text_signals(counterparty: &str, purpose: &str, booking_text: &str) -> TextSignals {
     let t = normalise(&format!("{counterparty} {purpose} {booking_text}"));
-    let perk = has_perk_keyword(&t, TR_PERK_WORDS) || contains_any(&t, OTHER_PERK_WORDS);
-    let perk_note = contains_any(&t, TR_PERK_WORDS);
     let investment = contains_any(
         &t,
         &[
@@ -1897,10 +1848,12 @@ pub(crate) fn text_signals(counterparty: &str, purpose: &str, booking_text: &str
     } else {
         None
     };
+    let saveback_roundup_execution = is_standalone_saveback_or_roundup(counterparty)
+        || is_standalone_saveback_or_roundup(purpose)
+        || is_standalone_saveback_or_roundup(booking_text);
     TextSignals {
-        perk,
-        perk_note,
         investment,
+        saveback_roundup_execution,
         loan,
         transfer,
     }
@@ -1915,13 +1868,10 @@ impl TextSignals {
         account_kind: AccountKind,
     ) -> (FlowKind, Option<TransferReason>) {
         use crate::models::CategoryRole;
-        if self.perk {
-            return (FlowKind::Perk, None);
-        }
-        // A rate note can trigger the investment starter rule without being a perk (#2583).
-        if (category_role == Some(CategoryRole::Investment) && !self.perk_note)
+        if category_role == Some(CategoryRole::Investment)
             || matches!(merchant_kind, K::Etf | K::Crypto | K::Stock)
             || self.investment
+            || (self.saveback_roundup_execution && amount_cents < 0)
         {
             return (FlowKind::Investment, None);
         }
@@ -1982,10 +1932,6 @@ pub fn payment_method(
         "Bestellung"
     } else if booking_text == "Amazon-Erstattung" {
         "Erstattung"
-    } else if has_perk_keyword(&t, &["saveback"]) {
-        "Saveback"
-    } else if has_perk_keyword(&t, &["round up"]) || t.contains("roundup") {
-        "Round up"
     } else if t.contains("sparplan") {
         "Sparplan"
     } else if contains_any(&t, &["zinsen"]) {
@@ -2566,6 +2512,10 @@ mod tests {
     #[test]
     fn classifies_flows() {
         let m = |cp: &str| MerchantResolver::resolve(cp, "");
+        // #3247: Saveback / Round up have no special Perk flow; standalone Saveback /
+        // Round-up debits count as Investment even without an ETF/index merchant name,
+        // positive Saveback credits count as Income, and regular card payments carrying a
+        // Saveback/Round-up note stay Consumption.
         assert_eq!(
             classify(
                 -4_04,
@@ -2576,11 +2526,8 @@ mod tests {
                 "",
                 AccountKind::Checking
             ),
-            FlowKind::Perk
+            FlowKind::Investment
         );
-        // A payment that only earned a perk keeps its own flow (#2561): the
-        // rate subtitle is an annotation, not the perk booking itself. TR
-        // fills purpose and booking text with it, so it appears twice.
         assert_eq!(
             classify(
                 -31_96,
@@ -2617,96 +2564,53 @@ mod tests {
             ),
             FlowKind::Consumption
         );
-        // A label or status behind `:`/`·` is no rate annotation: the keyword
-        // still names the perk booking itself.
         assert_eq!(
             classify(
-                -4_04,
-                "Core MSCI World USD (Acc)",
-                "Saveback: Core MSCI World USD (Acc)",
-                "",
-                &m("Core MSCI World USD (Acc)"),
+                4_04,
+                "Trade Republic",
+                "Saveback",
+                "Saveback",
+                &m("Trade Republic"),
                 "",
                 AccountKind::Checking
             ),
-            FlowKind::Perk
+            FlowKind::Income
         );
         assert_eq!(
             classify(
                 -4_04,
-                "Kleingeldsparen",
-                "Aufrunden: Kleingeldsparen",
-                "",
-                &m("Kleingeldsparen"),
-                "",
-                AccountKind::Checking
-            ),
-            FlowKind::Perk
-        );
-        // A digit-led label is no amount either — ETF names like 21Shares
-        // start with digits, so the token must end at an amount boundary.
-        assert_eq!(
-            classify(
-                -4_04,
-                "21Shares Bitcoin ETP",
-                "Saveback: 21Shares Bitcoin ETP",
-                "",
-                &m("21Shares Bitcoin ETP"),
-                "",
-                AccountKind::Checking
-            ),
-            FlowKind::Perk
-        );
-        // Deliberately TR-only: rate annotations of non-TR perk words keep
-        // the plain match — how other banks write theirs is unknown (#2561).
-        assert_eq!(
-            classify(
-                -4_04,
-                "Rewe",
-                "Aufrunden: 0,45 €",
-                "",
-                &m("Rewe"),
-                "",
-                AccountKind::Checking
-            ),
-            FlowKind::Perk
-        );
-        assert_eq!(
-            classify(
-                -4_04,
-                "Core MSCI World USD (Acc)",
-                "Saveback · Ausgeführt",
-                "",
-                &m("Core MSCI World USD (Acc)"),
-                "",
-                AccountKind::Checking
-            ),
-            FlowKind::Perk
-        );
-        // One bare keyword wins over annotations elsewhere in the text.
-        assert_eq!(
-            classify(
-                -4_04,
-                "Core MSCI World USD (Acc)",
-                "Saveback · Ausgeführt, Saveback · 1%: 0,04 €",
-                "",
-                &m("Core MSCI World USD (Acc)"),
-                "",
-                AccountKind::Checking
-            ),
-            FlowKind::Perk
-        );
-        assert_eq!(
-            classify(
-                -4_04,
-                "Core MSCI World USD (Acc)",
+                "Trade Republic",
                 "Round up",
-                "",
-                &m("Core MSCI World USD (Acc)"),
+                "Round up",
+                &m("Trade Republic"),
                 "",
                 AccountKind::Checking
             ),
-            FlowKind::Perk
+            FlowKind::Investment
+        );
+        assert_eq!(
+            classify(
+                -5_47,
+                "Global Equity ETF",
+                "Saveback",
+                "Saveback",
+                &m("Global Equity ETF"),
+                "",
+                AccountKind::Checking
+            ),
+            FlowKind::Investment
+        );
+        assert_eq!(
+            classify(
+                -5_47,
+                "Global Equity ETF",
+                "",
+                "BENEFITS_SAVEBACK_EXECUTION",
+                &m("Global Equity ETF"),
+                "",
+                AccountKind::Checking
+            ),
+            FlowKind::Investment
         );
         assert_eq!(
             classify(
@@ -2759,9 +2663,8 @@ mod tests {
     }
 
     #[test]
-    fn perk_rate_annotations_are_no_perk_payment_method() {
-        // The earned-perk subtitle stays with the payment (#2561); the method
-        // labels "Saveback"/"Round up" belong to the perk booking itself.
+    fn perk_notes_do_not_produce_perk_payment_methods() {
+        // #3247: Saveback/Round up have no special payment_method labels.
         assert_eq!(
             payment_method(
                 "Saveback · 1%: 0,32 €",
@@ -2784,11 +2687,11 @@ mod tests {
         );
         assert_eq!(
             payment_method("Saveback", "Saveback", AccountKind::Checking, -4_04, false),
-            "Saveback"
+            "Buchung"
         );
         assert_eq!(
             payment_method("Round up", "", AccountKind::Checking, -4_04, false),
-            "Round up"
+            "Buchung"
         );
     }
 

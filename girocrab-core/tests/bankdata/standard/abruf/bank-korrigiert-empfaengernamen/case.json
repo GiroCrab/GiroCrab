@@ -1,0 +1,81 @@
+{
+  "connector": "fints",
+  "description": "#2009: Die Bank liefert dieselbe camt-Buchung (gleiche Bankreferenz) erst mit dem Clearing-Haus als Empfänger, beim nächsten Abruf mit dem Händler und danach wieder mit dem Clearing-Haus. Erwartet: nach dem zweiten Abruf trägt die Buchung den Händler, und die Kategorie folgt ihm (#3389); der dritte Abruf holt den ersetzten Namen nicht zurück (#3508). Muster aus den Tests zu #3389/#3508, keine echten Daten.",
+  "fetches": [
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 98701,
+          "balance_date": "2026-12-02"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:REF1",
+          "booking_date": "2026-12-01",
+          "value_date": "2026-12-01",
+          "amount_cents": -1299,
+          "currency": "EUR",
+          "counterparty": "Landesbank Hessen-Thueringen",
+          "purpose": "Kartenzahlung girocard 2026-11-30",
+          "booking_text": "Kartenzahlung"
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 98701,
+          "balance_date": "2026-12-02"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:REF1",
+          "booking_date": "2026-12-01",
+          "value_date": "2026-12-01",
+          "amount_cents": -1299,
+          "currency": "EUR",
+          "counterparty": "REWE Markt GmbH",
+          "purpose": "Kartenzahlung girocard 2026-11-30",
+          "booking_text": "Kartenzahlung"
+        }
+      ]
+    },
+    {
+      "accounts": [
+        {
+          "external_ref": "ACC",
+          "name": "Giro",
+          "currency": "EUR",
+          "kind": "checking",
+          "balance_cents": 98701,
+          "balance_date": "2026-12-02"
+        }
+      ],
+      "transactions": [
+        {
+          "account_ref": "ACC",
+          "external_id": "camt:REF1",
+          "booking_date": "2026-12-01",
+          "value_date": "2026-12-01",
+          "amount_cents": -1299,
+          "currency": "EUR",
+          "counterparty": "Landesbank Hessen-Thueringen",
+          "purpose": "Kartenzahlung girocard 2026-11-30",
+          "booking_text": "Kartenzahlung"
+        }
+      ]
+    }
+  ]
+}

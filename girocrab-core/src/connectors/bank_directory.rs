@@ -311,6 +311,13 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             "bhw, mybhw",
             "bausparvertrag bausparen baufinanzierung darlehen",
         ),
+        // the other Landesbausparkassen have portals of their own: no bare "lbs"
+        (
+            ConnectorKind::LbsSued,
+            "LBS Süd (Bausparen)",
+            "lbs sud, lbs baden wurttemberg, lbs bayern, lbs rheinland pfalz, lbs sudwest",
+            "bausparvertrag bausparen bauspardarlehen",
+        ),
         (
             ConnectorKind::Kontist,
             "Kontist",
@@ -329,6 +336,12 @@ fn own_api() -> Vec<(ConnectorKind, &'static str, &'static str, &'static str)> {
             "Bitcoin-Wallet (xpub)",
             "",
             "bitcoin btc krypto crypto kryptowährung wallet xpub ypub zpub hardware wallet mempool",
+        ),
+        (
+            ConnectorKind::Ethereum,
+            "Ethereum-Adressen",
+            "",
+            "ethereum eth ether krypto crypto kryptowährung wallet adresse hardware wallet",
         ),
         (
             ConnectorKind::Finpension,
@@ -991,6 +1004,8 @@ mod tests {
             ("scalable", ConnectorKind::ScalableCapital),
             ("Interactive Brokers", ConnectorKind::Ibkr),
             ("ibkr", ConnectorKind::Ibkr),
+            ("eth", ConnectorKind::Ethereum),
+            ("Ethereum", ConnectorKind::Ethereum),
         ] {
             let r = search(q, vec![], 10);
             assert!(
