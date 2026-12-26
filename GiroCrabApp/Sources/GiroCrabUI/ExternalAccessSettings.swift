@@ -201,7 +201,6 @@ struct ExternalAccessSettings: View {
                 SecretText(text: config, hasSecret: token != nil)
                     .appFont(.caption, design: .monospaced)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .sensitive()
                 if token == nil {
                     Text("Den Schlüssel sehen Sie nur direkt nach dem Erzeugen: Ersetzen Sie „gcapi_…“ durch Ihren Schlüssel, oder erzeugen Sie einen neuen, dann steht er bereits im Eintrag.")
                         .appFont(.callout).foregroundStyle(.secondary)
