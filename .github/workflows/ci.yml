@@ -277,7 +277,7 @@ jobs:
         run: python3 -I GiroCrabLinux/scripts/i18n-report.py
       - name: Test String-Catalog-Merge-Driver
         run: |
-          python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_bank_community.py scripts/test_bank_project.py scripts/test_site_shots.py scripts/test_ui_screens.py scripts/test_ui_shots.py scripts/test_stamp_swift_sources.py scripts/test_coderabbit_flow.py scripts/test_lint_connectors.py scripts/test_lint_crypto_scope.py scripts/test_lint_bankdata_fixtures.py scripts/test_lint_transfer_integrity.py scripts/test_third_party_notices.py scripts/test_update_notice_versions.py
+          python3 -m unittest scripts/test_xcstrings.py scripts/test_sync_docs.py scripts/test_bank_community.py scripts/test_bank_project.py scripts/test_bank_notify.py scripts/test_site_shots.py scripts/test_ui_screens.py scripts/test_ui_shots.py scripts/test_stamp_swift_sources.py scripts/test_coderabbit_flow.py scripts/test_lint_connectors.py scripts/test_lint_crypto_scope.py scripts/test_lint_bankdata_fixtures.py scripts/test_lint_transfer_integrity.py scripts/test_third_party_notices.py scripts/test_update_notice_versions.py
           python3 scripts/bank_community.py check
       - name: Test AI provenance classifier and Fix-Proof (incl. a real red -> green run)
         run: python3 -m unittest tools/test_export_ai_provenance.py tools/test_check_security_checklist.py tools/test_fix_proof.py

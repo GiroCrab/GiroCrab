@@ -22,6 +22,7 @@ Sign-up is public and voluntary. A maintainer checks explicit consent before lis
 6. No write permission or team membership follows from this role. For assignment use the existing self-assignment process and normal maintainer review.
 
 For the optional second-stage Project automation, see [Project setup and test procedure](bank-community-project.md).
+For opt-in test requests and self-confirmation, see [Notifications and confirmations](bank-community-notifications.md).
 
 ## Route lookup
 

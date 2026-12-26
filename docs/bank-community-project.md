@@ -57,9 +57,9 @@ manual triage. The registry remains the sole source of truth for participation.
 No tester is tagged or assigned by this workflow. The dry-run prints only
 public route metadata and candidate counts, not account details or names.
 
-The separate tester-notification and activity-confirmation workflows require
-their own review. Requests should be explicit and refer to a reviewed,
-project-controlled build. Do not mix them with the existing issue welcome.
+The separate [notification and confirmation workflow](bank-community-notifications.md)
+requires its own review. Requests are explicit and refer to an official Project release.
+They do not change the existing issue welcome.
 No live Project API test is possible before organisation configuration.
 
 ## Local verification

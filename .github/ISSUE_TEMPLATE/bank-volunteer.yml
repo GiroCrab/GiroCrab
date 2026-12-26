@@ -39,7 +39,7 @@ body:
     attributes:
       label: Freiwillige Teilnahme / Voluntary participation
       options:
-        - label: Ich stimme der öffentlichen Nennung meines GitHub-Namens mit der Patenschaft und gezielten GitHub-Testanfragen zu. / I agree to public listing of my GitHub login with this role and targeted test requests on GitHub.
+        - label: Ich stimme der öffentlichen Nennung meines GitHub-Namens mit der Patenschaft sowie gezielten Testanfragen und gelegentlichen Aktivitätsbestätigungen auf GitHub zu. / I agree to public listing of my GitHub login with this role, targeted test requests and occasional activity confirmations on GitHub.
           required: true
   - type: textarea
     id: notes
