@@ -38,6 +38,7 @@ pub(crate) const IMPLEMENTED: &[(&str, &[u32])] = &[
     ("HKSPA", &[1, 2, 3]),
     ("HKTAB", &[4, 5]),
     ("HKEKA", &[3, 4, 5]),
+    ("HKKAU", &[2]),
     ("HKEKP", &[1, 2]),
     ("HKQTG", &[1]),
     ("HKWPD", &[5, 6]),
@@ -545,6 +546,11 @@ impl FinTsConnector {
                     }
                 }
             }
+        }
+        // HIEKAS: statement number allowed : receipt : max entries : formats
+        let eka = self.version("HKEKA");
+        if let Some(p) = reply.all("HIEKAS").find(|s| s.version() == eka) {
+            self.st.eka_by_number = p.get(4, 0) == "J";
         }
         // HIKKUS: storage days : max entries allowed : date range allowed : account required
         // DIKKUS (DKKKU, the predecessor; comdirect) is read the same way: a value that

@@ -5850,6 +5850,127 @@ async fn sparkasse_postfach_only_quiet_without_trust_cookie_reports_skipped_and_
     assert!(!r.hints.is_empty());
 }
 
+const STATEMENTS_STATE: &str = r#"{"system_id": "123", "sec_func": "999", "tan_method_name": "", "tan_medium": "", "versions": {"HKEKA": [5], "HKKAU": [2], "HKQTG": [1]}, "tan_required": {}, "eka_by_number": true}"#;
+// #2378: the bank answers HKEKA without a number with 3010 although its overview (HKKAU)
+// lists statements; replies anonymised from the diagnostic build (codes and layout only).
+const EKA_NONE: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+3060::Bitte beachten Sie die enthaltenen Hinweise.'HIRMS:3:2:3+3010::Keine Daten vorhanden.'";
+// HIKAU v2: number + receipt (0/1/2) + collectable J/N + year + creation date
+const KAU: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIRMS:3:2:3+0020::Auftrag ausgefuehrt.'HIKAU:4:2:3+00009+1+J+2026+20260930'HIKAU:5:2:3+10+0+J++20261031'HIKAU:6:2:3+8+1+N+2026+20260831'";
+const EKA_10: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:5:3+3+20261001:20261031+20261031+2026+10+@8@%PDF-1.7+++++++++@2@ab'";
+const EKA_9: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+0010::OK.'HIEKA:3:5:3+3+20260901:20260930+20260930+2026+9+@8@%PDF-1.7+++++++++@2@cd'";
+const REFUSED: &str = "HNHBK:1:3+000000000000+300+DIALOG1+1'HIRMG:2:2+9050::Teilweise fehlerhaft.'HIRMS:3:2:3+9210::Auszug nicht vorhanden.'";
+
+fn statements_connector(url: &str, state: &str, allowed: &[&str]) -> FinTsConnector {
+    let mut c = two_step_connector(url, serde_json::from_str(state).unwrap());
+    c.upd = vec![upd_acc("0532013000", "", IBAN_A, "Girokonto", allowed)];
+    c
+}
+
+fn statements_ctx() -> ConnectContext {
+    ConnectContext {
+        documents: crate::connectors::Documents::StatementsOnly(IBAN_A.to_string()),
+        ..test_ctx()
+    }
+}
+
+/// Segment id, for HKEKA with the requested number and year.
+fn statement_label(s: &syntax::Segment) -> String {
+    match s.id() {
+        "HKEKA" => format!("HKEKA {}/{}", s.get(3, 0), s.get(4, 0)),
+        id => id.to_string(),
+    }
+}
+
+fn orders(seen: &[Vec<String>]) -> Vec<String> {
+    seen.iter()
+        .flatten()
+        .filter(|i| i.starts_with("HKEKA") || ["HKKAU", "HKQTG"].contains(&i.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Fix-Proof #2378: without the overview no statement arrives.
+#[tokio::test]
+async fn statements_collected_elsewhere_are_fetched_by_number() {
+    let (url, seen) = mock_bank_with(vec![EKA_NONE, KAU, EKA_10, EKA_9], statement_label);
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert_eq!(r.documents.len(), 2);
+    assert_eq!(r.documents[0].date, "2026-10-31");
+    assert!(r.warnings.is_empty() && r.hints.is_empty());
+    // newest first; the one the bank does not hand out is not asked for
+    assert_eq!(
+        orders(&seen.lock().unwrap()),
+        ["HKEKA /", "HKKAU", "HKEKA 10/2026", "HKEKA 9/2026"]
+    );
+    assert!(
+        c.st.pending_receipts.is_empty(),
+        "no receipt for a re-fetch"
+    );
+
+    // the stored state: nothing is asked for twice
+    let state = r.state.unwrap().decode::<serde_json::Value>().unwrap();
+    let (url, seen) = mock_bank_with(vec![EKA_NONE, KAU], statement_label);
+    let mut c = statements_connector(&url, &state.to_string(), &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert!(r.documents.is_empty());
+    assert_eq!(orders(&seen.lock().unwrap()), ["HKEKA /", "HKKAU"]);
+}
+
+#[tokio::test]
+async fn a_statement_the_bank_refuses_does_not_stop_the_others() {
+    let (url, _seen) = mock_bank(vec![EKA_NONE, KAU, REFUSED, EKA_9]);
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert_eq!(r.documents.len(), 1);
+    assert_eq!(
+        r.warnings,
+        ["Ältere Kontoauszüge konnten nicht vollständig geladen werden."]
+    );
+    assert!(!c.st.fetched_statements[IBAN_A].contains("2026/10"));
+}
+
+#[tokio::test]
+async fn the_overview_is_asked_for_only_where_it_can_be_used() {
+    let no_number =
+        STATEMENTS_STATE.replace(r#""eka_by_number": true"#, r#""eka_by_number": false"#);
+    for (state, allowed) in [
+        (no_number.as_str(), &["HKSAL", "HKEKA", "HKKAU"][..]),
+        (STATEMENTS_STATE, &["HKSAL", "HKEKA"][..]),
+    ] {
+        let (url, seen) = mock_bank_with(vec![EKA_NONE], statement_label);
+        let mut c = statements_connector(&url, state, allowed);
+        assert!(
+            c.fetch(&statements_ctx())
+                .await
+                .unwrap()
+                .documents
+                .is_empty()
+        );
+        assert_eq!(orders(&seen.lock().unwrap()), ["HKEKA /"]);
+    }
+}
+
+#[tokio::test]
+async fn an_empty_overview_says_so() {
+    let (url, _seen) = mock_bank(vec![EKA_NONE]);
+    let mut c = statements_connector(&url, STATEMENTS_STATE, &["HKSAL", "HKEKA", "HKKAU"]);
+    let r = c.fetch(&statements_ctx()).await.unwrap();
+    assert_eq!(
+        r.hints,
+        ["Die Bank meldet für dieses Konto keine abholbaren Kontoauszüge."]
+    );
+}
+
+#[test]
+fn the_bank_parameters_say_whether_a_number_may_be_given() {
+    let mut c = FinTsConnector::new("12345678");
+    c.learn_bpd(&reply(b"HIEKAS:32:5:3+1+1+0+J:J:N:3'"));
+    assert!(c.st.eka_by_number);
+    c.learn_bpd(&reply(b"HIEKAS:32:5:3+1+1+0+N:J:N:3'"));
+    assert!(!c.st.eka_by_number);
+}
+
 // --- name check (VoP) for scheduled transfers and standing orders ---
 
 /// Berliner Sparkasse: HKCSA and HKCDE are refused with 9076 when no HKVPP is in front.

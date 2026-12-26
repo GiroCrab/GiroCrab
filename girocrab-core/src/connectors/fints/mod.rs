@@ -268,6 +268,13 @@ struct FinTsState {
     /// them. Saved in the same transaction as the PDFs (`store_fetch`).
     #[serde(default)]
     pending_receipts: Vec<String>,
+    /// HIEKAS: a single statement can be requested by its number (and year).
+    #[serde(default)]
+    eka_by_number: bool,
+    /// Account label -> statements (`year/number`) already fetched, so the explicit fetch
+    /// asks the bank for each one only once. Saved together with the PDFs.
+    #[serde(default)]
+    fetched_statements: HashMap<String, std::collections::BTreeSet<String>>,
     /// The bank accepted the TAN medium only as `SO:<name>` (BestSign security
     /// object); the user enters the plain device name.
     #[serde(default)]
@@ -991,6 +998,21 @@ impl BankConnector for FinTsConnector {
                 match self.statements_pdf(ctx, acc, wanted).await {
                     Ok(d) => {
                         result.documents = d;
+                        // Statements another program already collected are no longer "new":
+                        // the plain request leaves them out, the bank's overview (HKKAU)
+                        // still names them (#2378).
+                        let overview = self.st.eka_by_number
+                            && tx == "HKEKA"
+                            && self.bank_supports("HKKAU")
+                            // its PDFs would be dropped, so nothing may be remembered as fetched
+                            && !ctx.skipped_accounts.contains(wanted)
+                            && upd.as_ref().is_none_or(|u| u.allows("HKKAU"));
+                        if overview {
+                            let older = self.statements_by_number(ctx, acc, wanted).await;
+                            result.documents.extend(older.documents);
+                            result.hints.extend(older.hint);
+                            result.warnings.extend(older.warning);
+                        }
                         result.state = Some(SecretJson::encode(&self.st)?);
                         return Ok(result);
                     }
@@ -1685,6 +1707,7 @@ impl BankConnector for FinTsConnector {
                 .map(|s| s.documents.clone())
                 .unwrap_or_default();
         }
+        kept.fetched_statements = self.stored.fetched_statements.clone();
         SecretJson::encode(&kept).ok()
     }
 
@@ -1821,6 +1844,8 @@ mod sca_seen_tests {
         c.st = c.stored.clone();
         // a PDF page read before the error: its receipt code went into the state
         c.st.pending_receipts.push("bb".into());
+        c.st.fetched_statements
+            .insert("a".into(), ["2026/10".to_string()].into());
         assert!(c.learn_sca("HKCAZ", &reply(&["0030"])));
         let kept: FinTsState = c
             .state_after_failed_fetch()
@@ -1829,6 +1854,7 @@ mod sca_seen_tests {
             .unwrap();
         assert!(kept.sca_seen.contains("HKCAZ"));
         assert_eq!(kept.pending_receipts, vec!["aa".to_string()]);
+        assert!(kept.fetched_statements.is_empty());
     }
 
     #[test]
