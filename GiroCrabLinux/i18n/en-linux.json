@@ -10,6 +10,7 @@
   "Die Advanzia-Seite ist nicht erreichbar. Bitte die Internetverbindung prüfen und den Abruf erneut versuchen.": "The Advanzia page can’t be reached. Please check your internet connection and try the sync again.",
   "Erstattungen mit der Ursprungsbuchung verrechnen": "Net refunds against their original booking",
   "Eine verknüpfte Erstattung zählt in Summen, Budgets und Diagrammen nicht als Einnahme, sondern verringert den Betrag ihrer Ursprungsbuchung, auch rückwirkend in deren Monat. Das gilt, wenn Erstattung und Ursprungsbuchung in den betrachteten Konten liegen. Buchungen, Liste und Kontostände bleiben unverändert.": "A linked refund no longer counts as income in totals, budgets and charts; it reduces the amount of its original booking instead, also retroactively in that booking's month. This applies when the refund and the original booking are in the accounts shown. Bookings, the list and balances stay unchanged.",
+  "Der Bankzugang ist nicht mehr vorhanden.": "The bank connection no longer exists.",
   "Die Aufteilung hat sich geändert. Bitte erneut versuchen.": "The splits have changed. Please try again.",
   "Eine Änderung wird gerade gespeichert. Bitte warten Sie.": "A change is being saved. Please wait.",
   "Diese Erstattungszuordnung ist nicht möglich.": "This refund assignment is not possible.",
@@ -393,5 +394,6 @@
   "Nur Summe": "Total only",
   "Aufgeteilt": "Split",
   "Nur die Gesamtlinie": "Only the total line",
-  "Nach Anlageklasse aufgeteilt, mit Legende als Filter": "Split by asset class, with the legend as a filter"
+  "Nach Anlageklasse aufgeteilt, mit Legende als Filter": "Split by asset class, with the legend as a filter",
+  "Die Kunden-ID ließ sich keinem Bankzugang eindeutig zuordnen. Bitte tragen Sie sie im passenden Bankzugang erneut ein.": "The customer ID could not be matched to one bank login. Please enter it again in the right bank login."
 }

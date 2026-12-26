@@ -388,7 +388,7 @@ Sheet {
             }
             function commit() {
                 const name = bankName.trim()
-                AppModel.addFinTsConnection(name === "" ? "FinTS-Bank " + blz : name, blz, url, login.text, tanMedium.text)
+                AppModel.addFinTsConnection(name === "" ? "FinTS-Bank " + blz : name, blz, url, login.text, tanMedium.text, customerID.text)
             }
             Component.onCompleted: lookup()
             onBlzChanged: lookup()
@@ -439,6 +439,8 @@ Sheet {
                 TextField { id: login; Layout.fillWidth: true; placeholderText: ff.isPostbank ? qsTr("Postbank ID") : ff.isDeutscheBank ? qsTr("Deutsche Bank ID") : qsTr("z. B. VR-NetKey oder Kontonummer") }
                 Text { text: qsTr("TAN-Medium"); color: Theme.text }
                 TextField { id: tanMedium; Layout.fillWidth: true; placeholderText: qsTr("Optional") }
+                Text { text: qsTr("Kunden-ID"); color: Theme.text }
+                TextField { id: customerID; Layout.fillWidth: true; placeholderText: qsTr("Optional"); Accessible.name: qsTr("Kunden-ID"); Sensitive { when: parent.text !== "" } }
             }
             // in the footer, not above the fields: no box in a box (HIG, #881)
             DemoHintBanner { visible: AppModel.demoActive || ff.blz === "99999999"; Layout.fillWidth: true; onFill: login.text = "demo" }
