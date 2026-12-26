@@ -1494,7 +1494,7 @@ private fun TransferSheet(
                 errorMessage = state.error,
                 onClearError = onClearError,
                 onApply = { t ->
-                    recipient = t.recipientName
+                    recipientTyped = t.recipientName
                     iban = formatIban(t.recipientIban)
                     bic = t.recipientBic
                     amount = t.defaultAmountCents?.let { "%d,%02d".format(it / 100, it % 100) }.orEmpty()
