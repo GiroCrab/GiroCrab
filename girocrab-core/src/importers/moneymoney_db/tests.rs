@@ -74,6 +74,7 @@ fn temp(name: &str) -> PathBuf {
 }
 
 pub(crate) fn fake_db_with(compat3: bool, extra: &str) -> String {
+    crate::test_support::fast_password_hashing();
     let path = temp("src.sqlite");
     let c = Connection::open(&path).unwrap();
     c.execute_batch(&format!("PRAGMA key = '{}';", PW.replace('\'', "''")))

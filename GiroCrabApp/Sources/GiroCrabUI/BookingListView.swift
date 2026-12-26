@@ -168,6 +168,9 @@ struct BookingStreamView: View {
                 }
                 #endif
                 .onScrollPhaseChange { _, phase in scrollPhase = phase }
+                // the user moves the list while a clicked day still loads: stay there. Not by the phase,
+                // a mouse wheel leaves it idle.
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, _ in model.pendingDayJump = nil }
                 // Scrolled or dragged to the very end with bookings still missing: a jump past the
                 // rows that fetch the next page early, load the rest and stay at the end (#2372).
                 // Only while the user scrolls: a shorter new list also ends where the old one was.
@@ -214,32 +217,24 @@ struct BookingStreamView: View {
             .onChange(of: model.streamEndRequest) { _, _ in proxy.scrollTo(Self.endID, anchor: .bottom) }
             .onChange(of: model.scope) { _, _ in scrollToTop(proxy) }
             .onChange(of: model.scrollToDay) { _, jump in
-                guard let day = jump?.day else { return }
-                let first = model.dayGroups.first(where: { $0.date == day })?.bookings.first
+                guard let jump else { return }
+                let first = model.dayGroups.first(where: { $0.date == jump.day })?.bookings.first
                 let slots = model.streamSlots
-                withAnimation(Motion.animation(.easeOut(duration: 0.25))) {
-                    if density == .compact, let first, let slot = slots.booking[first.id] {
-                        proxy.scrollTo(slot, anchor: .top)
-                    } else if let slot = slots.day[day] {
-                        proxy.scrollTo(slot, anchor: .top)
-                    }
-                }
+                guard let slot = first.flatMap({ density == .compact ? slots.booking[$0.id] : nil }) ?? slots.day[jump.day] else { return }
                 // select the day's first booking so the detail pane follows
                 if let first {
                     // only when the selection really changes: otherwise nothing consumes the flag
                     if model.selectedBookingID != first.id { model.jumpSelectedBookingID = first.id }
                     model.selectedBookingID = first.id
-                    // Fallback once the day scroll has run: the booking must be on screen, also
-                    // when the day cannot reach the top edge (a short list, the lazy stack
-                    // had not built the day yet). A no-op when it is visible already.
-                    let token = jump?.token
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(350))
-                        guard model.scrollToDay?.token == token, let slot = model.streamSlots.booking[first.id] else { return }
-                        withAnimation(Motion.animation(.easeOut(duration: 0.15))) {
-                            proxy.scrollTo(slot, anchor: density == .standard ? nil : .top)
-                        }
-                    }
+                }
+                // Without animation: on the way there the lazy stack would build row after row.
+                proxy.scrollTo(slot, anchor: .top)
+                // It aims with the estimated heights of rows not built yet and can stop a little short:
+                // aim again once they are laid out, unless the user moved on.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(100))
+                    guard model.scrollToDay == jump, model.selectedBookingID == first?.id, scrollPhase == .idle else { return }
+                    proxy.scrollTo(slot, anchor: .top)
                 }
             }
         }
@@ -1127,7 +1122,8 @@ struct BookingRow: View {
 
     #if os(macOS)
     private var isSelected: Bool { model.selectedBookingIDs.contains(booking.id) }
-    /// The pointer is over the row: it shows its "•••" actions.
+    /// The pointer is over the row: it shows its "•••" actions. Read only in `BookingActions`: read here,
+    /// the whole row would re-run each time the pointer enters or leaves it, also while scrolling.
     @State private var isHovered = false
 
     /// The standard row stays two lines tall even when selected.
@@ -1196,9 +1192,8 @@ struct BookingRow: View {
                     // A fixed slot keeps the selection and hover from resizing the row.
                     Text(verbatim: "•••").appFont(.caption2, weight: .bold).hidden()
                         .overlay {
-                            if sel || isHovered {
-                                BookingActionsMenu(booking: booking, tint: sel ? palette.primary : Theme.tertiary)
-                            }
+                            BookingActions(booking: booking, isSelected: sel, isHovered: $isHovered,
+                                           tint: sel ? palette.primary : Theme.tertiary)
                         }
                     rowIndicators()
                 }
@@ -2075,12 +2070,16 @@ private struct SelectionScroller: View {
         // A far jump (End, Home) aims with estimated heights of rows not yet laid out and can stop
         // short of its target. After a window resize the stack also keeps the old heights of the rows
         // above and takes an unbuilt target for visible (#3490). So aim again, explicitly, until the
-        // expanded row reports that it is in view, unless the selection moved on.
+        // expanded row reports that it is in view, unless the selection moved on or the user scrolls.
+        #if os(macOS)
+        let userScroll = UserScrollWatch()
+        #endif
         Task { @MainActor in
             for delay in [150, 100, 100, 100, 100] {
                 try? await Task.sleep(for: .milliseconds(delay))
                 guard model.selectedBookingID == id else { return }
                 #if os(macOS)
+                if userScroll.hasScrolled { return } // aiming on would pull the list back
                 if density == .compact, liveVisible == id { return }
                 let retryAnchor = density == .compact ? UnitPoint.top
                     : anchor
@@ -2092,6 +2091,23 @@ private struct SelectionScroller: View {
         }
     }
 }
+
+#if os(macOS)
+/// Notes whether the user scrolls (trackpad, wheel, scroll bar) while it exists; `scrollTo` does not count.
+/// Not `onScrollPhaseChange`: it leaves out a short scroll right after a `scrollTo`.
+@MainActor
+private final class UserScrollWatch: NSObject {
+    private(set) var hasScrolled = false
+
+    override init() {
+        super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(didScroll),
+                                               name: NSScrollView.didLiveScrollNotification, object: nil)
+    }
+
+    @objc private func didScroll() { hasScrolled = true }
+}
+#endif
 
 /// Where the stream scrolls a newly selected booking to (#993).
 enum SelectionScrollAnchor {
@@ -2107,6 +2123,55 @@ enum SelectionScrollAnchor {
 }
 
 #if os(macOS)
+/// The "•••" of the selected row and of the row under the pointer.
+struct BookingActions: View {
+    let booking: Booking
+    let isSelected: Bool
+    @Binding var isHovered: Bool
+    let tint: Color
+
+    var body: some View {
+        if isSelected || isHovered {
+            BookingActionsButton(booking: booking, isSelected: isSelected, tint: tint)
+        }
+    }
+}
+
+/// Building the menu takes time, too much for every row that passes under the pointer while the list
+/// scrolls: a hovered row draws the dots and gets the menu once the pointer rests on the row or reaches them.
+private struct BookingActionsButton: View {
+    let booking: Booking
+    let isSelected: Bool
+    let tint: Color
+    @State private var needsMenu = false
+
+    var body: some View {
+        if isSelected || needsMenu {
+            BookingActionsMenu(booking: booking, tint: tint)
+        } else {
+            BookingActionsDots(tint: tint)
+                .fixedSize()
+                .accessibilityHidden(true) // the menu that follows has the label
+                .onHover { if $0 { needsMenu = true } }
+                .task {
+                    // cancelled when the pointer leaves the row
+                    guard (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
+                    needsMenu = true
+                }
+        }
+    }
+}
+
+private struct BookingActionsDots: View {
+    let tint: Color
+
+    var body: some View {
+        Text(verbatim: "•••")
+            .appFont(.caption2, weight: .bold)
+            .foregroundStyle(tint)
+    }
+}
+
 /// "•••" under the amount of a Mac booking row (Golden Gate workbench, #1866): the frequent actions of
 /// the context menu, for that booking (or the multiple selection containing it, like the context menu).
 private struct BookingActionsMenu: View {
@@ -2141,9 +2206,7 @@ private struct BookingActionsMenu: View {
                 .disabled(!redaction.allowsBookingTextCopy || model.counterpartyIBANToCopy(for: booking) == nil)
             }
         } label: {
-            Text(verbatim: "•••")
-                .appFont(.caption2, weight: .bold)
-                .foregroundStyle(tint)
+            BookingActionsDots(tint: tint)
         }
         // not `.borderlessButton`: AppKit draws that label itself and ignores `tint` (#2594)
         .menuStyle(.button)
@@ -2678,6 +2741,13 @@ struct MainToolbar: ViewModifier {
 }
 
 #else
+/// A double-click that no control handles bubbles up to the title bar, which zooms the window: not from the search field.
+final class ToolbarAccessoryController: NSTitlebarAccessoryViewController {
+    override func mouseUp(with event: NSEvent) {
+        if !SearchFieldBackdrop.contains(event, in: view) { super.mouseUp(with: event) }
+    }
+}
+
 /// A leading title-bar accessory sits next to the window buttons and stays outside AppKit's toolbar overflow.
 struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
     let showsToolbar: Bool
@@ -2686,7 +2756,7 @@ struct MacTitlebarAccessory<Content: View>: NSViewRepresentable {
     @ViewBuilder let content: () -> Content
 
     final class Host: NSView {
-        private let controller = NSTitlebarAccessoryViewController()
+        private let controller = ToolbarAccessoryController()
         private let hostingView = NSHostingView(rootView: AnyView(EmptyView()))
         private weak var installedWindow: NSWindow?
         private var showsToolbar = true

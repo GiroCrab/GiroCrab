@@ -62,26 +62,39 @@ extension AppModel {
         }
     }
 
-    /// "Fehlende Kurse nachladen": loads the daily prices of the gaps of a crypto depot; the outcome
-    /// shows as a toast. nil: locked, swapped meanwhile or failed.
-    func backfillCryptoHistory(accountId: Int64) async -> CryptoBackfill? {
-        guard let pin = pinVault() else { return nil }
+    /// "Fehlende Kurse nachladen" in the price history of a coin (`key`: `crypto:BTC`): what it did, in words.
+    /// `before`: where the last run ended (`continueBefore`); returned as `next` for another click.
+    /// nil: cancelled, locked, swapped meanwhile or already running. Cancelling the task ends the load: requests
+    /// under way finish unused, no other starts, and what was stored before stays.
+    func loadMissingPrices(key: String, before: String? = nil) async -> (text: String, next: String?)? {
+        guard !Task.isCancelled, let vault, let pin = pinVault(), !cryptoStore.loadingPrices else { return nil }
+        let load = UUID()
+        cryptoStore.priceLoad = load
+        defer { if cryptoStore.priceLoad == load { cryptoStore.priceLoad = nil } }
+        // taken here, so a cancellation before the core gets to start counts too
+        let ticket = vault.priceLoadTicket()
         do {
-            let r = try await pin.runAsync { try await $0.backfillCryptoHistory(accountId: accountId) }
+            let r = try await withTaskCancellationHandler {
+                try await pin.runAsync { try await $0.loadMissingPrices(key: key, before: before, ticket: ticket) }
+            } onCancel: { vault.cancelPriceLoad() }
             cryptoPricesLogged()
-            guard isCurrent(pin) else { return nil }
-            cryptoChanged()
-            var parts = [String(localized: "Kurse für \(Int(r.filledDays)) Tage nachgeladen")]
-            if r.remainingDays > 0 { parts.append(String(localized: "\(Int(r.remainingDays)) Tage noch offen")) }
-            if !r.unknown.isEmpty { parts.append(String(localized: "Kein Euro-Kurs für \(r.unknown.joined(separator: ", "))")) }
-            if let e = r.error { parts.append(String(localized: "Kurse konnten nicht geladen werden: \(e)")) }
-            toast = parts.joined(separator: " · ")
-            return r
+            return isCurrent(pin) && !Task.isCancelled ? (Self.summary(r), r.continueBefore) : nil
         } catch {
             cryptoPricesLogged()
-            if isCurrent(pin) { toast = describe(error) }
-            return nil
+            return isCurrent(pin) && !Task.isCancelled ? (describe(error), before) : nil
         }
+    }
+
+    static func summary(_ r: MissingPricesLoad) -> String {
+        if r.loaded + r.remaining + r.withoutPrice == 0 { return String(localized: "Es fehlen keine Tageskurse.") }
+        var parts = [r.loaded == 1 ? String(localized: "1 Tageskurs nachgeladen.")
+            : String(localized: "\(r.loaded.formatted()) Tageskurse nachgeladen.")]
+        if r.withoutPrice > 0 {
+            parts.append(String(localized: "Tage, für die der Kursdienst keinen Euro-Kurs hat: \(r.withoutPrice.formatted())."))
+        }
+        if let e = r.error { parts.append(String(localized: "Kurse konnten nicht geladen werden: \(e)")) }
+        if r.remaining > 0 { parts.append(String(localized: "Noch offene Tage: \(r.remaining.formatted()). Ein weiterer Klick fragt sie ab.")) }
+        return parts.joined(separator: " ")
     }
 
     /// A price fetch wrote to the Abrufprotokoll (the core logs it): an open protocol window reloads.

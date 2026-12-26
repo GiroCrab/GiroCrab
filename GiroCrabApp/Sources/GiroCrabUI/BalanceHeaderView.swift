@@ -494,14 +494,13 @@ struct StreamHeaderCard: View {
         .capturablePopover(isPresented: $model.showCustomPeriod, arrowEdge: .bottom) {
             CustomPeriodForm()
         }
-        #if os(macOS)
         // anchored on the tag button, so its arrow points there and not at the row's middle
+        // (iPhone: a sheet)
         .capturablePopover(isPresented: $model.showTagFilter,
                            attachmentAnchor: tagButtonFrame.isEmpty ? .rect(.bounds) : .rect(.rect(tagButtonFrame)),
                            arrowEdge: .bottom) {
             TagFilterPopover()
         }
-        #endif
     }
 
     #if os(macOS)
@@ -554,7 +553,8 @@ struct StreamHeaderCard: View {
                 ForEach(model.accountFilterCandidates, id: \.id) { categoryAccountToggle($0) }
             }
         } label: {
-            Label(model.categoryAccountFilterTitle,
+            // with exactly one account chosen the title is its name
+            Label(model.categoryAccountIDs.count == 1 ? redaction.masking(model.categoryAccountFilterTitle) : model.categoryAccountFilterTitle,
                   systemImage: model.categoryAccountIDs.isEmpty ? "building.columns" : "building.columns.fill")
                 .lineLimit(1).fixedSize(horizontal: true, vertical: false)
         }
@@ -570,7 +570,7 @@ struct StreamHeaderCard: View {
             get: { model.categoryAccountIDs.contains(a.id) },
             set: { _ in model.toggleCategoryAccount(a.id) }
         )) {
-            Text(verbatim: a.bankName.isEmpty || a.name.localizedCaseInsensitiveContains(a.bankName) ? a.name : "\(a.name) · \(a.bankName)")
+            Text(verbatim: redaction.masking(a.bankName.isEmpty || a.name.localizedCaseInsensitiveContains(a.bankName) ? a.name : "\(a.name) · \(a.bankName)"))
         }
     }
 
@@ -750,12 +750,10 @@ struct StreamHeaderCard: View {
         case .period: periodMenu
         case .filters: bookingFilterMenu
         case .tags:
-            #if os(macOS)
             if model.showsTagFilter {
                 TagFilterButton { tagButtonFrame = $0 }
                     .filterPill(active: model.tagFilter.isActive)
             }
-            #endif
         case .accounts:
             if model.showsAccountFilter && model.accountFilterCandidates.count > 1 { categoryAccountMenu }
         case .amount: amountFilterPill

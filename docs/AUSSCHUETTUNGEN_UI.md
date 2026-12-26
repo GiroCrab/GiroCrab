@@ -14,7 +14,8 @@ erwartete Zahlungen gibt es deshalb nicht. Was die Bank nicht als Aktivität lie
   einbehalten hat. Netto = Brutto − Steuern − Gebühren. Eigene Steuerzeilen (`tax`) gehören zu keiner einzelnen
   Ausschüttung und zählen nicht mit.
 - comdirect meldet Ausschüttungen nur als Gutschrift auf dem Verrechnungskonto; der Kern legt daraus die Aktivität
-  beim Depot an (`docs/DEPOT_DATENMODELL.md`), ebenso für quirion aus dem Liquiditätskonto. Nennt die Bank nur den Nettobetrag, gilt er auch als Brutto, und der
+  beim Depot an (`docs/DEPOT_DATENMODELL.md`), ebenso für quirion aus dem Liquiditätskonto
+  und für FNZ aus der Wiederanlage im Depot. Nennt die Bank nur den Nettobetrag, gilt er auch als Brutto, und der
   Buchungstext endet mit „(netto)“ (`net_only`). Die Kopfzeile sagt es, wenn der Zeitraum solche Zahlungen hat; die
   Zahlung selbst zeigt bei Brutto und Steuern „–“ (schmal: beide fehlen), „Je Stück“ ist dann netto und wird nur mit
   Nettobeträgen des Vorjahres verglichen. Enthält nur der Zeitraum der Rendite (12 Monate) solche Zahlungen, sagt es

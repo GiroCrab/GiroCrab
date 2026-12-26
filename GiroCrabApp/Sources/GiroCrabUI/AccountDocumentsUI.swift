@@ -33,6 +33,14 @@ struct StatementFetchAction<Title: View>: View {
     }
 
     private func fetch(months: UInt8 = 0) {
+        // ING offers no statements via FinTS: with the Post-Box switched on, fetch from there (#1465)
+        if account.connector == .finTsGeneric, let cid = account.connectionId,
+           let connection = model.connections.first(where: { $0.id == cid }),
+           connection.bankCode == "50010517", model.comdirectPostboxEnabled(cid) {
+            model.fetchComdirectPostbox(connection)
+            didStart()
+            return
+        }
         model.fetchStatements(for: account, months: months)
         didStart()
     }

@@ -55,17 +55,18 @@ gleich anfühlen:
    steht der letzte Kurs, unter dem Zeiger der Kurs und der Handel dieses Tages. Nach mehr als sieben Tagen ohne Kurs bricht
    die Linie ab, ein einzelner Kurs ist ein Punkt. Währungen teilen sich keine Achse: Gibt es Kurse in mehreren, wählt der
    Nutzer eine (vorausgewählt: die häufigste im Zeitraum); ein Handel in anderer Währung steht ohne Kurs am unteren Rand.
-   Ohne ISIN (auch Crypto) gibt es weder Marken noch Import, ein Hinweis sagt das. „Max“ beginnt beim ersten Kurs der gezeigten Währung, eine Zeile
+   Ist nur ein Name bekannt (weder ISIN noch Kryptowährung), gibt es weder Marken noch Import, ein Hinweis sagt das. „Max“ beginnt beim ersten Kurs der gezeigten Währung, eine Zeile
    nennt ältere Käufe und Verkäufe. Ein Klick auf „Kauf“ oder „Verkauf“ in der Legende blendet die Marken aus und ein, solange
    das Fenster offen ist; die Achsen bleiben dabei gleich. Einen Wertverlauf je Position gibt es nicht
-   (ADR 0015). Darunter stehen für Positionen mit ISIN eine Zeile zu den importierten Kursen (Tage, Zeitraum, Währung; auch Tage, an denen ein Kurs von Hand gilt)
+   (ADR 0015). Darunter stehen für Positionen mit ISIN und Kryptowährungen eine Zeile zu den importierten Kursen (Tage, Zeitraum, Währung; auch Tage, an denen ein Kurs von Hand gilt)
    und die Knöpfe „Kurse importieren …“ und, sobald Kurse gespeichert sind, „Gespeicherte Kurse (n) …“ (`StoredPricesSheet`: einen
-   Kurs von Hand überschreiben oder löschen, oder nach einer Rückfrage mit der Anzahl der Tage alle importierten löschen, die für alle Depots mit dem Wertpapier gilt). Der Import (`PriceImportSheet`) führt durch drei Schritte: (1) das gespeicherte
+   Kurs von Hand überschreiben oder löschen, oder nach einer Rückfrage mit der Anzahl der Tage alle importierten oder, bei Kryptowährungen, alle nachgeladenen löschen, die für alle Depots mit dem Wertpapier gilt). Der Import (`PriceImportSheet`) führt durch drei Schritte: (1) das gespeicherte
    Tickersymbol, (2) „Kursseite bei Yahoo öffnen“ (nur mit Symbol; öffnet nur den Browser, mit dem kürzesten Zeitraum aus 1, 2,
    5, 10 und 30 Jahren, der die Position seit dem ersten Kauf oder Depotstand abdeckt, ohne bekannten Beginn 1 Jahr
    (`PricePageRange`). Eine kleine Auswahl bietet stattdessen „Maximal (30 Jahre)“ an; sie wird nicht gespeichert. `max` nie:
    Dafür liefert die Seite Monatskurse, die der Import ablehnt), (3) „Aus Zwischenablage einfügen“ (⌘V; gelesen wird sie nur auf diesen Klick oder ⌘V) oder
-   „Datei wählen …“, auch ohne Symbol. Sind Daten eingelesen, weichen die Schritte der Vorschau, „Andere Daten …“ holt sie zurück.
+   „Datei wählen …“, auch ohne Symbol. Bei bekannten Kryptowährungen steht das Symbol fest (`BTC-EUR`), bei anderen bleibt nur Schritt 3. Kryptowährungen
+   haben zusätzlich „Fehlende Kurse nachladen“; ein Satz darunter sagt, was gesendet wird, danach nennt eine Zeile das Ergebnis; bleiben Tage offen, macht der nächste Klick dort weiter. Das Schließen des Fensters beendet das Nachladen, bis dahin geladene Tage bleiben. Sind Daten eingelesen, weichen die Schritte der Vorschau, „Andere Daten …“ holt sie zurück.
    Ein Import ergänzt die importierten Kurse oder ersetzt sie; fallen dabei Tage weg, nennt eine Rückfrage deren Anzahl. Übernommen werden die Daten und die Währung der gezeigten Vorschau (`PriceImportDraft`); sind die wegfallenden Tage inzwischen andere, zeigt sie den neuen Stand, statt zu löschen. Im Privatmodus sind Übernehmen, Speichern und Löschen gesperrt. Beide
    Fenster sind so hoch wie ihr Inhalt und scrollen erst, wenn der Bildschirm nicht reicht (`FittingScrollView`). Positionen, die nicht mehr im
    Bestand sind, aber einen Verlauf haben, stehen eingeklappt unter „Verkaufte Positionen“.
@@ -86,7 +87,9 @@ gleich anfühlen:
    Der Einstandskurs eines Crypto-Bestands nimmt beliebig viele Nachkommastellen an und wird ungerundet
    gespeichert; der Core rechnet Gewinn und Verlust mit diesem Wert.
 
-**Reihenfolge:** Kopf → Kennzahlen → Zusammensetzung → Tabelle gilt für Einzeldepot und Sachwerte-Konto. In `Vermögen › Wertpapiere / Sachwerte` steht die Zusammensetzung direkt unter dem Kopf, die Kennzahlen folgen darunter; bei Wertpapieren kommt vor der Tabelle die Depotübersicht (Karte „Wertpapiere“, jede Zeile öffnet das Depot, Chevron `›`). Im Kopf von `Wertpapiere` wählt ein Zeitraum-Picker den Zeitraum von Ausschüttungen sowie Gebühren & Steuern.
+**Reihenfolge:** Kopf → Kennzahlen → Zusammensetzung → Tabelle gilt für Einzeldepot und Sachwerte-Konto. Auf allen vier Seiten von `Vermögen` (Alles, Cash, Wertpapiere, Sachwerte) gilt: Kopf → Zusammensetzung (nicht auf Sachwerte) → Inhaber- und Schalterleiste → Verlauf → Kennzahlen (wo es welche gibt) → Liste (#3728; der Verlauf steht unter der Zusammensetzung, wie der bisherige Cash-Verlauf); bei Wertpapieren kommt vor der Tabelle die Depotübersicht (Karte „Wertpapiere“, jede Zeile öffnet das Depot, Chevron `›`). Im Kopf von `Wertpapiere` wählt ein Zeitraum-Picker den Zeitraum von Ausschüttungen sowie Gebühren & Steuern.
+
+**Gesamtverlauf (`Vermögen › Alles`, `WealthHistoryChart.swift`):** gestapelte Flächen Cash, Wertpapiere, Sachwerte und (wo vorhanden) Kartenguthaben, Verbindlichkeiten als Fläche unter der Nulllinie, darüber die Linie Nettovermögen. Alle Beträge kommen fertig aus `Vault.wealthHistory`. Ohne „Kredite und Karten abziehen“ entfällt die Schuldenfläche und die Linie zeigt die Vermögenswerte (`grossCents`); „Immobilien ausblenden“ lässt die Gegenstände der direkt gehaltenen Immobilien weg. Ein Klick auf eine Reihe in der Legende zeigt nur diese Reihe und filtert die Liste wie ein Klick in die Zusammensetzung; ein erneuter Klick oder Esc hebt das auf. Ein Klick auf einen Tag wählt den Stichtag. Der Umschalter im Fuß der Karte wählt „Nur Summe“ (Standard: nur die Linie mit Fläche, ohne Reihenauswahl) oder „Aufgeteilt“ (die gestapelten Klassen), gemerkt unter `wealth.historyStyle`. Unter dem Diagramm steht „Zusätzlich: …“ mit dem Wert je anderer Währung am Stichtag oder am letzten Tag (`Vault.wealthHistoryOtherCurrencies`, #569). Die Sachwerte-Seite zeigt den Verlauf ihrer Gegenstände (`Vault.assetItemsHistory`).
 
 Der Seitenrahmen (`AssetAccountFrame`) gibt die Slots vor (Kopf, Kennzahlen, Analyse, Inhalt) und entscheidet
 anhand der verfügbaren Breite zwischen breitem und kompaktem Layout – nicht anhand der Plattform.
@@ -232,8 +235,8 @@ Bestand, „Im Bestand ohne Wertverlauf“ und „Wertverlauf ohne Bestand“ (v
 teilen eine Achse (frühester erster Tag bis heute, `CoverageAxis`), Segmente sind die Abschnitte, Marken die Lücken;
 Positionen in anderer Währung haben eine eigene Farbe. Die Lückenregel steht nur im Kern (`docs/DEPOT_DATENMODELL.md`),
 die Ansicht rechnet nichts nach. Depot- und Positionsnamen sind `.sensitive()`. Der Core-Aufruf läuft über
-`model.vaultOffMain` (`DepotHistoryCoverageModel`). Bei einem Krypto-Depot mit Lücken bietet der Depotabschnitt „Fehlende Kurse nachladen“ (lädt die echten Tageskurse der Lücken nach; der Depotwert dieser Tage ist
-Tageskurs × heutige Menge, ein Näherungswert, `Vault::backfill_crypto_history`); die Tage erscheinen als eigene Zeile „Berechnet“. Prüfen: `--demo-seed --select "Krypto-Depot" --demo-sheet datenlage` bzw.
+`model.vaultOffMain` (`DepotHistoryCoverageModel`). Einen Knopf zum Nachladen gibt es hier nicht: Kurse gehören in den Kursverlauf der
+Position (ADR 0015). Früher berechnete Depotwerte erscheinen weiter als eigene Zeile „Berechnet“. Prüfen: `--demo-seed --select "Krypto-Depot" --demo-sheet datenlage` bzw.
 `--view vermoegen-wertpapiere --demo-sheet datenlage-vermoegen`.
 
 ## Depot-Ordner (`DepotFolderOverview`)

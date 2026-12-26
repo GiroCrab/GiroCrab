@@ -15,6 +15,7 @@ use crate::{
 };
 
 pub(crate) mod portal;
+pub(super) mod reinvestments;
 mod snapshot;
 
 fn invalid(message: &'static str) -> CoreError {

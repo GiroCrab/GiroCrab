@@ -73,6 +73,7 @@ struct CollectionSheet: View {
                     .appFont(.callout).foregroundStyle(Theme.negative)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.top, 8)
             }
+            if model.orderStartWaiting { OrderStartWaitingLine() }
             Divider()
             footer
         }
@@ -101,14 +102,17 @@ struct CollectionSheet: View {
             } header: { Text("Dateien").appSectionHeader() }
             if model.canSubmitDebits {
                 Section {
+                    // not while a submit click waits for the policy check: it has the tick and the PIN of the click
                     if model.collectionFiles.contains(where: { $0.scheme == .b2b }) {
                         Toggle("Die B2B-Mandate sind bei den Banken der Zahlungspflichtigen hinterlegt", isOn: $b2bConfirmed)
                             #if os(macOS)
                             .toggleStyle(.checkbox)
                             #endif
+                            .disabled(model.transferBusy)
                     }
                     if !model.debitPinStored {
                         SecureField("Banking-PIN", text: $pin, prompt: Text("wird nicht gespeichert"))
+                            .disabled(model.transferBusy)
                     }
                     Text("GiroCrab reicht jede Datei bei der Bank ein; du bestätigst jede mit einer TAN. Danach stehen die Einzüge unter „Geplant“ und die Mandate laufen als Folgeeinzug weiter. Die Bank prüft Mandate und Gläubiger-ID selbst.")
                         .appFont(.callout).foregroundStyle(Theme.secondary)
@@ -135,13 +139,14 @@ struct CollectionSheet: View {
                     .disabled(included.isEmpty || invalid > 0)
             } else {
                 Button("Als eingezogen markieren") { model.markCollected(model.collectionFiles, dueDate: due) }
+                    .disabled(model.transferBusy)  // not while a submit click waits: both would mark the same mandates
                 if model.canSubmitDebits {
                     Button("Bei der Bank einreichen") {
                         model.submitCollection(dueDate: due, b2bConfirmed: b2bConfirmed, pin: pin)
                         pin = ""
                     }
                     .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
-                    .disabled(model.collectionFiles.contains(where: { $0.scheme == .b2b }) && !b2bConfirmed)
+                    .disabled(model.transferBusy || (model.collectionFiles.contains(where: { $0.scheme == .b2b }) && !b2bConfirmed))
                 }
             }
         }

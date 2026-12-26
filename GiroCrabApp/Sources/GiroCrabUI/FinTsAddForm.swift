@@ -21,6 +21,7 @@ struct FinTsAddForm: View {
     @State private var bankName = ""
     @State private var login = ""
     @State private var tanMedium = ""
+    @State private var customerID = ""
     /// Bank found in the directory for the current BLZ.
     @State private var found: FinTsBankInfo?
     /// The URL we filled in ourselves; typing anything else marks it as user-edited.
@@ -112,6 +113,9 @@ struct FinTsAddForm: View {
                 .sensitive() // VR-NetKey, account numbers, bank IDs
             TextField("TAN-Medium", text: $tanMedium, prompt: Text(isMilesAndMore ? "Gerätename aus BestSign" : "Optional"))
                 .autocorrectionDisabled()
+            TextField("Kunden-ID", text: $customerID, prompt: Text("Optional"))
+                .autocorrectionDisabled()
+                .sensitive()
             if submit == nil {
                 Button("Bank hinzufügen") { commit() }
                     .keyboardShortcut(.defaultAction)
@@ -177,9 +181,10 @@ struct FinTsAddForm: View {
 
     private func commit() {
         let name = bankName.trimmingCharacters(in: .whitespaces)
-        model.addFinTsConnection(name: name.isEmpty ? "FinTS-Bank \(blz)" : name, blz: blz, url: url, login: login, tanMedium: tanMedium)
+        model.addFinTsConnection(name: name.isEmpty ? "FinTS-Bank \(blz)" : name, blz: blz, url: url, login: login, tanMedium: tanMedium, customerID: customerID)
         login = ""
         tanMedium = ""
+        customerID = ""
         onAdded()
     }
 

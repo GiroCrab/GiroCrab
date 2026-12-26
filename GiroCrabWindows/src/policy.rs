@@ -8,7 +8,9 @@
 //! days after the build; an online check counts for 90 days too. After that bank contact stops
 //! until a check succeeds.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -74,6 +76,7 @@ struct State {
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static STORE: OnceLock<PathBuf> = OnceLock::new();
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Where the last policy verified online is kept: next to the vault. Call once at start.
 pub fn init(vault_path: &Path) {
@@ -187,8 +190,50 @@ fn curl(url: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Writes a complete policy to a unique temp file, flushes it and replaces `path` in one
+/// atomic rename (as on Android). A full disk or crash mid-write leaves the previous file
+/// intact instead of a torn one; `create_new` keeps concurrent writers off the same temp path.
+fn persist(path: &Path, stored: &Stored) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(stored)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("banking-policy.json");
+    let tmp = path.with_file_name(format!("{name}.{}-{seq}-{nonce}.tmp", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 /// Takes a fetched file if signature and `sequence` are valid; anything else changes nothing.
-fn accept(st: &mut State, json: &[u8], sig: &[u8], pq_sig: &[u8], now: SystemTime) -> bool {
+/// The new policy applies in this run even when persistence fails, but `last_check` is only
+/// stamped after an atomic write succeeded so a failed write does not suppress retries for
+/// `FRESHNESS`.
+fn accept(
+    st: &mut State,
+    json: &[u8],
+    sig: &[u8],
+    pq_sig: &[u8],
+    now: SystemTime,
+    store: Option<&Path>,
+) -> bool {
     let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
     let fetched = Stored {
         json: b64(json),
@@ -205,12 +250,12 @@ fn accept(st: &mut State, json: &[u8], sig: &[u8], pq_sig: &[u8], now: SystemTim
     if sequence(&fetched).is_none_or(|n| n < known) {
         return false;
     }
-    if let Some(p) = STORE.get() {
-        let _ = std::fs::write(p, serde_json::to_vec(&fetched).unwrap_or_default());
-    }
+    let persisted = store.is_none_or(|p| persist(p, &fetched).is_ok());
     st.online = Some(fetched);
-    st.last_check = Some(now);
-    true
+    if persisted {
+        st.last_check = Some(now);
+    }
+    persisted
 }
 
 /// Fetches and verifies the policy unless the last successful check is younger than
@@ -226,7 +271,16 @@ pub fn refresh(version: &str) -> Block {
         } else {
             curl(&format!("{URL}.mldsa65.sig")).unwrap_or_default()
         };
-        with_state(|st| accept(st, &json, &sig, &pq_sig, SystemTime::now()));
+        with_state(|st| {
+            accept(
+                st,
+                &json,
+                &sig,
+                &pq_sig,
+                SystemTime::now(),
+                STORE.get().map(PathBuf::as_path),
+            )
+        });
     }
     apply(version)
 }
@@ -400,7 +454,8 @@ mod tests {
             b"{\"schema\":1,\"sequence\":99,\"rules\":[]}",
             BUNDLED_SIG,
             BUNDLED_PQ_SIG,
-            now
+            now,
+            None
         ));
         assert!(st.online.is_none() && st.last_check.is_none());
         assert!(accept(
@@ -408,16 +463,116 @@ mod tests {
             BUNDLED_JSON,
             BUNDLED_SIG,
             BUNDLED_PQ_SIG,
-            now
+            now,
+            None
         ));
         assert_eq!(
             st.online.as_ref().and_then(sequence),
             Some(bundled_sequence())
         );
+        assert_eq!(st.last_check, Some(now));
         // a stored file that was changed afterwards does not count
         let mut tampered = bundled_as_stored(1);
         tampered.json = base64::engine::general_purpose::STANDARD.encode(b"{}");
         assert_eq!(sequence(&tampered), None);
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "girocrab-policy-{}-{}-{}-{}",
+            tag,
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn accept_persists_via_temp_rename_and_stamps_last_check_only_on_success() {
+        let dir = temp_dir("accept");
+        let path = dir.join("banking-policy.json");
+        let now = SystemTime::now();
+
+        let mut st = State::default();
+        assert!(accept(
+            &mut st,
+            BUNDLED_JSON,
+            BUNDLED_SIG,
+            BUNDLED_PQ_SIG,
+            now,
+            Some(&path)
+        ));
+        assert_eq!(st.last_check, Some(now));
+        let saved: Stored = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.json, bundled_as_stored(0).json);
+        assert_eq!(saved.signature, bundled_as_stored(0).signature);
+        assert_eq!(
+            saved.checked,
+            now.duration_since(UNIX_EPOCH).unwrap().as_secs()
+        );
+        // the temp file was renamed away, not left behind
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        // A failed rename (target is a directory) must not stamp last_check; the newer
+        // policy still applies in memory so this run is not left on an older block.
+        let blocked = dir.join("blocked-policy.json");
+        std::fs::create_dir(&blocked).unwrap();
+        let mut failed = State::default();
+        let later = now + Duration::from_secs(60);
+        assert!(!accept(
+            &mut failed,
+            BUNDLED_JSON,
+            BUNDLED_SIG,
+            BUNDLED_PQ_SIG,
+            later,
+            Some(&blocked)
+        ));
+        assert_eq!(failed.last_check, None);
+        assert!(failed.online.is_some());
+        assert!(blocked.is_dir());
+        assert!(
+            !std::fs::read_dir(&dir).unwrap().any(|e| e
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|x| x == "tmp"))
+        );
+        // the previous persisted policy is still intact
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            serde_json::to_vec(&saved).unwrap()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_persists_never_leave_a_torn_policy_or_temp_files() {
+        let dir = temp_dir("concurrent");
+        let path = dir.join("banking-policy.json");
+        let threads: Vec<_> = (0..4u64)
+            .map(|i| {
+                let p = path.clone();
+                std::thread::spawn(move || {
+                    for k in 0..8u64 {
+                        let stored = bundled_as_stored(i * 8 + k + 1);
+                        let _ = persist(&p, &stored);
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let saved: Stored = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!((1..=32).contains(&saved.checked));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -73,6 +73,8 @@ fn main() {
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     for p in [
         "build-xcframework.sh",
+        // compiler flags of SQLCipher
+        ".cargo/config.toml",
         "girocrab-core/src",
         "girocrab-core/Cargo.toml",
         "GiroCrabApp/Sources",
