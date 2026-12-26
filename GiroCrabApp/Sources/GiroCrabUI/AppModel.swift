@@ -547,15 +547,19 @@ public final class AppModel {
     @ObservationIgnored var suspendsPeriodReload = false
 
     /// Label of the header filter menu: "Status: Alle" or the active filters.
-    var filterTitle: String {
-        guard directionFilter != .all else { return String(localized: "Status: \(statusFilter.title)") }
-        let kind = directionFilter == .income ? String(localized: "Einnahmen") : String(localized: "Ausgaben")
+    var filterTitle: String { filterTitle(direction: directionFilter) }
+
+    func filterTitle(direction: BookingDirection) -> String {
+        guard direction != .all else { return String(localized: "Status: \(statusFilter.title)") }
+        let kind = direction == .income ? String(localized: "Einnahmen") : String(localized: "Ausgaben")
         return statusFilter == .all ? kind : "\(statusFilter.title) · \(kind)"
     }
 
     /// Filled icon while any filter is active.
-    var filterSymbol: String {
-        statusFilter == .all && directionFilter == .all && !excludesSubcategories
+    var filterSymbol: String { filterSymbol(direction: directionFilter) }
+
+    func filterSymbol(direction: BookingDirection) -> String {
+        statusFilter == .all && direction == .all && !excludesSubcategories
             ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill"
     }
     /// Income / expenses only (GitHub #53); filtered in the core, so totals and CSV follow.

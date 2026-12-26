@@ -4,7 +4,10 @@ import Observation
 /// An ordered macOS toolbar. Hidden controls retain their positions, and each spacer has its own identity.
 struct ToolbarLayout: Codable, Equatable {
     enum Item: String, Codable, CaseIterable {
-        case navigation, header, scope, direction, transfer, newBooking, sync, inspector, privacy
+        case navigation, header
+        /// The scopes of the booking list, and the switches of depots, „Vermögen“ and „Belege“.
+        case scope, viewTabs
+        case direction, transfer, newBooking, sync, inspector, privacy
         case palette, export, print, rules, lock, settings, search
     }
 
@@ -52,7 +55,7 @@ struct ToolbarLayout: Codable, Equatable {
     private init(showsScope: Bool, showsDirection: Bool, leading: [Item], trailing: [Item]) {
         entries = [
             Entry(.navigation), Entry(.header), Entry(.flexible, id: "beforeFilters"),
-            Entry(.scope, shown: showsScope), Entry(.direction, shown: showsDirection),
+            Entry(.scope, shown: showsScope), Entry(.viewTabs, shown: showsScope), Entry(.direction, shown: showsDirection),
             Entry(.flexible, id: "afterFilters"),
         ] + (leading + trailing).map { Entry($0) } + [Entry(.search)]
         appendMissingItems()
@@ -68,6 +71,10 @@ struct ToolbarLayout: Codable, Equatable {
                 if let item = entry.item { return items.insert(item).inserted }
                 return entry.space != nil
             })
+            // one entry until it was split: the new half takes its place and its tick
+            if !items.contains(.viewTabs), let scope = entries.firstIndex(where: { $0.item == .scope }) {
+                entries.insert(Entry(.viewTabs, shown: entries[scope].shown), at: scope + 1)
+            }
             appendMissingItems()
         } else {
             var seen = Set<Item>()
@@ -93,7 +100,7 @@ struct ToolbarLayout: Codable, Equatable {
     }
 
     private static func isLegacyAction(_ item: Item) -> Bool {
-        ![.navigation, .header, .scope, .direction, .search].contains(item)
+        ![.navigation, .header, .scope, .viewTabs, .direction, .search].contains(item)
     }
 
     private mutating func appendMissingItems() {
@@ -125,6 +132,8 @@ struct ToolbarLayout: Codable, Equatable {
         layout.restoreGroupBreak(before: trailing.map(\.rawValue))
         return layout
     }
+
+    func isShown(_ item: Item) -> Bool { entries.contains { $0.item == item && $0.shown } }
 
     var hasStandardArrangement: Bool { entries == Self.standard.entries }
 

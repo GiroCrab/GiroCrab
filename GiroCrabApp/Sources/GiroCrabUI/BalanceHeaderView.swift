@@ -114,6 +114,8 @@ struct StreamHeaderCard: View {
     #endif
     #if os(macOS)
     @State private var hoveredHeaderButton: HeaderHoverHint?
+    /// Tags or amount chosen under „Weitere Filter“: its button shows at least until the popover closes.
+    @State private var openedFilter: BookingHeaderLayout.Item?
     #endif
     @State private var showDocuments = false
     @AppStorage("showAccountAnalytics") private var showAnalytics: Bool = false
@@ -559,27 +561,7 @@ struct StreamHeaderCard: View {
     /// Category views: only the bookings of the chosen accounts (GitHub #406).
     private var categoryAccountMenu: some View {
         Menu {
-            Toggle("Alle Konten", isOn: Binding(
-                get: { model.categoryAccountIDs.isEmpty },
-                set: { _ in model.categoryAccountFilter = [] }
-            ))
-            let groups = model.accountFilterGroups
-            if groups.count > 1 {
-                // Grouped like the sidebar (#357): a group's entry chooses all its accounts at once.
-                ForEach(groups) { group in
-                    Divider()
-                    Toggle(isOn: Binding(
-                        get: { model.isCategoryGroupChosen(group) },
-                        set: { _ in model.toggleCategoryGroup(group) }
-                    )) {
-                        Label(group.name, systemImage: group.symbol)
-                    }
-                    ForEach(group.accounts, id: \.id) { categoryAccountToggle($0) }
-                }
-            } else {
-                Divider()
-                ForEach(model.accountFilterCandidates, id: \.id) { categoryAccountToggle($0) }
-            }
+            accountFilterToggles
         } label: {
             // with exactly one account chosen the title is its name
             Label(model.categoryAccountIDs.count == 1 ? redaction.masking(model.categoryAccountFilterTitle) : model.categoryAccountFilterTitle,
@@ -591,6 +573,31 @@ struct StreamHeaderCard: View {
         .fixedSize(horizontal: false, vertical: true)
         .filterPill(active: !model.categoryAccountIDs.isEmpty)
         .help("Nur Buchungen ausgewählter Konten anzeigen")
+    }
+
+    @ViewBuilder
+    private var accountFilterToggles: some View {
+        Toggle("Alle Konten", isOn: Binding(
+            get: { model.categoryAccountIDs.isEmpty },
+            set: { _ in model.categoryAccountFilter = [] }
+        ))
+        let groups = model.accountFilterGroups
+        if groups.count > 1 {
+            // Grouped like the sidebar (#357): a group's entry chooses all its accounts at once.
+            ForEach(groups) { group in
+                Divider()
+                Toggle(isOn: Binding(
+                    get: { model.isCategoryGroupChosen(group) },
+                    set: { _ in model.toggleCategoryGroup(group) }
+                )) {
+                    Label(group.name, systemImage: group.symbol)
+                }
+                ForEach(group.accounts, id: \.id) { categoryAccountToggle($0) }
+            }
+        } else {
+            Divider()
+            ForEach(model.accountFilterCandidates, id: \.id) { categoryAccountToggle($0) }
+        }
     }
 
     /// One account of the account menu.
@@ -758,11 +765,52 @@ struct StreamHeaderCard: View {
         .help("Nur ungeprüfte Buchungen zeigen")
     }
 
+    #if os(macOS)
+    private var visibleRows: [BookingHeaderLayout.Row] {
+        let header = BookingHeaderLayoutStore.shared.layout
+        var inEffect = model.headerItemsInEffect(header: header, toolbar: ToolbarLayoutStore.shared.layout, analytics: showAnalytics)
+        if let openedFilter { inEffect.insert(openedFilter) }
+        return header.visibleRows(inEffect: inEffect)
+    }
+
+    /// The filters whose button is switched off, at the end of the menu „Filter“.
+    @ViewBuilder
+    private var furtherFilters: some View {
+        let visible = visibleRows
+        let offered: [BookingHeaderLayout.Item] = [
+            model.showsTagFilter ? .tags : nil,
+            model.showsAccountFilter && model.accountFilterCandidates.count > 1 ? .accounts : nil,
+            .amount,
+            model.scope == .all ? .uncategorized : nil,
+        ].compactMap { $0 }.filter { !visible.contains(.item($0)) }
+        if !offered.isEmpty {
+            Section("Weitere Filter") {
+                ForEach(offered, id: \.self) { item in
+                    switch item {
+                    case .tags: Button("Tags …") { openedFilter = .tags }
+                    case .accounts: Menu("Konten") { accountFilterToggles }
+                    case .amount: Button("Betrag …") { openedFilter = .amount }
+                    default: Button(model.uncategorizedLabel) { model.toggleUncategorizedPill() }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Opens the popover once the button it points at is laid out.
+    private func openFilterIfChosen(_ item: BookingHeaderLayout.Item) {
+        guard openedFilter == item else { return }
+        DispatchQueue.main.async {
+            if item == .tags { model.showTagFilter = true } else { showAmountFilter = true }
+        }
+    }
+    #endif
+
     /// The controls without a container: `filterRow` lays them out.
     @ViewBuilder
     private var filterControls: some View {
         #if os(macOS)
-        ForEach(BookingHeaderLayoutStore.shared.layout.visibleRows, id: \.self) { row in
+        ForEach(visibleRows, id: \.self) { row in
             switch row {
             case .item(let item): filterControl(item)
             case .separator: headerSeparator
@@ -778,15 +826,27 @@ struct StreamHeaderCard: View {
         switch item {
         case .categorySums: categorySumsControl
         case .period: periodMenu
+        #if os(macOS)
+        case .direction: DirectionPicker(allTitle: String(localized: "Alle")).controlSize(.small)
+        #endif
         case .filters: bookingFilterMenu
         case .tags:
             if model.showsTagFilter {
                 TagFilterButton { tagButtonFrame = $0 }
                     .filterPill(active: model.tagFilter.isActive)
+                    #if os(macOS)
+                    .onAppear { openFilterIfChosen(.tags) }
+                    .onChange(of: model.showTagFilter) { _, open in if !open { openedFilter = nil } }
+                    #endif
             }
         case .accounts:
             if model.showsAccountFilter && model.accountFilterCandidates.count > 1 { categoryAccountMenu }
-        case .amount: amountFilterPill
+        case .amount:
+            amountFilterPill
+                #if os(macOS)
+                .onAppear { openFilterIfChosen(.amount) }
+                .onChange(of: showAmountFilter) { _, open in if !open { openedFilter = nil } }
+                #endif
         case .uncategorized: uncategorizedPill
         case .unchecked: uncheckedPill
         #if os(iOS)
@@ -803,6 +863,18 @@ struct StreamHeaderCard: View {
         }
     }
 
+    /// „Eingänge / Ausgänge“ stands beside the filter menu, which then leaves the direction to it.
+    private var showsDirectionControl: Bool {
+        #if os(macOS)
+        visibleRows.contains(.item(.direction))
+        #else
+        false
+        #endif
+    }
+
+    /// The direction the filter menu names on its label.
+    private var menuDirection: BookingDirection { showsDirectionControl ? .all : model.directionFilter }
+
     @ViewBuilder
     private var bookingFilterMenu: some View {
         @Bindable var model = model
@@ -816,18 +888,23 @@ struct StreamHeaderCard: View {
                 .pickerStyle(.inline)
                 .labelsHidden()
             }
-            Section("Buchungsart") {
-                Picker("Buchungsart", selection: $model.interactiveDirectionFilter) {
-                    ForEach(BookingDirection.ordered) { Text($0.title).tag($0) }
+            if !showsDirectionControl {
+                Section("Buchungsart") {
+                    Picker("Buchungsart", selection: $model.interactiveDirectionFilter) {
+                        ForEach(BookingDirection.ordered) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
                 }
-                .pickerStyle(.inline)
-                .labelsHidden()
             }
             if model.showsSubcategoryFilter {
                 Section {
                     Toggle("Unterkategorien einbeziehen", isOn: $model.interactiveIncludeSubcategories)
                 }
             }
+            #if os(macOS)
+            furtherFilters
+            #endif
         } label: {
             #if os(iOS)
             if sizeClass == .compact {
@@ -840,20 +917,20 @@ struct StreamHeaderCard: View {
             }
             #else
             Label {
-                if model.statusFilter == .all && model.directionFilter == .all {
+                if model.statusFilter == .all && menuDirection == .all {
                     Text("Filter")
                 } else {
-                    Text(model.filterTitle)
+                    Text(model.filterTitle(direction: menuDirection))
                 }
             } icon: {
-                Image(systemName: model.filterSymbol)
+                Image(systemName: model.filterSymbol(direction: menuDirection))
             }
             .lineLimit(1).fixedSize(horizontal: true, vertical: false)
             #endif
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .filterPill(active: model.statusFilter != .all || model.directionFilter != .all || (model.showsSubcategoryFilter && !model.includeSubcategories))
+        .filterPill(active: model.statusFilter != .all || menuDirection != .all || (model.showsSubcategoryFilter && !model.includeSubcategories))
         .help("Buchungen filtern")
     }
 

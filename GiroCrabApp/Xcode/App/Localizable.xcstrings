@@ -6865,13 +6865,19 @@
         }
       }
     },
-    "Ansichtsfilter" : {
+    "Ansichtsfilter (Buchungen)" : {
       "extractionState" : "manual",
       "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ansichtsfilter (Buchungen)"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "View filter"
+            "value" : "View Filter (Transactions)"
           }
         }
       }
@@ -10487,6 +10493,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Amount per payment"
+          }
+        }
+      }
+    },
+    "Betrag …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Betrag …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Amount …"
           }
         }
       }
@@ -17668,6 +17691,23 @@
         }
       }
     },
+    "Eingänge / Ausgänge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eingänge / Ausgänge"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Incoming / Outgoing"
+          }
+        }
+      }
+    },
     "Eingänge oder Ausgänge zeigen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -24223,6 +24263,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Search Help"
+          }
+        }
+      }
+    },
+    "In der Kopfleiste" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In der Kopfleiste"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In the header"
           }
         }
       }
@@ -40336,6 +40393,23 @@
         }
       }
     },
+    "Tags …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tags …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tags …"
+          }
+        }
+      }
+    },
     "Tags: %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -41466,6 +41540,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Transaction overview detected – the transactions can be fetched."
+          }
+        }
+      }
+    },
+    "Umschalter in Depot, Vermögen, Belege" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Umschalter in Depot, Vermögen, Belege"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switcher in Depot, Wealth, Documents"
           }
         }
       }
@@ -43947,6 +44038,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "More colours from the Colours window"
+          }
+        }
+      }
+    },
+    "Weitere Filter" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weitere Filter"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More filters"
           }
         }
       }

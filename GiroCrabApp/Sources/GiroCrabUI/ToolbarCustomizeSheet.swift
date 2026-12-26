@@ -6,6 +6,8 @@ struct ToolbarCustomizeSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.textScale) private var textScale
     @Bindable private var store = ToolbarLayoutStore.shared
+    /// The header shows „Eingänge / Ausgänge“, so the toolbar leaves it out.
+    private var directionInHeader: Bool { BookingHeaderLayoutStore.shared.layout.isShown(.direction) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -19,6 +21,10 @@ struct ToolbarCustomizeSheet: View {
                             Toggle(isOn: $entry.shown) {
                                 ToolbarItemLabel(item: item)
                                     .foregroundStyle(entry.shown ? Theme.text : Theme.secondary)
+                            }
+                            .disabled(item == .direction && directionInHeader)
+                            if item == .direction && directionInHeader {
+                                Text("In der Kopfleiste").appFont(.caption).foregroundStyle(Theme.secondary)
                             }
                         } else if let space = entry.space {
                             Label {
@@ -101,7 +107,8 @@ private struct ToolbarItemLabel: View {
         switch item {
         case .navigation: ToolbarRowLabel(title: "Navigation", systemImage: "arrow.left.and.right")
         case .header: ToolbarRowLabel(title: "Diagramm", systemImage: "chart.xyaxis.line")
-        case .scope: ToolbarRowLabel(title: "Ansichtsfilter", systemImage: "line.3.horizontal.decrease")
+        case .scope: ToolbarRowLabel(title: "Ansichtsfilter (Buchungen)", systemImage: "line.3.horizontal.decrease")
+        case .viewTabs: ToolbarRowLabel(title: "Umschalter in Depot, Vermögen, Belege", systemImage: "rectangle.split.3x1")
         case .direction: ToolbarRowLabel(title: "Buchungsart-Filter", systemImage: "arrow.up.arrow.down")
         case .search: ToolbarRowLabel(title: "Suche", systemImage: "magnifyingglass")
         case .transfer: ToolbarRowLabel(title: "Überweisen", systemImage: "paperplane")
