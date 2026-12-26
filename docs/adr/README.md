@@ -57,5 +57,6 @@ and test results in audits. Use issues for plans and open questions.
 | [0007 – Application log outside the vault](0007-app-log.md) | Accepted |
 | [0008 – The core names why a booking is a transfer](0008-core-flow-reasons.md) | Accepted |
 | [0009 – Bank data fixtures for regression tests](0009-bank-data-fixtures.md) | Accepted |
+| [0013 – Edits discard only what was confirmed](0013-edits-discard-only-what-was-confirmed.md) | Proposed |
 | [0014 – The core owns business decisions](0014-core-ui-boundary.md) | Proposed |
 | [0015 – Price series and value history are different kinds of data](0015-price-series-vs-value-history.md) | Proposed |
