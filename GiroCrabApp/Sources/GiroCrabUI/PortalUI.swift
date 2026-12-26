@@ -354,13 +354,14 @@ func clearPortalSession(_ kind: ConnectorKind) async {
 
 /// Whether the website data record `name` holds data of one of `hosts`. WebKit names a
 /// record after the registrable domain ("schwaebisch-hall.de" for "www.schwaebisch-hall.de"),
-/// so a host also matches the record of the domain it lies in.
+/// so a host also matches the record of the domain it lies in. Matching only on label
+/// boundaries avoids deleting an unrelated record such as `openbankpay.com.evil.io`.
 func portalRecord(_ name: String, belongsTo hosts: [String]) -> Bool {
     let name = name.lowercased()
     guard name.contains(".") else { return false }
     return hosts.contains { host in
         let host = host.lowercased()
-        return name.contains(host) || host == name || host.hasSuffix("." + name)
+        return name == host || name.hasSuffix("." + host) || host.hasSuffix("." + name)
     }
 }
 
