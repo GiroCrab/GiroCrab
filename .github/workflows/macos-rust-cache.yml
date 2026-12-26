@@ -1,10 +1,10 @@
 name: macOS-Rust-Cache
 
-# Fills the caches the `swift` job of ci.yml reads: the finished XCFramework and the compiled
-# Rust dependencies. PRs only see caches of `main`, and there the `swift` job rarely gets to
-# save one: the next merge cancels it (26 of 30 runs, December 2026). So this small job does it
-# on its own and is never cancelled. While it runs, GitHub keeps only the newest waiting push,
-# which is the one PRs need.
+# Fills the caches the `swift` job of ci.yml reads: the finished XCFramework, the compiled
+# Rust dependencies and the build folder of the Swift app. PRs only see caches of `main`, and
+# there the `swift` job rarely gets to save one: the next merge cancels it (26 of 30 runs,
+# December 2026). So this small job does it on its own and is never cancelled. While it runs,
+# GitHub keeps only the newest waiting push, which is the one PRs need.
 on:
   push:
     branches: [main]
@@ -40,7 +40,9 @@ jobs:
     # Caches of other branches would be invisible to PRs.
     if: github.ref == 'refs/heads/main'
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    outputs:
+      swift-build: ${{ steps.swift-build.outputs.key }}-${{ github.run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,3 +64,38 @@ jobs:
       - name: Build Rust core + UniFFI bindings (macOS only)
         if: steps.xcf-cache.outputs.cache-hit != 'true' || steps.rust-cache.outputs.cache-hit != 'true'
         run: ./build-xcframework.sh --macos-only
+      # The Swift build does not follow every Swift change on main: a PR then compiles a few files
+      # more. Always built from scratch, so nothing left over from an old build gets passed on.
+      - name: Name of the Swift build cache
+        id: swift-build
+        run: echo "key=swift-build-$RUNNER_ARCH-$(xcodebuild -version | tr -cs '[:alnum:].\n' '-' | paste -sd- -)" >> "$GITHUB_OUTPUT"
+      - name: Set file times from the content
+        run: python3 -I scripts/stamp-swift-sources.py
+      - name: Build SwiftUI app and tests
+        run: cd GiroCrabApp && swift build --build-tests
+      - name: Save Swift build
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: GiroCrabApp/.build
+          key: ${{ steps.swift-build.outputs.key }}-${{ github.run_id }}
+
+  # About 440 MB each, and the cache of the repository is always full: keep only the newest.
+  # A job of its own, so the build above gets no token that may delete anything.
+  drop-old:
+    needs: fill
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # gh cache delete
+    steps:
+      - name: Delete older Swift builds of main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEWEST: ${{ needs.fill.outputs.swift-build }}
+        run: |
+          caches=$(gh cache list --ref refs/heads/main --key swift-build- --limit 100 --json id,key --jq '.[] | "\(.id) \(.key)"')
+          grep -qF " $NEWEST" <<<"$caches" || { echo "::warning::$NEWEST was not saved, nothing deleted"; exit 0; }
+          while read -r id key; do
+            if [ "$key" != "$NEWEST" ]; then echo "Deleting $key"; gh cache delete "$id" || true; fi
+          done <<<"$caches"
