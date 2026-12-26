@@ -142,15 +142,27 @@ final class BookingListScrollTests: XCTestCase {
         model.moveSelection(0)
         try await wait(for: "expanded booking") { self.visibleIDs.contains(picked) }
         try await scrollSettles()
+        print("PROBE 1-expanded list", (try? list().contentView.bounds.size) ?? .zero, "offset", (try? offset()) ?? -1,
+              "picked", visibleIDs.contains(picked), "visible", visibleIDs.count, "window", window.frame.size)
         model.moveSelection(1)
         try await scrollSettles()
         let next = try XCTUnwrap(model.selectedBookingID)
         XCTAssertNotEqual(next, picked)
         XCTAssertTrue(visibleIDs.contains(next))
+        print("PROBE 2-next list", (try? list().contentView.bounds.size) ?? .zero, "offset", (try? offset()) ?? -1,
+              "picked", visibleIDs.contains(picked), "visible", visibleIDs.count, "window", window.frame.size)
         window.setContentSize(NSSize(width: 1440, height: 850))
         try await scrollSettles()
+        print("PROBE 3-resized list", (try? list().contentView.bounds.size) ?? .zero, "offset", (try? offset()) ?? -1,
+              "picked", visibleIDs.contains(picked), "visible", visibleIDs.count, "window", window.frame.size)
         model.moveSelection(-1)
         try await scrollSettles()
+        print("PROBE 4-back list", (try? list().contentView.bounds.size) ?? .zero, "offset", (try? offset()) ?? -1,
+              "picked", visibleIDs.contains(picked), "visible", visibleIDs.count, "window", window.frame.size)
+        if !visibleIDs.contains(picked) {
+            try await Task.sleep(for: .seconds(3))
+            print("PROBE 5-later picked", visibleIDs.contains(picked), "offset", (try? offset()) ?? -1, "selected", model.selectedBookingID == picked)
+        }
         XCTAssertEqual(model.selectedBookingID, picked)
         XCTAssertTrue(visibleIDs.contains(picked))
     }
