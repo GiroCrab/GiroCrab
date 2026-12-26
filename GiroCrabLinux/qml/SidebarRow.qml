@@ -9,7 +9,7 @@ Item {
     property string selectionKey
     property int topGap: 0
     property int rowHeight: 30
-    readonly property bool selected: AppModel.sidebarSelection === selectionKey
+    readonly property bool selected: AppModel.sidebarSelection === selectionKey || AppModel.pickedAccountKeys[selectionKey] === true
     /// Takes the keyboard on a click when the row is not in a ListView (the sidebar's header rows).
     property Item focusTarget: null
     /// Right edge of the disclosure chevron (in row coordinates); double-clicks
@@ -36,7 +36,9 @@ Item {
                 MerchantFocus.sidebarChanged()
                 AppModel.reloadSelection(false)
             }
-            AppModel.selectFromSidebar(row.selectionKey)
+            const view = row.ListView.view, modifiers = leftTap.point.modifiers
+            AppModel.selectFromSidebar(AccountPicking.clicked(AppModel.sidebarSelection, row.selectionKey, view && view.rowKeys ? view.rowKeys() : [],
+                                                              !!(modifiers & Qt.ControlModifier), !!(modifiers & Qt.ShiftModifier)))
             // the sidebar takes the keyboard (↑/↓) like a clicked List
             if (row.ListView.view && row.ListView.view.takeKeyFocus) row.ListView.view.takeKeyFocus()
             else if (row.focusTarget) row.focusTarget.forceActiveFocus(Qt.MouseFocusReason)

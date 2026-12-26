@@ -321,6 +321,8 @@ jobs:
         run: node --test GiroCrabLinux/scripts/test-documents-selection.mjs
       - name: Test the credit line in the account header of the Linux app (#1143)
         run: node --test GiroCrabLinux/scripts/test-credit-line.mjs
+      - name: Several accounts picked in the sidebar of the Linux app (#3884)
+        run: node --test GiroCrabLinux/scripts/test-account-picking.mjs
       - name: Test the Postfach downloads of the Linux app (#2379)
         run: node --test GiroCrabLinux/scripts/test-postbox-downloads.mjs
       - name: Test the statement downloads of the Linux card portals (#1925)

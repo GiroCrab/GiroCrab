@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import { test } from "node:test";
+
+// Several accounts picked in the sidebar (#3884): AccountPicking.qml, as in AccountMultiSelectionTests.
+const source = readFileSync(new URL("../qml/AccountPicking.qml", import.meta.url), "utf8");
+function picking() {
+    const ctx = vm.createContext({ anchor: "", lead: "" });
+    const functions = [...source.matchAll(/^    function (\w+)\([^)]*\) \{/gm)].map(m => {
+        let depth = 1, end = m.index + m[0].length;
+        for (; depth && end < source.length; end++) {
+            if (source[end] === "{") depth++;
+            if (source[end] === "}") depth--;
+        }
+        return source.slice(m.index, end);
+    });
+    vm.runInContext(functions.join("\n"), ctx);
+    return ctx;
+}
+const keys = ["all", "userGroup:a", "account:7", "account:3", "", "userGroup:b", "account:12", "account:5", "category:1"];
+/// The sidebar: clicks change the selection it holds.
+function sidebar(start) {
+    const p = picking(), s = { sel: start || "all" };
+    s.click = (key, m) => { s.sel = p.clicked(s.sel, key, keys, m === "ctrl", m === "shift"); return s.sel; };
+    s.arrow = d => { const n = p.extended(s.sel, keys, d); if (n !== null) s.sel = n; return s.sel; };
+    return s;
+}
+
+test("Strg+click adds and removes accounts, sorted; the last one stays", () => {
+    const s = sidebar();
+    assert.equal(s.click("account:7", "ctrl"), "account:7", "from another row: this account alone");
+    assert.equal(s.click("account:3", "ctrl"), "accounts:3,7");
+    assert.equal(s.click("account:12", "ctrl"), "accounts:3,7,12");
+    assert.equal(s.click("account:7", "ctrl"), "accounts:3,12");
+    assert.equal(s.click("account:12", "ctrl"), "account:3");
+    assert.equal(s.click("account:3", "ctrl"), "account:3");
+});
+
+test("a plain click and any other row replace the picked accounts", () => {
+    for (const [key, m] of [["account:5"], ["userGroup:b"], ["userGroup:b", "ctrl"], ["category:1", "shift"], ["all", "ctrl"]]) {
+        const s = sidebar("accounts:3,7");
+        assert.equal(s.click(key, m), key);
+    }
+});
+
+test("Umschalt+click takes the accounts between, across group rows, and moves with the next one", () => {
+    const s = sidebar();
+    s.click("account:3");
+    assert.equal(s.click("account:5", "shift"), "accounts:3,5,12");
+    assert.equal(s.click("account:12", "shift"), "accounts:3,12");
+    assert.equal(s.click("account:7", "shift"), "accounts:3,7");
+    assert.equal(sidebar().click("account:5", "shift"), "account:5", "nothing to start from");
+});
+
+test("a selection made elsewhere starts the range, not an old click", () => {
+    const s = sidebar();
+    s.click("account:7");
+    s.sel = "account:12";
+    assert.equal(s.click("account:5", "shift"), "accounts:5,12");
+});
+
+test("Umschalt+arrows extend and shrink", () => {
+    const s = sidebar();
+    s.click("account:3");
+    assert.equal(s.arrow(1), "accounts:3,12");
+    assert.equal(s.arrow(1), "accounts:3,5,12");
+    assert.equal(s.arrow(1), "accounts:3,5,12", "the last account");
+    assert.equal(s.arrow(-1), "accounts:3,12");
+    assert.equal(s.arrow(-1), "account:3");
+    assert.equal(s.arrow(-1), "accounts:3,7");
+    assert.equal(sidebar("category:1").arrow(1), "category:1");
+});
+
+test("one or several accounts are told apart from other selections", () => {
+    const p = picking();
+    assert.deepEqual([...p.ids("accounts:3,7")], [3, 7]);
+    assert.deepEqual([...p.ids("account:3")], [3]);
+    assert.deepEqual([...p.ids("bank:1")], []);
+    assert.equal(p.selection([7, 3, 7]), "accounts:3,7");
+});

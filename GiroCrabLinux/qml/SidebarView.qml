@@ -116,17 +116,26 @@ Rectangle {
         // the pages in the header first, then the list rows
         const all = topRows.concat(rows)
         const top = topRows.length
-        let i = all.findIndex(r => rowKey(r) === sel)
+        // several picked accounts: on from the row last clicked
+        const from = sel.startsWith("accounts:") && AppModel.pickedAccountKeys[AccountPicking.lead] ? AccountPicking.lead : sel
+        let i = all.findIndex(r => rowKey(r) === from)
         if (i < 0) i = delta > 0 ? -1 : all.length
         for (i += delta; i >= 0 && i < all.length; i += delta) {
             const key = rowKey(all[i])
             if (key === "") continue
-            AppModel.selectFromSidebar(key)
+            AppModel.selectFromSidebar(AccountPicking.clicked(sel, key, [], false, false))
             // a header page or the first row bring the header back into view
             if (i <= top) list.contentY = -list.topMargin
             else list.positionViewAtIndex(i - top, ListView.Contain)
             return
         }
+    }
+    /// Umschalt+↑/↓: picks the next account too, or lets it go again (#3884).
+    function extendSelection(delta) {
+        const next = AccountPicking.extended(AppModel.sidebarSelection, rows.map(rowKey), delta)
+        if (next === null) return
+        AppModel.selectFromSidebar(next)
+        list.positionViewAtIndex(rows.findIndex(r => rowKey(r) === AccountPicking.lead), ListView.Contain)
     }
     /// →/←: expand / collapse the selected disclosure row (Shift+→/← acts recursively on
     /// the entire subtree); ← on a sub-category selects its parent.
@@ -214,7 +223,8 @@ Rectangle {
                 if (!keyNav.activeFocus) return
                 if (e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return
                 const shift = !!(e.modifiers & Qt.ShiftModifier)
-                if (!shift && e.key === Qt.Key_Down) { sidebar.moveSelection(1); e.accepted = true }
+                if (shift && (e.key === Qt.Key_Down || e.key === Qt.Key_Up)) { sidebar.extendSelection(e.key === Qt.Key_Down ? 1 : -1); e.accepted = true }
+                else if (!shift && e.key === Qt.Key_Down) { sidebar.moveSelection(1); e.accepted = true }
                 else if (!shift && e.key === Qt.Key_Up) { sidebar.moveSelection(-1); e.accepted = true }
                 else if (e.key === Qt.Key_Right || e.key === Qt.Key_Left) e.accepted = sidebar.foldSelection(e.key === Qt.Key_Right, shift)
             }
@@ -254,6 +264,8 @@ Rectangle {
             interactive: false
             WheelHandler { acceptedDevices: PointerDevice.AllDevices; onWheel: e => keyNav.scrollBy(e) }
             /// A click on a row gives the sidebar the keyboard (SidebarRow).
+            /// The rows from top to bottom, for a range of accounts (AccountPicking.qml).
+            function rowKeys() { return sidebar.rows.map(sidebar.rowKey) }
             function takeKeyFocus() { keyNav.forceActiveFocus(Qt.MouseFocusReason) }
             ScrollBar.vertical: AppScrollBar {}
             delegate: DelegateChooser {
