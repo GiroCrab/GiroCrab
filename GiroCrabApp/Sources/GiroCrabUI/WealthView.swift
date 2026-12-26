@@ -317,6 +317,7 @@ struct WealthView: View {
     @Environment(\.textScale) private var textScale
     /// Securities activities of all depots (the tiles and the income card filter them to the shown depots).
     @State private var securityTransactions: [SecurityTransaction] = []
+    @State private var archivedTransactions = ArchivedDepotTransactions()
     @State private var positionsSort = DepotSort()
     @State private var compositionFilter: Set<String>?
     /// Wide enough for the table layouts.
@@ -412,10 +413,15 @@ struct WealthView: View {
         }
     }
     /// Distributions and costs of the selected owner's depots (the activities are loaded for all
-    /// owners): the twelve months up to the Stichtag, else up to today.
+    /// owners): the twelve months up to the Stichtag, else up to today. Empty while the transactions
+    /// of a depot archived since are not known: a sum without them would be too low.
     private var activeIncome: WealthIncome {
         let period = WealthIncome.period(stichtag: activeSnapshot?.date)
-        return WealthIncome.make(securityTransactions, accountIds: Set(liveFullSummary.depots.map(\.id)),
+        let accounts = (activeSnapshot?.listedAccounts ?? model.allAccounts).filter(activeOwner.keeps)
+        let ids = Set(WealthSummary(accounts: accounts, tangibleIds: tangibleAccountIds).depots.map(\.id))
+        let archived = archivedSnapshotDepotIds
+        guard archivedTransactions.covers(ids, archived: archived) else { return WealthIncome() }
+        return WealthIncome.make(archivedTransactions.feed(securityTransactions, archived: archived), accountIds: ids,
                                  since: period.since, to: period.to)
     }
     /// Nothing behind `summary` (the shown tab of `owner`, with its shown positions) has a value on
@@ -444,12 +450,6 @@ struct WealthView: View {
     }
     /// An owner that no longer exists (renamed, account archived) shows everybody.
     private var activeOwner: WealthOwnerFilter { ownerOptions.contains(ownerFilter) ? ownerFilter : .all }
-    /// Live accounts of the selected owner (used by `activeIncome`).
-    private var liveFullSummary: WealthSummary {
-        let owner = activeOwner
-        let accounts = owner == .all ? model.allAccounts : model.allAccounts.filter(owner.keeps)
-        return WealthSummary(accounts: accounts, tangibleIds: tangibleAccountIds)
-    }
     /// Everything the cards derive from accounts and positions, built once per render.
     private struct Derived {
         let tangibleIds: Set<Int64>
@@ -587,7 +587,8 @@ struct WealthView: View {
         // positions and transactions can change while the depot total stays the same: a finished
         // sync (last sync time per login) or a new balance date reloads them as well
         // loaded for all owners: switching the owner filters what is already there
-        .task(id: positionsKey(d.allSummary) + ":\(model.assetClassificationVersion)") { await loadPositions(d.allSummary.depots + foreignDepots, tangibles: d.allSummary.tangibles, archived: archivedSnapshotDepots) }
+        .task(id: positionsKey(d.allSummary) + ":\(model.assetClassificationVersion)") { await loadPositions(d.allSummary.depots + foreignDepots, tangibles: d.allSummary.tangibles) }
+        .task(id: archivedTransactionsKey) { await loadArchivedTransactions() }
         #if os(macOS)
         .capturableSheet(isPresented: $coverageShown) { DepotHistoryCoverageSheet(accountIds: d.coverageDepotIds).environment(model) }
         #endif
@@ -1021,8 +1022,21 @@ struct WealthView: View {
         return accounts.filter { ids.contains($0.id) && $0.inTotal && $0.currency != "EUR" }
     }
     /// Depots of the Stichtag archived since: the distributions page needs their transactions.
-    private var archivedSnapshotDepots: [Account] {
-        activeSnapshot?.archivedDepots(live: model.allAccounts, tangibleIds: tangibleAccountIds) ?? []
+    private var archivedSnapshotDepotIds: [Int64] {
+        activeSnapshot?.archivedDepots(live: model.allAccounts, tangibleIds: tangibleAccountIds).map(\.id) ?? []
+    }
+    private var archivedTransactionsKey: String {
+        let ids = archivedSnapshotDepotIds
+        return ids.isEmpty ? "" : ids.map(String.init).joined(separator: ",") + "|\(model.vaultRevision)|" + syncStamp
+    }
+    private func loadArchivedTransactions() async {
+        let ids = archivedSnapshotDepotIds
+        guard !ids.isEmpty else { return }
+        let loaded = try? await model.vaultOffMain { vault in
+            Dictionary(uniqueKeysWithValues: ids.compactMap { id in (try? vault.listSecurityTransactions(accountId: id)).map { (id, $0) } })
+        }
+        guard !Task.isCancelled else { return }
+        archivedTransactions.byDepot = (loaded ?? nil) ?? [:]
     }
 
     /// The depots of the page, in any currency (amounts stay apart), as of the Stichtag if one is shown.
@@ -1035,10 +1049,14 @@ struct WealthView: View {
 
     private func distributionsPage(_ d: Derived) -> DistributionsView {
         let depots = distributionDepots(d)
-        let complete = DistributionYield.positionsCover(depots.map { ($0.id, $0.balanceCents) }, positions: effectiveClassified,
-                                                        transactions: securityTransactions, stichtag: activeSnapshot?.date,
-                                                        incomplete: Set((activeSnapshot?.partiallyItemizedDepots ?? []).map(\.id)))
-        return DistributionsView(depots: depots, stamp: DistributionData.revision(of: securityTransactions),
+        let archived = archivedSnapshotDepotIds
+        let transactions = archivedTransactions.feed(securityTransactions, archived: archived)
+        // no yield before the transactions of the archived depots are known
+        let complete = archivedTransactions.covers(Set(depots.map(\.id)), archived: archived)
+            && DistributionYield.positionsCover(depots.map { ($0.id, $0.balanceCents) }, positions: effectiveClassified,
+                                                transactions: transactions, stichtag: activeSnapshot?.date,
+                                                incomplete: Set((activeSnapshot?.partiallyItemizedDepots ?? []).map(\.id)))
+        return DistributionsView(depots: depots, stamp: DistributionData.revision(of: transactions),
                                  until: activeSnapshot?.date,
                                  assets: complete ? depots.flatMap { effectiveClassified[$0.id] ?? [] } : [],
                                  state: distributionState, listsSilent: true, wide: wide, valueInBand: true, yearPick: $distributionYear)
@@ -1138,7 +1156,7 @@ struct WealthView: View {
 
     private func positionsKey(_ s: WealthSummary) -> String {
         let depots = (s.depots + foreignDepots + s.tangibles).map { "\($0.id):\($0.balanceCents):\($0.balanceDate)" }.joined(separator: ",")
-        return depots + "|" + archivedSnapshotDepots.map { "\($0.id)" }.joined(separator: ",") + "|" + syncStamp
+        return depots + "|" + syncStamp
     }
 
     /// Keep the chart mounted while a Stichtag loads, so the selected point remains highlighted.
@@ -2033,9 +2051,8 @@ struct WealthView: View {
         if !Task.isCancelled, let loaded { history = loaded }
     }
 
-    /// `archived`: only their transactions, the positions of the day come with the snapshot.
-    private func loadPositions(_ depots: [Account], tangibles: [Account], archived: [Account]) async {
-        let ids = (depots + archived).map(\.id)
+    private func loadPositions(_ depots: [Account], tangibles: [Account]) async {
+        let ids = depots.map(\.id)
         // day change of the automatically priced Sachwerte: yesterday's value of one piece
         let yesterday = DateText.iso(Calendar.current.date(byAdding: .day, value: -1, to: Date()) ?? Date())
         let priced = tangibles.flatMap { model.assetItems($0.id) }

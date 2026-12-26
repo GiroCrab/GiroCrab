@@ -1044,6 +1044,21 @@ final class WealthSummaryTests: XCTestCase {
         // the distributions page loads the transactions of the depot archived since
         XCTAssertEqual(data.archivedDepots(live: live, tangibleIds: []).map(\.id), [4])
         XCTAssertTrue(data.archivedDepots(live: live, tangibleIds: [4]).isEmpty)
+        // their transactions count once they are read: pending or failed is unknown, not "no payments"
+        func dividend(_ id: Int64, depot: Int64) -> SecurityTransaction {
+            SecurityTransaction(id: id, accountId: depot, externalId: "e\(id)", bookingDate: "2025-03-01", settlementDate: "", isin: "", wkn: "",
+                                name: "", direction: .dividend, quantity: 0, priceCents: 0, currency: "EUR", valueCents: 1_000, feesCents: 0,
+                                taxesCents: 0, accruedInterestCents: 0, fxRate: nil, bookingText: "", cashTransactionId: nil)
+        }
+        var loaded = ArchivedDepotTransactions()
+        XCTAssertFalse(loaded.covers([4, 7], archived: [4]))
+        XCTAssertTrue(loaded.covers([7], archived: [4]), "another owner's depot does not matter")
+        XCTAssertEqual(loaded.feed([dividend(1, depot: 7)], archived: [4]).map(\.id), [1])
+        loaded.byDepot = [4: [dividend(2, depot: 4)]]
+        XCTAssertTrue(loaded.covers([4, 7], archived: [4]))
+        let feed = loaded.feed([dividend(1, depot: 7)], archived: [4])
+        XCTAssertEqual(WealthIncome.make(feed, accountIds: [4], since: "2024-06-01", to: "2025-06-01").dividendsCents, 1_000)
+        XCTAssertEqual(loaded.feed([dividend(1, depot: 7)], archived: []).map(\.id), [1], "today without them")
         // an owner who only has archived accounts can be chosen on that day, not today
         var owned = live
         for i in owned.indices { owned[i].owner = owned[i].id == 5 ? "Bob" : "Alice" }

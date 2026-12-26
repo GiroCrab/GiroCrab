@@ -342,6 +342,22 @@ struct WealthSnapshotViewData {
     }
 }
 
+/// Transactions of the depots a Stichtag shows that are archived by now. Loaded apart from today's
+/// data: a failed read leaves that untouched, and what is not loaded is unknown, not "no payments".
+struct ArchivedDepotTransactions {
+    /// Only depots whose transactions were read.
+    var byDepot: [Int64: [SecurityTransaction]] = [:]
+
+    /// Today's transactions followed by those of the `archived` depots.
+    func feed(_ live: [SecurityTransaction], archived: [Int64]) -> [SecurityTransaction] {
+        live + archived.flatMap { byDepot[$0] ?? [] }
+    }
+    /// Whether the transactions of every `archived` depot among `shown` are known.
+    func covers(_ shown: Set<Int64>, archived: [Int64]) -> Bool {
+        archived.allSatisfy { !shown.contains($0) || byDepot[$0] != nil }
+    }
+}
+
 /// Production `.task(id:)` identity for `WealthView`'s pinned snapshot reload: changing any input
 /// triggers a fresh `WealthSnapshotViewData.load` while `selectedDate` stays fixed.
 enum WealthSnapshotTaskKey: Equatable {

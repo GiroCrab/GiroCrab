@@ -19,7 +19,8 @@ function extract(name) {
 const ctx = { AppModel: { isTangible: () => false }, DepotMetrics: { has: v => v !== null && v !== undefined } };
 vm.createContext(ctx);
 for (const name of ["buildSnapshotViewData", "makeSummary", "summarize", "bucket", "accountsFingerprint",
-                    "ownerName", "makeOwnerOptions", "isForeignDepot", "archivedDepotIds"])
+                    "ownerName", "makeOwnerOptions", "isForeignDepot", "archivedDepotIds",
+                    "withArchived", "transactionsKnown", "transactionsOf"])
     vm.runInContext(extract(name), ctx);
 
 const account = (id, kind, archived) => ({ id, kind, currency: "EUR", balance_cents: 1, balance_date: "2025-12-01", owner: "", name: "K" + id,
@@ -63,6 +64,18 @@ test("the transactions of a depot archived since are loaded for the Stichtag", (
     const day = { date: "2025-06-01", accounts: [row(1, 100), row(2, 0, false)] };
     assert.deepEqual(Array.from(ctx.archivedDepotIds(ctx.buildSnapshotViewData(day, depots), depots)), [2]);
     assert.deepEqual(Array.from(ctx.archivedDepotIds(null, depots)), []);
+});
+
+test("transactions not read yet are unknown, and one owner's never show under another", () => {
+    const today = [{ id: 1, account_id: 7 }], byDepot = { 4: [{ id: 2, account_id: 4 }] };
+    const ids = list => Array.from(list, t => t.id);
+    assert.equal(ctx.transactionsKnown([4, 7], [4], {}), false);
+    assert.equal(ctx.transactionsKnown([7], [4], {}), true);
+    assert.equal(ctx.transactionsKnown([4, 7], [4], { 4: [] }), true);
+    const all = ctx.withArchived(today, [4], byDepot);
+    assert.deepEqual(ids(all), [1, 2]);
+    assert.deepEqual(ids(ctx.transactionsOf([7], all)), [1]);
+    assert.deepEqual(ids(ctx.withArchived(today, [], byDepot)), [1]);
 });
 
 test("a changed history switch reloads a pinned snapshot", () => {
