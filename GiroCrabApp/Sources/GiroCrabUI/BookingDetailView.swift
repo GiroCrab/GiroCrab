@@ -273,6 +273,7 @@ struct ReceiptCard: View {
                         // with the recognition off no logo shows, so there is no domain to set (#1373)
                         if model.merchantRecognitionEnabled {
                             MerchantDomainRow(merchant: booking.merchant)
+                                .id(booking.merchant.key) // a typed domain belongs to its merchant, not to the next one
                         }
                     }
                 }

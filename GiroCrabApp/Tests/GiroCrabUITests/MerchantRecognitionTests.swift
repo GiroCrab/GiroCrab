@@ -284,6 +284,46 @@ final class MerchantRecognitionTests: XCTestCase {
         XCTAssertGreaterThan(all(NSSwitch.self, in: content).count, 2)
     }
 
+    /// The detail pane keeps its views from booking to booking: a domain typed for one merchant must not
+    /// be there for the next one, whose logo it would set.
+    func testAnUnsavedDomainInTheDetailPaneGoesWithItsMerchant() async throws {
+        struct Pane: View {
+            @Environment(AppModel.self) private var model
+            var body: some View {
+                if let booking = model.selectedBooking {
+                    InspectorSectionCard(section: .receipt, booking: booking, standardLayout: true)
+                }
+            }
+        }
+        let first = try brandBooking()
+        let same = try XCTUnwrap(model.bookings.first { $0.merchant.key == first.merchant.key && $0.id != first.id })
+        let other = try XCTUnwrap(model.bookings.first { $0.merchant.key != first.merchant.key && !$0.merchant.domain.isEmpty })
+        model.selectBooking(first.id)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 350, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        let content = NSHostingView(rootView: Pane().environment(model))
+        window.contentView = content
+        func drafts() -> [String] { all(NSTextField.self, in: content).filter(\.isEditable).map(\.stringValue) }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(drafts(), [])
+        // the pencil is the button that opens a text field
+        for button in all(NSButton.self, in: content) where drafts().isEmpty {
+            button.performClick(nil)
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTAssertEqual(drafts(), [first.merchant.domain])
+
+        model.selectBooking(same.id)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(drafts(), [first.merchant.domain], "another booking of the same merchant")
+        model.selectBooking(other.id)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(drafts(), [], "another merchant")
+    }
+
     /// Presses the pencil next to the domain, the lowest button of the row.
     private func editDomain(inRow row: Int, of table: NSTableView) async throws {
         let buttons = all(NSButton.self, in: try XCTUnwrap(table.rowView(atRow: row, makeIfNecessary: false)))
