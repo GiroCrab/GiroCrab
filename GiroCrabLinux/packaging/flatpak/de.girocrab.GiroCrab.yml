@@ -28,9 +28,10 @@ finish-args:
   - --share=network
   # Vault key in the Secret Service (GNOME Keyring, KWallet, KeePassXC)
   - --talk-name=org.freedesktop.secrets
-  # Is the screen locked? Then no scheduled bank sync starts (KDE and others, GNOME)
+  # Is the screen locked? Then no scheduled bank sync starts (KDE and others, GNOME, logind)
   - --talk-name=org.freedesktop.ScreenSaver
   - --talk-name=org.gnome.ScreenSaver
+  - --system-talk-name=org.freedesktop.login1
   # Printing (Ablage › Drucken …)
   - --socket=cups
   # Plasma colours and fonts (the Fusion style follows the KDE palette)

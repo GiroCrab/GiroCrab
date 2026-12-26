@@ -90,7 +90,7 @@ QtObject {
         timer.interval = 60 * 1000
         timer.start()
     }
-    function stop() { timer.stop() }
+    function stop() { timer.stop(); catchingUp = false }
 
     /// Nothing else is going on: no sync, no TAN, no transfer, no prompt.
     function idle() {
@@ -104,12 +104,19 @@ QtObject {
     /// expects. The lock is asked at every tick, then once a minute: a missed fetch is caught up
     /// shortly after the unlock, once and not per missed slot.
     function tick() {
-        if (!idle()) return
-        const generation = AppModel.vaultGeneration
+        // busy after a lock: a missed fetch does not wait for the next quarter of an hour
+        if (!idle()) { if (catchingUp) askAgainSoon(); return }
+        whenUnlocked(AppModel.vaultGeneration, () => { catchingUp = false; startDue() })
+    }
+    /// The screen was locked at a tick and no tick has got through since.
+    property bool catchingUp: false
+    function askAgainSoon() { catchingUp = true; timer.interval = 60 * 1000; timer.restart() }
+    /// `then` runs unless the screen is locked now; without an answer the schedule goes on.
+    function whenUnlocked(generation, then) {
         AppModel.coreAsync("screen_locked", {}, locked => {
             if (generation !== AppModel.vaultGeneration || !active) return
-            if (locked) { timer.interval = 60 * 1000; timer.restart() } else startDue()
-        }, () => { if (generation === AppModel.vaultGeneration) startDue() })
+            if (locked) askAgainSoon(); else then()
+        }, () => { if (generation === AppModel.vaultGeneration && active) then() })
     }
     /// autoSyncTick: starts at most one quiet sync when nothing else is going on. The
     /// connection states are read off the GUI thread, the sync runs there as well.
@@ -148,7 +155,9 @@ QtObject {
     }
     function run(due, generation, nowUnix) {
         // Quiet as well: a blocked login is simply not synced (the banner explains why).
-        AppModel.withFreshBankingPolicy(() => {
+        // The screen may have been locked during the checks: asked once more right before the fetch.
+        // A lock in the moment between answer and start is not noticed.
+        AppModel.withFreshBankingPolicy(() => whenUnlocked(generation, () => {
             // switched off while a status check was pending: no fetch any more
             if (generation !== AppModel.vaultGeneration || !idle()) return
             const c = AppModel.connections.find(x => x.id === due.id)
@@ -156,6 +165,6 @@ QtObject {
             AppModel.quietSyncConnectionID = c.id
             store.setValue(attemptKey(c.id), nowUnix)
             AppModel.startSync(c, "")
-        })
+        }))
     }
 }

@@ -23,7 +23,12 @@ function schedule() {
     s.startDue = () => { s.started++; };
     s.auto = s;
     vm.createContext(s);
-    vm.runInContext(`function tick() {${body("function tick() {")}}`, s);
+    s.catchingUp = false;
+    s.schedule = () => 4;
+    s.attemptKey = id => "attempt." + id;
+    s.store = { setValue() {} };
+    for (const f of ["tick()", "askAgainSoon()", "whenUnlocked(generation, then)", "run(due, generation, nowUnix)"])
+        vm.runInContext(`function ${f} {${body(`function ${f} {`)}}`, s);
     // Timer.onTriggered
     vm.runInContext(`function trigger() { with (timer) {${body("onTriggered: {")}} }`, s);
     s.answer = locked => { const q = s.questions.shift(); assert.equal(q.method, "screen_locked"); q.done(locked); };
@@ -76,4 +81,33 @@ test("no question while something else is going on; without an answer the schedu
     s.trigger();
     s.questions.shift().failed("no bus");
     assert.equal(s.started, 1);
+});
+
+test("busy after a lock: asked again in a minute until a tick gets through", () => {
+    const s = schedule();
+    s.trigger();
+    s.answer(true);
+    s.isIdle = false;
+    s.trigger();
+    assert.equal(s.questions.length, 0);
+    assert.equal(s.timer.interval, minute);
+    s.isIdle = true;
+    s.trigger();
+    s.answer(false);
+    assert.equal(s.started, 1);
+    s.isIdle = false;
+    s.trigger();
+    assert.equal(s.timer.interval, 15 * minute, "nothing was missed");
+});
+
+test("locked while the fetch is prepared: not started, asked again in a minute", () => {
+    for (const locked of [true, false]) {
+        const s = schedule(), fetched = [];
+        Object.assign(s.AppModel, { connections: [{ id: 7 }], bankingGate: () => null, withFreshBankingPolicy: then => then(), startSync: c => fetched.push(c.id) });
+        s.run({ id: 7 }, 1, 0);
+        assert.deepEqual(fetched, [], "not before the answer");
+        s.answer(locked);
+        assert.deepEqual(fetched, locked ? [] : [7]);
+        if (locked) assert.equal(s.timer.interval, minute);
+    }
 });
