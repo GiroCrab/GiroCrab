@@ -359,11 +359,11 @@ final class BookingPagingTests: XCTestCase {
         let request = model.streamEndRequest
         model.moveSelectionToEnd()
         XCTAssertEqual(model.selectedBookingID, before, "no row on the way is selected")
-        XCTAssertEqual(model.streamEndRequest, request &+ 1, "the list shows its end at once")
         try await awaitCount(above: firstPage)
         XCTAssertFalse(model.hasMoreBookings, "one press loads the whole rest")
         XCTAssertEqual(model.bookings.map(\.id), all.map(\.id))
         XCTAssertEqual(model.selectedBookingID, all.last?.id)
+        XCTAssertEqual(model.streamEndRequest, request, "no jump to the footer on the way: it makes the one to the last row slow")
     }
 
     /// Scrolled away from the end and back while Ende loads the rest: Ende's load stays, so it
