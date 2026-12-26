@@ -1,3 +1,7 @@
+#if os(macOS)
+import AppKit
+#endif
+import SwiftUI
 import XCTest
 @testable import GiroCrabUI
 
@@ -61,4 +65,29 @@ final class PrivacyModeTests: XCTestCase {
         let allPersonal = LaunchOptions(arguments: ["app", "--privacy=all"])
         XCTAssertEqual(allPersonal.redaction, [.personal, .amounts])
     }
+
+    #if os(macOS)
+    /// Hidden content is not drawn at all. Red stands for the content: the smudge has no colour,
+    /// so any red left is a leak, and no two pictures have to match.
+    @MainActor
+    func testSensitiveContentIsNotDrawnWhileHidden() throws {
+        func drawsContent(_ kind: ReportRedaction, _ redaction: ReportRedaction) throws -> Bool {
+            let renderer = ImageRenderer(content: Color(red: 1, green: 0, blue: 0).frame(width: 40, height: 20)
+                .sensitive(kind).environment(\.reportRedaction, redaction))
+            let image = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+            return (0..<image.pixelsWide).contains { x in
+                (0..<image.pixelsHigh).contains { y in
+                    guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return true }
+                    return c.alphaComponent > 0.02 && c.redComponent - max(c.greenComponent, c.blueComponent) > 0.1
+                }
+            }
+        }
+        for kind: ReportRedaction in [.personal, .amounts, .labels] {
+            XCTAssertTrue(try drawsContent(kind, []))
+            XCTAssertFalse(try drawsContent(kind, kind))
+        }
+        XCTAssertFalse(try drawsContent(.amounts, .personal), "hiding names hides amounts too")
+        XCTAssertTrue(try drawsContent(.amounts, .labels))
+    }
+    #endif
 }

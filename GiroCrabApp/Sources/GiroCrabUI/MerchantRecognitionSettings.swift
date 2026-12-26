@@ -26,6 +26,11 @@ struct MerchantRecognitionSettings: View {
     /// Writes still running per switch: a read may only replace a shown switch position
     /// once its write is done.
     @State private var inFlight: [String: Int] = [:]
+    #if os(macOS)
+    /// The row the arrow keys are on; Tab goes on to its buttons and its switch.
+    @State private var picked: String?
+    @Environment(\.textScale) private var textScale
+    #endif
 
     private var enabled: Bool { pending[""] ?? recognition?.enabled ?? model.merchantRecognitionEnabled }
 
@@ -58,12 +63,18 @@ struct MerchantRecognitionSettings: View {
                         .textFieldStyle(.roundedBorder)
                         .sensitive() // typed text
                 }
+                #if !os(macOS)
                 customSection
                 builtinSection
+                #endif
             }
             .disabled(!enabled)
         }
         .formStyle(.grouped)
+        #if os(macOS)
+        .fixedSize(horizontal: false, vertical: true)
+        .modifier(Above(list: merchantList))
+        #endif
         // domain rows report failed writes at the top of the pane, like the switches (#2127)
         .environment(\.merchantDomainError, $writeError)
         // opened, or a vault swap (demo ↔ own): forget the old vault's switches, read and sort
@@ -91,6 +102,59 @@ struct MerchantRecognitionSettings: View {
         }
     }
 
+    #if os(macOS)
+    /// A `List` builds only the rows in view and still knows them all (scroll bar, VoiceOver, arrow keys);
+    /// a grouped form builds all of the almost 300 at once.
+    private var merchantList: some View {
+        List(selection: $picked) { merchantRows }
+            .listStyle(.inset)
+            .scrollContentBackground(.hidden)
+            .safeAreaPadding(.bottom, 10) // the form ends 20 pt below its last card, the list 10
+            .font(nil) // a list ignores a row's font that equals its own: `CardColumn` sets the scaled one
+            // a merchant's height (measured at the three text sizes): the list takes it for rows not built yet, so
+            // its scroll bar is right from the start. No row may be lower (`merchantRows`).
+            .environment(\.defaultMinListRowHeight, textScale == 1 ? 65 : textScale < 1.3 ? 72 : 75)
+            .disabled(!enabled)
+    }
+
+    /// Both cards. The headings and the add button share a row with a neighbour: alone they would be lower than
+    /// a merchant. The top row stays the same one: a list that gets a new, higher first row scrolls down a little.
+    @ViewBuilder private var merchantRows: some View {
+        let own = customRows, builtin = builtinRows
+        VStack(alignment: .leading, spacing: 0) {
+            heading(customHeading)
+            if let m = own.first { card(m.uuid, first: true, last: false, customRow(m)).id(m.uuid) } else { addAndBuiltinHeading }
+        }
+        .modifier(CardColumn())
+        .tag(own.first?.uuid ?? "")
+        ForEach(own.dropFirst(), id: \.uuid) { card($0.uuid, first: false, last: false, customRow($0)).modifier(CardColumn()) }
+        if !own.isEmpty { addAndBuiltinHeading.modifier(CardColumn()).tag("") } // the arrow keys reach the button, too
+        ForEach(builtin, id: \.key) {
+            card($0.key, first: $0.key == builtin.first?.key, last: $0.key == builtin.last?.key, builtinRow($0))
+                .modifier(CardColumn())
+        }
+    }
+
+    private var addAndBuiltinHeading: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if noCustomHit { card(first: true, last: false, noCustomHitText) }
+            card("", first: recognition?.custom.isEmpty != false, last: true, addButton)
+            heading(builtinHeading).padding(.top, 30)
+            if recognition != nil, builtinRows.isEmpty { card(first: true, last: true, noBuiltinHitText) }
+        }
+    }
+
+    private func heading(_ label: some View) -> some View { label.accessibilityAddTraits(.isHeader).padding(.bottom, 10) }
+
+    /// One line of a card, with the measures of the grouped form. Selected, it gets a soft fill: on the
+    /// accent colour logos, the switch and the focus ring would not stand out.
+    private func card(_ id: String? = nil, first: Bool, last: Bool, _ content: some View) -> some View {
+        content.frame(minHeight: 16).padding(.vertical, 10).padding(.bottom, last ? 0 : 1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background { CardRowBackground(first: first, last: last, selected: id != nil && picked == id) }
+    }
+    #endif
+
     // MARK: Own merchants
 
     /// The own merchants the search finds (by name and search word).
@@ -103,26 +167,43 @@ struct MerchantRecognitionSettings: View {
         }
     }
 
-    @ViewBuilder private var customSection: some View {
-        Section {
-            let rows = customRows
-            if !search.trimmingCharacters(in: .whitespaces).isEmpty, rows.isEmpty, recognition?.custom.isEmpty == false {
-                Text("Kein eigener Händler passt zur Suche.")
-                    .appFont(.callout).foregroundStyle(Theme.secondary)
-            }
-            ForEach(rows, id: \.uuid) { customRow($0) }
-            Button {
-                editing = MerchantDraft()
-            } label: {
-                Label("Eigenen Händler hinzufügen …", systemImage: "plus")
-            }
-        } header: {
-            SettingsInfoLabel("Eigene Händler",
-                            help: Text("Eigene Händler haben Vorrang. GiroCrab sucht zuerst im Zahlungspartner. Bei mehreren Treffern gewinnt das längste passende Suchwort. Mit iCloud-Abgleich gelten die Regeln auch auf anderen Geräten.")) {
-                Text("Eigene Händler").appSectionHeader()
-            }
+    private var noCustomHit: Bool {
+        !search.trimmingCharacters(in: .whitespaces).isEmpty && customRows.isEmpty && recognition?.custom.isEmpty == false
+    }
+
+    private var noCustomHitText: some View {
+        Text("Kein eigener Händler passt zur Suche.").appFont(.callout).foregroundStyle(Theme.secondary)
+    }
+
+    private var addButton: some View {
+        Button {
+            editing = MerchantDraft()
+        } label: {
+            #if os(macOS)
+            // as in a form; a list tints the symbol and sets the text 4 pt closer (measured)
+            Label { Text("Eigenen Händler hinzufügen …").padding(.leading, 4) } icon: { Image(systemName: "plus").foregroundStyle(Color.primary) }
+            #else
+            Label("Eigenen Händler hinzufügen …", systemImage: "plus")
+            #endif
         }
     }
+
+    private var customHeading: some View {
+        SettingsInfoLabel("Eigene Händler",
+                        help: Text("Eigene Händler haben Vorrang. GiroCrab sucht zuerst im Zahlungspartner. Bei mehreren Treffern gewinnt das längste passende Suchwort. Mit iCloud-Abgleich gelten die Regeln auch auf anderen Geräten.")) {
+            Text("Eigene Händler").appSectionHeader()
+        }
+    }
+
+    #if !os(macOS)
+    private var customSection: some View {
+        Section {
+            if noCustomHit { noCustomHitText }
+            ForEach(customRows, id: \.uuid) { customRow($0) }
+            addButton
+        } header: { customHeading }
+    }
+    #endif
 
     private func customRow(_ m: CustomMerchant) -> some View {
         HStack(spacing: 10) {
@@ -189,27 +270,32 @@ struct MerchantRecognitionSettings: View {
     /// Recognised: switched on and not replaced by an own copy.
     private func isActive(_ m: BuiltinMerchant) -> Bool { isOn(m) && !m.replaced }
 
-    @ViewBuilder private var builtinSection: some View {
+    private var noBuiltinHitText: some View {
+        Text("Kein eingebauter Händler passt zur Suche.").appFont(.callout).foregroundStyle(Theme.secondary)
+    }
+
+    private var builtinHeading: some View {
         let all = recognition?.builtin ?? []
         let off = all.filter { !isOn($0) }.count
-        Section {
-            let rows = builtinRows
-            if recognition != nil && rows.isEmpty {
-                Text("Kein eingebauter Händler passt zur Suche.")
-                    .appFont(.callout).foregroundStyle(Theme.secondary)
-            }
-            ForEach(rows, id: \.key) { builtinRow($0) }
-        } header: {
-            SettingsInfoLabel("Eingebaute Händler",
-                            help: Text("Ausgeschaltete Einträge werden bei der Erkennung übersprungen. Bearbeiten legt eine eigene Kopie an, die den eingebauten Eintrag ersetzt.")) {
-                if off > 0 {
-                    Text("Eingebaute Händler (\(all.count), \(off) ausgeschaltet)").appSectionHeader()
-                } else {
-                    Text("Eingebaute Händler (\(all.count))").appSectionHeader()
-                }
+        return SettingsInfoLabel("Eingebaute Händler",
+                        help: Text("Ausgeschaltete Einträge werden bei der Erkennung übersprungen. Bearbeiten legt eine eigene Kopie an, die den eingebauten Eintrag ersetzt.")) {
+            if off > 0 {
+                Text("Eingebaute Händler (\(all.count), \(off) ausgeschaltet)").appSectionHeader()
+            } else {
+                Text("Eingebaute Händler (\(all.count))").appSectionHeader()
             }
         }
     }
+
+    #if !os(macOS)
+    private var builtinSection: some View {
+        Section {
+            let rows = builtinRows
+            if recognition != nil && rows.isEmpty { noBuiltinHitText }
+            ForEach(rows, id: \.key) { builtinRow($0) }
+        } header: { builtinHeading }
+    }
+    #endif
 
     private func builtinRow(_ m: BuiltinMerchant) -> some View {
         HStack(spacing: 10) {
@@ -238,6 +324,9 @@ struct MerchantRecognitionSettings: View {
             .accessibilityLabel(Text("„\(m.name)“ als eigenen Händler bearbeiten"))
             Toggle(m.name, isOn: Binding(get: { isActive(m) }, set: { setBuiltin(m, $0) }))
                 .labelsHidden()
+                #if os(macOS)
+                .toggleStyle(.switch).controlSize(.mini) // as in a form; a list would draw a checkbox
+                #endif
                 .disabled(m.replaced)
                 .help(m.replaced ? "Ein eigener Händler ersetzt ihn; löschen Sie die Kopie, um ihn wieder zu erkennen."
                       : isOn(m) ? "Diesen Händler nicht mehr erkennen" : "Diesen Händler wieder erkennen")
@@ -335,6 +424,44 @@ struct MerchantRecognitionSettings: View {
         }
     }
 }
+
+#if os(macOS)
+/// The form stands fixed above the list.
+private struct Above<L: View>: ViewModifier {
+    let list: L
+    func body(content: Content) -> some View { VStack(spacing: 0) { content; list }.background(.windowBackground) }
+}
+
+/// A row's content as wide as in the cards of the grouped form: 704 pt at most, 20 pt from the edges
+/// of the window and 10 pt inside the card (measured; the list itself insets a row by 16 pt).
+private struct CardColumn: ViewModifier {
+    func body(content: Content) -> some View {
+        content.appDefaultFont().frame(maxWidth: 684, alignment: .leading)
+            // the last merchant is 1 pt lower than the minimum: at the top of its row it leaves no gap in the card
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background { SidebarHighlightOverride().allowsHitTesting(false).accessibilityHidden(true) }
+            .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
+            .listRowSeparator(.hidden)
+    }
+}
+
+/// One row's part of a form card. The system draws the card (a `GroupBox` looks the same: fill, border,
+/// corners); above and below the row it goes on past the edge and is cut off, except at the ends.
+private struct CardRowBackground: View {
+    let first: Bool, last: Bool, selected: Bool
+
+    var body: some View {
+        GroupBox { Color.clear }
+            .padding(.top, first ? 0 : -20).padding(.bottom, last ? 0 : -20)
+            .clipped()
+            .overlay(alignment: .bottom) {
+                if !last { Rectangle().fill(.quinary).frame(height: 1).padding(.horizontal, 10) }
+            }
+            .overlay { if selected { RoundedRectangle(cornerRadius: 6).fill(Theme.selection).padding(4) } }
+            .padding(.horizontal, -10) // the content stands 10 pt inside the card
+    }
+}
+#endif
 
 /// What the editor of an own merchant starts with.
 struct MerchantDraft: Identifiable {

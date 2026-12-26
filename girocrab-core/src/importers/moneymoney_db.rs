@@ -1287,6 +1287,8 @@ fn open_source(path: &str, password: &SecretString) -> CoreResult<Connection> {
         pragma.push(c);
     }
     pragma.push_str("';");
+    #[cfg(test)]
+    crate::test_support::fast_password_hashing();
     let mut failure = wrong_password();
     for compat in [None, Some(3)] {
         let conn = Connection::open_with_flags(

@@ -1237,6 +1237,7 @@ mod tests {
             accrued_interest_cents: 0,
             fx_rate: None,
             booking_text: String::new(),
+            net_only: false,
             cash_transaction_id: None,
         }
     }

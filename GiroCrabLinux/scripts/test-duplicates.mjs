@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { test } from "node:test";
 
-// Konten › „Mögliche Doppel …“ (#1497): what the sheet says moves on merge (DuplicatesUI.swift › marks)
+// Konten › „Mögliche Duplikate …“ (#1497): what the sheet says moves on merge (DuplicatesUI.swift › marks)
 const source = readFileSync(new URL("../qml/Duplicates.qml", import.meta.url), "utf8");
 function bodyAfter(marker) {
     assert.ok(source.includes(marker), marker);

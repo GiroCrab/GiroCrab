@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 import Observation
@@ -21,12 +22,20 @@ public final class AppModel {
     /// A swapped-in vault (unlock, demo ↔ own) shows its own sidebar badges: the counts are read again.
     /// Any vault swap cancels a running Advanzia workflow.
     private(set) var vault: Vault? {
+        willSet {
+            if vault !== newValue { visaPortalWriteGate.close() }
+        }
         didSet {
+            if vault !== oldValue { visaPortalWriteGate = VisaPortalWriteGate() }
             vaultRevision &+= 1
+            cancelOrderStart()  // a click that waits for the policy check was made for the vault before (also a restore)
             selectionKpiTask?.cancel()
             selectionKpiTask = nil
             selectionShares = [:]
             if vault !== oldValue { dropVaultUndoSteps() }
+            // a load of daily prices keeps its vault open: locked or swapped, it ends (a restore ends it in the core)
+            // and its flag goes with it, also when the lock screen has replaced the views
+            if vault !== oldValue { oldValue?.cancelPriceLoad(); cryptoStore.priceLoad = nil }
             // a window's booking belongs to the vault it was read from: ids repeat across vaults (#2710)
             refundPickerBookingID = nil; refundGroupIDs = nil; splitBookingID = nil; customRecurringBookingID = nil
             heldBookings = [:]; goneBookingIDs = []
@@ -54,6 +63,7 @@ public final class AppModel {
     }
     /// Counts vault swaps (unlock, lock, demo ↔ own): views that cache vault data reload when it changes.
     private(set) var vaultRevision = 0
+    @ObservationIgnored var visaPortalWriteGate = VisaPortalWriteGate()
     /// Securities depot view: inventory or activities (toolbar on macOS, header on iOS).
     var depotTab: DepotTab = .positions { didSet { if oldValue != depotTab { noteNavigation() } } }
     /// Manual loans (GitHub #36), see ManualLoansUI.swift.
@@ -245,8 +255,8 @@ public final class AppModel {
             if oldValue != sidebarSelection {
                 noteNavigation()
                 refreshSelectedAccountEligibility()
-                oldValue.flatMap { sidebarRowSelections[$0] }?.isSelected = false
-                sidebarSelection.flatMap { sidebarRowSelections[$0] }?.isSelected = true
+                for row in oldValue?.rows ?? [] { sidebarRowSelections[row]?.isSelected = false }
+                for row in sidebarSelection?.rows ?? [] { sidebarRowSelections[row]?.isSelected = true }
                 requestStreamTop()
                 dropMultiSelection()
                 // the next list belongs to this switch: `publish` keeps only what it still shows (#1808)
@@ -466,7 +476,7 @@ public final class AppModel {
     @ObservationIgnored var pendingSubscriptionReload: Set<Int64>?
     @ObservationIgnored var reloadsAllSubscriptionAccounts = false
     var showDuplicatesSheet = false
-    /// Pairs offered in "Mögliche Doppel …" (bank booking vs. imported MoneyMoney row).
+    /// Pairs offered in "Mögliche Duplikate …" (bank booking vs. imported MoneyMoney row).
     var possibleDuplicates: [PossibleDuplicate] = []
     /// Vault the shown pairs were loaded from (actions refuse any other).
     var duplicatesPin: VaultPin?
@@ -610,7 +620,7 @@ public final class AppModel {
             if stickyBookingID != selectedBookingID { stickyBookingID = nil }
             pruneHeldBookings()
             // a newer selection (click, arrow keys) supersedes a pending ⌘A (#1696)
-            if selectedBookingID != oldValue { isSelectingAllBookings = false; selectAllAfterReload = false; pendingEndMove = false }
+            if selectedBookingID != oldValue { isSelectingAllBookings = false; selectAllAfterReload = false; pendingEndMove = false; pendingDayJump = nil }
             if let id = lingeringBookingID, id != selectedBookingID {
                 lingeringBookingID = nil
                 bookings.removeAll { $0.id == id }
@@ -660,6 +670,7 @@ public final class AppModel {
             refreshSelectionShares()
             if isSelectingAllBookings { isSelectingAllBookings = false }
             if selectAllAfterReload { selectAllAfterReload = false }
+            pendingDayJump = nil
         }
     }
 
@@ -740,6 +751,14 @@ public final class AppModel {
     /// The sidebar's category tree, „Ohne Kategorie“ included, folded away under its header.
     var categoriesCollapsed: Bool = AppDefaults.store.bool(forKey: "sidebar.categoriesCollapsed") {
         didSet { AppDefaults.store.set(categoriesCollapsed, forKey: "sidebar.categoriesCollapsed") }
+    }
+    /// Parts of the Mac sidebar switched off (`SidebarPart`).
+    var hiddenSidebarParts: Set<SidebarPart> = SidebarPart.loadHidden() {
+        didSet {
+            SidebarPart.saveHidden(hiddenSidebarParts)
+            // without its field a search would keep accounts out of the list unseen
+            if hiddenSidebarParts.contains(.accountTools) { sidebarAccountSearch = "" }
+        }
     }
     var collapsedUserGroups: Set<String> = Set(AppDefaults.store.stringArray(forKey: "sidebar.collapsedUserGroups") ?? []) {
         didSet { AppDefaults.store.set(Array(collapsedUserGroups), forKey: "sidebar.collapsedUserGroups") }
@@ -826,14 +845,15 @@ public final class AppModel {
     var creditorID = ""
     var suggestedCreditorID = ""
     var collectionLines: [CollectionLine] = []
-    var showCollectionSheet = false
+    var showCollectionSheet = false { didSet { if showCollectionSheet != oldValue { cancelOrderStart() } } }
     /// Returned collections (Rücklastschriften) not yet marked as seen, and the bookings of the selected mandate (#143).
     var openMandateReturns: [MandateBooking] = []
     var mandateBookings: [MandateBooking] = []
     /// Direct debit submission via FinTS (#143): the running job and whether the active session is one.
     var debitRun: DebitRun?
     var activeTransferIsDebit = false
-    var collectionFiles: [DebitFile] = []
+    /// Replacing the built files ends a submit click that still waits (`cancelOrderStart`): they are what it approved.
+    var collectionFiles: [DebitFile] = [] { didSet { cancelOrderStart() } }
     var mandateExport = CSVFileDocument(data: Data())
     var showMandateExport = false
     /// Sidebar categories whose sub-categories are shown, kept across launches (#633).
@@ -1073,13 +1093,22 @@ public final class AppModel {
     /// starts: the TAN card never follows later edits of `transferDraft`. Nil for batch, standing order, debit.
     var activeTransferComparison: TanComparison?
     // A transfer link waits while a form is open, also on its result step (`pendingPaymentLink`).
-    var showTransferSheet = false { didSet { if !showTransferSheet { resumePaymentLink() } } }
+    // Only a change of an order sheet's flag ends a waiting click: a late answer of an earlier order sets an
+    // open sheet's flag again. A new form in an open sheet therefore ends the click itself.
+    var showTransferSheet = false {
+        didSet { if showTransferSheet != oldValue { cancelOrderStart() }; if !showTransferSheet { resumePaymentLink() } }
+    }
     /// Batch transfer (#240): sheet, the rows being edited, and whether the running session is one.
-    var showBatchSheet = false { didSet { if !showBatchSheet { resumePaymentLink() } } }
+    var showBatchSheet = false {
+        didSet { if showBatchSheet != oldValue { cancelOrderStart() }; if !showBatchSheet { resumePaymentLink() } }
+    }
     var batchDraft = BatchDraft()
     var activeTransferIsBatch = false
+    @ObservationIgnored var activeBatchRows = Set<BatchRow.ID>()
     /// Standing orders (#496): sheet, the order being edited, the bank's orders, and whether the running session is one.
-    var showStandingSheet = false { didSet { if !showStandingSheet { resumePaymentLink() } } }
+    var showStandingSheet = false {
+        didSet { if showStandingSheet != oldValue { cancelOrderStart() }; if !showStandingSheet { resumePaymentLink() } }
+    }
     var standingDraft = StandingDraft()
     /// Changes whenever the sheet opens or closes: a result that arrives later (invoice import) checks it.
     var standingDraftToken = UUID()
@@ -1155,6 +1184,7 @@ public final class AppModel {
     /// Bumped by every toggle of `netRefundsInStats`: only the newest write publishes its result.
     var netRefundsWriteGeneration = 0
     var transferBusy = false
+    @ObservationIgnored var waitingOrderStart: (id: UUID, action: @MainActor () -> Void)?
     var syncQueue: [BankConnection] = []
     /// "Alle abrufen" over several logins: every login with its status. Non-nil keeps the
     /// sync window (`SyncRunSheet`) open, also after the run until the user closes it.
@@ -1224,6 +1254,9 @@ public final class AppModel {
     /// final move, also one that comes back to the same row (#2372), and so does ⌘A, which takes
     /// over its load (#2461).
     @ObservationIgnored var pendingEndMove = false
+    /// Day a click in the balance chart waits for while its bookings load (`goToDay`), and the filter of
+    /// the list wanted then: it survives a reload of that list, not another one, a selection or scrolling.
+    @ObservationIgnored var pendingDayJump: (day: String, list: BookingFilter)?
     /// The filter the list on screen was loaded with: further pages continue that list,
     /// even when `listFilter` already describes the next one (#1696).
     @ObservationIgnored var shownListFilter: BookingFilter?
@@ -1545,6 +1578,8 @@ public final class AppModel {
             #endif
         case "rules":
             openRuleEditor()
+        case "duplicates":
+            openDuplicates()
         case "rule-edit":
             // a rule opened in the editor (#179 pattern field)
             openRuleEditor(draft: rules.first)
@@ -1723,7 +1758,8 @@ public final class AppModel {
 
     /// A new demo vault at `url`. Unit tests open hundreds of them: there each one is a copy of a
     /// template that the first test of the run seeds. A copy is as separate as a vault of its own.
-    nonisolated private static func openSeededDemoVault(at url: URL, key: Data, language: String) throws -> Vault {
+    /// In unit tests there must be no file at `url` yet.
+    nonisolated static func openSeededDemoVault(at url: URL, key: Data, language: String = AppLanguage.coreCode) throws -> Vault {
         if runningUnitTests {
             // the template's name promises this language, whatever the core spoke before
             GiroCrabCore.setLanguage(code: language)
@@ -1736,17 +1772,19 @@ public final class AppModel {
     }
 
     /// Shared by the processes of one `swift test --parallel` run, which have the same parent. The
-    /// demo counts its dates from today and has its texts in the core's language. Under Xcode the
-    /// parent outlives a run and can serve several checkouts: the name also carries the build time
-    /// of the test binary, so no other build's demo data or schema is reused. It ends in the
-    /// parent's process id: `sweptStaleTestVaults` removes the file once that process is gone.
+    /// demo counts its dates from today and has its texts in the core's language; a copy opens only
+    /// with the template's key. Under Xcode the parent outlives a run and can serve several
+    /// checkouts: the name also carries the build time of the test binary, so no other build's demo
+    /// data or schema is reused. It ends in the parent's process id: `sweptStaleTestVaults` removes
+    /// the file once that process is gone.
     nonisolated private static func demoVaultTemplate(key: Data, language: String) throws -> URL {
         let day = Date().formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
         guard let binary = Bundle(for: AppModel.self).executableURL,
               let built = try FileManager.default.attributesOfItem(atPath: binary.path)[.modificationDate] as? Date
         else { throw CocoaError(.fileReadUnknown) }
         let build = Int(built.timeIntervalSince1970 * 1000)
-        let template = tempVaultURL("GiroCrab-Demo-Template-\(language)-\(day)-\(build)", unitTests: true, pid: getppid())
+        let keyTag = SHA256.hash(data: key).prefix(4).map { String(format: "%02x", $0) }.joined()
+        let template = tempVaultURL("GiroCrab-Demo-Template-\(keyTag)-\(language)-\(day)-\(build)", unitTests: true, pid: getppid())
         if FileManager.default.fileExists(atPath: template.path) { return template }
         let draft = tempVaultURL("GiroCrab-Demo-Draft-\(UUID().uuidString)", unitTests: true)
         try autoreleasepool {
@@ -1983,6 +2021,7 @@ public final class AppModel {
                     await self.performSyncOrAutoAdopt(vault: v)
                 }
             } catch {
+                AppLog.recordUnlockFailure(error)
                 // Cancelled or failed: the action that asked for the own vault never runs in the demo.
                 self.pendingOwnVaultAction = nil
                 if self.ownVault == nil && !Self.vaultMayHoldRealData {
@@ -2391,6 +2430,7 @@ public final class AppModel {
         demoIsEmptyVaultFallback = false
         if vault !== v {
             cancelPsd2Enrollment()
+            pendingDayJump = nil // the other vault's list can have the same filter
             // pairs of the previous vault (demo ↔ own) must not stay on screen
             closeDuplicates()
             // their bookings are the previous vault's: a confirmation must not write them here
@@ -2496,6 +2536,9 @@ public final class AppModel {
 
     /// Cancels every task, drops the vault and clears what it loaded (shared by `lock()` and the app reset).
     func releaseVaultState() {
+        // Complete any already started Visa write before dropping the vault,
+        // and reject writes queued by the sheet after this transition.
+        visaPortalWriteGate.close()
         #if os(macOS)
         // Before the main view and its toolbar go away (see `ToolbarSearch.endEditing`).
         ToolbarSearch.endEditing()
@@ -2516,8 +2559,9 @@ public final class AppModel {
         dashboardTask?.cancel()
         endSelectionLoad()
         dropPendingPage()
-        // a ⌘A waiting at lock time must not run on the first list after unlocking (#1696)
+        // a ⌘A or a jump waiting at lock time must not run on the first list after unlocking (#1696)
         selectAllAfterReload = false
+        pendingDayJump = nil
         shownListFilter = nil
         merchantStatsTask?.cancel()
         merchantStatsCache = [:]

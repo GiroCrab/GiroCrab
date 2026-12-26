@@ -59,6 +59,13 @@ GiroCrab-Registrierung läuft ausschließlich bei Releases im Hauptrepository.
 Die ID in Logs ausgeben (`set -x`, `echo`) ist tabu. `fints-registrierung.sh scan` (Hook
 `pre-push` und CI) schlägt an, wenn eine ID-förmige Zuweisung eingecheckt wird.
 
+### Windows
+
+`windows-package` (`release.yml`, Secret `GIROCRAB_FINTS_PRODUCT_ID`) und der Windows-Job der
+Nightly-Builds (`nightly.yml`, Secret `FINTS_PRODUCT_ID`) übergeben die ID als Umgebungsvariable
+`GIROCRAB_FINTS_PRODUCT_ID` an `cargo build` von `GiroCrabWindows`. Forks bauen ohne ID. Anders als
+bei Linux gibt es noch keine Prüfung: Fehlt das Secret, entsteht das Paket ohne eingebettete ID.
+
 ## Entwickler und Forks
 
 Ohne die Variable baut alles wie bisher; die App fragt dann nach der eigenen Registrierung.
@@ -75,6 +82,7 @@ Der Override wirkt nur in Debug-Builds und ersetzt die Einstellung, ohne sie zu 
 ## Schlüsselwechsel
 
 Die DK kann eine neue ID ausstellen. Auf dem Release-Mac `fints-registrierung.sh set`
-ausführen, das GitHub-Actions-Secret `GIROCRAB_FINTS_PRODUCT_ID` aktualisieren, neu bauen
-und releasen: Nutzer im Modus „builtin“ erhalten sie mit dem Update. Bei einem Leak vorher
+ausführen, die GitHub-Actions-Secrets `GIROCRAB_FINTS_PRODUCT_ID` (Release) und
+`FINTS_PRODUCT_ID` (Nightly, Android) aktualisieren, neu bauen und releasen: Nutzer im Modus „builtin“ erhalten sie mit dem Update. Dafür braucht es eine neue,
+höhere Version: Ein unter demselben Tag ersetztes Paket bietet der Updater nicht an. Bei einem Leak vorher
 die DK informieren.

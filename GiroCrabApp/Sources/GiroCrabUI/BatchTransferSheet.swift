@@ -49,6 +49,7 @@ struct BatchTransferSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20).padding(.vertical, 8)
             }
+            if model.orderStartWaiting { OrderStartWaitingLine() }
             Divider()
             buttons.padding(14)
         }
@@ -363,6 +364,7 @@ struct BatchTransferSheet: View {
         @Bindable var draft = model.batchDraft
         if !pinStored {
             SecureField("Banking-PIN", text: $draft.pin, prompt: Text("wird nicht gespeichert"))
+                .disabled(model.transferBusy)
                 .frame(maxWidth: 360 * textScale)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20).padding(.top, 10)
@@ -389,9 +391,9 @@ struct BatchTransferSheet: View {
         Button("Abbrechen", role: .cancel) { model.cancelBatchSheet(); dismiss() }.keyboardShortcut(.cancelAction)
         Spacer()
         if reviewing {
-            Button("Zurück") { reviewing = false; model.transferError = nil }
+            Button("Zurück") { model.cancelOrderStart(); reviewing = false; model.transferError = nil }
             Button("Jetzt mit TAN freigeben") { model.startBatch() }
-                .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(model.transferBusy)
         } else {
             Button("Weiter") { model.transferError = nil; reviewing = true }
                 .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!canReview)

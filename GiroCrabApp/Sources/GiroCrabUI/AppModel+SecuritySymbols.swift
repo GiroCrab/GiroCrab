@@ -19,8 +19,10 @@ extension AppModel {
         securitySymbols = stored ?? [:]
     }
 
-    /// The ticker symbol stored for a holding's ISIN, however the bank wrote the ISIN.
-    func ticker(for isin: String) -> String? {
-        securitySymbols[isin.trimmingCharacters(in: .whitespaces).uppercased()]
+    /// The ticker symbol stored for a holding's ISIN, however the bank wrote the ISIN; for a coin (`crypto:BTC`) the
+    /// one of its price page.
+    func ticker(for key: String) -> String? {
+        if PriceSeries.isCoin(key) { return PricePageLink.symbol(coin: key) }
+        return securitySymbols[key.trimmingCharacters(in: .whitespaces).uppercased()]
     }
 }

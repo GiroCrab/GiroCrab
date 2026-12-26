@@ -65,6 +65,9 @@ class AnnouncementCenter(
         @Volatile
         private var stateLoaded = false
 
+        /** Every Activity-scoped center registers its listener here while the shared load is pending. */
+        private val loadedListeners = AnnouncementLoadedListeners()
+
         private fun versionName(app: Context): String = runCatching {
             app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
         }.getOrDefault("")
@@ -73,28 +76,20 @@ class AnnouncementCenter(
     private val prefs: SharedPreferences = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val feedFile = File(app.filesDir, FEED_FILE)
 
-    /** Notified on the main thread once the persisted feed has been loaded off the main thread. */
-    private var loadedListener: (() -> Unit)? = null
-
     init {
         // Reading and verifying the persisted feed must not block the main thread at cold start.
         CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
-            val listener = synchronized(feedLock) {
+            val listeners = synchronized(feedLock) {
                 loadPersistedStateOnce()
-                loadedListener
+                loadedListeners.onLoadedComplete()
             }
-            withContext(Dispatchers.Main) { listener?.invoke() }
+            withContext(Dispatchers.Main) { listeners.forEach { it.invoke() } }
         }
     }
 
     /** Runs [action] once the persisted state is loaded (immediately when already loaded). */
     fun onLoaded(action: () -> Unit) {
-        val runNow = synchronized(feedLock) {
-            if (stateLoaded) true else {
-                loadedListener = action
-                false
-            }
-        }
+        val runNow = synchronized(feedLock) { loadedListeners.onLoaded(action) }
         if (runNow) action()
     }
 
@@ -219,6 +214,29 @@ class AnnouncementCenter(
         if (parsed.sequence != storedSeq) return null
         parsed
     }.getOrNull()
+}
+
+/**
+ * Listeners of several Activity-scoped centers waiting for the one shared persisted-feed load.
+ * Registration and draining happen under [AnnouncementCenter.feedLock], so a second center
+ * registering before the load finishes never replaces the first one's callback.
+ */
+internal class AnnouncementLoadedListeners {
+    private val actions = mutableListOf<() -> Unit>()
+    private var loaded = false
+
+    /** Returns true when the load is already complete and [action] must run immediately. */
+    fun onLoaded(action: () -> Unit): Boolean {
+        if (loaded) return true
+        actions += action
+        return false
+    }
+
+    /** Marks the load complete and returns every registered action once, in registration order. */
+    fun onLoadedComplete(): List<() -> Unit> {
+        loaded = true
+        return actions.toList().also { actions.clear() }
+    }
 }
 
 /** Verified feed document (parsed values only; schema != 1 is rejected before this). */

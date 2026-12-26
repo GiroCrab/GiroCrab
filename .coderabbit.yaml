@@ -5,6 +5,9 @@ early_access: false
 reviews:
   profile: "chill"
   high_level_summary: true
+  # In CodeRabbit's own comment: a summary in the PR description counts as an edit of the PR and
+  # started its four text checks again each time.
+  high_level_summary_in_walkthrough: true
   poem: false
   review_status: true
   collapse_walkthrough: false
@@ -23,7 +26,7 @@ reviews:
     - path: "GiroCrabApp/**"
       instructions: |
         - Enforce privacy mode consistently: both visual redaction AND blocking copy/export actions when privacy mode is active or the vault is locked.
-        - Any Swift test file touching `UserDefaults` or `expandedCategories` must start with `// test: serial-defaults`.
+        - Swift test files using `UserDefaults.standard` must start with `// test: serial-defaults`; other settings live in memory per test process and need no marker (`scripts/lint-test-defaults.sh`).
         - Keep localization catalogs (`xcstrings`) consistent across languages.
     - path: "GiroCrabWindows/**"
       instructions: |

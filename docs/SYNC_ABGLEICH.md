@@ -21,6 +21,8 @@ anderen Geräts bleibt, bis sie dort gelöscht wird (lieber ein Beleg zu viel al
 
 Schlägt ein Abgleich fehl, hält das App-Protokoll (`app_log`, [ADR 0007](adr/0007-app-log.md)) Schritt und Ursache fest,
 ohne Geräte-, Ordner- oder Dateinamen. Lässt sich das Protokoll selbst nicht schreiben, fehlt der Eintrag ohne Meldung.
+Dort stehen auf macOS und iOS auch gescheiterte Versuche, den Tresor zu öffnen oder eine Sicherung wiederherzustellen, und
+Fehler beim Abgleich des Enable-Banking-Schlüssels.
 „Problem melden“ (macOS, iOS) hängt es abwählbar an, ohne geöffneten Tresor nur auf Wunsch. Im Demo-Modus wird es nie
 gelesen, der Bericht enthält dort erfundene, mit „Demo“ gekennzeichnete Einträge. Der Abgleich überträgt es nicht; ein
 Geräte-Backup von iOS kann es enthalten. „App zurücksetzen“ und „Tresor wiederherstellen“ löschen es. Gelingt das nicht,
@@ -49,6 +51,9 @@ Apple Account** nutzt: **Tresor-Schlüssel kopieren** legt den Schlüssel für 6
 Text), **Schlüssel einfügen …** nimmt ihn auf dem anderen Gerät auf. Dieser Weg führt über die geteilte Zwischenablage
 (Handoff) und setzt deshalb denselben Apple Account voraus. Ohne den Schlüssel lässt sich ein fremdes Abbild nicht
 öffnen; passt er nicht, meldet GiroCrab das und öffnet das Eingabefeld.
+
+**Altlast aus v0.4.0:** Damals lag der Schlüssel als Datei `tresor.key` im iCloud-Ordner. GiroCrab löscht sie beim
+nächsten Abgleich. In iCloud-Versionen oder im Papierkorb kann sie noch liegen; einen Schlüsselwechsel gibt es bisher nicht.
 
 ## Was es bewusst nicht gibt
 

@@ -123,7 +123,7 @@ fn reads_shared_fields(scope: &ShareScope, field: RuleField, kind: MatchKind) ->
 }
 
 /// Live tags as (id, name).
-fn live_tags(db: &rusqlite::Connection) -> ApiResult<Vec<(i64, String)>> {
+pub(super) fn live_tags(db: &rusqlite::Connection) -> ApiResult<Vec<(i64, String)>> {
     let mut stmt = db
         .prepare("SELECT id, name FROM tags WHERE deleted_ms IS NULL")
         .map_err(CoreError::from)?;

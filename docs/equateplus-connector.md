@@ -49,6 +49,32 @@ Guthaben. Umsätze und Vesting-Termine werden derzeit nicht importiert; PDFs nur
 (siehe unten).
 Abweichende Kurswährungen ohne verifizierten Wechselkurs werden abgewiesen.
 
+### Wenn der Abruf abgewiesen wird
+
+Die Meldung nennt den Grund; die bisherigen Bestände bleiben erhalten. Derselbe Grund steht mit
+einem festen Code im Abrufprotokoll (`sync_log`) und damit im Text von „Problem melden“:
+
+| Code (`EQUATEPLUS_…`) | Grund |
+|---|---|
+| `LAYOUT` | unbekannter Aufbau der Antwort (mit Feld) |
+| `NO_PLANS`, `DUPLICATE_PLAN` | keine Programme oder ein Programm mehrfach |
+| `AMOUNT` | Zahlenwert fehlt oder ist ungültig (mit Feld) |
+| `CURRENCY` | Währung weicht von der Berichtswährung ab (mit Feld und Währung) |
+| `FIELD_CONFLICT` | gleichbedeutende Mengenfelder widersprechen sich (mit Feld) |
+| `LOCKED_WITHOUT_TOTAL` | gesperrte und Performance-Bestände ohne Gesamtmenge |
+| `PARTS_MISMATCH` | Teilmengen einer Position ergeben nicht ihre Gesamtmenge |
+| `NO_QUANTITY`, `PRICE_MISSING` | Position ohne bekanntes Mengenfeld oder ohne Kurs |
+| `NEGATIVE_HOLDING` | Zu- und Abgänge ergeben einen negativen Bestand |
+| `TOTAL_MISSING` | Programmsumme `TOTAL` fehlt |
+| `TOTAL_QUANTITY`, `TOTAL_VALUE` | Stückzahl oder Wert passt nicht zu `TOTAL`, `AVAILABLE` oder `LOCKED` |
+| `PROGRAM_MAPPING` | Programme lassen sich den bisherigen Depots nicht zuordnen |
+| `STORE` | Speichern fehlgeschlagen |
+
+Schlägt schon der Abruf im Portal fehl, steht eine feste Ursache dabei (z. B. „HTTP 500“ oder
+„nicht angemeldet“). Meldung und Protokoll enthalten nur diese festen Texte, Feldnamen aus dem
+Quelltext und bekannte Währungscodes (sonst „unbekannt“), nie Beträge, Stückzahlen,
+Kurse, Namen, Kennungen oder andere Texte aus der Antwort.
+
 ## Dokumente (optional)
 
 Im EquatePlus-Fenster lädt **Dokumente laden …** die PDFs der Bibliothek des Portals
