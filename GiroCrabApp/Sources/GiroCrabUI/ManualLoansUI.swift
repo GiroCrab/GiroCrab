@@ -663,7 +663,7 @@ struct LoanAssignMenu: View {
         let loans = model.assignableLoans
         if isAvailable, let b = booking {
             let current = model.loanLink(for: b)?.loanAccountId
-            Menu("Darlehen zuordnen") {
+            SensitiveMenu {
                 if !loans.isEmpty || current != nil {
                     Picker("Darlehen", selection: Binding(
                         get: { current },
@@ -671,7 +671,7 @@ struct LoanAssignMenu: View {
                     )) {
                         Text("Keinem Darlehen").tag(Int64?.none)
                         ForEach(loans, id: \.accountId) { l in
-                            Text(l.setup.name).sensitive().tag(Int64?.some(l.accountId))
+                            Text(l.setup.name).tag(Int64?.some(l.accountId))
                         }
                     }
                     .pickerStyle(.inline)
@@ -683,6 +683,8 @@ struct LoanAssignMenu: View {
                     Divider()
                 }
                 Button("Neues Darlehen aus dieser Buchung …") { model.openLoanEditor(from: b) }
+            } label: {
+                Text("Darlehen zuordnen")
             }
         }
     }
@@ -697,7 +699,7 @@ struct SplitPartLoanMenu: View {
     var body: some View {
         let loans = model.assignableLoans
         if model.partLoanAssignable(part, of: booking) {
-            Menu("Darlehen zuordnen") {
+            SensitiveMenu {
                 if !loans.isEmpty || part.loanAccountId != nil {
                     Picker("Darlehen", selection: Binding(
                         get: { part.loanAccountId },
@@ -705,7 +707,7 @@ struct SplitPartLoanMenu: View {
                     )) {
                         Text("Keinem Darlehen").tag(Int64?.none)
                         ForEach(loans, id: \.accountId) { l in
-                            Text(l.setup.name).sensitive().tag(Int64?.some(l.accountId))
+                            Text(l.setup.name).tag(Int64?.some(l.accountId))
                         }
                     }
                     .pickerStyle(.inline)
@@ -716,6 +718,8 @@ struct SplitPartLoanMenu: View {
                     Divider()
                 }
                 Button("Neues Darlehen …") { model.openLoanEditor(.create) }
+            } label: {
+                Text("Darlehen zuordnen")
             }
         }
     }

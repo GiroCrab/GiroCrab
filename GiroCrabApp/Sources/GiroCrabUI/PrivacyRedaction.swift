@@ -143,6 +143,23 @@ extension View {
     }
 }
 
+/// A submenu whose entries name something of `kind`. Menus ignore `.sensitive()`, and `.disabled` on a
+/// `Menu` only greys its entries: while the names are hidden, a disabled entry without submenu.
+struct SensitiveMenu<Content: View, Title: View>: View {
+    @Environment(\.reportRedaction) private var redaction
+    var kind: ReportRedaction = .personal
+    @ViewBuilder let content: Content
+    @ViewBuilder let label: Title
+
+    var body: some View {
+        if redaction.effective.isDisjoint(with: kind) {
+            Menu { content } label: { label }
+        } else {
+            Button {} label: { label }.disabled(true)
+        }
+    }
+}
+
 private struct SensitiveContent: ViewModifier {
     @Environment(\.reportRedaction) private var redaction
     @Environment(\.privacyModeRedaction) private var privacyMode

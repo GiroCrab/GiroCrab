@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 import GiroCrabCore
 @testable import GiroCrabUI
@@ -165,6 +166,50 @@ final class TagsModelTests: XCTestCase {
         XCTAssertFalse(try stored(split.id).contains("Auto"))
     }
 
+    /// The menu's tick and what a click does come from the bookings that can take a tag: the split
+    /// booking stays in the request (notice), but no longer turns every click into "add" again.
+    func testToggleWithASplitBookingInTheSelectionAddsThenRemoves() throws {
+        let split = try splitRow()
+        let plain = try untagged(1)[0]
+        let auto = try XCTUnwrap(model.tags.first { $0.name == "Auto" })
+        XCTAssertFalse(split.tags.contains { $0.id == auto.id })
+        let notice = AppModel.splitSkippedNotice(skipped: 1, total: 2)
+
+        model.toggleTag(auto.id, on: [split, plain])
+        XCTAssertEqual(try stored(plain.id), ["Auto"])
+        XCTAssertEqual(model.toast, notice)
+
+        model.toast = nil
+        model.toggleTag(auto.id, on: [try row(split.id), try row(plain.id)])
+        XCTAssertEqual(try stored(plain.id), [], "the second click takes the tag off again")
+        XCTAssertEqual(model.toast, notice)
+    }
+
+    /// Nothing but split bookings: the tick says what the rows show, a click changes nothing.
+    func testOnlySplitBookingsShowTheTagsOfTheirParts() throws {
+        let split = try splitRow()
+        let auto = try XCTUnwrap(model.tags.first { $0.name == "Auto" })
+        XCTAssertFalse(AppModel.carriesTag(auto.id, []))
+        XCTAssertFalse(AppModel.carriesTag(auto.id, [split]))
+        model.addPartTag(named: "Auto", to: split.parts[0], of: split)
+        let tagged = try row(split.id)
+        XCTAssertTrue(AppModel.carriesTag(auto.id, [tagged]))
+
+        model.toggleTag(auto.id, on: [tagged])
+        XCTAssertEqual(model.toast, AppModel.splitSkippedNotice(skipped: 1, total: 1))
+        XCTAssertTrue(try stored(split.id).contains("Auto"), "the part keeps its tag")
+    }
+
+    /// The inspector card of the selection says the same as the menu.
+    func testUsageOfASelectionLeavesSplitBookingsOut() throws {
+        let split = try splitRow()
+        let plain = try untagged(1)[0]
+        let auto = try XCTUnwrap(model.tags.first { $0.name == "Auto" })
+        model.addTag(auto.id, to: [plain.id])
+        let usage = model.tagUsage(of: [split, try row(plain.id)])
+        XCTAssertEqual(usage.first { $0.tag.id == auto.id }?.all, true)
+    }
+
     /// Nothing was tagged: the toast has no success checkmark, and it names nobody, so
     /// hidden personal data leaves it readable.
     func testTheSkippedSplitToastIsANoticeAndStaysReadableWhenRedacted() throws {
@@ -198,6 +243,28 @@ final class TagsModelTests: XCTestCase {
     }
 
     #if os(macOS)
+    /// Submenus of a booking row that list names have no submenu while those names are hidden.
+    func testMenusWithNamesHaveNoSubmenuWhileTheNamesAreHidden() throws {
+        let b = try untagged(1)[0]
+        XCTAssertFalse(model.offlineAccounts.filter { $0.id != b.accountId }.isEmpty)
+        for menu in [AnyView(TagsMenu(model: model, booking: b)), AnyView(OfflineBookingMenu(model: model, booking: b))] {
+            XCTAssertTrue(hasMenu(menu, []))
+            XCTAssertTrue(hasMenu(menu, .amounts))
+            XCTAssertFalse(hasMenu(menu, PrivacyMode.defaultScope.redaction))
+        }
+    }
+
+    private func hasMenu(_ view: AnyView, _ hidden: ReportRedaction) -> Bool {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 60), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: view.environment(\.reportRedaction, hidden).frame(width: 300, height: 60))
+        window.layoutIfNeeded()
+        defer { window.close() }
+        func popUp(_ v: NSView) -> Bool { v is NSPopUpButton || v.subviews.contains(where: popUp) }
+        return window.contentView.map(popUp) ?? false
+    }
+
     /// Runs `body` with the undo manager of a window; `step` makes one undo step.
     private func withUndo(_ body: (UndoManager, _ step: (() throws -> Void) throws -> Void) throws -> Void) throws {
         _ = NSApplication.shared

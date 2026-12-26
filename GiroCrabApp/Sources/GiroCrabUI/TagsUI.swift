@@ -472,7 +472,7 @@ struct MultiSelectionTags: View {
 }
 
 /// „Tags“ submenu of a booking row (and the multiple selection it belongs to):
-/// a tick per tag (ticked = every booking carries it), „Neuer Tag …“ focuses the inspector field.
+/// a tick per tag (`AppModel.carriesTag`), „Neuer Tag …“ focuses the inspector field.
 struct TagsMenu: View {
     let model: AppModel
     let booking: Booking
@@ -480,10 +480,10 @@ struct TagsMenu: View {
     var body: some View {
         let targets = model.isMultiSelection && model.selectedBookingIDs.contains(booking.id)
             ? model.selectedBookings : [booking]
-        Menu {
+        SensitiveMenu(kind: .tagNames) {
             ForEach(model.tags, id: \.id) { t in
                 Toggle(t.name, isOn: Binding(
-                    get: { targets.allSatisfy { b in b.tags.contains { $0.id == t.id } } },
+                    get: { AppModel.carriesTag(t.id, targets) },
                     set: { _ in model.toggleTag(t.id, on: targets) }
                 ))
             }

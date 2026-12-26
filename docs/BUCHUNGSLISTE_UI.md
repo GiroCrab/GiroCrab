@@ -103,6 +103,8 @@ Die Kompaktzeile bekommt dafür keine zusätzliche Zeile. iOS hat keine Tooltips
 | Name, Verwendungszweck, Gegenkonto, Bestellnummer | `.sensitive()` |
 | Betrag, Saldo (Zeile und Tag) | `.sensitive(.amounts)`; Tooltip über `redaction.masking(…, .amounts)` |
 | Kategorie-Etikett | `.sensitive(.labels)`; Tooltip über `redaction.masking(…, .labels)` |
+| Kontextmenü: Tags, Darlehen, Offline-Konten | `SensitiveMenu`: gesperrter Eintrag ohne Untermenü, solange die Namen verborgen sind |
+| Kontextmenü: „Nach „…“ suchen“ | Name über `redaction.masking(…)`, dann gesperrt |
 | Datum, Tagesüberschrift | sichtbar |
 
 Prüfen: `swift run GiroCrabMac --demo-seed --redact --screenshot /tmp/r.png` und `--redact=labels`.
