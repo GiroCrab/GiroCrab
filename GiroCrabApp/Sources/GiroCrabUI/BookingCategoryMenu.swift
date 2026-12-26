@@ -209,10 +209,6 @@ struct BookingCategoryPicker: View {
                     search.move(by: press.key == .downArrow ? 1 : -1, in: choices(), best: best(), assigned: assigned)
                     return .handled
                 }
-                .onKeyPress(.escape) {
-                    if search.escape() { dismiss() }
-                    return .handled
-                }
                 // Return and Enter. Not `.onSubmit`: it does not fire while the field is empty (↓ in the tree).
                 .onKeyPress(keys: [.return, "\u{3}"]) { _ in
                     switch search.target(in: choices(), best: best()) {
@@ -278,6 +274,11 @@ struct BookingCategoryPicker: View {
             }
         }
         .frame(width: 238 * textScale)
+        // Here, not on the field: with keyboard navigation a row can have the focus.
+        .onKeyPress(.escape) {
+            if search.escape() { dismiss() } else { searchFocused = true }
+            return .handled
+        }
         // VoiceOver does not see the highlight: say its entry after a pause in the keys, unless names are hidden.
         .task(id: target) {
             try? await Task.sleep(for: .milliseconds(300))
