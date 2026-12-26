@@ -853,7 +853,9 @@ Rectangle {
             Repeater {
                 model: dc.docs
                 Rectangle {
+                    id: docEntry
                     required property var modelData
+                    readonly property string link: AppModel.linkURL(modelData)
                     Layout.fillWidth: true; implicitHeight: 40; radius: 7
                     color: dc.selectedDoc && dc.selectedDoc.id === modelData.id ? Theme.selection : "transparent"
                     RowLayout {
@@ -861,14 +863,23 @@ Rectangle {
                         SFIcon { symbol: AppModel.docSymbol(modelData); size: 15; color: Theme.accent; Layout.preferredWidth: 18 }
                         ColumnLayout { spacing: 1; Layout.fillWidth: true
                             Text { text: modelData.title; font.pixelSize: Theme.callout + 1; color: Theme.text; elide: Text.ElideRight; Layout.fillWidth: true; Sensitive {} }
-                            Text { text: Fmt.medium(modelData.doc_date) + " · " + AppModel.byteCount(modelData.size_bytes); font.pixelSize: Theme.caption2; color: Theme.secondary } }
-                        IconButton { symbol: "eye"; symbolSize: 14; ToolTip.text: qsTr("Vorschau (Leertaste)"); onClicked: AppModel.quickLook(modelData) }
+                            // a link's host tells where the receipt lives; it can name a person or a firm
+                            Text { text: Fmt.medium(modelData.doc_date) + " · " + (docEntry.link !== "" ? AppModel.linkHost(modelData) : AppModel.byteCount(modelData.size_bytes))
+                                   font.pixelSize: Theme.caption2; color: Theme.secondary; elide: Text.ElideRight; Layout.fillWidth: true
+                                   Sensitive { when: docEntry.link !== "" } } }
+                        IconButton { symbol: docEntry.link !== "" ? "arrow.up.forward.square" : "eye"; symbolSize: 14
+                                     ToolTip.text: docEntry.link !== "" ? qsTr("Im Browser öffnen (Leertaste)") : qsTr("Vorschau (Leertaste)")
+                                     onClicked: AppModel.quickLook(modelData) }
                         IconButton { symbol: "ellipsis.circle"; symbolSize: 14; ToolTip.text: qsTr("Aktionen"); onClicked: docMenu.popup() }
                     }
                     TapHandler { onTapped: dc.selectedDoc = dc.selectedDoc && dc.selectedDoc.id === modelData.id ? null : modelData }
                     AppMenu { id: docMenu
-                        AppMenuItem { text: qsTr("Im Dateimanager anzeigen"); onTriggered: AppModel.showInFileManager(modelData) }
-                        AppMenuItem { text: qsTr("Pfad kopieren"); onTriggered: AppModel.copyDocumentPath(modelData) }
+                        AppMenuItem { visible: docEntry.link !== ""; height: visible ? implicitHeight : 0; enabled: !AppModel.documentActionsOff
+                                      text: qsTr("Link kopieren"); onTriggered: AppModel.copyDocumentLink(modelData) }
+                        AppMenuItem { visible: docEntry.link === ""; height: visible ? implicitHeight : 0; enabled: !AppModel.documentActionsOff
+                                      text: qsTr("Im Dateimanager anzeigen"); onTriggered: AppModel.showInFileManager(modelData) }
+                        AppMenuItem { visible: docEntry.link === ""; height: visible ? implicitHeight : 0; enabled: !AppModel.documentActionsOff
+                                      text: qsTr("Pfad kopieren"); onTriggered: AppModel.copyDocumentPath(modelData) }
                         AppMenuItem { text: qsTr("Zuordnung aufheben"); enabled: modelData.booking_id !== null && modelData.booking_id !== undefined
                                       onTriggered: AppModel.linkDocument(modelData, null) }
                         AppMenuSeparator {}
@@ -876,8 +887,8 @@ Rectangle {
                 }
             }
             DocumentPreview {
-                visible: dc.shown !== null
-                doc: dc.shown
+                visible: dc.shown !== null && AppModel.linkURL(dc.shown) === ""   // a link has no preview here
+                doc: AppModel.linkURL(dc.shown) === "" ? dc.shown : null
                 Layout.fillWidth: true; Layout.preferredHeight: 300
                 radius: 8; border.color: Theme.border; clip: true
             }
@@ -892,11 +903,19 @@ Rectangle {
             }
             Button {
                 Layout.fillWidth: true
+                text: qsTr("Link hinzufügen …"); icon.name: SF.icon("link.badge.plus")
+                enabled: AppModel.isUnlocked
+                ToolTip.text: qsTr("Einen Beleg verlinken, der im eigenen Archiv bleibt"); ToolTip.visible: hovered; ToolTip.delay: 600
+                onClicked: linkSheet.show(dc.booking)
+            }
+            Button {
+                Layout.fillWidth: true
                 text: qsTr("Alle Belege exportieren …"); icon.name: SF.icon("square.and.arrow.up.on.square")
                 ToolTip.text: qsTr("Für die Steuererklärung: alle Belege nach Jahr sortiert in einen Ordner"); ToolTip.visible: hovered
                 onClicked: exportFolder.open()
             }
         }
+        DocumentLinkSheet { id: linkSheet }
         FolderDialog { id: exportFolder; title: qsTr("Ordner für die exportierten Belege wählen"); acceptLabel: qsTr("Exportieren")
                        onAccepted: AppModel.exportAllDocuments(AppModel.localPath(selectedFolder)) }
         Sheet {
