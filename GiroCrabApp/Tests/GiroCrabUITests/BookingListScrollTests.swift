@@ -111,7 +111,8 @@ final class BookingListScrollTests: XCTestCase {
     private func offset() throws -> CGFloat { try list().contentView.bounds.minY }
 
     func testCompactArrowKeysLeaveVisibleNeighboursInPlace() async throws {
-        window.setContentSize(NSSize(width: 1440, height: 850))
+        // taller than the other cases: the filter row wraps here and takes its height from the list
+        window.setContentSize(NSSize(width: 1440, height: 890))
         try await openStream(density: .compact)
         try await show(.newBookings)
         let ids = model.visibleBookings.prefix(3).map(\.id)
@@ -135,7 +136,7 @@ final class BookingListScrollTests: XCTestCase {
     }
 
     func testCompactSelectionReturnsToExpandedBookingAfterResize() async throws {
-        window.setContentSize(NSSize(width: 1240, height: 850))
+        window.setContentSize(NSSize(width: 1240, height: 930))
         try await openStream(arguments: ["--view", "neu", "--pick", "REWE"], density: .compact, textSize: .larger)
         let picked = try XCTUnwrap(model.selectedBookingID)
         model.moveSelection(0)
@@ -146,7 +147,7 @@ final class BookingListScrollTests: XCTestCase {
         let next = try XCTUnwrap(model.selectedBookingID)
         XCTAssertNotEqual(next, picked)
         XCTAssertTrue(visibleIDs.contains(next))
-        window.setContentSize(NSSize(width: 1440, height: 850))
+        window.setContentSize(NSSize(width: 1440, height: 930))
         try await scrollSettles()
         model.moveSelection(-1)
         try await scrollSettles()
