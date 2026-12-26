@@ -1591,6 +1591,20 @@ impl BankConnector for EnableBankingConnector {
         let only = ctx.only_among(&refs);
         let mut wanted = self.st.accounts.clone();
         wanted.retain(|a| only.is_none_or(|o| a.ext_ref == o));
+        // The one account asked for is not in the consent (#1788): the bank has
+        // nothing to answer, and the other accounts' answers would be dropped.
+        // A rename still to be applied counts under its new ref: the vault renames first.
+        let uncovered = ctx
+            .only_account
+            .as_ref()
+            .map(|o| {
+                let renamed = self.st.renames.iter().find(|(old, _)| old == o);
+                renamed.map_or(o, |(_, new)| new).clone()
+            })
+            .filter(|r| !self.card_mode() && !refs.is_empty() && !refs.contains(r));
+        if uncovered.is_some() {
+            wanted.clear();
+        }
         if self.card_mode() {
             for a in wanted {
                 self.fetch_card(ctx, &mut out, &a).await?;
@@ -1601,6 +1615,7 @@ impl BankConnector for EnableBankingConnector {
         out.hold_prefix = Some(HOLD_PREFIX.into());
         out.renamed_refs = self.st.renames.clone();
         out.revoked_refs = self.st.revoked.clone();
+        out.revoked_refs.extend(uncovered);
         out.bank_name = Some(if self.st.aspsp_name.is_empty() {
             self.aspsp_default.clone()
         } else {
@@ -2435,6 +2450,45 @@ mod tests {
     }
 
     use super::*;
+
+    /// #1788: without a client any request to the bank would fail this test.
+    #[tokio::test]
+    async fn an_account_outside_the_consent_asks_the_bank_for_nothing() {
+        let mut connector = EnableBankingConnector::for_aspsp("Testbank", "DE");
+        connector.st.session_id = "session".into();
+        connector.st.accounts = vec![EbAccount {
+            uid: "uid-1".into(),
+            ext_ref: "covered".into(),
+            details_done: true,
+            ..Default::default()
+        }];
+        let ctx = ConnectContext {
+            only_account: Some("uncovered".into()),
+            ..Default::default()
+        };
+        let result = connector.fetch(&ctx).await.unwrap();
+        assert!(result.accounts.is_empty() && result.transactions.is_empty());
+        assert_eq!(result.revoked_refs, ["uncovered"]);
+        assert_eq!(connector.st.accounts[0].listed_on, "");
+    }
+
+    #[tokio::test]
+    async fn a_renamed_account_outside_the_consent_counts_under_its_new_ref() {
+        let mut connector = EnableBankingConnector::for_aspsp("Testbank", "DE");
+        connector.st.accounts = vec![EbAccount {
+            uid: "uid-1".into(),
+            ext_ref: "covered".into(),
+            details_done: true,
+            ..Default::default()
+        }];
+        connector.st.renames = vec![("old".into(), "new".into())];
+        let ctx = ConnectContext {
+            only_account: Some("old".into()),
+            ..Default::default()
+        };
+        let result = connector.fetch(&ctx).await.unwrap();
+        assert_eq!(result.revoked_refs, ["new"]);
+    }
 
     #[test]
     fn pending_history_starts_at_the_selected_date_during_incremental_sync() {

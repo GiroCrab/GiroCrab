@@ -731,6 +731,10 @@ pub struct FetchResult {
     /// Cut down to one account ([`keep_only`](Self::keep_only)): the login's
     /// last sync time and its documents catch-up stay as they are.
     pub single_account: bool,
+    /// The account (external ref, after renames) that cut kept.
+    pub only_account: Option<String>,
+    /// Nobody started this sync ([`SyncSession`](super::SyncSession) sets it).
+    pub quiet: bool,
     /// Requests that failed while others worked (#1083): the sync still counts
     /// as done and reports them. An account's external ref in a text is
     /// replaced by the account's name when storing.
@@ -795,6 +799,7 @@ impl FetchResult {
         self.accounts_complete = false;
         self.account_inventory = None;
         self.single_account = true;
+        self.only_account = Some(renamed.unwrap_or_else(|| account_ref.to_owned()));
     }
 }
 

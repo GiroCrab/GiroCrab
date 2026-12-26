@@ -2069,6 +2069,25 @@ pub(crate) fn store_fetch_with_portal_context(
                 revoked_accounts.push(name);
             }
         }
+        // PSD2 (#1788): an account the consent does not cover was not fetched. Every
+        // fetch says so, not only the one that found it out.
+        let mut without_access: Vec<String> = Vec::new();
+        if kind == ConnectorKind::EnableBanking {
+            let mut q = tx.prepare(
+                "SELECT external_ref, name FROM accounts WHERE connection_id = ?1
+                 AND access_revoked != 0 AND archived_unix IS NULL AND deleted_ms IS NULL ORDER BY id",
+            )?;
+            let rows = q.query_map([connection_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (r, name) = row?;
+                if !blocked_refs.contains(&r) && data.only_account.as_ref().is_none_or(|o| *o == r)
+                {
+                    without_access.push(name);
+                }
+            }
+        }
         // #212: a connector without balances accumulates the bookings; such an
         // account's balance can start from an opening balance.
         if !data.simulated {
@@ -3021,6 +3040,23 @@ pub(crate) fn store_fetch_with_portal_context(
                 for w in warnings.iter_mut().chain(hints.iter_mut()) {
                     *w = w.replace(&acc.external_ref, &name);
                 }
+            }
+        }
+        if !without_access.is_empty() {
+            warnings.extend(
+                without_access
+                    .iter()
+                    .map(|name| trf("{0}: kein Zugriff, nicht abgerufen", &[name])),
+            );
+            let advice = tr(
+                "Konto ohne Zugriff: Zugang neu verbinden und das Konto bei der Bank auswählen. Bietet die Bank es dort nicht an, ist es so nicht abrufbar; archiviert wird es nicht mehr gemeldet.",
+            );
+            // A sync notice shows hints, not warnings: an automatic fetch keeps
+            // the advice to the log instead of repeating it on screen.
+            if data.quiet {
+                warnings.push(advice.into());
+            } else {
+                hints.push(advice.into());
             }
         }
         tx.commit()?;
