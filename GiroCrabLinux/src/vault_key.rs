@@ -4,6 +4,7 @@
 //! Touch ID / Face ID.
 
 use base64::Engine as _;
+use girocrab_core::app_log::AppLogCause;
 use keyring::{Entry, Error as KeyringError};
 
 const SERVICE: &str = "de.girocrab.vault";
@@ -49,34 +50,68 @@ fn describe(e: KeyringError) -> String {
     }
 }
 
+/// What the Secret Service client says when the user dismissed the keyring's prompt
+/// (`dbus_secret_service::Error::Prompt`; the crate wraps it in `NoStorageAccess`).
+const PROMPT_DISMISSED: &str = "Secret Service: unlock prompt was dismissed";
+
+/// Why the key could not be read: the text to show and what the app log may say about it.
+#[derive(Debug)]
+pub struct KeyFailure {
+    pub message: String,
+    /// `None`: the user dismissed the prompt of the keyring, which is no failure.
+    pub cause: Option<AppLogCause>,
+}
+
+fn failure(e: KeyringError) -> KeyFailure {
+    let cause = match &e {
+        KeyringError::NoStorageAccess(inner) => {
+            (inner.to_string() != PROMPT_DISMISSED).then_some(AppLogCause::AccessDenied)
+        }
+        _ => Some(AppLogCause::Unknown),
+    };
+    KeyFailure {
+        message: describe(e),
+        cause,
+    }
+}
+
+pub fn unlock(allow_create: bool) -> Result<Unlocked, String> {
+    unlock_key(allow_create).map_err(|e| e.message)
+}
+
 /// `VaultKeyManager.unlock(allowCreate:)`: reads the key; creates and stores a
 /// new one only when `allow_create` (no vault file yet). A missing key for an
 /// existing vault is an error, never a fresh key that would shadow the real one.
-pub fn unlock(allow_create: bool) -> Result<Unlocked, String> {
+pub fn unlock_key(allow_create: bool) -> Result<Unlocked, KeyFailure> {
+    let unknown = |message| KeyFailure {
+        message,
+        cause: Some(AppLogCause::Unknown),
+    };
     if keychain_bypassed() {
         return Ok(Unlocked {
             key: zeroize::Zeroizing::new(DEV_KEY.to_vec()),
             created: false,
         });
     }
-    let e = entry()?;
+    let e = entry().map_err(unknown)?;
     match e.get_secret().map(decode_stored) {
         Ok(Some(key)) => Ok(Unlocked { key, created: false }),
         // No vault file yet (`allow_create`): a damaged entry belongs to no vault (#3114).
         Ok(None) | Err(KeyringError::NoEntry) if allow_create => {
             let key = zeroize::Zeroizing::new(girocrab_core::generate_master_key());
-            store_in(&e, &key)?;
+            store_in(&e, &key).map_err(unknown)?;
             Ok(Unlocked { key, created: true })
         }
-        Ok(None) => Err(crate::i18n::tr(
+        Ok(None) => Err(unknown(crate::i18n::tr(
             "Der Tresor-Schlüssel im Schlüsselbund ist beschädigt (erwartet 32 Byte).",
-        )),
-        Err(KeyringError::NoEntry) => Err(
-            "Der Schlüssel für den vorhandenen Tresor fehlt im Schlüsselbund. Es wurde kein neuer Schlüssel angelegt. \
+        ))),
+        Err(KeyringError::NoEntry) => Err(KeyFailure {
+            message: "Der Schlüssel für den vorhandenen Tresor fehlt im Schlüsselbund. Es wurde kein neuer Schlüssel angelegt. \
              Stellen Sie den Schlüssel unter Einstellungen › Sicherheit wieder her (Base64 oder Hex)."
                 .into(),
-        ),
-        Err(e) => Err(describe(e)),
+            cause: Some(AppLogCause::KeyMissing),
+        }),
+        Err(e) => Err(failure(e)),
     }
 }
 
@@ -157,6 +192,16 @@ pub fn destroy() -> Result<(), String> {
         Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
         Err(e) => Err(describe(e)),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_dismissed_prompt_is_no_failure() {
+    let access = |text: &str| failure(KeyringError::NoStorageAccess(text.into()));
+    assert_eq!(access(PROMPT_DISMISSED).cause, None);
+    let locked = access("Secret Service: object locked");
+    assert_eq!(locked.cause, Some(AppLogCause::AccessDenied));
+    assert!(locked.message.contains("object locked"));
 }
 
 #[cfg(test)]
