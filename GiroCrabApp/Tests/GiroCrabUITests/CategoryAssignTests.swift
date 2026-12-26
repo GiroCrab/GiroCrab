@@ -132,6 +132,13 @@ final class CategoryAssignTests: XCTestCase {
         }
     }
 
+    func testListPassesKeysOnOnlyWhileAnEditableTextHasTheCursor() {
+        let text = NSTextView()
+        XCTAssertTrue(BookingStreamView.isTypingText(in: text))
+        text.isEditable = false
+        XCTAssertFalse(BookingStreamView.isTypingText(in: text), "text selected in a row")
+    }
+
     func testInlinePickerReturnTakesTheHighlightedOrFirstHit() {
         let none = BookingCategorySearch.uncategorized
         var search = BookingCategorySearch()
