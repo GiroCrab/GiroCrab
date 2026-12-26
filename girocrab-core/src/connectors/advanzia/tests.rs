@@ -574,6 +574,27 @@ fn a_restored_login_keeps_its_profile() {
     );
 }
 
+/// The same when the login comes back with a merge: a device that restored a backup without
+/// it may still have its profile on the list.
+#[test]
+fn a_login_a_merge_brings_back_keeps_its_profile() {
+    let (peer, id, _peer_dir) = setup();
+    let profile = peer.advanzia_profile(id).unwrap().profile_id;
+    let dir = crate::test_support::TempDir::new("advanzia-merge-back");
+    let path = dir.join("v.db").to_string_lossy().to_string();
+    let v = Vault::open(path, vec![9; 32]).unwrap();
+    let key = || crate::vault::accounts::PORTAL_STORES_REMOVED.to_string();
+    v.set_setting(key(), format!("of-another-login\n{profile}"))
+        .unwrap();
+    v.merge_other_vault(peer.file_path(), vec![7; 32]).unwrap();
+    let back = v.list_bank_connections().unwrap()[0].id;
+    assert_eq!(v.advanzia_profile(back).unwrap().profile_id, profile);
+    assert_eq!(
+        v.get_setting(key()).unwrap().as_deref(),
+        Some("of-another-login")
+    );
+}
+
 /// A password written while its login disappeared is listed for removal again, also
 /// when the first clean-up is already through. A live login's is not.
 #[test]

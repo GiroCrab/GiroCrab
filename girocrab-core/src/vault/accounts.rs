@@ -196,7 +196,7 @@ impl Vault {
         Self::purge_connection_secrets(db, connection_id)
     }
 
-    /// After a restore: a login that came back keeps its browser data (and password), so
+    /// After a restore or merge: a login that came back keeps its browser data (and password), so
     /// what it uses is no longer to be removed.
     pub(crate) fn keep_stores_in_use(db: &Connection) -> Result<(), CoreError> {
         let listed = Self::setting_inner(db, PORTAL_STORES_REMOVED)?.unwrap_or_default();
@@ -212,7 +212,11 @@ impl Vault {
                 left.push(store);
             }
         }
-        Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &left.join("\n"))
+        let left = left.join("\n");
+        if left != listed {
+            Self::set_setting_inner(db, PORTAL_STORES_REMOVED, &left)?;
+        }
+        Ok(())
     }
 
     /// Removes the device-local settings of deleted login `connection_id`: stored
