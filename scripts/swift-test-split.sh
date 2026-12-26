@@ -5,8 +5,6 @@
 # In the parallel phase each test class gets a process of its own. `swift test --parallel` starts one
 # per test, and starting over 2000 processes took longer than many of the tests. A class whose tests
 # disturb each other in one process is marked `// test: own-process` and gets one process per test.
-# So does every class with "--fresh-vault": that vault file exists once per process, and work of
-# the previous test may still hold it.
 # Arguments go to `swift build` / `swift test` (e.g. -q).
 set -euo pipefail
 cd "$(dirname "$0")/../GiroCrabApp"
@@ -18,7 +16,7 @@ classes_with() {
     | sed -E 's/class ([A-Za-z0-9_]+).*/\1/' | sort -u
 }
 serial=$(classes_with '^// test: serial-defaults' | paste -sd'|' -)
-own=$(classes_with '^// test: own-process|"--fresh-vault"' | paste -sd'|' -)
+own=$(classes_with '^// test: own-process' | paste -sd'|' -)
 none='^$' # matches no test name
 serial_pattern=${serial:+"\\.(${serial})/"}
 own_pattern=${own:+"\\.(${own})/"}

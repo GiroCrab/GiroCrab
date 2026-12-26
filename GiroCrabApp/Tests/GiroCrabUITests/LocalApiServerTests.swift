@@ -15,7 +15,7 @@ final class LocalApiServerTests: XCTestCase {
         model = AppModel(options: LaunchOptions(arguments: ["--fresh-vault"], environment: [:]))
         XCTAssertEqual(model.vaultState, .open)
         XCTAssertTrue(model.holdsRealData)
-        // The --fresh-vault file is wiped once per process: start every test from "off".
+        // Start every test from "off".
         await model.revokeLocalApiToken()
         await model.saveLocalApiScope(ShareScope(
             enabled: false, accountIds: [], shareAccountNumbers: false, shareCounterparty: true,

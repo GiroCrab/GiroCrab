@@ -1900,11 +1900,14 @@ public final class AppModel {
     private static var freshVaultWiped = false
 
     /// Developer switch --fresh-vault: empty personal vault without Keychain.
-    /// Wiped only once per launch: SwiftUI may build further `AppModel`s
+    /// Unit tests get a file per model: pending work of an earlier test's model can
+    /// still hold its vault, and with it the vault lock (#3872).
+    /// The app wipes its file only once per launch: SwiftUI may build further `AppModel`s
     /// (`State(initialValue:)` runs on every `RootView` init), and wiping again
     /// would delete the file the live model is still writing to.
     private func openFreshVault() {
-        let url = Self.tempVaultURL("GiroCrab-Fresh")
+        let ownFile = Self.runningUnitTests && !options.keepFreshVault
+        let url = Self.tempVaultURL(ownFile ? "GiroCrab-Fresh-\(UUID().uuidString)" : "GiroCrab-Fresh")
         // --keep-fresh-vault reopens the file as it is (e.g. a restored copy).
         if !Self.freshVaultWiped, !options.keepFreshVault {
             Self.freshVaultWiped = true
