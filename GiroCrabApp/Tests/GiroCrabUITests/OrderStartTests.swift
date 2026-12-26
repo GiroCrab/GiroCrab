@@ -797,6 +797,26 @@ final class OrderStartTests: XCTestCase {
         XCTAssertEqual(orders.map(\.amountCents).sorted(), [-6_000, -2_000], "control: what the bank got")
     }
 
+    /// Rows that stay keep the execution date and the kind of booking they were entered for;
+    /// an empty form starts with the defaults.
+    func testRowsThatStayKeepDateAndKindOfBooking() throws {
+        fetcher.release()
+        let date = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 10, to: Date()))
+        for late in [[batchRow("555,55", 2)], []] {
+            let sent = batchRow("60,00", 1)
+            model.batchDraft.rows = [sent] + late
+            model.batchDraft.scheduled = true
+            model.batchDraft.executionDate = date
+            model.batchDraft.singleBookings = true
+            let chosen = try XCTUnwrap(model.batchDraft.executionDateISO)
+            model.activeBatchRows = [sent.id]
+            model.resetBatchDraft()
+            XCTAssertEqual(model.batchDraft.executionDateISO, late.isEmpty ? nil : chosen)
+            XCTAssertEqual(model.batchDraft.singleBookings, !late.isEmpty)
+            XCTAssertEqual(model.batchDraft.pin, "")
+        }
+    }
+
     /// Nothing came later: the form is empty after the order, as before.
     func testASentBatchLeavesAnEmptyDraft() async throws {
         fetcher.release()

@@ -514,11 +514,17 @@ extension AppModel {
 
     /// After a batch was sent: empty form, same account. Rows the order did not carry (a late file, ⌘Z) stay.
     func resetBatchDraft() {
-        let account = batchDraft.accountID
-        let unsent = batchDraft.rows.filter { !activeBatchRows.contains($0.id) }
+        let sent = batchDraft
+        let unsent = sent.rows.filter { !activeBatchRows.contains($0.id) }
         batchDraft = BatchDraft()
-        batchDraft.accountID = account
-        if !unsent.isEmpty { batchDraft.rows = unsent }  // without the import note: it counted rows that are gone
+        batchDraft.accountID = sent.accountID
+        if !unsent.isEmpty {  // without the import note: it counted rows that are gone
+            batchDraft.rows = unsent
+            // they were entered for this date and kind of booking
+            batchDraft.scheduled = sent.scheduled
+            batchDraft.executionDate = sent.executionDate
+            batchDraft.singleBookings = sent.singleBookings
+        }
         activeTransferIsBatch = false
     }
 }
