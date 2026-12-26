@@ -171,6 +171,7 @@ private struct BookingListCustomizeTab: View {
                 }
                 .fixedSize()
                 .help("Kompakt zeigt Details nur für die gewählte Buchung. Standard kürzt den Verwendungszweck. Großzügig zeigt mehr Details pro Zeile.")
+                ViewOptionToggle("Mehr Abstand zwischen den Zeilen", ViewLayout.roomyRowsKey)
                 ViewOptionToggle("Kategorie in Buchungen", ViewLayout.categoryChipsKey)
                 ViewOptionToggle("Saldo", ViewLayout.runningBalanceKey)
                     .help("Zeigt den Saldo nach jeder Buchung und zum Tagesende. Bei mehreren Konten werden Euro-Konten ohne Depots und Darlehen summiert. Die Reihenfolge am selben Tag kann vom Kontoauszug abweichen.")

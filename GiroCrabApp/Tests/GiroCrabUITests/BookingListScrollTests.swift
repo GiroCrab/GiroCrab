@@ -25,7 +25,7 @@ final class BookingListScrollTests: XCTestCase {
         window.alphaValue = 0 // nothing flashes up on the developer's screen
     }
 
-    private func openStream(arguments: [String] = [], density: BookingDensity = .spacious,
+    private func openStream(arguments: [String] = [], density: BookingDensity = .spacious, roomy: Bool = false,
                             textSize: AppTextSize = .standard, layoutHeight: CGFloat? = nil) async throws {
         model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"] + arguments, environment: [:]))
         window.contentView = NSHostingView(rootView: MainSplitView()
@@ -34,6 +34,7 @@ final class BookingListScrollTests: XCTestCase {
             .environment(model)
             .modifier(ChartHeightFromWindow()) // as in RootView: a low window keeps the filters on one line
             .environment(\.bookingDensity, density)
+            .environment(\.roomyBookingRows, roomy)
             .environment(\.bookingVisibilityObserver, BookingVisibilityObserver { [weak self] id, visible in
                 if visible { self?.visibleIDs.insert(id) }
                 else { self?.visibleIDs.remove(id) }
@@ -134,6 +135,32 @@ final class BookingListScrollTests: XCTestCase {
         }
         try await scrollSettles()
         XCTAssertTrue(visibleIDs.contains(try XCTUnwrap(model.selectedBookingID)))
+    }
+
+    /// With „Mehr Abstand zwischen den Zeilen“, past the last re-aim of `SelectionScroller`.
+    func testCompactArrowKeysLeaveTheListInPlaceWithRoomyRows() async throws {
+        window.setContentSize(NSSize(width: 1440, height: 850))
+        for size in [AppTextSize.standard, .larger] {
+            window.contentView = nil
+            visibleIDs = []
+            try await openStream(density: .compact, roomy: true, textSize: size)
+            try await show(.allAccounts)
+            let ids = model.visibleBookings.map(\.id)
+            model.moveSelection(-.max)
+            try await scrollSettles()
+            let start = try offset()
+            for index in [1, 2, 3, 2] {
+                model.moveSelection(index - (ids.firstIndex(of: try XCTUnwrap(model.selectedBookingID)) ?? 0))
+                try await Task.sleep(for: .milliseconds(700))
+                XCTAssertEqual(model.selectedBookingID, ids[index])
+                XCTAssertEqual(try offset(), start, accuracy: 1, "\(size), row \(index)")
+            }
+            model.moveSelectionToEnd()
+            let last = try XCTUnwrap(model.selectedBookingID)
+            try await wait(for: "last row") { self.visibleIDs.contains(last) }
+            model.moveSelection(-.max)
+            try await wait(for: "first row") { self.visibleIDs.contains(ids[0]) }
+        }
     }
 
     func testCompactSelectionReturnsToExpandedBookingAfterResize() async throws {
@@ -304,10 +331,10 @@ final class BookingListScrollTests: XCTestCase {
     /// A click on a day in the balance chart: the list goes there at once instead of building every
     /// row on the way, the day ends at the top edge, and the pointer over the chart moves nothing.
     func testChartJumpPutsTheDayAtTheTopAndHoverLeavesItThere() async throws {
-        for density in BookingDensity.allCases {
+        for (density, roomy) in BookingDensity.allCases.map({ ($0, false) }) + [(.compact, true)] {
             window.contentView = nil
             visibleIDs = []
-            try await openStream(density: density)
+            try await openStream(density: density, roomy: roomy)
             try await show(.allAccounts)
             let groups = model.dayGroups
             let target = groups[groups.count / 2]

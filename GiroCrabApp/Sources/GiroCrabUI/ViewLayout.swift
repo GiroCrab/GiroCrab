@@ -32,6 +32,8 @@ enum ViewLayout {
     static let budgetsKey = "showBudgets"
     /// Balance after each booking and at the end of each day in the list (#577).
     static let runningBalanceKey = "showRunningBalance"
+    /// More space above and below each booking row, with the same content (`BookingRow.extraPadding`).
+    static let roomyRowsKey = "roomyBookingRows"
     /// Hide the header diagram and its chart controls on Mac, iPhone and iPad (toolbar „Diagramm“).
     static let compactHeaderKey = "compactHeader"
     /// Height of the header band (`ViewBand`) at standard text size.

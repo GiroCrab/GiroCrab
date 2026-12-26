@@ -29946,6 +29946,17 @@
         }
       }
     },
+    "Mehr Abstand zwischen den Zeilen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "More space between rows"
+          }
+        }
+      }
+    },
     "Mehr erfahren" : {
       "extractionState" : "manual",
       "localizations" : {

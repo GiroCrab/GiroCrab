@@ -1108,6 +1108,9 @@ struct BookingRow: View {
         #endif
     }
 
+    @Environment(\.roomyBookingRows) private var roomy
+    /// „Mehr Abstand zwischen den Zeilen“: inside the row, so that selection, stripes and hatching fill it.
+    private var extraPadding: CGFloat { roomy ? 4 * textScale : 0 }
     private var effectiveDensity: BookingDensity { showsDetails ? .spacious : density }
     /// The two-line Mac layout also supplies the summary above expanded details.
     private var isLedger: Bool {
@@ -1250,7 +1253,7 @@ struct BookingRow: View {
         .frame(minHeight: 32 * textScale)
         .onHover { isHovered = $0 }
         .padding(.horizontal, ViewLayout.streamRowInset)
-        .padding(.vertical, 10)
+        .padding(.vertical, 10 + extraPadding)
         .background { rowBackground }
     }
 
@@ -1727,7 +1730,7 @@ struct BookingRow: View {
         .frame(minHeight: 40, alignment: .top)
         #endif
         .padding(.horizontal, ViewLayout.streamRowInset)
-        .padding(.vertical, effectiveDensity.verticalPadding(phone: ViewLayout.isPhone) * textScale)
+        .padding(.vertical, effectiveDensity.verticalPadding(phone: ViewLayout.isPhone) * textScale + extraPadding)
         .background { rowBackground }
         #if os(macOS)
         .background {

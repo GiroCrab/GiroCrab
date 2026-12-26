@@ -74,6 +74,7 @@ struct ViewOption: Identifiable {
         .init(ViewLayout.statisticsKey, .list, .bookings, String(localized: "Auswertungen anzeigen"), true),
         .init(ViewLayout.budgetsKey, .list, .bookings, String(localized: "Budgets anzeigen"), true),
         .init(BookingDensity.defaultsKey, .list, .bookings, String(localized: "Buchungsdichte"), BookingDensity.standard.rawValue),
+        .init(ViewLayout.roomyRowsKey, .list, .bookings, String(localized: "Mehr Abstand zwischen den Zeilen"), false),
         .init(ViewLayout.categoryChipsKey, .list, .bookings, String(localized: "Kategorie in Buchungen anzeigen"), true),
         .init(ViewLayout.runningBalanceKey, .list, .bookings, String(localized: "Saldo anzeigen"), false),
 

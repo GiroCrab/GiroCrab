@@ -33,6 +33,7 @@ final class ViewOptionTests: XCTestCase {
             "ViewLayout.headerCardAvailabilityPlacementKey": ViewLayout.headerCardAvailabilityPlacementKey,
             "ViewLayout.lastFetchKey": ViewLayout.lastFetchKey, "ViewLayout.compactHeaderKey": ViewLayout.compactHeaderKey,
             "ViewLayout.statisticsKey": ViewLayout.statisticsKey, "ViewLayout.budgetsKey": ViewLayout.budgetsKey,
+            "ViewLayout.roomyRowsKey": ViewLayout.roomyRowsKey,
             "ViewLayout.categoryChipsKey": ViewLayout.categoryChipsKey,
             "ViewLayout.runningBalanceKey": ViewLayout.runningBalanceKey, "ViewLayout.inspectorKey": ViewLayout.inspectorKey,
         ]
@@ -203,6 +204,7 @@ final class ViewOptionTests: XCTestCase {
         ToolbarLayoutStore.shared.reload()
         BookingHeaderLayoutStore.shared.reload()
         checkBars()
+        XCTAssertNil(AppDefaults.store.object(forKey: ViewLayout.roomyRowsKey))
     }
 
     /// Every free spot of the window with the menu opens the tab of the area clicked on.
@@ -272,7 +274,7 @@ final class ViewOptionTests: XCTestCase {
         model.accountView = .byKind
         ToolbarLayoutStore.shared.layout.entries.reverse()
         BookingHeaderLayoutStore.shared.layout.setShown(true, for: .direction)
-        AppDefaults.store.set(true, forKey: ViewLayout.compactHeaderKey)
+        for key in [ViewLayout.roomyRowsKey, ViewLayout.compactHeaderKey] { AppDefaults.store.set(true, forKey: key) }
         AppDefaults.store.set(NegativeAmountStyle.red.rawValue, forKey: NegativeAmountStyle.defaultsKey)
         defer { AppDefaults.store.removeObject(forKey: NegativeAmountStyle.defaultsKey) }
 
@@ -281,7 +283,7 @@ final class ViewOptionTests: XCTestCase {
         XCTAssertNil(model.accountViewChoice)
         XCTAssertEqual(ToolbarLayoutStore.shared.layout, .standard)
         XCTAssertEqual(BookingHeaderLayoutStore.shared.layout, BookingHeaderLayout())
-        XCTAssertFalse(AppDefaults.store.bool(forKey: ViewLayout.compactHeaderKey))
+        for key in [ViewLayout.roomyRowsKey, ViewLayout.compactHeaderKey] { XCTAssertFalse(AppDefaults.store.bool(forKey: key)) }
         XCTAssertEqual(model.sidebarSelection, .uncategorized)
         XCTAssertEqual(model.directionFilter, .income)
         XCTAssertEqual(AppDefaults.store.string(forKey: NegativeAmountStyle.defaultsKey), NegativeAmountStyle.red.rawValue)
