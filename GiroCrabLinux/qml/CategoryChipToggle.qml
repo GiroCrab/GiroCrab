@@ -5,7 +5,7 @@ import QtQuick
 AppMenuItem {
     id: toggle
     property var account: null
-    readonly property bool shows: account !== null && BookingPrefs.showsCategoryChip(account.id)
+    readonly property bool shows: account !== null && BookingPrefs.accountShowsCategoryChip(account.id)
     text: qsTr("Kategorie in der Buchungszeile anzeigen")
     icon.name: SF.icon("tag")
     checkable: true
