@@ -565,10 +565,11 @@ struct StreamHeaderCard: View {
             // with exactly one account chosen the title is its name
             Label(model.categoryAccountIDs.count == 1 ? redaction.masking(model.categoryAccountFilterTitle) : model.categoryAccountFilterTitle,
                   systemImage: model.categoryAccountIDs.isEmpty ? "building.columns" : "building.columns.fill")
-                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                .lineLimit(1)
         }
         .menuStyle(.borderlessButton)
-        .fixedSize()
+        // not fixed sideways: a long account name is cut with „…“ in a narrow filter row
+        .fixedSize(horizontal: false, vertical: true)
         .filterPill(active: !model.categoryAccountIDs.isEmpty)
         .help("Nur Buchungen ausgewählter Konten anzeigen")
     }
@@ -712,7 +713,8 @@ struct StreamHeaderCard: View {
                 }
                 // system size like the filter pills beside it (same height as the pills with an icon)
                 .font(.app(.body).weight(active ? .semibold : .medium))
-                .lineLimit(1).fixedSize()
+                // a long category name is cut with „…“ in a narrow filter row
+                .lineLimit(1)
             }
             .buttonStyle(.plain)
             .filterPill(active: active, amber: true)
