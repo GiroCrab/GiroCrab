@@ -3501,6 +3501,30 @@ async fn unreadable_bookings_are_reported_and_the_readable_ones_kept() {
     }
 }
 
+#[tokio::test]
+async fn unreadable_camt_of_an_empty_loan_is_still_reported_when_mt940_has_nothing() {
+    // an empty loan answer sends us to MT940: the camt warning must not get lost on the way
+    let camt = reply_with_binary(
+        "HICAZ:3:1:3+K+F+",
+        "<Document><Ntry><Amt Ccy=\"EUR\">?</Amt><CdtDbtInd>CRDT</CdtDbtInd></Ntry></Document>",
+    );
+    let mt940 = reply_with_binary("HIKAZ:3:7:3+", ":20:X\r\n:25:52090000/1\r\n-\r\n");
+    let (url, _) = mock_bank(vec![camt, mt940, ACCEPT]);
+    let state = serde_json::json!({"system_id": "123", "sec_func": "946", "tan_method_name": "", "tan_medium": "", "versions": {"HKCAZ": [1], "HKKAZ": [7]}, "tan_required": {}, "camt_formats": ["urn:iso:std:iso:20022:tech:xsd:camt.052.001.08"]});
+    let mut c = two_step_connector(&url, state);
+    let mut loan = upd_acc("0532013000", "01", IBAN_A, "Darlehen", &["HKCAZ", "HKKAZ"]);
+    loan.kind_code = 40;
+    c.upd = vec![loan];
+    let r = c.fetch(&from_days_ago(30)).await.unwrap();
+    assert!(r.transactions.is_empty());
+    assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+    assert!(
+        r.warnings[0].starts_with(IBAN_A) && r.warnings[0].contains("nicht lesbar"),
+        "{:?}",
+        r.warnings
+    );
+}
+
 #[test]
 fn the_period_hint_survives_the_log_scrubber_in_every_language() {
     // "TAN:" would be taken for a TAN value and blanked in the log row
