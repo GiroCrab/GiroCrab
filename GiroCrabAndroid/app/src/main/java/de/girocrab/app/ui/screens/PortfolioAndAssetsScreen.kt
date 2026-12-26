@@ -28,6 +28,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -145,6 +146,7 @@ private fun DepotTab(
         selectedDepot != null && it.accountId == selectedDepot.id.toLongOrNull()
     }
 
+    var detailTab by rememberSaveable(selectedDepot?.id) { mutableIntStateOf(0) }
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
@@ -166,6 +168,8 @@ private fun DepotTab(
                 onOpenPositionHistory = onOpenPositionHistory,
                 onClosePositionHistory = onClosePositionHistory,
                 onRetry = { onLoadDepot(selectedDepot.id) },
+                detailTab = detailTab,
+                onDetailTab = { detailTab = it },
             )
         } else {
             DepotOverview(state, m)

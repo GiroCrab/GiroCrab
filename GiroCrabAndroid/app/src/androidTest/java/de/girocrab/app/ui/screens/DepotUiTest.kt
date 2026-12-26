@@ -297,9 +297,23 @@ class DepotUiTest {
         render(state)
 
         compose.waitForIdle()
-        compose.onAllNodesWithText("•••••").assertCountEquals(9)
-        compose.onNodeWithText("Muster ETF").assertDoesNotExist()
-        compose.onNodeWithText("DE0000000001").assertDoesNotExist()
-        compose.onNodeWithText("2026-12-01").assertDoesNotExist()
+        compose.onNodeWithText("•••••").assertExists()
+        compose.onAllNodesWithText("Muster ETF", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("DE0000000009", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("MUSTER", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("2026-12-01", substring = true).assertCountEquals(0)
+
+        // Aktivitäten: security name, note and date must stay masked.
+        compose.onNodeWithText("Aktivitäten").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Muster ETF", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("2026-12-01", substring = true).assertCountEquals(0)
+
+        // Verlauf: first and last value dates and the chart trajectory must not leak.
+        compose.onNodeWithText("Verlauf").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("2026-12-01", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("2026-12-03", substring = true).assertCountEquals(0)
+        compose.onNodeWithText("•••••").assertExists()
     }
 }

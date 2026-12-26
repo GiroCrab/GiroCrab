@@ -5,7 +5,7 @@ import java.time.YearMonth
 import java.util.Currency
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.round
+import kotlin.math.floor
 
 // 4.7a: Lesemodelle des Depots. Die Form folgt den Kern-Records; gerechnet wird nur, was
 // iOS ebenfalls in `DepotMetrics` rechnet (GuV, Tagesveränderung, Kennzahlen, Verlauf).
@@ -331,7 +331,7 @@ object HoldingFigures {
             }
             PriceBasis.PercentOfNominal -> {
                 if (h.purchasePriceCents <= 0L) return null
-                val cost = round(h.quantity * h.purchasePriceCents / 100.0)
+                val cost = floor(h.quantity * h.purchasePriceCents / 100.0 + 0.5)
                 if (!cost.isFinite() || cost < 1.0 || cost >= Long.MAX_VALUE.toDouble() || h.valueCents < 0) return null
                 val costLong = cost.toLong()
                 HoldingGain(h.valueCents - costLong, costLong, reported = false)
@@ -357,7 +357,7 @@ object HoldingFigures {
         if (!h.quantity.isFinite() || h.quantity <= 0.0 ||
             h.purchasePriceCents <= 0L || h.valueCents < 0
         ) return null
-        val cost = round(h.quantity * h.purchasePriceCents)
+        val cost = floor(h.quantity * h.purchasePriceCents + 0.5)
         if (!cost.isFinite() || cost < 1.0 || cost >= Long.MAX_VALUE.toDouble()) return null
         val costLong = cost.toLong()
         val gain = runCatching { Math.subtractExact(h.valueCents, costLong) }.getOrNull() ?: return null
@@ -373,7 +373,7 @@ object DepotMetrics {
         for (h in holdings) {
             val g = HoldingFigures.gain(h) ?: continue
             f = f.copy(
-                amountCents = f.amountCents + if (g.costCents > 0L) g.cents else 0L,
+                amountCents = f.amountCents + if (g.reported || g.costCents > 0L) g.cents else 0L,
                 baseCents = f.baseCents + maxOf(g.costCents, 0L),
                 covered = f.covered + 1,
                 calculated = f.calculated + if (g.reported) 0 else 1,
