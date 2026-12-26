@@ -66,14 +66,20 @@ jobs:
         run: ./build-xcframework.sh --macos-only
       # The Swift build does not follow every Swift change on main: a PR then compiles a few files
       # more. Always built from scratch, so nothing left over from an old build gets passed on.
+      # If it fails, the caches above are still saved (their actions save only after a success);
+      # the `swift` job of ci.yml reports the error.
       - name: Name of the Swift build cache
         id: swift-build
         run: echo "key=swift-build-$RUNNER_ARCH-$(xcodebuild -version | tr -cs '[:alnum:].\n' '-' | paste -sd- -)" >> "$GITHUB_OUTPUT"
       - name: Set file times from the content
         run: python3 -I scripts/stamp-swift-sources.py
       - name: Build SwiftUI app and tests
+        id: build
+        continue-on-error: true
+        timeout-minutes: 20
         run: cd GiroCrabApp && swift build --build-tests
       - name: Save Swift build
+        if: steps.build.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: GiroCrabApp/.build
