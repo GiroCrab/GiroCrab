@@ -443,11 +443,12 @@ fn legal_form_at(text: &str, end: usize) -> bool {
 /// True when `needle` occurs in `text` at the start of a word. "Bausparkasse"
 /// must not match the needle "sparkasse"; "telekoms" still matches "telekom"
 /// (the right edge stays open for plurals and genitives). A needle "=zurich" counts
-/// only when it is the whole text: a brand named like a place ("Hotel Zurich Tower"
+/// only when it is the whole text, "Zurich AG" included: a brand named like a place ("Hotel Zurich Tower"
 /// is not the insurer, #3704).
 fn needle_in(text: &str, needle: &str) -> bool {
     if let Some(name) = needle.strip_prefix('=') {
-        return text.trim() == name;
+        let text = text.trim();
+        return text.strip_suffix(" ag").unwrap_or(text) == name;
     }
     text.match_indices(needle).any(|(i, _)| {
         needle.starts_with(|c: char| !c.is_alphanumeric())
@@ -2480,6 +2481,12 @@ mod tests {
             ("nuernberger", "Nürnberger Christkindlesmarkt"),
             ("gothaer", "GOTHAER HOF HOTEL"),
             ("wuerttembergische", "Württembergische Weinstube"),
+            ("zurich", "ZURICH LIFESTYLE HOTEL"),
+            ("zurich", "ZURICH VERSAND SHOP"),
+            ("nuernberger", "NUERNBERGER LEBENSMITTEL"),
+            ("nuernberger", "Nürnberger Krankenhaus"),
+            ("nuernberger", "Nürnberger Allgemeine Zeitung"),
+            ("gothaer", "Gothaer Lebensart"),
         ] {
             let m = MerchantResolver::resolve(cp, "ZURICH 12,5 CHF, Kurs 0,930000");
             assert_ne!(m.key, key, "{cp}");
@@ -2507,6 +2514,10 @@ mod tests {
             ("gothaer", "Gothaer Allgemeine Versicherung AG"),
             ("gothaer", "GOTHAER LEBENSVERSICHERUNG"),
             ("gothaer", "Gothaer Krankenversicherung AG"),
+            ("zurich", "Zurich Vers."),
+            ("zurich", "Zurich Life"),
+            ("nuernberger", "NUERNBERGER AG"),
+            ("gothaer", "Gothaer AG"),
             ("wuerttembergische", "Württembergische"),
             ("wuerttembergische", "Württembergische Versicherung AG"),
             ("wuerttembergische", "WUERTTEMBERGISCHE LEBENSVERS. AG"),
