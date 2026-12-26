@@ -13573,6 +13573,17 @@
         }
       }
     },
+    "Der Bankzugang dieses Kontos ist nicht mehr vorhanden." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The bank connection of this account no longer exists."
+          }
+        }
+      }
+    },
     "Der Beleg liegt außerhalb von GiroCrab und öffnet sich im Browser." : {
       "extractionState" : "manual",
       "localizations" : {

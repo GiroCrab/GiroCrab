@@ -22,6 +22,7 @@ extension AppModel {
     /// Starts submitting every built file, one after the other (own TAN each).
     func submitCollection(dueDate: Date, b2bConfirmed: Bool, pin: String) {
         guard let acc = effectiveMandateAccount?.id, !collectionFiles.isEmpty else { return }
+        if dropPassedCollectionDue() { return }  // the form was open past midnight
         let items = collectionLines.filter(\.included).compactMap { l -> CollectionItem? in
             l.cents.map { CollectionItem(mandateId: l.mandate.id, amountCents: $0, purpose: l.purpose, lastCollection: l.lastCollection) }
         }
@@ -41,13 +42,14 @@ extension AppModel {
     }
 
     private func startNextDebitGroup() {
-        guard let vault, let run = debitRun, let file = run.remaining.first,
-              let account = allAccounts.first(where: { $0.id == run.accountID }),
-              let connection = connections.first(where: { $0.id == account.connectionId }) else { return }
+        guard let vault, let run = debitRun, let file = run.remaining.first else { return }
+        guard let account = allAccounts.first(where: { $0.id == run.accountID }),
+              let connection = connections.first(where: { $0.id == account.connectionId }) else {
+            // removed while the previous file was running
+            return failDebitRun(message: String(localized: "Der Bankzugang dieses Kontos ist nicht mehr vorhanden."))
+        }
         if !isDemo && !debitPinStored && run.pin.isEmpty {
-            mandateError = String(localized: "Bitte die Banking-PIN eingeben.")
-            debitRun = nil
-            return
+            return failDebitRun(message: String(localized: "Bitte die Banking-PIN eingeben."))
         }
         do {
             let ids = Set(file.mandateIds)
@@ -97,13 +99,14 @@ extension AppModel {
         }
     }
 
-    func failDebitRun(_ error: Error) {
+    func failDebitRun(_ error: Error) { failDebitRun(message: describe(error)) }
+
+    private func failDebitRun(message: String) {
         activeTransferIsDebit = false
         debitRun?.pin = ""
         debitRun = nil
-        mandateError = describe(error)
-        showCollectionSheet = true  // the lines and files are still there
-        mandatesVersion += 1
+        mandateError = message
+        reopenCollection()  // the lines and files are still there
     }
 
     func debitOutcomeUnknown(reason: String) {
@@ -115,8 +118,7 @@ extension AppModel {
         if let file = debitRun?.remaining.first { untick(file) }
         debitRun = nil
         collectionFiles = []
-        mandatesVersion += 1
         mandateError = String(localized: "Ob die Bank den Einzug angenommen hat, ist unklar. Bitte erst im Online-Banking prüfen und die Einzüge nicht erneut einreichen, bevor das geklärt ist.") + " " + reason
-        showCollectionSheet = true
+        reopenCollection()
     }
 }

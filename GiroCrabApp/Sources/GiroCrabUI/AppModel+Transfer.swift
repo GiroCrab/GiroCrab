@@ -527,8 +527,7 @@ extension AppModel {
     private func reopenOrderForm(message: String, bankName: String?) {
         if activeTransferIsDebit {
             mandateError = message
-            showCollectionSheet = true
-            mandatesVersion += 1
+            reopenCollection()
             return
         }
         transferError = message
